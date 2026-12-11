@@ -72,11 +72,11 @@ suite('Combined mode and permissions picker', () => {
 			{ kind: ActionListItemKind.Separator },
 			{
 				kind: ActionListItemKind.Action,
-				label: 'Sandboxing for terminal',
+				label: 'Sandbox',
 				group: { title: '', icon: Codicon.shield },
-				item: toAction({ id: 'sandbox', label: 'Sandboxing for terminal', run: () => { } }),
+				item: toAction({ id: 'sandbox', label: 'Sandbox', run: () => { } }),
 				standaloneToggle: {
-					label: 'Sandboxing for terminal',
+					label: 'Sandbox',
 					checked: false,
 					onChange: value => { sandboxed = value; },
 				},
@@ -274,7 +274,7 @@ suite('Combined mode and permissions picker', () => {
 			lists: popup.querySelectorAll('.actionList').length,
 		}, {
 			initial: { labels: ['Agent mode', 'Interactive', 'Plan', 'Permissions'], expanded: 'false' },
-			afterExpansion: { labels: ['Agent mode', 'Interactive', 'Plan', 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', 'Sandboxing for terminal'], expanded: 'true' },
+			afterExpansion: { labels: ['Agent mode', 'Interactive', 'Plan', 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', 'Sandbox'], expanded: 'true' },
 			final: { labels: ['Agent mode', 'Interactive', 'Plan', 'Permissions'], expanded: 'false' },
 			grew: true,
 			anchorStable: true,
@@ -310,7 +310,7 @@ suite('Combined mode and permissions picker', () => {
 			activeDescendant: true,
 			highlights: ['Manual permissions'],
 			listFocused: true,
-			labels: ['Agent mode', 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', 'Sandboxing for terminal'],
+			labels: ['Agent mode', 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', 'Sandbox'],
 			popups: 1,
 			lists: 1,
 		});
@@ -371,7 +371,7 @@ suite('Combined mode and permissions picker', () => {
 
 		assert.deepStrictEqual({ allowAll, sandbox, selections, checked: selectedLabels(popup) }, {
 			allowAll: { label: 'Allow all, Disabled by your organization. Contact your administrator.', disabled: 'true' },
-			sandbox: { label: 'Sandboxing for terminal, on, Sandboxing is required by your organization', disabled: 'true' },
+			sandbox: { label: 'Sandbox, on, Sandboxing is required by your organization', disabled: 'true' },
 			selections: [],
 			checked: ['Manual permissions'],
 		});
@@ -414,7 +414,7 @@ suite('Combined mode and permissions picker', () => {
 				service.focusItemById('agentHostModePicker.permissions');
 				service.expandSection();
 			}
-			const row = getRow(popup, 'Sandboxing for terminal');
+			const row = getRow(popup, 'Sandbox');
 			const icon = row.querySelector<HTMLElement>('.codicon-shield')!;
 			return {
 				openPermissions,
@@ -619,7 +619,7 @@ suite('Combined mode and permissions picker', () => {
 		service.expandSection();
 		container.style.setProperty('--vscode-list-hoverBackground', '#234567');
 		const highlights = [highlightedLabels(popup)];
-		for (const label of ['Plan', 'Allow all', 'Interactive', 'Assisted permissions', 'Sandboxing for terminal', 'Permissions']) {
+		for (const label of ['Plan', 'Allow all', 'Interactive', 'Assisted permissions', 'Sandbox', 'Permissions']) {
 			hoverRow(popup, label);
 			highlights.push(highlightedLabels(popup));
 		}
@@ -634,7 +634,7 @@ suite('Combined mode and permissions picker', () => {
 				['Allow all'],
 				['Interactive'],
 				['Assisted permissions'],
-				['Sandboxing for terminal'],
+				['Sandbox'],
 				['Permissions'],
 			],
 			selections: ['Interactive', 'Manual permissions'],
@@ -680,7 +680,7 @@ suite('Combined mode and permissions picker', () => {
 			reopenedSelections: selectedLabels(reopened),
 		}, {
 			initial: {
-				labels: ['Agent mode', 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', 'Sandboxing for terminal'],
+				labels: ['Agent mode', 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', 'Sandbox'],
 				highlights: ['Manual permissions'],
 				selections: ['Manual permissions'],
 			},
@@ -696,7 +696,7 @@ suite('Combined mode and permissions picker', () => {
 				selections: ['Interactive', 'Manual permissions'],
 				focused: 'Interactive',
 			},
-			reopenedLabels: ['Agent mode', 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', 'Sandboxing for terminal'],
+			reopenedLabels: ['Agent mode', 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', 'Sandbox'],
 			reopenedHighlights: ['Manual permissions'],
 			reopenedSelections: ['Manual permissions'],
 		});

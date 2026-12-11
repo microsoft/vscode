@@ -14,6 +14,8 @@ import { ChatQuestionCarouselPart, IChatQuestionCarouselOptions } from '../../..
 import { IChatContentPartRenderContext, InlineTextModelCollection } from '../../../../contrib/chat/browser/widget/chatContentParts/chatContentParts.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, waitForFixtureCondition } from '../fixtureUtils.js';
 import { Event } from '../../../../../base/common/event.js';
+import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { IChatInputSuggestionService } from '../../../../contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { observableValue } from '../../../../../base/common/observable.js';
 import { IChatRequestViewModel } from '../../../../contrib/chat/common/model/chatViewModel.js';
 import { ChatQuestionCarouselData } from '../../../../contrib/chat/common/model/chatProgressTypes/chatQuestionCarouselData.js';
@@ -67,6 +69,9 @@ function renderCarousel(context: ComponentFixtureContext, carousel: IChatQuestio
 			reg.definePartialInstance(ITerminalChatService, {
 				getTerminalInstanceByExecutionId: () => undefined,
 			});
+			reg.defineInstance(IChatInputSuggestionService, new class extends mock<IChatInputSuggestionService>() {
+				override claimAnswerSurface() { return { answer: undefined, onDidChangeAnswer: Event.None, reportInteraction: () => { }, submit: () => { }, bindAnswerBox: () => Disposable.None, focusAnswer: () => { }, dispose: () => { } }; }
+			}());
 		},
 	});
 
@@ -201,6 +206,32 @@ const markdownLinksQuestion: IChatQuestion = {
 		'- **[VS Code repository](https://github.com/microsoft/vscode)**',
 		'- [Extension API](https://code.visualstudio.com/api)',
 	].join('\n')),
+};
+
+const planReviewQuestion: IChatQuestion = {
+	id: 'plan-review',
+	type: 'singleSelect',
+	title: 'Which approach should I take?',
+	detailedMessage: new MarkdownString([
+		'I found two ways to fix the flaky test. Both keep the public API unchanged.',
+		'',
+		'| Approach | Risk | Effort |',
+		'| --- | --- | --- |',
+		'| Retry the request in the helper | Low, hides real failures | Small |',
+		'| Wait for the server to report ready before starting | Medium, touches startup | Medium |',
+		'',
+		'The second option is what I would pick, **unless** you need the fix in this release:',
+		'',
+		'- It removes the race instead of masking it',
+		'- It adds one `ready` event to the server',
+		'',
+		'Let me know which one you prefer.',
+	].join('\n')),
+	options: [
+		{ id: 'retry', label: 'Retry in the helper', value: 'retry' },
+		{ id: 'ready', label: 'Wait for ready', value: 'ready' },
+	],
+	required: true,
 };
 
 // Boolean schema fields from MCP elicitation and the agent host are emitted as a required true/false single select.
@@ -566,6 +597,11 @@ export default defineThemedFixtureGroup({ path: 'chat/' }, {
 			carousel.message = new MarkdownString('See **[question guidance](https://code.visualstudio.com/docs/copilot/chat/chat-agent-mode)**.');
 			renderCarousel(context, carousel);
 		},
+	}),
+
+	MarkdownTableAndParagraphs: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: (context) => renderCarousel(context, createCarousel([planReviewQuestion])),
 	}),
 
 	SubmittedSummary: defineComponentFixture({

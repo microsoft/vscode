@@ -86,7 +86,8 @@ export interface IStaticWorkspaceData {
 	configuration?: UriComponents | null;
 	isUntitled?: boolean | null;
 	/**
-	 * The mode of the workbench. Absent, as without workspace data, means {@link WorkbenchMode.Editor}.
+	 * The mode of the workbench when the extension host starts. Absent, as without workspace data, means {@link WorkbenchMode.Editor}
+	 * until `$initializeWorkspace` sends the window's actual mode.
 	 */
 	mode?: WorkbenchMode;
 }
@@ -108,6 +109,12 @@ export const enum ExtensionHostExitCode {
 	VersionMismatch = 55,
 	UnexpectedError = 81,
 }
+
+/**
+ * The time extensions get to wrap up when their extension host terminates: first the tasks
+ * that hold an extension lock, then `deactivate`.
+ */
+export const extensionHostTerminationBudgetMs = 5000;
 
 export interface IExtHostReadyMessage {
 	type: 'VSCODE_EXTHOST_IPC_READY';

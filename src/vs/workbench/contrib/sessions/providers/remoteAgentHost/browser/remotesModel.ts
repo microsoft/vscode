@@ -11,7 +11,9 @@ import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, IObservable, IReader, observableSignal, observableSignalFromEvent, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { isWindows, OperatingSystem } from '../../../../../../base/common/platform.js';
+import { basename } from '../../../../../../base/common/resources.js';
 import { isDefined, isObject } from '../../../../../../base/common/types.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { cloudSandboxAddress } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { normalizeRemoteAgentHostAddress } from '../../../../../../platform/agentHost/common/agentHostUri.js';
@@ -20,8 +22,8 @@ import { readAgentHostResources } from '../../../../../../platform/agentHost/com
 import { IAgentHostBuild, readAgentHostBuild, readAgentHostUpgradeMethod } from '../../../../../../platform/agentHost/common/meta/agentHostUpgradeMeta.js';
 import type { Implementation, InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { IExtensionRemoteAgentHost, IExtensionRemoteAgentHostsService } from '../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
-import { IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { addSSHRemoteAgentHostEntry, getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, IRemoteAgentHostSSHConnection, readSSHRemoteAgentHostEntries, removeSSHRemoteAgentHostEntry, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IGitHubEnvironmentDevTunnelService, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { addSSHRemoteAgentHostEntry, getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, IRemoteAgentHostSSHConnection, parseWebSocketRemoteAgentHostEntries, readSSHRemoteAgentHostEntries, removeSSHRemoteAgentHostEntry, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, setRemoteAgentHostDisconnected } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { computeSSHConnectionKey, ISSHRemoteAgentHostService, ISSHResolvedConfig } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { ISSHHostKeyTrustService } from '../../../../../../platform/agentHost/common/sshHostKeyTrust.js';
 import { isTunnelHosted, ITunnelAgentHostService, ITunnelInfo, TUNNEL_ADDRESS_PREFIX, TUNNEL_MIN_PROTOCOL_VERSION, TunnelAuthenticationRequiredError } from '../../../../../../platform/agentHost/common/tunnelAgentHost.js';
@@ -40,14 +42,15 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../../../
 import { logSettingExperimentTrigger } from '../../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IAgentHostSessionsProvider, isAgentHostProvider, isRemoteSessionCreationEnvironment } from '../../../common/agentHostSessionsProvider.js';
-import { areDevContainerEnvironmentsEnabled, DevContainerEnvironmentsEnabledSettingId, IDevContainerAgentHostService, IDevContainerEnvironment, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
+import { areDevContainerEnvironmentsEnabled, DevContainerEnvironmentsEnabledSettingId, IDevContainerAgentHostService, IDevContainerEnvironment, IDevContainerFolderContainer, isDevContainerDiscoveryEnabled, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { isActiveSessionStatus, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { IExtensionService } from '../../../../../services/extensions/common/extensions.js';
 import { applyRemoteAgentHostLocationPreference, changeRemoteAgentHostLocationPreference, confirmRemoteHostServerUpdate, confirmTunnelDeletion, disconnectSSHEntry, getCopyableRemoteAddress, getRemoteHostUpgradeMethod, reconnectRemoteHost, removeRemoteHost, renameRemoteHost, sshConnectionKey, upgradeRemoteHost } from './remoteHostOptions.js';
 import { getRemoteAgentHostPickerKey, RemoteAgentHostPickerVisibility } from './remoteAgentHostPickerVisibility.js';
+import { devContainerSourcePath } from './devContainerSource.js';
 
-export const remoteKinds = ['ssh', 'wsl', 'tunnel', 'environment', 'extension', 'devContainer'] as const;
+export const remoteKinds = ['ssh', 'wsl', 'tunnel', 'environment', 'webSocket', 'extension', 'devContainer'] as const;
 export type RemoteKind = typeof remoteKinds[number];
 const metadataKeyPrefix = 'remoteAgentHost.lastKnownMetadata.';
 
@@ -109,6 +112,7 @@ export const remoteKindLabels: Record<RemoteKind, string> = {
 	wsl: localize('remotes.wsl', "WSL"),
 	tunnel: localize('remotes.tunnels', "Dev Tunnels"),
 	environment: localize('remotes.environments', "GitHub Environments"),
+	webSocket: localize('remotes.webSocket', "WebSocket"),
 	extension: localize('remotes.extensions', "Extensions"),
 	devContainer: localize('remotes.devContainers', "Dev Containers"),
 };
@@ -148,8 +152,15 @@ export interface ICustomizationRemote {
 	readonly canCreateDevContainer?: boolean;
 	/** Whether this remote connects and disconnects with its host, so it has no connect action of its own. */
 	readonly connectsWithHost?: boolean;
+	/**
+	 * Set for the Dev Container of a folder, such as one an editor window opened. It is no separate entry in the environment
+	 * picker: New Session starts in the folder with Dev Container execution required. It can't be renamed or deleted here.
+	 */
+	readonly devContainerFolder?: { readonly workspaceUri: URI };
 	/** Whether this remote's server can be updated from here, either to connect again or, while connected, because a newer version is available. */
 	readonly canUpdateServer?: boolean;
+	/** Set for a Dev Tunnel shared by a remote VS Code window without the tunnel service: its agents always run in that window, so its run behavior can't be configured. */
+	readonly editorBound?: boolean;
 }
 
 export function canConnectToRemote(remote: ICustomizationRemote): boolean {
@@ -214,8 +225,8 @@ export interface IRemotesModel extends IDisposable {
 	readonly canCreateDevContainer: IObservable<boolean>;
 	readonly tunnelAuthenticationRequired: IObservable<'github' | 'microsoft' | undefined>;
 	signInToTunnels(): Promise<void>;
-	/** Returns the kinds that failed to refresh; diagnostic details are written to the log. */
-	refresh(token: CancellationToken, progress?: IProgress<IRemoteRefreshProgress>): Promise<readonly RemoteKind[]>;
+	/** Returns the kinds that failed to refresh; diagnostic details are written to the log. Discovers only `kinds` when given. */
+	refresh(token: CancellationToken, progress?: IProgress<IRemoteRefreshProgress>, kinds?: readonly RemoteKind[]): Promise<readonly RemoteKind[]>;
 	setConnected(id: string, connected: boolean): Promise<void>;
 	rename(id: string): Promise<void>;
 	copyAddress(id: string): Promise<void>;
@@ -246,16 +257,17 @@ export interface IRemotesModel extends IDisposable {
 }
 
 /**
- * The kinds of remotes to show, in display order. Extensions are listed only while
- * an extension registers a remote, since users cannot add remotes of that kind. Dev
+ * The kinds of remotes to show, in display order. WebSocket hosts and extensions are
+ * listed only while there are remotes of that kind, since discovery can't find them. Dev
  * Containers are listed only while one exists or one can be created.
  */
-export function getVisibleRemoteKinds(operatingSystem: OperatingSystem, environmentsEnabled = false, hasExtensionRemotes = false, hasDevContainers = false): readonly RemoteKind[] {
+export function getVisibleRemoteKinds(operatingSystem: OperatingSystem, environmentsEnabled = false, hasExtensionRemotes = false, hasDevContainers = false, hasWebSocketRemotes = false): readonly RemoteKind[] {
 	return [
 		...(environmentsEnabled ? ['environment' as const] : []),
 		'tunnel',
 		...(operatingSystem === OperatingSystem.Windows ? ['wsl' as const] : []),
 		'ssh',
+		...(hasWebSocketRemotes ? ['webSocket' as const] : []),
 		...(hasExtensionRemotes ? ['extension' as const] : []),
 		...(hasDevContainers ? ['devContainer' as const] : []),
 	];
@@ -266,8 +278,16 @@ type RemoteTarget =
 	| { readonly kind: 'wsl'; readonly distro: string; readonly name: string; readonly running?: boolean }
 	| { readonly kind: 'tunnel'; readonly tunnel: ITunnelInfo; readonly authProvider?: 'github' | 'microsoft'; readonly source: 'discovered' | 'cached' }
 	| { readonly kind: 'environment'; readonly host: IMissionControlHost; readonly account: string }
+	/** A host the user added by address in settings, with its address normalized like the connections the service dials. */
+	| { readonly kind: 'webSocket'; readonly entry: IRemoteAgentHostEntry }
 	| { readonly kind: 'extension'; readonly host: IExtensionRemoteAgentHost }
-	| { readonly kind: 'devContainer'; readonly environment: IDevContainerEnvironment };
+	| { readonly kind: 'devContainer'; readonly environment: IDevContainerEnvironment }
+	| { readonly kind: 'devContainerFolder'; readonly container: IDevContainerFolderContainer };
+
+/** Folder Dev Containers are listed with Dev Container environments. */
+function getRemoteKind(target: RemoteTarget): RemoteKind {
+	return target.kind === 'devContainerFolder' ? 'devContainer' : target.kind;
+}
 
 export class RemotesModel extends Disposable implements IRemotesModel {
 	private readonly targets = new Map<string, RemoteTarget>();
@@ -286,7 +306,8 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 	private readonly pickerVisibility: RemoteAgentHostPickerVisibility;
 	private remoteTunnelStatus: TunnelStatus | undefined;
 	private receivedTunnelStatusEvent = false;
-	private refreshVersion = 0;
+	/** The latest discovery of each kind; an older one neither applies its results nor ends the kind's check. */
+	private readonly refreshVersions = new Map<RemoteKind, number>();
 	private tunnelDiscoveryVersion = 0;
 	/** Account that the most recent successful tunnel discovery listed tunnels for, if any. */
 	private tunnelDiscoveryAuthProvider: 'github' | 'microsoft' | undefined;
@@ -330,6 +351,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		@IProductService private readonly productService: IProductService,
 		@IRemoteTunnelService remoteTunnelService: IRemoteTunnelService,
 		@IRemoteGitHubEnvironmentSharingService private readonly remoteSharing: IRemoteGitHubEnvironmentSharingService,
+		@IGitHubEnvironmentDevTunnelService private readonly devTunnelSharing: IGitHubEnvironmentDevTunnelService,
 		@IExtensionRemoteAgentHostsService private readonly extensionRemoteAgentHostsService: IExtensionRemoteAgentHostsService,
 		@IDevContainerAgentHostService private readonly devContainerService: IDevContainerAgentHostService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
@@ -356,8 +378,10 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			remoteSharing.shareable.read(reader);
 			remoteSharing.shares.read(reader);
 			remoteSharing.environmentIds.read(reader);
+			devTunnelSharing.tunnelIds.read(reader);
 			devContainerService.environments.read(reader);
 			devContainerService.environmentHosts.read(reader);
+			devContainerService.folderContainers.read(reader);
 			for (const provider of providersService.getProviders().filter(isAgentHostProvider)) {
 				provider.localRegistration?.read(reader);
 				provider.sessionListVersion?.read(reader);
@@ -367,6 +391,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		}));
 		this._register(remoteAgentHostService.onDidChangeConnections(() => this.update()));
 		this._register(remoteAgentHostService.onDidChangeDisplayName(() => this.update()));
+		this._register(locationPreferenceService.onDidChangeEditorBound(() => this.update()));
 		this._register(storageService.onDidChangeValue(StorageScope.APPLICATION, undefined, this._store)(() => this.update()));
 		this._register(configurationService.onDidChangeConfiguration(() => this.update()));
 		this._register(remoteTunnelService.onDidChangeTunnelStatus(status => {
@@ -396,16 +421,20 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			&& this.configurationService.getValue<boolean>('chat.disableAIFeatures') !== true;
 	}
 
-	async refresh(token: CancellationToken, progress?: IProgress<IRemoteRefreshProgress>): Promise<readonly RemoteKind[]> {
+	async refresh(token: CancellationToken, progress?: IProgress<IRemoteRefreshProgress>, kinds?: readonly RemoteKind[]): Promise<readonly RemoteKind[]> {
 		if (!this.enabled || token.isCancellationRequested) {
 			return [];
 		}
-		const refreshVersion = ++this.refreshVersion;
 		let discoveredTunnelAuthProvider: 'github' | 'microsoft' | undefined;
 		const discover = async (kind: RemoteKind, task: () => Promise<readonly RemoteTarget[]>, afterApply?: () => Promise<void>): Promise<RemoteKind | undefined> => {
+			if (kinds && !kinds.includes(kind)) {
+				return undefined;
+			}
+			const refreshVersion = (this.refreshVersions.get(kind) ?? 0) + 1;
+			this.refreshVersions.set(kind, refreshVersion);
 			const tunnelDiscoveryVersion = this.tunnelDiscoveryVersion;
 			const sshDiscoveryVersion = this.sshDiscoveryVersion;
-			const isCurrent = () => refreshVersion === this.refreshVersion && !token.isCancellationRequested && !this._store.isDisposed && this.enabled
+			const isCurrent = () => refreshVersion === this.refreshVersions.get(kind) && !token.isCancellationRequested && !this._store.isDisposed && this.enabled
 				&& (kind !== 'tunnel' || tunnelDiscoveryVersion === this.tunnelDiscoveryVersion)
 				&& (kind !== 'ssh' || sshDiscoveryVersion === this.sshDiscoveryVersion);
 			progress?.report({ kind, refreshing: true });
@@ -478,7 +507,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 					return kind;
 				}
 			} finally {
-				if (refreshVersion === this.refreshVersion && !this._store.isDisposed) {
+				if (refreshVersion === this.refreshVersions.get(kind) && !this._store.isDisposed) {
 					this.checkingKinds.delete(kind);
 					this.update();
 				}
@@ -500,6 +529,10 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 				}
 				return [];
 			}),
+			...(isDevContainerDiscoveryEnabled(this.configurationService) ? [discover('devContainer', async () => {
+				await this.devContainerService.refreshFolderContainers();
+				return [];
+			})] : []),
 		]);
 		return errors.filter((error): error is RemoteKind => error !== undefined);
 	}
@@ -606,8 +639,13 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			case 'extension':
 				this.extensionRemoteAgentHostsService.setDisconnected(target.host.address, false);
 				break;
+			case 'webSocket':
+				// The user's entry stays registered while disconnected; connecting only lets it be dialed again.
+				setRemoteAgentHostDisconnected(this.storageService, id, false);
+				break;
 			case 'environment':
 			case 'devContainer':
+			case 'devContainerFolder':
 				break;
 		}
 		this.update();
@@ -749,6 +787,20 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			if (!provider) {
 				throw new Error(localize('remotes.providerUnavailable', "The remote is not ready to be removed. Try again."));
 			}
+			if (target?.kind === 'webSocket') {
+				const { confirmed } = await this.dialogService.confirm({
+					type: 'warning',
+					message: localize('remotes.removeWebSocketConfirmation', "Remove host '{0}'?", remote.name),
+					detail: localize('remotes.removeWebSocketDetail', "This removes the host from your settings and disconnects this client. The agent host server and its files are kept."),
+					primaryButton: localize('remotes.removeWebSocketButton', "&&Remove"),
+				});
+				if (!confirmed) {
+					return;
+				}
+				if (this._store.isDisposed || !this.enabled) {
+					throw new CancellationError();
+				}
+			}
 			await this.unshareBeforeRemoval(id);
 			await removeRemoteHost(provider, this.remoteAgentHostService, this.configurationService);
 		}
@@ -839,7 +891,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		if (this._store.isDisposed || !this.getDevContainerHosts().some(host => host.id === hostId)) {
 			throw unavailable();
 		}
-		await this.devContainerService.createEnvironment(hostId);
+		await this.devContainerService.createEnvironment(hostId, { origin: 'remoteEnvironments' });
 	}
 
 	/** This computer first, then the connected hosts that can run Dev Containers now. */
@@ -875,6 +927,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		if (this._store.isDisposed || !this.enabled) {
 			throw new CancellationError();
 		}
+		await this.unshareBeforeRemoval(id);
 		await this.devContainerService.deleteEnvironment(id);
 	}
 
@@ -955,7 +1008,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 					await this.environmentService.connect(target.host.id, CancellationToken.None);
 				} else if (target.kind === 'tunnel') {
 					await this.tunnelService.connect(target.tunnel, target.authProvider, { userInitiated: true });
-				} else if (target.kind === 'ssh' || target.kind === 'wsl' || target.kind === 'extension') {
+				} else if (target.kind === 'ssh' || target.kind === 'wsl' || target.kind === 'webSocket' || target.kind === 'extension') {
 					// Registration can precede the provider's scheduled reconciliation.
 					this.remoteAgentHostService.reconnect(id, true);
 				} else {
@@ -965,6 +1018,9 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 				this.connectionFailures.delete(failureKey);
 			} else {
 				if (target.kind !== 'environment' && !await this.remoteSharing.confirmDisconnect(id, this._remotes.get().find(remote => remote.id === id)?.name ?? provider?.label ?? id)) {
+					return;
+				}
+				if (target.kind === 'environment' && !await this.devTunnelSharing.confirmDisconnect(id, this._remotes.get().find(remote => remote.id === id)?.name ?? provider?.label ?? id)) {
 					return;
 				}
 				if (provider?.disconnect) {
@@ -1009,8 +1065,10 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			case 'wsl': return `${WSL_ADDRESS_PREFIX}${target.distro}`;
 			case 'tunnel': return `${TUNNEL_ADDRESS_PREFIX}${target.tunnel.tunnelId}`;
 			case 'environment': return cloudSandboxAddress(target.host.id);
+			case 'webSocket': return getEntryAddress(target.entry);
 			case 'extension': return target.host.address;
 			case 'devContainer': return target.environment.address;
+			case 'devContainerFolder': return target.container.address;
 		}
 	}
 
@@ -1067,8 +1125,9 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 				const extension = await this.extensionService.getExtension(target.host.extensionId);
 				return { ...common, extension: { ...(extension?.version ? { version: extension.version } : {}), ...(extension?.bugs?.url ? { issuesUrl: extension.bugs.url } : {}) } };
 			}
-			case 'devContainer': {
-				const source = target.environment.sourceAddress;
+			case 'devContainer':
+			case 'devContainerFolder': {
+				const source = target.kind === 'devContainer' ? target.environment.sourceAddress : target.container.sourceAddress;
 				const local = source === LocalDevContainerEnvironmentHost;
 				const host = local ? undefined : this._remotes.get().find(remote => remote.id === source);
 				const hostConnected = local || RemoteAgentHostConnectionStatus.isConnected(host?.connectionStatus);
@@ -1083,6 +1142,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 				};
 			}
 			case 'environment':
+			case 'webSocket':
 				return common;
 		}
 	}
@@ -1237,13 +1297,20 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 
 	private computeAvailability(id: string, target: RemoteTarget): Pick<ICustomizationRemote, 'availability' | 'unavailableReason' | 'startsOnConnect'> {
 		const unknown = (unavailableReason = localize('remotes.availabilityUnknown', "Couldn't check this environment's status. Select Connect to try.")) =>
-			this.checkingKinds.has(target.kind) || !this.checkedKinds.has(target.kind) ? { availability: 'pending' as const } : { availability: 'unknown' as const, unavailableReason };
+			this.checkingKinds.has(getRemoteKind(target)) || !this.checkedKinds.has(getRemoteKind(target)) ? { availability: 'pending' as const } : { availability: 'unknown' as const, unavailableReason };
 		switch (target.kind) {
-			// SSH hosts aren't probed: probing would open connections and leave entries in the server's logs.
+			// SSH and WebSocket hosts aren't probed: probing would open connections and leave entries in the server's logs.
 			case 'ssh':
+			case 'webSocket':
 			case 'extension':
 			case 'devContainer':
 				return { availability: 'unknown' };
+			case 'devContainerFolder':
+				switch (target.container.running) {
+					case true: return { availability: 'online' };
+					case false: return { availability: 'offline', startsOnConnect: true, unavailableReason: localize('remotes.devContainerStopped', "This Dev Container is stopped. Select Connect to start it.") };
+					default: return { availability: 'unknown', unavailableReason: localize('remotes.devContainerUnknown', "Couldn't check whether this Dev Container is running. Select Connect to try.") };
+				}
 			case 'wsl':
 				if (!this.installedDistros) {
 					return unknown();
@@ -1428,7 +1495,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		const sharedEnvironmentIds = environmentsEnabled ? this.remoteSharing.environmentIds.read(reader) : new Set<string>();
 		const ownEnvironmentId = environmentsEnabled ? this.environmentService.ownEnvironmentId.read(reader) : undefined;
 		for (const [id, target] of this.targets) {
-			if (target.kind === 'environment' || target.kind === 'extension' || target.kind === 'devContainer') {
+			if (target.kind === 'environment' || target.kind === 'webSocket' || target.kind === 'extension' || target.kind === 'devContainer' || target.kind === 'devContainerFolder') {
 				this.targets.delete(id);
 			}
 		}
@@ -1446,6 +1513,15 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			const target = { kind: 'extension' as const, host };
 			this.targets.set(this.getId(target), target);
 		}
+		// Listed while disconnected too, since only their connection ends. An extension registering the same address supplies it instead.
+		for (const entry of parseWebSocketRemoteAgentHostEntries(this.configurationService.getValue(RemoteAgentHostsSettingId))) {
+			if (entry.connection.type === RemoteAgentHostEntryType.WebSocket) {
+				const target = { kind: 'webSocket' as const, entry: { ...entry, connection: { ...entry.connection, address: normalizeRemoteAgentHostAddress(entry.connection.address) } } };
+				if (!this.targets.has(this.getId(target))) {
+					this.targets.set(this.getId(target), target);
+				}
+			}
+		}
 		// Hosts are computed in every experiment arm, so the trigger below precedes any difference between the arms.
 		const devContainerHosts = this.enabled ? this.devContainerService.environmentHosts.read(reader) : new Set<string>();
 		const devContainersEnabled = this.enabled && areDevContainerEnvironmentsEnabled(this.configurationService);
@@ -1457,6 +1533,12 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		if (devContainersEnabled) {
 			for (const environment of this.devContainerService.environments.read(reader)) {
 				const target = { kind: 'devContainer' as const, environment };
+				this.targets.set(this.getId(target), target);
+			}
+		}
+		if (this.enabled) {
+			for (const container of this.devContainerService.folderContainers.read(reader)) {
+				const target = { kind: 'devContainerFolder' as const, container };
 				this.targets.set(this.getId(target), target);
 			}
 		}
@@ -1490,7 +1572,12 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			this.registered.add(id);
 		}
 		const remotes: ICustomizationRemote[] = [];
+		// Dev Tunnels shared next to GitHub environments are listed by their environments, unless connected on their own.
+		const pairedTunnelIds = this.enabled ? this.devTunnelSharing.tunnelIds.read(reader) : new Set<string>();
 		for (const [id, target] of this.targets) {
+			if (target.kind === 'tunnel' && pairedTunnelIds.has(target.tunnel.tunnelId) && !RemoteAgentHostConnectionStatus.isConnected(connectionStatuses.get(id))) {
+				continue;
+			}
 			let name: string;
 			let detail: string;
 			let description: string | undefined;
@@ -1512,6 +1599,10 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 					name = target.host.displayName ?? target.host.name;
 					detail = target.host.id;
 					break;
+				case 'webSocket':
+					name = target.entry.name;
+					detail = id;
+					break;
 				case 'extension':
 					name = target.host.name;
 					detail = target.host.address;
@@ -1524,6 +1615,11 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 					description = detail;
 					break;
 				}
+				case 'devContainerFolder':
+					// Named like the folder's Dev Container sessions, e.g. `project [Dev Container on Ubuntu]`.
+					name = this.devContainerService.getWorkspaceLabel?.(target.container.workspaceUri) ?? basename(target.container.workspaceUri);
+					detail = devContainerSourcePath(target.container.workspaceUri);
+					break;
 			}
 			const connectionStatus = connectionStatuses.get(id) ?? RemoteAgentHostConnectionStatus.disconnected;
 			const failureKey = this.getPickerKey(target);
@@ -1546,14 +1642,15 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			if (target.kind !== 'environment') {
 				name = this.remoteAgentHostService.getDisplayNameOverride(id) ?? (target.kind === 'tunnel' ? name : provider?.label ?? name);
 			}
-			const canRemove = target.kind === 'environment' || this.registered.has(id) && !!provider && provider.canRemove !== false;
+			// Users add WebSocket hosts in settings, so those are registered without ever connecting.
+			const canRemove = target.kind === 'environment' || (this.registered.has(id) || target.kind === 'webSocket') && !!provider && provider.canRemove !== false;
 			const hidden = this.pickerVisibility.isHidden(this.getPickerKey(target), reader);
 			const isDevContainerHost = (target.kind === 'ssh' || target.kind === 'wsl' || target.kind === 'tunnel') && devContainerHosts.has(id);
 			if (isDevContainerHost) {
 				logSettingExperimentTrigger(this.telemetryService, DevContainerEnvironmentsEnabledSettingId);
 			}
 			remotes.push({
-				id, kind: target.kind, name, detail, canRemove, ...availability,
+				id, kind: getRemoteKind(target), name, detail, canRemove, ...availability,
 				...(requiresTunnelSignIn ? { requiresTunnelSignIn } : {}),
 				...(target.kind === 'environment' ? {
 					lastHeartbeatAt: target.host.lastHeartbeatAt, reportedSessionCount: target.host.reportedSessionCount,
@@ -1563,14 +1660,17 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 				...(description ? { description } : {}),
 				...(isDevContainerHost && devContainersEnabled ? { canCreateDevContainer: true } : {}),
 				...(target.kind === 'devContainer' ? { canDelete: true, ...(target.environment.sourceAddress !== LocalDevContainerEnvironmentHost ? { connectsWithHost: true } : {}) } : {}),
+				...(target.kind === 'devContainerFolder' ? { devContainerFolder: { workspaceUri: target.container.workspaceUri } } : {}),
 				...(target.kind === 'tunnel' ? {
 					canDelete: this.tunnelService.canDeleteTunnels && !!this.remoteTunnelStatus
 						&& !isTunnelHosted(this.remoteTunnelStatus.type === 'connected' ? this.remoteTunnelStatus.info : undefined, target.tunnel),
+					...(this.locationPreferenceService.isEditorBound(provider?.remoteLocationPreferenceKey ?? this.getLocationPreferenceKey(target)) ? { editorBound: true } : {}),
 				} : {}),
 				...(target.kind === 'ssh' ? {
 					canDelete: this.registered.has(id) && target.entry.connection.type === RemoteAgentHostEntryType.SSH && !this.isSSHHostConfigured(target.entry.connection),
 					copyableAddress: getCopyableRemoteAddress(target.entry),
 				} : {}),
+				...(target.kind === 'webSocket' ? { copyableAddress: getCopyableRemoteAddress(target.entry) } : {}),
 				hidden, pickerUnavailableReason: this.getPickerUnavailableReason(provider),
 				...(target.kind !== 'environment' && (shareable.has(id) || shares.has(id)) ? {
 					canShareAsGitHubEnvironment: shareable.has(id),

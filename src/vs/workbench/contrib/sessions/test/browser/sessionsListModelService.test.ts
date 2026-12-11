@@ -90,6 +90,23 @@ suite('SessionsListModelService', () => {
 		service = disposables.add(instantiationService.createInstance(SessionsListModelService));
 	});
 
+	test('high priority survives triage, identity changes and reload until explicitly removed or deleted', () => {
+		const first = createSession('first');
+		const second = createSession('second');
+		const replacement = createSession('replacement');
+		service.setHighPriority([first, second], true);
+		service.setInboxState([second], 'hold');
+		sessionReplacedEmitter.fire({ from: first, to: replacement });
+		const reloaded = disposables.add(instantiationService.createInstance(SessionsListModelService));
+		const afterReload = [...reloaded.highPrioritySessionIds.get()].sort();
+		reloaded.setHighPriority([second], false);
+		const afterRemoval = [...service.highPrioritySessionIds.get()];
+		sessionDeletedEmitter.fire(replacement);
+		assert.deepStrictEqual([afterReload, afterRemoval, [...service.highPrioritySessionIds.get()]], [
+			['replacement', 'second'], ['replacement'], [],
+		]);
+	});
+
 	test('pin and manual order follow a session replaced by one with another ID, and back', () => {
 		const local = createSession('local');
 		const relay = createSession('relay');
@@ -703,6 +720,44 @@ suite('SessionsListModelService', () => {
 		service.unpinSessions([s1, s2]);
 
 		assert.strictEqual(changeCount, 0);
+	});
+
+	test('pinned headers keep their pin order and survive reload', () => {
+		service.pinSection('group:a');
+		service.pinSection('workspace:vscode');
+		service.pinSection('group:a');
+		service.pinSection('group:b');
+		service.unpinSection('workspace:vscode');
+		const reloaded = disposables.add(instantiationService.createInstance(SessionsListModelService));
+
+		assert.deepStrictEqual({ current: service.pinnedSectionIds.get(), reloaded: reloaded.pinnedSectionIds.get() }, {
+			current: ['group:a', 'group:b'],
+			reloaded: ['group:a', 'group:b'],
+		});
+	});
+
+	test('header pins from another window of the profile are kept when pinning more', () => {
+		service.pinSection('group:a');
+		storageService.store('sessionsListControl.pinnedSections', JSON.stringify(['group:a', 'group:b']), StorageScope.PROFILE, StorageTarget.USER, true);
+		service.pinSection('group:c');
+		const reloaded = disposables.add(instantiationService.createInstance(SessionsListModelService));
+
+		assert.deepStrictEqual({ current: service.pinnedSectionIds.get(), reloaded: reloaded.pinnedSectionIds.get() }, {
+			current: ['group:a', 'group:b', 'group:c'],
+			reloaded: ['group:a', 'group:b', 'group:c'],
+		});
+	});
+
+	test('a header whose id changed is pinned in the place of its former id, which stays pinned, unless it is pinned already or its former id is not', () => {
+		service.pinSection('group:a');
+		service.pinSection('workspace:Old');
+		service.pinSection('group:b');
+		service.adoptSectionPin('workspace:Old', 'workspace:New');
+		service.adoptSectionPin('workspace:Old', 'group:b');
+		service.adoptSectionPin('workspace:Unpinned', 'workspace:Other');
+		const reloaded = disposables.add(instantiationService.createInstance(SessionsListModelService));
+
+		assert.deepStrictEqual(reloaded.pinnedSectionIds.get(), ['group:a', 'workspace:Old', 'workspace:New', 'group:b']);
 	});
 
 	// -- Automation sessions --

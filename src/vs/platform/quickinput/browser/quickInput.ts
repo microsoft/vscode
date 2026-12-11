@@ -64,6 +64,13 @@ export interface IQuickInputOptions {
 	 */
 	hoverDelegate: IHoverDelegate;
 	styles: IQuickInputStyles;
+	/** Minimum row height for lists and trees. Omitted values preserve compact rows. */
+	minimumItemHeight?: number;
+	/**
+	 * Docks every quick input to the bottom edge of its container at full width, like a touch
+	 * bottom sheet. Anchors and drag-and-drop placement are ignored.
+	 */
+	dockToBottom?: boolean;
 }
 
 export interface IQuickInputStyles {
@@ -1061,16 +1068,14 @@ export class QuickPick<T extends IQuickPickItem, O extends { useSeparators: bool
 		}
 
 		let ariaLabel = this.ariaLabel;
-		// Only set aria label to the input box placeholder if we actually have an input box.
-		if (!ariaLabel && visibilities.inputBox) {
-			ariaLabel = this.placeholder;
-			// If we have a title, include it in the aria label.
+		if (!ariaLabel) {
+			ariaLabel = visibilities.inputBox ? this.placeholder : undefined;
 			if (this.title) {
 				ariaLabel = ariaLabel
 					? `${ariaLabel} - ${this.title}`
 					: this.title;
 			}
-			if (!ariaLabel) {
+			if (!ariaLabel && visibilities.inputBox) {
 				ariaLabel = QuickPick.DEFAULT_ARIA_LABEL;
 			}
 		}

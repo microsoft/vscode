@@ -13,6 +13,8 @@ import { posix, win32 } from '../../../base/common/path.js';
 
 /** Stable path in the container that links to the user state folder on the state volume. */
 export const devContainerStatePath = '/vscode-state';
+/** Marks a container that was linked before, see `buildLinkDevContainerStateCommand`. */
+const devContainerConnectedPath = '/.vscode-state-connected';
 /** Preferred state volume target, which also persists sibling folders such as agent worktrees. */
 export const devContainerStateWorkspacesTarget = '/workspaces';
 export const devContainerStateFallbackTarget = '/.vscode-volume';
@@ -26,14 +28,14 @@ const stateVolumeFolderNameLength = 32;
 /** Id labels naming the dev container's folder or repository, in order of preference. */
 const folderIdLabels = ['vsch.local.repository.folder', 'vsch.local.repository', 'devcontainer.local_folder', 'vsch.local.folder', 'vsch.local.volume'];
 const stateFolderName = '.vscode-state';
-const stateLayoutVersion = '1';
+const stateLayoutVersion = '2';
 const knownServerDataFolderNames = ['.vscode-server', '.vscode-server-insiders'];
 const serverStateFolders = ['data/User/globalStorage', 'data/User/workspaceStorage', 'data/User/History', 'data/agentSessionData'];
 const homeStateFolders = ['.copilot'];
 const linkProgressPrefix = 'vscode-state:';
-const linkSteps = ['capabilities', 'rootfs', 'volume', 'stateFolder', 'statePath', 'stateLink', 'home', 'mountinfo', 'folders'];
-const linkSkipReasons = ['parent', 'mounted', 'symlink', 'file', 'state', 'home', 'running', 'untrusted'];
-const linkSkippedOutcomes = ['missingCapabilities', 'readOnlyRootfs', 'homeInaccessible', 'stateNotRootOwned', 'untrustedState'] as const;
+const linkSteps = ['capabilities', 'rootfs', 'volume', 'statePath', 'stateFolder', 'migrate', 'stateLink', 'home', 'mountinfo', 'folders'];
+const linkSkipReasons = ['parent', 'mounted', 'symlink', 'file', 'state', 'notMoved', 'home', 'homeUntrusted', 'running', 'untrusted'];
+const linkSkippedOutcomes = ['missingCapabilities', 'readOnlyRootfs', 'readOnlyVolume', 'homeInaccessible', 'stateNotRootOwned', 'untrustedState'] as const;
 /** Capabilities root needs to manage another user's folders or to enter their home folder, by their bit in `CapEff`. */
 const linkCapabilities = { CAP_CHOWN: 0, CAP_DAC_OVERRIDE: 1, CAP_DAC_READ_SEARCH: 2, CAP_FOWNER: 3 };
 const stateOwners = ['root', 'user', 'other'] as const;
@@ -180,8 +182,11 @@ export interface IDevContainerStateLinkOptions {
 
 /**
  * Links user state folders in the home folders to the state volume. Runs as root before the server or any
- * lifecycle command starts. Folders with a mount at, above or inside them are already persisted otherwise.
- * When the container was already running, e.g., after an earlier link failed, see `keepExistingFolders`.
+ * lifecycle command starts. Each container user has their own state folder on the volume, so a change of the
+ * container user does not share state. Folders with a mount at, above or inside them are already persisted otherwise.
+ * When the container was already running, e.g., after an earlier link failed, see `keepExistingFolders`. A container
+ * linked before may have changed its folders since, e.g., after linking was skipped, so restoring the volume's state
+ * keeps a copy of them.
  */
 export function buildLinkDevContainerStateCommand(options: IDevContainerStateLinkOptions): string {
 	const { uid, gid, serverDataFolderName } = options;
@@ -191,11 +196,12 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 	if (!posix.isAbsolute(volumePath) || volumePath === '/' || !posix.isAbsolute(homeFolder) || !posix.isAbsolute(userHomeFolder) || !/^\d+$/.test(uid) || !/^\d+$/.test(gid) || !isFolderName(serverDataFolderName)) {
 		throw new Error('Invalid Dev Container state folder or user');
 	}
-	const link = (folder: string) => {
+	const withParents = (command: string, folder: string) => {
 		const segments = folder.split('/');
 		const parents = segments.slice(1).map((_, i) => segments.slice(0, i + 1).join('/'));
-		return `link_state ${[folder, ...parents].map(shellQuote).join(' ')}`;
+		return `${command} ${[folder, ...parents].map(shellQuote).join(' ')}`;
 	};
+	const link = (folder: string) => withParents('link_state', folder);
 	const serverLinks = [...new Set([serverDataFolderName, ...knownServerDataFolderNames])].flatMap(name => {
 		const links = serverStateFolders.map(folder => link(`${name}/${folder}`));
 		return name === serverDataFolderName ? links : [
@@ -205,6 +211,7 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 			'fi',
 		];
 	});
+	const serverFolders = [...new Set([serverDataFolderName, ...knownServerDataFolderNames])].flatMap(name => serverStateFolders.map(folder => `${name}/${folder}`));
 	return [
 		'set -eu',
 		'umask 022',
@@ -244,18 +251,66 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		`case "$owner" in 0:*) ;; *) need_cap ${linkCapabilities.CAP_DAC_OVERRIDE} CAP_DAC_OVERRIDE ;; esac`,
 		'if [ -n "$missing" ]; then progress skipped:missingCapabilities; echo "Not persisting user state: the container lacks$missing" >&2; exit 0; fi',
 		'progress step:rootfs',
+		// Whether the mount holding the physical path is read-only, either the mount or its whole file system, e.g., after
+		// errors made the kernel remount it read-only. The super block's options are the last field. Walks down from the root
+		// mount like path lookup: of a mount's child mounts holding the path, the one closest to the root is crossed first and
+		// hides the others, which were mounted before it. Mounts on the same folder stack as children of each other.
+		// Mountinfo escapes whitespace and backslashes, which such paths do not normally contain, so these count as writable.
+		'read_only() {',
+		'  test -r /proc/self/mountinfo || return 1',
+		'  case "$1" in *[[:space:]\\\\]*) return 1 ;; esac',
+		'  ro_ids=" "',
+		'  while read -r mount_id rest; do ro_ids="$ro_ids$mount_id "; done < /proc/self/mountinfo',
+		'  ro_mount=',
+		'  ro_options=',
+		'  while :; do',
+		'    ro_next=',
+		'    while read -r mount_id parent_id device root mount_point mount_options rest; do',
+		'      if [ -n "$ro_mount" ]; then [ "$parent_id" = "$ro_mount" ] && [ "$mount_id" != "$ro_mount" ] || continue',
+		'      else case "$ro_ids" in *" $parent_id "*) [ "$parent_id" = "$mount_id" ] || continue ;; esac; fi',
+		'      case "$1" in "$mount_point"|"${mount_point%/}"/*) ;; *) continue ;; esac',
+		'      if [ -z "$ro_next" ] || [ ${#mount_point} -le $ro_length ]; then ro_next=$mount_id; ro_length=${#mount_point}; ro_next_options="$mount_options,${rest##* }"; fi',
+		'    done < /proc/self/mountinfo',
+		'    [ -n "$ro_next" ] || break',
+		'    ro_mount=$ro_next',
+		'    ro_options=$ro_next_options',
+		'  done',
+		'  case ",$ro_options," in *,ro,*) return 0 ;; *) return 1 ;; esac',
+		'}',
 		// The state link is in the root folder.
-		'if [ -r /proc/self/mountinfo ]; then',
-		'  root_options=',
-		'  while read -r mount_id parent_id device root mount_point mount_options rest; do',
-		'    if [ "$mount_point" = / ]; then root_options=$mount_options; fi',
-		'  done < /proc/self/mountinfo',
-		'  case ",$root_options," in *,ro,*) progress skipped:readOnlyRootfs; echo "Not persisting user state: the root file system is read-only" >&2; exit 0 ;; esac',
-		'fi',
+		'if read_only /; then progress skipped:readOnlyRootfs; echo "Not persisting user state: the root file system is read-only" >&2; exit 0; fi',
+		// Marked before anything can skip linking, see the restore below. `mkdir` does not follow a symlink.
+		`connected=${shellQuote(devContainerConnectedPath)}`,
+		'connected_before=',
+		'if [ -e "$connected" ] || [ -L "$connected" ]; then connected_before=1; else mkdir "$connected" 2>/dev/null || :; fi',
+		// Links of the earlier layout point to the state folder itself, see `migrate_state`.
+		'is_state_link() { [ -L "$1" ] && case "$(readlink "$1")" in "$link_path/$user_uid/$2"|"$link_path/$2") true ;; *) false ;; esac; }',
+		// Removes the container user's earlier links to state they cannot trust or use, so their folders start fresh. Leaves
+		// the state and the link to it, which other users' links may use. A copy of the fresh folders is kept when the state is
+		// restored. Removes only links in folders the container user owns, which they could remove themselves, and works inside
+		// the folder it entered, so the container, which may be running, cannot redirect the removal.
+		'unlink_folder() (',
+		'  cd -P "$1/$(dirname "$2")" 2>/dev/null || exit 0',
+		'  name=${2##*/}',
+		'  if [ "$(stat -c %u .)" = "$user_uid" ] && is_state_link "$name" "$2"; then',
+		'    rm -f "$name" || exit',
+		'    echo "No longer persisting ~/$2" >&2',
+		'  fi',
+		')',
+		'unlink_state() {',
+		`  for rel in ${serverFolders.map(shellQuote).join(' ')}; do unlink_folder "$home" "$rel"; done`,
+		`  for rel in ${homeStateFolders.map(shellQuote).join(' ')}; do unlink_folder "$user_home" "$rel"; done`,
+		'}',
 		'progress step:volume',
 		'test ! -L "$volume"',
 		'test -d "$volume"',
 		'volume_real=$(cd -P "$volume" && pwd -P)',
+		// Checked before changing anything on the volume. Earlier links would leave the user's folders unwritable. Removing them
+		// fails where the home folder is read-only too, e.g., when the volume and the container share a file system.
+		'if read_only "$volume_real"; then progress skipped:readOnlyVolume; echo "Not persisting user state: $volume is read-only" >&2; unlink_state || :; exit 0; fi',
+		// Checked before changing the state folder, e.g., moving the earlier layout's folders.
+		'progress step:statePath',
+		'if [ -e "$link_path" ] && [ ! -L "$link_path" ]; then echo "$link_path exists and is not a symlink" >&2; exit 1; fi',
 		'progress step:stateFolder',
 		'test ! -L "$state"',
 		'test -d "$state" || mkdir "$state" || test -d "$state"',
@@ -263,7 +318,8 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		// replace the state folder at any time. Works inside the state folder after checking that it is on the volume and owned
 		// by root, so a later replacement does not affect this script.
 		'cd -P "$state"',
-		`if [ "$(pwd -P)" != "$volume_real/"${shellQuote(stateFolderName)} ]; then echo "$state is not a folder on the volume" >&2; exit 1; fi`,
+		`state_real="$volume_real/"${shellQuote(stateFolderName)}`,
+		'if [ "$(pwd -P)" != "$state_real" ]; then echo "$state is not a folder on the volume" >&2; exit 1; fi',
 		'owner_kind() { case "$1" in 0) echo root ;; "$user_uid") echo user ;; *) echo other ;; esac; }',
 		'state_uid=$(stat -c %u .)',
 		'progress "stateOwner:$(owner_kind "$state_uid")"',
@@ -272,31 +328,147 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		'progress "volumeOwner:$(owner_kind "$volume_uid")"',
 		// E.g., after a `chown -R` of the volume in a lifecycle command. Taking ownership again would not make the folders and
 		// symlinks the user could add meanwhile safe for this script to work in.
-		'if [ "$state_uid" != 0 ]; then',
+		// The container user's state folder, see below.
+		'user_state="$state/$user_uid"',
+		// A folder only root and the container user can change.
+		'private_folder() { [ "$(owner_kind "$(stat -c %u "$1")")" != other ] && case "$(stat -c %A "$1")" in d????-??-?*) true ;; *) false ;; esac; }',
+		'not_root_owned() {',
 		'  progress skipped:stateNotRootOwned',
-		'  echo "Not persisting user state: $state is not owned by root. To keep it, give it and its contents back to root (chown -R root:root) if you trust them, or remove it to start fresh" >&2',
+		'  echo "Not persisting user state: $1 is not owned by root. To keep it, give it and its contents back to root (chown -R root:root) if you trust them, or remove it to start fresh" >&2',
+		// A user other than root keeps using state that no other user can change or replace.
+		'  if [ "$user_uid" = 0 ] || [ "$(owner_kind "$volume_uid")" = other ] || ! private_folder . || { { [ -e "./$user_uid" ] || [ -L "./$user_uid" ]; } && ! private_folder "./$user_uid"; }; then unlink_state; fi',
 		'  exit 0',
-		'fi',
+		'}',
+		'if [ "$state_uid" != 0 ]; then not_root_owned "$state"; fi',
+		'is_other() { [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; }',
+		// E.g., a symlink another user planted while they could change the state folder. Links through it would use their state.
+		'user_state_other() {',
+		'  progress skipped:untrustedState; echo "Not persisting user state: $user_state is not a folder" >&2; unlink_state; exit 0',
+		'}',
+		'check_user_state() {',
+		'  if is_other "./$user_uid"; then user_state_other; fi',
+		'  if [ -d "./$user_uid" ]; then',
+		'    user_state_uid=$(stat -c %u "./$user_uid")',
+		'    if [ "$user_state_uid" != 0 ]; then progress "stateOwner:$(owner_kind "$user_state_uid")"; not_root_owned "$user_state"; fi',
+		'  fi',
+		'}',
+		'check_user_state',
 		'root_only() { case "$(stat -c %u:%A "$1")" in 0:d????-??-?*) return 0 ;; *) return 1 ;; esac; }',
 		// A root user's state must neither come from nor be replaceable by another user, e.g., hooks in ~/.copilot run as root.
 		'if [ "$user_uid" = 0 ]; then',
-		'  if ! root_only . || ! root_only ..; then',
-		'    progress skipped:untrustedState; echo "Not persisting user state: a user other than root can write to $state or $volume" >&2; exit 0',
+		'  if ! root_only . || ! root_only .. || { [ -d ./0 ] && ! root_only ./0; }; then',
+		'    progress skipped:untrustedState; echo "Not persisting user state: a user other than root can write to $user_state, $state or $volume" >&2; unlink_state; exit 0',
 		'  fi',
 		// Another user could replace the state folder with their own.
 		'elif [ "$(owner_kind "$volume_uid")" = other ]; then',
-		'  progress skipped:untrustedState; echo "Not persisting user state: another user owns $volume" >&2; exit 0',
+		'  progress skipped:untrustedState; echo "Not persisting user state: another user owns $volume" >&2; unlink_state; exit 0',
 		'fi',
-		// Moved folders are no longer protected by the home folder's permissions, so only the user's group may enter. Root
-		// owns the state folder and the parents of moved folders, so the user cannot plant symlinks for this script to follow.
-		'chown -h "$state_owner" .',
-		'chmod 750 .',
+		// Only root may change the state folder while moving the earlier layout's folders, see `migrate_state`.
+		'chmod go-w .',
 		// Serializes links, e.g., from two windows opening the container, so a folder being moved is not taken for restored state.
 		'locked=',
 		'if command -v flock >/dev/null 2>&1; then exec 9<.; flock 9; locked=1; fi',
-		`test -e .layout || test -L .layout || printf '%s\\n' ${shellQuote(stateLayoutVersion)} > .layout`,
-		'progress step:statePath',
-		'if [ -e "$link_path" ] && [ ! -L "$link_path" ]; then echo "$link_path exists and is not a symlink" >&2; exit 1; fi',
+		// Checked again, now that only root can change the state folder, so another user cannot have replaced it meanwhile.
+		'check_user_state',
+		'progress step:migrate',
+		// The state folder of the user with the given uid and group. Only root may change it, so the folders moved into it stay
+		// in place.
+		'user_folder() {',
+		'  if is_other "./$1"; then return 1; fi',
+		'  if [ ! -d "./$1" ]; then',
+		'    mkdir "./$1" || return 1',
+		'    if ! chown -h "0:$2" "./$1" || ! chmod 750 "./$1"; then rmdir "./$1"; return 1; fi',
+		'  fi',
+		'  root_only "./$1"',
+		'}',
+		// The earlier layout kept all users' folders in the state folder itself, which only the group of the user who linked
+		// last could enter. Moves them, and copies of them, to the state folder of the user who owns them. Keeps a copy where
+		// that user has state for the folder already, e.g., when a client with the earlier layout linked it again. Only renames,
+		// in folders only root can change, so a running container cannot redirect them, and never follows a symlink. While the
+		// container runs, moves only the container user's folders, whose links are updated below. Another user's links would
+		// no longer reach their folders, so only that user may enter them meanwhile. Folders left behind are found below.
+		'migrate_state() {',
+		'  rel=$1',
+		'  shift',
+		'  for parent in "$@"; do',
+		'    if [ -L "./$parent" ] || [ ! -d "./$parent" ]; then return 0; fi',
+		'    if ! root_only "./$parent"; then echo "Not moving $state/$rel: a user other than root can change $state/$parent" >&2; return 0; fi',
+		'  done',
+		'  for entry in "./$rel" "./$rel".deferred.* "./$rel".moving.*; do',
+		'    if [ -L "$entry" ] || [ ! -d "$entry" ]; then continue; fi',
+		'    entry_uid=$(stat -c %u "$entry")',
+		// A root user's state must not be changeable by another user, see above, who may still have it open. Checked first,
+		// so taking away other users' access below does not make it look like root's own.
+		'    if [ "$entry_uid" = 0 ] && ! root_only "$entry"; then echo "Not moving $state/${entry#./}: a user other than root can change it" >&2; continue; fi',
+		'    if [ -n "$keep_existing" ] && [ "$entry_uid" != "$user_uid" ]; then',
+		'      echo "Not moving $state/${entry#./} while the container is running: another user may be using it" >&2',
+		'      chmod go-rwx "$entry" || :',
+		'      continue',
+		'    fi',
+		'    if ! user_folder "$entry_uid" "$(stat -c %g "$entry")"; then echo "Not moving $state/${entry#./}: $state/$entry_uid is not a folder only root can change" >&2; continue; fi',
+		'    for parent in "$@"; do',
+		'      if is_other "./$entry_uid/$parent" || { [ -d "./$entry_uid/$parent" ] && ! root_only "./$entry_uid/$parent"; }; then continue 2; fi',
+		'      test -d "./$entry_uid/$parent" || mkdir "./$entry_uid/$parent"',
+		'    done',
+		'    to="./$entry_uid/${entry#./}"',
+		'    if [ -e "$to" ] || [ -L "$to" ]; then to=$(mktemp -d "./$entry_uid/$rel.deferred.XXXXXX"); rmdir "$to"; fi',
+		// E.g., root without CAP_DAC_OVERRIDE cannot move another user's folder.
+		'    if ! mv "$entry" "$to"; then continue; fi',
+		// The folder restored from the user's state folder replaces the home folder the marker kept, also when the moved
+		// folder became a copy next to it.
+		'    if [ "$entry" = "./$rel" ] && [ -f "./$rel.deferred" ] && [ ! -L "./$rel.deferred" ] && [ ! -e "./$entry_uid/$rel.deferred" ] && [ ! -L "./$entry_uid/$rel.deferred" ]; then mv "./$rel.deferred" "./$entry_uid/$rel.deferred"; fi',
+		'    echo "Moved $state/${entry#./} to $state/${to#./}" >&2',
+		'  done',
+		// Keeps the marker of a folder that was not moved.
+		'  if [ ! -e "./$rel" ] && [ ! -L "./$rel" ] && [ -f "./$rel.deferred" ] && [ ! -L "./$rel.deferred" ]; then rm -f "./$rel.deferred"; fi',
+		'  parent=$rel',
+		'  while [ "${parent%/*}" != "$parent" ]; do parent=${parent%/*}; rmdir "./$parent" 2>/dev/null || break; done',
+		'}',
+		// A mount would make `mv` copy and remove the folders instead. Mountinfo escapes whitespace and backslashes, which
+		// the volume's folders do not normally contain, so such a path counts as mounted.
+		'state_mounted() {',
+		'  test -r /proc/self/mountinfo || return 0',
+		'  case "$state_real" in *[[:space:]\\\\]*) return 0 ;; esac',
+		'  while read -r mount_id parent_id device root mount_point rest; do',
+		'    case "$mount_point" in "$state_real"|"$state_real"/*) return 0 ;; esac',
+		'  done < /proc/self/mountinfo',
+		'  return 1',
+		'}',
+		'if state_mounted; then',
+		'  echo "Not moving the earlier layout\'s folders: a folder is mounted at or inside $state" >&2',
+		'else',
+		...[...serverFolders, ...homeStateFolders].map(folder => `  ${withParents('migrate_state', folder)}`),
+		'fi',
+		// Anything other users can access in the state folder, other than users' state folders, symlinks, the layout file and
+		// markers, which are empty. E.g., the earlier layout's folders that were not moved or that this script does not know,
+		// which only the state folder's permissions protected.
+		'legacy_left() {',
+		'  for entry in ./* ./.[!.]* ./..?*; do',
+		'    if [ -L "$entry" ] || [ ! -e "$entry" ] || { [ "$entry" = ./.layout ] && [ -f "$entry" ]; } || { [ -f "$entry" ] && [ ! -s "$entry" ]; }; then continue; fi',
+		'    case "${entry#./}" in *[!0-9]*) ;; *) if [ -d "$entry" ]; then continue; fi ;; esac',
+		'    case "$(stat -c %A "$entry" 2>/dev/null)" in ????------) ;; *) return 0 ;; esac',
+		'  done',
+		'  return 1',
+		'}',
+		// Other users can pass through to their own state folder, unless that exposes what the earlier layout's permissions
+		// protected.
+		'if legacy_left; then',
+		'  echo "Not letting other users enter $state yet: some of the earlier layout\'s folders are still in it" >&2',
+		'  chown -h "$state_owner" .',
+		'  chmod 750 .',
+		'else',
+		'  chown -h 0:0 .',
+		'  chmod 711 .',
+		'fi',
+		`if [ ! -L .layout ] && { [ ! -e .layout ] || [ -f .layout ]; } && [ "$(cat .layout 2>/dev/null)" != ${shellQuote(stateLayoutVersion)} ]; then printf '%s\\n' ${shellQuote(stateLayoutVersion)} > .layout; fi`,
+		// Moved folders are no longer protected by the home folder's permissions, so only the user's group may enter. Root
+		// owns the user's state folder and the parents of moved folders, so the user cannot plant symlinks for this script to
+		// follow. Works inside it, like the state folder above.
+		'test -d "./$user_uid" || mkdir "./$user_uid" || test -d "./$user_uid"',
+		'chown -h "$state_owner" "./$user_uid"',
+		'chmod 750 "./$user_uid"',
+		'cd -P "./$user_uid"',
+		'if [ "$(pwd -P)" != "$state_real/$user_uid" ]; then echo "$user_state is not a folder on the volume" >&2; exit 1; fi',
 		'progress step:stateLink',
 		'ln -sfnT "$state" "$link_path"',
 		'progress step:home',
@@ -304,16 +476,29 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		'  home_prefix=${1%/}',
 		'  home_found=',
 		'  home_inaccessible=',
+		'  home_untrusted=',
 		'  if [ -d "$1" ]; then',
 		'    if home_real=$(cd "$1" 2>/dev/null && pwd -P); then',
 		'      home_real=${home_real%/}',
 		'      home_found=1',
+		'      if home_trusted; then home_prefix=$home_real; else home_untrusted=1; fi',
 		'    else',
 		'      home_inaccessible=1',
 		'    fi',
 		'  else',
 		'    check_home_access "$1"',
 		'  fi',
+		'}',
+		// A home folder another user can replace, e.g., with a symlink to root's home folder, would make root move and link
+		// another user's folders for the container user. The container user must own the home folder, and only root may change
+		// its parents. The script then works with this physical path.
+		'home_trusted() {',
+		'  [ "$(stat -c %u "${home_real:-/}")" = "$user_uid" ] || return 1',
+		'  home_parent=$home_real',
+		'  while [ -n "$home_parent" ]; do',
+		'    home_parent=${home_parent%/*}',
+		'    root_only "${home_parent:-/}" || return 1',
+		'  done',
 		'}',
 		// The home folder or a symlink's target may exist below a folder that root cannot enter. Only reads, never writes.
 		'check_home_access() {',
@@ -355,7 +540,6 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		'EOF',
 		'  return 1',
 		'}',
-		'is_other() { [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; }',
 		'skip() { progress "skip:$1"; echo "Not persisting ~/$rel: $2" >&2; }',
 		// Copying the user's files with their permissions changes files root does not own. Checked before replacing anything.
 		'need_fowner() {',
@@ -376,36 +560,67 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		'  fi',
 		'  { find "$@" -print 2>&1 || echo failed; } | { read -r line; }',
 		'}',
+		// Replaces an earlier link in one rename, so the container, which may be running, cannot create the folder in between,
+		// e.g., the Copilot CLI writing ~/.copilot. Renaming a symlink does not replace a folder, and `-T` keeps `mv` from
+		// moving it into one. BusyBox before 1.34 has no `mv -T`, so the earlier link is removed first there.
+		'link_folder() {',
+		'  if [ -z "$earlier_link" ]; then ln -sT "$target" "$src"; return; fi',
+		'  link_tmp="$src.linking.$$"',
+		'  if [ -L "$link_tmp" ]; then rm -f "$link_tmp"; fi',
+		'  if ln -sT "$target" "$link_tmp" 2>/dev/null; then',
+		'    if mv -fT "$link_tmp" "$src" 2>/dev/null; then return 0; fi',
+		'    rm -f "$link_tmp"',
+		'  fi',
+		'  if [ "$(readlink "$src")" = "$link_path/$rel" ]; then rm -f "$src"; fi',
+		'  ln -sT "$target" "$src"',
+		'}',
 		'link_state() {',
 		'  rel=$1',
 		'  shift',
 		'  src="$home_prefix/$rel"',
-		// Relative to the state folder, see above.
+		// Relative to the user's state folder, see above.
 		'  dst="./$rel"',
-		'  target="$link_path/$rel"',
+		'  target="$link_path/$user_uid/$rel"',
 		'  if [ -z "$home_found" ]; then',
 		'    if [ -n "$home_inaccessible" ]; then skip home "home folder $home_prefix is not accessible"; else skip home "home folder $home_prefix not found"; fi',
 		'    return 0',
 		'  fi',
+		'  if [ -n "$home_untrusted" ]; then skip homeUntrusted "home folder $home_prefix is not owned by the container user, or a user other than root can replace it"; return 0; fi',
 		'  for parent in "$@"; do',
 		'    if is_other "$home_prefix/$parent" || is_other "./$parent"; then skip parent "~/$parent is not a folder"; return 0; fi',
 		// Like the state folder, only root may change the folders this script works in. Checked top-down, so a checked folder
 		// cannot be replaced.
 		'    if [ -d "./$parent" ] && ! root_only "./$parent"; then',
 		// The link would keep using the folder. Root writes no marker, see below, into a folder other users can change.
-		'      if [ -L "$src" ] && [ "$(readlink "$src")" = "$target" ]; then rm -f "$src"; fi',
-		'      skip untrusted "a user other than root can change $state/$parent"; return 0',
+		'      if is_state_link "$src" "$rel"; then rm -f "$src"; fi',
+		'      skip untrusted "a user other than root can change $user_state/$parent"; return 0',
 		'    fi',
 		'  done',
 		'  if has_mount "$home_real/$rel"; then skip mounted "it is already mounted"; return 0; fi',
+		'  earlier_link=',
 		'  if [ -L "$src" ]; then',
-		'    if [ "$(readlink "$src")" != "$target" ]; then skip symlink "it is a symlink"; return 0; fi',
+		'    case "$(readlink "$src")" in',
+		'      "$target") ;;',
+		// Replaced below. Removed if the earlier layout's folder was not moved, see `migrate_state`, because other users can
+		// now enter the state folder and may be able to change the folder there.
+		'      "$link_path/$rel")',
+		'        if [ -e "../$rel" ] || [ -L "../$rel" ]; then',
+		'          rm -f "$src"',
+		'          skip notMoved "$state/$rel was not moved to $user_state"; return 0',
+		'        fi',
+		'        earlier_link=1 ;;',
+		'      *) skip symlink "it is a symlink"; return 0 ;;',
+		'    esac',
 		'  elif [ -e "$src" ] && [ ! -d "$src" ]; then',
 		'    skip file "it is not a folder"; return 0',
 		'  fi',
-		'  if is_other "$dst"; then skip state "$state/$rel is not a folder"; return 0; fi',
+		'  if is_other "$dst"; then',
+		// The link would use whatever replaced the folder.
+		'    if is_state_link "$src" "$rel"; then rm -f "$src"; fi',
+		'    skip state "$user_state/$rel is not a folder"; return 0',
+		'  fi',
 		// Restoring the volume's state would remove the folder without keeping a copy of it, or fail after removing it.
-		'  if [ -L "$dst.deferred" ] || { [ -e "$dst.deferred" ] && [ ! -f "$dst.deferred" ]; }; then skip state "$state/$rel.deferred is not a file"; return 0; fi',
+		'  if [ -L "$dst.deferred" ] || { [ -e "$dst.deferred" ] && [ ! -f "$dst.deferred" ]; }; then skip state "$user_state/$rel.deferred is not a file"; return 0; fi',
 		// Moving or replacing a folder that is in use would lose the changes made to it meanwhile. The marker keeps a copy of
 		// these changes when the volume's state replaces the folder later, see below. Recorded before checking the volume's
 		// state, which may become eligible later.
@@ -413,14 +628,15 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		'    if [ -d "$dst" ]; then : > "$dst.deferred"; fi',
 		'    skip running "it exists and the container was already running"; return 0',
 		'  fi',
-		// Also for an earlier link once another container user took the folder over, which changes its owner, see below. Only
-		// then does connecting again check every file.
-		'  if [ -d "$dst" ] && { [ ! -L "$src" ] || [ "$(stat -c %u:%g "$dst")" != "$owner" ]; } && untrusted_files "$dst"; then',
+		// Also for an earlier link once another container user took the folder over, which changes its owner, see below, and
+		// for a link of the earlier layout, whose folder other users may have changed. Only then does connecting again check
+		// every file.
+		'  if [ -d "$dst" ] && { [ -n "$earlier_link" ] || [ ! -L "$src" ] || [ "$(stat -c %u:%g "$dst")" != "$owner" ]; } && untrusted_files "$dst"; then',
 		// The container's folder stays in use, see above, as does one the user creates meanwhile. The link would keep using
 		// the volume's folder.
 		'    if [ -L "$src" ]; then rm -f "$src"; fi',
 		'    : > "$dst.deferred"',
-		'    skip untrusted "a user other than root or the container user owns or can change files in $state/$rel"; return 0',
+		'    skip untrusted "a user other than root or the container user owns or can change files in $user_state/$rel"; return 0',
 		'  fi',
 		'  for parent in "$@"; do',
 		'    if [ ! -d "$home_prefix/$parent" ]; then',
@@ -433,15 +649,16 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		'  if [ ! -L "$src" ]; then',
 		'    if [ -d "$dst" ]; then',
 		'      result=restored',
-		// Like a volume mount, existing state hides the container's own folder. A folder kept while the container was running
-		// may have changed meanwhile, so a copy of it stays on the volume.
+		// Like a volume mount, existing state hides the container's own folder. Unless the container is new, its folder may
+		// have changed, e.g., while it was kept because the container was running, so a copy of it stays on the volume. Older
+		// versions of this script mark only kept folders.
 		'      if [ -d "$src" ]; then',
-		'        if [ -e "$dst.deferred" ]; then',
+		'        if [ -n "$connected_before" ] || [ -e "$dst.deferred" ]; then',
 		'          need_fowner',
 		// A new folder, because the user owns earlier copies and could plant symlinks in them.
 		'          copy=$(mktemp -d "$dst.deferred.XXXXXX")',
 		'          cp -a "$src/." "$copy"',
-		'          echo "Keeping the previous ~/$rel in $state/${copy#./}" >&2',
+		'          echo "Keeping the previous ~/$rel in $user_state/${copy#./}" >&2',
 		'        fi',
 		'        rm -rf "$src"',
 		'      fi',
@@ -462,9 +679,9 @@ export function buildLinkDevContainerStateCommand(options: IDevContainerStateLin
 		'  test -d "$dst" || mkdir "$dst" || test -d "$dst"',
 		// The folder itself first, unlike GNU `chown -R`, so an interrupted change still shows in its owner.
 		'  if [ "$(stat -c %u:%g "$dst")" != "$owner" ]; then chown -h "$owner" "$dst"; chown -R "$owner" "$dst"; fi',
-		'  if [ ! -L "$src" ]; then',
-		'    ln -sT "$target" "$src" || test "$(readlink "$src")" = "$target"',
-		'    echo "Persisting ~/$rel in $state/$rel" >&2',
+		'  if [ -n "$earlier_link" ] || [ ! -L "$src" ]; then',
+		'    link_folder || test "$(readlink "$src")" = "$target"',
+		'    echo "Persisting ~/$rel in $user_state/$rel" >&2',
 		'  fi',
 		'  progress "folder:$result"',
 		'}',
@@ -588,10 +805,12 @@ export function getDevContainerStateLinkSkippedMessage(progress: IDevContainerSt
 			return `root lacks capabilities it needs for the container user's folders (${(progress.missingCapabilities ?? []).join(', ')}), e.g., because of cap_drop`;
 		case 'readOnlyRootfs':
 			return 'the container\'s root file system is read-only';
+		case 'readOnlyVolume':
+			return 'the volume is read-only';
 		case 'homeInaccessible':
 			return 'root cannot access the home folder';
 		case 'stateNotRootOwned':
-			return `the volume's ${stateFolderName} folder is not owned by root, e.g., after a lifecycle command ran \`chown -R\` on the volume. To keep its state, give it and its contents back to root if you trust them, or remove it to start fresh`;
+			return `the volume's ${stateFolderName} folder, or the container user's folder in it, is not owned by root, e.g., after a lifecycle command ran \`chown -R\` on the volume. To keep its state, give it and its contents back to root if you trust them, or remove it to start fresh`;
 		case 'untrustedState':
 			return 'another user can change the state folder or the volume\'s root folder';
 		default:
@@ -765,38 +984,99 @@ export function isDevContainerDuplicateMountError(errorText: string, target: str
 }
 
 /**
- * Cause of a `devcontainer up` failure that the failed command doesn't identify, e.g., a mount error of `docker run`
- * or a configuration error without a failed command. Reported instead of the error message.
+ * Cause of a `devcontainer up` failure, reported instead of the CLI's error, which can contain local values. The error
+ * message only shows the CLI's command line, not the command that failed or its output.
  */
-export type DevContainerUpErrorCause = 'duplicateMount' | 'volume' | 'mount' | 'daemon' | 'config' | 'lifecycle' | 'feature' | 'other';
+export type DevContainerUpErrorCause = 'duplicateMount' | 'volume' | 'mount' | 'daemon' | 'config' | 'lifecycle' | 'feature'
+	| 'disk' | 'memory' | 'credentials' | 'network' | 'registry' | 'platform' | 'gpu' | 'port' | 'nameConflict' | 'runtime'
+	| 'noContainer' | 'build' | 'compose' | 'noResult' | 'other';
+
+/** Which configuration error a `devcontainer up` failure with the cause `config` is, see `getDevContainerUpConfigErrorCause`. */
+export type DevContainerUpConfigErrorCause = 'configNotFound' | 'configInvalid' | 'noConfig' | 'composeNoWorkspace' | 'dockerfileNotFound'
+	| 'serviceNotFound' | 'composeConfig' | 'noImage' | 'buildKit' | 'secrets' | 'envVarName';
 
 const upErrorLifecyclePattern = /\b(?:initialize|onCreate|updateContent|postCreate|postStart|postAttach)Command\b.*\bfailed\.$/;
-const upErrorConfigPattern = /^(?:Dev container config \(.*\) (?:not found|is missing one of|must contain a JSON object literal)|No dev container config and no workspace found|A Dev Container using Docker Compose requires a workspace folder|Dockerfile \(.*\) not found|Service '.*' configured in devcontainer\.json not found|An error occurred retrieving the Docker Compose configuration|No image information specified|--platform or --push require BuildKit|Failed to read\/parse secrets)|can not be resolved because no environment variable name is given/m;
+const upErrorConfigPatterns: [DevContainerUpConfigErrorCause, RegExp][] = [
+	['configNotFound', /^Dev container config \(.*\) not found/m],
+	['configInvalid', /^Dev container config \(.*\) (?:is missing one of|must contain a JSON object literal)/m],
+	['noConfig', /^No dev container config and no workspace found/m],
+	['composeNoWorkspace', /^A Dev Container using Docker Compose requires a workspace folder/m],
+	['dockerfileNotFound', /^Dockerfile \(.*\) not found/m],
+	['serviceNotFound', /^Service '.*' configured in devcontainer\.json not found/m],
+	['composeConfig', /^An error occurred retrieving the Docker Compose configuration/m],
+	['noImage', /^No image information specified/m],
+	['buildKit', /^--platform or --push require BuildKit/m],
+	['secrets', /^Failed to read\/parse secrets/m],
+	['envVarName', /can not be resolved because no environment variable name is given/m],
+];
 const upErrorTextPatterns: [DevContainerUpErrorCause, RegExp][] = [
 	['feature', /^Cannot use the '.*' Feature since it was reported to be problematic|Legacy feature '.*' not supported|Failure resolving Features|Feature '.*' (?:in 'overrideFeatureInstallOrder' )?could not be processed|Failed to download package for|Digest did not match for|Failed to compute Feature installation order|cannot be read for Feature|Feature ".*" \(.*\) failed to install!/m],
 	['duplicateMount', /Duplicate mount point|duplicate mount destination/i],
 	['daemon', /Cannot connect to the Docker daemon|Is the docker daemon running|failed to connect to the docker API|error during connect|permission denied while trying to connect to the Docker daemon|Cannot connect to Podman|unable to connect to Podman/i],
 	['volume', /invalid mount config for type "volume"|error while mounting volume|external volume .* not found|refers to undefined volume|invalid volume specification|no such volume|volume .* is in use/i],
 	['mount', /invalid mount|bind source path does not exist|error (?:while )?mounting|Mounts denied|trying to mount a directory onto a file/i],
+	['disk', /no space left on device|\bENOSPC\b|not enough space on the disk/i],
+	['memory', /\bOOMKilled\b|cannot allocate memory|out of memory|\bexit(?:ed with)? code:? 137\b/i],
+	// Docker's credential helper, e.g., one configured for Docker Desktop that is not available in WSL.
+	['credentials', /error getting credentials|error (?:storing|saving) credentials/i],
+	['network', /\bdial tcp\b|\bi\/o timeout\b|TLS handshake timeout|Client\.Timeout exceeded|connection reset by peer|\bno such host\b|proxyconnect tcp|\bx509: |tls: failed to verify certificate|unable to get local issuer certificate|self[- ]signed certificate|net\/http: request canceled|network is unreachable|Temporary failure (?:in name resolution|resolving)|Could not resolve host|\b(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b/i],
+	['platform', /exec format error|no matching manifest for|no match for platform in manifest|does not match the specified platform/i],
+	// BuildKit wraps errors such as the above in "failed to resolve source metadata".
+	['registry', /pull access denied|requested access to the resource is denied|\bunauthorized: |": (?:unauthorized|denied)\b|no basic auth credentials|manifest unknown|manifest for \S+ not found|repository does not exist|toomanyrequests|pull rate limit|failed to resolve source metadata|failed to authorize|failed to fetch (?:anonymous|oauth) token|Could not resolve image due to policy/i],
+	['gpu', /could not select device driver .* with capabilities: \[\[gpu\]\]|nvidia-container-cli: /i],
+	['port', /port is already allocated|address already in use|ports are not available|Only one usage of each socket address/i],
+	['nameConflict', /is already in use by container/i],
+	// Wraps errors such as the above.
+	['runtime', /OCI runtime (?:create|exec|start) failed|failed to create (?:shim )?task\b/i],
+];
+// Generic descriptions of steps that fail with errors such as the above.
+const upErrorDescriptionPatterns: [DevContainerUpErrorCause, RegExp][] = [
+	['noContainer', /^The expected container does not exist\./],
+	['build', /^An error occurred building the (?:image|Docker Compose images)\./],
+	['compose', /^An error occurred starting Docker Compose up\./],
 ];
 
 /**
  * Classifies a failed `devcontainer up` from the CLI's error result and output. Lifecycle and configuration errors,
- * which the CLI's description identifies, take precedence over errors in the output of the commands they run.
+ * which the CLI's description identifies, take precedence over errors in the output of the commands they run. Errors
+ * in the output take precedence over the step that failed, e.g., a network error over the image build. `noResult`
+ * reports that the CLI exited without a result, e.g., because it couldn't start, crashed or was killed.
  */
 export function getDevContainerUpErrorCause(result: { readonly description?: unknown; readonly message?: unknown } | undefined, output = ''): DevContainerUpErrorCause {
-	const description = typeof result?.description === 'string' ? result.description : '';
-	const message = typeof result?.message === 'string' ? result.message : '';
+	const { description, message } = getUpErrorResultText(result);
 	if (upErrorLifecyclePattern.test(description)) {
 		return 'lifecycle';
 	}
-	if (upErrorConfigPattern.test(`${description}\n${message}`)) {
+	if (getDevContainerUpConfigErrorCause(result)) {
 		return 'config';
 	}
 	// Command lines, including the Dev Containers extension's log of the CLI invocation, can contain arguments such as mounts.
+	// Looking up an image in its registry before pulling it and looking up registry credentials log errors that aren't fatal.
 	const text = `${description}\n${message}\n${output}`.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split(/\r?\n/)
-		.filter(line => !/^\s*(?:\[\d+ ms\]\s*)?(?:Start: |Stop \(\d+ ms\): |Running Dev Containers CLI: )/.test(line))
+		.filter(line => !/^\s*(?:\[\d+ ms\]\s*)?(?:Start: |Stop \(\d+ ms\): |Running Dev Containers CLI: |Error fetching image details: |\[httpOci\] )/.test(line))
 		.map(line => line.replace(new RegExp(`${failedCommandPattern}.*`), '$1'))
 		.join('\n');
-	return upErrorTextPatterns.find(([, pattern]) => pattern.test(text))?.[0] || 'other';
+	return upErrorTextPatterns.find(([, pattern]) => pattern.test(text))?.[0]
+		|| upErrorDescriptionPatterns.find(([, pattern]) => pattern.test(description))?.[0]
+		|| (result ? 'other' : 'noResult');
+}
+
+/**
+ * Classifies the configuration error of a failed `devcontainer up` from the CLI's error result, reported instead of the
+ * error, which can contain paths and names. Undefined unless `getDevContainerUpErrorCause` returns `config`.
+ */
+export function getDevContainerUpConfigErrorCause(result: { readonly description?: unknown; readonly message?: unknown } | undefined): DevContainerUpConfigErrorCause | undefined {
+	const { description, message } = getUpErrorResultText(result);
+	if (upErrorLifecyclePattern.test(description)) {
+		return undefined;
+	}
+	const text = `${description}\n${message}`;
+	return upErrorConfigPatterns.find(([, pattern]) => pattern.test(text))?.[0];
+}
+
+function getUpErrorResultText(result: { readonly description?: unknown; readonly message?: unknown } | undefined): { description: string; message: string } {
+	return {
+		description: typeof result?.description === 'string' ? result.description : '',
+		message: typeof result?.message === 'string' ? result.message : '',
+	};
 }

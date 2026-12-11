@@ -4,8 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
+import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
+import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
+import { Progress } from '../../../../../platform/progress/common/progress.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
-import { FinalNewLineParticipant, TrimFinalNewLinesParticipant, TrimWhitespaceParticipant } from '../../browser/saveParticipants.js';
+import { CodeActionOnSaveParticipant, FinalNewLineParticipant, TrimFinalNewLinesParticipant, TrimWhitespaceParticipant } from '../../browser/saveParticipants.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { workbenchInstantiationService, TestServiceAccessor } from '../../../../test/browser/workbenchTestServices.js';
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
@@ -39,6 +46,38 @@ suite('Save Participants', function () {
 
 	teardown(() => {
 		disposables.clear();
+	});
+
+	test('disabled code actions stay excluded from a parent action on save and focus change', async () => {
+		const model = disposables.add(instantiationService.createInstance(TextFileEditorModel, URI.file('/path/actions.txt'), 'utf8', undefined));
+		await model.resolve();
+		const config = accessor.testConfigurationService;
+		await config.setUserConfiguration('editor.codeActionsOnSave', { 'source.fixAll': 'always', 'source.fixAll.eslint': false, 'source.fixAll.stylelint': 'never' });
+		await config.setUserConfiguration('editor.codeActions.triggerOnFocusChange', true);
+		await config.setUserConfiguration('files.autoSave', 'afterDelay');
+		const features = instantiationService.invokeFunction(accessor => accessor.get(ILanguageFeaturesService));
+		const editor = upcastPartial<ICodeEditor>({ getModel: () => model.textEditorModel! });
+		const codeEditorService = upcastPartial<ICodeEditorService>({ getActiveCodeEditor: () => editor });
+		const participant = disposables.add(new CodeActionOnSaveParticipant(config, instantiationService, features, accessor.hostService, accessor.editorService, codeEditorService));
+
+		const calls: string[] = [];
+		const focusActionsDisposed = new DeferredPromise<void>();
+		let onFocusChange = false;
+		for (const name of ['eslint', 'stylelint', 'other']) {
+			disposables.add(features.codeActionProvider.register('*', {
+				providedCodeActionKinds: [`source.fixAll.${name}`],
+				provideCodeActions: () => {
+					calls.push(name);
+					return { actions: [], dispose: () => onFocusChange && focusActionsDisposed.complete() };
+				}
+			}));
+		}
+		await participant.participate(model, { reason: SaveReason.EXPLICIT }, Progress.None, CancellationToken.None);
+		const onSave = calls.splice(0).sort();
+		onFocusChange = true;
+		accessor.hostService.setFocus(false);
+		await focusActionsDisposed.p;
+		assert.deepStrictEqual({ onSave, onFocus: calls.sort() }, { onSave: ['other'], onFocus: ['other'] });
 	});
 
 	test('insert final new line', async function () {

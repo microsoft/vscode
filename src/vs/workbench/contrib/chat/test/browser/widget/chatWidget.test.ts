@@ -26,6 +26,7 @@ import { DocumentPasteEditProvider } from '../../../../../../editor/common/langu
 import { withAsyncTestCodeEditor } from '../../../../../../editor/test/browser/testCodeEditor.js';
 import { IActionWidgetService } from '../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
+import { withNextActionPredictionSteer } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostClaudeAgentEnabledSettingId, AgentHostCodexAgentEnabledSettingId } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
@@ -36,6 +37,8 @@ import { createDecorator, IInstantiationService } from '../../../../../../platfo
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../../platform/hover/test/browser/nullHoverService.js';
+import { InstantiationService } from '../../../../../../platform/instantiation/common/instantiationService.js';
+import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { ILinkDescriptor, ILinkOptions, Link } from '../../../../../../platform/opener/browser/link.js';
@@ -51,6 +54,7 @@ import { IChatAttachmentResolveService } from '../../../browser/attachments/chat
 import { IChatAttachmentChangeEvent } from '../../../browser/attachments/chatAttachmentModel.js';
 import { ChatSubmitRequestOutcome, IChatSubmitRequestHandlerService, IChatSubmitRequestResult } from '../../../browser/chatSubmitRequestHandlerService.js';
 import { IChatTipService } from '../../../browser/chatTipService.js';
+import { ChatSuggestedRequestService } from '../../../browser/sessionObserver/chatSuggestedRequestService.js';
 import { ChatUserInteraction, ChatUserInteractionTimingResult, IChatUserInteractionOptions } from '../../../browser/chatUserInteractionTelemetry.js';
 import { ILanguageModelsService } from '../../../common/languageModels.js';
 import { acceptAndAwaitSentRequest, ChatWidget, computeChatSessionStateIndicatorState, getImmediateSilentSlashCommandPart, IChatWidgetRequestAcceptedEvent, layoutChatWidgetForInputHeight, saveAllBeforeChatSend, shouldShowChatTip, shouldShowChatWelcome, shouldUnlockChatPetQueueOrSteeringMessage, shouldUnlockChatPetRequestRevision } from '../../../browser/widget/chatWidget.js';
@@ -61,7 +65,7 @@ import { ChatRequestVariableSet, ChatSessionReferenceVariableId } from '../../..
 import { ChatOpenDiagnosticsService } from '../../../common/chatOpenDiagnosticsService.js';
 import { clearChatMarks } from '../../../common/chatPerf.js';
 import { CloudSandboxSessionTrace } from '../../../common/cloudSandboxSessionTrace.js';
-import { ChatRequestQueueKind, ChatSendResult, ChatSendResultSent, IChatQuestionCarousel, IChatSendRequestData, IChatSendRequestOptions, IChatService } from '../../../common/chatService/chatService.js';
+import { ChatRequestQueueKind, ChatSendResult, ChatSendResultSent, IChatSendRequestData, IChatSendRequestOptions, IChatService } from '../../../common/chatService/chatService.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel } from '../../../common/constants.js';
 import { IChatMode } from '../../../common/chatModes.js';
 import { ICustomizationHarnessService } from '../../../common/customizationHarnessService.js';
@@ -78,7 +82,7 @@ import { PromptFileParser } from '../../../common/promptSyntax/promptFileParser.
 import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
 import { ChatDynamicVariableModel } from '../../../browser/attachments/chatDynamicVariables.js';
 import { ChatRequestParser } from '../../../common/requestParser/chatRequestParser.js';
-import { ToolAndToolSetEnablementMap, ToolDataSource } from '../../../common/tools/languageModelToolsService.js';
+import { ToolAndToolSetEnablementMap } from '../../../common/tools/languageModelToolsService.js';
 import { observePromptTimelineHostWidth } from '../../../browser/promptTimeline/promptTimelineWidgetContrib.js';
 import { ChatContentMarkdownRenderer } from '../../../browser/widget/chatContentMarkdownRenderer.js';
 import { CHAT_READ_ONLY_BANNER_HEIGHT, ChatReadOnlyBanner, IChatReadOnlyBannerContent } from '../../../browser/widget/chatReadOnlyBanner.js';
@@ -909,6 +913,52 @@ suite('ChatWidget', () => {
 		};
 	}
 
+	test('shows a request once the chat has it and a page of older history that was read for it has loaded, and holds auto-scroll until then', async () => {
+		const log: string[] = [];
+		const items = [upcastPartial<IChatRequestViewModel>({ id: 'turn-3', message: undefined })];
+		const cursor = observableValue<string | undefined>('cursor', 'page-2');
+		let listed = new Set<object>(items);
+		let holds = 0;
+		const viewModel = upcastPartial<ChatViewModel>({
+			getItems: () => items,
+			model: upcastPartial<IChatModel>({
+				olderHistoryCursor: cursor,
+				loadOlderHistory: async () => {
+					const page = cursor.get();
+					log.push(`load ${page}, holds ${holds}`);
+					items.unshift(upcastPartial<IChatRequestViewModel>({ id: page === 'page-2' ? 'turn-2' : 'turn-1', message: undefined }));
+					// A page arrives in steps, and the transcript refreshes after each.
+					batchHandler.revealPendingRequest();
+					cursor.set(page === 'page-2' ? 'page-1' : undefined, undefined);
+					log.push(`loaded ${page}`);
+				},
+			}),
+		});
+		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
+			_viewModel: viewModel,
+			_visible: observableValue('visible', true),
+			_requestReveal: store.add(new MutableDisposable()),
+			_revealedRequestAutoScrollHold: store.add(new MutableDisposable()),
+			logService: new NullLogService(),
+			listWidget: {
+				hasElement: (item: object) => listed.has(item),
+				refresh: () => { listed = new Set(items); log.push('refresh'); },
+				reveal: (item: IChatRequestViewModel, relativeTop: number) => log.push(`reveal ${item.id} at ${relativeTop}, holds ${holds}`),
+				acquireAutoScrollHold: () => { holds++; return toDisposable(() => holds--); },
+			},
+		});
+		const batchHandler = widget as unknown as { revealPendingRequest(): void };
+
+		widget.revealRequest('turn-1');
+		await timeout(0);
+		await timeout(0);
+
+		assert.deepStrictEqual({ log, holds }, {
+			log: ['load page-2, holds 1', 'loaded page-2', 'load page-1, holds 1', 'loaded page-1', 'refresh', 'reveal turn-1 at 0, holds 0'],
+			holds: 0,
+		});
+	});
+
 	test('forwards sticky scroll DOM state from the list widget', () => {
 		const stickyScrollDomNode = mainWindow.document.createElement('div');
 		const onDidChangeStickyScrollDomNode = store.add(new Emitter<HTMLElement | undefined>()).event;
@@ -928,6 +978,7 @@ suite('ChatWidget', () => {
 	test('does not send a picker fallback over an existing agent host conversation model', () => {
 		const savedModelId = 'agent-host-codex:@provider=openai:future-model';
 		const fallbackModelId = 'agent-host-codex:@provider=vscode-proxy:default-model';
+		const routerModelId = 'agent-host-copilotcli:model-router:daily';
 		const configuration = { thinkingLevel: 'medium' };
 		const scenarios = [
 			{ provider: 'codex', hasRequests: true, intendedModelId: savedModelId },
@@ -935,6 +986,9 @@ suite('ChatWidget', () => {
 			{ provider: 'codex', hasRequests: false, intendedModelId: savedModelId },
 			{ provider: undefined, hasRequests: true, intendedModelId: savedModelId },
 			{ provider: 'codex', hasRequests: true, intendedModelId: undefined },
+			// A model router is picked for each turn, so the turn names it rather than keeping the session's model.
+			{ provider: 'copilotcli', hasRequests: true, intendedModelId: routerModelId, intendedModelMetadata: { modelRouterRoutes: [] } },
+			{ provider: 'copilotcli', hasRequests: true, intendedModelId: routerModelId, intendedModelMetadata: {} },
 		];
 		const selections = scenarios.map(scenario => {
 			const widget = Object.create(ChatWidget.prototype) as ChatWidget;
@@ -943,7 +997,12 @@ suite('ChatWidget', () => {
 				viewModel: {
 					value: {
 						model: {
-							inputModel: { intendedModel: scenario.intendedModelId ? { modelId: scenario.intendedModelId } : undefined },
+							inputModel: {
+								intendedModel: scenario.intendedModelId ? {
+									modelId: scenario.intendedModelId,
+									...(scenario.intendedModelMetadata ? { model: { identifier: scenario.intendedModelId, metadata: scenario.intendedModelMetadata } } : {}),
+								} : undefined,
+							},
 							getRequests: () => scenario.hasRequests ? [{}] : [],
 						},
 					},
@@ -965,6 +1024,8 @@ suite('ChatWidget', () => {
 			selectedFallback,
 			selectedFallback,
 			selectedFallback,
+			{ userSelectedModelId: routerModelId, userSelectedModelConfiguration: configuration },
+			{ userSelectedModelId: undefined, userSelectedModelConfiguration: undefined },
 		]);
 	});
 
@@ -1142,6 +1203,20 @@ suite('ChatWidget', () => {
 		assert.deepStrictEqual(input.requestModelByIdentifier.firstCall.args, [modelId, modelConfiguration]);
 	});
 
+	test('cannot start editing a steer applied by the assistant', () => {
+		const input = mockObject<ChatInputPart>()({});
+		const request = upcastPartial<IChatRequestViewModel>({
+			id: 'assistant-steer',
+			agentHostMetadata: withNextActionPredictionSteer(undefined),
+		});
+		const widget = createStartEditingWidget(input, request, new TestConfigurationService());
+
+		widget.startEditing(request.id);
+
+		assert.strictEqual(widget.viewModel?.editing, undefined);
+		assert.strictEqual(input.requestModelByIdentifier.called, false);
+	});
+
 	test('inline session references preserve their kind, title and metadata when edited and resent', async () => {
 		const text = 'Compare #session:Target';
 		const target = URI.parse('opaque-host-session:/target');
@@ -1182,7 +1257,36 @@ suite('ChatWidget', () => {
 		assert.deepStrictEqual(resent, variables);
 	});
 
-	function createFakeInputPart(name: string) {
+	test('parses its cleared input while its editor group or window closes', () => {
+		// Closing a group or window disposes the group's instantiation service, and with it the widget's child service,
+		// before the editor panes; the New Session prompt options then clear the generated prompt the input shows.
+		const groupInstantiationService = new InstantiationService(undefined, true);
+		const instantiationService = groupInstantiationService.createChild(new ServiceCollection());
+		groupInstantiationService.dispose();
+		const { part } = createFakeInputPart('main', '');
+		const widget = Object.create(ChatWidget.prototype) as ChatWidget;
+		Object.defineProperties(widget, {
+			viewOptions: { value: {} },
+			instantiationService: { value: instantiationService },
+			requestParser: {
+				value: new ChatRequestParser(
+					upcastPartial<IChatAgentService>({}),
+					upcastPartial<IChatVariablesService>({}),
+					upcastPartial<IChatSlashCommandService>({}),
+					upcastPartial<IPromptsService>({}),
+				),
+			},
+			_viewModel: { value: { model: { sessionResource: URI.parse('chat-session:/session') } } },
+			_location: { value: { location: ChatAgentLocation.Chat } },
+			_onDidChangeParsedInput: { value: store.add(new Emitter<void>()) },
+			input: { value: part },
+			contribs: { value: [] },
+		});
+
+		assert.deepStrictEqual(widget.parsedInput, { text: '', parts: [] });
+	});
+
+	function createFakeInputPart(name: string, value = 'original request') {
 		const onDidFocus = store.add(new Emitter<void>());
 		const entriesMap = observableValue(`${name}.entriesMap`, ToolAndToolSetEnablementMap.fromMap(new Map()));
 		const counts = { updateContext: 0, dispose: 0 };
@@ -1190,10 +1294,10 @@ suite('ChatWidget', () => {
 			element: mainWindow.document.createElement('div'),
 			inputUri: URI.parse(`chat-input:/${name}`),
 			inputEditor: upcastPartial<ChatInputPart['inputEditor']>({
-				getValue: () => 'original request', getModel: () => null, focus: () => { },
+				getValue: () => value, getModel: () => null, focus: () => { },
 				onDidChangeModelContent: Event.None, onDidChangeCursorSelection: Event.None,
 			}),
-			getPromptText: () => 'original request',
+			getPromptText: () => value,
 			inlineAttachments: undefined,
 			attachmentModel: upcastPartial<ChatInputPart['attachmentModel']>({
 				attachments: [], getAttachmentIDs: () => new Set(), addContext: () => { },
@@ -2819,6 +2923,8 @@ suite('ChatWidget - acceptInput submission', () => {
 		editor.getContribution.returns(pasteController);
 		const input = mockObject<ChatInputPart>()({
 			inputEditor: upcastPartial<ChatInputPart['inputEditor']>({ getValue: () => parsedInput.text, getContribution: editor.getContribution }),
+			inputUri: URI.parse('vscode-chat-input:composer'),
+			boundSessionResource: original.model.sessionResource,
 			getPromptText: () => parsedInput.text,
 			inlineAttachments: undefined,
 			currentModeKind: ChatModeKind.Ask,
@@ -2891,6 +2997,7 @@ suite('ChatWidget - acceptInput submission', () => {
 			inputPartDisposable: { value: inputPartDisposable },
 			contribs: { value: contribs },
 			parsedChatRequest: { value: parsedInput },
+			requestParser: { value: parser },
 			viewOptions: { value: viewOptions },
 			configurationService: { value: configurationService },
 			editorService: { value: editorService },
@@ -3511,6 +3618,106 @@ suite('ChatWidget - acceptInput submission', () => {
 			assert.deepStrictEqual(fixture.input.setValue.getCalls().map(call => call.args), preserveInput ? [] : [[question, false]]);
 		});
 	}
+	test('a suggested row cannot overwrite the composer and its provenance is confined to the accepted request', async () => {
+		const fixture = createSubmissionWidget(undefined, 'My unsent message');
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
+		drafts.setSuggestedRequest(draft);
+		const resolved: string[] = [];
+		store.add(drafts.onDidResolveSuggestedRequest(r => resolved.push(`${r.draft.id}:${r.outcome}`)));
+		Object.defineProperty(fixture.widget, 'suggestedRequests', { value: drafts });
+		fixture.widget.takeSuggestedRequestIntoInput(draft.id);
+		const options = { suggestedRequestId: draft.id, queue: ChatRequestQueueKind.Queued, preserveInput: true };
+		fixture.original.isInputBlocked.set(true, undefined);
+		await fixture.widget.acceptInput(draft.text, options);
+		fixture.original.isInputBlocked.set(false, undefined);
+		fixture.chatService.sendRequest.onFirstCall().resolves({ kind: 'rejected', reason: 'Busy' });
+		await fixture.widget.acceptInput(draft.text, options);
+		await fixture.widget.acceptInput('Unrelated', { preserveInput: true });
+		await fixture.widget.acceptInput(draft.text, options);
+		assert.deepStrictEqual({
+			edits: fixture.input.setValue.callCount,
+			pending: drafts.getSuggestedRequest(draft.id)?.id,
+			resolved,
+			requests: fixture.chatService.sendRequest.getCalls().map(({ args: [, text, send] }) => [text, send.metadata]),
+			acceptedInputs: fixture.input.acceptInput.getCalls().map(call => call.args),
+		}, {
+			edits: 0,
+			// The rejected send keeps the draft; the accepted one resolves it as what it was sent as.
+			pending: undefined,
+			resolved: [`${draft.id}:queued`],
+			requests: [[draft.text, draft.requestMetadata], ['Unrelated', undefined], [draft.text, draft.requestMetadata]],
+			acceptedInputs: [[false, undefined, true], [false, undefined, true]],
+		});
+	});
+
+	test('a rejected edit keeps its draft, but replacing the composer removes its provenance', async () => {
+		const fixture = createSubmissionWidget(undefined, '');
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
+		drafts.setSuggestedRequest(draft);
+		Object.defineProperties(fixture.widget, {
+			suggestedRequests: { value: drafts },
+			refreshParsedInput: { value: () => { } },
+			focusInput: { value: () => { } },
+		});
+		fixture.input.setValue.callsFake((text: string) => { fixture.parsedInput.text = text; });
+		fixture.widget.takeSuggestedRequestIntoInput(draft.id);
+		fixture.parsedInput.text += ' now';
+		await fixture.widget.acceptInput('Background', { preserveInput: true });
+		fixture.chatService.sendRequest.onSecondCall().resolves({ kind: 'rejected', reason: 'Busy' });
+		await fixture.widget.acceptInput();
+		const retained = drafts.editingSuggestedRequest(draft.session);
+		fixture.widget.setInput('Something else');
+		await fixture.widget.acceptInput();
+		assert.deepStrictEqual({
+			retained, editing: drafts.editingSuggestedRequest(draft.session),
+			sends: fixture.chatService.sendRequest.getCalls().map(({ args: [, text, options] }) => [text, options.metadata, options.fromInput]),
+		}, { retained: draft, editing: undefined, sends: [['Background', undefined, false], ['Run tests now', draft.requestMetadata, true], ['Something else', undefined, true]] });
+	});
+
+	test('a suggested request goes out once when sent again while it goes out, not at all when discarded meanwhile, and stays out of the input while sent', async () => {
+		const fixture = createSubmissionWidget(undefined, '');
+		const drafts = store.add(new ChatSuggestedRequestService());
+		Object.defineProperties(fixture.widget, {
+			suggestedRequests: { value: drafts },
+			refreshParsedInput: { value: () => { } },
+			focusInput: { value: () => { } },
+		});
+		const offer = (id: string) => {
+			const draft = { id, session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { id } };
+			drafts.setSuggestedRequest(draft);
+			return { suggestedRequestId: id, queue: ChatRequestQueueKind.Steering, preserveInput: true };
+		};
+		// The first send waits for the editors to save, as a slow save would.
+		const save = (saved: DeferredPromise<void>) => fixture.editorService.saveAll.onCall(fixture.editorService.saveAll.callCount).callsFake(() => saved.p.then(() => ({ success: true, editors: [] })));
+		const twice = offer('twice');
+		const saving = new DeferredPromise<void>();
+		save(saving);
+		const first = fixture.widget.acceptInput('Run tests', twice);
+		await timeout(0);
+		await fixture.widget.acceptInput('Run tests', twice);
+		await saving.complete();
+		await first;
+		const discarded = offer('discarded');
+		const discarding = new DeferredPromise<void>();
+		save(discarding);
+		const sending = fixture.widget.acceptInput('Run tests', discarded);
+		await timeout(0);
+		drafts.resolveSuggestedRequest('discarded', 'discarded', { reason: 'escape' });
+		await discarding.complete();
+		await sending;
+		const taken = offer('taken');
+		const sent = new DeferredPromise<ChatSendResult>();
+		fixture.chatService.sendRequest.onCall(fixture.chatService.sendRequest.callCount).returns(sent.p);
+		const steering = fixture.widget.acceptInput('Run tests', taken);
+		await timeout(0);
+		fixture.widget.takeSuggestedRequestIntoInput('taken');
+		const editing = drafts.editingSuggestedRequest(fixture.original.model.sessionResource)?.id;
+		await sent.complete(fixture.sent);
+		await steering;
+		assert.deepStrictEqual({ sends: fixture.chatService.sendRequest.getCalls().map(({ args: [, , send] }) => send.metadata), editing }, { sends: [{ id: 'twice' }, { id: 'taken' }], editing: undefined });
+	});
 
 	test('a failed send does not report an accepted request', async () => {
 		const fixture = createSubmissionWidget();
@@ -3551,20 +3758,15 @@ suite('ChatWidget - acceptInput submission', () => {
 		});
 	}
 
-	for (const { name, questionAnswered, source, cancels } of [
-		{ name: 'is queued behind an unanswered question', questionAnswered: false, source: undefined, cancels: false },
-		{ name: 'cancels the request after its question was answered', questionAnswered: true, source: undefined, cancels: true },
-		{ name: 'cancels the request behind an unanswered MCP form', questionAnswered: false, source: { type: 'mcp', label: 'Server', serverLabel: undefined, instructions: undefined, collectionId: 'collection', definitionId: 'definition' } satisfies ToolDataSource, cancels: true },
+	for (const { name, queue, cancels } of [
+		{ name: 'cancels the request by default', queue: undefined, cancels: true },
+		{ name: 'keeps the request open when explicitly queued', queue: ChatRequestQueueKind.Queued, cancels: false },
 	]) {
 		test(`a message sent while the request needs input ${name}`, async () => {
 			const fixture = createSubmissionWidget();
 			fixture.original.hasActiveRequest.set(true, undefined);
 			fixture.original.requestNeedsInput.set({ title: 'Chat', detail: 'Answer questions to continue...' }, undefined);
-			const question: IChatQuestionCarousel = { kind: 'questionCarousel', questions: [{ id: 'name', type: 'text', title: 'Name?' }], allowSkip: true, isUsed: questionAnswered, source };
-			Object.defineProperty(fixture.original.model, 'lastRequest', {
-				value: upcastPartial<IChatRequestModel>({ response: upcastPartial<IChatResponseModel>({ response: upcastPartial<IChatResponseModel['response']>({ value: [question] }) }) }),
-			});
-			await fixture.widget.acceptInput('Also run the tests');
+			await fixture.widget.acceptInput('Also run the tests', queue !== undefined ? { queue } : undefined);
 			assert.deepStrictEqual({
 				cancellations: fixture.chatService.cancelCurrentRequestForSession.callCount,
 				queue: fixture.chatService.sendRequest.lastCall.args[2]?.queue,

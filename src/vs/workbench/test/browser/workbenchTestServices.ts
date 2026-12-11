@@ -147,6 +147,8 @@ import { IRegisterContributedProfileArgs, IShellLaunchConfigResolveOptions, ITer
 import { IChatEntitlementService } from '../../services/chat/common/chatEntitlementService.js';
 import { ChatSideChatService, IChatSideChatService } from '../../contrib/chat/common/chatSideChatService.js';
 import { IChatThinkingTitleService } from '../../contrib/chat/common/chatThinkingTitleService.js';
+import { IChatSuggestedRequestService, IChatInputSuggestionService, IChatSessionAttentionService } from '../../contrib/chat/common/sessionObserver/chatSessionObserver.js';
+import { ChatSuggestedRequestService } from '../../contrib/chat/browser/sessionObserver/chatSuggestedRequestService.js';
 import { ILocalChatAvailabilityService, LocalChatAvailabilityService } from '../../contrib/chat/common/localChatAvailability.js';
 import { stubChatViewSessionsListService } from '../../contrib/chat/test/common/chatViewSessionsListServiceTestUtils.js';
 import { ChatRequestOriginService, IChatRequestOriginService } from '../../contrib/chat/common/chatRequestOrigin.js';
@@ -175,7 +177,7 @@ import { ILanguageDetectionService } from '../../services/languageDetection/comm
 import { IPartVisibilityChangeEvent, IPartsLayoutState, IWorkbenchLayoutService, PanelAlignment, Position as PartPosition, Parts, SINGLE_WINDOW_PARTS } from '../../services/layout/browser/layoutService.js';
 import { ILifecycleService, InternalBeforeShutdownEvent, IWillShutdownEventJoiner, ShutdownReason, WillShutdownEvent } from '../../services/lifecycle/common/lifecycle.js';
 import { IUnattendedRestartService, UnattendedRestartService } from '../../services/lifecycle/common/unattendedRestart.js';
-import { IPaneCompositePartService } from '../../services/panecomposite/browser/panecomposite.js';
+import { IPaneCompositePartService, IPinnedViewContainerState } from '../../services/panecomposite/browser/panecomposite.js';
 import { IPathService } from '../../services/path/common/pathService.js';
 import { ICopilotHomeService } from '../../../platform/environment/common/copilotHome.js';
 import { QuickInputService } from '../../services/quickinput/browser/quickInputService.js';
@@ -203,6 +205,7 @@ import { IWorkingCopyService, WorkingCopyService } from '../../services/workingC
 import { IActivityService } from '../../services/activity/common/activity.js';
 import { TestActivityService, TestChatEntitlementService, TestContextService, TestExtensionService, TestFileService, TestHistoryService, TestLifecycleService, TestLoggerService, TestMarkerService, TestProductService, TestStorageService, TestTextResourcePropertiesService, TestWorkspaceTrustManagementService, TestWorkspaceTrustRequestService } from '../common/workbenchTestServices.js';
 import { DefaultAccountService } from '../../services/accounts/browser/defaultAccount.js';
+import { IAgentsModeService } from '../../services/agentsMode/common/agentsMode.js';
 import { IAgentHostConnectionsService } from '../../../platform/agentHost/common/agentHostConnectionsService.js';
 
 // Backcompat export
@@ -313,6 +316,7 @@ export function workbenchInstantiationService(
 	instantiationService.stub(ITextResourceConfigurationService, textResourceConfigurationService);
 	instantiationService.stub(IUntitledTextEditorService, disposables.add(instantiationService.createInstance(UntitledTextEditorService)));
 	instantiationService.stub(IStorageService, disposables.add(new TestStorageService()));
+	instantiationService.stub(IAgentsModeService, { _serviceBrand: undefined, isSupported: false, windowFolders: [], isActive: false, onWillChange: Event.None, onDidChange: Event.None, setActive: async () => { } });
 	instantiationService.stub(IRemoteAgentService, new TestRemoteAgentService());
 	instantiationService.stub(ILanguageDetectionService, new TestLanguageDetectionService());
 	const pathService = overrides?.pathService ? overrides.pathService(instantiationService) : new TestPathService();
@@ -403,6 +407,9 @@ export function workbenchInstantiationService(
 	instantiationService.stub(ILocalChatAvailabilityService, disposables.add(new LocalChatAvailabilityService()));
 	stubChatViewSessionsListService(instantiationService);
 	instantiationService.stub(IChatThinkingTitleService, { getCachedTitle: () => undefined, generateTitle: async () => undefined });
+	instantiationService.stub(IChatSessionAttentionService, { onDidChangeAttention: Event.None, getAttention: () => undefined });
+	instantiationService.stub(IChatSuggestedRequestService, disposables.add(new ChatSuggestedRequestService()));
+	instantiationService.stub(IChatInputSuggestionService, { claimAnswerSurface: () => ({ answer: undefined, onDidChangeAnswer: Event.None, reportInteraction: () => { }, submit: () => { }, bindAnswerBox: () => Disposable.None, focusAnswer: () => { }, dispose: () => { } }), getFocusedAnswer: () => undefined, onDidChangeFocusedAnswer: Event.None });
 	instantiationService.stub(IChatRequestOriginService, disposables.add(new ChatRequestOriginService()));
 	instantiationService.stub(IAgentHostConnectionsService, { resolveSessionResourceIdentity: () => undefined, connections: [], onDidChangeConnections: Event.None, getConnectionByAddress: () => undefined });
 	instantiationService.stub(IManagedSettingsService, new NullManagedSettingsService());
@@ -736,6 +743,7 @@ export class TestLayoutService implements IWorkbenchLayoutService {
 	removeClass(_clazz: string): void { }
 	getMaximumEditorDimensions(): IDimension { throw new Error('not implemented'); }
 	toggleZenMode(): void { }
+	isZenModeActive(): boolean { return false; }
 	isMainEditorLayoutCentered(): boolean { return false; }
 	centerMainEditorLayout(_active: boolean): void { }
 	resizePart(_part: Parts, _sizeChangeWidth: number, _sizeChangeHeight: number): void { }
@@ -756,6 +764,7 @@ export class TestPaneCompositeService extends Disposable implements IPaneComposi
 
 	readonly onDidPaneCompositeOpen: Event<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>;
 	readonly onDidPaneCompositeClose: Event<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>;
+	readonly onDidChangePinnedViewContainers = Event.None;
 
 	private parts = new Map<ViewContainerLocation, IPaneCompositePart>();
 
@@ -809,6 +818,14 @@ export class TestPaneCompositeService extends Disposable implements IPaneComposi
 		throw new Error('Method not implemented.');
 	}
 
+	getPinnedViewContainers(viewContainerLocation: ViewContainerLocation): IPinnedViewContainerState[] {
+		throw new Error('Method not implemented.');
+	}
+
+	setWindowPinnedViewContainers(viewContainerLocation: ViewContainerLocation, pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void {
+		throw new Error('Method not implemented.');
+	}
+
 	getPartByLocation(viewContainerLocation: ViewContainerLocation): IPaneCompositePart {
 		return assertReturnsDefined(this.parts.get(viewContainerLocation));
 	}
@@ -832,6 +849,7 @@ export class TestSideBarPart implements IPaneCompositePart {
 	onDidChange = Event.None;
 	onDidPaneCompositeOpen = this.onDidViewletOpenEmitter.event;
 	onDidPaneCompositeClose = this.onDidViewletCloseEmitter.event;
+	onDidChangePinnedViewContainers = Event.None;
 
 	openPaneComposite(id: string, focus?: boolean): Promise<IPaneComposite | undefined> { return Promise.resolve(undefined); }
 	getPaneComposites(): PaneCompositeDescriptor[] { return []; }
@@ -846,6 +864,8 @@ export class TestSideBarPart implements IPaneCompositePart {
 	getPinnedPaneCompositeIds() { return []; }
 	getVisiblePaneCompositeIds() { return []; }
 	getPaneCompositeIds() { return []; }
+	getPinnedViewContainers() { return []; }
+	setWindowPinnedViewContainers(): void { }
 	layout(width: number, height: number, top: number, left: number): void { }
 }
 
@@ -860,6 +880,7 @@ export class TestPanelPart implements IPaneCompositePart {
 	onDidChange = Event.None;
 	onDidPaneCompositeOpen = new Emitter<IPaneComposite>().event;
 	onDidPaneCompositeClose = new Emitter<IPaneComposite>().event;
+	onDidChangePinnedViewContainers = Event.None;
 	readonly partId = Parts.AUXILIARYBAR_PART;
 	readonly registryId = PaneCompositeExtensions.Auxiliary;
 
@@ -869,6 +890,8 @@ export class TestPanelPart implements IPaneCompositePart {
 	getPinnedPaneCompositeIds() { return []; }
 	getVisiblePaneCompositeIds() { return []; }
 	getPaneCompositeIds() { return []; }
+	getPinnedViewContainers() { return []; }
+	setWindowPinnedViewContainers(): void { }
 	getActivePaneComposite(): IPaneComposite { return activeViewlet; }
 	setPanelEnablement(id: string, enabled: boolean): void { }
 	dispose() { }
@@ -964,7 +987,7 @@ export class TestEditorGroupsService implements IEditorGroupsService {
 	toggleMaximizeGroup(): void { }
 	hasMaximizedGroup(): boolean { throw new Error('not implemented'); }
 	toggleExpandGroup(): void { }
-	applyLayout(_layout: EditorGroupLayout): void { }
+	applyLayout(_layout: EditorGroupLayout): boolean { return true; }
 	getLayout(): EditorGroupLayout { throw new Error('not implemented'); }
 	setGroupOrientation(_orientation: GroupOrientation): void { }
 	addGroup(_location: number | IEditorGroup, _direction: GroupDirection): IEditorGroup { throw new Error('not implemented'); }
@@ -2248,6 +2271,7 @@ export class TestChatWidgetService implements IChatWidgetService {
 	onDidChangeFocusedSession = Event.None;
 
 	async reveal(widget: IChatWidget, preserveFocus?: boolean): Promise<boolean> { return false; }
+	revealRequest(): void { }
 	async revealWidget(preserveFocus?: boolean): Promise<IChatWidget | undefined> { return undefined; }
 	registerWidgetRevealer(revealer: IChatWidgetRevealer): IDisposable { return Disposable.None; }
 	async revealChatView(preserveFocus?: boolean): Promise<IChatWidget | undefined> { return undefined; }

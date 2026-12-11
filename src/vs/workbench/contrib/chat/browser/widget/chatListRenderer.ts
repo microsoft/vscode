@@ -55,6 +55,7 @@ import { defaultButtonStyles } from '../../../../../platform/theme/browser/defau
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { isCopilotAgentHostSessionType } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { isCreateChatTool, isCreateSessionTool, isSendMessageTool } from '../../../../../platform/agentHost/common/openSessionLink.js';
+import { isNextActionPredictionSteerMessage } from '../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { CodiconActionViewItem } from '../../../notebook/browser/view/cellParts/cellActionView.js';
 import { annotateSpecialMarkdownContent, extractSubAgentInvocationIdFromText, hasCodeblockUriTag, hasEditCodeblockUriTag } from '../../common/widget/annotations.js';
@@ -70,7 +71,7 @@ import { ChatQuestionCarouselData, maskPasswordAnswers } from '../../common/mode
 import { localChatSessionType } from '../../common/chatSessionsService.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { getExplicitFileOrImageAttachmentSummary, IChatRequestVariableEntry, isExplicitFileOrImageVariableEntry, isPasteVariableEntry } from '../../common/attachments/chatVariableEntries.js';
-import { getStickyScrollTargetItem, IChatChangesSummaryPart, IChatCodeCitations, IChatErrorDetailsPart, IChatReferences, IChatRendererContent, IChatRequestViewModel, IChatResponseViewModel, IChatViewModel, IChatWorkingProgress, isRequestVM, isResponseVM, IChatPendingDividerViewModel, isPendingDividerVM, IChatTurnPillsPart, IChatScheduledRequestViewModel, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
+import { getStickyScrollTargetItem, IChatChangesSummaryPart, IChatCodeCitations, IChatErrorDetailsPart, IChatReferences, IChatRendererContent, IChatRequestViewModel, IChatResponseViewModel, IChatViewModel, IChatWorkingProgress, isRequestVM, isResponseVM, IChatPendingDividerViewModel, isPendingDividerVM, IChatTurnPillsPart, IChatScheduledRequestViewModel, isScheduledRequestVM, IChatSuggestedRequestViewModel, isSuggestedRequestVM } from '../../common/model/chatViewModel.js';
 import { getNWords } from '../../common/model/chatWordCounter.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity, ChatResponseStats, CollapsedToolsDisplayMode, ThinkingDisplayMode } from '../../common/constants.js';
 import { getConfiguredProgressAnimation } from './chatWorkingLogo.js';
@@ -79,7 +80,7 @@ import { ClickAnimation } from '../../../../../base/browser/ui/animations/animat
 import { ForkConversationActionId } from '../actions/chatForkActions.js';
 import { MarkHelpfulActionId } from '../actions/chatTitleActions.js';
 import { focusChatModelFeedbackSurveyAction } from '../actions/chatModelFeedbackSurveyActions.js';
-import { ChatTreeItem, IChatCodeBlockInfo, IChatFileTreeInfo, IChatListItemRendererOptions, IChatResponseIdentity, IChatWidget, IChatWidgetService } from '../chat.js';
+import { ChatSuggestedRequestMenu, ChatTreeItem, IChatCodeBlockInfo, IChatFileTreeInfo, IChatListItemRendererOptions, IChatResponseIdentity, IChatWidget, IChatWidgetService } from '../chat.js';
 import { getCompactCodicon } from '../chatIcons.js';
 import { stripSystemNotificationWrapper } from '../chatRequestText.js';
 import { ChatModelFeedbackSurveyWidget } from '../feedbackSurvey/chatModelFeedbackSurveyWidget.js';
@@ -95,11 +96,12 @@ import { ChatArtifactActionContentPart, getArtifactRequestPresentation } from '.
 import { ChatAnonymousRateLimitedPart } from './chatContentParts/chatAnonymousRateLimitedPart.js';
 import { ChatAttachmentsContentPart } from './chatContentParts/chatAttachmentsContentPart.js';
 import { ChatAutoModeResolutionContentPart } from './chatContentParts/chatAutoModeResolutionContentPart.js';
+import { ChatModelRouterDecisionContentPart } from './chatContentParts/chatModelRouterDecisionContentPart.js';
 import { ChangesSummaryFileListPool, ChatCheckpointFileChangesSummaryContentPart } from './chatContentParts/chatChangesSummaryPart.js';
 import { ChatTurnPillsContentPart, IChatTurnPillsDisclosureState } from './chatContentParts/chatTurnPillsPart.js';
 import { ChatCodeCitationContentPart } from './chatContentParts/chatCodeCitationContentPart.js';
 import { ChatCollapsibleContentPart } from './chatContentParts/chatCollapsibleContentPart.js';
-import { ChatCommandButtonContentPart } from './chatContentParts/chatCommandContentPart.js';
+import { areChatCommandsEnabled, ChatCommandButtonContentPart } from './chatContentParts/chatCommandContentPart.js';
 import { ChatConfirmationContentPart } from './chatContentParts/chatConfirmationContentPart.js';
 import { DiffEditorPool, EditorPool } from './chatContentParts/chatContentCodePools.js';
 import { IChatContentPart, IChatContentPartDiffData, IChatContentPartRenderContext, InlineTextModelCollection } from './chatContentParts/chatContentParts.js';
@@ -112,6 +114,7 @@ import { ChatExtensionsContentPart } from './chatContentParts/chatExtensionsCont
 import { ChatMarkdownContentPart, codeblockHasClosingBackticks } from './chatContentParts/chatMarkdownContentPart.js';
 import { ChatMcpServersInteractionContentPart } from './chatContentParts/chatMcpServersInteractionContentPart.js';
 import { getChatNativeComponentsRenderer, IChatNativeComponentsRenderer } from './chatContentParts/chatNativeComponents.js';
+import { getChatWorkPresentationRenderer, IChatWorkPresentationRenderer } from './chatContentParts/chatWorkPresentation.js';
 import { ChatMcpAuthenticationContentPart } from './chatContentParts/chatMcpAuthenticationContentPart.js';
 import { ChatMcpServersStartingContentPart } from './chatContentParts/chatMcpServersStartingContentPart.js';
 import { ChatDisabledClaudeHooksContentPart } from './chatContentParts/chatDisabledClaudeHooksContentPart.js';
@@ -123,6 +126,7 @@ import { ChatCollapsibleListContentPart, ChatUsedReferencesListContentPart, Coll
 import { ChatRequestOriginPart } from './chatContentParts/chatRequestOriginPart.js';
 import { ChatTaskContentPart } from './chatContentParts/chatTaskContentPart.js';
 import { ChatSystemNotificationContentPart } from './chatContentParts/chatSystemNotificationContentPart.js';
+import { hasPersistentChatResponseFooterAction } from './chatResponseFooterActions.js';
 import { ChatTextEditContentPart } from './chatContentParts/chatTextEditContentPart.js';
 import { ChatThinkingContentPart, getEffectiveThinkingDisplayMode } from './chatContentParts/chatThinkingContentPart.js';
 import { ChatThinkingTitleController } from './chatThinkingTitleController.js';
@@ -140,7 +144,7 @@ import { getInlineRequestAttachments, recoverAttachmentMentions } from '../../co
 import { ChatEditorOptions } from './chatOptions.js';
 import { ChatInputNotificationWidget } from './input/chatInputNotificationWidget.js';
 import { ChatCodeBlockContentProvider, CodeBlockPart } from './chatContentParts/codeBlockPart.js';
-import { autorun, autorunPerKeyedItem, autorunSelfDisposable, constObservable, derived, IObservable, observableFromEvent, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, autorunHandleChanges, autorunPerKeyedItem, autorunSelfDisposable, constObservable, derived, IObservable, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
@@ -167,6 +171,8 @@ export interface IChatListItemTemplate {
 	renderedHtmlPreviews?: boolean;
 	/** The native components renderer the template was rendered with, if native components were on. */
 	renderedNativeComponents?: IChatNativeComponentsRenderer;
+	/** The work presentation renderer the template was rendered with, if presentations were on. */
+	renderedWorkPresentations?: IChatWorkPresentationRenderer;
 	renderedPersistentProgress?: boolean;
 	renderedStickyProgress?: boolean;
 	/** The persistent progress verbosity the template was rendered with, if persistent progress was on. */
@@ -314,18 +320,22 @@ export function getFinalResponseStartIndex(content: ReadonlyArray<IChatRendererC
 	}
 
 	// A final tool call, and the reasoning around it, can separate a detailed answer from its closing summary.
+	// So can the routing notice of the model call that wrote the summary, such as an autopilot continuation.
 	let gapStartIndex = index;
 	let toolCount = 0;
+	let hasRoutingNotice = false;
 	while (gapStartIndex > 0) {
 		const previous = content[gapStartIndex - 1];
 		if (previous.kind === 'toolInvocation' || previous.kind === 'toolInvocationSerialized') {
 			toolCount++;
+		} else if (previous.kind === 'autoModeResolution') {
+			hasRoutingNotice = true;
 		} else if (previous.kind !== 'thinking') {
 			break;
 		}
 		gapStartIndex--;
 	}
-	if (toolCount !== 1) {
+	if (toolCount > 1 || (toolCount === 0 && !hasRoutingNotice)) {
 		return index;
 	}
 	const answerStartIndex = getMarkdownRunStartIndex(content, gapStartIndex);
@@ -353,7 +363,8 @@ function isEditOnlyMarkdown(part: IChatRendererContent): boolean {
 }
 
 function isKeptVisiblePart(part: IChatContentPart | undefined): boolean {
-	return (part instanceof ChatAutoModeResolutionContentPart || part instanceof ChatSystemNotificationContentPart) && part.keepVisible;
+	return part instanceof ChatModelRouterDecisionContentPart
+		|| (part instanceof ChatAutoModeResolutionContentPart || part instanceof ChatSystemNotificationContentPart) && part.keepVisible;
 }
 
 function isSessionCreatedOutcomeTool(part: IChatRendererContent): boolean {
@@ -754,6 +765,8 @@ export interface IChatRendererDelegate {
 	/** Lazily provides an anchor that clips content overlays below floating UI such as the sticky header. */
 	readonly getOverlayClippingContainer?: () => HTMLElement;
 	getListLength(): number;
+	/** The id of the last complete response that shows its toolbar, whose persistent actions keep that toolbar visible. */
+	getLastCompleteResponseId?(): string | undefined;
 	currentChatMode(): ChatModeKind;
 	isStickyScrollEnabled(): boolean;
 	isScrolledToBottom?(): boolean;
@@ -769,7 +782,19 @@ export interface IChatRendererDelegate {
 }
 
 const mostRecentResponseClassName = 'chat-most-recent-response';
+/** Marks the last complete response while its toolbar has a persistent action, which keeps the toolbar visible also when other rows follow it. */
+const persistentFooterClassName = 'chat-persistent-footer';
 const progressScrollTargetClassName = 'chat-progress-scroll-target';
+
+/** Whether a response shows only system notifications that render their timing inline, which hide the response's toolbar. */
+export function isInlineTimingNotificationResponse(element: IChatResponseViewModel): boolean {
+	return element.response.value.length > 0 && element.response.value.every(part => part.kind === 'systemNotification' && part.renderInlineTiming);
+}
+
+/** Whether a response shows its toolbar: it is complete, and not only system notifications with inline timing. */
+export function showsResponseToolbar(element: IChatResponseViewModel): boolean {
+	return element.isComplete && !isInlineTimingNotificationResponse(element);
+}
 
 export function shouldHideChatUserIdentity(username: string, sessionResource: URI, isResponse: boolean, isSessionsWindow: boolean, isSystemInitiatedRequest: boolean): boolean {
 	const sessionType = getChatSessionType(sessionResource);
@@ -1001,6 +1026,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	private stickyProgressResponse: IChatResponseViewModel | undefined;
 	private stickyProgressAnchor: ChatWorkingProgressAnchor | undefined;
 	private isWorkingProgressOutsideViewport: ((response: IChatResponseViewModel, anchor: HTMLElement | undefined) => boolean) | undefined;
+	private workingProgressScrollAlignment = 0;
 
 	/** Track pending question carousels by session resource for auto-skip on chat submission */
 	private readonly pendingQuestionCarousels = new ResourceMap<Set<ChatQuestionCarouselPart>>();
@@ -1269,6 +1295,31 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		if (progress.domNode.style.getPropertyValue('--chat-response-height-rounding') !== rounding) {
 			progress.domNode.style.setProperty('--chat-response-height-rounding', rounding);
 		}
+		this.updateWorkingProgressScrollAlignment(progress);
+	}
+
+	/**
+	 * Tells working progress how far the list moved its rows to put them on whole device pixels. Progress
+	 * that holds its place at the bottom of the list moves back by as much, so that it stays where it is.
+	 */
+	setWorkingProgressScrollAlignment(alignment: number): void {
+		if (alignment === this.workingProgressScrollAlignment) {
+			return;
+		}
+		this.workingProgressScrollAlignment = alignment;
+		for (const template of this.templateDataByRequestId.values()) {
+			const progress = this.getWorkingProgressContentPart(template);
+			if (progress) {
+				this.updateWorkingProgressScrollAlignment(progress);
+			}
+		}
+	}
+
+	private updateWorkingProgressScrollAlignment(progress: ChatWorkingProgressContentPart): void {
+		const alignment = this.workingProgressScrollAlignment ? `${this.workingProgressScrollAlignment}px` : '';
+		if (progress.domNode.style.getPropertyValue('--chat-list-scroll-alignment') !== alignment) {
+			progress.domNode.style.setProperty('--chat-list-scroll-alignment', alignment);
+		}
 	}
 
 	/**
@@ -1423,7 +1474,30 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		store.add(toDisposable(() => this.clearStickyProgress()));
 		store.add(Event.once(viewModel.onDidDisposeModel)(() => store.dispose()));
 		const changed = observableSignalFromEvent(this, Event.any(viewModel.onDidChange, this.configService.onDidChangeConfiguration));
-		store.add(autorun(reader => {
+		const coalescedChange = observableSignal(this);
+		let hasPendingChange = false;
+		store.add(autorunHandleChanges({
+			changeTracker: {
+				createChangeSummary: () => undefined,
+				// A response can change many times in one task, and each update reads all of its parts.
+				handleChange: context => {
+					if (context.didChange(coalescedChange) || this.getStickyProgressResponse() !== this.stickyProgressResponse) {
+						return true;
+					}
+					if (!hasPendingChange) {
+						hasPendingChange = true;
+						queueMicrotask(() => {
+							hasPendingChange = false;
+							if (!store.isDisposed) {
+								coalescedChange.trigger(undefined);
+							}
+						});
+					}
+					return false;
+				},
+			},
+		}, reader => {
+			coalescedChange.read(reader);
 			changed.read(reader);
 			const response = viewModel.getItems().findLast(isResponseVM);
 			response?.model.isIncomplete.read(reader);
@@ -1442,10 +1516,16 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			&& this.configService.getValue<boolean>(ChatConfiguration.ProgressBorder) !== true;
 	}
 
+	/** The response whose working progress stays visible while scrolling: the latest one, while it is in progress. */
+	private getStickyProgressResponse(): IChatResponseViewModel | undefined {
+		const response = this.viewModel?.getItems().findLast(isResponseVM);
+		return response && !response.isComplete && !response.isCanceled && this.isStickyProgressEnabled() ? response : undefined;
+	}
+
 	private updateStickyProgressContent(): void {
 		const container = this.stickyProgressContainer;
-		const response = this.viewModel?.getItems().findLast(isResponseVM);
-		if (this._store.isDisposed || !container || !response || response.isComplete || response.isCanceled || !this.isStickyProgressEnabled()) {
+		const response = this.getStickyProgressResponse();
+		if (this._store.isDisposed || !container || !response) {
 			this.clearStickyProgress();
 			return;
 		}
@@ -1875,6 +1955,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		dom.append(container, connectionObserver);
 		const template: IChatListItemTemplate = { header, avatarContainer, requestHover, username, detail, value, requestTimestampContainer, rowContainer, elementDisposables, templateDisposables, contextKeyService, instantiationService: scopedInstantiationService, agentHover, titleToolbar, footerToolbar, footerToolbarContainer, footerDetailsContainer, disabledOverlay, checkpointToolbar, checkpointRestoreToolbar, checkpointContainer, checkpointRestoreContainer, completedResponseDisclosureDisposables, scheduledRequestDisposables, responseTokenStatsHover, feedbackSurveyWidget };
 		this.templateDataByRow.set(rowContainer, template);
+		// The persistent actions of the toolbar appear once its menu updates, after the row rendered.
+		templateDisposables.add(footerToolbar.onDidChangeMenuItems(() => this.updatePersistentFooter(template)));
 
 		templateDisposables.add(this._onDidUpdateViewModel.event(() => {
 			if (!template.currentElement || !this.viewModel?.sessionResource || !isEqual(template.currentElement.sessionResource, this.viewModel.sessionResource)) {
@@ -1981,7 +2063,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			templateData.renderedParts = undefined;
 			templateData.renderedContent = undefined;
 			dom.clearNode(templateData.value);
-		} else if (isPendingDividerVM(templateData.currentElement) || isScheduledRequestVM(templateData.currentElement)) {
+		} else if (isPendingDividerVM(templateData.currentElement) || isScheduledRequestVM(templateData.currentElement) || isSuggestedRequestVM(templateData.currentElement)) {
 			dom.clearNode(templateData.value);
 		}
 		templateData.stickyScrollSource = undefined;
@@ -2002,12 +2084,24 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.renderedInputRequests = undefined;
 		templateData.renderedHtmlPreviews = undefined;
 		templateData.renderedNativeComponents = undefined;
+		templateData.renderedWorkPresentations = undefined;
 		templateData.renderedPersistentProgress = undefined;
 		templateData.renderedStickyProgress = undefined;
 		templateData.renderedProgressVerbosity = undefined;
 		templateData.completedResponseDisclosureOpen = undefined;
 		templateData.completedResponseCollapseEndIndex = undefined;
 		templateData.wasResponseComplete = undefined;
+	}
+
+	/**
+	 * Keeps the toolbar of the last complete response visible while it has a persistent action. A recycled row may still
+	 * show the actions of its previous response until its menu updates, so only the last complete response qualifies.
+	 */
+	private updatePersistentFooter(templateData: IChatListItemTemplate): void {
+		const element = templateData.currentElement;
+		const persistent = isResponseVM(element) && element.id === this.delegate.getLastCompleteResponseId?.()
+			&& hasPersistentChatResponseFooterAction(commandId => templateData.footerToolbar.hasPrimaryOrSubmenuAction(commandId));
+		templateData.rowContainer.classList.toggle(persistentFooterClassName, persistent);
 	}
 
 	private renderChatTreeItem(element: ChatTreeItem, index: number, templateData: IChatListItemTemplate): void {
@@ -2025,10 +2119,11 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		const renderInputRequests = this.rendererOptions.renderInputRequests !== false;
 		const renderHtmlPreviews = !!this.rendererOptions.renderHtmlPreviews && this.configService.getValue<boolean>(ChatConfiguration.HtmlPreviewEnabled) === true;
 		const nativeComponents = this.rendererOptions.renderNativeComponents ? getChatNativeComponentsRenderer(this.configService) : undefined;
+		const workPresentations = this.rendererOptions.renderNativeComponents ? getChatWorkPresentationRenderer(this.configService) : undefined;
 		const persistentProgress = this.rendererOptions.renderStyle !== 'minimal' && this.isPersistentProgressEnabled();
 		const stickyProgress = this.isStickyProgressEnabled();
 		const progressVerbosity = persistentProgress ? this.getPersistentProgressVerbosity() : undefined;
-		if (templateData.currentElement && (templateData.currentElement.id !== element.id || templateData.renderedReadOnly !== readOnly || templateData.renderedInputRequests !== renderInputRequests || templateData.renderedHtmlPreviews !== renderHtmlPreviews || templateData.renderedNativeComponents !== nativeComponents || templateData.renderedPersistentProgress !== persistentProgress || templateData.renderedStickyProgress !== stickyProgress || templateData.renderedProgressVerbosity !== progressVerbosity)) {
+		if (templateData.currentElement && (templateData.currentElement.id !== element.id || templateData.renderedReadOnly !== readOnly || templateData.renderedInputRequests !== renderInputRequests || templateData.renderedHtmlPreviews !== renderHtmlPreviews || templateData.renderedNativeComponents !== nativeComponents || templateData.renderedWorkPresentations !== workPresentations || templateData.renderedPersistentProgress !== persistentProgress || templateData.renderedStickyProgress !== stickyProgress || templateData.renderedProgressVerbosity !== progressVerbosity)) {
 			this.traceLayout('renderChatTreeItem', () => `Rendering a different element or presentation state into the template, index=${index}`, index);
 			const mappedTemplateData = this.templateDataByRequestId.get(templateData.currentElement.id);
 			if (mappedTemplateData && (mappedTemplateData.currentElement?.id !== templateData.currentElement.id)) {
@@ -2043,6 +2138,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.renderedInputRequests = renderInputRequests;
 		templateData.renderedHtmlPreviews = renderHtmlPreviews;
 		templateData.renderedNativeComponents = nativeComponents;
+		templateData.renderedWorkPresentations = workPresentations;
 		templateData.renderedPersistentProgress = persistentProgress;
 		templateData.renderedStickyProgress = stickyProgress;
 		templateData.renderedProgressVerbosity = progressVerbosity;
@@ -2054,14 +2150,14 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		// Clear pending-related classes and drag handle from previous renders
 		// Do this before element-type checks to ensure dividers also get cleaned up
-		templateData.rowContainer.classList.remove('pending-item', 'pending-divider', 'pending-request', 'scheduled-request', 'scheduled-request-editing', 'chat-pending-dragging', 'terminal-command-request', 'chat-system-notification-response');
+		templateData.rowContainer.classList.remove('pending-item', 'pending-divider', 'pending-request', 'suggested-request', 'scheduled-request', 'scheduled-request-editing', 'chat-pending-dragging', 'terminal-command-request', 'chat-system-notification-response', persistentFooterClassName);
 		templateData.dragHandle?.remove();
 		templateData.dragHandle = undefined;
 		delete templateData.rowContainer.dataset.pendingRequestId;
 		delete templateData.rowContainer.dataset.pendingKind;
 
 		const rowRoot = templateData.rowContainer.parentElement?.parentElement?.parentElement;
-		rowRoot?.classList.toggle('request', isRequestVM(element) || isScheduledRequestVM(element));
+		rowRoot?.classList.toggle('request', isRequestVM(element) || isScheduledRequestVM(element) || isSuggestedRequestVM(element));
 		rowRoot?.classList.toggle('response', isResponseVM(element));
 
 		// Handle pending divider with simplified rendering
@@ -2071,6 +2167,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 		if (isScheduledRequestVM(element)) {
 			this.renderScheduledRequest(element, templateData, element.editing ? !wasScheduledEditing || hadScheduledFocus : hadScheduledFocus);
+			return;
+		}
+		if (isSuggestedRequestVM(element)) {
+			this.renderSuggestedRequest(element, templateData);
 			return;
 		}
 
@@ -2112,9 +2212,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 		templateData.footerToolbar.context = element;
 
-		const rendersInlineSystemNotificationTiming = isResponseVM(element)
-			&& element.response.value.length > 0
-			&& element.response.value.every(part => part.kind === 'systemNotification' && part.renderInlineTiming);
+		const rendersInlineSystemNotificationTiming = isResponseVM(element) && isInlineTimingNotificationResponse(element);
 		const responseTimingListeners = templateData.elementDisposables.add(new MutableDisposable());
 		const updateResponseDetails = () => {
 			const inlineTimingContainer = rendersInlineSystemNotificationTiming
@@ -2237,6 +2335,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 
 		const isSystemInitiatedRequest = isRequestVM(element) && !!element.isSystemInitiated;
+		// A steer the user's assistant applied is never edited or resent as the user's own message.
+		const isAssistantSteer = isRequestVM(element) && isNextActionPredictionSteerMessage(element.agentHostMetadata);
 
 		// A chat answered by another agent than its session type's presents that agent, which is not the session type's.
 		const responseIdentity = isResponseVM(element) ? this.rendererOptions.responseIdentity : undefined;
@@ -2319,7 +2419,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.rowContainer.classList.toggle('editing', editing && !isInput);
 		templateData.rowContainer.classList.toggle('editing-input', editing && isInput);
 		templateData.requestHover.classList.toggle('editing', editing && isInput);
-		templateData.requestHover.classList.toggle('hidden', (!!this.viewModel?.editing && !editing) || isResponseVM(element) || !this.rendererOptions.editable || isSystemInitiatedRequest);
+		templateData.requestHover.classList.toggle('hidden', (!!this.viewModel?.editing && !editing) || isResponseVM(element) || !this.rendererOptions.editable || isSystemInitiatedRequest || isAssistantSteer);
 		templateData.requestHover.classList.toggle('expanded', this.configService.getValue<string>('chat.editRequests') === 'hover');
 		templateData.requestHover.classList.toggle('checkpoints-enabled', checkpointEnabled);
 		templateData.elementDisposables.add(dom.addStandardDisposableListener(templateData.rowContainer, dom.EventType.CLICK, (e) => {
@@ -2334,6 +2434,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		// Overlay click listener removed: overlay is non-interactive in cancel-on-any-row mode.
 
 		templateData.rowContainer.classList.toggle(mostRecentResponseClassName, index === this.delegate.getListLength() - 1);
+		this.updatePersistentFooter(templateData);
 		templateData.rowContainer.classList.toggle('confirmation-message', isRequestVM(element) && !!element.confirmation);
 
 		// The streaming/progressive-rendering target is the last non-pending item, so the active
@@ -2496,6 +2597,41 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				}));
 			}
 		}
+	}
+
+	private renderSuggestedRequest(element: IChatSuggestedRequestViewModel, templateData: IChatListItemTemplate): void {
+		this.preparePendingItem(templateData);
+		// Cleared before each render of the row, as for a scheduled request.
+		const store = templateData.scheduledRequestDisposables;
+		templateData.rowContainer.classList.add('suggested-request', 'interactive-request');
+		const content = dom.append(templateData.value, dom.$('.rendered-markdown'));
+		const header = dom.append(content, dom.$('.suggested-request-header'));
+		dom.append(header, dom.$(`span${ThemeIcon.asCSSSelector(Codicon.sparkle)}`, { 'aria-hidden': 'true' }));
+		const label = dom.append(header, dom.$('span.suggested-request-label', undefined, element.label));
+		label.title = localize('suggestedRequestDividerTooltip', "A suggested message: edit it, steer with it or queue it. It is never sent on its own.");
+		if (element.warning) {
+			const warning = dom.append(header, dom.$(`span.suggested-request-warning${ThemeIcon.asCSSSelector(Codicon.warning)}`));
+			warning.title = element.warning;
+			warning.setAttribute('aria-label', element.warning);
+		}
+		// Its actions stay in the row, clear of the rows around it.
+		const toolbar = store.add(templateData.instantiationService.createInstance(MenuWorkbenchToolBar, dom.append(header, dom.$('.suggested-request-actions')), ChatSuggestedRequestMenu, { menuOptions: { shouldForwardArgs: true } }));
+		toolbar.context = element;
+		const text = dom.append(content, dom.$('.suggested-request-text', undefined, element.text));
+		content.tabIndex = 0;
+		if (!this.rendererOptions.editable) {
+			return;
+		}
+		// A click on its text or Enter on the row takes it into the input to edit, as its Edit action and Tab do.
+		store.add(dom.addDisposableListener(text, dom.EventType.CLICK, () => this._onDidClickRequest.fire(templateData)));
+		store.add(dom.addDisposableListener(templateData.rowContainer, dom.EventType.KEY_DOWN, e => {
+			const ev = new StandardKeyboardEvent(e);
+			if ((e.target === content || e.target === templateData.rowContainer) && (ev.equals(KeyCode.Enter) || ev.equals(KeyCode.Space))) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				this._onDidClickRequest.fire(templateData);
+			}
+		}));
 	}
 
 	private renderScheduledRequestEditor(element: IChatScheduledRequestViewModel, templateData: IChatListItemTemplate): void {
@@ -3210,7 +3346,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			this._onDidRerender.fire(templateData);
 		}
 
-		if (!element.isPendingRequestHandoff && this.configService.getValue<string>('chat.editRequests') !== 'none' && this.rendererOptions.editable) {
+		const isAssistantSteer = isNextActionPredictionSteerMessage(element.agentHostMetadata);
+		if (!element.isPendingRequestHandoff && !isAssistantSteer && this.configService.getValue<string>('chat.editRequests') !== 'none' && this.rendererOptions.editable) {
 			templateData.elementDisposables.add(dom.addDisposableListener(templateData.rowContainer, dom.EventType.KEY_DOWN, e => {
 				const ev = new StandardKeyboardEvent(e);
 				if (ev.equals(KeyCode.Space) || ev.equals(KeyCode.Enter)) {
@@ -3254,6 +3391,11 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			const requestOriginPart = this.instantiationService.createInstance(ChatRequestOriginPart, element.sessionResource, element.origin);
 			templateData.value.appendChild(requestOriginPart.domNode);
 			templateData.elementDisposables.add(requestOriginPart);
+		}
+		if (!isStickyScrollRow && isAssistantSteer) {
+			const label = dom.append(templateData.value, dom.$('.chat-request-steered-by-assistant'));
+			dom.append(label, dom.$(`span${ThemeIcon.asCSSSelector(Codicon.sparkle)}`)).setAttribute('aria-hidden', 'true');
+			dom.append(label, dom.$('span')).textContent = localize('chat.request.steeredByAssistant', "Steered by your assistant");
 		}
 		const parts: IChatContentPart[] = [];
 		let hasRequestContent = !!requestSummary;
@@ -3335,7 +3477,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			}
 
 			container.tabIndex = 0;
-			if (!element.isPendingRequestHandoff && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
+			if (!element.isPendingRequestHandoff && !isAssistantSteer && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
 				container.classList.add('clickable');
 				store.add(dom.addDisposableListener(container, dom.EventType.CLICK, (e: MouseEvent) => {
 					if (this.viewModel?.editing?.id === element.id) {
@@ -3771,7 +3913,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			ChatSystemNotificationContentPart,
 			{ kind: 'systemNotification', content: new MarkdownString(label) },
 			this.chatContentMarkdownRenderer,
-			element.sessionResource.toString(),
+			{ parentSessionResource: element.sessionResource.toString() },
 		);
 		templateData.elementDisposables.add(notificationPart);
 		templateData.value.appendChild(notificationPart.domNode);
@@ -5441,7 +5583,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				return this.instantiationService.createInstance(ChatProgressContentPart, content, this.chatContentMarkdownRenderer, context, undefined, undefined, undefined, undefined, content.shimmer, undefined);
 			} else if (content.kind === 'systemNotification') {
 				this.finalizeCurrentThinkingPart(context, templateData);
-				return this.instantiationService.createInstance(ChatSystemNotificationContentPart, content, this.chatContentMarkdownRenderer, context.element.sessionResource.toString());
+				return this.instantiationService.createInstance(ChatSystemNotificationContentPart, content, this.chatContentMarkdownRenderer, { parentSessionResource: context.element.sessionResource.toString(), commandsEnabled: areChatCommandsEnabled(context) });
 			} else if (content.kind === 'working') {
 				if (this.isStickyProgressEnabled() && context.element === this.viewModel?.getItems().findLast(isResponseVM)) {
 					this.updateStickyProgressContent();
@@ -5533,6 +5675,9 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				// left to say, so drop it instead of leaving a stuck "Auto routing task".
 				if (!content.resolved && context.element.isComplete) {
 					return this.renderNoContent(other => other.kind === content.kind && !other.resolved);
+				}
+				if (content.resolved && content.decisionChat) {
+					return this.instantiationService.createInstance(ChatModelRouterDecisionContentPart, { ...content, decisionChat: content.decisionChat }, context);
 				}
 				return this.instantiationService.createInstance(ChatAutoModeResolutionContentPart, content, context);
 			}
@@ -6042,7 +6187,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	}
 
 	private renderPullRequestContent(pullRequestContent: IChatPullRequestContent, context: IChatContentPartRenderContext, templateData: IChatListItemTemplate): IChatContentPart | undefined {
-		const part = this.instantiationService.createInstance(ChatPullRequestContentPart, pullRequestContent);
+		const part = this.instantiationService.createInstance(ChatPullRequestContentPart, pullRequestContent, context);
 		return part;
 	}
 
@@ -6561,12 +6706,13 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			codeBlockRenderOptions: this.rendererOptions.codeBlockRenderOptions,
 			renderHtmlPreviews: templateData.renderedHtmlPreviews,
 			nativeComponents: templateData.renderedNativeComponents,
+			workPresentations: templateData.renderedWorkPresentations,
 			renderInlineAttachment: isRequestVM(element) ? this.createInlineRequestAttachmentRenderer(element) : undefined,
 		});
 		markdownPart.addDisposable(markdownPart.onDidChangeHeight(() => this.fireItemHeightChange(templateData)));
 		if (isRequestVM(element)) {
 			markdownPart.domNode.tabIndex = 0;
-			if (!element.isPendingRequestHandoff && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
+			if (!element.isPendingRequestHandoff && !isNextActionPredictionSteerMessage(element.agentHostMetadata) && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
 				markdownPart.domNode.classList.add('clickable');
 				markdownPart.addDisposable(dom.addDisposableListener(markdownPart.domNode, dom.EventType.CLICK, (e: MouseEvent) => {
 					if (this.viewModel?.editing?.id === element.id) {

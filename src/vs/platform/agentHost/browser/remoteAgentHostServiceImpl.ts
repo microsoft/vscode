@@ -10,19 +10,23 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { localize } from '../../../nls.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
-import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { Schemas } from '../../../base/common/network.js';
 import { DeferredPromise, raceTimeout } from '../../../base/common/async.js';
-import { autorun, derived, IObservable, observableValue } from '../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, observableFromEvent, observableValue } from '../../../base/common/observable.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { ILabelService } from '../../label/common/label.js';
 import { ILogService } from '../../log/common/log.js';
 import { observableConfigValue } from '../../observable/common/platformObservableUtils.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../storage/common/storage.js';
+import { IWorkspaceTrustManagementService } from '../../workspace/common/workspaceTrust.js';
 import { hasKey } from '../../../base/common/types.js';
 
 import { type IAgentConnection } from '../common/agentService.js';
+import { resolveRemoteAgentHostTrustAuthorities } from '../common/remoteAgentHostAuthority.js';
 import {
+	DISCONNECTED_REMOTE_AGENT_HOSTS_STORAGE_KEY,
 	IRemoteAgentHostService,
 	RemoteAgentHostConnectionStatus,
 	RemoteAgentHostAutoConnectSettingId,
@@ -31,6 +35,8 @@ import {
 	WorkspaceRemoteAgentHostsSettingId,
 	getEntryTypeConfig,
 	parseWebSocketRemoteAgentHostEntries,
+	readDisconnectedRemoteAgentHostAddresses,
+	type IRemoteAgentHostConnectionAttempt,
 	type IRemoteAgentHostConnectionFactory,
 	type IRemoteAgentHostConnectionInfo,
 	type IRemoteAgentHostConnectOptions,
@@ -80,6 +86,8 @@ interface IConnectionEntry {
 interface IPendingConnectionAttempt {
 	readonly promise: Promise<void>;
 	readonly info: IRemoteAgentHostPendingConnection;
+	/** Dial number within the current retry cycle, starting at one. */
+	readonly attemptNumber: number;
 	readonly observer?: RemoteAgentHostConnectionObserver;
 	readonly previousError?: string;
 	/** Also set when a user explicitly joins an automatic attempt already in flight. */
@@ -136,6 +144,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 	private readonly _entries = new Map<string, IConnectionEntry>();
 	private readonly _connectionFactories = new Map<RemoteAgentHostEntryType, IRemoteAgentHostConnectionFactory>();
 	private readonly _connectionFactoriesObservable = observableValue(this, [] as readonly IRemoteAgentHostConnectionFactory[]);
+	private readonly _autoConnectExclusions = observableValue(this, [] as readonly IObservable<(entry: IRemoteAgentHostEntry) => boolean>[]);
 	private readonly _remoteAgentHostsEnabled: IObservable<boolean>;
 	private readonly _remoteAgentHostsAutoConnect: IObservable<boolean>;
 	private readonly _configuredEntries = derived(this, reader => {
@@ -147,7 +156,19 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		}
 		return entries;
 	});
+	private readonly _knownEntries = derived(this, reader => {
+		let entries: IRemoteAgentHostEntry[] = [];
+		for (const factory of this._connectionFactoriesObservable.read(reader)) {
+			for (const entry of (factory.knownEntries ?? factory.entries).read(reader)) {
+				entries = this._upsertEntry(entries, entry);
+			}
+		}
+		return entries;
+	});
 	readonly onDidChangeConfiguredEntries = Event.fromObservableLight(this._configuredEntries);
+	private readonly _trustAuthorityMappings = this._register(new DisposableMap<string, IDisposable>());
+	private readonly _trustAuthorityMappingKeys = new Map<string, string>();
+	private readonly _trustRemoteAuthorities = new Map<string, readonly string[]>();
 	/** In-flight connection attempts, keyed by normalized address. */
 	private readonly _pendingConnects = new Map<string, IPendingConnectionAttempt>();
 	/**
@@ -176,6 +197,12 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 	/** Current reconnect attempt count per address for exponential backoff. */
 	private readonly _reconnectAttempts = new Map<string, number>();
 	/**
+	 * Dials per address since the connection was last established or a user
+	 * started a new dial. Unlike {@link _reconnectAttempts}, the drop that
+	 * starts automatic recovery does not count, so its first dial is number one.
+	 */
+	private readonly _dialAttempts = new Map<string, number>();
+	/**
 	 * Per-address {@link ILabelService} formatter handles for the
 	 * {@link AGENT_HOST_SCHEME}. The formatter advertises the entry's
 	 * human-readable name as the host label so any UI looking up the host
@@ -192,12 +219,18 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		return RemoteAgentHostsSettingId;
 	}
 
+	/** Whether this window skips the WebSocket hosts the user disconnected, which stay listed in their setting. */
+	protected get skipsDisconnectedWebSocketHosts(): boolean {
+		return true;
+	}
+
 	constructor(
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 		@ILabelService private readonly _labelService: ILabelService,
 		@IStorageService private readonly _storageService: IStorageService,
+		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
 	) {
 		super();
 
@@ -220,18 +253,75 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		// lifetime too; `registerConnectionFactory` only manages registry
 		// membership so externally-supplied factories stay owned by their producer.
 		const rawWebSocketEntries = observableConfigValue<unknown>(this.webSocketEntriesSettingId, [], this._configurationService);
+		const webSocketEntries = derived(this, reader => parseWebSocketRemoteAgentHostEntries(rawWebSocketEntries.read(reader)));
+		const disconnectedAddresses = this.skipsDisconnectedWebSocketHosts
+			? observableFromEvent(
+				this,
+				this._storageService.onDidChangeValue(StorageScope.APPLICATION, DISCONNECTED_REMOTE_AGENT_HOSTS_STORAGE_KEY, this._store),
+				() => readDisconnectedRemoteAgentHostAddresses(this._storageService),
+			)
+			: constObservable<ReadonlySet<string>>(new Set());
 		this._register(this.registerConnectionFactory(this._register(this._instantiationService.createInstance(WebSocketConnectionFactory,
 			RemoteAgentHostEntryType.WebSocket,
-			derived(this, reader => parseWebSocketRemoteAgentHostEntries(rawWebSocketEntries.read(reader))),
+			derived(this, reader => {
+				const disconnected = disconnectedAddresses.read(reader);
+				return webSocketEntries.read(reader).filter(entry => !disconnected.has(this._entryAddress(entry)));
+			}),
 			() => this.clientInfo,
+			webSocketEntries,
 		))));
 		this._register(autorun(reader => {
 			this._configuredEntries.read(reader);
 			this._remoteAgentHostsEnabled.read(reader);
 			this._remoteAgentHostsAutoConnect.read(reader);
+			for (const excludes of this._autoConnectExclusions.read(reader)) {
+				excludes.read(reader);
+			}
 			this._reconcileConnections();
 		}));
+		this._register(autorun(reader => {
+			this._reconcileTrustAuthorityMappings(this._knownEntries.read(reader));
+		}));
 
+	}
+
+	private _reconcileTrustAuthorityMappings(entries: readonly IRemoteAgentHostEntry[]): void {
+		if (this._store.isDisposed || !this._workspaceTrustManagementService?.registerTrustAuthorityMapping) {
+			return;
+		}
+		const desiredAddresses = new Set<string>();
+		for (const entry of entries) {
+			const remoteAuthorities = resolveRemoteAgentHostTrustAuthorities(entry, entries);
+			if (!remoteAuthorities) {
+				continue;
+			}
+			const address = this._entryAddress(entry);
+			desiredAddresses.add(address);
+			const authority = agentHostAuthority(address);
+			const key = `${authority}\0${remoteAuthorities.primary}\0${remoteAuthorities.alternates.join('\0')}`;
+			if (this._trustAuthorityMappingKeys.get(address) === key) {
+				continue;
+			}
+			this._trustAuthorityMappingKeys.set(address, key);
+			const authorities = [remoteAuthorities.primary, ...remoteAuthorities.alternates];
+			this._trustRemoteAuthorities.set(address, authorities);
+			this._entries.get(address)?.client?.setRemoteTrustAuthorities?.(authorities);
+			this._trustAuthorityMappings.set(address, this._workspaceTrustManagementService.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority,
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: remoteAuthorities.primary,
+				alternateTargetAuthorities: remoteAuthorities.alternates.length ? remoteAuthorities.alternates : undefined,
+			}));
+		}
+		for (const address of [...this._trustAuthorityMappingKeys.keys()]) {
+			if (!desiredAddresses.has(address)) {
+				this._trustAuthorityMappingKeys.delete(address);
+				this._trustRemoteAuthorities.delete(address);
+				this._entries.get(address)?.client?.setRemoteTrustAuthorities?.([]);
+				this._trustAuthorityMappings.deleteAndDispose(address);
+			}
+		}
 	}
 
 	getDisplayNameOverride(address: string): string | undefined {
@@ -336,6 +426,11 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		});
 	}
 
+	registerAutoConnectExclusion(excludes: IObservable<(entry: IRemoteAgentHostEntry) => boolean>): IDisposable {
+		this._autoConnectExclusions.set([...this._autoConnectExclusions.get(), excludes], undefined);
+		return toDisposable(() => this._autoConnectExclusions.set(this._autoConnectExclusions.get().filter(candidate => candidate !== excludes), undefined));
+	}
+
 	getConnection(address: string): IAgentConnection | undefined {
 		const normalized = normalizeRemoteAgentHostAddress(address);
 		const entry = this._entries.get(normalized);
@@ -390,7 +485,8 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		// starting a second one — that is what produced concurrent remote
 		// bootstraps. Join it instead. A user-initiated request still restores
 		// the retry budget, so pressing reconnect while a slow bootstrap runs
-		// is not silently useless if that bootstrap ultimately fails.
+		// is not silently useless if that bootstrap ultimately fails. Dial
+		// numbering continues from the joined dial.
 		const pending = this._pendingConnects.get(normalized);
 		if (pending) {
 			if (userInitiated) {
@@ -425,7 +521,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		this._cancelReconnect(normalized);
 		if (userInitiated) {
 			// An automatic retry must not resurrect its own exhausted attempt budget.
-			this._reconnectAttempts.delete(normalized);
+			this._resetReconnectAttempts(normalized);
 		}
 
 		// Tear down existing connection if present
@@ -524,7 +620,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		}
 		this._failedReconnects.delete(normalized);
 		this._cancelReconnect(normalized);
-		this._reconnectAttempts.delete(normalized);
+		this._resetReconnectAttempts(normalized);
 		this._removeConnection(normalized);
 	}
 
@@ -595,6 +691,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			this._tokens.clear();
 			this._pathStyles.clear();
 			this._reconnectAttempts.clear();
+			this._dialAttempts.clear();
 			// Drop label formatters for entries no longer represented by an active connection.
 			for (const address of [...this._labelFormatters.keys()]) {
 				this._clearHostLabelFormatter(address);
@@ -608,7 +705,17 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		for (const address of this._pendingConnects.keys()) {
 			if (!desired.has(address)) {
 				this._cancelReconnect(address);
-				this._reconnectAttempts.delete(address);
+				this._resetReconnectAttempts(address);
+				this._removeConnection(address);
+			}
+		}
+		// An exclusion can start to match while its entry dials automatically, e.g. when it is registered after the entry's
+		// factory. Dials the user started or joined continue.
+		for (const [address, attempt] of [...this._pendingConnects]) {
+			const entry = entriesWithAddress.find(candidate => candidate.address === address)?.entry;
+			if (entry && !attempt.info.userInitiated && !attempt.userJoined && this._isAutoConnectExcluded(entry)) {
+				this._cancelReconnect(address);
+				this._resetReconnectAttempts(address);
 				this._removeConnection(address);
 			}
 		}
@@ -642,7 +749,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			if (!desired.has(address)) {
 				this._logService.info(`[RemoteAgentHost] Disconnecting from ${address}`);
 				this._cancelReconnect(address);
-				this._reconnectAttempts.delete(address);
+				this._resetReconnectAttempts(address);
 				this._removeConnection(address);
 			}
 		}
@@ -677,7 +784,9 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		const userInitiated = factory?.getPendingConnectionInitiation?.(entryToCreate) ?? options.userInitiated;
 		const observer = factory?.getConnectionObserver?.(entryToCreate);
 		const previousError = !userInitiated ? this._entries.get(address)?.lastConnectionError : undefined;
-		const attempt = { promise: pendingConnect.p, info: { address, startedAt: Date.now(), userInitiated }, observer, previousError, showError: userInitiated || !!previousError, userJoined: false };
+		const attemptNumber = (this._dialAttempts.get(address) ?? 0) + 1;
+		this._dialAttempts.set(address, attemptNumber);
+		const attempt = { promise: pendingConnect.p, info: { address, startedAt: Date.now(), userInitiated }, attemptNumber, observer, previousError, showError: userInitiated || !!previousError, userJoined: false };
 		this._pendingConnects.set(address, attempt);
 		observer?.('connecting');
 		this._onDidChangePendingConnections.fire();
@@ -772,7 +881,9 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			// Nothing else reports this failure: no entry was created, so consumers
 			// only learn the address became unavailable from this notification.
 			this._onDidChangeConnections.fire();
-			if (isTerminalConnectError(err) || this._store.isDisposed || !this._remoteAgentHostsEnabled.get() || !this._scheduleReconnect(address, entryToCreate.connectionToken)) {
+			const willRetry = !isTerminalConnectError(err) && !this._store.isDisposed && this._remoteAgentHostsEnabled.get() && this._scheduleReconnect(address, entryToCreate.connectionToken);
+			this._reportConnectionAttempt(factory, entryToCreate, attempt, { error: err, duringHandshake: false, willRetry });
+			if (!willRetry) {
 				observer?.(isCancellationError(err) || this._store.isDisposed || !this._remoteAgentHostsEnabled.get() ? 'disposed' : 'failed');
 			}
 			return;
@@ -805,6 +916,10 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 
 		const store = new DisposableStore();
 		const client = store.add(createdConnection.connection);
+		const remoteTrustAuthorities = this._trustRemoteAuthorities.get(address);
+		if (remoteTrustAuthorities?.length) {
+			client.setRemoteTrustAuthorities?.(remoteTrustAuthorities);
+		}
 		store.add(client.onDidConnectionDiagnostic(event => this._diagnostics.record(address, event)));
 		const entry: IConnectionEntry = {
 			store,
@@ -881,7 +996,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 					// A soft reconnect that restores the transport settles any
 					// wait started before the drop, which would otherwise sit
 					// until its timeout even though the host is reachable again.
-					this._reconnectAttempts.delete(address);
+					this._resetReconnectAttempts(address);
 					this._resolvePendingConnectionWait(address);
 					this._onDidChangeConnections.fire();
 					break;
@@ -896,7 +1011,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 					entry.status = RemoteAgentHostConnectionStatus.fromConnectError(client.connectionError, getAgentHostSupportedProtocolVersions())
 						?? RemoteAgentHostConnectionStatus.incompatible(message, getAgentHostSupportedProtocolVersions());
 					entry.lastConnectionError = undefined;
-					this._reconnectAttempts.delete(address);
+					this._resetReconnectAttempts(address);
 					if (wasReconnecting) {
 						this._rejectPendingConnectionWait(address, client.connectionError ?? new Error(message));
 					}
@@ -922,9 +1037,10 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			entry.connected = true;
 			entry.status = RemoteAgentHostConnectionStatus.connected;
 			entry.lastConnectionError = undefined;
-			this._reconnectAttempts.delete(address);
+			this._resetReconnectAttempts(address);
 			this._resolvePendingConnectionWait(address);
 			this._onDidChangeConnections.fire();
+			this._reportConnectionAttempt(factory, entryToCreate, attempt, undefined);
 		} catch (err) {
 			if (!isCurrentEntry()) {
 				if (!store.isDisposed) {
@@ -946,9 +1062,10 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 				this._logService.warn(`[RemoteAgentHost] Incompatible with ${address}: ${incompatible.kind === 'incompatible' ? incompatible.message : ''}`);
 				entry.status = incompatible;
 				entry.lastConnectionError = undefined;
-				this._reconnectAttempts.delete(address);
+				this._resetReconnectAttempts(address);
 				this._rejectPendingConnectionWait(address, err);
 				this._onDidChangeConnections.fire();
+				this._reportConnectionAttempt(factory, entryToCreate, attempt, { error: err, duringHandshake: true, willRetry: false });
 				return;
 			}
 
@@ -965,6 +1082,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			// restore itself instead of rebuilding from scratch.
 			if (RemoteAgentHostConnectionStatus.isReconnecting(entry.status)) {
 				this._logService.info(`[RemoteAgentHost] Handshake with ${address} was interrupted; the protocol client is restoring the connection`);
+				this._reportConnectionAttempt(factory, entryToCreate, attempt, { error: err, duringHandshake: true, willRetry: true });
 				return;
 			}
 
@@ -979,10 +1097,21 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			this._rejectPendingConnectionWait(address, err);
 			this._onDidChangeConnections.fire();
 			// Schedule reconnect if the address is still configured
-			if (isAuthenticationFailureReason(disconnectReason) || createdConnection.reconnectManagedByClient || !this._scheduleReconnect(address, entryToCreate.connectionToken)) {
+			const willRetry = !isAuthenticationFailureReason(disconnectReason) && !createdConnection.reconnectManagedByClient && this._scheduleReconnect(address, entryToCreate.connectionToken);
+			this._reportConnectionAttempt(factory, entryToCreate, attempt, { error: err, duringHandshake: true, willRetry });
+			if (!willRetry) {
 				observer?.('failed');
 			}
 		}
+	}
+
+	private _reportConnectionAttempt(factory: IRemoteAgentHostConnectionFactory, entry: IRemoteAgentHostEntry, attempt: IPendingConnectionAttempt, failure: IRemoteAgentHostConnectionAttempt['failure']): void {
+		factory.reportConnectionAttempt?.(entry, {
+			userInitiated: attempt.info.userInitiated,
+			attempt: attempt.attemptNumber,
+			durationMs: Date.now() - attempt.info.startedAt,
+			failure,
+		});
 	}
 
 	/**
@@ -1042,7 +1171,12 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 	private _shouldAutoConnect(entry: IRemoteAgentHostEntry): boolean {
 		const config = getEntryTypeConfig(entry.connection.type);
 		return config.dialedFromEntries
-			&& (!config.autoConnectGated || this._remoteAgentHostsAutoConnect.get());
+			&& (!config.autoConnectGated || this._remoteAgentHostsAutoConnect.get())
+			&& !this._isAutoConnectExcluded(entry);
+	}
+
+	private _isAutoConnectExcluded(entry: IRemoteAgentHostEntry): boolean {
+		return this._autoConnectExclusions.get().some(excludes => excludes.get()(entry));
 	}
 
 	/** Cancel a pending reconnect timeout for the given address. */
@@ -1052,6 +1186,12 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			clearTimeout(timeout);
 			this._reconnectTimeouts.delete(address);
 		}
+	}
+
+	/** Starts a new retry cycle: restores the retry budget and restarts dial numbering. */
+	private _resetReconnectAttempts(address: string): void {
+		this._reconnectAttempts.delete(address);
+		this._dialAttempts.delete(address);
 	}
 
 	private _getConnectionInfo(address: string): IRemoteAgentHostConnectionInfo | undefined {
@@ -1166,6 +1306,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		}
 		this._reconnectTimeouts.clear();
 		this._reconnectAttempts.clear();
+		this._dialAttempts.clear();
 		for (const pending of this._pendingConnects.values()) {
 			pending.observer?.('disposed');
 		}
@@ -1190,6 +1331,8 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			handle.disposable.dispose();
 		}
 		this._labelFormatters.clear();
+		this._trustAuthorityMappingKeys.clear();
+		this._trustRemoteAuthorities.clear();
 		super.dispose();
 	}
 }
@@ -1199,6 +1342,11 @@ export class EditorWindowRemoteAgentHostService extends RemoteAgentHostService {
 	/** Editor windows dial the WebSocket hosts their workspace lists; the user's belong to the Agents window. */
 	protected override get webSocketEntriesSettingId(): string {
 		return WorkspaceRemoteAgentHostsSettingId;
+	}
+
+	/** Disconnects are recorded for the user's hosts, so the hosts a workspace lists are dialed regardless. */
+	protected override get skipsDisconnectedWebSocketHosts(): boolean {
+		return false;
 	}
 }
 

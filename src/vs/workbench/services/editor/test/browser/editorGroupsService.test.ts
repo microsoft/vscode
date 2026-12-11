@@ -29,6 +29,7 @@ import { isEqual } from '../../../../../base/common/resources.js';
 import { CloseAllEditorGroupsAction } from '../../../../browser/parts/editor/editorActions.js';
 import { IWorkbenchLayoutService, Parts, Position } from '../../../layout/browser/layoutService.js';
 import { ActiveEditorContext } from '../../../../common/contextkeys.js';
+import { errorHandler, setUnexpectedErrorHandler } from '../../../../../base/common/errors.js';
 
 suite('EditorGroupsService', () => {
 
@@ -1701,6 +1702,26 @@ suite('EditorGroupsService', () => {
 		assert.strictEqual(part.groups.length, 4);
 	});
 
+	test('applyLayout keeps all groups in the grid when an editor of a group that would merge cannot move', async function () {
+		const [part] = await createPart();
+		const split = part.applyLayout({ groups: [{}, {}, {}], orientation: GroupOrientation.HORIZONTAL });
+		const [, second, third] = part.getGroups(GroupsOrder.GRID_APPEARANCE);
+		const movable = createTestFileEditorInput(URI.file('foo/movable'), TEST_EDITOR_INPUT_ID);
+		const unmovable = createTestFileEditorInput(URI.file('foo/unmovable'), TEST_EDITOR_INPUT_ID);
+		await second.openEditor(movable, { pinned: true });
+		await third.openEditor(unmovable, { pinned: true });
+		unmovable.setMoveDisabled('cannot move');
+
+		const merged = part.applyLayout({ groups: [{}], orientation: GroupOrientation.HORIZONTAL });
+
+		assert.deepStrictEqual({ split, merged, groups: part.getGroups(GroupsOrder.GRID_APPEARANCE).map(group => group.editors.map(editor => editor.resource?.path)), gridGroups: part.getLayout().groups.length }, {
+			split: true,
+			merged: false,
+			groups: [[], ['/foo/movable'], ['/foo/unmovable']],
+			gridGroups: 3,
+		});
+	});
+
 	test('getLayout', async function () {
 		const [part] = await createPart();
 
@@ -2409,6 +2430,98 @@ suite('EditorGroupsService', () => {
 
 		assert.strictEqual(part.count, 1);
 		assert.strictEqual(part.activeGroup.isEmpty, true);
+	});
+
+	test('working sets - apply state disposes a dirty editor that the state restores an equal editor for', async function () {
+		const [part] = await createPart();
+
+		const input = createTestFileEditorInput(URI.file('foo/bar'), TEST_EDITOR_INPUT_ID);
+		await part.activeGroup.openEditor(input, { pinned: true });
+
+		const state = part.createState();
+
+		input.dirty = true;
+		await part.applyState(state);
+
+		// The editor restored from the state shows the document, the surviving instance is not leaked
+		const editors = part.groups.flatMap(group => group.editors);
+		assert.strictEqual(editors.length, 1);
+		assert.notStrictEqual(editors[0], input);
+		assert.strictEqual(editors[0].matches(input), true);
+		assert.strictEqual(input.isDisposed(), true);
+	});
+
+	test('working sets - apply state keeps survivors when an equal editor fails to resolve', async function () {
+		const [part, instantiationService] = await createPart();
+		const accessor = instantiationService.createInstance(TestServiceAccessor);
+		accessor.fileDialogService.setConfirmResult(ConfirmResult.CANCEL);
+
+		const input = createTestFileEditorInput(URI.file('foo/bar'), TEST_EDITOR_INPUT_ID);
+		const input2 = createTestFileEditorInput(URI.file('foo/bar2'), TEST_EDITOR_INPUT_ID);
+		await part.activeGroup.openEditor(input, { pinned: true });
+		await part.activeGroup.openEditor(input2, { pinned: true });
+
+		const state = part.createState();
+
+		input.dirty = true;
+		input2.dirty = true;
+
+		// The editors that the state restores for `input` start dirty (as restored from the state) and fail to resolve
+		const sandbox = createSandbox();
+		const resolve = TestFileEditorInput.prototype.resolve;
+		sandbox.stub(TestFileEditorInput.prototype, 'resolve').callsFake(function (this: TestFileEditorInput) {
+			if (this !== input && isEqual(this.resource, input.resource)) {
+				this.dirty = true;
+				return Promise.reject(new Error('fails'));
+			}
+			return resolve.call(this);
+		});
+		const errors: unknown[] = [];
+		const unexpectedErrorHandler = errorHandler.getUnexpectedErrorHandler();
+		setUnexpectedErrorHandler(error => errors.push(error));
+		try {
+			await part.applyState(state);
+		} finally {
+			setUnexpectedErrorHandler(unexpectedErrorHandler);
+			sandbox.restore();
+			accessor.fileDialogService.setConfirmResult(ConfirmResult.DONT_SAVE);
+		}
+
+		const editors = part.groups.flatMap(group => group.editors);
+		assert.strictEqual(editors.length, 2);
+		assert.strictEqual(editors[0], input); // takes the place of the editor that failed to resolve, without asking to save it
+		assert.ok(editors[1] === input2 || editors[1].matches(input2));
+		assert.strictEqual(input.isDisposed(), false);
+		assert.strictEqual(errors.length, 1);
+	});
+
+	test('working sets - apply state keeps a survivor when its equal editor closes while it resolves', async function () {
+		const [part] = await createPart();
+
+		const input = createTestFileEditorInput(URI.file('foo/bar'), TEST_EDITOR_INPUT_ID);
+		await part.activeGroup.openEditor(input, { pinned: true });
+
+		const state = part.createState();
+
+		input.dirty = true;
+
+		// The editor that the state restores for `input` is closed while it resolves
+		const sandbox = createSandbox();
+		const resolve = TestFileEditorInput.prototype.resolve;
+		sandbox.stub(TestFileEditorInput.prototype, 'resolve').callsFake(async function (this: TestFileEditorInput) {
+			if (this !== input && isEqual(this.resource, input.resource)) {
+				await part.groups.find(group => group.contains(this, { strictEquals: true }))?.closeEditor(this);
+			}
+			return resolve.call(this);
+		});
+		try {
+			await part.applyState(state);
+		} finally {
+			sandbox.restore();
+		}
+
+		assert.deepStrictEqual(part.groups.flatMap(group => group.editors), [input]);
+		assert.strictEqual(input.isDisposed(), false);
 	});
 
 	test('working sets - apply state when the part has never been laid out does not throw and registers restored groups', async function () {

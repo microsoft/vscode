@@ -941,7 +941,8 @@ suite('CustomizationMarketplaceInstallService', () => {
 		changes.fire();
 		await timeout(0);
 		await fixture.service.repair(candidate);
-		await fixture.service.uninstall(candidate);
+		await assert.rejects(fixture.service.uninstallProviderInstallation(URI.parse('test-harness:///other-session'), 'sdk-skill'), /could not be identified/);
+		await fixture.service.uninstallProviderInstallation(fixture.harnessService.activeSessionResource.get(), 'sdk-skill');
 
 		assert.deepStrictEqual({ calls, state: fixture.service.getInstallState(candidate).kind }, {
 			calls: ['install', 'repair', 'uninstall'],

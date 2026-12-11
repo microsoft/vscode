@@ -76,7 +76,7 @@ import { SessionsLayoutPolicy, ViewportClass } from './layoutPolicy.js';
 import { ChatLayoutPresentation } from '../common/chatLayout.js';
 import { AGENTS_CARD_SURFACE_CLASS, AGENTS_PART_CARD_CLASS, getSessionsPartFrameInset, getSidePaneFrameInset } from '../../workbench/browser/parts/sessions/agentsPartCard.js';
 import { MobileNavigationStack } from './mobileNavigationStack.js';
-import { registerMobileSheetNavigation } from '../../workbench/contrib/sessions/browser/mobile/mobileSheetNavigation.js';
+import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID, registerMobileSheetNavigation } from '../../workbench/contrib/sessions/browser/mobile/mobileSheetNavigation.js';
 import { MobileTitlebarPart } from './parts/mobile/mobileTitlebarPart.js';
 import { observeSessionActivityBarSize, registerSessionActivityBarExternalHost, SessionActivityBarColumn } from '../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
 import { getMobileViewportDimension, IMobileVisualViewport } from './parts/mobile/mobileVisualViewport.js';
@@ -97,7 +97,8 @@ import { ITelemetryService } from '../../platform/telemetry/common/telemetry.js'
 import { createMainWindowInstantiationService } from '../../workbench/services/sessions/browser/sessionHost.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService, ISessionsHostSidePane } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 
-const PHONE_NOTIFICATION_ROW_HEIGHT = 44;
+// Two virtual rows share the item padding and button focus margins around 44px touch targets.
+const PHONE_NOTIFICATION_ROW_HEIGHT = 56;
 const SESSIONS_SIDE_PANE_DIVIDER_CLASS = 'sessions-side-pane-divider';
 /** On the main container while the Session Activity Bar column shows. */
 const SESSION_ACTIVITY_BAR_COLUMN_VISIBLE_CLASS = 'session-activity-bar-column-visible';
@@ -119,6 +120,9 @@ export interface IWorkbenchOptions {
 	 * Extra classes to be added to the workbench container.
 	 */
 	extraClasses?: string[];
+
+	/** Wires the docked notification entry without importing it into the phone bundle. */
+	connectNotificationsActivityBar?: (instantiationService: IInstantiationService, center: NotificationsCenter, status: NotificationsStatus) => IDisposable;
 }
 
 //#endregion
@@ -295,7 +299,7 @@ export interface IDockedEditorLayout {
 
 export const IAgentWorkbenchLayoutService = refineServiceDecorator<IWorkbenchLayoutService, IAgentWorkbenchLayoutService>(IWorkbenchLayoutService);
 
-export const CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID = 'sessions.closeMobileSidebarDrawer';
+export { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID };
 
 /**
  * Fires `onDidAddContainer` with the container of each auxiliary window that opens, until the window closes, as the
@@ -541,7 +545,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	private paneCompositeService!: IPaneCompositePartService;
 	private viewDescriptorService!: IViewDescriptorService;
 	private sessionsService!: ISessionsService;
-	private sessionsPartService!: ISessionsPartService;
+	protected sessionsPartService!: ISessionsPartService;
 	private customViewService!: ICustomViewService;
 	private customViewGridPartService!: ICustomViewGridPartService;
 	private instantiationService!: IInstantiationService;
@@ -960,14 +964,12 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		const editorNodeVisible = this._editorNodeShouldBeVisible();
 		const editorGridWidth = this._persistedGridViewSize(this.editorPartView, 'width', editorNodeVisible);
 		let editorWidth = this._persistedEditorWidth(editorGridWidth);
-		const savedEditorWidth = this._savedPartSizes.editor !== undefined && this._savedPartSizes.editor >= EDITOR_PART_MINIMUM_WIDTH
-			? this._savedPartSizes.editor
-			: undefined;
+		const savedEditorWidth = this._getSavedEditorWidth();
 
 		const detailsPosition = this.getDetailsPosition();
 		const visibleStackedDetails = editorNodeVisible && this.partVisibility.auxiliaryBar && (detailsPosition === 'top' || detailsPosition === 'bottom');
 		// Only visible stacked Details share a user-sized editor width while editor content is hidden.
-		if ((this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop && !this.partVisibility.editor && !visibleStackedDetails) || editorWidth === undefined || editorWidth < EDITOR_PART_MINIMUM_WIDTH) {
+		if (this._isEditorPartAtDefaultWidth || (this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop && !this.partVisibility.editor && !visibleStackedDetails) || editorWidth === undefined || editorWidth < EDITOR_PART_MINIMUM_WIDTH) {
 			editorWidth = savedEditorWidth;
 		} else {
 			// Track the latest good width so a later shutdown-time squeeze falls back to it.
@@ -1148,6 +1150,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		const notificationsToasts = this._register(instantiationService.createInstance(NotificationsToasts, this.mainContainer, notificationService.model));
 		this._register(instantiationService.createInstance(NotificationsAlerts, notificationService.model));
 		const notificationsStatus = this._register(instantiationService.createInstance(NotificationsStatus, notificationService.model));
+		if (this.options?.connectNotificationsActivityBar) {
+			this._register(this.options.connectNotificationsActivityBar(instantiationService, notificationsCenter, notificationsStatus));
+		}
 
 		// Visibility
 		this._register(notificationsCenter.onDidChangeVisibility(() => {
@@ -1233,8 +1238,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			return;
 		}
 
-		// A pane whose default is already the minimum has not been minimized.
-		if (this._defaultEditorPartWidth <= this.editorPartView.minimumWidth) {
+		if (this._isEditorPartAtDefaultWidth) {
 			return;
 		}
 
@@ -1564,6 +1568,15 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		return EDITOR_PART_DEFAULT_WIDTH;
 	}
 
+	protected get _isEditorPartAtDefaultWidth(): boolean {
+		return false;
+	}
+
+	protected _getSavedEditorWidth(): number | undefined {
+		const savedWidth = this._savedPartSizes.editor;
+		return savedWidth !== undefined && savedWidth >= EDITOR_PART_MINIMUM_WIDTH ? savedWidth : undefined;
+	}
+
 	protected _editorNodeSize(effectiveEditorWidth: number, _effectiveAuxBarWidth: number): number {
 		return effectiveEditorWidth;
 	}
@@ -1705,6 +1718,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 		if (this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop) {
 			const column = this.sessionActivityBarColumn = this._register(this._createSessionActivityBarColumn());
+			const updateColumnWidth = () => this.mainContainer.style.setProperty('--session-activity-bar-column-width', `${column.minimumWidth}px`);
+			this._register(column.onDidChange(updateColumnWidth));
+			updateColumnWidth();
 			const size = this.sessionActivityBarSize = observeSessionActivityBarSize(this, this.storageService, this._register(new DisposableStore()));
 			this._register(autorun(reader => {
 				const value = size.read(reader);
@@ -1950,8 +1966,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		// node was transiently squeezed to nothing by the high-priority sessions part)
 		// was stored. A plain `?? 600` would let `0` through and build the editor node at
 		// `0`, which the grid then clamps to its 300px minimum on every reload.
-		const savedEditorWidth = this._savedPartSizes.editor;
-		const editorSize = savedEditorWidth !== undefined && savedEditorWidth >= EDITOR_PART_MINIMUM_WIDTH ? savedEditorWidth : this._defaultEditorPartWidth;
+		const editorSize = this._getSavedEditorWidth() ?? this._defaultEditorPartWidth;
 		const titleBarHeight = this.titleBarPartView?.minimumHeight ?? 30;
 
 		// Calculate right section width — when sidebar is hidden it takes no space
@@ -2109,7 +2124,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 	//#region Layout Methods
 
-	private _previousViewportClass: string | undefined;
+	protected _previousViewportClass: string | undefined;
 
 	layout(): void {
 		const layoutViewportDimension = getClientArea(
@@ -3479,6 +3494,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 	toggleZenMode(): void {
 		// No-op: Zen mode not supported in this layout
+	}
+
+	isZenModeActive(): boolean {
+		return false;
 	}
 
 	toggleMenuBar(): void {

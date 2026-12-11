@@ -60,6 +60,9 @@ export class ChatQuestionCarouselData implements IChatQuestionCarousel {
 	 */
 	public submittedByUser?: boolean;
 
+	/** Called as the user types the answer to the question with this id. Not persisted. */
+	public onDidChangeAnswerText?: (questionId: string, text: string) => void;
+
 	/**
 	 * Marks the carousel as dismissed with the given answers and clears draft
 	 * state. Safe to call multiple times — subsequent calls are no-ops.

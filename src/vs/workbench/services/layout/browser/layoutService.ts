@@ -51,6 +51,7 @@ export const enum LayoutSettings {
 	EDITOR_ACTIONS_LOCATION = 'workbench.editor.editorActionsLocation',
 	COMMAND_CENTER = 'window.commandCenter',
 	LAYOUT_ACTIONS = 'workbench.layoutControl.enabled',
+	NAMED_LAYOUTS = 'workbench.namedLayouts.enabled',
 	SHADOWS = 'workbench.shadows',
 	MODERN_UI = 'workbench.experimental.modernUI',
 	MODERN_UI_DENSITY = 'window.density.layout',
@@ -778,6 +779,12 @@ export interface IWorkbenchLayoutService extends ILayoutService {
 	 * Toggles the workbench in and out of zen mode - parts get hidden and window goes fullscreen.
 	 */
 	toggleZenMode(): void;
+
+	/**
+	 * Returns whether the workbench is in zen mode. This is already the new state while
+	 * {@link onDidChangeZenMode} fires, unlike context keys that listeners of it update.
+	 */
+	isZenModeActive(): boolean;
 
 	/**
 	 * Returns whether the centered editor layout is active on the main editor part.

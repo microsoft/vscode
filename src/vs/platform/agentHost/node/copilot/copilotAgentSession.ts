@@ -6,7 +6,7 @@
 import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import type { ILocalTurnExecution } from '../../common/localModel.js';
 import type { ILocalModelDirectRequestWait } from './localModelBridge/localModelProvider.js';
-import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, MessageSource, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
+import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, NextActionPredictionOptions, NextActionPredictionSnapshot, MessageSource, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
 import { attributePermissionResult, isPermissionDeniedKind, permissionResultToConfirmKind } from './copilotPermissionAttribution.js';
 import { attributePromptResult } from './copilotPromptAttribution.js';
 import { McpSkillCacheWriter } from '../shared/mcpSkillCache.js';
@@ -23,12 +23,13 @@ import { CancellationError, getErrorMessage, isCancellationError } from '../../.
 import { escapeMarkdownSyntaxTokens } from '../../../../base/common/htmlContent.js';
 import { Disposable, DisposableMap, DisposableStore, dispose, type IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { LRUCache } from '../../../../base/common/map.js';
+import { getMediaMime } from '../../../../base/common/mime.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { isAuthorizationProtectedResourceMetadata } from '../../../../base/common/oauth.js';
 import { equals, safeStringify } from '../../../../base/common/objects.js';
 import { waitForState } from '../../../../base/common/observable.js';
 import { isAbsolute } from '../../../../base/common/path.js';
-import { basename, extUriBiasedIgnorePathCase, isEqual, normalizePath } from '../../../../base/common/resources.js';
+import { basename, extname, extUriBiasedIgnorePathCase, isEqual, normalizePath } from '../../../../base/common/resources.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { splitLinesIncludeSeparators } from '../../../../base/common/strings.js';
 import { hasKey, isDefined, isObject, isString, type Mutable } from '../../../../base/common/types.js';
@@ -58,12 +59,12 @@ import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PA
 import { getSessionPathDisplay, type ISessionPathDisplay, type ISessionPathRoot } from '../../common/sessionPathDisplay.js';
 import { getCopilotBrowserSandboxNetworkRestrictions } from './copilotSandboxPolicy.js';
 import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, platformRootSchema, platformSessionSchema, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
-import { copilotConnectorServers, reconcileCopilotConnectors, type ICopilotConnectorServer, type ICopilotConnectorServers } from './copilotConnectors.js';
+import { copilotConnectorRecoveryAction, copilotConnectorServers, reconcileCopilotConnectors, type ICopilotConnectorServer, type ICopilotConnectorServers } from './copilotConnectors.js';
 import { copilotConnectorsScope } from '../../../github/common/connectors/connectors.js';
 import { createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { measureAgentProviderOperation } from '../../common/agentHostProviderTiming.js';
 import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
-import { type AgentCanvasDefinitionSnapshot, AgentSession, type IAgentChatOwnerRef, type IAgentExtensionInfo, type IAgentManagedPluginRetryEntry, COPILOT_CLI_AGENT_PROVIDER_ID, AgentSignal, AgentWorkingDirectoryChangedError, AuthenticateParams, IMcpNotification, subagentChatTitle, type AgentCanvasExtensionSource, type AgentCanvasOpenFailure, type AgentExtensionStatus, type AgentSubagentTaskModelSource, type AgentTurnProviderCallState, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, AgentExtensionConsentOption, type IAgentExtensionConsentRequest, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage } from '../../common/agent.js';
+import { AgentApprovalRequirement, type AgentCanvasDefinitionSnapshot, isUserPermissionDecision, AgentModelSourceUnavailableError, AgentSession, type IAgentChatOwnerRef, type IAgentExtensionInfo, type IAgentManagedPluginRetryEntry, COPILOT_CLI_AGENT_PROVIDER_ID, AgentSignal, AgentWorkingDirectoryChangedError, AuthenticateParams, IMcpNotification, subagentChatTitle, type AgentCanvasExtensionSource, type AgentCanvasOpenFailure, type AgentExtensionStatus, type AgentSubagentTaskModelSource, type AgentTurnProviderCallState, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, AgentExtensionConsentOption, type IAgentExtensionConsentRequest, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage } from '../../common/agent.js';
 import { isReasoningEffortLevel } from '../../common/reasoningEffort.js';
 import { CopilotReasoningTiming } from './copilotReasoningTiming.js';
 import { agentModelConfigurationMetaKey, IAgentRuntimeModelConfiguration, readAgentRuntimeModelConfiguration } from '../../common/meta/agentModelConfigurationMeta.js';
@@ -79,24 +80,27 @@ import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { CopilotSessionApprovalPolicy, fromCopilotPermissionMode, isWithheldClientTool } from './copilotApprovalPolicy.js';
 import { isShellInitScriptList, type IShellInitScript } from '../../common/shellInitScript.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
+import { CopilotConnectorToolName } from '../../common/copilotConnectorToolNames.js';
 import { resolveCopilotConfigSlashCommandOnSend } from '../../common/copilotConfigSlashCommands.js';
 import { STREAMING_TOOL_DISPLAY_INTERVAL_MS, streamingToolDisplayText } from '../../common/streamingToolCallDisplay.js';
 import { isAgentFeedbackAnnotationsAttachment, renderAgentFeedbackAnnotationsAttachment } from '../../common/meta/agentFeedbackAttachments.js';
-import { isHostSnapshotAttachment } from '../../common/meta/agentSnapshotAttachmentMeta.js';
+import { isHostSnapshotAttachment, readHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
 import { ISessionDatabase, ISessionDataService, MAX_TERMINAL_OUTPUT_BYTES } from '../../common/sessionDataService.js';
 import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
-import { BackgroundWorkKind, ConfirmationOptionKind, MessageAttachmentKind, ToolCallContributorKind, type BackgroundWork, type FileEdit, type MessageAttachment, type ModelSelection, type SystemNotificationResponsePart, type ToolCallContributor, type ToolDefinition } from '../../common/state/protocol/state.js';
+import { BackgroundWorkKind, ConfirmationOptionKind, MessageAttachmentKind, ToolCallContributorKind, type BackgroundWork, type FileEdit, type MessageAttachment, type MessageResourceAttachment, type ModelSelection, type SystemNotificationResponsePart, type ToolCallContributor, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { ActionType, isChatAction, type ChatAction, type ChatToolCallReadyAction, type SessionAction } from '../../common/state/sessionActions.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
-import { MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, createErrorResponsePart, isHostNoticeTurn, isSubagentSession, lastAttributableTurnId, type CanvasState, type Customization, type Message, type PendingMessage, type ChatInputAnswer, type ChatInputOption, type ChatInputQuestion, type ChatInputRequest, type ToolCallResult, type ToolResultContent, type ToolResultTerminalContent, type Turn, type ITurnTokenTotal, type UsageInfo, type IContextAttributionData, type ISessionPromptCacheState } from '../../common/state/sessionState.js';
+import { MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, createErrorResponsePart, isHostNoticeTurn, isSubagentSession, lastAttributableTurnId, type CanvasState, type Customization, type Message, type PendingMessage, type ChatInputAnswer, type ChatInputOption, type ChatInputQuestion, type ChatInputRequest, type ToolCallResult, type ToolResultContent, type ToolResultTerminalContent, type Turn, type ITurnTokenTotal, type UsageInfo, type IContextAttributionData, type ISessionPromptCacheState } from '../../common/state/sessionState.js';
 import { buildCanvasUri } from '../../common/canvasUri.js';
 import { IAgentConfigurationService, type IAgentChatConfigurationChangeEvent, type IAgentChatConfigurationTarget } from '../agentConfigurationService.js';
 import { CopilotSessionWrapper, type CopilotProvisionalFusionStreamEvent, type ICopilotByokSessionConfig, type ICopilotModelCallFinishedEvent } from './copilotSessionWrapper.js';
 import { allowCopilotSdkExecution, restoreDeferredCopilotSdkExecution } from './copilotSessionExecutionMarker.js';
 import { getCopilotSdkToolResourceUri } from './copilotSdkMeta.js';
+import { getModelSourceDefaultReasoningEffort, isModelSourceModelId, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
 import { isAutoModel } from './modelIdentifiers.js';
 import { readAgentCustomizationMeta } from '../../common/meta/agentCustomizationMeta.js';
 import { areCopilotCustomAgentHooksTrusted, clientToolNamesFromSnapshot, composeByokSessionConfig, findLocalModelDirectFamily, getCopilotAgentCustomization, getCopilotWorkingDirectoryTrust, isCopilotSessionTelemetryEnabled, isMcpServerExplicitlyProjected, resolveCopilotSessionManagedSettings, toSessionConfigMcpServers, type CopilotChatSurface, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from './copilotSessionLauncher.js';
+import { findOwnedMcpInstallationId } from './customizations/copilotCustomizationInstallations.js';
 import type { ICopilotCreatedWorktree, ICopilotProjectExtensionTrustReconciliation } from './copilotProjectExtensionLaunchPolicy.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, NON_DEFERRED_CLIENT_TOOL_NAMES, RUNTIME_TOOL_SEARCH_TOOL_NAME, searchToolsWithoutClient } from './toolSearchDeferral.js';
 import { ActiveClientToolSet, structuralToolsEqual } from '../activeClientState.js';
@@ -132,13 +136,13 @@ import { imageGenerationToolMetaKey } from '../../common/meta/agentImageGenerati
 import { COPILOT_VIRTUAL_SESSION_STATE_PATH, copilotSdkPathToUri, createCopilotSdkPathMapper, resolveCopilotSdkPath, toCopilotWorkspace, type ICopilotSdkPathMapper } from './copilotWorkspace.js';
 import { toAgentClientUri } from '../../common/agentClientUri.js';
 import { FileEditTracker } from '../shared/fileEditTracker.js';
-import { ICopilotApiService, type IRestrictedTelemetryContext } from '../shared/copilotApiService.js';
+import { ICopilotApiService, resolveCopilotChatTelemetryContext, type IRestrictedTelemetryContext } from '../shared/copilotApiService.js';
 import type { IAgentHostRestrictedTelemetryContext } from '../agentHostRestrictedTelemetry.js';
 import { buildChatErrorInfoFromCopilotSdkFields, isCopilotSdkHookError } from './copilotSdkChatError.js';
 import { getMcpSkillCustomizationUri, getMcpSkillName } from '../../common/agentHostCustomizationUri.js';
 import { CopilotMcpServerLogs } from './copilotMcpServerLogs.js';
 import { applyMcpServerRuntimeStates, buildMcpChannel, buildMcpTopLevelCustomizationId, getMcpServerCustomizations, McpCustomizationController, mcpSkillDisplayName, type IMcpServerProvenance, type IMcpSkill, type ISdkMcpServer } from '../shared/mcpCustomizationController.js';
-import { getSdkMcpServerEnablement, resolveCustomizationEnablement, targetForMcpServer, targetForMcpSkill } from '../shared/customizationEnablementGate.js';
+import { getSdkMcpServerEnablement, publishedCustomizationEnablement, resolveCustomizationEnablement, targetForMcpServer, targetForMcpSkill } from '../shared/customizationEnablementGate.js';
 import { readCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
 import { appendSdkToolResultContent, getSdkMcpResultMeta, getSdkToolResultContent, getSdkToolResultText, mapSessionEvents, persistSdkToolResultResources } from './mapSessionEvents.js';
 import { getCopilotCompletionReferences, storeCopilotCompletionReferences, type ICopilotCompletionReference } from './copilotCompletionReferenceHistory.js';
@@ -156,7 +160,7 @@ import { IAgentHostPromptCache } from '../agentHostPromptCache.js';
 import { IAgentHostStorageService } from '../agentHostStorageService.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, type McpAuthRequirement, type McpServerCustomization, type McpServerState } from '../../common/state/protocol/channels-session/state.js';
-import { AhpErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
+import { AhpErrorCodes, isMcpServerAuthenticateTarget, ProtocolError } from '../../common/state/sessionProtocol.js';
 import type { IAgentHostScopedCredential } from '../../common/agentHostCredentials.js';
 import type { ErrorInfo, ProtectedResourceMetadata } from '../../common/state/protocol/common/state.js';
 import { CopilotSlashCommandProvider } from './copilotSlashCommandProvider.js';
@@ -165,23 +169,91 @@ import { readMcpRoutingServers, readMcpServerSource, withMcpRoutingServers } fro
 import { readRuntimePluginEnablement } from '../../common/meta/pluginEnablementMeta.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostStateManager.js';
 import { type CopilotPluginReloadReason, getCopilotCustomizationCommandHandler, installCopilotPlugin, type ICopilotMcpCommandServer, type ICopilotPluginCommandApi, removeCopilotPluginMarketplace } from './copilotCustomizationCommandDisplay.js';
+import { CopilotPluginMutationQueue } from './copilotPluginMutationQueue.js';
 import { toCopilotMcpServerConfiguration } from '../../../mcp/common/mcpCopilotConfiguration.js';
 import { resolveMcpServerWorkingDirectory } from '../shared/mcpServerWorkingDirectory.js';
 import { renderCopilotSlashCommandOutput, type RuntimeSlashCommandInfo } from './copilotSlashCommand.js';
 import { CopilotSandboxPolicyDisplay } from './copilotSandboxPolicyDisplay.js';
 import { toSlashCommandResourceMeta } from '../../common/meta/agentSlashCommandOutputMeta.js';
 import { createCopilotFailureCorrelation, reportCopilotModelCallFailure, reportCopilotSdkSessionError } from './copilotFailureTelemetry.js';
-import { CopilotMcpUsageTelemetry, reportCopilotMcpAuthentication } from './copilotMcpUsageTelemetry.js';
+import { CopilotMcpUsageTelemetry, reportCopilotMcpAuthentication, reportCopilotMcpRoutingFailure, type McpRoutingFailureCategory } from './copilotMcpUsageTelemetry.js';
 import { reportCopilotFusionPhase, type CopilotFusionPhaseEvent } from './copilotFusionPhaseTelemetry.js';
 import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js';
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
+import { appliedSteerMessage, AutomaticAnswers, isNextActionPredictionSteer, CopilotNextActionPredictionBridge, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, type CopilotNextActionPredictionHub } from './copilotNextActionPrediction.js';
+import { readNextActionSuggestion, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
+import { getTelemetryChatIdentity } from '../../common/agentTelemetryCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
 import { getCopilotSkillTelemetry } from './copilotSkillTelemetry.js';
 import { agentModelCallMetaKey, readAgentModelCallDiagnostics } from '../../common/meta/agentModelCallMeta.js';
 
 type CopilotSdkAttachment = Required<MessageOptions>['attachments'][number];
+
+/** Raster image MIME types that the Copilot runtime materializes natively from `type: 'blob'`. */
+const COPILOT_SDK_BINARY_IMAGE_MIME_TYPES = new Set([
+	'image/png',
+	'image/jpeg',
+	'image/jpg',
+	'image/gif',
+	'image/webp',
+	'image/bmp',
+	'image/tiff',
+	'image/x-icon',
+	'image/heic',
+	'image/heic-sequence',
+	'image/heif',
+	'image/heif-sequence',
+	'image/avif',
+]);
+
+/** Native document MIME types accepted by the Copilot runtime's `type: 'blob'` transport, by extension. */
+const COPILOT_SDK_NATIVE_DOCUMENT_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+	'.doc': 'application/msword',
+	'.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+	'.odt': 'application/vnd.oasis.opendocument.text',
+	'.pdf': 'application/pdf',
+	'.ppt': 'application/vnd.ms-powerpoint',
+	'.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+	'.rtf': 'application/rtf',
+	'.xls': 'application/vnd.ms-excel',
+	'.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+};
+
+const COPILOT_SDK_NATIVE_DOCUMENT_MIME_TYPES = new Set(Object.values(COPILOT_SDK_NATIVE_DOCUMENT_MIME_BY_EXTENSION));
+const COPILOT_SDK_INLINE_TEXT_BLOB_MIME_TYPES = new Set([
+	'application/json',
+	'application/xml',
+	'application/x-yaml',
+	'application/javascript',
+	'message/rfc822',
+]);
+const COPILOT_SDK_INLINE_TEXT_BLOB_MAX_BYTES = 4 * 1024 * 1024;
+const COPILOT_SDK_NATIVE_DOCUMENT_BLOB_MAX_BYTES = 32 * 1024 * 1024;
+
+function normalizeAttachmentMimeType(mimeType: string | undefined): string | undefined {
+	const base = mimeType?.split(';', 1)[0].trim().toLowerCase();
+	return base || undefined;
+}
+
+function isCopilotInlineTextBlobMimeType(mimeType: string): boolean {
+	return mimeType.startsWith('text/') || COPILOT_SDK_INLINE_TEXT_BLOB_MIME_TYPES.has(mimeType);
+}
+
+function isUtf8TextBytes(bytes: Uint8Array): boolean {
+	for (let i = 0; i < bytes.byteLength; i++) {
+		if (bytes[i] === 0) {
+			return false;
+		}
+	}
+	try {
+		new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+		return true;
+	} catch {
+		return false;
+	}
+}
 type GitHubCredentialsUpdateResult = Awaited<ReturnType<CopilotSession['rpc']['gitHubAuth']['setCredentials']>>;
 type McpAuthHandler = NonNullable<NonNullable<CreateSessionOptions['mcp']>['onAuthRequest']>;
 type McpAuthRequest = Parameters<McpAuthHandler>[0];
@@ -195,8 +267,24 @@ interface IClientToolSdkPolicy {
 }
 
 const DEFAULT_CLIENT_TOOL_SDK_POLICY: IClientToolSdkPolicy = {};
-const CLIENT_TOOL_SDK_POLICIES: ReadonlyMap<string, IClientToolSdkPolicy> = new Map([
+
+/**
+ * Runtime tools that take precedence over a client tool of the same name (such as the GitHub Pull Requests extension's
+ * `create_pull_request`). A trusted client tool under one of these names is forwarded to the SDK, and its calls routed
+ * to a client, only once the launched runtime has initialized its tools without one of that name; until then it is
+ * withheld. An MCP App tool under one of these names is always withheld.
+ */
+const RUNTIME_OWNED_TOOL_NAMES: ReadonlySet<string> = new Set([CopilotToolName.CreatePullRequest]);
+
+const CLIENT_TOOL_SDK_POLICIES: ReadonlyMap<string, IClientToolSdkPolicy> = new Map<string, IClientToolSdkPolicy>([
 	[SEMANTIC_SEARCH_TOOL_NAME, { overridesBuiltInTool: true, skipPermission: true }],
+	// Listing connectors is read-only. A connector suggestion always asks the user on the client, and a runtime
+	// permission prompt would turn the user's decline into a generic denial instead of the tool's result.
+	[CopilotConnectorToolName.List, { skipPermission: true }],
+	[CopilotConnectorToolName.Suggest, { skipPermission: true }],
+	// Forwarded only when the runtime has no visible tool of the name. It may still have one its tool filter hides, and
+	// the runtime rejects a client tool that clashes with any built-in unless it overrides it.
+	...[...RUNTIME_OWNED_TOOL_NAMES].map(name => [name, { overridesBuiltInTool: true }] as const),
 ]);
 
 function readSubagentTaskModelSource(data: object): AgentSubagentTaskModelSource | undefined {
@@ -245,6 +333,11 @@ function getClientToolSdkPolicy(tool: ToolDefinition | undefined): IClientToolSd
 	return tool && readAgentToolOrigin(tool) !== 'mcpApp'
 		? CLIENT_TOOL_SDK_POLICIES.get(tool.name) ?? DEFAULT_CLIENT_TOOL_SDK_POLICY
 		: DEFAULT_CLIENT_TOOL_SDK_POLICY;
+}
+
+/** Whether the client tool may take a runtime-owned name once the runtime turns out to have no tool of that name. */
+function isRuntimeOwnedFallbackTool(tool: ToolDefinition): boolean {
+	return RUNTIME_OWNED_TOOL_NAMES.has(tool.name) && readAgentToolOrigin(tool) !== 'mcpApp';
 }
 
 /**
@@ -372,6 +465,12 @@ interface IMcpRoutingProxy {
 	readonly server: ICopilotMcpRoutingServer;
 }
 
+class McpRoutingActivationError extends Error {
+	constructor(readonly category: 'serverUnavailable' | 'serverStopped' | 'serverError', message: string) {
+		super(message);
+	}
+}
+
 const SESSION_STATE_DIRECTORY = 'session-state';
 const DEBUG_LOG_COLLECTION_RETRY_ATTEMPTS = 50;
 const DEBUG_LOG_COLLECTION_RETRY_DELAY_MS = 20;
@@ -380,6 +479,8 @@ const MCP_ROUTING_PROXY_DESCRIPTION_MAX_LENGTH = 12_000;
 /** "Search again" replies a routing proxy gives per connection before reporting the server's tools as unavailable. */
 const MCP_ROUTING_MAX_CALLS_PER_CONNECTION = 2;
 const USER_DENIED_PERMISSION_RESULT = { kind: 'reject', feedback: 'The user denied permission.' } satisfies PermissionRequestResult;
+/** A denial no person made. It keeps a feedback text because the runtime halts the turn on a rejection that has none. */
+const AUTOMATIC_PERMISSION_DENIAL_RESULT = { kind: 'reject', feedback: 'This request was denied automatically. The user did not answer a permission prompt for it.' } satisfies PermissionRequestResult;
 const ALLOW_SAMPLING_ALWAYS_OPTION_ID = 'allow-sampling-always';
 
 function isSamplingContent(value: unknown): value is { text?: unknown; content?: unknown } {
@@ -719,6 +820,32 @@ function getCanvasOpenFailure(error: unknown): AgentCanvasOpenFailure | undefine
 	return canvasOpenFailurePatterns.find(([pattern]) => pattern.test(message))?.[1];
 }
 
+/** How often, and for how long after the first read, to list extensions while a revoked name's relaunch is still starting without a process. */
+const PROJECT_EXTENSION_SETTLE_POLL_MS = 100;
+const PROJECT_EXTENSION_SETTLE_MS = 1_000;
+
+/** A live extension and, while it runs, its process. */
+interface ICopilotRuntimeExtension extends IAgentExtensionInfo {
+	readonly pid?: number;
+}
+
+/** A live extension inventory; `complete` is false when the runtime reported a row this host couldn't read. */
+interface ICopilotRuntimeExtensionInventory {
+	readonly extensions: readonly ICopilotRuntimeExtension[];
+	readonly complete: boolean;
+}
+
+/** A session couldn't confirm that the project extensions whose workspace trust was revoked stopped. */
+export class CopilotProjectExtensionRevocationError extends Error {
+	constructor(revokedExtensionNames: ReadonlySet<string>, cause: unknown) {
+		super(localize('projectExtensionRevocationUnconfirmed', "Couldn't confirm that project extensions whose workspace trust was revoked ({0}) stopped: {1}", [...revokedExtensionNames].join(', '), getErrorMessage(cause)));
+		this.name = 'CopilotProjectExtensionRevocationError';
+	}
+}
+
+function isActiveProjectExtension(extension: ICopilotRuntimeExtension): boolean {
+	return extension.source === 'project' && (extension.status === 'running' || extension.status === 'starting');
+}
 const CONNECTOR_REFRESH_TIMEOUT_MS = 60_000;
 /** Bounds the Connector status read that classifies a server published Connector state does not know, so a token never waits on it for long. */
 const CONNECTOR_OWNERSHIP_LOOKUP_TIMEOUT_MS = 10_000;
@@ -766,6 +893,9 @@ async function isPathWithinDirectory(filePath: string, directory: URI, resolveRe
  */
 export interface ICopilotAgentSessionOptions {
 	readonly onSessionEvent?: (event: SessionEvent) => void;
+	readonly nextActionPrediction?: CopilotNextActionPredictionHub;
+	readonly startSessionSync?: (session: CopilotSession, lifetime: DisposableStore) => void;
+	readonly stopSessionSync?: (session: CopilotSession) => Promise<void>;
 	/** The chat's owner, read at each use: it can change while this runtime lives. */
 	readonly owner: IAgentChatOwnerRef;
 	readonly chatChannelUri: URI;
@@ -799,6 +929,8 @@ export interface ICopilotAgentSessionOptions {
 	readonly getUserMcpServers?: () => Promise<UserMcpServers>;
 	/** Lists globally installed plugins, including disabled entries omitted from the live session inventory. */
 	readonly getInstalledPlugins?: () => Promise<Awaited<ReturnType<ICopilotPluginCommandApi['list']>>['plugins']>;
+	/** Shared with every chat and the session-free management API on this host. */
+	readonly pluginMutations?: CopilotPluginMutationQueue;
 	/**
 	 * Live registry of every active client's tool contributions, shared by
 	 * reference with the agent's per-session {@link ActiveClient}. Read at
@@ -873,6 +1005,11 @@ export interface ICopilotAgentSessionOptions {
 	 * on a configuration refresh so they do not ask again. Omitted, approvals last as long as this runtime.
 	 */
 	readonly extensionSessionApprovals?: Set<string>;
+}
+
+/** Identifies what an extension asked consent for, apart from the request's own ID. */
+function extensionConsentKey(consent: IAgentExtensionConsentRequest): string {
+	return `${consent.kind}:${consent.extensionName}`;
 }
 
 /** A Copilot extension load that waits for the user's consent. */
@@ -1062,6 +1199,7 @@ class DirectUsageAccumulator {
 }
 
 class CopilotTurn extends Disposable {
+	readonly startedAt = Date.now();
 	timingRecorder: IAgentProviderSendStageRecorder | undefined;
 	completionReferences: readonly ICopilotCompletionReference[] = [];
 	completionReferenceText = '';
@@ -1155,12 +1293,15 @@ class CopilotTurn extends Disposable {
 	readonly toolTitles = new Map<string, string>();
 	readonly toolIntentions = new Map<string, string>();
 	readonly declinedMcpSkillServers = new Set<string>();
+	readonly cancelledMcpAuthToolCalls = new Set<string>();
 
 	/**
 	 * Per-turn tool-call aggregate accumulated across the turn's `assistant.message` rounds (main
 	 * agent only), for the restricted `toolCallDetails` telemetry. `toolCounts` is keyed by tool name.
 	 */
 	readonly toolCounts = new Map<string, number>();
+	/** Counted tool names whose calls came from MCP servers bundled with the runtime. */
+	readonly bundledMcpToolNames = new Set<string>();
 	readonly mainModelCallIds = new Set<string>();
 	/** Root SDK correlations are valid only while their owning protocol turn is active. */
 	readonly sdkTurnIds = new Set<string>();
@@ -1361,11 +1502,8 @@ export class CopilotAgentSession extends Disposable {
 	get workingDirectory(): URI | undefined { return this._workingDirectory; }
 
 	/**
-	 * Whether the trust the SDK session was created with for its working
-	 * directory still matches what a create would grant under `trust` now. A
-	 * resumed session never has a grant, so it matches only while no grant
-	 * would be made. It also checks whether custom agent hooks, which need
-	 * every session folder to be trusted, would still be sent.
+	 * Whether the working-directory grant and custom agent hooks applied at
+	 * launch still match the current workspace trust.
 	 */
 	isWorkingDirectoryTrustCurrent(trust: IAgentHostWorkspaceTrust | undefined): boolean {
 		return this._wrapper?.launchWorkingDirectoryTrust === getCopilotWorkingDirectoryTrust(this._launchPlan, trust)
@@ -1377,7 +1515,7 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	async installPlugin(source: string): Promise<void> {
-		await installCopilotPlugin(this._wrapper.session.rpc.plugins, reason => this.reloadPlugins(reason), source);
+		await installCopilotPlugin(this._pluginCommandApi, reason => this.reloadPlugins(reason), source);
 	}
 
 	/**
@@ -1391,7 +1529,7 @@ export class CopilotAgentSession extends Disposable {
 	async retryManagedPlugins(): Promise<readonly IAgentManagedPluginRetryEntry[]> {
 		this._logService.info(`[Copilot:${this.sessionId}] Retrying managed plugins`);
 		this._recordRuntimeMutation('customizationsChanged');
-		const { plugins } = await this._wrapper.session.rpc.plugins.retryManaged();
+		const { plugins } = await this._pluginMutations.run('retry managed plugins', () => this._wrapper.session.rpc.plugins.retryManaged());
 		if (!plugins.some(plugin => plugin.status === 'failed')) {
 			this._unshownManagedPluginFailure = undefined;
 		}
@@ -1400,11 +1538,11 @@ export class CopilotAgentSession extends Disposable {
 
 	async uninstallPlugin(name: string, directSourceId?: string): Promise<void> {
 		// The agent reloads every live chat after removal, even if one reload fails.
-		await this._wrapper.session.rpc.plugins.uninstall({ name, directSourceId });
+		await this._pluginCommandApi.uninstall({ name, directSourceId });
 	}
 
 	addPluginMarketplace(source: string) {
-		return this._wrapper.session.rpc.plugins.marketplaces.add({ source });
+		return this._pluginCommandApi.marketplaces.add({ source });
 	}
 
 	async browsePluginMarketplace(name: string) {
@@ -1412,7 +1550,7 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	async removePluginMarketplace(name: string, force?: boolean) {
-		return removeCopilotPluginMarketplace(this._wrapper.session.rpc.plugins, reason => this.reloadPlugins(reason), name, force);
+		return removeCopilotPluginMarketplace(this._pluginCommandApi, reason => this.reloadPlugins(reason), name, force);
 	}
 
 	/** Reloads installed plugins into the live SDK session, which can restart its MCP servers. */
@@ -1420,7 +1558,7 @@ export class CopilotAgentSession extends Disposable {
 		this._logService.info(`[Copilot:${this.sessionId}] Reloading plugins: reason=${reason}`);
 		this._recordRuntimeMutation('customizationsChanged');
 		// The SDK declares void, but runtimes can return partial reload failures.
-		const result: unknown = await this._wrapper.session.rpc.plugins.reload();
+		const result: unknown = await this._pluginMutations.run(`reload plugins for ${this.sessionId}: ${reason}`, () => this._wrapper.session.rpc.plugins.reload());
 		if (isPluginReloadResult(result) && result.errors !== undefined) {
 			if (!Array.isArray(result.errors) || !result.errors.every(isString)) {
 				throw new Error(localize('copilot.pluginReloadInvalid', "The runtime returned an invalid plugin reload result."));
@@ -1432,7 +1570,16 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	async refreshPluginMarketplaces(name?: string) {
-		return (await this._wrapper.session.rpc.plugins.marketplaces.refresh(name ? { name } : {})).results;
+		return (await this._pluginCommandApi.marketplaces.refresh(name ? { name } : {})).results;
+	}
+
+	private get _pluginCommandApi(): ICopilotPluginCommandApi {
+		return this._pluginMutations.wrap(this._wrapper.session.rpc.plugins);
+	}
+
+	/** Compares one installed plugin with its cached catalog; the runtime never fetches here. */
+	checkPluginUpdate(name: string, marketplace: string) {
+		return this._wrapper.session.rpc.plugins.checkUpdate({ name, marketplace });
 	}
 
 	/** Session-effective inventory is unavailable until the SDK backing is active. */
@@ -1536,7 +1683,12 @@ export class CopilotAgentSession extends Disposable {
 		readonly samplingServerIdentity?: string;
 		/** The prompt offered optional feedback about the Assisted permissions review. */
 		readonly acceptsFeedback?: true;
+		readonly isPlaywrightClientTool?: true;
+		/** The server tool's result when a person skips its confirmation; see {@link IAgentServerToolHost.getSkippedResult}. */
+		readonly skippedResult?: string;
 	}>();
+	/** Server tool calls a person skipped: their handler returns this result instead of executing the tool. */
+	private readonly _skippedServerToolResults = new Map<string, string>();
 	private readonly _extensionSessionApprovals: Set<string>;
 	/** Extension consent requests waiting for the user's decision, by consent ID. */
 	private readonly _extensionConsentGates = new Map<string, IExtensionConsentGate>();
@@ -1548,7 +1700,7 @@ export class CopilotAgentSession extends Disposable {
 	 * until it is replaced, so asking again needs a new runtime.
 	 */
 	private readonly _extensionConsentDenials = new Map<string, IExtensionConsentDenial>();
-	/** Extensions this runtime asked consent for, by name, whether or not anyone was shown the request. */
+	/** The consents this runtime asked for, by {@link extensionConsentKey}, whether or not anyone was shown the request. */
 	private readonly _extensionConsentRequested = new Set<string>();
 	/** How many consent requests people were shown for each extension, in a turn or by a client, which tells whether a canvas open waited for one. */
 	private readonly _extensionConsentShownCounts = new Map<string, number>();
@@ -1692,6 +1844,8 @@ export class CopilotAgentSession extends Disposable {
 	get canvasRuntimeEnabled(): boolean { return this._wrapper?.canvasRuntimeEnabled === true; }
 	/** Whether VS Code's `chat.useHooks` setting allowed hooks when this runtime launched. */
 	get hooksEnabled(): boolean { return this._wrapper?.launchHooksEnabled !== false; }
+	/** Whether the SDK session was launched with Copilot Connectors; `undefined` until it has launched. */
+	get connectorsEnabled(): boolean | undefined { return this._wrapper?.launchConnectorsEnabled; }
 	/** Reuses persisted history to distinguish restored chats from a chat's first turn. */
 	get completedTurnHistory(): Promise<boolean> | undefined {
 		return this._launchPlan.kind === 'resume'
@@ -1792,6 +1946,12 @@ export class CopilotAgentSession extends Disposable {
 			return false;
 		}
 		await wrapper.session.rpc.tools.initializeAndValidate();
+		if (!this.isDisposed && this._wrapper === wrapper) {
+			this._runtimeToolsInitialized = true;
+			this._checkRuntimeOwnedTools();
+			// A claimed session then already offers the client tools the runtime does not have.
+			await raceCancellation(this._runtimeOwnedToolCheck ?? Promise.resolve(), token);
+		}
 		return true;
 	}
 
@@ -2176,6 +2336,12 @@ export class CopilotAgentSession extends Disposable {
 	/** Set once {@link destroySession} starts: trust reconciliation sends a retiring runtime no further requests. */
 	private _retiring = false;
 	private readonly _wrapperDisposables = this._register(new DisposableStore());
+	private readonly _nextActionPredictionHub: CopilotNextActionPredictionHub | undefined;
+	private _nextActionPrediction: CopilotNextActionPredictionBridge | undefined;
+	private _nextActionPredictionApplied: NextActionPredictionOptions | undefined;
+	private _nextActionPredictionSync: Promise<void> = Promise.resolve();
+	/** What the runtime published while the SDK session launched, before its bridge listened: a resume's restored offers. */
+	private _launchedNextActionPredictionChange: NextActionPredictionSnapshot | undefined;
 	/** Session error reports deferred while this session is an unclaimed pre-warmed session. */
 	private _heldSessionErrorReports: (() => void)[] | undefined;
 	/** BYOK providers and models registered on {@link _wrapper}; seeded at launch and grown by {@link syncByokModels}. */
@@ -2191,6 +2357,7 @@ export class CopilotAgentSession extends Disposable {
 	private _requiresRestartAfterWorkingDirectoryChange = false;
 	private _requiresRestartAfterModelChange = false;
 	private _requiresRestartAfterTelemetryRevocation = false;
+	private _requiresRestartAfterProjectExtensionRevocation = false;
 	private readonly _slashCommandProvider: CopilotSlashCommandProvider;
 	/** Last agent mode pushed to the SDK via {@link applyMode}, to elide redundant `rpc.mode.set` calls. */
 	private _lastAppliedMode: CopilotSdkMode | undefined;
@@ -2263,7 +2430,20 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _clientReachesChat: (clientId: string, chat: URI) => boolean;
 	/** Tool names that are client-provided, derived from snapshot. */
 	private _clientToolNames: ReadonlySet<string>;
-	/** Definitions offered by an in-flight {@link updateClientTools}; the runtime may call them before the replacement settles. */
+	/**
+	 * Whether the launched runtime has its own tool under each of {@link RUNTIME_OWNED_TOOL_NAMES}. Read once per launch,
+	 * while every client tool under those names is still withheld: once one is offered, the runtime lists it too.
+	 * A name without an entry is still unknown.
+	 */
+	private readonly _runtimeOwnedToolPresence = new Map<string, boolean>();
+	private _runtimeOwnedToolRead: Promise<void> | undefined;
+	private _runtimeOwnedToolCheck: Promise<void> | undefined;
+	/** Whether the launched runtime has initialized its tools; before that it lists only the host's. */
+	private _runtimeToolsInitialized = false;
+	/**
+	 * Definitions offered by an in-flight {@link updateClientTools}; the runtime may call them before the replacement settles.
+	 * Excludes withheld definitions, which must not take over calls to a same-named tool the runtime still runs.
+	 */
 	private _offeredClientTools: readonly ToolDefinition[] | undefined;
 	/** Tool-search decision supplied by the launcher that built this SDK session. */
 	private _toolSearchActive = false;
@@ -2354,7 +2534,23 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _modelConfigurationRefresh = this._register(new Throttler());
 	private _requestedModel: ModelSelection | undefined;
 	private _appliedModelSelection: ModelSelection | undefined;
+	/** The model {@link setModel} is switching to, while it withdraws the previous model's provider. */
+	private _switchingToModel: string | undefined;
+	/** Whether the runtime deselected {@link _switchingToModel} before {@link setModel} returned. */
+	private _switchTargetDeselected = false;
+	/**
+	 * Whether the runtime no longer has {@link _requestedModel} selected, because its model source was
+	 * withdrawn or can't be registered. The next turn selects it again or fails; it never runs on another model.
+	 */
+	private _requestedModelDeselected = false;
+	/**
+	 * Whether the runtime may omit reasoning summaries for this session, which it keeps across model changes, so
+	 * {@link setModel} restores its default when the session leaves a model that omits them.
+	 */
+	private _reasoningSummaryOmitted = false;
 	private readonly _onSessionEvent: ((event: SessionEvent) => void) | undefined;
+	private readonly _startSessionSync: ICopilotAgentSessionOptions['startSessionSync'];
+	private readonly _stopSessionSync: ICopilotAgentSessionOptions['stopSessionSync'];
 	private readonly _canvasByInstanceId = new Map<string, ICanvasProjectionEntry>();
 	/** In-flight user closes by canvas channel, so concurrent requests from several clients share one RPC. */
 	private readonly _canvasCloses = new Map<string, Promise<void>>();
@@ -2420,6 +2616,9 @@ export class CopilotAgentSession extends Disposable {
 	readonly onMcpNotification = this._onMcpNotification.event;
 	private readonly _onDidRequireAuth = this._register(new Emitter<void>());
 	readonly onDidRequireAuth = this._onDidRequireAuth.event;
+	private readonly _onDidRejectModelSourceCredential = this._register(new Emitter<{ readonly model: string; readonly turnStartedAt: number }>());
+	/** Fires with the selected model's id when the endpoint of its registered model source rejected the credential of a turn. */
+	readonly onDidRejectModelSourceCredential = this._onDidRejectModelSourceCredential.event;
 	/**
 	 * Fires when the runtime finishes preparing organization-required plugins,
 	 * which it installs in the background after the session starts. Their
@@ -2520,6 +2719,7 @@ export class CopilotAgentSession extends Disposable {
 
 	private readonly _realpath: (path: string) => Promise<string>;
 	private readonly _getSessionPathRoots: () => readonly ISessionPathRoot[];
+	private readonly _pluginMutations: CopilotPluginMutationQueue;
 
 	get mcpServerStates() {
 		return this._mcpCustomizations.runtimeStates;
@@ -2559,6 +2759,7 @@ export class CopilotAgentSession extends Disposable {
 		@IAgentHostClientConnectionService private readonly _clientConnections: IAgentHostClientConnectionService,
 	) {
 		super();
+		this._pluginMutations = options.pluginMutations ?? this._register(new CopilotPluginMutationQueue(this._logService));
 		this._register(toDisposable(() => {
 			this._completedTokenUsage.clear();
 			this._subagentObservedTokenUsage.clear();
@@ -2588,7 +2789,7 @@ export class CopilotAgentSession extends Disposable {
 		this._grepSearchNudge = this._register(this._instantiationService.createInstance(CopilotGrepSearchNudge, options.launchPlan.kind === 'create'));
 		this._slashCommandProvider = new CopilotSlashCommandProvider(
 			() => this._wrapper.session.rpc.commands.list({ includeBuiltins: true, includeSkills: true, includeClientCommands: true }).then(c => c.commands),
-			{ getCommandHandler: command => sandboxPolicyDisplay.getHandler(command) ?? getCopilotCustomizationCommandHandler(command, { api: this._wrapper.session.rpc.plugins, reload: reason => this.reloadPlugins(reason) }, options.getInstalledPlugins, name => this._getMcpCommandServer(name)) },
+			{ getCommandHandler: command => sandboxPolicyDisplay.getHandler(command) ?? getCopilotCustomizationCommandHandler(command, { api: this._pluginCommandApi, reload: reason => this.reloadPlugins(reason) }, options.getInstalledPlugins, name => this._getMcpCommandServer(name)) },
 			this._logService,
 		);
 		this._onDidSessionProgress = options.onDidSessionProgress;
@@ -2614,6 +2815,8 @@ export class CopilotAgentSession extends Disposable {
 			this._register(directRequestWaits(event => this._showLocalModelDirectRequestWait(event)));
 		}
 		this._onSessionEvent = options.onSessionEvent;
+		this._startSessionSync = options.startSessionSync;
+		this._stopSessionSync = options.stopSessionSync;
 		this._sandbox = this._register(this._instantiationService.createInstance(CopilotSessionSandbox, {
 			sessionId: this.sessionId,
 			ownerSession: this.launchOwner,
@@ -2633,7 +2836,9 @@ export class CopilotAgentSession extends Disposable {
 			getShellInitDirectory: () => this._shellInitScriptMaterialized ? this._shellInitScriptDirectory() : undefined,
 			getAppliedPluginDirectories: () => this._appliedPluginDirectories,
 			getWorkingDirectory: () => this._workingDirectory?.scheme === Schemas.file ? this._workingDirectory : undefined,
-			getAdditionalWorkingDirectories: () => this._appliedAdditionalDirectories,
+			getAdditionalWorkingDirectories: () => this.workspaceless || this._launchPlan.workspace?.kind === 'virtual'
+				? []
+				: this._appliedAdditionalDirectories.filter(directory => directory.scheme === Schemas.file),
 			getWorkspaceWorkingDirectories: () => {
 				if (this.workspaceless || this._launchPlan.workspace?.kind === 'virtual' || this._workingDirectory?.scheme !== Schemas.file) {
 					return undefined;
@@ -2659,7 +2864,7 @@ export class CopilotAgentSession extends Disposable {
 		this._computerUseActivation = new CopilotComputerUseActivation({
 			// Only VS Code's setting registers the built-in plugin, and only in the shared runtime. Chats with their own GitHub credentials run without it.
 			listPlugins: async () => getInstalledPlugins && !this.usesScopedGitHubCredentials && this._configurationService.getRootValue(platformRootSchema, AgentHostComputerUseEnabledConfigKey) === true ? await getInstalledPlugins() : undefined,
-			enablePlugin: async () => { await this._wrapper.session.rpc.plugins.enable({ names: [COMPUTER_USE_PLUGIN_NAME] }); },
+			enablePlugin: async () => { await this._pluginCommandApi.enable({ names: [COMPUTER_USE_PLUGIN_NAME] }); },
 			// A card shows only in a running turn. A background subagent can call after the turn ended, or the turn can stop while the plugin is checked.
 			canAskUser: () => this.hasActiveTurn && !this._abortToken.isCancellationRequested && !this._isAutopilotMode() && !this._isAutoReplyEnabled(),
 			requestInput: request => this._emitAction({ type: ActionType.ChatInputRequested, request }),
@@ -2678,11 +2883,15 @@ export class CopilotAgentSession extends Disposable {
 		this._customizationDirectory = options.customizationDirectory;
 		this._serverToolHost = options.serverToolHost;
 		this._mcpToolRoutingCache = new CopilotMcpToolRoutingCache(storageService, this._logService);
-		this._mcpToolRoutingEnabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpToolRoutingEnabledConfigKey) === true;
+		this._mcpToolRoutingEnabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpToolRoutingEnabledConfigKey) !== false;
 		this._hostCustomizations = options.hostCustomizations ?? (() => []);
 		this._getUserMcpServers = options.getUserMcpServers;
+		this._nextActionPredictionHub = options.nextActionPrediction;
 		this._realpath = options.realpath ?? realpath;
-		this._telemetryReporter = new AgentHostTelemetryReporter(this._telemetryService);
+		const credentials = this._launchPlan.githubCredentials;
+		this._telemetryReporter = credentials.usesScopedCredential
+			? AgentHostTelemetryReporter.forScopedChat(this._telemetryService, () => resolveCopilotChatTelemetryContext(this._copilotApiService, credentials))
+			: new AgentHostTelemetryReporter(this._telemetryService);
 		this._getTelemetryContext = options.telemetryContext ?? (() => undefined);
 		this._isRestrictedTelemetryEnabled = options.restrictedTelemetryEnabled ?? (() => false);
 		this._repoInfoTelemetry = this._register(this._instantiationService.createInstance(AgentHostRepoInfoTelemetry, this._telemetryReporter));
@@ -2715,7 +2924,8 @@ export class CopilotAgentSession extends Disposable {
 		// Routing keeps the unfiltered set — the runtime is the enforcement point.
 		const serverToolNames = new Set(this._getServerToolDefinitions().map(tool => tool.name));
 		this._clientToolNames = new Set([...clientToolNamesFromSnapshot(this._appliedSnapshot)]
-			.filter(name => !serverToolNames.has(name)));
+			// Nothing is known yet about the runtime's own tools.
+			.filter(name => !serverToolNames.has(name) && !RUNTIME_OWNED_TOOL_NAMES.has(name)));
 		// Share the agent's live ActiveClientToolSet when provided so client
 		// contributions (and owner identity) are observed at stamp time.
 		// Standalone / test construction uses a fresh empty registry, which
@@ -2763,7 +2973,7 @@ export class CopilotAgentSession extends Disposable {
 			},
 			resolveEnablement: (server, owningPluginUri) => {
 				const resolution = this._customizationEnablementService.resolve(this.launchOwner.toString(), targetForMcpServer(server, owningPluginUri, false));
-				return resolution.kind === 'resolved' ? resolution.enablement : undefined;
+				return publishedCustomizationEnablement(resolution, undefined);
 			},
 			// The runtime adds its own GitHub server only while the setting is on; a server merely named the same
 			// (user, workspace or plugin configured) is not the runtime's, and the setting cannot control it.
@@ -3095,7 +3305,8 @@ export class CopilotAgentSession extends Disposable {
 			turnId: newTurnId,
 			startedAt: new Date().toISOString(),
 			message: steering.pendingMessage.message,
-			queuedMessageId: steering.pendingMessage.id,
+			// A steer Next Action Prediction applied was never one of the chat's pending messages.
+			...(steering.pendingMessage.id ? { queuedMessageId: steering.pendingMessage.id } : {}),
 		});
 		// Mirror `resetTurnState` so per-turn counters/mappings (usage total,
 		// streaming part ids) don't bleed from the preempted turn into the new
@@ -3783,7 +3994,10 @@ export class CopilotAgentSession extends Disposable {
 		}
 		const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 		const turn = e.agentId && !parentToolCallId ? undefined : this._owningRootTurn(parentToolCallId);
-		this.compactionTurnCorrelation.record(attemptId, turn?.id);
+		// Subagent compaction currently carries the owning root turnId (not the subagent's remapped turnId),
+		// so omit chatSessionId on subagent compactions rather than pairing a subagent chat hash with a root turnId.
+		const chatIdentity = getTelemetryChatIdentity(this._ownerSessionUri, e.agentId ? undefined : this._chatChannelUri);
+		this.compactionTurnCorrelation.record(attemptId, turn?.id, chatIdentity);
 	}
 
 	private _shouldDropUnmappedSubagentEvent(e: { readonly agentId?: string }, eventName: string): boolean {
@@ -4263,6 +4477,7 @@ export class CopilotAgentSession extends Disposable {
 			model: turn.lastModel,
 			responseType,
 			toolCounts: Object.fromEntries(turn.toolCounts),
+			bundledMcpToolNames: [...turn.bundledMcpToolNames],
 			availableTools: this._appliedSnapshot.tools.map(tool => tool.name),
 			numRequests: turn.toolCallRounds,
 			turnIndex: turn.ordinal,
@@ -4289,6 +4504,7 @@ export class CopilotAgentSession extends Disposable {
 			turnId: this._turnId,
 			toolId: toolName,
 			toolSourceKind: this._toolSourceKindFor(toolName, mcpServerName),
+			mcpSourceKind: this._isBundledMcpServer(mcpServerName) ? 'builtin' : undefined,
 			confirmKind,
 			decisionSource: record?.decisionSource,
 			permissionResult: record?.resultKind,
@@ -4339,6 +4555,11 @@ export class CopilotAgentSession extends Disposable {
 			telemetryContext: this._subagents.getAccountContext(childToolCallId),
 		});
 	}
+	/** Whether the runtime reports `mcpServerName` as bundled with it, as it does for Computer Use and GitHub. */
+	private _isBundledMcpServer(mcpServerName: string | undefined): boolean {
+		return mcpServerName !== undefined && this._mcpInventoryProvenance.get(mcpServerName)?.source === 'builtin';
+	}
+
 	private _toolSourceKindFor(toolName: string, mcpServerName: string | undefined): string {
 		if (mcpServerName) {
 			return 'mcp';
@@ -4490,6 +4711,17 @@ export class CopilotAgentSession extends Disposable {
 		if (tools.length === appliedByName.size && tools.every(tool => equals(tool, appliedByName.get(tool.name)))) {
 			return;
 		}
+		if (this._hasUncheckedRuntimeOwnedTool(tools)) {
+			// Learn whether the runtime has its own tool first, so a newly added client tool it lacks is offered with this replacement.
+			try {
+				await raceCancellationError(this._readRuntimeOwnedTools(), token);
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				this._logService.warn(`[Copilot:${this.sessionId}] Failed to read the runtime's tools; withholding client tools it may own until the next check: ${getErrorMessage(error)}`);
+			}
+		}
 		await this._replaceClientTools(tools, token);
 	}
 
@@ -4519,10 +4751,14 @@ export class CopilotAgentSession extends Disposable {
 		if (onlyIfRoutingChanged && equals([...replacement.mcpRoutingProxies], [...this._mcpRoutingProxies])) {
 			return;
 		}
+		if (this._sandbox.playwright.registrationChanged(replacement.playwrightSandboxed)) {
+			pending.toolNames.add(this._sandbox.playwright.toolName);
+		}
 		const appliedByName = new Map(this._appliedSnapshot.tools.map(tool => [tool.name, tool]));
 		for (const tool of tools) {
 			const applied = appliedByName.get(tool.name);
-			if (replacement.clientToolNames.has(tool.name) && (!applied || !structuralToolsEqual([tool], [applied]))) {
+			// A tool that was applied but not routed to a client, such as one the runtime owned until now, also waits for acceptance.
+			if (replacement.clientToolNames.has(tool.name) && (!applied || !this._clientToolNames.has(tool.name) || !structuralToolsEqual([tool], [applied]))) {
 				pending.toolNames.add(tool.name);
 			}
 		}
@@ -4537,7 +4773,7 @@ export class CopilotAgentSession extends Disposable {
 		for (const [name, proxy] of replacement.mcpRoutingProxies) {
 			this._mcpRoutingProxies.set(name, proxy);
 		}
-		this._offeredClientTools = tools;
+		this._offeredClientTools = tools.filter(tool => !this._isClientToolShadowedByRuntime(tool));
 		this._pendingClientToolReplacement = pending;
 		try {
 			await configuration.replaceTools(this._wrapper.session, resolved.tools);
@@ -4645,6 +4881,15 @@ export class CopilotAgentSession extends Disposable {
 		this._requiresRestartAfterTelemetryRevocation = true;
 	}
 
+	/** Set when this session couldn't confirm that an extension whose workspace trust was revoked stopped. */
+	get requiresRestartAfterProjectExtensionRevocation(): boolean {
+		return this._requiresRestartAfterProjectExtensionRevocation;
+	}
+
+	markProjectExtensionRevocationRequiresRestart(): void {
+		this._requiresRestartAfterProjectExtensionRevocation = true;
+	}
+
 	get requiresMcpLaunchConfigurationRefresh(): boolean {
 		this._markMcpLaunchConfigurationDirty();
 		return this._mcpLaunchConfigurationDirty;
@@ -4715,16 +4960,54 @@ export class CopilotAgentSession extends Disposable {
 		return result.tools;
 	}
 
+	private _cancelPendingPlaywrightPermission(toolCallId: string, metadata: { readonly managedApprovalRequired: boolean }): void {
+		const guard = this._sandbox.playwright;
+		guard.markBlocked(toolCallId);
+		const tracked = this._activeToolCalls.get(toolCallId);
+		const parentToolCallId = tracked?.parentToolCallId ?? this._parentToolCallIdForSubagentEvent({ agentId: this._permissionRequestAgentIds.get(toolCallId) });
+		this._emitAction({
+			type: ActionType.ChatToolCallConfirmed,
+			turnId: tracked?.turnId ?? this._turnId,
+			toolCallId,
+			approved: false,
+			reason: ToolCallCancellationReason.Denied,
+			reasonMessage: guard.blockedResult.textResultForLlm,
+		}, parentToolCallId);
+		this._pendingPermissions.respond(toolCallId, {
+			kind: 'decision',
+			result: guard.blockedPermissionDecision(metadata.managedApprovalRequired),
+			source: 'host_policy',
+		});
+		this._deletePendingEditContent(toolCallId);
+	}
+
+	/**
+	 * Cancels Playwright confirmations that have not been approved yet. Calls already
+	 * dispatched to a client keep awaiting their real result: the client cannot stop
+	 * a running snippet, so reporting that nothing ran would be false.
+	 */
+	private _cancelPendingPlaywrightCalls(): void {
+		if (!this._sandbox.playwright.shouldCancelPending()) {
+			return;
+		}
+		for (const [toolCallId, metadata] of [...this._pendingPermissions.entries()]) {
+			if (metadata.isPlaywrightClientTool) {
+				this._cancelPendingPlaywrightPermission(toolCallId, metadata);
+			}
+		}
+	}
+
 	private _buildClientSdkTools(definitions: readonly ToolDefinition[], toolSearchActive: boolean, hostToolNames?: ReadonlySet<string>, withheldToolNames?: ReadonlySet<string>, replacement?: ICopilotClientToolReplacement) {
 		const reservedHostToolNames = hostToolNames ?? new Set(this._getServerToolDefinitions().map(tool => tool.name));
 		const mcpRoutingProxies = new Map<string, IMcpRoutingProxy>();
 		const proxyTools = toolSearchActive ? this._createMcpRoutingProxyTools(mcpRoutingProxies) : [];
 		const tools = definitions.filter(tool =>
-			!reservedHostToolNames.has(tool.name) && !isWithheldClientTool(tool, withheldToolNames) && !mcpRoutingProxies.has(tool.name) && !(toolSearchActive && tool.name === RUNTIME_TOOL_SEARCH_TOOL_NAME));
+			!reservedHostToolNames.has(tool.name) && !this._isClientToolShadowedByRuntime(tool) && !isWithheldClientTool(tool, withheldToolNames) && !mcpRoutingProxies.has(tool.name) && !(toolSearchActive && tool.name === RUNTIME_TOOL_SEARCH_TOOL_NAME));
 		const sessionTools = toolSearchActive
 			? tools
 			: tools.filter(def => def.name !== CLIENT_TOOL_SEARCH_REFERENCE_NAME || readAgentToolOrigin(def) === 'mcpApp');
 		const clientToolNames = new Set(sessionTools.map(tool => tool.name));
+		let playwrightSandboxed: boolean | undefined;
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		const sdkTools = sessionTools.map((def): Tool<any> => {
 			if (toolSearchActive && def.name === CLIENT_TOOL_SEARCH_REFERENCE_NAME && readAgentToolOrigin(def) !== 'mcpApp') {
@@ -4774,6 +5057,15 @@ export class CopilotAgentSession extends Disposable {
 				? (readAgentToolOrigin(def) !== 'mcpApp' && NON_DEFERRED_CLIENT_TOOL_NAMES.has(def.name) ? 'never' : 'auto')
 				: undefined;
 			const sdkPolicy = getClientToolSdkPolicy(def);
+			const playwright = this._sandbox.playwright.projectTool(def, defer);
+			if (playwright) {
+				playwrightSandboxed = playwright.sandboxed;
+				if (playwright.tool) {
+					// The host answers this call itself. Do not assign it to a workbench client.
+					clientToolNames.delete(def.name);
+					return playwright.tool;
+				}
+			}
 			return {
 				name: def.name,
 				description: def.description ?? '',
@@ -4790,6 +5082,9 @@ export class CopilotAgentSession extends Disposable {
 								: this._toolSearchFailure('Tool call cancelled: client tool replacement was not applied');
 						}
 						this._surfaceUnobservedClientToolStart(invocation);
+						if (this._sandbox.playwright.blocksCall(def.name, toolCallId)) {
+							return this._sandbox.playwright.blockedResult;
+						}
 						this._releaseClientToolReadyForHandler(toolCallId);
 						return await this._pendingClientToolCalls.register(toolCallId);
 					} catch (error) {
@@ -4800,11 +5095,12 @@ export class CopilotAgentSession extends Disposable {
 			};
 		});
 		sdkTools.push(...proxyTools);
-		return { tools: sdkTools, clientToolNames, mcpRoutingProxies };
+		return { tools: sdkTools, clientToolNames, mcpRoutingProxies, playwrightSandboxed };
 	}
 
 	private _applyClientSdkTools(result: ReturnType<CopilotAgentSession['_buildClientSdkTools']>): void {
 		this._clientToolNames = result.clientToolNames;
+		this._sandbox.playwright.applyRegistration(result.playwrightSandboxed);
 		this._mcpRoutingProxies.clear();
 		for (const [name, proxy] of result.mcpRoutingProxies) {
 			this._mcpRoutingProxies.set(name, proxy);
@@ -4818,6 +5114,90 @@ export class CopilotAgentSession extends Disposable {
 				_meta: withMcpRoutingServers(state?._meta, chat, routingServers),
 			});
 		}
+	}
+
+	/** Whether a client tool is withheld because the runtime owns its name: an MCP App tool always, otherwise while the runtime has, or may have, its own. */
+	private _isClientToolShadowedByRuntime(tool: ToolDefinition): boolean {
+		return RUNTIME_OWNED_TOOL_NAMES.has(tool.name)
+			&& (!isRuntimeOwnedFallbackTool(tool) || this._runtimeOwnedToolPresence.get(tool.name) !== false);
+	}
+
+	/** Whether any of the tools could take a runtime-owned name whose runtime tool is not known yet. */
+	private _hasUncheckedRuntimeOwnedTool(tools: readonly ToolDefinition[]): boolean {
+		return tools.some(tool => isRuntimeOwnedFallbackTool(tool) && !this._runtimeOwnedToolPresence.has(tool.name));
+	}
+
+	/** Once the runtime has initialized its tools, records whether it has its own under each runtime-owned name not known yet. */
+	private _readRuntimeOwnedTools(): Promise<void> {
+		if (!this._runtimeToolsInitialized || [...RUNTIME_OWNED_TOOL_NAMES].every(name => this._runtimeOwnedToolPresence.has(name))) {
+			return Promise.resolve();
+		}
+		if (!this._runtimeOwnedToolRead) {
+			const wrapper = this._wrapper;
+			const read: Promise<void> = wrapper.session.rpc.tools.getCurrentMetadata().then(({ tools }) => {
+				if (this._store.isDisposed || this._wrapper !== wrapper) {
+					return;
+				}
+				for (const name of RUNTIME_OWNED_TOOL_NAMES) {
+					if (!this._runtimeOwnedToolPresence.has(name)) {
+						this._runtimeOwnedToolPresence.set(name, !!tools?.some(tool => tool.name === name));
+					}
+				}
+			}).finally(() => {
+				if (this._runtimeOwnedToolRead === read) {
+					this._runtimeOwnedToolRead = undefined;
+				}
+			});
+			this._runtimeOwnedToolRead = read;
+		}
+		return this._runtimeOwnedToolRead;
+	}
+
+	/**
+	 * Whether an applied client tool under a runtime-owned name still awaits the read of the runtime's tools, or, the
+	 * runtime having none, is not offered yet, such as after the replacement that offered it failed.
+	 */
+	private _hasRuntimeOwnedToolWork(): boolean {
+		return this._hasUncheckedRuntimeOwnedTool(this._appliedSnapshot.tools) || this._unofferedRuntimeOwnedFallbacks().length > 0;
+	}
+
+	/** The applied client tools under a runtime-owned name that the runtime does not have, but that are not offered yet. */
+	private _unofferedRuntimeOwnedFallbacks(): string[] {
+		const configuration = this._clientToolConfiguration;
+		return configuration ? this._appliedSnapshot.tools
+			.filter(tool => isRuntimeOwnedFallbackTool(tool) && this._runtimeOwnedToolPresence.get(tool.name) === false && !this._clientToolNames.has(tool.name)
+				// Never offered for another reason, so a replacement would not offer it either.
+				&& !configuration.hostToolNames.has(tool.name) && !isWithheldClientTool(tool, configuration.withheldToolNames))
+			.map(tool => tool.name) : [];
+	}
+
+	/**
+	 * Once the runtime has initialized its tools, forwards the applied client tools under a runtime-owned name that
+	 * the runtime does not have. A failed replacement is retried by the next check.
+	 */
+	private _checkRuntimeOwnedTools(): void {
+		if (this._runtimeOwnedToolCheck || !this._runtimeToolsInitialized || !this._clientToolConfiguration || !this._hasRuntimeOwnedToolWork()) {
+			return;
+		}
+		const check: Promise<void> = this._doCheckRuntimeOwnedTools().catch(error => {
+			this._logService.warn(`[Copilot:${this.sessionId}] Failed to offer client tools the runtime does not have: ${getErrorMessage(error)}`);
+		}).finally(() => {
+			if (this._runtimeOwnedToolCheck === check) {
+				this._runtimeOwnedToolCheck = undefined;
+			}
+		});
+		this._runtimeOwnedToolCheck = check;
+	}
+
+	private async _doCheckRuntimeOwnedTools(): Promise<void> {
+		const wrapper = this._wrapper;
+		await this._readRuntimeOwnedTools();
+		const offered = this._unofferedRuntimeOwnedFallbacks();
+		if (!offered.length || this._store.isDisposed || this._wrapper !== wrapper) {
+			return;
+		}
+		this._logService.info(`[Copilot:${this.sessionId}] The runtime has no tool named ${offered.join(', ')}; offering the client's`);
+		await this._replaceClientTools(undefined, this._lifetimeCts.token);
 	}
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -4837,30 +5217,51 @@ export class CopilotAgentSession extends Disposable {
 				description: getMcpRoutingProxyDescription(displayName, cached?.tools ?? []).slice(0, MCP_ROUTING_PROXY_DESCRIPTION_MAX_LENGTH),
 				parameters: { type: 'object', properties: {}, additionalProperties: false },
 				defer: 'auto',
-				handler: this._guarded(async (_args, invocation) => {
-					this._surfaceUnobservedClientToolStart(invocation);
-					try {
-						await this._activateMcpRoutingServer(server.serverName);
-						const liveTools = await this._refreshMcpToolRoutingCache(server.serverName);
-						const liveToolNames = JSON.stringify(liveTools.map(tool => tool.name));
-						// Once a server's tools are searchable, tool search stops offering this proxy, so repeated calls on
-						// one connection mean the tools never reached the session, e.g. a configured tool filter excludes them.
-						const calls = (this._mcpRoutingConnectionCalls.get(server.serverName) ?? 0) + 1;
-						this._mcpRoutingConnectionCalls.set(server.serverName, calls);
-						if (calls > MCP_ROUTING_MAX_CALLS_PER_CONNECTION) {
-							this._logService.warn(`[Copilot:${this.sessionId}] MCP routing proxy for '${server.serverName}' was called ${calls} times on one connection; its tools never became available, so its configured tool filter may exclude them`);
-							return this._toolSearchFailure(`The ${displayName} MCP server is connected and lists these tools: ${liveToolNames}, but they are still not available in this session, so searching again will not find them. The server's configuration likely restricts which tools are exposed, for example a "tools" allowlist naming tools the server no longer offers. Do not search for or call this server's tools again; tell the user to check its MCP configuration.`);
+				handler: async (_args, invocation) => {
+					const correlation = createCopilotFailureCorrelation(this._ownerSessionUri, this._chatChannelUri, this._turnId, this.sessionId, this._currentTurn.value?.clientContext);
+					const connector = this._copilotConnectorServers.get(server.serverName);
+					const cancelled = this._toolSearchFailure('Tool call cancelled: session is aborting');
+					let category: McpRoutingFailureCategory = 'activationFailed';
+					const result = await this._guarded(async (): Promise<ToolResultObject> => {
+						this._surfaceUnobservedClientToolStart(invocation);
+						try {
+							await this._activateMcpRoutingServer(server.serverName);
+							category = 'toolDiscoveryFailed';
+							const liveTools = await this._refreshMcpToolRoutingCache(server.serverName);
+							const liveToolNames = JSON.stringify(liveTools.map(tool => tool.name));
+							// Once a server's tools are searchable, tool search stops offering this proxy, so repeated calls on
+							// one connection mean the tools never reached the session, e.g. a configured tool filter excludes them.
+							const calls = (this._mcpRoutingConnectionCalls.get(server.serverName) ?? 0) + 1;
+							this._mcpRoutingConnectionCalls.set(server.serverName, calls);
+							if (calls > MCP_ROUTING_MAX_CALLS_PER_CONNECTION) {
+								category = 'retryLimit';
+								this._logService.warn(`[Copilot:${this.sessionId}] MCP routing proxy for '${server.serverName}' was called ${calls} times on one connection; its tools never became available, so its configured tool filter may exclude them`);
+								return this._toolSearchFailure(`The ${displayName} MCP server is connected and lists these tools: ${liveToolNames}, but they are still not available in this session, so searching again will not find them. The server's configuration likely restricts which tools are exposed, for example a "tools" allowlist naming tools the server no longer offers. Do not search for or call this server's tools again; tell the user to check its MCP configuration.`);
+							}
+							return {
+								resultType: 'success',
+								textResultForLlm: `The ${displayName} MCP server is connected. Search tools again to use one of its current tools: ${liveToolNames}`,
+							};
+						} catch (error) {
+							if (error instanceof McpRoutingActivationError) {
+								category = error.category;
+							} else if (category === 'activationFailed' && isCancellationError(error)) {
+								category = 'activationCancelled';
+							}
+							const message = getErrorMessage(error);
+							this._logService.error(error, `[Copilot:${this.sessionId}] Failed to activate cached MCP routing entry for '${server.serverName}'`);
+							return this._toolSearchFailure(message);
 						}
-						return {
-							resultType: 'success',
-							textResultForLlm: `The ${displayName} MCP server is connected. Search tools again to use one of its current tools: ${liveToolNames}`,
-						};
-					} catch (error) {
-						const message = getErrorMessage(error);
-						this._logService.error(error, `[Copilot:${this.sessionId}] Failed to activate cached MCP routing entry for '${server.serverName}'`);
-						return this._toolSearchFailure(message);
+					}, cancelled, 'mcp-routing')();
+					if (result.resultType === 'failure') {
+						reportCopilotMcpRoutingFailure(this._telemetryService, {
+							...correlation,
+							toolCallId: invocation.toolCallId,
+							category: result === cancelled ? 'cancelled' : category,
+						}, connector);
 					}
-				}, this._toolSearchFailure('Tool call cancelled: session is aborting'), 'mcp-routing'),
+					return result;
+				},
 			});
 		}
 		return tools;
@@ -4886,7 +5287,7 @@ export class CopilotAgentSession extends Disposable {
 	private async _doActivateMcpRoutingServer(serverName: string, token: CancellationToken): Promise<void> {
 		await raceCancellationError(this._refreshMcpServersFromRpc(), token);
 		if (!this._mcpRoutingServer(serverName) || this._getDesiredMcpServerEnablementByName([serverName]).get(serverName) === false) {
-			throw new Error(`MCP server '${serverName}' is no longer available for routing.`);
+			throw new McpRoutingActivationError('serverUnavailable', `MCP server '${serverName}' is no longer available for routing.`);
 		}
 		const state = this._mcpCustomizations.stateForServer(serverName);
 		const authentication = this._adoptPendingMcpAuthentication(serverName);
@@ -4899,9 +5300,9 @@ export class CopilotAgentSession extends Disposable {
 		await raceCancellationError(this._refreshMcpServersFromRpc(), token);
 		const runtimeState = this._mcpCustomizations.runtimeStates.map(() => this._mcpCustomizations.stateForServer(serverName));
 		const activationError = (state: McpServerState | undefined) => state?.kind === McpServerStatus.Error
-			? new Error(state.error.message)
+			? new McpRoutingActivationError('serverError', state.error.message)
 			: !state || state.kind === McpServerStatus.Stopped
-				? new Error(`MCP server '${serverName}' stopped before its tools became available.`)
+				? new McpRoutingActivationError('serverStopped', `MCP server '${serverName}' stopped before its tools became available.`)
 				: undefined;
 		const settledState = await waitForState(
 			runtimeState,
@@ -5159,8 +5560,12 @@ export class CopilotAgentSession extends Disposable {
 			description: def.description ?? '',
 			...getServerSdkToolLoading(def, toolSearchActive),
 			handler: async (args: Record<string, unknown>, invocation: ToolInvocation): Promise<ToolResultObject> => {
+				const skipped = this._skippedServerToolResults.get(invocation.toolCallId);
+				if (skipped !== undefined) {
+					this._skippedServerToolResults.delete(invocation.toolCallId);
+					return { textResultForLlm: skipped, resultType: 'success' };
+				}
 				try {
-					// Native SDK workers inherit tools but invocation payloads omit their agent identity.
 					const toolCall = this._activeToolCalls.get(invocation.toolCallId);
 					if (def.topLevelChatOnly && (!toolCall || toolCall.parentToolCallId || this._unroutableSubagentToolCallIds.has(invocation.toolCallId))) {
 						throw new Error('This tool can only be called from a top-level chat with a known root tool-call origin.');
@@ -5183,8 +5588,13 @@ export class CopilotAgentSession extends Disposable {
 	 */
 	handleClientToolCallComplete(toolCallId: string, result: ToolCallResult) {
 		this._approvedDuplicablePermissionSignatures.delete(toolCallId);
-		if (!result.success && this._cancelMcpAuthenticationForToolCall(toolCallId)) {
-			this._currentTurn.value?.mcpUsage?.recordToolComplete(toolCallId, result);
+		const turn = this._currentTurn.value;
+		if (!result.success && (this._cancelMcpAuthenticationForToolCall(toolCallId)
+			|| turn?.cancelledMcpAuthToolCalls.has(toolCallId)
+			|| (result.error?.code === 'cancelled' && this._activeToolCalls.get(toolCallId)?.contributor?.kind === ToolCallContributorKind.MCP))) {
+			turn?.cancelledMcpAuthToolCalls.add(toolCallId);
+			this.respondToPermissionRequest(toolCallId, false, { decisionSource: 'host_policy' });
+			turn?.mcpUsage?.recordToolComplete(toolCallId, result);
 			this._activeToolCalls.delete(toolCallId);
 			return;
 		}
@@ -5221,18 +5631,19 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	private _cancelMcpAuthenticationForToolCall(toolCallId: string): boolean {
+		let cancelled = false;
 		for (const [requestId, pending] of this._pendingMcpAuthRequests.entries()) {
 			const toolCallIndex = pending.toolCalls.findIndex(toolCall => toolCall.toolCallId === toolCallId);
 			if (toolCallIndex === -1) {
 				continue;
 			}
 			pending.toolCalls.splice(toolCallIndex, 1);
+			cancelled = true;
 			if (pending.toolCalls.length === 0) {
 				this._pendingMcpAuthRequests.respond(requestId, { kind: 'cancelled' });
 			}
-			return true;
 		}
-		return false;
+		return cancelled;
 	}
 
 	/**
@@ -5283,6 +5694,11 @@ export class CopilotAgentSession extends Disposable {
 			this._requiresRestartAfterTelemetryRevocation = false;
 			this._runtimeMutation = undefined;
 			this._mcpRestartStates.clear();
+			this._runtimeOwnedToolPresence.clear();
+			this._runtimeToolsInitialized = false;
+			// Work for the previous runtime must not hold up this one's.
+			this._runtimeOwnedToolRead = undefined;
+			this._runtimeOwnedToolCheck = undefined;
 			const launchCancellation = new CancellationTokenSource(this._lifetimeCts.token);
 			const cancellation = token.onCancellationRequested(() => launchCancellation.cancel());
 			let wrapper: CopilotSessionWrapper;
@@ -5323,6 +5739,16 @@ export class CopilotAgentSession extends Disposable {
 			this._mcpAwaitingOAuthReconnect.clear();
 			this._lastAppliedAgent = this._launchPlan.kind === 'create' ? this._launchPlan.resolvedAgentName ?? null : undefined;
 			this._registeredByokConfig = wrapper.launchByokConfig;
+			// The launcher leaves a registered source's model unselected when its provider can't be registered, and a
+			// resumed session restores the runtime's journaled selection, which may predate the source's withdrawal or
+			// be on the launcher's placeholder for an unavailable source. Either way the model is selected again before
+			// the next turn.
+			const launchModel = this._requestedModel?.id;
+			this._requestedModelDeselected = !!launchModel && isModelSourceModelId(launchModel) && (this._launchPlan.kind === 'resume' || !registersModelSourceModel(wrapper.launchByokConfig, launchModel));
+			// The launcher omits reasoning summaries for the same models. A resumed session on a model source's model
+			// may have journaled `none` from a model it can no longer select, so its next model change sets the default.
+			this._reasoningSummaryOmitted = omitsReasoningSummary(launchModel, wrapper.launchByokConfig)
+				|| (this._launchPlan.kind === 'resume' && !!launchModel && isModelSourceModelId(launchModel));
 			this._reportLocalModelSelection(this._launchPlan.kind === 'create' ? this._launchPlan.model?.id : this._launchPlan.fallback.model?.id);
 			this._canvasExtensions = undefined;
 			this._ignoredRestoredCanvasInstanceIds.clear();
@@ -5354,6 +5780,7 @@ export class CopilotAgentSession extends Disposable {
 			}
 			this._subscribeToEvents(this._wrapperDisposables);
 			this._subscribeToSdkEvents(this._wrapperDisposables);
+			this._attachNextActionPrediction(wrapper);
 			this._readCommittedAutoTier(wrapper);
 			this._subscribeForMemoInvalidation(this._wrapperDisposables);
 			this._subscribeForInstructionsCollectedTelemetry(this._wrapperDisposables);
@@ -5527,22 +5954,43 @@ export class CopilotAgentSession extends Disposable {
 		return definitions;
 	}
 
-	async listExtensions(): Promise<readonly IAgentExtensionInfo[]> {
-		return this._listExtensions(this._wrapper);
+	/**
+	 * The process id the runtime reports for one of this session's running or starting
+	 * extensions, or `undefined` when the runtime is not initialized, was replaced, or
+	 * the session was disposed while the lookup was in flight.
+	 */
+	async getExtensionProcessId(extensionId: string): Promise<number | undefined> {
+		const wrapper = this._wrapper;
+		if (!wrapper || this._store.isDisposed) {
+			return undefined;
+		}
+		const { extensions } = await this._awaitControlPlaneRpc('rpc.extensions.list', wrapper.session.rpc.extensions.list());
+		if (this._store.isDisposed || this._wrapper !== wrapper) {
+			return undefined;
+		}
+		const extension = extensions.find(candidate => candidate.id === extensionId);
+		return extension?.status === 'running' || extension?.status === 'starting' ? extension.pid : undefined;
 	}
 
-	private async _listExtensions(wrapper: CopilotSessionWrapper): Promise<readonly IAgentExtensionInfo[]> {
+	async listExtensions(): Promise<readonly IAgentExtensionInfo[]> {
+		const { extensions } = await this._listRuntimeExtensions(this._wrapper);
+		return extensions.map(({ id, name, source, status }) => ({ id, name, source, status }));
+	}
+
+	private async _listRuntimeExtensions(wrapper: CopilotSessionWrapper): Promise<ICopilotRuntimeExtensionInventory> {
 		const result = await this._awaitControlPlaneRpc('rpc.extensions.list', wrapper.session.rpc.extensions.list());
 		if (!result || !Array.isArray(result.extensions)) {
 			throw new Error('Copilot returned an invalid live extension inventory.');
 		}
-		return result.extensions.flatMap((extension, index) => {
+		let complete = true;
+		const extensions = result.extensions.flatMap((extension, index): ICopilotRuntimeExtension[] => {
 			if (!extension || typeof extension !== 'object'
 				|| typeof extension.id !== 'string' || !extension.id
 				|| typeof extension.name !== 'string' || !extension.name
 				|| typeof extension.source !== 'string'
 				|| typeof extension.status !== 'string') {
 				this._logService.warn(`[Copilot:${this.sessionId}] Ignoring invalid live extension inventory entry at index ${index}`);
+				complete = false;
 				return [];
 			}
 			const source = this._canvasExtensionSource(extension.source);
@@ -5551,15 +5999,23 @@ export class CopilotAgentSession extends Disposable {
 			}
 			if (source === 'unknown') {
 				this._logService.warn(`[Copilot:${this.sessionId}] Ignoring live extension inventory entry with unsupported source '${extension.source}'`);
+				complete = false;
 				return [];
+			}
+			const status = this._extensionStatus(extension.status);
+			if (status === 'unknown') {
+				this._logService.warn(`[Copilot:${this.sessionId}] Live extension inventory entry '${extension.id}' has unsupported status '${extension.status}'`);
+				complete = false;
 			}
 			return [{
 				id: extension.id,
 				name: extension.name,
 				source,
-				status: this._extensionStatus(extension.status),
+				status,
+				...(typeof extension.pid === 'number' ? { pid: extension.pid } : {}),
 			}];
 		});
+		return { extensions, complete };
 	}
 
 	/**
@@ -5844,9 +6300,12 @@ export class CopilotAgentSession extends Disposable {
 		return denial?.retryable ? denial.consent : undefined;
 	}
 
-	/** Whether this runtime asked consent for `extensionId`, which a runtime that keeps an earlier decline does not do. */
-	hasRequestedExtensionConsent(extensionId: string): boolean {
-		return this._extensionConsentRequested.has(extensionId);
+	/**
+	 * Whether this runtime asked again for the consent that `declined` describes, which a runtime that keeps an earlier
+	 * decline does not do. Its other requests do not count: every extension asks to start before it asks for anything else.
+	 */
+	hasRequestedExtensionConsent(declined: IAgentExtensionConsentRequest): boolean {
+		return this._extensionConsentRequested.has(extensionConsentKey(declined));
 	}
 
 	/** Asks for a new runtime at the next refresh, which forgets this runtime's extension consent denials so the user can be asked again. */
@@ -6618,6 +7077,7 @@ export class CopilotAgentSession extends Disposable {
 		}, { kind: 'cancelled' } satisfies McpAuthResult, 'mcp-auth');
 		const launch = {};
 		this._launchMcpRestartObserver = launch;
+		this._launchedNextActionPredictionChange = undefined;
 		this._launchPermissionMode = undefined;
 		return {
 			cancellationToken,
@@ -6649,6 +7109,10 @@ export class CopilotAgentSession extends Disposable {
 					if (this._launchMcpRestartObserver === launch && event.type === 'session.mcp_server_status_changed') {
 						this._observeMcpRestart(event.data.serverName, event.data.status);
 					}
+					const nextActionPredictionChange = event.type === 'next_action_prediction.changed' ? event.data : undefined;
+					if (this._launchMcpRestartObserver === launch && nextActionPredictionChange) {
+						this._launchedNextActionPredictionChange = nextActionPredictionChange;
+					}
 					this._recordSdkTiming(event);
 					this._onSessionEvent?.(event);
 				}
@@ -6662,7 +7126,7 @@ export class CopilotAgentSession extends Disposable {
 				const recorder = this._currentTurn.value?.timingRecorder;
 				recorder?.markMilestone?.('permissionRequest');
 				return measureAgentProviderOperation(recorder, 'permissionRequest', () => this._handlePermissionRequest(request, invocation));
-			}, attributePermissionResult({ kind: 'reject' }, 'unattended_fallback'), 'permission', request => request.kind === 'extension-permission-access' || request.kind === 'extension-env-access' ? this._lifetimeCts.token : this._abortToken),
+			}, attributePermissionResult({ kind: 'reject' }, 'unattended_fallback'), 'permission', request => request.kind === 'extension-launch' || request.kind === 'extension-env-access' ? this._lifetimeCts.token : this._abortToken),
 			handleExitPlanModeRequest: this._guarded((request, invocation) => {
 				const recorder = this._currentTurn.value?.timingRecorder;
 				recorder?.markMilestone?.('exitPlanModeRequest');
@@ -6824,6 +7288,9 @@ export class CopilotAgentSession extends Disposable {
 	 * Only matching requests wait for Connector ownership; Connector-owned servers never receive a forwarded MCP token.
 	 */
 	async resolveMcpAuthentication(params: AuthenticateParams): Promise<boolean> {
+		if (params.target && !isMcpServerAuthenticateTarget(params.target)) {
+			return false;
+		}
 		const serverName = params.target ? this._mcpCustomizations.serverNameForCustomizationId(params.target.customizationId) : undefined;
 		if (params.target && (serverName === undefined || !isEqual(this.ownerSessionUri, URI.parse(params.target.session)))) {
 			return false;
@@ -7244,6 +7711,7 @@ export class CopilotAgentSession extends Disposable {
 
 			let result: Awaited<ReturnType<CopilotSession['rpc']['metadata']['setWorkingDirectory']>>;
 			try {
+				await this._stopSessionSync?.(this._wrapper.session);
 				result = await this._wrapper.session.rpc.metadata.setWorkingDirectory({ workingDirectory: workingDirectory.fsPath });
 			} catch (sdkError) {
 				try {
@@ -7356,7 +7824,7 @@ export class CopilotAgentSession extends Disposable {
 					return;
 				}
 			}
-			await this._send(prompt, attachments, mode, stageRecorder, messageSource);
+			await this._send(prompt, attachments, mode, stageRecorder, messageSource, turnId !== undefined ? this._nextActionPredictionHub?.takeFor(turnId) : undefined);
 		} catch (err) {
 			// A rejected send never reaches the SDK's agentic loop, so no
 			// `session.idle` will ever arrive to close this turn. The host turns
@@ -7470,20 +7938,21 @@ export class CopilotAgentSession extends Disposable {
 	private async _reconcileProjectExtensionsAfterTrustChange(reconciliation: ICopilotProjectExtensionTrustReconciliation, wrapper: CopilotSessionWrapper): Promise<void> {
 		// Configuration refresh resumes the same SDK session in a new runtime, which RPCs addressed to this one would reach.
 		const isCurrent = () => !this._store.isDisposed && !this._retiring && this._wrapper === wrapper && wrapper.lifecycleState === 'active';
-		const listProjectExtensions = async () => (await this._listExtensions(wrapper)).filter(extension => extension.source === 'project');
+		const revokedNames = reconciliation.revokedExtensionNames;
+		// Once the session retires or moves to a new runtime, disconnecting the old one stops the extensions it ran.
 		if (!isCurrent()) {
 			return;
 		}
-		let projectExtensions: readonly IAgentExtensionInfo[];
+		let inventory: ICopilotRuntimeExtensionInventory;
 		try {
-			projectExtensions = await listProjectExtensions();
+			inventory = await this._listRuntimeExtensions(wrapper);
 		} catch (error) {
 			if (!isCurrent()) {
 				return;
 			}
 			// Without the inventory, a revoked extension may still run here.
-			if (reconciliation.revokedExtensionNames.size > 0) {
-				throw error;
+			if (revokedNames.size > 0) {
+				throw new CopilotProjectExtensionRevocationError(revokedNames, error);
 			}
 			this._logService.warn(`[Copilot:${this.sessionId}] Skipping the retry of refused project extensions after workspace trust expanded: ${getErrorMessage(error)}`);
 			return;
@@ -7492,27 +7961,19 @@ export class CopilotAgentSession extends Disposable {
 			return;
 		}
 		// The runtime names a project extension after its folder, as the policy recorded its revoked launch.
-		const revoked = projectExtensions.filter(extension => (extension.status === 'running' || extension.status === 'starting') && reconciliation.revokedExtensionNames.has(extension.name));
-		if (revoked.length) {
-			this._logService.info(`[Copilot:${this.sessionId}] Reloading extensions after workspace trust was revoked for ${revoked.map(extension => extension.id).join(', ')}`);
-			this._recordRuntimeMutation('extensionsReload');
-			await this._awaitControlPlaneRpc('rpc.extensions.reload', wrapper.session.rpc.extensions.reload());
+		const revoked = inventory.extensions.filter(extension => isActiveProjectExtension(extension) && revokedNames.has(extension.name));
+		// A row this host couldn't read may be a revoked extension.
+		if (revoked.length || (revokedNames.size > 0 && !inventory.complete)) {
+			const confirmed = await this._stopRevokedProjectExtensions(revoked, inventory.complete, revokedNames, wrapper, isCurrent);
+			if (!confirmed) {
+				return;
+			}
 			if (!reconciliation.expanded || !isCurrent()) {
 				return;
 			}
-			try {
-				projectExtensions = await listProjectExtensions();
-			} catch (error) {
-				if (isCurrent()) {
-					this._logService.warn(`[Copilot:${this.sessionId}] Skipping the retry of refused project extensions after workspace trust expanded: ${getErrorMessage(error)}`);
-				}
-				return;
-			}
-			if (!isCurrent()) {
-				return;
-			}
+			inventory = confirmed;
 		}
-		if (!reconciliation.expanded || !projectExtensions.some(extension => extension.status === 'failed')) {
+		if (!reconciliation.expanded || !inventory.extensions.some(extension => extension.source === 'project' && extension.status === 'failed')) {
 			return;
 		}
 		// Host-only and not persisted: it retries refused launches under the session's current enablement, and leaves
@@ -7529,6 +7990,84 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	/**
+	 * Reloads extensions to stop `revoked`, the running project extensions whose workspace trust was revoked, and confirms
+	 * that none of their processes still runs in a complete inventory: a same-named extension that trust still covers
+	 * relaunches in a new process. `revokedComplete` is false when the inventory `revoked` came from had a row this host
+	 * couldn't read. Retries the reload once, then throws. Returns the confirming inventory, or `undefined` once the
+	 * session retires, as its teardown disconnects it.
+	 */
+	private async _stopRevokedProjectExtensions(revoked: readonly ICopilotRuntimeExtension[], revokedComplete: boolean, revokedNames: ReadonlySet<string>, wrapper: CopilotSessionWrapper, isCurrent: () => boolean): Promise<ICopilotRuntimeExtensionInventory | undefined> {
+		const revokedPids = new Set(revoked.flatMap(extension => extension.pid === undefined ? [] : [extension.pid]));
+		// Without its process, or its row, a revoked extension can't be told apart from a same-named one listed after a
+		// failed reload. After a reload that succeeded, that one is a relaunch.
+		const hasUnidentified = !revokedComplete || revoked.some(extension => extension.pid === undefined);
+		let failure: unknown;
+		for (let attempt = 0; attempt < 2; attempt++) {
+			if (!isCurrent()) {
+				return undefined;
+			}
+			this._logService.info(`[Copilot:${this.sessionId}] Reloading extensions after workspace trust was revoked for ${[...revokedNames].join(', ')}`);
+			this._recordRuntimeMutation('extensionsReload');
+			let reloaded = true;
+			try {
+				await this._awaitControlPlaneRpc('rpc.extensions.reload', wrapper.session.rpc.extensions.reload());
+			} catch (error) {
+				reloaded = false;
+				failure = error;
+				this._logService.warn(`[Copilot:${this.sessionId}] Reloading extensions after workspace trust was revoked failed; checking whether they stopped: ${getErrorMessage(error)}`);
+			}
+			if (!isCurrent()) {
+				return undefined;
+			}
+			let inventory: ICopilotRuntimeExtensionInventory | undefined;
+			try {
+				inventory = await this._settledRuntimeExtensions(wrapper, revokedNames, isCurrent);
+			} catch (error) {
+				failure = error;
+				continue;
+			}
+			if (!inventory) {
+				return undefined;
+			}
+			// A same-named extension that trust still covers relaunches in a new process; one without a process can't be told apart.
+			const runsRevoked = (extension: ICopilotRuntimeExtension) => (extension.status === 'running' || extension.status === 'starting')
+				&& (extension.pid === undefined ? extension.source === 'project' && revokedNames.has(extension.name) : revokedPids.has(extension.pid));
+			const mayRunUnidentified = !reloaded && hasUnidentified;
+			const stillRunning = inventory.extensions.filter(extension => runsRevoked(extension)
+				|| (mayRunUnidentified && isActiveProjectExtension(extension) && revokedNames.has(extension.name)));
+			if (inventory.complete && stillRunning.length === 0) {
+				return inventory;
+			}
+			if (!inventory.complete) {
+				failure = new Error('the runtime reported an extension this host could not read');
+			} else {
+				failure = new Error(`${stillRunning.map(extension => extension.id).join(', ')} still running`);
+			}
+		}
+		throw new CopilotProjectExtensionRevocationError(revokedNames, failure);
+	}
+
+	/** Lists extensions, briefly waiting while one with a revoked name is starting without a process to tell which it is. */
+	private async _settledRuntimeExtensions(wrapper: CopilotSessionWrapper, revokedNames: ReadonlySet<string>, isCurrent: () => boolean): Promise<ICopilotRuntimeExtensionInventory | undefined> {
+		const unidentified = (inventory: ICopilotRuntimeExtensionInventory) => inventory.extensions.some(extension => extension.source === 'project' && extension.status === 'starting' && extension.pid === undefined && revokedNames.has(extension.name));
+		let inventory = await this._listRuntimeExtensions(wrapper);
+		// Later reads only get what remains of the wait, so a runtime that answers slowly can't stretch it.
+		const deadline = Date.now() + PROJECT_EXTENSION_SETTLE_MS;
+		while (isCurrent() && unidentified(inventory) && deadline - Date.now() > PROJECT_EXTENSION_SETTLE_POLL_MS) {
+			await timeout(PROJECT_EXTENSION_SETTLE_POLL_MS);
+			if (!isCurrent()) {
+				break;
+			}
+			const next = await raceTimeout(this._listRuntimeExtensions(wrapper), Math.max(0, deadline - Date.now()));
+			if (!next) {
+				break;
+			}
+			inventory = next;
+		}
+		return isCurrent() ? inventory : undefined;
+	}
+
+	/**
 	 * Build a read-only reminder naming each host-created snapshot attachment
 	 * (pasted content, unsaved editor, git: diff, …) so the model treats the
 	 * on-disk copy as read-only context and does not edit it (#331154). Returns
@@ -7537,8 +8076,8 @@ export class CopilotAgentSession extends Disposable {
 	 * on steering) rather than the attachment, because the runtime drops a file
 	 * attachment's `displayName` for text snapshots.
 	 */
-	private _attachmentReminder(attachments: readonly MessageAttachment[] | undefined): string | undefined {
-		const parts = [this._snapshotReadonlyReminder(attachments), this._sandboxBlockedAttachmentReminder(attachments)].filter(isDefined);
+	private _attachmentReminder(attachments: readonly MessageAttachment[] | undefined, readonlySnapshotPaths?: readonly string[]): string | undefined {
+		const parts = [this._snapshotReadonlyReminder(attachments, readonlySnapshotPaths), this._sandboxBlockedAttachmentReminder(attachments)].filter(isDefined);
 		return parts.length ? parts.join('\n\n') : undefined;
 	}
 
@@ -7571,17 +8110,23 @@ export class CopilotAgentSession extends Disposable {
 		return parts.join('\n\n');
 	}
 
-	private _snapshotReadonlyReminder(attachments: readonly MessageAttachment[] | undefined): string | undefined {
-		if (!attachments?.length) {
-			return undefined;
-		}
-		const paths: string[] = [];
-		for (const attachment of attachments) {
-			if (attachment.type !== MessageAttachmentKind.Resource || !isHostSnapshotAttachment(attachment)) {
-				continue;
+	private _snapshotReadonlyReminder(attachments: readonly MessageAttachment[] | undefined, resolvedPaths?: readonly string[]): string | undefined {
+		let paths: readonly string[];
+		if (resolvedPaths !== undefined) {
+			paths = resolvedPaths;
+		} else {
+			if (!attachments?.length) {
+				return undefined;
 			}
-			const uri = URI.parse(attachment.uri);
-			paths.push(this._sdkAttachmentPath(uri));
+			const collected: string[] = [];
+			for (const attachment of attachments) {
+				if (attachment.type !== MessageAttachmentKind.Resource || !isHostSnapshotAttachment(attachment)) {
+					continue;
+				}
+				const uri = URI.parse(attachment.uri);
+				collected.push(this._sdkAttachmentPath(uri));
+			}
+			paths = collected;
 		}
 		if (paths.length === 0) {
 			return undefined;
@@ -7645,7 +8190,7 @@ export class CopilotAgentSession extends Disposable {
 		return execution ? { kind: 'executed', value: await execution.result } : { kind: 'skipped' };
 	}
 
-	private async _send(prompt: string, attachments: readonly MessageAttachment[] | undefined, mode: CopilotSdkMode | undefined, stageRecorder?: IAgentProviderSendStageRecorder, messageSource?: MessageSource): Promise<void> {
+	private async _send(prompt: string, attachments: readonly MessageAttachment[] | undefined, mode: CopilotSdkMode | undefined, stageRecorder?: IAgentProviderSendStageRecorder, messageSource?: MessageSource, nextActionSuggestion?: INextActionSuggestionTake): Promise<void> {
 		this._logService.info(`[Copilot:${this.sessionId}] sendMessage called: "${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}" (${attachments?.length ?? 0} attachments)`);
 
 		// An aborted idle resets the live token; retain the pre-await token to preserve cancellation.
@@ -7730,6 +8275,11 @@ export class CopilotAgentSession extends Disposable {
 			}
 			prompt = configAction.strippedPrompt;
 		} else if (slashCommand) {
+			// The runtime lists and runs commands once the extensions that start with the session have started.
+			// Each of them asks to start first, so that request must be answerable in this turn.
+			if (sendingTurn) {
+				this._markPermissionPromptsReady(sendingTurn);
+			}
 			const runtimeSlashCommand = await measureAgentProviderOperation(stageRecorder, 'command', () => this._slashCommandProvider.resolveSlashCommand(slashCommand.command));
 			if (!this._canSendTurn(sendingTurn, abortToken)) {
 				return;
@@ -7851,13 +8401,14 @@ export class CopilotAgentSession extends Disposable {
 			}
 		}
 
-		const { attachments: sdkAttachments, completionReferences } = await measureAgentProviderOperation(stageRecorder, 'attachments', () => this._toSdkAttachments(attachments));
+		const { attachments: sdkAttachments, completionReferences, readonlySnapshotPaths } = await measureAgentProviderOperation(stageRecorder, 'attachments', () => this._toSdkAttachments(attachments));
 		if (sendingTurn?.completionReferences.length) {
 			sendingTurn.completionReferences = completionReferences;
 		}
 		if (!this._canSendTurn(sendingTurn, abortToken)) {
 			return;
 		}
+		this._pendingSnapshotReminder = this._attachmentReminder(attachments, readonlySnapshotPaths);
 
 		await this._prepareSdkTurn(mode, stageRecorder);
 		if (!this._canSendTurn(sendingTurn, abortToken)) {
@@ -7867,6 +8418,7 @@ export class CopilotAgentSession extends Disposable {
 		const execution = await this._executeSdkOperation(() => this._otelService.withTraceContext(traceContext, () => {
 			stageRecorder?.mark('modelResponse');
 			return this._measureSdkSend(sendingTurn, stageRecorder, async () => {
+				this._startSessionSync?.(this._wrapper.session, this._wrapperDisposables);
 				if (!this._environmentService.isBuilt && prompt === '$error') {
 					await this._wrapper.session.rpc.sendMessages({
 						messages: [{ prompt }],
@@ -7877,12 +8429,20 @@ export class CopilotAgentSession extends Disposable {
 					// The message is still recorded as the user sent it.
 					const sdkPrompt = this._withPromptContextFallback(prompt);
 					const sent = sdkPrompt !== prompt ? { prompt: sdkPrompt, displayPrompt: displayPrompt ?? prompt } : { prompt, ...(displayPrompt ? { displayPrompt } : {}) };
+					// Next Action Prediction counts only a person's messages.
+					const reported = messageSource === undefined ? this._nextActionPrediction?.beforeSend(nextActionSuggestion) : undefined;
+					if (reported) {
+						await reported;
+					}
 					return await this._wrapper.session.send({ ...sent, attachments: sdkAttachments?.length ? sdkAttachments : undefined, ...toCopilotMessageSourceOptions(messageSource, sendingTurn?.id) });
 				}
 			});
 		}), sendingTurn, abortToken, sendingTurn);
 		if (execution.kind === 'skipped') {
 			return;
+		}
+		if (messageSource === undefined && typeof execution.value === 'string') {
+			this._nextActionPrediction?.sent(nextActionSuggestion, execution.value);
 		}
 		this._logService.info(`[Copilot:${this.sessionId}] session.send() returned`);
 		if (sendingTurn && typeof execution.value === 'string') {
@@ -8118,6 +8678,9 @@ export class CopilotAgentSession extends Disposable {
 		await this.syncPermissionMode('turn-start', recorder);
 		await this._syncAssistedApprovalInstructions();
 		await this._sandbox.applyConfig(true, undefined, recorder);
+		if (this._clientToolConfiguration && this._sandbox.playwright.needsRefresh()) {
+			await this._replaceClientTools(undefined, this._lifetimeCts.token);
+		}
 		await this._syncShellInitScript(recorder);
 		await this._reconcileMcpServerEnablement(recorder);
 		if (turn && turn === this._currentTurn.value && !abortToken.isCancellationRequested) {
@@ -8163,7 +8726,10 @@ export class CopilotAgentSession extends Disposable {
 		let result: { started: boolean };
 		try {
 			const execution = await this._executeSdkOperation(
-				() => this._otelService.withTraceContext(traceContext, () => this._measureSdkSend(startingTurn, recorder, () => this._wrapper.session.rpc.fleet.start(rest ? { prompt: this._withPromptContextFallback(rest) } : {}))),
+				() => this._otelService.withTraceContext(traceContext, () => this._measureSdkSend(startingTurn, recorder, () => {
+					this._startSessionSync?.(this._wrapper.session, this._wrapperDisposables);
+					return this._wrapper.session.rpc.fleet.start(rest ? { prompt: this._withPromptContextFallback(rest) } : {});
+				})),
 				startingTurn, abortToken, startingTurn,
 			);
 			if (execution.kind === 'skipped') {
@@ -8218,23 +8784,28 @@ export class CopilotAgentSession extends Disposable {
 
 	}
 
-	private async _toSdkAttachments(attachments: readonly MessageAttachment[] | undefined): Promise<{ attachments: CopilotSdkAttachment[] | undefined; completionReferences: readonly ICopilotCompletionReference[] }> {
+	private async _toSdkAttachments(attachments: readonly MessageAttachment[] | undefined): Promise<{ attachments: CopilotSdkAttachment[] | undefined; completionReferences: readonly ICopilotCompletionReference[]; readonlySnapshotPaths: readonly string[] }> {
 		const converted = await Promise.all(attachments?.map(attachment => this._toSdkAttachment(attachment)) ?? []);
 		const sdkAttachments: CopilotSdkAttachment[] = [];
 		const completionReferences: ICopilotCompletionReference[] = [];
+		const readonlySnapshotPaths: string[] = [];
 		for (const [index, attachment] of (attachments ?? []).entries()) {
-			const sdkAttachment = converted[index];
+			const entry = converted[index];
+			const sdkAttachment = entry?.sdkAttachment;
 			for (const reference of getCopilotCompletionReferences([attachment])) {
 				completionReferences.push({ ...reference, ...(sdkAttachment ? { sdkAttachmentIndex: sdkAttachments.length } : {}) });
 			}
 			if (sdkAttachment) {
 				sdkAttachments.push(sdkAttachment);
 			}
+			if (entry?.readonlySnapshotPath) {
+				readonlySnapshotPaths.push(entry.readonlySnapshotPath);
+			}
 		}
 		if (sdkAttachments?.length) {
 			this._logService.trace(`[Copilot:${this.sessionId}] Attachments: ${JSON.stringify(sdkAttachments.map(attachment => ({ type: attachment.type })))}`);
 		}
-		return { attachments: sdkAttachments.length ? sdkAttachments : undefined, completionReferences };
+		return { attachments: sdkAttachments.length ? sdkAttachments : undefined, completionReferences, readonlySnapshotPaths };
 	}
 
 	getMcpSkillCommandNames(): ReadonlySet<string> {
@@ -8275,38 +8846,56 @@ export class CopilotAgentSession extends Disposable {
 	 * A textual embedded resource already carries the exact inline text to send (the whole live buffer for a document,
 	 * or just the selected text for a selection), so it is forwarded as-is without further slicing.
 	 */
-	private async _toSdkAttachment(attachment: MessageAttachment): Promise<CopilotSdkAttachment | undefined> {
+	private async _toSdkAttachment(attachment: MessageAttachment): Promise<{ readonly sdkAttachment: CopilotSdkAttachment; readonly readonlySnapshotPath?: string } | undefined> {
 		if (isAgentFeedbackAnnotationsAttachment(attachment)) {
 			const rendered = renderAgentFeedbackAnnotationsAttachment(attachment);
 			if (!rendered) {
 				return undefined;
 			}
 			return {
-				type: 'blob' as const,
-				data: encodeBase64(VSBuffer.fromString(rendered)),
-				mimeType: addAttachmentDisplayKindToMimeType(attachment.displayKind),
-				displayName: attachment.label,
+				sdkAttachment: {
+					type: 'blob' as const,
+					data: encodeBase64(VSBuffer.fromString(rendered)),
+					mimeType: addAttachmentDisplayKindToMimeType(attachment.displayKind),
+					displayName: attachment.label,
+				},
 			};
 		}
 		if (attachment.type === MessageAttachmentKind.Simple) {
 			if (attachment.modelRepresentation) {
 				return {
-					type: 'blob' as const,
-					data: encodeBase64(VSBuffer.fromString(attachment.modelRepresentation)),
-					mimeType: addSimpleAttachmentDisplayKindToMimeType(attachment),
-					displayName: attachment.label,
+					sdkAttachment: {
+						type: 'blob' as const,
+						data: encodeBase64(VSBuffer.fromString(attachment.modelRepresentation)),
+						mimeType: addSimpleAttachmentDisplayKindToMimeType(attachment),
+						displayName: attachment.label,
+					},
 				};
 			}
 			return undefined;
 		}
 		if (attachment.type === MessageAttachmentKind.EmbeddedResource) {
-			return { type: 'blob' as const, data: attachment.data, mimeType: attachment.contentType, displayName: attachment.label };
+			return { sdkAttachment: { type: 'blob' as const, data: attachment.data, mimeType: attachment.contentType, displayName: attachment.label } };
 		}
 		if (attachment.type !== MessageAttachmentKind.Resource || attachment.displayKind === 'skill') {
 			return undefined;
 		}
 		const uri = URI.parse(attachment.uri);
 		const path = this._sdkAttachmentPath(uri);
+		const displayName = attachment.label ?? path;
+		const isSnapshot = isHostSnapshotAttachment(attachment);
+
+		// Verified host-created snapshots are delivered inline as `blob` attachments only when the
+		// effective sandbox policy makes the session attachments folder unreadable, so the runtime's
+		// sandbox filesystem gate does not withhold user-supplied bytes without affecting normal
+		// sessions (#352803). Selections already inline their text on the `selection` path below.
+		if (!attachment.selection && isSnapshot) {
+			const inlineBlob = await this._tryInlineHostSnapshot(attachment, uri, displayName);
+			if (inlineBlob) {
+				return { sdkAttachment: inlineBlob };
+			}
+		}
+
 		if (this._launchPlan.virtualSessionFs && uri.scheme === Schemas.file && path !== this._pathMapper.toSdkPath(uri)) {
 			// Host snapshots must live in the provider's state namespace for the virtual runtime to read them.
 			if ((await this._fileService.stat(uri)).isDirectory) {
@@ -8316,9 +8905,9 @@ export class CopilotAgentSession extends Disposable {
 			}
 			await this._launchPlan.virtualSessionFs.writeFileBytes(path, (await this._fileService.readFile(uri)).value.buffer);
 		}
-		const displayName = attachment.label ?? path;
-		// A host-created snapshot (pasted content, unsaved editor, git: diff, …) is shaped like any other
-		// resource here (file or selection). Its read-only signal is carried separately on the prompt — via
+		const readonlySnapshotPath = isSnapshot ? path : undefined;
+		// A host-created snapshot (pasted content, unsaved editor, git: diff, …) that remains a file
+		// or selection reference carries its read-only signal separately on the prompt — via
 		// `additionalContext` on the main turn and a `<reminder>` note on steering (see
 		// `_snapshotReadonlyReminder`) — because the runtime drops a file attachment's `displayName` for text
 		// snapshots, rendering only the path in `<tagged_files>` (#331154). Selected snapshots therefore keep
@@ -8326,17 +8915,95 @@ export class CopilotAgentSession extends Disposable {
 		if (attachment.selection) {
 			try {
 				const text = await this._readSelectedText(uri, attachment.selection.range);
-				return { type: 'selection' as const, filePath: path, displayName, text, selection: attachment.selection.range };
+				return { sdkAttachment: { type: 'selection' as const, filePath: path, displayName, text, selection: attachment.selection.range }, readonlySnapshotPath };
 			} catch (err) {
 				this._logService.warn(`[Copilot:${this.sessionId}] Failed to read selected text for ${uri.toString()}: ${err}`);
-				return { type: 'file' as const, path, displayName };
+				return { sdkAttachment: { type: 'file' as const, path, displayName }, readonlySnapshotPath };
 			}
 		}
 		if (attachment.displayKind === 'selection') {
-			return { type: 'file' as const, path, displayName };
+			return { sdkAttachment: { type: 'file' as const, path, displayName }, readonlySnapshotPath };
 		}
 		const type = attachment.displayKind === 'directory' ? 'directory' : 'file';
-		return { type, path, displayName };
+		return { sdkAttachment: { type, path, displayName }, readonlySnapshotPath };
+	}
+
+	private async _isWithinSessionAttachmentDirectory(uri: URI): Promise<boolean> {
+		if (uri.scheme !== Schemas.file) {
+			return false;
+		}
+		const match = await firstParallel(
+			this._sandbox.getSessionAttachmentDirectories().map(async attachmentDirectory => {
+				try {
+					return await isPathWithinDirectory(uri.fsPath, attachmentDirectory, this._realpath);
+				} catch (error) {
+					this._logService.warn(`[Copilot:${this.sessionId}] Could not verify host snapshot containment: ${uri.toString()}`, error);
+					return false;
+				}
+			}),
+			isMatch => isMatch,
+			false,
+		);
+		return match === true;
+	}
+
+	/**
+	 * Reads a verified host-created snapshot canonically contained under this chat's session
+	 * attachments directory and returns it as an inline SDK `blob` attachment when the effective
+	 * sandbox policy blocks reading the snapshot path. Returns `undefined` to keep the normal file
+	 * path when the snapshot path is readable, outside canonical session attachment storage,
+	 * unreadable on disk, or outside inline size/MIME limits.
+	 */
+	private async _tryInlineHostSnapshot(attachment: MessageResourceAttachment, uri: URI, displayName: string): Promise<CopilotSdkAttachment | undefined> {
+		if (attachment.displayKind === 'directory' || !this._sandbox.isPathUnreadable(uri) || !(await this._isWithinSessionAttachmentDirectory(uri))) {
+			return undefined;
+		}
+		const metaContentType = normalizeAttachmentMimeType(readHostSnapshotAttachmentMeta(attachment)?.contentType);
+		const detectedMediaMime = normalizeAttachmentMimeType(getMediaMime(uri.path));
+		const nativeDocMime = COPILOT_SDK_NATIVE_DOCUMENT_MIME_BY_EXTENSION[extname(uri).toLowerCase()];
+		const declaredMime = metaContentType ?? detectedMediaMime ?? nativeDocMime;
+		const isBinaryImage = declaredMime !== undefined && COPILOT_SDK_BINARY_IMAGE_MIME_TYPES.has(declaredMime);
+
+		try {
+			const stat = await this._fileService.stat(uri);
+			if (stat.isDirectory) {
+				return undefined;
+			}
+			const isNativeDocument = declaredMime !== undefined && COPILOT_SDK_NATIVE_DOCUMENT_MIME_TYPES.has(declaredMime);
+			const maxBytes = isBinaryImage || isNativeDocument
+				? COPILOT_SDK_NATIVE_DOCUMENT_BLOB_MAX_BYTES
+				: COPILOT_SDK_INLINE_TEXT_BLOB_MAX_BYTES;
+			if (typeof stat.size === 'number' && stat.size > maxBytes) {
+				this._logService.warn(`[Copilot:${this.sessionId}] Host snapshot ${uri.toString()} (${stat.size} bytes) exceeds inline blob limit (${maxBytes} bytes); keeping file reference`);
+				return undefined;
+			}
+			const content = await this._fileService.readFile(uri, { limits: { size: maxBytes } });
+			const bytes = content.value;
+			if (bytes.byteLength > maxBytes) {
+				return undefined;
+			}
+			let mimeType: string | undefined;
+			if (isBinaryImage || isNativeDocument) {
+				mimeType = declaredMime;
+			} else if (declaredMime === 'image/svg+xml') {
+				mimeType = 'text/xml';
+			} else if (declaredMime !== undefined && isCopilotInlineTextBlobMimeType(declaredMime)) {
+				mimeType = declaredMime;
+			} else if (declaredMime === undefined && isUtf8TextBytes(bytes.buffer)) {
+				mimeType = 'text/plain';
+			} else {
+				return undefined;
+			}
+			return {
+				type: 'blob' as const,
+				data: encodeBase64(bytes),
+				mimeType,
+				displayName,
+			};
+		} catch (err) {
+			this._logService.warn(`[Copilot:${this.sessionId}] Failed to inline host snapshot ${uri.toString()}: ${getErrorMessage(err)}`);
+			return undefined;
+		}
 	}
 
 	private async _readSelectedText(uri: URI, range: { readonly start: { readonly line: number; readonly character: number }; readonly end: { readonly line: number; readonly character: number } }): Promise<string> {
@@ -8396,6 +9063,92 @@ export class CopilotAgentSession extends Disposable {
 		return this._configurationService.getRootValue(platformRootSchema, AgentHostAutoReplyEnabledConfigKey) === true;
 	}
 
+	private _nextActionPredictionOptionsNow(): NextActionPredictionOptions {
+		return nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key));
+	}
+
+	private _attachNextActionPrediction(wrapper: CopilotSessionWrapper): void {
+		const launched = this._launchedNextActionPredictionChange;
+		this._launchedNextActionPredictionChange = undefined;
+		this._nextActionPrediction = undefined;
+		// What this launch asked for; a setting changed while it launched, or options the runtime didn't take, are applied below.
+		this._nextActionPredictionApplied = wrapper.launchNextActionPrediction;
+		if (!this._nextActionPredictionHub) {
+			return;
+		}
+		const bridge = this._wrapperDisposables.add(new CopilotNextActionPredictionBridge(
+			this._chatChannelUri,
+			wrapper.session.rpc,
+			wrapper.onNextActionPredictionChanged,
+			this._nextActionPredictionOptionsNow().enabled === true,
+			this._logService,
+		));
+		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
+		this._wrapperDisposables.add(wrapper.onUserMessage(e => !e.agentId && bridge.messageRecorded(e.data.messageId)));
+		const automaticAnswers = new AutomaticAnswers();
+		this._wrapperDisposables.add(wrapper.onHumanResponseRecorded(e => {
+			automaticAnswers.recorded(e);
+			if (!e.agentId && e.data.actor === 'human_response') {
+				bridge.answerRecorded(e.data.requestId);
+			}
+		}));
+		this._wrapperDisposables.add(wrapper.onToolComplete(e => {
+			const part = automaticAnswers.completed(e);
+			if (part && this._turnId) {
+				this._emitAction({ type: ActionType.ChatResponsePart, turnId: this._turnId, part });
+			}
+		}));
+		this._nextActionPrediction = bridge;
+		bridge.start(launched);
+		this._syncNextActionPredictionOptions();
+	}
+
+	private _beginAppliedSteerTurn(e: SessionEventPayload<'user.message'>): void {
+		this._beginSteeringTurn({ pendingMessage: { id: '', message: appliedSteerMessage(e.data.content) }, sender: undefined }, e);
+		const turn = this._currentTurn.value;
+		if (!turn) {
+			return;
+		}
+		this.turnInteractionCorrelation.resolveSteering(turn.id, e.data.interactionId, e.data.delivery);
+		if (e.data.turnId) {
+			this._recordHostSdkTurn(e.data.turnId, this._turnId);
+		}
+		if (e.data.interactionId) {
+			this._recordTurnInteraction(e.data.interactionId);
+		}
+		// Fork and truncation address the turn by its `user.message`, as for any turn a message starts.
+		void this._withDatabase(db => db.setTurnEventId(turn.id, e.id)).catch(error =>
+			this._logService.error(`[Copilot:${this.sessionId}] Failed to persist the applied steer's turn event id`, error));
+		turn.completeEventId(e.id);
+	}
+
+	/**
+	 * On a change of the mirrored settings, writes each one the user changed, with its value, to the live SDK session.
+	 * Changes apply in order; one that fails stays unapplied, so the next change retries it.
+	 */
+	private _syncNextActionPredictionOptions(): void {
+		// Revocation must not wait for a queued SDK update or depend on its success.
+		this._nextActionPrediction?.setShareClientData(this._nextActionPredictionOptionsNow().enabled === true);
+		this._nextActionPredictionSync = this._nextActionPredictionSync.then(() => this._applyNextActionPredictionOptions());
+	}
+
+	private async _applyNextActionPredictionOptions(): Promise<void> {
+		const wrapper = this._wrapper as CopilotSessionWrapper | undefined;
+		const applied = this._nextActionPredictionApplied;
+		const bridge = this._nextActionPrediction;
+		if (!bridge || !wrapper || this._store.isDisposed) {
+			return;
+		}
+		const now = this._nextActionPredictionOptionsNow();
+		const update = nextActionPredictionOptionsUpdate(applied, now);
+		if (!update) {
+			return;
+		}
+		if (await bridge.updateOptions(update) && this._wrapper === wrapper) {
+			this._nextActionPredictionApplied = now;
+		}
+	}
+
 	/**
 	 * Sends a steering message into the running turn. Resolves false, without consuming the message, when
 	 * the turn it was meant to steer ended before the message could be sent; the caller owns it again.
@@ -8418,13 +9171,13 @@ export class CopilotAgentSession extends Disposable {
 				// earlier message recorded the same path and its update is still in flight. An unchanged config isn't re-sent.
 				await this._sandbox.applyConfig(false);
 			}
-			const { attachments: sdkAttachments, completionReferences } = await this._toSdkAttachments(steeringMessage.message.attachments);
+			const { attachments: sdkAttachments, completionReferences, readonlySnapshotPaths } = await this._toSdkAttachments(steeringMessage.message.attachments);
 			pending.completionReferences = completionReferences;
 			// Steering is injected into the active turn and never fires the SDK's `user-prompt-submitted`
 			// hook, so the read-only snapshot signal can't ride `additionalContext` here. Fold it into the
 			// prompt as a `<reminder>` block instead: the runtime forwards it to the model, and the host's
 			// `stripPromptScaffolding` removes it from the displayed message (#331154).
-			const snapshotReminder = this._attachmentReminder(steeringMessage.message.attachments);
+			const snapshotReminder = this._attachmentReminder(steeringMessage.message.attachments, readonlySnapshotPaths);
 			const steeringPrompt = snapshotReminder
 				? `${steeringMessage.message.text}\n\n<reminder>\n${snapshotReminder}\n</reminder>`
 				: steeringMessage.message.text;
@@ -8434,6 +9187,13 @@ export class CopilotAgentSession extends Disposable {
 					if (this._pendingSteeringFlips.get(steeringMessage.id) !== pending) {
 						this._logService.info(`[Copilot:${this.sessionId}] Steering message was withdrawn or cleared before it was sent: id=${steeringMessage.id}`);
 						return undefined;
+					}
+					const reported = messageSource === undefined ? this._nextActionPrediction?.beforeSend(readNextActionSuggestion(steeringMessage.message._meta)) : undefined;
+					if (reported) {
+						await reported;
+						if (this._pendingSteeringFlips.get(steeringMessage.id) !== pending) {
+							return undefined;
+						}
 					}
 					const messageId = this._otelService.withTraceContext(traceContext, () => this._wrapper.session.send({
 						prompt: steeringPrompt,
@@ -8457,6 +9217,9 @@ export class CopilotAgentSession extends Disposable {
 				this._fireSteeringConsumed(steeringMessage.id);
 			} else if (execution.kind === 'executed' && execution.value !== undefined) {
 				pending.sdkMessageId = execution.value;
+				if (messageSource === undefined) {
+					this._nextActionPrediction?.sent(readNextActionSuggestion(steeringMessage.message._meta), execution.value);
+				}
 			}
 		} catch (err) {
 			this._logService.error(`[Copilot:${this.sessionId}] Steering message failed`, err);
@@ -8699,8 +9462,17 @@ export class CopilotAgentSession extends Disposable {
 		} catch (error) {
 			this._logService.warn(`[Copilot:${this.sessionId}] Failed to flush edit attribution: ${error}`);
 		}
+		// The runtime can hold its disconnect until a request to start an extension is answered, and nobody answers for a session that is going away.
+		this._declineUnanswerableExtensionConsents();
 		await this._wrapper.disconnect();
 		await this._disposeShellInitScript();
+	}
+
+	/** Declines the extension consent requests nobody can answer any more, so the runtime stops waiting for those extensions. */
+	private _declineUnanswerableExtensionConsents(): void {
+		for (const gate of [...this._extensionConsentGates.values()]) {
+			this._decideExtensionConsent(gate, { approved: false, source: 'unattended_fallback' });
+		}
 	}
 
 	/**
@@ -8708,18 +9480,20 @@ export class CopilotAgentSession extends Disposable {
 	 * launched, e.g. for a chat restored before the renderer's first BYOK
 	 * snapshot reached the agent host. External BYOK is additive (see
 	 * {@link composeByokSessionConfig}) and a no-op when nothing new was
-	 * reported; the on-device rows are replaced by the provider's
-	 * current contribution. Serialized so concurrent callers observe each
+	 * reported; the on-device rows and the registered model source of the
+	 * selected model, or of `targetModel`, are replaced by their current
+	 * contributions. Serialized so concurrent callers observe each
 	 * other's registrations.
 	 */
-	syncByokModels(): Promise<void> {
+	syncByokModels(targetModel?: string): Promise<void> {
 		return this._byokSync.queue(async () => {
 			const wrapper = this._wrapper;
 			if (this._store.isDisposed || !wrapper) {
 				return;
 			}
 			const current = await this._sessionLauncher.resolveByokSessionConfig(this.sessionId);
-			const merged = composeByokSessionConfig(this._registeredByokConfig, current, this._launchPlan.localModelProvider?.contributeSessionConfig());
+			// A sync during a switch keeps the provider of the model being switched to.
+			const merged = composeByokSessionConfig(this._registeredByokConfig, current, this._launchPlan.localModelProvider?.contributeSessionConfig(), this._launchPlan.modelSources?.(targetModel ?? this._switchingToModel ?? this._requestedModel?.id, this.hasActiveTurn));
 			// A restart across the await swapped in a wrapper with its own launch
 			// config, so `merged` is no longer a valid basis for that session.
 			if (!merged || this._store.isDisposed || this._wrapper !== wrapper) {
@@ -8731,22 +9505,53 @@ export class CopilotAgentSession extends Disposable {
 		});
 	}
 
+	/** The id of the model the session was asked to use, whether or not the runtime still has it selected. */
+	get requestedModelId(): string | undefined {
+		return this._requestedModel?.id;
+	}
+
 	/** The requested selection last successfully applied, before resolving configuration overrides. */
 	get appliedModelSelection(): ModelSelection | undefined {
 		return this._appliedModelSelection;
 	}
 
+	/**
+	 * The requested selection when the runtime no longer has it selected, because its model source was withdrawn
+	 * or couldn't be registered. It must be selected again before the next turn, which never runs on another model.
+	 */
+	get deselectedModel(): ModelSelection | undefined {
+		return this._requestedModelDeselected ? this._requestedModel : undefined;
+	}
+
 	async setModel(model: string, reasoningEffort?: NonNullable<CreateSessionOptions['inference']>['reasoningEffort'], contextTier?: NonNullable<CreateSessionOptions['inference']>['contextTier'], autoTier?: NonNullable<NonNullable<CreateSessionOptions['github']>['capi']>['autoTier'] | null, requested?: ModelSelection): Promise<void> {
+		this._switchingToModel = model;
+		this._switchTargetDeselected = false;
+		try {
+			await this._setModel(model, reasoningEffort, contextTier, autoTier, requested);
+		} finally {
+			this._switchingToModel = undefined;
+		}
+	}
+
+	private async _setModel(model: string, reasoningEffort?: NonNullable<CreateSessionOptions['inference']>['reasoningEffort'], contextTier?: NonNullable<CreateSessionOptions['inference']>['contextTier'], autoTier?: NonNullable<NonNullable<CreateSessionOptions['github']>['capi']>['autoTier'] | null, requested?: ModelSelection): Promise<void> {
 		// The runtime rejects a BYOK model that is not registered on the session.
 		try {
-			await this.syncByokModels();
+			await this.syncByokModels(model);
 		} catch (err) {
 			// Deliberately non-fatal: let `setModel` report the runtime's own error
 			// rather than this one. Note a timed-out `provider.sync` still marks the
 			// session control-plane desynchronized, so the failure is not dropped.
 			this._logService.warn(`[Copilot:${this.sessionId}] Failed to register BYOK models before changing model`, err);
 		}
+		if (isModelSourceModelId(model) && !registersModelSourceModel(this._registeredByokConfig, model)) {
+			const name = this._launchPlan.availableModels?.().find(candidate => candidate.id === model)?.name ?? model.slice(model.indexOf('/') + 1);
+			throw new AgentModelSourceUnavailableError(localize('copilotAgentSession.modelSourceUnavailable', "The model {0} is unavailable. Check that its provider is still configured and has a valid API key, or choose another model.", name));
+		}
 		this._logService.info(`[Copilot:${this.sessionId}] Changing model to: ${model}`);
+		// The runtime keeps a session's reasoning summary across model changes, so leaving a model that omits it
+		// restores the runtime's default.
+		const omitReasoningSummary = omitsReasoningSummary(model, this._registeredByokConfig);
+		const reasoningSummary = omitReasoningSummary ? 'none' : this._reasoningSummaryOmitted ? 'detailed' : undefined;
 		try {
 			if (isAutoModel(model) && contextTier === 'default') {
 				const result = await this._awaitControlPlaneRpc('session.options.update', this._wrapper.session.rpc.options.update({
@@ -8759,12 +9564,16 @@ export class CopilotAgentSession extends Disposable {
 				}
 			}
 			await this._awaitControlPlaneRpc('session.setModel', this._wrapper.session.setModel(model, {
-				reasoningEffort,
+				reasoningEffort: reasoningEffort ?? getModelSourceDefaultReasoningEffort(model, this._registeredByokConfig),
 				contextTier,
 				...(autoTier !== undefined ? { autoTier } : {}),
+				...(reasoningSummary ? { reasoningSummary } : {}),
 			}));
+			this._reasoningSummaryOmitted = omitReasoningSummary;
 			this._requestedModel = requested ?? { id: model };
-			this._appliedModelSelection = this._requestedModel;
+			// Its source may have been withdrawn while the runtime switched to it.
+			this._requestedModelDeselected = this._switchTargetDeselected;
+			this._appliedModelSelection = this._requestedModelDeselected ? undefined : this._requestedModel;
 		} finally {
 			this.refreshModelConfiguration();
 		}
@@ -8927,7 +9736,7 @@ export class CopilotAgentSession extends Disposable {
 			try {
 				this._logService.info(`[Copilot:${this.sessionId}] Starting MCP server '${serverName}' (state=${state?.kind})`);
 				this._recordRuntimeMutation('userRequested');
-				await this._wrapper.session.rpc.mcp.startServer({ serverName });
+				await this._wrapper.session.rpc.mcp.startServer(await this._mcpServerIdentity(serverName));
 			} finally {
 				// Reconcile against the SDK's real state. The live
 				// `session.mcp_server_status_changed` stream already reports the
@@ -9148,11 +9957,22 @@ export class CopilotAgentSession extends Disposable {
 		}
 	}
 
+	/** Owned (catalog-installed) servers must be named by their installation receipt; manually configured ones omit it. */
+	private async _mcpServerIdentity(serverName: string): Promise<{ serverName: string; expectedInstallationId?: string }> {
+		try {
+			const expectedInstallationId = await findOwnedMcpInstallationId(this._launchPlan.client.rpc, this.sessionId, serverName);
+			return expectedInstallationId ? { serverName, expectedInstallationId } : { serverName };
+		} catch (error) {
+			this._logService.warn(`[Copilot:${this.sessionId}] Failed to resolve the MCP installation of '${serverName}'`, error);
+			return { serverName };
+		}
+	}
+
 	private async _enableMcpServer(serverName: string): Promise<void> {
 		this._expectedMcpEnablementChanges.set(serverName, true);
 		try {
 			this._recordRuntimeMutation('mcpEnable');
-			await this._wrapper.session.rpc.mcp.enable({ serverName });
+			await this._wrapper.session.rpc.mcp.enable(await this._mcpServerIdentity(serverName));
 			this._hostMcpServerEnablement.set(serverName, true);
 		} catch (error) {
 			if (this._expectedMcpEnablementChanges.get(serverName) === true) {
@@ -9169,7 +9989,7 @@ export class CopilotAgentSession extends Disposable {
 		this._expectedMcpEnablementChanges.set(serverName, false);
 		try {
 			this._recordRuntimeMutation('mcpDisable');
-			await this._wrapper.session.rpc.mcp.disable({ serverName });
+			await this._wrapper.session.rpc.mcp.disable(await this._mcpServerIdentity(serverName));
 			this._hostMcpServerEnablement.set(serverName, false);
 		} catch (error) {
 			if (this._expectedMcpEnablementChanges.get(serverName) === false) {
@@ -9189,7 +10009,7 @@ export class CopilotAgentSession extends Disposable {
 		return this._runMcpServerControl(() => this._mcpServerLifecycleSequencer.queue(serverName, async () => {
 			this._cancelPendingMcpAuthRequestsForServer(serverName);
 			this._recordRuntimeMutation('userRequested');
-			await this._wrapper.session.rpc.mcp.stopServer({ serverName });
+			await this._wrapper.session.rpc.mcp.stopServer(await this._mcpServerIdentity(serverName));
 			this._mcpLifecycleVersion++;
 			this._mcpCustomizations.applyOne({ name: serverName, state: { kind: McpServerStatus.Stopped } });
 		}));
@@ -9451,7 +10271,7 @@ export class CopilotAgentSession extends Disposable {
 		request: PermissionRequest,
 		invocation?: Parameters<PermissionHandler>[1],
 	): Promise<PermissionRequestResult | AttributedPermissionResult> {
-		if (request.kind === 'extension-permission-access' || request.kind === 'extension-env-access') {
+		if (request.kind === 'extension-launch' || request.kind === 'extension-env-access') {
 			return this._handleExtensionConsentRequest(request);
 		}
 		let sandboxRequestId: string | undefined;
@@ -9464,11 +10284,17 @@ export class CopilotAgentSession extends Disposable {
 				this._logService.warn(`[Copilot:${this.sessionId}] Permission request without toolCallId, auto-denying: kind=${request.kind}`);
 				return attributePermissionResult({ kind: 'reject' }, 'host_policy');
 			}
+			if (this._currentTurn.value?.cancelledMcpAuthToolCalls.has(toolCallId)) {
+				return attributePermissionResult({ kind: 'reject' }, 'host_policy');
+			}
 			if (request.kind === 'custom-tool') {
 				this._clientToolReadyWaits.set(toolCallId, 'permission');
 				const pending = this._waitForClientToolReplacement(request.toolName, toolCallId);
 				if (pending && !await pending) {
 					return attributePermissionResult({ kind: 'reject' }, 'host_policy');
+				}
+				if (typeof request.toolName === 'string' && this._sandbox.playwright.blocksCall(request.toolName, toolCallId)) {
+					return attributePermissionResult(this._sandbox.playwright.blockedPermissionDecision(request.managedApprovalRequired), 'host_policy');
 				}
 			}
 			if (this._unroutableSubagentToolCallIds.delete(toolCallId)) {
@@ -9477,6 +10303,7 @@ export class CopilotAgentSession extends Disposable {
 			}
 
 			const managedApprovalRequired = request.managedApprovalRequired === true;
+			const shellReadOnly = request.kind === 'shell' && request.readOnly === true;
 			const requestSandboxBypass = request.kind === 'shell' || request.kind === 'write' || request.kind === 'read' || request.kind === 'url'
 				? request.requestSandboxBypass
 				: undefined;
@@ -9497,13 +10324,13 @@ export class CopilotAgentSession extends Disposable {
 			const judgeRationale = assessment ? (assessment.status === 'completed' ? assessment.rationale : undefined) : autoApproval?.reason;
 			const judgeRecommendation = assessment?.status === 'completed' ? assessment.recommendation : recommendation;
 			const judgeApproved = judgeRecommendation === 'approve';
-			const requiresUserConfirmation = judgeRecommendation === 'requireApproval';
-			const canAutoApprove = !managedApprovalRequired && !requiresUserConfirmation;
+			const reviewerRequiresConfirmation = judgeRecommendation === 'requireApproval';
+			const canAutoApprove = !managedApprovalRequired && !reviewerRequiresConfirmation;
 			if (canAutoApprove && request.kind === 'custom-tool' && this._mcpRoutingProxies.has(request.toolName)) {
 				this._logService.info(`[Copilot:${this.sessionId}] Auto-approving MCP routing proxy ${request.toolName}`);
 				return attributePermissionResult({ kind: 'approve-once' }, 'host_policy');
 			}
-			if (recommendation === 'approve' && !requiresUserConfirmation && !requestSandboxBypass) {
+			if (recommendation === 'approve' && !reviewerRequiresConfirmation && !requestSandboxBypass) {
 				if (request.kind === 'custom-tool'
 					&& typeof request.toolName === 'string'
 					&& this._clientToolNames.has(this._clientToolName(request.toolName))
@@ -9642,11 +10469,16 @@ export class CopilotAgentSession extends Disposable {
 			// The runtime records feedback only about a prompt that carries its Assisted permissions review.
 			const acceptsFeedback = this._lastAppliedPermissionMode === 'assisted' && !!promptRequest?.assistedApproval
 				&& !this._isUnattendedAssistedAutopilot() && this._canRecordAssistedApprovalFeedback();
-			const pendingPermission = this._pendingPermissions.register(toolCallId, {
+			const isPlaywrightClientTool = request.kind === 'custom-tool' && this._sandbox.playwright.tracksPermission(request.toolName);
+			const skippedResult = serverToolName && request.kind === 'custom-tool' ? serverToolHost?.getSkippedResult?.(serverToolName, request.args) : undefined;
+			const permissionMetadata = {
 				managedApprovalRequired,
 				sandboxPathGrant,
 				...(acceptsFeedback ? { acceptsFeedback } : {}),
-			});
+				...(isPlaywrightClientTool ? { isPlaywrightClientTool } : {}),
+				...(skippedResult !== undefined ? { skippedResult } : {}),
+			};
+			const pendingPermission = this._pendingPermissions.register(toolCallId, permissionMetadata);
 
 			// Auto-approve shell commands that run sandboxed by default, since the
 			// sandbox already contains them. Sandbox escalation requests
@@ -9656,7 +10488,7 @@ export class CopilotAgentSession extends Disposable {
 			// prompt at all. A file-scoped surface (editor inline chat) is
 			// likewise excluded: the sandbox contains a command to the workspace,
 			// not to that surface's one file, so it can still edit other files.
-			if (canAutoApprove && !this._launchPlan.hasScopedEditSurface && isShellRequest && !requestSandboxBypass && await this._sandbox.isShellSandboxedByDefault()) {
+			if (canAutoApprove && !this._launchPlan.hasScopedEditSurface && isShellRequest && !shellReadOnly && !requestSandboxBypass && await this._sandbox.isShellSandboxedByDefault()) {
 				// Session may have been disposed while we awaited the engine
 				// check; if so the deferred has already been settled and
 				// removed, so leave it alone.
@@ -9679,14 +10511,32 @@ export class CopilotAgentSession extends Disposable {
 			// preview, the deferred has already been resolved and the
 			// `pending-edit-content:` entry has been cleaned up. Bail without
 			// firing tool_ready.
-			if (!this._pendingPermissions.has(toolCallId)) {
+			if (this._pendingPermissions.getMetadata(toolCallId) !== permissionMetadata) {
 				return attributePermissionResult({ kind: 'reject' }, 'unattended_fallback');
+			}
+			if (isPlaywrightClientTool && this._sandbox.playwright.blocksCall(this._sandbox.playwright.toolName, toolCallId)) {
+				const decision = this._sandbox.playwright.blockedPermissionDecision(managedApprovalRequired);
+				this._pendingPermissions.respond(toolCallId, { kind: 'decision', result: decision, source: 'host_policy' });
+				return attributePermissionResult(decision, 'host_policy');
 			}
 
 			// A tool from a provisional Fusion phase is hidden until it needs
 			// the user; show it now so the confirmation has a row to land on
 			// and its completion can close that same row.
 			this._surfaceProvisionalFusionToolCall(toolCallId);
+
+			// The tool must leave AuthRequired before its permission prompt can be published.
+			while (this._pendingPermissions.getMetadata(toolCallId) === permissionMetadata) {
+				const authentication = [...this._pendingMcpAuthRequests.entries()].flatMap(([, pending]) =>
+					pending.completion && pending.toolCalls.some(call => call.toolCallId === toolCallId) ? [pending.completion] : []);
+				if (authentication.length === 0) {
+					break;
+				}
+				await Promise.race([Promise.allSettled(authentication), pendingPermission]);
+			}
+			if (this._pendingPermissions.getMetadata(toolCallId) !== permissionMetadata) {
+				return attributePermissionResult({ kind: 'reject' }, 'unattended_fallback');
+			}
 
 			const isNewFile = edits?.items.some(edit => !edit.before && !!edit.after);
 			const trackedToolCall = this._activeToolCalls.get(toolCallId);
@@ -9769,12 +10619,14 @@ export class CopilotAgentSession extends Disposable {
 				mcpToolName: request.kind === 'mcp'
 					? (promptRequest?.kind === 'mcp' ? promptRequest.toolName : undefined) ?? trackedToolCall?.meta?.mcpToolName
 					: undefined,
-				managedApprovalRequired,
-				...(requiresUserConfirmation ? { requiresUserConfirmation: true } : {}),
+				approvalRequirement: managedApprovalRequired
+					? AgentApprovalRequirement.Managed
+					: reviewerRequiresConfirmation ? AgentApprovalRequirement.AssistedReview : undefined,
 				requestSandboxBypass,
 				requestSandboxPermissive,
 				shellLanguage,
 				shellCommand,
+				...(shellReadOnly ? { shellReadOnly: true } : {}),
 				parentToolCallId,
 				...(this._isUnattendedAssistedAutopilot() ? { unattended: true } : {}),
 			});
@@ -9909,6 +10761,7 @@ export class CopilotAgentSession extends Disposable {
 
 	private _subscribeToPermissionConfigChanges(): void {
 		this._register(this._configurationService.onDidRootConfigChange(() => {
+			this._syncNextActionPredictionOptions();
 			void this._syncPermissionModeAfterConfigChange();
 			void this._syncAssistedApprovalInstructionsAfterConfigChange();
 			void this._syncImageGenerationAfterConfigChange();
@@ -9929,7 +10782,7 @@ export class CopilotAgentSession extends Disposable {
 			if (event.chat !== this._chatChannelUri.toString()) {
 				return;
 			}
-			if (Object.hasOwn(event.config, SessionConfigKey.AutoApprove) || Object.hasOwn(event.config, SessionConfigKey.SandboxEnabled) || Object.hasOwn(event.config, SESSION_SANDBOX_PATHS_CHANGED)) {
+			if (Object.hasOwn(event.config, SessionConfigKey.AutoApprove) || Object.hasOwn(event.config, SessionConfigKey.SandboxEnabled) || Object.hasOwn(event.config, SessionConfigKey.SandboxSource) || Object.hasOwn(event.config, SESSION_SANDBOX_PATHS_CHANGED)) {
 				void this._syncPermissionModeAfterConfigChange(event);
 			}
 			if (Object.hasOwn(event.config, SessionConfigKey.ShellInitScripts)) {
@@ -10155,12 +11008,14 @@ export class CopilotAgentSession extends Disposable {
 		if (this._isInactiveForBackgroundConfigSync()) {
 			return;
 		}
+		this._cancelPendingPlaywrightCalls();
 		const sandboxChange = this._sandbox.prepareConfigChange(event);
 		try {
 			if (this.hasActiveTurn && (!sandboxChange.sessionCommand || (event && Object.hasOwn(event.config, SessionConfigKey.AutoApprove)))) {
 				await this.syncPermissionMode('config-change');
 			}
 			await sandboxChange.apply();
+			this._cancelPendingPlaywrightCalls();
 		} catch (error) {
 			if (this._isInactiveForBackgroundConfigSync()) {
 				return;
@@ -10499,6 +11354,10 @@ export class CopilotAgentSession extends Disposable {
 
 	respondToPermissionRequest(requestId: string, approved: boolean, responseContext?: IAgentPermissionResponseContext): boolean {
 		const metadata = this._pendingPermissions.getMetadata(requestId);
+		if (metadata?.isPlaywrightClientTool && this._sandbox.playwright.blocksPermissionResponse()) {
+			this._cancelPendingPlaywrightPermission(requestId, metadata);
+			return false;
+		}
 		// Only a person's answer to a prompt that offered feedback carries it, and only while it can still be recorded.
 		const userFeedback = metadata?.acceptsFeedback && responseContext?.decisionSource === 'human_response' && this._canRecordAssistedApprovalFeedback()
 			? responseContext.userFeedback?.trim() || undefined
@@ -10518,7 +11377,19 @@ export class CopilotAgentSession extends Disposable {
 			this._deletePendingEditContent(requestId);
 			return responded;
 		}
-		const result = { kind: 'decision', result: approved ? { kind: 'approve-once' } as const : context?.userNotAvailable ? { kind: 'user-not-available' } as const : USER_DENIED_PERMISSION_RESULT, source: context?.decisionSource, userFeedback, selectedOptionId: context?.selectedOptionId } as const;
+		const source = context?.decisionSource;
+		// A person skipping a server tool that keeps working without it: the call succeeds with the tool's skip result,
+		// so the agent continues the task instead of reading the skip as a denial
+		if (!approved && metadata?.skippedResult !== undefined && isUserPermissionDecision(context)) {
+			if (!this._pendingPermissions.respond(requestId, { kind: 'decision', result: { kind: 'approve-once' }, source, selectedOptionId: context?.selectedOptionId })) {
+				return false;
+			}
+			this._skippedServerToolResults.set(requestId, metadata.skippedResult);
+			return true;
+		}
+		// The runtime reads a denial without a source as the user's.
+		const denial = source === undefined || source === 'human_response' ? USER_DENIED_PERMISSION_RESULT : AUTOMATIC_PERMISSION_DENIAL_RESULT;
+		const result = { kind: 'decision', result: approved ? { kind: 'approve-once' } as const : context?.userNotAvailable ? { kind: 'user-not-available' } as const : denial, source, userFeedback, selectedOptionId: context?.selectedOptionId } as const;
 		if (this._pendingPermissions.respond(requestId, result)) {
 			if (approved && metadata?.samplingServerIdentity && context?.selectedOptionId === ALLOW_SAMPLING_ALWAYS_OPTION_ID) {
 				const servers = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpSamplingAllowedServersConfigKey) ?? [];
@@ -10580,7 +11451,7 @@ export class CopilotAgentSession extends Disposable {
 			// is set.
 			parentToolCallId,
 			requestSandboxBypass: true,
-			managedApprovalRequired,
+			approvalRequirement: managedApprovalRequired ? AgentApprovalRequirement.Managed : undefined,
 		});
 
 		const decision = await pendingPermission;
@@ -10663,20 +11534,26 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	/**
-	 * Decides whether a Copilot extension may load with privileged capabilities or read sensitive environment variables.
-	 * The runtime asks while the extension starts, never for a tool call. A stored or session decision answers at once;
+	 * Decides whether a Copilot extension may start or read sensitive environment variables.
+	 * The runtime asks before the extension's process starts, never for a tool call. A stored or session decision answers at once;
 	 * otherwise the request waits, without blocking resumes or turns, to be shown in the next turn or to a client opening
 	 * one of the extension's canvases, or a canvas whose extension must start, which the runtime holds back until then.
 	 */
-	private async _handleExtensionConsentRequest(request: Extract<PermissionRequest, { kind: 'extension-permission-access' | 'extension-env-access' }>): Promise<PermissionRequestResult | AttributedPermissionResult> {
+	private async _handleExtensionConsentRequest(request: Extract<PermissionRequest, { kind: 'extension-launch' | 'extension-env-access' }>): Promise<PermissionRequestResult | AttributedPermissionResult> {
 		// A plugin is named after its package, which another source can reuse, so its access to secrets is remembered only for the install it was granted to.
 		const pluginSource = request.kind === 'extension-env-access' && request.extensionName.startsWith('plugin:') ? await this._resolvePluginInstallIdentity(request.extensionName) : undefined;
 		const gate = this._createExtensionConsentGate(request, pluginSource);
-		this._extensionConsentRequested.add(request.extensionName);
+		this._extensionConsentRequested.add(extensionConsentKey(gate.consent));
 		const lifetimeToken = this._lifetimeCts.token;
+		// The runtime can ask again while its first request still waits, for example when it restarts extensions once its policy settled. One answer covers both.
+		const waiting = [...this._extensionConsentGates.values()].find(candidate => !candidate.decision.isSettled && candidate.approvalKey === gate.approvalKey);
+		if (waiting) {
+			const decision = await raceCancellation(waiting.decision.p, lifetimeToken);
+			return attributePermissionResult({ kind: decision?.approved ? 'approve-once' : 'reject' }, decision?.source ?? 'unattended_fallback');
+		}
 		try {
 			while (!gate.decision.isSettled) {
-				if (lifetimeToken.isCancellationRequested) {
+				if (lifetimeToken.isCancellationRequested || this._retiring) {
 					return attributePermissionResult({ kind: 'reject' }, 'unattended_fallback');
 				}
 				const settled = this._settledExtensionConsent(gate);
@@ -10712,18 +11589,18 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	/** @param pluginSource The install a plugin extension that asks for environment variables comes from, if it can be told. */
-	private _createExtensionConsentGate(request: Extract<PermissionRequest, { kind: 'extension-permission-access' | 'extension-env-access' }>, pluginSource: string | undefined): IExtensionConsentGate {
+	private _createExtensionConsentGate(request: Extract<PermissionRequest, { kind: 'extension-launch' | 'extension-env-access' }>, pluginSource: string | undefined): IExtensionConsentGate {
 		const environment = request.kind === 'extension-env-access';
-		const items = environment ? [...request.environmentVariables] : [...request.capabilities];
-		const sorted = [...items].sort().join(', ');
+		// A launch is approved for the extension as a whole: the runtime no longer names capabilities for it.
+		const items = environment ? [...request.environmentVariables] : [];
 		const plugin = environment && request.extensionName.startsWith('plugin:');
 		const identity = environment
-			? `${request.extensionName}${pluginSource !== undefined ? ` from ${pluginSource}` : ''} (environment variables: ${sorted})`
-			: `${request.extensionName} (${sorted})`;
+			? `${request.extensionName}${pluginSource !== undefined ? ` from ${pluginSource}` : ''} (environment variables: ${[...items].sort().join(', ')})`
+			: request.extensionName;
 		return {
 			consent: {
 				id: generateUuid(),
-				kind: environment ? 'environment' : 'capabilities',
+				kind: environment ? 'environment' : 'launch',
 				extensionName: request.extensionName,
 				displayName: request.extensionName.split(':').at(-1) || request.extensionName,
 				items,
@@ -10770,7 +11647,9 @@ export class CopilotAgentSession extends Disposable {
 
 	/** The decision for an extension consent request when nobody is asked: Allow All approves it, Autopilot declines it. */
 	private _unattendedExtensionConsent(): IExtensionConsentDecision | undefined {
-		if (this._lastAppliedPermissionMode === 'allow-all') {
+		// A permission mode changed while the chat was idle is applied by the next turn that sends a message, which a
+		// turn that runs a runtime command is not. Allow All therefore counts only while it is applied and still selected.
+		if (this._lastAppliedPermissionMode === 'allow-all' && this._approvalPolicy.resolveSelection(this._getApprovalInputs()).mode === 'allow-all') {
 			return { approved: true, source: 'host_policy' };
 		}
 		if (this._isAutopilotMode()) {
@@ -10813,7 +11692,7 @@ export class CopilotAgentSession extends Disposable {
 			displayName: localize('extensionPermissionConsentDisplayName', "Extensions"),
 			invocationMessage: environment
 				? localize('extensionEnvConsentInvocation', "Extension '{0}' ({1}) wants to read these sensitive environment variables: {2}. Their values may be credentials, which the extension could send anywhere or pass to processes it starts.", name, extensionName, items.join(', '))
-				: localize('extensionPermissionConsentInvocation', "Extension '{0}' ({1}) wants to load with these permissions: {2}.", name, extensionName, items.join(', ')),
+				: localize('extensionLaunchConsentInvocation', "Extension '{0}' ({1}) wants to start. Its code runs with access to this session.", name, extensionName),
 			confirmationTitle: environment
 				? localize('extensionEnvConsentConfirmation', "Allow {0} to Read Sensitive Environment Variables?", name)
 				: localize('extensionPermissionConsentConfirmation', "Allow Extension {0}?", name),
@@ -11004,6 +11883,7 @@ export class CopilotAgentSession extends Disposable {
 			this._logService.info(`[Copilot:${this.sessionId}] User input request: requestId=${requestId}, question="${questionPreview}"`);
 
 			const pendingInput = this._pendingUserInputs.register(requestId, { questionId });
+			this._nextActionPrediction?.linkRequest(request.requestId, requestId, 'user_input', [questionId]);
 
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
@@ -11011,6 +11891,7 @@ export class CopilotAgentSession extends Disposable {
 			});
 
 			const result = await pendingInput;
+			this._nextActionPrediction?.settleRequest(request.requestId);
 			this._logService.info(`[Copilot:${this.sessionId}] User input response: requestId=${requestId}, response=${result.response}`);
 
 			// The SDK's user-input reply cannot carry a dismissal, so a person's dismissal is their empty answer.
@@ -11098,6 +11979,8 @@ export class CopilotAgentSession extends Disposable {
 			}
 
 			const pendingElicitation = this._pendingElicitations.register(requestId, { schema });
+			const questionIds = questions?.map(question => question.id) ?? ['answer'];
+			this._nextActionPrediction?.linkRequest(context.requestId, requestId, 'elicitation', questionIds);
 
 			this._emitAction({
 				type: ActionType.ChatInputRequested,
@@ -11105,6 +11988,7 @@ export class CopilotAgentSession extends Disposable {
 			});
 
 			const result = await pendingElicitation;
+			this._nextActionPrediction?.settleRequest(context.requestId);
 			this._logService.info(`[Copilot:${this.sessionId}] Elicitation response: requestId=${requestId}, response=${result.response}`);
 
 			const attribute = (response: ElicitationHandlerResult) => attributePromptResult(response, result.responseSource);
@@ -11645,6 +12529,9 @@ export class CopilotAgentSession extends Disposable {
 		store.add(wrapper.onUserMessage(e => {
 			this._grepSearchNudge.recordUserMessage(e);
 			if (isSyntheticUserMessage(e)) {
+				if (isNextActionPredictionSteer(e)) {
+					this._beginAppliedSteerTurn(e);
+				}
 				return;
 			}
 			if (e.agentId) {
@@ -11800,9 +12687,9 @@ export class CopilotAgentSession extends Disposable {
 			}
 			const isInlinePhase = this._fusionPhases.get(phaseToolCallId)?.presentation === 'inline';
 			for (const chunk of call.messages) {
-				if ((call.hasToolRequests || isInlinePhase) && this._shownProvisionalFusionMessageIds.has(chunk.data.messageId)) {
+				if ((call.hasToolWork || isInlinePhase) && this._shownProvisionalFusionMessageIds.has(chunk.data.messageId)) {
 					this._logService.trace(`[Copilot:${sessionId}] Ignoring committed Fusion message already shown: ${chunk.data.messageId}`);
-				} else if (!call.hasToolRequests) {
+				} else if (!call.hasToolWork) {
 					renderMessage(chunk, undefined, isLastAssistantMessageChunk(chunk), true);
 				} else {
 					renderMessage(chunk, this._fusionPhaseContentParentToolCallId(phaseToolCallId), isLastAssistantMessageChunk(chunk), true);
@@ -11865,6 +12752,9 @@ export class CopilotAgentSession extends Disposable {
 						}
 						for (const req of toolRequests) {
 							turn.toolCounts.set(req.name, (turn.toolCounts.get(req.name) ?? 0) + 1);
+							if (this._isBundledMcpServer(req.mcpServerName)) {
+								turn.bundledMcpToolNames.add(req.name);
+							}
 						}
 					}
 				}
@@ -12055,9 +12945,10 @@ export class CopilotAgentSession extends Disposable {
 			}
 			const parentToolCallId = streamed?.parentToolCallId ?? this._parentToolCallIdForSubagentEvent(e) ?? this._fusionPhaseParentToolCallId(e.agentId, e.data.fusion);
 			const clientToolName = this._clientToolName(e.data.toolName);
-			const isClientTool = replacementFailure !== undefined || this._clientToolNames.has(clientToolName);
+			const blockedPlaywright = this._sandbox.playwright.blocksCall(clientToolName, e.data.toolCallId);
+			const isClientTool = replacementFailure !== undefined || (!blockedPlaywright && this._clientToolNames.has(clientToolName));
 			const isToolSearch = this._isToolSearchActive() && e.data.toolName === RUNTIME_TOOL_SEARCH_TOOL_NAME;
-			const contributor = replacementFailure === undefined ? this._getToolCallContributor(e.data.toolName, mcpServerName) : undefined;
+			const contributor = replacementFailure === undefined && !blockedPlaywright ? this._getToolCallContributor(e.data.toolName, mcpServerName) : undefined;
 			const intention = getToolIntention(e.data.toolName, parameters, intentionSummary);
 			const isSubagent = parentToolCallId !== undefined && !this._fusionPhases.has(parentToolCallId);
 			const turn = this._currentTurn.value;
@@ -12244,6 +13135,7 @@ export class CopilotAgentSession extends Disposable {
 
 		const handleToolComplete = (e: SessionEventPayload<'tool.execution_complete'>): void => {
 			const deniedByHook = this._hookToolDenials.takeDenial(e.data.toolCallId, e.data);
+			const blockedPlaywright = this._sandbox.playwright.takeCompleted(e.data.toolCallId);
 			this._approvedDuplicablePermissionSignatures.delete(e.data.toolCallId);
 			this._clientToolReadyWaits.delete(e.data.toolCallId);
 			const held = this._pendingClientToolReplacement?.calls.get(e.data.toolCallId);
@@ -12443,6 +13335,17 @@ export class CopilotAgentSession extends Disposable {
 				};
 				if (nonPtyCompletion?.shouldRetire) {
 					this._nonPtyShellTerminals.finalizeToolCall(e.data.toolCallId, nonPtyCompletion.result?.exitCode, authoritativeOutput);
+				}
+				if (blockedPlaywright && tracked.contributor?.kind === ToolCallContributorKind.Client) {
+					// Client ownership was established at start, so any ready transition would
+					// enqueue client execution. Explain the block on the streaming row instead;
+					// the turn end settles it.
+					this._emitAction({
+						type: ActionType.ChatToolCallDelta,
+						turnId: publishingTurnId(),
+						toolCallId: e.data.toolCallId,
+						invocationMessage: this._sandbox.playwright.blockedResult.textResultForLlm,
+					}, parentToolCallId);
 				}
 				this._emitAction({
 					type: ActionType.ChatToolCallComplete,
@@ -12801,7 +13704,7 @@ export class CopilotAgentSession extends Disposable {
 			this._reportSkillInvoked(e);
 			// Restricted `skillContentRead`: which skill file was loaded. Main-agent only, like the other restricted events.
 			if (!e.agentId) {
-				this._telemetryReporter.skillContentRead({
+				void this._telemetryReporter.skillContentRead({
 					clientType: this._currentTurn.value?.clientType ?? AgentHostClientType.Unknown,
 					name: e.data.name,
 					path: e.data.path,
@@ -12809,7 +13712,7 @@ export class CopilotAgentSession extends Disposable {
 					source: e.data.source,
 					pluginName: e.data.pluginName,
 					pluginVersion: e.data.pluginVersion,
-				});
+				}).catch(err => this._logService.trace(`[Copilot:${this.sessionId}] Telemetry emission failed: ${getErrorMessage(err)}`));
 			}
 			const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 			const synth = synthesizeSkillToolCall(e.data, e.id, (name, origin) => this._mcpCustomizations.skillForInvocation(name, origin));
@@ -12922,7 +13825,14 @@ export class CopilotAgentSession extends Disposable {
 			}
 			this._logService.error(`[Copilot:${sessionId}] Session error: ${e.data.errorType} - ${e.data.message}`);
 			if (isCopilotSdkAuthRejection(e.data)) {
-				this._onDidRequireAuth.fire();
+				// A registered model source's endpoint answers without Copilot's request IDs; its rejection says nothing about the GitHub credential.
+				const model = this._requestedModel?.id;
+				if (model && isModelSourceModelId(model) && !e.data.serviceRequestId && !e.data.providerCallId) {
+					// Without a turn, the request's credential is unknown, so a credential delivered since is never dropped.
+					this._onDidRejectModelSourceCredential.fire({ model, turnStartedAt: turn?.startedAt ?? 0 });
+				} else {
+					this._onDidRequireAuth.fire();
+				}
 			}
 			const correlation = createCopilotFailureCorrelation(this.resourceUri, this._chatChannelUri, this._turnId, this.sessionId, this._currentTurn.value?.clientContext);
 			const reportError = () => reportCopilotSdkSessionError(this._telemetryService, e, correlation);
@@ -13070,7 +13980,7 @@ export class CopilotAgentSession extends Disposable {
 				return;
 			}
 			if (!e.agentId) {
-				this._telemetryReporter.autoModeRouterDecision({
+				void this._telemetryReporter.autoModeRouterDecision({
 					session: this.resourceUri.toString(),
 					chat: this._chatChannelUri.toString(),
 					turnId,
@@ -13089,7 +13999,7 @@ export class CopilotAgentSession extends Disposable {
 					endToEndLatencyMs: e.data.endToEndLatencyMs,
 					chosenShortfall: e.data.chosenShortfall,
 					hasImage: e.data.hasImage,
-				});
+				}).catch(err => this._logService.trace(`[Copilot:${this.sessionId}] Telemetry emission failed: ${getErrorMessage(err)}`));
 			}
 			// Telemetry above reads the full decision; usage carries only what clients read.
 			const resolved = compactAutoModeResolved(e.data);
@@ -13568,8 +14478,9 @@ export class CopilotAgentSession extends Disposable {
 			this._observeMcpRestart(e.data.serverName, e.data.status);
 			this._noteMcpSdkStatus(e.data.serverName, e.data.status);
 			const requirement = this._lastMcpAuthRequirements.get(e.data.serverName);
-			if (requirement && e.data.status !== 'pending') {
-				this._lastMcpAuthRequirements.set(e.data.serverName, { ...requirement, acceptsTokenCompletion: false });
+			// A connected report during the challenge does not supersede its eventual OAuth completion.
+			if (requirement && e.data.status !== 'pending' && !(e.data.status === 'connected' && this._hasPendingMcpAuthentication(e.data.serverName))) {
+				this._disableMcpTokenCompletion(e.data.serverName, requirement.requestId);
 			}
 			this._logMcpServerLifecycle({ name: e.data.serverName, status: e.data.status, error: e.data.error, origin: 'statusChanged' });
 			const previousEnabled = this._mcpConfiguredEnablement.get(e.data.serverName);
@@ -13609,6 +14520,14 @@ export class CopilotAgentSession extends Disposable {
 			this._slashCommandProvider.clearCache();
 			this._refreshReadyMcpToolRoutingCaches();
 			this._fireMcpToolsListChanged();
+			this._checkRuntimeOwnedTools();
+		}));
+		// A turn runs on initialized tools; their first initialization fires no `session.tools_updated`.
+		store.add(wrapper.onTurnStart(e => {
+			if (!e.agentId) {
+				this._runtimeToolsInitialized = true;
+				this._checkRuntimeOwnedTools();
+			}
 		}));
 		store.add(wrapper.onCommandsChanged(() => {
 			this._slashCommandProvider.clearCache();
@@ -13897,13 +14816,24 @@ export class CopilotAgentSession extends Disposable {
 
 	private _applyMcpServerList(servers: McpServer[]): void {
 		const serverNames = new Set(servers.map(server => server.name));
+		const unconfiguredConnectorServers = this._unconfiguredCopilotConnectorServers(serverNames);
+		for (const server of unconfiguredConnectorServers) {
+			serverNames.add(server.name);
+		}
 		for (const serverName of this._lastMcpAuthRequirements.keys()) {
 			if (!serverNames.has(serverName)) {
 				this._lastMcpAuthRequirements.delete(serverName);
 			}
 		}
-		this._mcpInventoryProvenance = new Map(servers.map(server => [server.name, { source: server.source, sourcePlugin: server.sourcePlugin, url: server.url }]));
-		const sdkServers = servers.map(server => this._toSdkMcpServer(server));
+		const provenance = new Map<string, Pick<McpServer, 'source' | 'sourcePlugin' | 'url'>>(servers.map(server => [server.name, { source: server.source, sourcePlugin: server.sourcePlugin, url: server.url }]));
+		for (const { name } of unconfiguredConnectorServers) {
+			const previous = this._mcpInventoryProvenance.get(name);
+			if (previous) {
+				provenance.set(name, previous);
+			}
+		}
+		this._mcpInventoryProvenance = provenance;
+		const sdkServers = [...servers.map(server => this._toSdkMcpServer(server)), ...unconfiguredConnectorServers];
 		this._mcpCustomizations.applyAll(sdkServers);
 		for (const server of servers) {
 			if (server.enabled === undefined) {
@@ -13916,6 +14846,24 @@ export class CopilotAgentSession extends Disposable {
 				this._mcpConfiguredEnablement.delete(name);
 			}
 		}
+	}
+
+	/**
+	 * Connector servers this session still owns but the configured inventory omits: the runtime lists a Connector
+	 * without a live server configuration (`not_configured`, such as one that failed to authorize) only through status
+	 * events, which it does not repeat. Keeps such a published server, settled as stopped unless it reports an error
+	 * or needs authentication, so a later inventory read does not remove it from the session.
+	 */
+	private _unconfiguredCopilotConnectorServers(listed: ReadonlySet<string>): ISdkMcpServer[] {
+		const out: ISdkMcpServer[] = [];
+		for (const [name, connector] of this._copilotConnectorServers) {
+			const state = listed.has(name) ? undefined : this._mcpCustomizations.stateForServer(name);
+			if (state) {
+				const settled = state.kind === McpServerStatus.Error || state.kind === McpServerStatus.AuthRequired || state.kind === McpServerStatus.Stopped;
+				out.push({ name, displayName: connector.displayName, state: settled ? state : { kind: McpServerStatus.Stopped } });
+			}
+		}
+		return out;
 	}
 
 	/** Promotes a delivered OAuth token to Starting, then refreshes inventory without treating it as Ready. */
@@ -14049,7 +14997,6 @@ export class CopilotAgentSession extends Disposable {
 
 	/**
 	 * Translates SDK status, preserving actionable authentication while a callback is pending.
-	 * Only a callback-free SDK `pending` update, or `connected` while tools load, can replace a retained challenge with starting.
 	 */
 	private _toSdkMcpServer(server: McpServer): ISdkMcpServer {
 		const hasPendingAuthentication = this._hasPendingMcpAuthentication(server.name);
@@ -14057,7 +15004,7 @@ export class CopilotAgentSession extends Disposable {
 			name: server.name,
 			displayName: this._copilotConnectorServers.get(server.name)?.displayName,
 			state: this._translateSdkMcpStatus(server.name, server.status, server.error, hasPendingAuthentication),
-			...((server.status === 'pending' && !hasPendingAuthentication) || server.status === 'connected' ? { allowAuthRequiredToStarting: true } : {}),
+			...(!hasPendingAuthentication && (server.status === 'pending' || server.status === 'connected') ? { allowAuthRequiredToStarting: true } : {}),
 			enabled: getEffectiveMcpServerEnablement(server.enabled, server.enabled === undefined ? server.status : server.live?.status),
 		};
 	}
@@ -14083,14 +15030,28 @@ export class CopilotAgentSession extends Disposable {
 	/** Translates SDK state while retaining the most recent challenge metadata for `needs-auth`. */
 	private _translateSdkMcpStatus(name: string, status: SdkMcpServerStatus, error: string | undefined, hasPendingAuthentication: boolean): McpServerState {
 		switch (status) {
+			case 'pending':
 			case 'connected': {
-				if (this._mcpToolsLoaded.has(name)) {
+				const previous = this._mcpCustomizations.stateForServer(name);
+				if (hasPendingAuthentication && previous?.kind === McpServerStatus.AuthRequired) {
+					return previous;
+				}
+				if (status === 'connected' && this._mcpToolsLoaded.has(name)) {
 					return { kind: McpServerStatus.Ready };
 				}
-				const previous = this._mcpCustomizations.stateForServer(name);
 				return { kind: McpServerStatus.Starting, blocking: previous?.kind === McpServerStatus.Starting ? previous.blocking ?? true : true };
 			}
-			case 'failed':
+			case 'failed': {
+				const connector = this._copilotConnectorServers.get(name);
+				const recovery = connector && copilotConnectorRecoveryAction(error);
+				if (connector && recovery) {
+					// The Connector's own connection is broken or missing: the client restores it, no token can.
+					return {
+						kind: McpServerStatus.AuthRequired,
+						reason: recovery === 'reconnect' ? McpAuthRequiredReason.Expired : McpAuthRequiredReason.Required,
+						resource: { resource: this._mcpInventoryProvenance.get(name)?.url ?? name, resource_name: connector.displayName },
+					};
+				}
 				return {
 					kind: McpServerStatus.Error,
 					error: {
@@ -14098,12 +15059,6 @@ export class CopilotAgentSession extends Disposable {
 						message: error ?? 'MCP server failed to start',
 					},
 				};
-			case 'pending': {
-				const previous = this._mcpCustomizations.stateForServer(name);
-				if (hasPendingAuthentication && previous?.kind === McpServerStatus.AuthRequired) {
-					return previous;
-				}
-				return { kind: McpServerStatus.Starting, blocking: previous?.kind === McpServerStatus.Starting ? previous.blocking ?? true : true };
 			}
 			case 'needs-auth': {
 				const previous = this._mcpCustomizations.stateForServer(name);
@@ -14248,6 +15203,7 @@ export class CopilotAgentSession extends Disposable {
 			recommendedAction: data.recommendedAction,
 			questionId,
 		});
+		this._nextActionPrediction?.linkRequest(data.requestId, requestId, 'exit_plan_mode', [questionId]);
 
 		this._onDidSessionProgress.fire({
 			kind: 'action',
@@ -14259,7 +15215,9 @@ export class CopilotAgentSession extends Disposable {
 		});
 
 		try {
-			return await pendingPlanReview;
+			const decision = await pendingPlanReview;
+			this._nextActionPrediction?.settleRequest(data.requestId);
+			return decision;
 		} catch (err) {
 			this._logService.error(err, `[Copilot:${this.sessionId}] exitPlanMode.request handler failed: rpcId=${requestId}`);
 			return { approved: false };
@@ -15135,6 +16093,29 @@ export class CopilotAgentSession extends Disposable {
 			}
 		}));
 
+		store.add(wrapper.onSessionModelDeselected(e => {
+			// While switching, the previous model's deselection is expected: the switch withdraws its provider.
+			const switching = this._switchingToModel;
+			const target = switching ?? this._requestedModel?.id;
+			if (e.agentId || !target || !isModelSourceModelId(target) || (e.data.previousModel !== target && !target.endsWith(`/${e.data.previousModel}`))) {
+				return;
+			}
+			this._logService.info(`[Copilot:${sessionId}] The runtime deselected ${e.data.previousModel} (${e.data.reason}); the next turn selects it again or fails`);
+			if (switching !== undefined) {
+				this._switchTargetDeselected = true;
+				return;
+			}
+			this._appliedModelSelection = undefined;
+			this._requestedModelDeselected = true;
+			// The model source was withdrawn: a running turn must neither continue on another model nor keep calling
+			// the withdrawn endpoint, so it ends with a resumable error. Aborting first drops the runtime's late events.
+			if (this._currentTurn.value) {
+				const stopped = this.abort();
+				this.failActiveTurn({ errorType: 'modelSourceUnavailable', errorCode: AhpErrorCodes.ModelSourceUnavailable, message: localize('copilotAgentSession.modelSourceWithdrawn', "The model's provider was removed or its API key was revoked. Check the provider, or choose another model.") });
+				stopped.catch(error => this._logService.warn(`[Copilot:${sessionId}] Failed to stop the turn of a withdrawn model`, error));
+			}
+		}));
+
 		store.add(wrapper.onSessionModelChange(e => {
 			this._logService.trace(`[Copilot:${sessionId}] Model changed: ${e.data.previousModel ?? '(none)'} -> ${e.data.newModel}`);
 			const committedAutoTier = getCommittedAutoTier(e.data.newModel, e.data.autoTier, this._launchPlan.autoTierSupport?.());
@@ -15595,6 +16576,7 @@ export class CopilotAgentSession extends Disposable {
 			this._deletePendingEditContent(toolCallId);
 		}
 		this._pendingPermissions.denyAll({ kind: 'decision', result: { kind: 'reject' }, source: 'unattended_fallback' });
+		this._skippedServerToolResults.clear();
 		this._sandbox.clearPendingRequests();
 		this._permissionRequestAgentIds.clear();
 		this._approvedDuplicablePermissionSignatures.clear();
@@ -15643,6 +16625,7 @@ export class CopilotAgentSession extends Disposable {
 
 	private _cancelPendingClientToolCalls(): void {
 		this._clientToolReadyWaits.clear();
+		this._sandbox.playwright.clearCalls();
 		this._cancelHeldClientToolCalls();
 		this._pendingClientToolCalls.denyAll({ textResultForLlm: 'Tool call cancelled: session ended', resultType: 'failure', error: 'Session ended' });
 	}

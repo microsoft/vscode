@@ -7,9 +7,15 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
-import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
+import { KeyChord, KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { isEqual } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { coalesce } from '../../../../../base/common/arrays.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
@@ -20,27 +26,29 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../../platf
 import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
-import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { WorkbenchListFocusContextKey } from '../../../../../platform/list/browser/listService.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { ChatEntitlementContextKeys } from '../../../../services/chat/common/chatEntitlementService.js';
-import { IsSessionsWindowContext, WorkbenchScopeContext } from '../../../../common/contextkeys.js';
+import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../common/contextkeys.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { SessionsCategories } from '../../common/categories.js';
-import { AutomationSessionsListMode, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
+import { AutomationSessionsListMode, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, HOLD_INBOX_SESSION_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, RENAME_SESSION_COMMAND_ID, RESUME_INBOX_SESSION_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID, UNARCHIVE_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
-import { IsPhoneLayoutContext, SessionSupportsDeleteContext, SessionSupportsRenameContext, SessionActiveChatCanArchiveContext, SessionActiveChatIsUntitledContext, SessionHeaderTargetsChatContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionIsReadContext, SessionItemIsMultiSelectionContext, SessionsListPromoteNewChatActionContext } from '../../common/contextkeys.js';
-import { getSessionListChats, isAutomationSession } from './sessionsListHelpers.js';
-import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext } from './sessionsListCommon.js';
-import { getChatCapabilities, IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { IsPhoneLayoutContext, SessionSupportsDeleteContext, SessionSupportsRenameContext, SessionActiveChatCanArchiveContext, SessionActiveChatIsUntitledContext, SessionHeaderTargetsChatContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionIsReadContext, SessionItemIsHighPriorityContext, SessionItemIsMultiSelectionContext, SessionsListPromoteNewChatActionContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
+import { canStartNewSessionLike, getNewSessionSources, getSessionListChats, getSessionSectionType, GROUPS_SECTION_ID, isAutomationSession, QUICK_CHATS_SECTION_ID, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
+import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext, RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID, SessionsListFocusedGroupContext } from './sessionsListCommon.js';
+import { getChatCapabilities, IChat, ISession, ISessionWorkspaceConfig, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { AppearanceCustomizationEnabledContext } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
 import { ISessionsListUndoService } from '../sessionsListUndoService.js';
 import { IPinnedCanvasService, isPinnedCanvasOwnedBy } from '../pinnedCanvases.js';
 import { ISessionComparisonService } from '../../common/sessionComparison.js';
-import { ChatViewSessionsListTitleContext, IsWorkspaceGroupCappedContext, SessionsViewCompactContext, SessionsViewGroupingContext, SessionsViewSortingContext, sessionsViewOffersGrouping, EditorWindowSessionsContext, SessionsViewFocusedContext, getActiveSessionsView, ISessionsViewLocator, openSessionsView } from '../views/sessionsView.js';
+import { ChatViewSessionsListTitleContext, IsWorkspaceGroupCappedContext, SessionsViewCompactContext, SessionsViewGroupingContext, SessionsViewSeparateGroupsAndWorkspacesContext, SEPARATE_GROUPS_AND_WORKSPACES_LABEL, SessionsViewSortingContext, sessionsViewOffersGrouping, EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, SessionsViewFocusedContext, getActiveSessionsView, ISessionsViewLocator, openSessionsView, SessionsView, SessionsViewId } from '../views/sessionsView.js';
 import { Menus, SessionHeaderMenus, SessionsViewShowGroup } from '../menus.js';
 import { SESSIONS_LIST_MARK_READ_COMMAND_ID, SESSIONS_LIST_MARK_UNREAD_COMMAND_ID } from '../../../../common/chatSessionCommands.js';
 import { ISessionsNavigationService } from '../sessionsNavigationService.js';
@@ -55,8 +63,13 @@ import { ChatAutomationsEnabledContext } from '../../../chat/common/automations/
 import { AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { SessionsListNotificationFocused } from './sessionsListNotification.js';
+import { ISessionsProvidersService } from '../sessionsProvidersService.js';
+import { pickDateTime } from '../scheduledChatTimePicker.js';
 import { getInboxPullRequestMergeOperation, getSessionInboxSection, SessionInboxAction, SessionInboxSection } from '../../common/sessionInbox.js';
 import { ISessionAttentionService, InboxTab } from '../../common/sessionAttentionService.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { NewQuickChatAction } from '../chat/newQuickChatAction.js';
+import { NewSessionPickFolderQuickPickAction } from '../chat/newSessionFolderQuickPickAction.js';
 
 /**
  * Throws the failures of a batch archive: a single failure as itself, so a cancellation stays
@@ -195,28 +208,28 @@ const InboxModeContext = SessionsViewGroupingContext.isEqualTo(SessionsGrouping.
 /** Grouping sections whose New Session starts in a workspace that their sessions work in. */
 const ConfirmArchiveStorageKey = 'sessions.confirmArchive';
 
-function getArchiveSectionConfirmationMessage(context: ISessionSection, wording: ChatSessionArchiveActionWording): string {
+function getArchiveSectionConfirmationMessage(context: ISessionSection, sessions: readonly ISession[], wording: ChatSessionArchiveActionWording): string {
 	if (context.id === 'pinned') {
-		if (context.sessions.length === 1) {
+		if (sessions.length === 1) {
 			return wording === ChatSessionArchiveActionWording.MarkAsDone
 				? localize('markPinnedSectionSessionDone.confirmSingle', "Are you sure you want to mark 1 pinned session as done?")
 				: localize('archivePinnedSectionSession.confirmSingle', "Are you sure you want to archive 1 pinned session?");
 		}
 
 		return wording === ChatSessionArchiveActionWording.MarkAsDone
-			? localize('markPinnedSectionSessionsDone.confirm', "Are you sure you want to mark {0} pinned sessions as done?", context.sessions.length)
-			: localize('archivePinnedSectionSessions.confirm', "Are you sure you want to archive {0} pinned sessions?", context.sessions.length);
+			? localize('markPinnedSectionSessionsDone.confirm', "Are you sure you want to mark {0} pinned sessions as done?", sessions.length)
+			: localize('archivePinnedSectionSessions.confirm', "Are you sure you want to archive {0} pinned sessions?", sessions.length);
 	}
 
-	if (context.sessions.length === 1) {
+	if (sessions.length === 1) {
 		return wording === ChatSessionArchiveActionWording.MarkAsDone
 			? localize('markSectionSessionDone.confirmSingle', "Are you sure you want to mark 1 session from '{0}' as done?", context.label)
 			: localize('archiveSectionSession.confirmSingle', "Are you sure you want to archive 1 session from '{0}'?", context.label);
 	}
 
 	return wording === ChatSessionArchiveActionWording.MarkAsDone
-		? localize('markSectionSessionsDone.confirm', "Are you sure you want to mark {0} sessions from '{1}' as done?", context.sessions.length, context.label)
-		: localize('archiveSectionSessions.confirm', "Are you sure you want to archive {0} sessions from '{1}'?", context.sessions.length, context.label);
+		? localize('markSectionSessionsDone.confirm', "Are you sure you want to mark {0} sessions from '{1}' as done?", sessions.length, context.label)
+		: localize('archiveSectionSessions.confirm', "Are you sure you want to archive {0} sessions from '{1}'?", sessions.length, context.label);
 }
 
 abstract class BaseArchiveSectionAction extends Action2 {
@@ -230,20 +243,25 @@ abstract class BaseArchiveSectionAction extends Action2 {
 				id,
 				group: id === SessionSectionToolbarMenuId ? 'navigation' : '1_state',
 				order: id === SessionSectionToolbarMenuId ? 1 : 2,
-				// Not on Done itself, and not on the "Chats" (quick chats) section.
+				// Not on Done itself, nor on the "Chats" (quick chats) section while it shows empty.
 				// Also not on Automations or Canvases.
 				when: ContextKeyExpr.and(
 					InboxModeContext.negate(),
 					ContextKeyExpr.notEquals(SessionSectionTypeContext.key, 'archived'),
-					ContextKeyExpr.notEquals(SessionSectionTypeContext.key, 'quickchats'),
+					ContextKeyExpr.or(ContextKeyExpr.notEquals(SessionSectionTypeContext.key, QUICK_CHATS_SECTION_ID), SessionSectionHasSessionsContext),
 					ContextKeyExpr.notEquals(SessionSectionTypeContext.key, 'automations'),
 					ContextKeyExpr.notEquals(SessionSectionTypeContext.key, 'canvases'),
+					// Nor on Groups or Workspaces, which hold every custom group's or workspace's sessions
+					ContextKeyExpr.notEquals(SessionSectionTypeContext.key, GROUPS_SECTION_ID),
+					ContextKeyExpr.notEquals(SessionSectionTypeContext.key, WORKSPACES_SECTION_ID),
 				),
 			}))
 		});
 	}
 	async run(accessor: ServicesAccessor, context?: ISessionSection): Promise<void> {
-		if (!context || !context.sessions || context.sessions.length === 0) {
+		// Pinned also covers the sessions of the groups and folders pinned in it, as its header counts them.
+		const sessions = context?.summarySessions ?? context?.sessions;
+		if (!context || !sessions || sessions.length === 0) {
 			return;
 		}
 
@@ -257,7 +275,7 @@ abstract class BaseArchiveSectionAction extends Action2 {
 		const skipConfirmation = storageService.getBoolean(ConfirmArchiveStorageKey, StorageScope.PROFILE, false);
 		if (!skipConfirmation) {
 			const confirmed = await dialogService.confirm({
-				message: getArchiveSectionConfirmationMessage(context, this.wording),
+				message: getArchiveSectionConfirmationMessage(context, sessions, this.wording),
 				detail: this.wording === ChatSessionArchiveActionWording.MarkAsDone
 					? localize('markSectionSessionsDone.detail', "You can restore sessions later if needed from the sessions view.")
 					: localize('archiveSectionSessions.detail', "You can unarchive sessions later if needed from the sessions view."),
@@ -276,7 +294,7 @@ abstract class BaseArchiveSectionAction extends Action2 {
 			}
 		}
 
-		await archiveSessionsWithUndo(context.sessions, this.wording, sessionsManagementService, groupsService, undoService, comparisonService);
+		await archiveSessionsWithUndo(sessions, this.wording, sessionsManagementService, groupsService, undoService, comparisonService);
 	}
 }
 
@@ -910,6 +928,54 @@ export function registerSessionsListAccessibilityHelp(): IDisposable {
 	});
 }
 
+// A section of the grouping with sessions to start a new one like, or the row of a workspace the user listed without any, which starts in that workspace
+const SessionGroupingSectionContext = ContextKeyExpr.or(
+	ContextKeyExpr.and(
+		ContextKeyExpr.or(
+			ContextKeyExpr.equals(SessionSectionTypeContext.key, 'workspace'),
+			ContextKeyExpr.equals(SessionSectionTypeContext.key, 'repository'),
+			ContextKeyExpr.equals(SessionSectionTypeContext.key, 'environment'),
+		),
+		SessionSectionHasSessionsContext,
+	),
+	ContextKeyExpr.and(ContextKeyExpr.equals(SessionSectionTypeContext.key, 'workspace'), SessionWorkspacesEnabledContext),
+);
+
+// The Agents window, or an editor window in the Agents mode
+const AgentsExperienceContext = ContextKeyExpr.or(IsSessionsWindowContext, WorkbenchModeContext.isEqualTo('agents'));
+
+function getLatestCreatedSession(sessions: readonly ISession[]): ISession | undefined {
+	return sessions.reduce<ISession | undefined>((latest, session) => !latest || session.createdAt.getTime() > latest.createdAt.getTime() ? session : latest, undefined);
+}
+
+/** The workspace at `uri` that the workspaces service has and new sessions can start in, while workspaces are enabled. */
+function getAvailableSessionWorkspace(workspacesService: ISessionWorkspacesService, uri: URI): ISessionWorkspaceConfig | undefined {
+	const workspace = workspacesService.enabled.get() ? workspacesService.getWorkspace(uri) : undefined;
+	// A missing workspace file only opens for editing, as in the workspace picker
+	return workspace && !workspace.missing && workspace.folders.length > 0 ? { uri: workspace.uri, name: workspace.name, folders: workspace.folders } : undefined;
+}
+
+/**
+ * Opens a new session like `like`: in the workspace it was created in, while the workspaces service has it and new sessions
+ * can start in it, rather than in that workspace's default folder only; otherwise in its folder.
+ */
+function openNewSessionLikeInItsWorkspace(like: ISession, navigationService: ISessionsNavigationService, workspacesService: ISessionWorkspacesService): Promise<void> {
+	const workspaceUri = like.workspace.get()?.workspaceConfig?.uri;
+	const workspace = workspaceUri && getAvailableSessionWorkspace(workspacesService, workspaceUri);
+	return workspace ? navigationService.openNewSessionInWorkspace(workspace, like) : navigationService.openNewSessionLike(like, false);
+}
+
+/**
+ * Opens a new session like the most recently created of `sessions` that new sessions can start like, in the workspace that
+ * session was created in (see {@link openNewSessionLikeInItsWorkspace}): sessions of several workspaces or folders, such as
+ * those of a group, start like their latest. Opens nothing, returning `undefined`, when none of `sessions` can be started like.
+ */
+export function openNewSessionLikeLatest(accessor: ServicesAccessor, sessions: readonly ISession[]): Promise<void> | undefined {
+	const sessionsManagementService = accessor.get(ISessionsManagementService);
+	const like = getLatestCreatedSession(sessions.filter(session => canStartNewSessionLike(session, sessionsManagementService)));
+	return like && openNewSessionLikeInItsWorkspace(like, accessor.get(ISessionsNavigationService), accessor.get(ISessionWorkspacesService));
+}
+
 /**
  * Registers the actions, menu items, keybindings and accessibility help of the sessions list that do not depend on the
  * window it shows in, until every returned disposable is disposed: the Agents window and the Sessions view of an editor
@@ -937,6 +1003,99 @@ export function registerSessionsListActions(): IDisposable {
 
 function createSessionsListActions(): DisposableStore {
 	const store = new DisposableStore();
+
+	// The ways of the sessions header's New menu to start a session, beside New Session, which each window has its own of
+	store.add(registerAction2(NewQuickChatAction));
+	store.add(registerAction2(NewSessionPickFolderQuickPickAction));
+
+	// The New Session action of the sections of the Sessions list and its command for one environment of a section. Both open the new session where the window opens it, see `ISessionsNavigationService.openNewSessionLike` and `openNewSessionInWorkspace`.
+	store.add(registerAction2(class NewSessionForWorkspaceAction extends Action2 {
+		constructor() {
+			super({
+				id: NEW_SESSION_FOR_WORKSPACE_ACTION_ID,
+				title: localize2('newSessionForWorkspace', "New Session"),
+				icon: Codicon.plus,
+				menu: [SessionSectionToolbarMenuId, Menus.SessionSectionContext].flatMap(id => [
+					{
+						id,
+						group: 'navigation',
+						order: 0,
+						when: ContextKeyExpr.and(
+							AgentsExperienceContext,
+							ChatContextKeys.enabled,
+							SessionSectionHasNonCloudRepositoryContext,
+							SessionGroupingSectionContext)
+					},
+					{
+						id,
+						group: 'navigation',
+						order: 0,
+						when: ContextKeyExpr.and(
+							AgentsExperienceContext,
+							SessionGroupingSectionContext,
+							// Without AI features only the Agents window starts sessions; an editor window has no chat to start them in
+							ContextKeyExpr.or(
+								ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled.negate()),
+								ContextKeyExpr.and(ChatContextKeys.enabled, SessionSectionHasNonCloudRepositoryContext.negate())),
+						),
+					},
+				])
+			});
+		}
+		async run(accessor: ServicesAccessor, context?: ISessionSection): Promise<void> {
+			if (!context?.sessions) {
+				return;
+			}
+			const isWorkspaceSection = !context.repository && !context.environment;
+			const navigationService = accessor.get(ISessionsNavigationService);
+			if (context.sessions.length === 0) {
+				// A workspace the user listed starts its first session in itself
+				const workspace = isWorkspaceSection ? await this.pickListedWorkspace(context, accessor.get(ISessionWorkspacesService), accessor.get(IQuickInputService), accessor.get(ILabelService), accessor.get(INotificationService)) : undefined;
+				return workspace ? navigationService.openNewSessionInWorkspace(workspace, undefined) : undefined;
+			}
+			const sessionsManagementService = accessor.get(ISessionsManagementService);
+			// Sections spanning workspaces start like their most recently created available session.
+			const source = context.repository || context.environment
+				? getLatestCreatedSession(getNewSessionSources(context.sessions, accessor.get(ISessionsProvidersService), sessionsManagementService).map(({ session }) => session))
+				: undefined;
+			const like = source ?? context.sessions.find(session => canStartNewSessionLike(session, sessionsManagementService));
+			if (like && isWorkspaceSection) {
+				return openNewSessionLikeInItsWorkspace(like, navigationService, accessor.get(ISessionWorkspacesService));
+			}
+			// A workspace or environment section whose sessions have no workspace to start in, such as those of an extension's
+			// host of jobs, still starts in their environment. A repository section spans environments, so it keeps the composer's.
+			return like || context.repository ? navigationService.openNewSessionLike(like, false) : navigationService.openNewSessionLike(getLatestCreatedSession(context.sessions), true);
+		}
+
+		/**
+		 * The workspace that a workspace section without sessions starts its first session in: the row's own while Group by
+		 * Workspace separates groups and workspaces, else the one the user picks of those listed under the section's label.
+		 * Tells the user when none can start a session, such as when its workspace file was deleted.
+		 */
+		private async pickListedWorkspace(section: ISessionSection, workspacesService: ISessionWorkspacesService, quickInputService: IQuickInputService, labelService: ILabelService, notificationService: INotificationService): Promise<ISessionWorkspaceConfig | undefined> {
+			const listed = section.workspace ? [section.workspace.uri] : section.listedWorkspaces ?? [];
+			if (listed.length === 0 || !workspacesService.enabled.get()) {
+				return undefined;
+			}
+			const available = coalesce(listed.map(uri => getAvailableSessionWorkspace(workspacesService, uri)));
+			if (available.length === 0) {
+				notificationService.warn(localize('newSessionWorkspaceUnavailable', "Cannot start a session in the workspace '{0}' because it no longer exists or has no folders.", section.label));
+				return undefined;
+			}
+			if (available.length === 1) {
+				return available[0];
+			}
+			const picked = await quickInputService.pick<IQuickPickItem & { readonly workspace: ISessionWorkspaceConfig }>(
+				available.map(workspace => ({ label: workspace.name, description: labelService.getUriLabel(workspace.uri), workspace })),
+				{ placeHolder: localize('newSessionPickWorkspace', "Select the workspace to start the new session in") });
+			return picked?.workspace;
+		}
+	}));
+
+	store.add(CommandsRegistry.registerCommand(NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, (accessor, section: ISessionSection, environment: string) => {
+		const source = getNewSessionSources(section.sessions, accessor.get(ISessionsProvidersService), accessor.get(ISessionsManagementService)).find(source => source.environment.id === environment);
+		return source ? accessor.get(ISessionsNavigationService).openNewSessionLike(source.session, false) : undefined;
+	}));
 
 	// What marks the list's targets read or unread, which the commands of either window run
 	store.add(CommandsRegistry.registerCommand(SESSIONS_LIST_MARK_READ_COMMAND_ID, (accessor, context?: ISession | ISession[] | ISessionChatItem) => markSessionListTargetsRead(accessor, context, true)));
@@ -975,41 +1134,26 @@ function createSessionsListActions(): DisposableStore {
 		}
 	}));
 
-	store.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsHeader, {
-		submenu: Menus.SessionsViewFilter,
-		title: localize2('filterSessions', "Filter Sessions"),
-		icon: Codicon.filter,
-		group: 'navigation',
-		order: 10,
-	}));
-	store.add(MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
-		submenu: Menus.SessionsViewFilter,
-		title: localize2('filterSessions', "Filter Sessions"),
-		icon: Codicon.filter,
-		group: 'navigation',
-		order: 10,
-		when: ChatViewSessionsListTitleContext,
-	}));
-
-	store.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsHeader, {
-		command: {
-			id: 'sessionsViewPane.find',
-			title: localize2('find', "Find Session"),
-			icon: Codicon.search,
-		},
-		group: 'navigation',
-		order: 20,
-	}));
-	store.add(MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
-		command: {
-			id: 'sessionsViewPane.find',
-			title: localize2('find', "Find Session"),
-			icon: Codicon.search,
-		},
-		group: 'navigation',
-		order: 20,
-		when: ChatViewSessionsListTitleContext,
-	}));
+	const groupingMenuEntries = (grouping: SessionsGrouping, order: number) => [
+		{ id: Menus.SessionsViewGrouping, group: '1_group', order, when: sessionsViewOffersGrouping(grouping) },
+	];
+	for (const menu of [Menus.SidebarSessionsHeader, MenuId.ViewTitle]) {
+		const titleContext = menu === MenuId.ViewTitle ? ChatViewSessionsListTitleContext : undefined;
+		store.add(MenuRegistry.appendMenuItem(menu, {
+			submenu: Menus.SessionsViewFilter,
+			title: localize2('filterSessions', "Filter Sessions"),
+			icon: Codicon.filter,
+			group: 'navigation',
+			order: 10,
+			when: titleContext,
+		}));
+		store.add(MenuRegistry.appendMenuItem(menu, {
+			command: { id: 'sessionsViewPane.find', title: localize2('find', "Find Session"), icon: Codicon.search },
+			group: 'navigation',
+			order: 20,
+			when: titleContext,
+		}));
+	}
 
 	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
 		submenu: Menus.SessionsViewOrdering,
@@ -1017,7 +1161,6 @@ function createSessionsListActions(): DisposableStore {
 		group: '1_presentation',
 		order: 0,
 	}));
-
 	store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
 		submenu: Menus.SessionsViewGrouping,
 		title: localize2('grouping', "Grouping"),
@@ -1088,7 +1231,11 @@ function createSessionsListActions(): DisposableStore {
 		when: ContextKeyExpr.equals(SessionSectionTypeContext.key, 'external'),
 	}));
 
-	// Opens the root folder of a workspace or repository section in a new editor window; offered in windows that list all sessions
+	// Opens the root folder of a workspace or repository section in a new editor window; offered in windows that list all
+	// sessions, outside Agents mode. In Agents mode, it opens a new empty window in the mode instead, scoped to the row's
+	// workspace file or root folder, which starts a new session there: only for a row on this computer (a folder, a workspace
+	// file or a repository with a local folder), as the scope of a window in the mode picks among the local sessions
+	const sectionTypes = ContextKeyExpr.or(...['workspace', 'repository'].map(type => ContextKeyExpr.equals(SessionSectionTypeContext.key, type)));
 	store.add(registerAction2(class extends Action2 {
 		constructor() {
 			super({
@@ -1102,16 +1249,42 @@ function createSessionsListActions(): DisposableStore {
 					when: ContextKeyExpr.and(
 						ChatContextKeys.enabled,
 						WorkbenchScopeContext.isEqualTo('all'),
-						ContextKeyExpr.or(...['workspace', 'repository'].map(type => ContextKeyExpr.equals(SessionSectionTypeContext.key, type))),
+						WorkbenchModeContext.notEqualsTo('agents'),
+						sectionTypes,
 						SessionSectionHasRootFolderContext,
+					),
+				}, {
+					id: Menus.SessionSectionContext,
+					group: 'navigation',
+					order: 1,
+					when: ContextKeyExpr.and(
+						ChatContextKeys.enabled,
+						WorkbenchModeContext.isEqualTo('agents'),
+						sectionTypes,
+						SessionSectionOpensLocallyContext,
 					),
 				}],
 			});
 		}
 		async run(accessor: ServicesAccessor, section?: ISessionSection): Promise<void> {
-			const folderUri = section?.rootFolder;
+			const hostService = accessor.get(IHostService);
+			// In Agents mode, a workspace row opens its `.code-workspace` file or folder, which a row under the Workspaces header
+			// has in place of a root folder. The new window is an ordinary window, in the mode as the setting puts every window in it
+			const isWorkspaceSection = !!section && getSessionSectionType(section.id) === 'workspace';
+			const workspace = accessor.get(IAgentsModeService).isActive && isWorkspaceSection ? section.workspace?.uri : undefined;
+			// A workspace section of sessions created in a `.code-workspace` file opens that file, in and outside the mode, where it
+			// is now, such as after a rename of the workspace
+			const recordedWorkspaceFile = isWorkspaceSection ? section.workspaceFile : undefined;
+			const workspaceFile = workspace?.scheme === Schemas.file && hasWorkspaceFileExtension(workspace)
+				? workspace
+				: recordedWorkspaceFile && (accessor.get(ISessionWorkspacesService).getWorkspace(recordedWorkspaceFile)?.uri ?? recordedWorkspaceFile);
+			if (workspaceFile) {
+				await hostService.openWindow([{ workspaceUri: workspaceFile }], { forceNewWindow: true });
+				return;
+			}
+			const folderUri = workspace?.scheme === Schemas.file ? workspace : section?.rootFolder;
 			if (folderUri) {
-				await accessor.get(IHostService).openWindow([{ folderUri }], { forceNewWindow: true });
+				await hostService.openWindow([{ folderUri }], { forceNewWindow: true });
 			}
 		}
 	}));
@@ -1156,7 +1329,8 @@ function createSessionsListActions(): DisposableStore {
 				icon: Codicon.inbox,
 				category: SessionsCategories.Sessions,
 				f1: true,
-				precondition: ContextKeyExpr.and(ContextKeyExpr.or(IsSessionsWindowContext, EditorWindowSessionsContext), available),
+				// In an editor window, only while a view that offers Inbox is there, such as the Chat view's, not before it first shows
+				precondition: ContextKeyExpr.and(ContextKeyExpr.or(IsSessionsWindowContext, ContextKeyExpr.and(EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext)), available),
 				toggled: InboxModeContext,
 				menu: [
 					...[Menus.SidebarSessionsHeader, Menus.MobileSessionsListActions].map(id => ({
@@ -1166,8 +1340,30 @@ function createSessionsListActions(): DisposableStore {
 				],
 			});
 		}
+		/**
+		 * The Sessions view that offers Inbox: the view registered with its id, else the one that a host embeds. In an editor window,
+		 * only the view the Chat view embeds offers it, not the one of the Agents view.
+		 */
+		private getView(viewsService: IViewsService, locator: ISessionsViewLocator): SessionsView | undefined {
+			const view = viewsService.getViewWithId<SessionsView>(SessionsViewId);
+			if (view?.offersGrouping(SessionsGrouping.Inbox)) {
+				return view;
+			}
+			const embedded = locator.getEmbeddedView();
+			return embedded?.offersGrouping(SessionsGrouping.Inbox) ? embedded : undefined;
+		}
+
 		run(accessor: ServicesAccessor): void {
-			getActiveSessionsView(accessor)?.toggleInbox();
+			const view = this.getView(accessor.get(IViewsService), accessor.get(ISessionsViewLocator));
+			if (!view) {
+				return;
+			}
+			// In a host's title, such as the Chat view's, the toggle tells its checked state itself; from the title's overflow or the
+			// Command Palette, the change would be silent. The Agents window's own header keeps telling it as it does.
+			const fromToggle = view.isInboxToggleFocused();
+			if (view.toggleInbox() && view.isHeaderInTitle && !fromToggle) {
+				status(view.grouping === SessionsGrouping.Inbox ? localize('inboxModeOn', "Inbox Mode on.") : localize('inboxModeOff', "Inbox Mode off."));
+			}
 		}
 	}));
 
@@ -1178,7 +1374,9 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('created', "Created"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewSortingContext.key, SessionsSorting.Created),
-				menu: [{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 0 }]
+				menu: [
+					{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 0 },
+				]
 			});
 		}
 		override run(accessor: ServicesAccessor) {
@@ -1194,7 +1392,9 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('updated', "Updated"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewSortingContext.key, SessionsSorting.Updated),
-				menu: [{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 1 }]
+				menu: [
+					{ id: Menus.SessionsViewOrdering, group: '1_sort', order: 1 },
+				]
 			});
 		}
 		override run(accessor: ServicesAccessor) {
@@ -1210,7 +1410,7 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('workspace', "Workspace"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewGroupingContext.key, SessionsGrouping.Workspace),
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 1, when: sessionsViewOffersGrouping(SessionsGrouping.Workspace) }]
+				menu: groupingMenuEntries(SessionsGrouping.Workspace, 1)
 			});
 		}
 		override run(accessor: ServicesAccessor) {
@@ -1226,7 +1426,7 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('repository', "Repository"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewGroupingContext.key, SessionsGrouping.Repository),
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 2, when: sessionsViewOffersGrouping(SessionsGrouping.Repository) }]
+				menu: groupingMenuEntries(SessionsGrouping.Repository, 2)
 			});
 		}
 		override run(accessor: ServicesAccessor) {
@@ -1242,7 +1442,7 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('time', "Time"),
 				category: SessionsCategories.Sessions,
 				toggled: ContextKeyExpr.equals(SessionsViewGroupingContext.key, SessionsGrouping.Date),
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 0, when: sessionsViewOffersGrouping(SessionsGrouping.Date) }]
+				menu: groupingMenuEntries(SessionsGrouping.Date, 0)
 			});
 		}
 		override run(accessor: ServicesAccessor) {
@@ -1258,7 +1458,7 @@ function createSessionsListActions(): DisposableStore {
 				title: localize2('groupByEnvironment', "Environment"),
 				category: SessionsCategories.Sessions,
 				toggled: SessionsViewGroupingContext.isEqualTo(SessionsGrouping.Environment),
-				menu: [{ id: Menus.SessionsViewGrouping, group: '1_group', order: 3, when: sessionsViewOffersGrouping(SessionsGrouping.Environment) }],
+				menu: groupingMenuEntries(SessionsGrouping.Environment, 3),
 			});
 		}
 		override run(accessor: ServicesAccessor) {
@@ -1290,6 +1490,35 @@ function createSessionsListActions(): DisposableStore {
 		override run(accessor: ServicesAccessor) {
 			const view = getActiveSessionsView(accessor);
 			view?.toggleCompact();
+		}
+	}));
+
+	store.add(registerAction2(class ToggleSeparateGroupsAndWorkspacesAction extends Action2 {
+		constructor() {
+			const when = ContextKeyExpr.and(SessionsViewGroupingContext.isEqualTo(SessionsGrouping.Workspace), SessionWorkspacesEnabledContext, ChatContextKeys.enabled);
+			super({
+				id: 'sessionsViewPane.toggleSeparateGroupsAndWorkspaces',
+				title: SEPARATE_GROUPS_AND_WORKSPACES_LABEL,
+				category: SessionsCategories.Sessions,
+				toggled: SessionsViewSeparateGroupsAndWorkspacesContext,
+				precondition: when,
+				// The Agents window's Sessions view and the Chat view's sessions list; the phone offers it in its sort and group sheet
+				menu: [{
+					id: Menus.SidebarSessionsHeader,
+					group: '1_view',
+					order: 0.5,
+					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate()),
+				}, {
+					id: MenuId.ViewTitle,
+					group: '1_view',
+					order: 0.5,
+					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate(), ChatViewSessionsListTitleContext),
+				}]
+			});
+		}
+		override run(accessor: ServicesAccessor) {
+			const view = getActiveSessionsView(accessor);
+			view?.toggleSeparateGroupsAndWorkspaces();
 		}
 	}));
 
@@ -1345,7 +1574,7 @@ function createSessionsListActions(): DisposableStore {
 				category: SessionsCategories.Sessions,
 				menu: [
 					{ id: Menus.SidebarSessionsHeader, group: '1_view', order: 1, when: ChatContextKeys.enabled },
-					{ id: MenuId.ViewTitle, group: '1_view', order: 1, when: ContextKeyExpr.and(ChatContextKeys.enabled, ChatViewSessionsListTitleContext) },
+					{ id: MenuId.ViewTitle, group: '1_view', order: 1, when: ChatViewSessionsListTitleContext },
 				]
 			});
 		}
@@ -1390,6 +1619,24 @@ function createSessionsListActions(): DisposableStore {
 		override run(accessor: ServicesAccessor) {
 			const view = getActiveSessionsView(accessor);
 			return view?.openFind();
+		}
+	}));
+
+	store.add(registerAction2(class ShowFocusedItemHoverAction extends Action2 {
+		constructor() {
+			super({
+				id: 'sessionsList.showFocusedItemHover',
+				title: localize2('showFocusedItemHover', "Show Session Hover"),
+				category: SessionsCategories.Sessions,
+				keybinding: {
+					weight: KeybindingWeight.WorkbenchContrib,
+					when: ContextKeyExpr.and(IsSessionsWindowContext, SessionsViewFocusedContext, WorkbenchListFocusContextKey, ChatContextKeys.enabled),
+					primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.KeyI),
+				},
+			});
+		}
+		override run(accessor: ServicesAccessor): void {
+			getActiveSessionsView(accessor)?.sessionsControl?.showFocusedItemHover();
 		}
 	}));
 
@@ -1503,6 +1750,28 @@ function createSessionsListActions(): DisposableStore {
 		}
 	}));
 
+	store.add(registerAction2(class ToggleInboxHighPriorityAction extends Action2 {
+		constructor() {
+			const when = ContextKeyExpr.and(ChatContextKeys.enabled, InboxModeContext, ContextKeyExpr.equals(`config.${SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING}`, true));
+			super({
+				id: 'sessionsViewPane.toggleInboxHighPriority',
+				title: localize2('markInboxHighPriority', "Mark as High Priority"),
+				toggled: { condition: SessionItemIsHighPriorityContext, title: localize('removeInboxHighPriority', "Remove High Priority") },
+				precondition: when,
+				menu: { id: SessionItemContextMenuId, group: SessionItemOrganizeMenuGroup, order: 1.1, when },
+			});
+		}
+		run(accessor: ServicesAccessor, context: ISession | ISession[]): void {
+			if (!context || !accessor.get(IConfigurationService).getValue<boolean>(SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING)) {
+				return;
+			}
+			const sessions = Array.isArray(context) ? context : [context];
+			const model = accessor.get(ISessionsListModelService);
+			const ids = model.highPrioritySessionIds.get();
+			model.setHighPriority(sessions, sessions.some(session => !ids.has(session.sessionId)));
+		}
+	}));
+
 	store.add(registerAction2(class AcknowledgeInboxSessionAction extends Action2 {
 		constructor() {
 			super({
@@ -1581,23 +1850,16 @@ function createSessionsListActions(): DisposableStore {
 			}
 			let action: SessionInboxAction;
 			if (picked.value === 'custom') {
-				const parse = (value: string): number => {
-					if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(value)) {
-						return NaN;
-					}
-					const date = new Date(value.replace(' ', 'T'));
-					const formatted = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-					return formatted === value ? date.getTime() : NaN;
-				};
-				const value = await quickInput.input({
-					prompt: localize('snoozeDatePrompt', "Enter a future local date and time (YYYY-MM-DD HH:mm)"),
-					validateInput: async value => Number.isFinite(parse(value)) && parse(value) > Date.now()
-						? undefined : localize('snoozeInvalidDate', "Enter a valid future date and time in YYYY-MM-DD HH:mm format."),
+				const date = await pickDateTime(quickInput, {
+					title: localize('snoozeDateTitle', "Snooze Until"),
+					confirmLabel: localize('snoozeDateConfirm', "Snooze"),
+					hint: localize('snoozeDateHint', "Pick a day and time. Times use this device's time zone."),
+					summary: value => localize('snoozeDateSummary', "Snooze until {0}", value.toLocaleString(undefined, { timeZoneName: 'short' })),
 				});
-				if (value === undefined) {
+				if (!date) {
 					return;
 				}
-				action = parse(value);
+				action = date.getTime();
 			} else {
 				action = picked.value;
 			}
@@ -1859,6 +2121,27 @@ function createSessionsListActions(): DisposableStore {
 		}
 	}));
 
+	store.add(registerAction2(class RenameFocusedSessionGroupAction extends Action2 {
+		constructor() {
+			super({
+				id: RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID,
+				title: localize2('renameFocusedSessionGroup', "Rename Focused Group"),
+				keybinding: {
+					primary: KeyCode.F2,
+					weight: KeybindingWeight.SessionsContrib,
+					when: ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListFocusedGroupContext, AppearanceCustomizationEnabledContext),
+				},
+			});
+		}
+		run(accessor: ServicesAccessor): void {
+			const list = getActiveSessionsView(accessor)?.sessionsControl;
+			const group = list?.getFocusedGroup();
+			if (group && !group.comparison) {
+				list?.beginRenameGroup(group.group.id);
+			}
+		}
+	}));
+
 	store.add(registerAction2(class RenameSessionAction extends Action2 {
 		constructor() {
 			super({
@@ -1871,7 +2154,7 @@ function createSessionsListActions(): DisposableStore {
 					weight: KeybindingWeight.SessionsContrib,
 					// In the sessions list of either window; in a chat's input only in the Agents window
 					when: ContextKeyExpr.or(
-						ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey),
+						ContextKeyExpr.and(SessionsViewFocusedContext, WorkbenchListFocusContextKey, ContextKeyExpr.or(SessionsListFocusedGroupContext.negate(), AppearanceCustomizationEnabledContext.negate())),
 						ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.inChatSession, SessionSupportsRenameContext),
 					),
 				},

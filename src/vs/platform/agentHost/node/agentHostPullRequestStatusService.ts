@@ -9,22 +9,25 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, type IDisposable } from '../../../base/common/lifecycle.js';
 import { autorun } from '../../../base/common/observable.js';
 import type { PullRequestRef, PullRequestSnapshot, PullRequestSubscription, PullRequestSubscriptionOptions } from '../../github/common/githubPullRequestService.js';
-import { parsePullRequestUrl } from '../../github/common/githubUrls.js';
+import { getPullRequestUrlKey, parsePullRequestUrl } from '../../github/common/githubUrls.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ILogService } from '../../log/common/log.js';
 import { IAgentHostChangesetSubscriptionService } from '../common/agentHostChangesetSubscriptionService.js';
 import { isAuthRequiredError, type IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
-import { AgentHostGitHubArtifactIgnoredChecksConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
+import { AgentHostArtifactIntegrationsConfigKey, AgentHostGitHubArtifactIgnoredChecksConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
 import { isAgentMergePullRequestReadyForReview, readAgentMergeFolderState } from '../common/agentMerge.js';
-import { parseFolderChangesetOwnerUri } from '../common/changesetUri.js';
+import { buildFolderChangesetOwnerUri, parseFolderChangesetOwnerUri } from '../common/changesetUri.js';
+import { readSessionArtifacts, SessionArtifactType } from '../common/sessionArtifacts.js';
 import { ActionType } from '../common/state/sessionActions.js';
 import { getSessionRelatedPullRequestUrls, hasSessionPullRequestForBranch, isAhpChatChannel, isSessionStatusArchived, readFolderGitHubState, readSessionGitState, type URI as ProtocolURI } from '../common/state/sessionState.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
-import { resolveGitHubStateFolder, type IGitHubStateFolder } from './agentHostBranchChangesetScope.js';
+import { getFolderOnlyAgentMergeRoots, resolveGitHubStateFolder, type IGitHubStateFolder } from './agentHostBranchChangesetScope.js';
+import { getWorkingDirectoryScopeId } from '../common/agentHostWorkingDirectories.js';
 import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import { IAgentHostGitHubService } from './agentHostGitHubService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
+import { IAgentHostTelemetryReporter, type AgentHostPullRequestStateSource, type AgentHostTelemetryReporter, type IAgentHostPullRequestStateChangedReport } from './agentHostTelemetryReporter.js';
 
 /**
  * Merge states GitHub reports for a pull request that can still be merged
@@ -103,9 +106,18 @@ export interface IAgentHostPullRequestStatusService extends IDisposable {
 	resolveForLifecycle(sessionKey: string, pullRequestUrl: string, source?: IAgentHostCredentialSource): Promise<IAgentHostPullRequestStatus | undefined>;
 }
 
+/**
+ * A folder whose pull request is watched, with the key its Git and GitHub state are read and written under, fixed when
+ * the folder is resolved: the session for its first folder, the changeset owner of a folder-only scope, else the chat
+ * working in it. A folder that later leaves the session keeps its key, so its state is never written for another.
+ */
+interface IWatchedFolder extends IGitHubStateFolder {
+	readonly stateKey: ProtocolURI;
+}
+
 interface IWatch extends IDisposable {
 	readonly sessionUri: ProtocolURI;
-	folder: IGitHubStateFolder;
+	folder: IWatchedFolder;
 	readonly ref: PullRequestRef;
 	readonly subscription: PullRequestSubscription;
 	awaitingAuthoritativeRefresh: boolean;
@@ -138,6 +150,7 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
 		@IAgentConfigurationService private readonly _configurationService: IAgentConfigurationService,
+		@IAgentHostTelemetryReporter private readonly _telemetryReporter: Pick<AgentHostTelemetryReporter, 'pullRequestStateChanged'>,
 	) {
 		super();
 		this._register(this._changesetSubscriptions.onDidChangeSessionSubscriptions(owner => this._sync(this._containingSession(owner))));
@@ -154,11 +167,19 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 			switch (envelope.action.type) {
 				case ActionType.SessionIsArchivedChanged:
 				case ActionType.SessionConfigChanged:
-				// The folders chats work in determine which pull requests are watched.
+				// The folders of the session and those chats work in determine which pull requests are watched.
+				case ActionType.SessionWorkingDirectorySet:
+				case ActionType.SessionWorkingDirectoryRemoved:
+				case ActionType.SessionWorkingDirectoryReplaced:
 				case ActionType.SessionChatAdded:
 				case ActionType.SessionChatRemoved:
 				case ActionType.SessionChatUpdated:
 					this._sync(envelope.channel);
+					break;
+				// A chat starting or stopping work in a folder makes it, or no longer makes it, the chat's folder
+				case ActionType.ChatWorkingDirectorySet:
+				case ActionType.ChatWorkingDirectoryRemoved:
+					this._sync(this._containingSession(envelope.channel));
 			}
 		}));
 		this._register(this._gitHubService.onDidChangeRepositoryClient(() => this._handleClientChange()));
@@ -200,7 +221,7 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		const watch = this._watches.get(folderWatchKey);
 		const status = watch?.status;
 		if (!watch || !status || !sameRefAndHost(watch.ref, mergedPullRequest)) {
-			this._publishPullRequestState(folder, pullRequestUrl, 'merged');
+			this._publishPullRequestState(folder, pullRequestUrl, 'merged', 'mergeAction');
 			this._onDidChangePullRequestStatus.fire(folder.sessionUri);
 			return;
 		}
@@ -211,7 +232,7 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 			mergeReady: false,
 			viewerCanEnableAutoMerge: false,
 			autoMergeEnabled: false,
-		});
+		}, 'mergeAction');
 	}
 
 	async refresh(key: string, source?: IAgentHostCredentialSource): Promise<void> {
@@ -281,9 +302,13 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 	}
 
 	/** The folder whose pull request `key` refers to, or `undefined` when it has none. */
-	private _resolveFolder(key: string): IGitHubStateFolder | undefined {
+	private _resolveFolder(key: string): IWatchedFolder | undefined {
 		const folder = resolveGitHubStateFolder(this._stateManager, key);
-		return folder.folderKey !== undefined ? folder : undefined;
+		if (folder.folderKey === undefined) {
+			return undefined;
+		}
+		const stateKey = folder.isSessionFolder ? folder.sessionUri : parseFolderChangesetOwnerUri(key) ? key : folder.sourceUri;
+		return { ...folder, stateKey };
 	}
 
 	/**
@@ -351,13 +376,17 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		}
 	}
 
-	/** The folders of a session that have their own pull request: the session folder and each chat's first folder. */
-	private _getFolders(sessionKey: string): readonly IGitHubStateFolder[] {
+	/**
+	 * The folders of a session that have their own pull request: the session folder, each chat's first folder, and each
+	 * folder-only scope with an Agent Merge of its own (see `getFolderOnlyAgentMergeRoots`) that something consumes: a
+	 * client showing its changes, or its Agent Merge.
+	 */
+	private _getFolders(sessionKey: string): readonly IWatchedFolder[] {
 		const state = this._stateManager.getSessionState(sessionKey);
 		if (!state) {
 			return [];
 		}
-		const folders = new Map<string, IGitHubStateFolder>();
+		const folders = new Map<string, IWatchedFolder>();
 		const defaultChat = this._chatOwnership.getDefaultChat(sessionKey);
 		for (const source of [sessionKey, ...state.chats.map(chat => chat.resource).filter(chat => chat !== defaultChat)]) {
 			const folder = this._resolveFolder(source);
@@ -365,10 +394,20 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 				folders.set(watchKey(folder), folder);
 			}
 		}
+		const sessionFolderKey = resolveGitHubStateFolder(this._stateManager, sessionKey).folderKey;
+		for (const [folderKey, root] of getFolderOnlyAgentMergeRoots(this._stateManager, sessionKey)) {
+			const owner = buildFolderChangesetOwnerUri(sessionKey, getWorkingDirectoryScopeId([root]));
+			const consumed = this._changesetSubscriptions.getSessionSubscriptions(owner).size > 0
+				|| readAgentMergeFolderState(state.config?.values, folderKey, sessionFolderKey)?.enabled === true;
+			const folder = consumed ? this._resolveFolder(owner) : undefined;
+			if (folder && !folders.has(watchKey(folder))) {
+				folders.set(watchKey(folder), folder);
+			}
+		}
 		return [...folders.values()];
 	}
 
-	private async _syncFolder(folder: IGitHubStateFolder, source: IAgentHostCredentialSource | undefined): Promise<void> {
+	private async _syncFolder(folder: IWatchedFolder, source: IAgentHostCredentialSource | undefined): Promise<void> {
 		const key = watchKey(folder);
 		const target = this._getWatchTarget(folder);
 		if (target.kind === 'skip') {
@@ -452,10 +491,25 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		}
 	}
 
-	private _getSubscriptionOptions(folder: IGitHubStateFolder): PullRequestSubscriptionOptions {
-		const visible = this._changesetSubscriptions.getSessionSubscriptions(folder.sessionUri).size > 0;
+	/** Whether `folder` is a folder-only scope, whose state is its changeset owner's. */
+	private _isFolderOnly(folder: IWatchedFolder): boolean {
+		return !folder.isSessionFolder && parseFolderChangesetOwnerUri(folder.stateKey) !== undefined;
+	}
+
+	/** Whether a client shows the changes of `folder`: of its session, or, for a folder-only scope, of the folder itself. */
+	private _isShown(folder: IWatchedFolder): boolean {
+		return this._changesetSubscriptions.getSessionSubscriptions(folder.sessionUri).size > 0
+			|| (this._isFolderOnly(folder) && this._changesetSubscriptions.getSessionSubscriptions(folder.stateKey).size > 0);
+	}
+
+	private _isAgentMergeEnabled(folder: IWatchedFolder): boolean {
 		const sessionFolderKey = resolveGitHubStateFolder(this._stateManager, folder.sessionUri).folderKey;
-		const agentMergeEnabled = readAgentMergeFolderState(this._stateManager.getSessionState(folder.sessionUri)?.config?.values, folder.folderKey, sessionFolderKey)?.enabled === true;
+		return readAgentMergeFolderState(this._stateManager.getSessionState(folder.sessionUri)?.config?.values, folder.folderKey, sessionFolderKey)?.enabled === true;
+	}
+
+	private _getSubscriptionOptions(folder: IWatchedFolder): PullRequestSubscriptionOptions {
+		const visible = this._isShown(folder);
+		const agentMergeEnabled = this._isAgentMergeEnabled(folder);
 		return {
 			priority: visible ? 'visible' : 'background',
 			core: true,
@@ -472,7 +526,7 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		};
 	}
 
-	private _hasPersistedMergedState(folder: IGitHubStateFolder, ref: PullRequestRef): boolean {
+	private _hasPersistedMergedState(folder: IWatchedFolder, ref: PullRequestRef): boolean {
 		const gitHubState = readFolderGitHubState(this._stateManager.getSessionState(folder.sessionUri)?._meta, folder.folderKey);
 		const persistedPullRequest = gitHubState?.pullRequestStateUrl ? parsePullRequestUrl(gitHubState.pullRequestStateUrl) : undefined;
 		return gitHubState?.pullRequestState === 'merged'
@@ -499,7 +553,7 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 	 * eligible. The reason is carried rather than collapsed into `undefined` so
 	 * a missing button bar can be explained from the logs alone.
 	 */
-	private _getWatchTarget(folder: IGitHubStateFolder): IWatchTarget {
+	private _getWatchTarget(folder: IWatchedFolder): IWatchTarget {
 		const state = this._stateManager.getSessionState(folder.sessionUri);
 		if (!state) {
 			return { kind: 'skip', reason: 'session is unknown' };
@@ -507,12 +561,13 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		if (isSessionStatusArchived(state.status)) {
 			return { kind: 'skip', reason: 'session is archived' };
 		}
-		if (this._changesetSubscriptions.getSessionSubscriptions(folder.sessionUri).size === 0) {
+		// A folder-only scope is also watched, in the background, while its Agent Merge runs without a client
+		if (!this._isShown(folder) && !(this._isFolderOnly(folder) && this._isAgentMergeEnabled(folder))) {
 			return { kind: 'skip', reason: 'no client is subscribed to the session changes' };
 		}
 		const gitHubState = readFolderGitHubState(state._meta, folder.folderKey);
-		// The session's Git state describes the session folder; another folder's comes from its chat.
-		const gitState = folder.isSessionFolder ? readSessionGitState(state._meta) : this._gitStateService.getSessionGitState?.(folder.sourceUri);
+		// The session's Git state describes the session folder; another folder's comes from its chat, or is its own.
+		const gitState = folder.isSessionFolder ? readSessionGitState(state._meta) : this._gitStateService.getSessionGitState?.(folder.stateKey);
 		if (!hasSessionPullRequestForBranch(gitHubState, gitState?.branchName)) {
 			return { kind: 'skip', reason: `no pull request is known for branch '${gitState?.branchName ?? 'unknown'}'` };
 		}
@@ -538,7 +593,7 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		this._setStatus(key, watch, toPullRequestStatus(snapshot, agentMerge?.enabled ? agentMerge.target?.commentWatermark : undefined, ignoredChecks));
 	}
 
-	private _setStatus(key: string, watch: IWatch, status: IAgentHostPullRequestStatus | undefined): void {
+	private _setStatus(key: string, watch: IWatch, status: IAgentHostPullRequestStatus | undefined, source?: AgentHostPullRequestStateSource): void {
 		if (structuralEquals(watch.status, status)) {
 			return;
 		}
@@ -551,22 +606,35 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		// action: it names every flag the operation provider branches on.
 		this._logService.debug(`[AgentHostPullRequestStatusService] Status changed: session=${watch.sessionUri}, pr=${describeRef(watch.ref)}, from=[${describeStatus(previous)}], to=[${describeStatus(status)}]`);
 		if (status) {
-			this._publishPullRequestState(watch.folder, status.url, status.state);
+			this._publishPullRequestState(watch.folder, status.url, status.state, source ?? (this._isShown(watch.folder) ? 'visibleWatch' : 'backgroundWatch'));
 		}
 		this._onDidChangePullRequestStatus.fire(watch.sessionUri);
 	}
 
-	private _publishPullRequestState(folder: IGitHubStateFolder, pullRequestUrl: string, state: IAgentHostPullRequestStatus['state']): void {
-		const gitHubState = readFolderGitHubState(this._stateManager.getSessionState(folder.sessionUri)?._meta, folder.folderKey);
+	private _publishPullRequestState(folder: IWatchedFolder, pullRequestUrl: string, state: IAgentHostPullRequestStatus['state'], source: AgentHostPullRequestStateSource): void {
+		const sessionState = this._stateManager.getSessionState(folder.sessionUri);
+		const gitHubState = readFolderGitHubState(sessionState?._meta, folder.folderKey);
 		if (gitHubState?.pullRequestState === state && gitHubState.pullRequestStateUrl === pullRequestUrl) {
 			return;
 		}
-		// The session folder's state is keyed by the session; another folder's by the chat working in it.
-		const key = folder.isSessionFolder ? folder.sessionUri : folder.sourceUri;
-		void this._gitStateService.setSessionGitHubState(key, {
+		const report: IAgentHostPullRequestStateChangedReport = {
+			provider: sessionState?.provider,
+			session: folder.sessionUri,
+			state,
+			previousState: gitHubState?.pullRequestStateUrl === pullRequestUrl ? gitHubState.pullRequestState ?? 'unknown' : 'unknown',
+			source,
+			recordedAs: getPullRequestRecording(sessionState?._meta, pullRequestUrl),
+			artifactIntegrationsEnabled: this._configurationService.getRootValue(platformRootSchema, AgentHostArtifactIntegrationsConfigKey) === true,
+			agentMergeEnabled: this._isAgentMergeEnabled(folder),
+		};
+		void this._gitStateService.setSessionGitHubState(folder.stateKey, {
 			pullRequestState: state,
 			pullRequestStateUrl: pullRequestUrl,
-		}).catch(error => this._logService.warn(`[AgentHostPullRequestStatusService] Failed to publish pull request state: session=${folder.sessionUri}, pr=${pullRequestUrl}, state=${state}, error=${error}`));
+		}, { requirePersisted: true }).then(
+			// Reported once the state is persisted, which keeps a state from being reported again after a restart.
+			() => this._telemetryReporter.pullRequestStateChanged(report),
+			error => this._logService.warn(`[AgentHostPullRequestStatusService] Failed to publish pull request state: session=${folder.sessionUri}, pr=${pullRequestUrl}, state=${state}, error=${error}`),
+		);
 	}
 
 	private _stopSessionWatches(sessionKey: string): void {
@@ -684,4 +752,19 @@ function sameParsedRef(left: ParsedPullRequestUrl, right: ParsedPullRequestUrl):
 
 function sameRefAndHost(left: PullRequestRef, right: ParsedPullRequestUrl): boolean {
 	return left.host.toLowerCase() === right.apiHost.toLowerCase() && sameRef(left, right);
+}
+
+/** How a session's chats recorded a pull request: as an artifact in any chat, else as a reference, else not at all. */
+function getPullRequestRecording(meta: Parameters<typeof readSessionArtifacts>[0], pullRequestUrl: string): IAgentHostPullRequestStateChangedReport['recordedAs'] {
+	const key = getPullRequestUrlKey(pullRequestUrl);
+	let recordedAs: IAgentHostPullRequestStateChangedReport['recordedAs'] = 'none';
+	for (const artifact of readSessionArtifacts(meta)) {
+		if (artifact.type === SessionArtifactType.PullRequest && artifact.link && getPullRequestUrlKey(artifact.link) === key) {
+			if (artifact.isArtifact) {
+				return 'artifact';
+			}
+			recordedAs = 'reference';
+		}
+	}
+	return recordedAs;
 }

@@ -14,13 +14,36 @@ const range = z.object({ start: offset, endExclusive: offset });
  * offsets into its current text, or ignores them if it cannot.
  */
 const version = z.object({ serverRevision: offset, clientRevision: offset });
+export const DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT = 100;
+export const MIN_MARKDOWN_EDITOR_ZOOM_PERCENT = 25;
+export const MAX_MARKDOWN_EDITOR_ZOOM_PERCENT = 400;
+export const MARKDOWN_EDITOR_ZOOM_STEP_PERCENT = 10;
+
+export function clampMarkdownEditorZoomPercent(percent: number): number {
+	if (!Number.isFinite(percent)) {
+		return DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT;
+	}
+	return Math.max(MIN_MARKDOWN_EDITOR_ZOOM_PERCENT, Math.min(MAX_MARKDOWN_EDITOR_ZOOM_PERCENT, Math.round(percent)));
+}
+
+export function stepMarkdownEditorZoomDelta(configured: number, currentDelta: number, step: number): number {
+	const current = clampMarkdownEditorZoomPercent(configured + currentDelta);
+	const next = clampMarkdownEditorZoomPercent(current + step);
+	return next === current ? currentDelta : next - configured;
+}
+
 const editorConfiguration = z.object({
 	highlightActiveBlock: z.boolean(),
+	insertActionsEnabled: z.boolean(),
 	renderWhitespace: z.boolean(),
 	/** The line break the document uses, which the editor should insert. */
 	lineBreak: z.enum(['\n', '\r\n']),
+	zoomPercent: z.number(),
 	/** Whether the underlying file or editor input is read-only. */
 	documentReadonly: z.boolean(),
+	fontFamily: z.optional(z.string()),
+	fontSize: z.optional(z.number()),
+	lineHeight: z.optional(z.number()),
 });
 const selection = z.object({ anchor: offset, active: offset });
 export const navigationState = z.object({
@@ -88,6 +111,12 @@ const resolvedCodeBlockEditor = z.object({
 	presentation: z.optional(codeBlockEditorPresentation),
 	sandbox: z.optional(sandbox),
 });
+export const codeBlockEditorInsertAction = z.object({
+	label: z.optional(z.string().check(z.minLength(1))),
+	content: z.optional(z.string()),
+});
+export const codeBlockEditorInsertActions = z.readonly(z.array(codeBlockEditorInsertAction));
+
 const codeBlockEditorProvider = z.object({
 	id: z.string(),
 	selector: z.union([
@@ -98,6 +127,7 @@ const codeBlockEditorProvider = z.object({
 		z.object({ kind: z.literal('static'), descriptor: resolvedCodeBlockEditor }),
 		z.object({ kind: z.literal('exportApi') }),
 	]),
+	insertActions: z.optional(codeBlockEditorInsertActions),
 });
 const highlightResult = z.object({
 	tokens: z.readonly(z.array(z.object({ length: offset, foreground: offset, fontStyle: offset }))),
@@ -137,11 +167,16 @@ const undoEditHint = z.object({
 	length: z.optional(offset),
 });
 
+const insertActionTelemetry = z.discriminatedUnion('kind', [
+	z.object({ kind: z.literal('opened'), trigger: z.enum(['button', 'shortcut']) }),
+	z.object({ kind: z.literal('executed'), trigger: z.enum(['button', 'shortcut']), actionId: z.string() }),
+]);
+
 export const markdownEditorHost = defineInterface({ id: 'markdown.editor.host' }, {
 	ready: requestType(z.object({}), z.void()),
 	history: requestType(z.object({ command: z.enum(['undo', 'redo']) }), z.void()),
 	undoEditHint: notificationType(undoEditHint),
-	openLink: requestType(z.object({ href: z.string() }), z.void()),
+	openLink: requestType(z.object({ href: z.string(), openToSide: z.optional(z.boolean()), middleClick: z.optional(z.boolean()) }), z.void()),
 	setReadonly: requestType(z.object({ readonly: z.boolean() }), z.void()),
 	editorFocusChanged: requestType(z.object({ focused: z.boolean() }), z.void()),
 	selectionChanged: requestType(z.object({ version, selection: z.optional(selection) }), z.void()),
@@ -165,6 +200,7 @@ export const markdownEditorHost = defineInterface({ id: 'markdown.editor.host' }
 		version,
 		images: z.array(z.object({ id: z.string(), name: z.string(), mime: z.string(), size: offset })),
 	}), z.object({ offset: z.optional(offset), version: z.optional(version) })),
+	insertActionTelemetry: notificationType(insertActionTelemetry),
 });
 
 export const markdownEditorRenderer = defineInterface({ id: 'markdown.editor.renderer' }, {

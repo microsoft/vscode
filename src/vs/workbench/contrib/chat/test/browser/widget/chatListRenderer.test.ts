@@ -286,6 +286,26 @@ suite('ChatListRenderer', () => {
 				assert.deepStrictEqual(cases.map(content => getFinalResponseStartIndex(content, true)), [4, 3, 3, 1]);
 			});
 
+			test('completed response folding keeps the answer above a continuation routing notice', async () => {
+				const tool = new ChatToolInvocation(
+					{ invocationMessage: 'Finish bookkeeping' },
+					{ id: 'test_tool', displayName: 'Test Tool', modelDescription: 'Test tool', source: ToolDataSource.Internal },
+					'bookkeeping', undefined, {},
+				);
+				await tool.didExecuteTool(undefined);
+				const notice = { kind: 'autoModeResolution', resolved: { id: 'gpt-6-luna', name: 'GPT-6 Luna' }, fusion: true } as const;
+				const answer = { kind: 'markdownContent', content: new MarkdownString('Detailed response') } as const;
+				const summary = { kind: 'markdownContent', content: new MarkdownString('Task completed: Done.') } as const;
+				const thinking = { kind: 'thinking', value: 'Reasoning' } as const;
+				const cases: IChatRendererContent[][] = [
+					[notice, answer, notice, summary],
+					[notice, answer, notice, thinking, tool, summary],
+					[notice, answer, notice, tool, tool, summary],
+					[notice, summary],
+				];
+				assert.deepStrictEqual(cases.map(content => getFinalResponseStartIndex(content, true)), [1, 1, 5, 1]);
+			});
+
 			test('preserves the single-tool answer boundary when session outcomes move', async () => {
 				const outcome = new ChatToolInvocation(
 					{ invocationMessage: 'Created session', toolSpecificData: { kind: 'sessionCreated', openLink: 'agent-host-session://local/created', label: 'Created session' } },
@@ -872,6 +892,13 @@ suite('ChatListRenderer', () => {
 			]);
 		});
 
+		test('formats elapsed time of an hour or more with hours', () => {
+			assert.deepStrictEqual(
+				[59_999, 3_599_999, 3_600_000, 3_605_000, (12_349 * 60 + 8) * 1000].map(formatElapsedTime),
+				['59s', '59m 59s', '1h 0m 0s', '1h 0m 5s', '205h 49m 8s'],
+			);
+		});
+
 		test('renders completion time with elapsed-time alternate only in verbose mode', () => {
 			const container = document.createElement('div');
 			container.className = 'chat-footer-details';
@@ -1159,6 +1186,7 @@ suite('ChatListRenderer', () => {
 
 		renderer.renderElement(node(requestViewModel), 0, template);
 		const hadTimestamp = !!template.requestTimestampContainer.querySelector('time');
+		template.rowContainer.classList.add('suggested-request');
 		renderer.renderElement(node({
 			kind: 'pendingDivider',
 			id: 'pending-divider-steering',
@@ -1181,13 +1209,75 @@ suite('ChatListRenderer', () => {
 		assert.deepStrictEqual({
 			hadTimestamp,
 			hasTimestamp: !!template.requestTimestampContainer.querySelector('time'),
+			hasSuggestedRequestClass: template.rowContainer.classList.contains('suggested-request'),
 			steeringDividerLabel,
 			systemNotificationDividerLabel: template.value.textContent,
 		}, {
 			hadTimestamp: true,
 			hasTimestamp: false,
+			hasSuggestedRequestClass: false,
 			steeringDividerLabel: 'Steering',
 			systemNotificationDividerLabel: 'System notification',
+		});
+
+		disposables.dispose();
+	});
+
+	test('a steer the user\'s assistant applied reads as the assistant\'s and, unlike the user\'s own request, offers no edit', () => {
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const configurationService = new TestConfigurationService();
+		configurationService.setUserConfiguration('chat.editRequests', 'hover');
+		configurationService.setUserConfiguration('chat.checkpoints.enabled', false);
+		configurationService.setUserConfiguration('chat.checkpoints.showFileChanges', false);
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IChatService, new MockChatService());
+		instantiationService.stub(IChatModelFeedbackSurveyService, new MockChatModelFeedbackSurveyService());
+		instantiationService.stub(IChatAgentService, disposables.add(instantiationService.createInstance(ChatAgentService)));
+
+		const model = disposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+		const viewModel = disposables.add(instantiationService.createInstance(ChatViewModel, model, undefined));
+		const addRequest = (text: string) => model.addRequest({
+			text,
+			parts: [new ChatRequestTextPart(new OffsetRange(0, text.length), new Range(1, 1, 1, text.length + 1), text)]
+		}, { variables: [] }, Date.now());
+		addRequest('Fix the tests');
+		addRequest('Run only the unit tests').agentHostMetadata = { 'copilot.source': 'next-action-prediction' };
+		const [own, steer] = viewModel.getItems().filter(isRequestVM);
+		assert.ok(own && steer);
+
+		const container = mainWindow.document.createElement('div');
+		mainWindow.document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+		const renderer = disposables.add(instantiationService.createInstance(
+			ChatListItemRenderer,
+			{} as ChatEditorOptions,
+			{ editable: true },
+			{
+				getListLength: () => 2,
+				onDidScroll: () => toDisposable(() => { }),
+				container,
+				currentChatMode: () => ChatModeKind.Agent,
+				isStickyScrollEnabled: () => false,
+				refreshStickyScroll: () => { },
+				stickyScrollTopPadding: 0,
+			},
+			undefined,
+			viewModel,
+		));
+		const template = renderer.renderTemplate(container);
+		disposables.add(toDisposable(() => renderer.disposeTemplate(template)));
+		const render = (element: typeof own) => {
+			renderer.renderElement({ element, children: [], depth: 0, visibleChildrenCount: 0, visibleChildIndex: 0, collapsible: false, collapsed: false, visible: true, filterData: undefined }, 0, template);
+			return {
+				label: template.value.querySelector('.chat-request-steered-by-assistant')?.textContent ?? null,
+				editable: !template.requestHover.classList.contains('hidden'),
+			};
+		};
+
+		assert.deepStrictEqual({ own: render(own), steer: render(steer) }, {
+			own: { label: null, editable: true },
+			steer: { label: 'Steered by your assistant', editable: false },
 		});
 
 		disposables.dispose();
@@ -2948,6 +3038,32 @@ suite('ChatListRenderer', () => {
 			beforeFrame: { measurements: 0, sticky: false },
 			measurements: 1,
 			sticky: true,
+		});
+	});
+
+	test('sticky progress updates its status once when response parts arrive together', async () => {
+		const { model, request, container, renderer } = createPersistentProgressRenderer();
+		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));
+		let measurements = 0;
+		renderer.setWorkingProgressContainer(sticky, () => {
+			measurements++;
+			return true;
+		});
+		const read = () => ({ measurements, label: sticky.querySelector('.chat-working-progress .progress-step')?.textContent });
+		measurements = 0;
+
+		for (let i = 1; i <= 20; i++) {
+			model.acceptResponseProgress(request, { kind: 'progressMessage', content: new MarkdownString(`Step ${i}`) });
+		}
+		const whileArriving = read();
+		await timeout(0);
+		const settled = read();
+		request.response!.complete();
+
+		assert.deepStrictEqual({ whileArriving, settled, copiesAfterCompletion: sticky.querySelectorAll('.chat-working-progress').length }, {
+			whileArriving: { measurements: 0, label: 'Working' },
+			settled: { measurements: 1, label: 'Step 20' },
+			copiesAfterCompletion: 0,
 		});
 	});
 
@@ -8451,13 +8567,17 @@ suite('ChatListRenderer', () => {
 	for (const kind of ['subagents', 'backgroundShells', 'combined'] as const) {
 		for (const fontSize of [13, 18]) {
 			test(`persistent ${kind} label matches ordinary working progress typography and alignment (fontSize=${fontSize})`, () => {
-				const { disposables, instantiationService, response, container } = createPersistentProgressRenderer();
+				const { disposables, instantiationService, configurationService, model, request, response, container } = createPersistentProgressRenderer();
+				configurationService.setUserConfiguration(ChatConfiguration.ResponseStats, ChatResponseStats.ProgressWithMessage);
+				// A timed model call adds its speed to the stats, and so a separator between them.
+				model.acceptResponseProgress(request, { kind: 'usage', promptTokens: 900, completionTokens: 40, latestModelCall: { duration: 5000, outputTokens: 300 } });
 				container.classList.add('monaco-workbench');
 				container.style.fontSize = `${fontSize}px`;
 				container.style.width = '760px';
 				container.style.setProperty('--vscode-codiconFontSize-compact', '12px');
 				container.style.setProperty('--vscode-spacing-size20', '2px');
 				container.style.setProperty('--vscode-spacing-size40', '4px');
+				container.style.setProperty('--vscode-spacing-size120', '12px');
 				container.style.setProperty('--vscode-spacing-size160', '16px');
 				container.style.setProperty('--vscode-spacing-size240', '24px');
 				const sections = observableValue<readonly IChatPillSection[]>(kind, [{
@@ -8491,6 +8611,30 @@ suite('ChatListRenderer', () => {
 					range.selectNodeContents(text);
 					const textBounds = range.getBoundingClientRect();
 					const iconBounds = icon.getBoundingClientRect();
+					const stats = part.domNode.querySelector('.chat-working-progress-trailing-stats');
+					const statsSeparator = stats?.querySelector('.chat-live-response-stats-separator');
+					assert.ok(stats && statsSeparator);
+					range.selectNodeContents(stats);
+					const statsBounds = range.getBoundingClientRect();
+					const separatorWidth = statsSeparator.getBoundingClientRect().width;
+					const disclosureAlignment = [];
+					if (interactive) {
+						const button = part.domNode.querySelector('.chat-pill-button');
+						const chevron = part.domNode.querySelector('.chat-pill-chevron');
+						assert.ok(button && chevron);
+						for (const state of ['resting', 'hovered', 'expanded']) {
+							button.classList.toggle('hovered', state === 'hovered');
+							button.setAttribute('aria-expanded', String(state === 'expanded'));
+							range.selectNodeContents(stats);
+							const currentStatsBounds = range.getBoundingClientRect();
+							const chevronBounds = chevron.getBoundingClientRect();
+							disclosureAlignment.push({
+								state,
+								stable: Math.abs(currentStatsBounds.left - statsBounds.left) < 1 / 64,
+								centered: Math.abs((chevronBounds.left + chevronBounds.right) / 2 - (statsBounds.left - separatorWidth / 2)) < 1 / 64,
+							});
+						}
+					}
 					return {
 						typography: {
 							fontSize: style.fontSize,
@@ -8507,19 +8651,28 @@ suite('ChatListRenderer', () => {
 							textHeight: textBounds.height,
 							textWidth: textBounds.width,
 							lineBoxHeight: text.getBoundingClientRect().height,
+							statsOffset: statsBounds.left - textBounds.right,
 						},
+						// The separator before the stats and the one between them. The first is measured from the box of the label,
+						// which is laid out in whole layout units, because WebKit ends the text a fraction of one before it.
+						separatorWidths: [statsBounds.left - text.getBoundingClientRect().right, separatorWidth],
+						disclosureAlignment,
 					};
 				};
 				const ordinary = createProgress(false);
 				const interactive = createProgress(true);
-				const geometryKeys = ['textOffset', 'textTop', 'textHeight', 'textWidth', 'lineBoxHeight'] as const;
+				const geometryKeys = ['textOffset', 'textTop', 'textHeight', 'textWidth', 'lineBoxHeight', 'statsOffset'] as const;
 				// Browser engines can differ by a fractional layout unit when measuring text ranges.
 				assert.deepStrictEqual({
 					typography: interactive.typography,
 					geometry: geometryKeys.map(key => ({ key, aligned: Math.abs(interactive.geometry[key] - ordinary.geometry[key]) < 1 / 64 })),
+					separatorWidths: ordinary.separatorWidths.map(width => Math.round(width * 64) / 64),
+					disclosureAlignment: interactive.disclosureAlignment,
 				}, {
 					typography: ordinary.typography,
 					geometry: geometryKeys.map(key => ({ key, aligned: true })),
+					separatorWidths: [12, 12],
+					disclosureAlignment: ['resting', 'hovered', 'expanded'].map(state => ({ state, stable: true, centered: true })),
 				});
 			});
 		}
@@ -10098,7 +10251,7 @@ suite('ChatListRenderer', () => {
 			}
 			assert.deepStrictEqual(snapshots, [false, true, false].map(enabled => ({
 				pixelSpinners: type === 'terminal' || !enabled ? 1 : 0,
-				terminalAnimations: type === 'terminal' && !mainWindow.matchMedia('(prefers-reduced-motion: reduce)').matches ? 6 : 0,
+				terminalAnimations: type === 'terminal' ? 6 : 0,
 				workingLogos: enabled ? 1 : 0,
 				contentParts: 1,
 				details: type === 'terminal' ? 'echo hello' : 'Starting MCP servers alpha...',
@@ -17107,6 +17260,41 @@ suite('ChatListRenderer', () => {
 		}
 
 		for (const carousel of [true, false]) {
+			for (const terminal of [true, false]) {
+				test(`wraps a long literal ${terminal ? 'terminal' : 'tool'} confirmation message under a short title ${carousel ? 'in the carousel' : 'inline'}`, () => {
+					const context = createConfirmationRenderer();
+					configureTerminalProgressRenderer(context);
+					context.confirmationContainer.style.width = '320px';
+					context.configurationService.setUserConfiguration(ChatConfiguration.ToolConfirmationCarousel, carousel);
+					// A plain string is the model's own text: its Markdown stays literal and its spaces do not break.
+					const message = `Reason: needs **network access** to [install](command:workbench.action.quit) dependencies. ${'It must also write outside the workspace. '.repeat(12)}`.trim();
+					const title = terminal ? 'Run in terminal?' : 'Apply file changes?';
+					const tool = toolCallStateToInvocation({
+						status: ToolCallStatus.PendingConfirmation,
+						toolCallId: 'long-reason',
+						toolName: terminal ? 'shell' : 'fileEdit',
+						displayName: terminal ? 'Run shell command' : 'Apply file changes',
+						invocationMessage: message,
+						toolInput: terminal ? 'npm install' : 'Edit a.ts',
+						confirmationTitle: title,
+						...(terminal ? { _meta: { toolKind: 'terminal' } } : {}),
+					}, undefined, context.model.sessionResource, 'local');
+					context.model.acceptResponseProgress(context.request, tool);
+					context.render();
+
+					const container = carousel ? context.confirmationContainer : context.template.value;
+					const body = container.querySelector<HTMLElement>(terminal ? '.chat-confirmation-message-terminal-reason' : '.message-wrapper');
+					assert.ok(body);
+					assert.deepStrictEqual({
+						title: container.querySelector(carousel ? '.chat-tool-carousel-collapsed-title' : '.chat-confirmation-widget-title .chat-title')?.textContent?.trim(),
+						message: body.textContent?.replaceAll('\u00a0', ' ').trim(),
+						cutOff: body.scrollWidth > body.clientWidth,
+					}, { title, message, cutOff: false });
+				});
+			}
+		}
+
+		for (const carousel of [true, false]) {
 			for (const selectedOption of ['save-session-sandbox-path', 'save-workspace-sandbox-path', 'save-sandbox-path', 'skip']) {
 				test(`preserves sandbox path file confirmation option ${selectedOption} ${carousel ? 'in the carousel' : 'inline'}`, async () => {
 					const context = createConfirmationRenderer();
@@ -17666,8 +17854,6 @@ suite('ChatListRenderer', () => {
 
 		test('keeps agent host MCP confirmations inline while the carousel is enabled', async () => {
 			const context = createConfirmationRenderer();
-			// Agent host protocol tools all carry an internal source; MCP calls are recognizable only by
-			// their `mcp__<server>__<tool>` id, like extension-hosted MCP tools are by their source.
 			const mcpTool = new ChatToolInvocation(
 				{ invocationMessage: 'Query the database', confirmationMessages: { title: 'Run the query?', message: new MarkdownString('Runs a read-only query.') } },
 				{ id: 'mcp__database__query', displayName: 'Query', modelDescription: 'Query', source: ToolDataSource.Internal },
@@ -17683,6 +17869,41 @@ suite('ChatListRenderer', () => {
 				pending: context.carousel?.pendingCount ?? 0,
 				carouselHostsMcp: context.carousel?.hasToolInvocation(mcpTool.toolCallId) ?? false,
 			}, { toolParts: 1, confirmations: 1, pending: 1, carouselHostsMcp: false });
+		});
+
+		test('keeps the second approval for a native MCP tool inline after authentication', async () => {
+			const context = createConfirmationRenderer();
+			context.instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+				override getMcpServers() { return []; }
+			}());
+			const prepared = { invocationMessage: 'Query documentation', confirmationMessages: { title: 'Run the query?', message: 'Allow the MCP tool.' } };
+			const tool = new ChatToolInvocation(
+				prepared,
+				{ id: 'docs-query', displayName: 'Query', modelDescription: 'Query documentation', source: ToolDataSource.AgentHostMcp },
+				'query', undefined, {},
+			);
+			context.model.acceptResponseProgress(context.request, tool);
+			context.render();
+			const snapshot = () => ({
+				inline: [...context.template.value.querySelectorAll('.chat-confirmation-widget2 .monaco-button')].some(button => button.textContent?.trim() === 'Allow Once'),
+				carousel: context.carousel?.hasToolInvocation(tool.toolCallId) ?? false,
+			});
+			const first = snapshot();
+
+			IChatToolInvocation.confirmWith(tool, { type: ToolConfirmKind.UserAction });
+			tool.setAuthenticationRequired({ id: 'docs', name: 'Documentation', resource: 'https://docs.example.com' });
+			context.render();
+			const authentication = context.template.value.textContent?.includes('MCP authentication required');
+			tool.setAuthenticationResolved();
+			tool.requestConfirmation(prepared);
+			await timeout(0);
+			context.render();
+
+			assert.deepStrictEqual({ first, authentication, second: snapshot() }, {
+				first: { inline: true, carousel: false },
+				authentication: true,
+				second: { inline: true, carousel: false },
+			});
 		});
 
 		test('respects read-only rendering and the carousel setting without approving hidden tools', () => {

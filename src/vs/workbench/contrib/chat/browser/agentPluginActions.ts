@@ -5,6 +5,7 @@
 
 import { Action, IAction, IActionChangeEvent } from '../../../../base/common/actions.js';
 import { Emitter } from '../../../../base/common/event.js';
+import { getErrorMessage, isCancellationError } from '../../../../base/common/errors.js';
 import { ActionViewItem, IActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { ActionWithDropdownActionViewItem, IActionWithDropdownActionViewItemOptions } from '../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
 import { IContextMenuProvider } from '../../../../base/browser/contextmenu.js';
@@ -37,26 +38,36 @@ export class InstallPluginAction extends Action {
 	constructor(
 		item: IMarketplacePluginItem,
 		@IPluginInstallService pluginInstallService: IPluginInstallService,
+		@INotificationService notificationService: INotificationService,
 	) {
-		super('agentPlugin.install', localize('install', "Install"), 'extension-action label prominent install', true,
-			() => pluginInstallService.installPlugin({
-				name: item.name,
-				description: item.description,
-				version: item.version ?? '',
-				source: item.source,
-				sourceDescriptor: item.sourceDescriptor,
-				marketplace: item.marketplace,
-				marketplaceReference: item.marketplaceReference,
-				marketplaceType: item.marketplaceType,
-				readmeUri: item.readmeUri,
-			}));
+		super('agentPlugin.install', localize('install', "Install"), 'extension-action label filled-label prominent install', true,
+			async () => {
+				try {
+					await pluginInstallService.installPlugin({
+						name: item.name,
+						description: item.description,
+						version: item.version ?? '',
+						source: item.source,
+						sourceDescriptor: item.sourceDescriptor,
+						marketplace: item.marketplace,
+						marketplaceReference: item.marketplaceReference,
+						marketplaceType: item.marketplaceType,
+						readmeUri: item.readmeUri,
+					});
+				} catch (error) {
+					// Action bars swallow rejected runs, so report the failure here.
+					if (!isCancellationError(error)) {
+						notificationService.error(localize('pluginInstallFailed', "Unable to install plugin: {0}", getErrorMessage(error)));
+					}
+				}
+			});
 	}
 }
 
 export class UninstallPluginAction extends Action {
 	constructor(private readonly removePlugin: () => Promise<boolean>, readonly requiredByOrganization = false) {
 		// Without the `uninstall` class, extension action bars show the disabled action instead of hiding it.
-		super('agentPlugin.uninstall', localize('uninstall', "Uninstall"), requiredByOrganization ? 'extension-action label' : 'extension-action label uninstall', !requiredByOrganization);
+		super('agentPlugin.uninstall', localize('uninstall', "Uninstall"), requiredByOrganization ? 'extension-action label filled-label' : 'extension-action label filled-label uninstall', !requiredByOrganization);
 		if (requiredByOrganization) {
 			this.tooltip = getPluginManagedByOrganizationMessage();
 		}
@@ -139,16 +150,16 @@ export async function removePluginWithMarketplaceOwnership(
 
 export class OpenPluginFolderAction extends Action {
 	constructor(
-		plugin: IAgentPlugin,
+		pluginUri: URI,
 		@ICommandService commandService: ICommandService,
 		@IOpenerService openerService: IOpenerService,
 	) {
 		super('agentPlugin.openFolder', localize('openPluginFolder', "Open Plugin Folder"), undefined, true,
 			async () => {
 				try {
-					await commandService.executeCommand('revealFileInOS', plugin.uri);
+					await commandService.executeCommand('revealFileInOS', pluginUri);
 				} catch {
-					await openerService.open(dirname(plugin.uri));
+					await openerService.open(dirname(pluginUri));
 				}
 			});
 	}
@@ -224,7 +235,7 @@ export function createPolicyManagedEnablementAction(plugin: IAgentPlugin, notifi
 /**
  * Builds the standard context menu action groups for an installed plugin.
  */
-export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, instantiationService: IInstantiationService, removePlugin?: () => Promise<boolean>, runtimeEnablementActions?: IAction[]): IAction[][] {
+export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, instantiationService: IInstantiationService, removePlugin?: () => Promise<boolean>, runtimeEnablementActions?: IAction[], managementActions: IAction[] = []): IAction[][] {
 	return instantiationService.invokeFunction(accessor => {
 		const agentPluginService = accessor.get(IAgentPluginService);
 		const workspaceService = accessor.get(IWorkspaceContextService);
@@ -248,12 +259,14 @@ export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, insta
 		}
 
 		groups.push([
-			instantiationService.createInstance(OpenPluginFolderAction, plugin),
+			instantiationService.createInstance(OpenPluginFolderAction, plugin.uri),
 			instantiationService.createInstance(OpenPluginReadmeAction, joinPath(plugin.uri, 'README.md')),
 		]);
 		const uninstallAction = createUninstallPluginAction(plugin, removePlugin);
 		if (uninstallAction) {
-			groups.push([uninstallAction]);
+			groups.push([...managementActions, uninstallAction]);
+		} else if (managementActions.length) {
+			groups.push(managementActions);
 		}
 		return groups;
 	});
@@ -409,7 +422,7 @@ interface IEnablementActionChangeEvent extends IActionChangeEvent {
  * Hides itself entirely when all sub-actions are hidden.
  */
 export class EnablementDropDownAction extends Action {
-	readonly menuActionClassNames = ['extension-action', 'label', 'action-dropdown'];
+	readonly menuActionClassNames = ['extension-action', 'label', 'filled-label', 'action-dropdown'];
 	private _menuActions: IAction[] = [];
 	get menuActions(): IAction[] { return [...this._menuActions]; }
 
@@ -422,7 +435,7 @@ export class EnablementDropDownAction extends Action {
 	private readonly subActions: EnablementSubAction[];
 
 	constructor(id: string, subActions: EnablementSubAction[]) {
-		super(id, undefined, 'extension-action label action-dropdown');
+		super(id, undefined, 'extension-action label filled-label action-dropdown');
 		this.subActions = subActions;
 		for (const a of subActions) {
 			a.onDidChange(() => this._updateDropdown());
@@ -506,11 +519,11 @@ export function createEnablePluginDropDown(
 ): EnablementDropDownAction {
 	const hasWorkspace = workspaceContextService.getWorkbenchState() !== WorkbenchState.EMPTY;
 
-	const enable = new EnablementSubAction('agentPlugin.enable', localize('enable', "Enable"), 'extension-action label prominent',
+	const enable = new EnablementSubAction('agentPlugin.enable', localize('enable', "Enable"), 'extension-action label filled-label prominent',
 		isContributionDisabled(plugin.enablement.get()),
 		() => setAgentPluginEnablement(plugin, enablementModel, ContributionEnablementState.EnabledProfile));
 
-	const enableWorkspace = new EnablementSubAction('agentPlugin.enableForWorkspace', localize('enableForWorkspace', "Enable (Workspace)"), 'extension-action label',
+	const enableWorkspace = new EnablementSubAction('agentPlugin.enableForWorkspace', localize('enableForWorkspace', "Enable (Workspace)"), 'extension-action label filled-label',
 		isContributionDisabled(plugin.enablement.get()) && hasWorkspace,
 		() => setAgentPluginEnablement(plugin, enablementModel, ContributionEnablementState.EnabledWorkspace));
 
@@ -528,11 +541,11 @@ export function createDisablePluginDropDown(
 ): EnablementDropDownAction {
 	const hasWorkspace = workspaceContextService.getWorkbenchState() !== WorkbenchState.EMPTY;
 
-	const disable = new EnablementSubAction('agentPlugin.disable', localize('disable', "Disable"), 'extension-action label disable',
+	const disable = new EnablementSubAction('agentPlugin.disable', localize('disable', "Disable"), 'extension-action label filled-label disable',
 		isContributionEnabled(plugin.enablement.get()),
 		() => setAgentPluginEnablement(plugin, enablementModel, ContributionEnablementState.DisabledProfile));
 
-	const disableWorkspace = new EnablementSubAction('agentPlugin.disableForWorkspace', localize('disableForWorkspace', "Disable (Workspace)"), 'extension-action label disable',
+	const disableWorkspace = new EnablementSubAction('agentPlugin.disableForWorkspace', localize('disableForWorkspace', "Disable (Workspace)"), 'extension-action label filled-label disable',
 		isContributionEnabled(plugin.enablement.get()) && hasWorkspace,
 		() => setAgentPluginEnablement(plugin, enablementModel, ContributionEnablementState.DisabledWorkspace));
 

@@ -98,7 +98,7 @@ suite('WorkspaceEditingService', () => {
 			};
 		}
 
-		function createService(options: { current: URI; primaryTrusted: boolean; currentTrusted?: boolean; builtIn?: boolean; state?: WorkbenchState; confirmed?: boolean; destinationTrusted?: boolean; vetoReasons?: string[]; vetoConfirmed?: boolean; stopFails?: boolean }) {
+		function createService(options: { current: URI; primaryTrusted: boolean; currentTrusted?: boolean; builtIn?: boolean; state?: WorkbenchState; confirmed?: boolean; destinationTrusted?: boolean; vetoReasons?: string[]; vetoConfirmed?: boolean; stopFails?: boolean; unresolved?: boolean }) {
 			const trusted: URI[] = [];
 			const prompts: string[] = [];
 			const switchTrust: (boolean | undefined)[] = [];
@@ -141,7 +141,7 @@ suite('WorkspaceEditingService', () => {
 				{ info: () => { } },
 				{
 					canSetLocation: () => (options.state ?? WorkbenchState.FOLDER) === WorkbenchState.FOLDER,
-					resolveLocation: async (_primary: URI, location: URI) => { resolved.push(location); return { uri: location, label: 'L', icon: Codicon.folder, providerId: 'test', builtIn: options.builtIn ?? true }; },
+					resolveLocation: async (_primary: URI, location: URI) => { resolved.push(location); return options.unresolved ? undefined : { uri: location, label: 'L', icon: Codicon.folder, providerId: 'test', builtIn: options.builtIn ?? true }; },
 					setLocation: (_folder: unknown, _location: unknown, reason?: string) => { reasons.push(reason); }
 				},
 				{ isWorkspaceTrustEnabled: () => true }

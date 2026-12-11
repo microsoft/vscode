@@ -5,7 +5,8 @@
 
 import { hostname } from 'os';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
-import { Disposable, DisposableStore, type IDisposable } from '../../../../base/common/lifecycle.js';
+import { getErrorMessage } from '../../../../base/common/errors.js';
+import { Disposable, DisposableStore, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
@@ -23,7 +24,7 @@ import type { AgentHostClientFileSystemProvider } from '../../common/agentHostCl
 import { parseAnnotationsUri } from '../../common/annotationsUri.js';
 import { changesetSession, parseChangesetUri } from '../../common/changesetUri.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
-import { isAhpChatChannel, readSessionExternal } from '../../common/state/sessionState.js';
+import { isAhpChatChannel, isSessionStatusArchived, readSessionExternal } from '../../common/state/sessionState.js';
 import { IAgentHostGitHubEndpointService } from '../agentHostGitHubEndpointService.js';
 import { IAgentHostAuthenticationService } from '../agentHostAuthenticationService.js';
 import { BANG_COMMAND_PREFIX } from '../agentHostBangCommand.js';
@@ -31,12 +32,14 @@ import { IAgentHostCompletions } from '../agentHostCompletions.js';
 import { IAgentHostProviderService } from '../agentHostProviderService.js';
 import { IAgentHostProxyResolver } from '../agentHostProxyResolver.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostStateManager.js';
-import { ProtocolServerHandler } from '../protocolServerHandler.js';
+import { ProtocolServerHandler, type IProtocolServerDevTunnel } from '../protocolServerHandler.js';
+import { MissionControlAccountPolicy } from './missionControlAccountPolicy.js';
 import { MissionControlEnvironment, type IMissionControlRelayDiagnostic } from './missionControlEnvironment.js';
 import { toMissionControlSocket, type MissionControlProtocolServer, type MissionControlPublishDiagnostic, type MissionControlRelayCloseReason } from './missionControlProtocolServer.js';
 import { MissionControlSdkEventSource } from './missionControlSdkEventSource.js';
 import { MissionControlSessionMirror } from './missionControlSessionMirror.js';
 import { MissionControlSessionPublisher } from './missionControlSessionPublisher.js';
+import { MissionControlTaskArchiveSync } from './missionControlTaskArchiveSync.js';
 import { MissionControlProjects } from './missionControlProjects.js';
 import { MissionControlCopilotExtension } from './missionControlCopilotExtension.js';
 import { missionControlSessionConfigAdapter } from './missionControlSessionConfig.js';
@@ -55,6 +58,8 @@ interface IMissionControlHostOptions {
 	readonly publishTelemetryClock?: StopWatch;
 	readonly clientFileSystemProvider: AgentHostClientFileSystemProvider;
 	readonly trackProtocolHandler: (handler: ProtocolServerHandler) => IDisposable;
+	/** Shares this host through a Dev Tunnel next to its GitHub environment, at the request of a relay client. */
+	readonly devTunnel?: IProtocolServerDevTunnel;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -287,6 +292,8 @@ export class MissionControlHost extends Disposable {
 	private readonly _ahpLogDirectory: URI;
 	private _grantedRoots: () => readonly string[] = () => [];
 	private _projectRoots: () => readonly string[] = () => [];
+	/** The current environment mirror's task archive sync. */
+	private _archiveSync: MissionControlTaskArchiveSync | undefined;
 
 	constructor(
 		private readonly _options: IMissionControlHostOptions,
@@ -325,6 +332,10 @@ export class MissionControlHost extends Disposable {
 			getProjectRoots: () => this._projectRoots(),
 			getCloneRoot: () => this.environment.cloneRoot,
 		}));
+		const accountPolicy = new MissionControlAccountPolicy(
+			(input, init) => proxyResolver.fetch(input, init),
+			error => this._logService.warn(`[AgentHost] Mission Control could not refresh account policy; using the last known policy: ${getErrorMessage(error)}`),
+		);
 		this.environment = this._register(this._instantiationService.createInstance(MissionControlEnvironment, {
 			userDataPath: environmentService.userDataPath,
 			name: getMissionControlEnvironmentName(productService),
@@ -358,8 +369,12 @@ export class MissionControlHost extends Disposable {
 				}
 			},
 			getSessionCount: () => this._agentService.getSessionCount(),
-			getRemoteControlPolicy: () => this._readRemoteControlPolicy(),
-			onReady: environmentId => this._logService.info(`[AgentHost] Mission Control ready; environmentId=${environmentId}`),
+			getRemoteControlPolicy: credential => this._readRemoteControlPolicy(credential),
+			isDisabledByAccountPolicy: (apiBase, accountId, credential) => accountPolicy.isGitHubEnvironmentDisabled(apiBase, accountId, credential),
+			onReady: environmentId => {
+				this._logService.info(`[AgentHost] Mission Control ready; environmentId=${environmentId}`);
+				this._archiveSync?.resume();
+			},
 			getIdentityApiBase: () => this._gitHubEndpoints.getApiBaseUri(),
 			onDidChangeIdentityAuthority: this._gitHubEndpoints.onDidChange,
 			createMirror: environmentId => this._createMirror(environmentId),
@@ -428,12 +443,12 @@ export class MissionControlHost extends Disposable {
 		}
 	}
 
-	private _readRemoteControlPolicy(): Promise<Record<string, unknown> | undefined> {
+	private _readRemoteControlPolicy(credential: string): Promise<Record<string, unknown> | undefined> {
 		const provider = this._providerService.getProvider('copilotcli');
 		if (!provider?.getRemoteControlManagedSettings) {
-			throw new Error('Copilot runtime cannot read device remote-control policy');
+			throw new Error('Copilot runtime cannot read remote-control policy');
 		}
-		return provider.getRemoteControlManagedSettings();
+		return provider.getRemoteControlManagedSettings(credential);
 	}
 
 	private _attachRelay(relay: MissionControlProtocolServer, roots: readonly string[], getRoots: () => readonly string[], getProjects: () => readonly string[], defaultDirectory?: string): IDisposable {
@@ -456,14 +471,17 @@ export class MissionControlHost extends Disposable {
 						? { principal, getCredential: request => this._authenticationService.getSharedCredential(request) }
 						: undefined;
 				} : undefined,
+				relayAutomationsUseHostCredentials: this._authenticationService.useLocalCredentials,
 				relayRoots: relay.rootMeta ? undefined : roots,
 				relayRootMeta: relay.rootMeta,
 				ahpLogDirectory: this._ahpLogDirectory,
 				advertisedModelProviders: ['copilotcli'],
+				relayModelSources: true,
 				sessionConfigAdapter: missionControlSessionConfigAdapter,
 				sessionSummaryFilter: summary => !readSessionExternal(summary._meta),
 				sessionListAdapter: toMissionControlSessionList,
 				extension: relay.rootMeta ? this._instantiationService.createInstance(MissionControlCopilotExtension, this._projects) : undefined,
+				devTunnel: this._options.devTunnel,
 				relayResourceRoots: readOnly => this._resourceRoots(readOnly, getRoots()),
 				defaultDirectory: directory ? URI.file(directory).toString() : undefined,
 				completionTriggerCharacters: this._completions.triggerCharacters,
@@ -492,8 +510,16 @@ export class MissionControlHost extends Disposable {
 		const mirror = this._instantiationService.createInstance(MissionControlSessionMirror, environmentId, {});
 		const sources = new DisposableStore();
 		try {
-			const publisher = sources.add(this._instantiationService.createInstance(MissionControlSessionPublisher, mirror, () => this.environment.isEnabled, () => this.environment.isRepositoryMetadataEnabled));
+			const publisher = sources.add(this._instantiationService.createInstance(MissionControlSessionPublisher, mirror, () => this.environment.isEnabled, () => this.environment.isRepositoryMetadataEnabled,
+				(session, token) => this._providerService.getProviderForSession(session.toString())?.prepareSessionForEnvironmentPublication?.(session, token)));
 			const sdk = sources.add(this._instantiationService.createInstance(MissionControlSdkEventSource, environmentId, mirror, () => this.environment.isEnabled, session => publisher.registerSession(session)));
+			const archiveSync = sources.add(this._instantiationService.createInstance(MissionControlTaskArchiveSync, environmentId, (method, path) => this.environment.requestApi(method, path), () => this.environment.isEnabled));
+			this._archiveSync = archiveSync;
+			sources.add(toDisposable(() => {
+				if (this._archiveSync === archiveSync) {
+					this._archiveSync = undefined;
+				}
+			}));
 			const attachPlanHints = (provider: IAgent) => {
 				if (provider.getSessionPlan && provider.onDidChatSessionEvent) {
 					sources.add(provider.onDidChatSessionEvent(event => this._publishPlanHint(event)));
@@ -517,10 +543,13 @@ export class MissionControlHost extends Disposable {
 				try {
 					publisher.enqueue(envelope, session.resource);
 					sdk.observeSession(session.resource);
+					archiveSync.observePublication(session.resource, envelope.serverSeq, isSessionStatusArchived(session.status));
 				} catch (error) {
 					this._logService.error('[AgentHost] Mission Control mirror admission failed', error);
 				}
 			}));
+			// Ingesting a publication can create or reactivate a task, so an archived session's task is repaired after it.
+			sources.add(mirror.onDidAcknowledge(({ sessionId, serverSeq }) => archiveSync.observeAcknowledgement(sessionId, serverSeq)));
 			return { mirror, source: sources };
 		} catch (error) {
 			sources.dispose();

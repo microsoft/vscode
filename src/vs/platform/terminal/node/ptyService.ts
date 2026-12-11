@@ -8,7 +8,7 @@ import { AutoOpenBarrier, ProcessTimeRunOnceScheduler, Promises, Queue, timeout 
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
-import { IProcessEnvironment, isWindows, OperatingSystem, OS } from '../../../base/common/platform.js';
+import { IProcessEnvironment, isLinux, isWindows, OperatingSystem, OS } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
 import { getSystemShell } from '../../../base/node/shell.js';
 import { ILogService, LogLevel } from '../../log/common/log.js';
@@ -518,6 +518,19 @@ export class PtyService extends Disposable implements IPtyService {
 	@traceRpc
 	async getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix' | unknown): Promise<string> {
 		if (direction === 'win-to-unix') {
+			if (isLinux) {
+				// Use this distro's mount configuration; the remote shell handles quoting.
+				return new Promise<string>(resolve => {
+					execFile('wslpath', ['-u', original], (error, stdout) => {
+						if (error) {
+							this._logService.warn('wslpath failed to convert a Windows path; using the original path', error.code ?? error.signal);
+							resolve(original);
+						} else {
+							resolve(stdout.replace(/\n$/, ''));
+						}
+					});
+				});
+			}
 			if (!isWindows) {
 				return original;
 			}

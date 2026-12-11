@@ -3,13 +3,33 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationError } from '../../../base/common/errors.js';
+import { CancellationError, getErrorMessage, isCancellationError } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { hasKey } from '../../../base/common/types.js';
-import { DevContainerCloseConnectionNotification, DevContainerConnectEnvironmentExtensionMethod, DevContainerConnectExtensionMethod, DevContainerConnectFailureNotification, devContainerConnectFailureValidator, devContainerConnectResultValidator, devContainerConnectionParamsValidator, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, DevContainerSandboxSupportNotification, devContainerSandboxSupportValidator, DevContainerRelayCloseNotification, DevContainerRelayMessageNotification, devContainerRelayMessageValidator, DevContainerRelaySendExtensionMethod, DevContainerRemoveEnvironmentExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, DevContainerUserStateNotification, devContainerUserStateValidator, type IAgentHostExtensionCommandMap } from './agentHostExtensionProtocol.js';
-import type { DevContainerAgentHostSource, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostConnectResult, IDevContainerAgentHostMainService, IDevContainerAgentHostOutput, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport } from './devContainerAgentHost.js';
+import { DevContainerCloseConnectionNotification, DevContainerConnectEnvironmentExtensionMethod, DevContainerConnectExtensionMethod, DevContainerConnectFailureNotification, devContainerConnectFailureValidator, devContainerConnectResultValidator, devContainerConnectionParamsValidator, DevContainerDisconnectExtensionMethod, devContainerEnginesResultValidator, devContainerFolderContainersValidator, DevContainerGetEnginesExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerListFolderContainersExtensionMethod, DevContainerOutputNotification, DevContainerSandboxSupportNotification, devContainerSandboxSupportValidator, DevContainerRelayCloseNotification, DevContainerRelayMessageNotification, devContainerRelayMessageValidator, DevContainerRelaySendExtensionMethod, DevContainerRemoveEnvironmentExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, DevContainerUserStateNotification, devContainerUserStateValidator, type IAgentHostExtensionCommandMap } from './agentHostExtensionProtocol.js';
+import { DevContainerFolderContainersError, isDevContainerConnectConfigFailureCause, isDevContainerConnectFailureCause, isDevContainerEngine, isDevContainerEngineErrorCode, isDevContainerFolderContainersFailureCause, type DevContainerAgentHostSource, type DevContainerFolderContainersFailureCause, type IDevContainerAgentHostConfig, type IDevContainerAgentHostConnectFailure, type IDevContainerAgentHostConnectResult, type IDevContainerAgentHostMainService, type IDevContainerAgentHostOutput, type IDevContainerAgentHostSandboxSupport, type IDevContainerAgentHostUserStateReport, type IDevContainerEngines, type IDevContainerHostFolderContainer } from './devContainerAgentHost.js';
 import type { IRelayMessage } from './relayTransport.js';
+import { ClientProtocolError, JSON_RPC_INTERNAL_ERROR, ProtocolError } from './state/sessionProtocol.js';
+
+/**
+ * Why a host's listing failed: the cause the host sent as error data, `other` for causes this client doesn't know,
+ * `hostOutdated` when a host that predates causes replied with its generic internal error, or `hostConnection` when the
+ * request failed on this client, e.g., because the connection closed.
+ */
+function getFolderContainersFailureCause(error: unknown): DevContainerFolderContainersFailureCause {
+	if (error instanceof ClientProtocolError) {
+		return 'hostConnection';
+	}
+	if (!(error instanceof ProtocolError)) {
+		return 'other';
+	}
+	const { failureCause } = (typeof error.data === 'object' && error.data !== null ? error.data : {}) as { readonly failureCause?: unknown };
+	if (failureCause === undefined) {
+		return error.code === JSON_RPC_INTERNAL_ERROR ? 'hostOutdated' : 'other';
+	}
+	return isDevContainerFolderContainersFailureCause(failureCause) ? failureCause : 'other';
+}
 
 /** Adapts the VS Code extension RPCs to the shared-process Dev Container service contract. */
 export class DevContainerAgentHostProtocolClient extends Disposable implements IDevContainerAgentHostMainService {
@@ -35,6 +55,8 @@ export class DevContainerAgentHostProtocolClient extends Disposable implements I
 
 	constructor(
 		private readonly _request: <M extends keyof IAgentHostExtensionCommandMap>(method: M, params: IAgentHostExtensionCommandMap[M]['params']) => Promise<IAgentHostExtensionCommandMap[M]['result']>,
+		/** Whether the host supports `getEngines`, see `supportsAgentHostDevContainerEngines`. */
+		private readonly _supportsEngines: () => boolean = () => false,
 	) {
 		super();
 	}
@@ -47,9 +69,47 @@ export class DevContainerAgentHostProtocolClient extends Disposable implements I
 		return result;
 	}
 
+	/** Callers check `supportsAgentHostDevContainerFolderContainers` first: older hosts reject the request. */
+	async listFolderContainers(): Promise<readonly IDevContainerHostFolderContainer[]> {
+		let response: unknown;
+		try {
+			response = await this._request(DevContainerListFolderContainersExtensionMethod, undefined);
+		} catch (error) {
+			if (isCancellationError(error)) {
+				throw error;
+			}
+			throw new DevContainerFolderContainersError(getFolderContainersFailureCause(error), getErrorMessage(error));
+		}
+		const result = devContainerFolderContainersValidator.validate(response);
+		if (result.error) {
+			throw new DevContainerFolderContainersError('other', 'Invalid Dev Container folder containers response');
+		}
+		return result.content.flatMap(({ folder, running, engine }) => engine === undefined ? [{ folder, running }] : isDevContainerEngine(engine) ? [{ folder, running, engine }] : []);
+	}
+
+	async getEngines(source?: DevContainerAgentHostSource): Promise<IDevContainerEngines> {
+		if (!this._supportsEngines()) {
+			return { available: await this.isDockerAvailable() ? ['docker'] : [] };
+		}
+		if (source !== undefined && typeof source !== 'string' && !hasKey(source, { environmentId: true })) {
+			throw new Error('Dev Container samples are only supported on local Docker hosts.');
+		}
+		const response = await this._request(DevContainerGetEnginesExtensionMethod, source === undefined ? {} : typeof source === 'string' ? { workspaceFolder: source } : { environmentId: source.environmentId });
+		const result = devContainerEnginesResultValidator.validate(response);
+		if (result.error) {
+			throw new Error('Invalid Dev Container engines response');
+		}
+		const available = result.content.available.filter(isDevContainerEngine);
+		const existing = result.content.existing;
+		return { available, ...(isDevContainerEngine(existing) && available.includes(existing) ? { existing } : {}) };
+	}
+
 	async connect(config: IDevContainerAgentHostConfig): Promise<IDevContainerAgentHostConnectResult> {
 		if (hasKey(config, { sampleId: true })) {
 			throw new Error('Dev Container samples are only supported on local Docker hosts.');
+		}
+		if (config.engine !== undefined && config.engine !== 'docker' && !this._supportsEngines()) {
+			throw new Error('This remote Agent Host only supports Docker for Dev Containers.');
 		}
 		if (this._connections.has(config.connectionId)) {
 			throw new Error('Dev Container connectionId is already in use');
@@ -132,7 +192,15 @@ export class DevContainerAgentHostProtocolClient extends Disposable implements I
 			case DevContainerConnectFailureNotification: {
 				const result = devContainerConnectFailureValidator.validate(params);
 				if (!result.error && this._connections.has(result.content.connectionId)) {
-					this._onDidFailConnect.fire(result.content);
+					const { connectionId, stage, cause, configCause, engineErrorCode } = result.content;
+					this._onDidFailConnect.fire({
+						connectionId,
+						stage,
+						...cause !== undefined ? { cause: isDevContainerConnectFailureCause(cause) ? cause : 'other' } : {},
+						// Telemetry reports only fixed identifiers, so other values from the host are unknown or dropped.
+						...isDevContainerConnectConfigFailureCause(configCause) ? { configCause } : {},
+						...engineErrorCode !== undefined ? { engineErrorCode: isDevContainerEngineErrorCode(engineErrorCode) ? engineErrorCode : 'unknown' } : {},
+					});
 				}
 				return true;
 			}

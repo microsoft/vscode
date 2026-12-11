@@ -55,6 +55,7 @@ export const enum AccessibilityVerbositySettingId {
 	CustomizationMigrations = 'accessibility.verbosity.customizationMigrations',
 	McpServerConfiguration = 'accessibility.verbosity.mcpServerConfiguration',
 	CustomizationDiscovery = 'accessibility.verbosity.customizationDiscovery',
+	AppearanceCustomization = 'accessibility.verbosity.appearanceCustomization',
 	Remotes = 'accessibility.verbosity.remotes',
 	InlineChat = 'accessibility.verbosity.inlineChat',
 	TerminalInlineChat = 'accessibility.verbosity.terminalChat',
@@ -72,11 +73,13 @@ export const enum AccessibilityVerbositySettingId {
 	DiffEditorActive = 'accessibility.verbosity.diffEditorActive',
 	Debug = 'accessibility.verbosity.debug',
 	Walkthrough = 'accessibility.verbosity.walkthrough',
+	ChatLevelUp = 'accessibility.verbosity.chatLevelUp',
 	ReleaseNotes = 'accessibility.verbosity.releaseNotes',
 	SourceControl = 'accessibility.verbosity.sourceControl',
 	Find = 'accessibility.verbosity.find',
 	SessionsChat = 'accessibility.verbosity.sessionsChat',
 	SessionWorktreeCleanup = 'accessibility.verbosity.sessionWorktreeCleanup',
+	SessionWorkspaceEditor = 'accessibility.verbosity.sessionWorkspaceEditor',
 	NewSessionWelcome = 'accessibility.verbosity.newSessionWelcome',
 	SessionsChanges = 'accessibility.verbosity.sessionsChanges',
 	EmptyFileEditorSearch = 'accessibility.verbosity.emptyFileEditorSearch',
@@ -87,7 +90,10 @@ export const enum AccessibilityVerbositySettingId {
 	Survey = 'accessibility.verbosity.survey',
 	Automations = 'accessibility.verbosity.automations',
 	AgentsWindowExtensions = 'accessibility.verbosity.agentsWindowExtensions',
+	CustomizationsPanel = 'accessibility.verbosity.mcpServersPanel',
 	ConnectionDiagnostics = 'accessibility.verbosity.connectionDiagnostics',
+	SessionPorts = 'accessibility.verbosity.sessionPorts',
+	SessionDesktop = 'accessibility.verbosity.sessionDesktop',
 	BrowserElementCommenting = 'accessibility.verbosity.browserElementCommenting',
 	ScreenshotTool = 'accessibility.verbosity.screenshotTool',
 	ChatPetAchievements = 'accessibility.verbosity.chatPetAchievements',
@@ -181,6 +187,10 @@ const configuration: IConfigurationNode = {
 			description: localize('verbosity.customizationDiscovery.description', "Provide information about how to access accessibility help when discovering customizations."),
 			...baseVerbosityProperty
 		},
+		[AccessibilityVerbositySettingId.AppearanceCustomization]: {
+			description: localize('verbosity.appearanceCustomization.description', "Provide information about how to access accessibility help when the appearance customization flyout is focused."),
+			...baseVerbosityProperty
+		},
 		[AccessibilityVerbositySettingId.Remotes]: {
 			description: localize('verbosity.remotes.description', "Provide information about how to access accessibility help when managing remotes."),
 			...baseVerbosityProperty
@@ -245,6 +255,10 @@ const configuration: IConfigurationNode = {
 			description: localize('verbosity.walkthrough', 'Provide information about how to open the walkthrough in an Accessible View.'),
 			...baseVerbosityProperty
 		},
+		[AccessibilityVerbositySettingId.ChatLevelUp]: {
+			description: localize('verbosity.chatLevelUp', 'Provide information about how to access the Level Up with Copilot accessibility help menu when it is focused.'),
+			...baseVerbosityProperty
+		},
 		[AccessibilityWorkbenchSettingId.AccessibleViewCloseOnKeyPress]: {
 			markdownDescription: localize('terminal.integrated.accessibleView.closeOnKeyPress', "On keypress, close the Accessible View and focus the element from which it was invoked."),
 			type: 'boolean',
@@ -268,6 +282,10 @@ const configuration: IConfigurationNode = {
 		},
 		[AccessibilityVerbositySettingId.SessionWorktreeCleanup]: {
 			description: localize('verbosity.sessionWorktreeCleanup', 'Provide information about how to use the Manage Agent Session Storage editor when it is focused.'),
+			...baseVerbosityProperty
+		},
+		[AccessibilityVerbositySettingId.SessionWorkspaceEditor]: {
+			description: localize('verbosity.sessionWorkspaceEditor', "Provide information about how to use the Workspace editor when it is focused."),
 			...baseVerbosityProperty
 		},
 		[AccessibilityVerbositySettingId.NewSessionWelcome]: {
@@ -306,8 +324,20 @@ const configuration: IConfigurationNode = {
 			description: localize('verbosity.agentsWindowExtensions', "Provide information about how to access accessibility help when managing which extensions run in the Agents window."),
 			...baseVerbosityProperty
 		},
+		[AccessibilityVerbositySettingId.CustomizationsPanel]: {
+			description: localize('verbosity.customizationsPanel', "Provide information about how to access accessibility help when the MCP Servers panel of the Agents window is focused."),
+			...baseVerbosityProperty
+		},
 		[AccessibilityVerbositySettingId.ConnectionDiagnostics]: {
 			description: localize('verbosity.connectionDiagnostics', "Provide information about how to access connection diagnostics accessibility help when the report is focused."),
+			...baseVerbosityProperty
+		},
+		[AccessibilityVerbositySettingId.SessionPorts]: {
+			description: localize('verbosity.sessionPorts', "Provide information about how to access the accessibility help of the forwarded ports of a session when they are focused."),
+			...baseVerbosityProperty
+		},
+		[AccessibilityVerbositySettingId.SessionDesktop]: {
+			description: localize('verbosity.sessionDesktop', "Provide information about how to access the accessibility help of the Desktop editor of a session when it is focused."),
 			...baseVerbosityProperty
 		},
 		[AccessibilityVerbositySettingId.BrowserElementCommenting]: {

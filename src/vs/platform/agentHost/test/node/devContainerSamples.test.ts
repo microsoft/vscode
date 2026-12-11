@@ -229,7 +229,8 @@ suite('Dev Container samples', () => {
 				const stdout = args[0] === 'volume'
 					? args[1] === 'inspect' ? JSON.stringify({ 'vsch.local.repository': repositoryPath }) : ''
 					: args[0] === 'inspect' ? JSON.stringify(containerMetadata)
-						: args.includes('cat') ? JSON.stringify(config) : '';
+						: args.includes('cat') ? JSON.stringify(config)
+							: args[0] === 'exec' && args[1] === '--user' ? localCommand(args) : '';
 				return { stdout, stderr: '', code: 0 };
 			}
 			protected override async _runDevContainer(_connectionId: string, args: readonly string[]) {
@@ -240,9 +241,6 @@ suite('Dev Container samples', () => {
 			}
 			protected override async _resolveShellEnvironment() {
 				return {};
-			}
-			protected override async _runLocalCommand(_command: string, args: readonly string[]) {
-				return { stdout: localCommand(args), stderr: '', code: 0 };
 			}
 		}(
 			new NullLogService(), new class extends mock<IProductService>() { }(), NullTelemetryService,
@@ -258,7 +256,7 @@ suite('Dev Container samples', () => {
 				args => args.includes('vscode') ? '1000\n1000\n/home/vscode\n' : '', persistUserState);
 			const reports: object[] = [];
 			store.add(host.onDidReportUserState(({ connectionId: _, ...report }) => reports.push(report)));
-			await assert.rejects(host.prepareSample(), /devcontainer run-user-commands failed \(exit 1\)/);
+			await assert.rejects(host.prepareSample(), { message: 'postCreateCommand from devcontainer.json failed. cannot write /home/vscode/.npm as vscode' });
 			return reports;
 		};
 		const progress = { restoredFolders: 0, movedFolders: 0, createdFolders: 0, existingFolders: 0, skippedFolders: 0, skipReasons: '' };

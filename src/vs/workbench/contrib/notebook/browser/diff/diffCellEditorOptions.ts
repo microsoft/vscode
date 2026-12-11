@@ -60,7 +60,7 @@ export const fixedDiffEditorOptions: IDiffEditorConstructionOptions = {
 	renderOverviewRuler: false,
 	wordWrap: 'off',
 	diffWordWrap: 'off',
-	diffAlgorithm: 'advanced',
+	diffAlgorithm: 'advanced-wasm',
 	renderSideBySide: true,
 	useInlineViewWhenSpaceIsLimited: false
 };

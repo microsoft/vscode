@@ -184,10 +184,6 @@ export interface IExtensionPromptPath extends IPromptPathBase {
 	readonly when?: string;
 }
 
-export function isExtensionPromptPath(obj: IPromptPath): obj is IExtensionPromptPath {
-	return obj.storage === PromptsStorage.extension;
-}
-
 export interface ILocalPromptPath extends IPromptPathBase {
 	readonly storage: PromptsStorage.local;
 }
@@ -208,10 +204,6 @@ export interface IPluginPromptPath extends IPromptPathBase {
  */
 export interface IBuiltinPromptPath extends IPromptPathBase {
 	readonly storage: PromptsStorage.builtIn;
-}
-
-export function isBuiltinPromptPath(obj: IPromptPath): obj is IBuiltinPromptPath {
-	return obj.storage === PromptsStorage.builtIn;
 }
 
 export type IAgentSource = ({
@@ -303,7 +295,7 @@ export interface ICustomAgent {
 	readonly description?: string;
 
 	/**
-	 * Tools metadata in the prompt header.
+	 * Tools metadata in the prompt header. Omitted tools or `['*']` enable all available tools; `[]` enables none.
 	 */
 	readonly tools?: readonly string[];
 
@@ -367,6 +359,12 @@ export interface ICustomAgent {
 	 * but should not be offered to users or used in automated flows.
 	 */
 	readonly enabled: boolean;
+}
+
+export function isAgentAllowedAsSubagent(agent: ICustomAgent, allowedSubagents: readonly string[] | undefined): boolean {
+	return !allowedSubagents || allowedSubagents.includes('*')
+		? agent.visibility.agentInvocable
+		: allowedSubagents.includes(agent.name);
 }
 
 export interface IAgentInstructions {

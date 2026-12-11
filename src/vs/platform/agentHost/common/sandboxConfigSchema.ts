@@ -3,20 +3,31 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { equals } from '../../../base/common/objects.js';
 import { localize } from '../../../nls.js';
 import { AgentNetworkDomainSettingId } from '../../networkFilter/common/settings.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId, type IAgentSandboxMaskedCredentials, type IAgentSandboxFileSystemSetting, type IAgentSandboxUserConfiguredPaths } from '../../sandbox/common/settings.js';
 import { createSchema, schemaProperty } from './agentHostSchema.js';
-import type { SessionConfigPropertySchema } from './state/protocol/commands.js';
+import { SessionConfigKey } from './sessionConfigKeys.js';
+import type { IRootConfigChangedAction } from './state/sessionActions.js';
+import type { SessionConfigPropertySchema, SessionConfigSchema } from './state/protocol/commands.js';
+import { JsonRpcErrorCodes, ProtocolError } from './state/sessionProtocol.js';
 
 /**
  * Top-level keys the agent host's root config bag exposes for sandboxing.
- * All sandbox-related values live nested under {@link AgentHostSandboxConfigKey.Sandbox}
- * — the persisted JSON has a single `"sandbox": { ... }` object rather than a
- * dozen flat keys. The profile assigned to the host is a separate key.
+ *
+ * - {@link AgentHostSandboxConfigKey.Sandbox}: legacy host-wide values written
+ *   by older clients; read only by chats and Automations without a
+ *   {@link SessionConfigKey.SandboxSource}.
+ * - {@link AgentHostSandboxConfigKey.SandboxBySource}: per-profile sandbox
+ *   settings keyed by an opaque client source ID, so windows using different
+ *   profiles share one host without overwriting each other.
+ * - {@link AgentHostSandboxConfigKey.SandboxProfile}: optional named sandbox
+ *   profile assigned to the host.
  */
 export const enum AgentHostSandboxConfigKey {
 	Sandbox = 'sandbox',
+	SandboxBySource = 'sandboxBySource',
 	SandboxProfile = 'sandboxProfile',
 }
 
@@ -75,6 +86,20 @@ export interface ISandboxProfileAssignment {
 	readonly id: string;
 	readonly name: string;
 	readonly sandbox: ISandboxConfigValue;
+	readonly updatedAt?: number;
+}
+
+/**
+ * One client profile's sandbox settings on the host, stored under
+ * {@link AgentHostSandboxConfigKey.SandboxBySource}.
+ */
+export interface ISandboxSourceEntry {
+	/** Effective non-policy settings (user + registered/experiment defaults). Ignored while a host sandbox profile is assigned. */
+	readonly rules?: ISandboxConfigValue;
+	/** Values set by VS Code configuration policy. Applied above personal rules and an assigned host sandbox profile. */
+	readonly policy?: ISandboxConfigValue;
+	/** Host-recorded timestamp (ms since epoch) of the latest change to this entry. */
+	readonly updatedAt?: number;
 }
 
 /** Protocol schema of one set of sandbox values, shared by the root values and each profile. */
@@ -196,6 +221,16 @@ const sandboxValueSchema: SessionConfigPropertySchema = {
 	},
 };
 
+const sandboxSourceEntrySchema: SessionConfigPropertySchema = {
+	type: 'object',
+	title: localize('agentHost.config.sandboxSourceEntry.title', "Profile Sandbox Settings"),
+	properties: {
+		rules: sandboxValueSchema,
+		policy: sandboxValueSchema,
+		updatedAt: { type: 'number', title: localize('agentHost.config.sandboxSourceEntry.updatedAt.title', "Updated At") },
+	},
+};
+
 /**
  * Schema for the sandbox values hosts (today: the workbench client) may store
  * in the agent host's root config bag, plus the sandbox profile assigned to the host.
@@ -205,10 +240,16 @@ const sandboxValueSchema: SessionConfigPropertySchema = {
  *
  * The assigned profile is a copy of a client's profile, so every client
  * connected to the host sees it and new sessions use it; the last write wins.
- * See {@link resolveRootSandboxConfig}.
+ * See {@link resolveRootSandboxConfig} and {@link resolveChatBaseSandboxConfig}.
  */
 export const sandboxConfigSchema = createSchema({
 	[AgentHostSandboxConfigKey.Sandbox]: schemaProperty<ISandboxConfigValue>(sandboxValueSchema),
+	// Keyed by opaque client profile source ID. Host merges incoming keys atomically so windows never overwrite each other.
+	[AgentHostSandboxConfigKey.SandboxBySource]: schemaProperty<Readonly<Record<string, ISandboxSourceEntry>>>({
+		type: 'object',
+		title: localize('agentHost.config.sandboxBySource.title', "Agent Sandbox by Profile"),
+		additionalProperties: sandboxSourceEntrySchema,
+	}),
 	// No property is required: `{}` is how a client clears the assignment, because root config changes cannot remove keys.
 	[AgentHostSandboxConfigKey.SandboxProfile]: schemaProperty<Partial<ISandboxProfileAssignment>>({
 		type: 'object',
@@ -217,25 +258,187 @@ export const sandboxConfigSchema = createSchema({
 			id: { type: 'string', title: localize('agentHost.config.sandboxProfile.id.title', "ID") },
 			name: { type: 'string', title: localize('agentHost.config.sandboxProfile.name.title', "Name") },
 			sandbox: sandboxValueSchema,
+			updatedAt: { type: 'number', title: localize('agentHost.config.sandboxProfile.updatedAt.title', "Updated At") },
 		},
 	}),
 });
 
+/** Matches product defaults when a chat's sandbox source is missing or omits a key. */
+export const defaultAgentHostSandbox: ISandboxConfigValue = {
+	enabled: AgentSandboxEnabledValue.Off,
+	allowNetwork: true,
+	allowLocalNetwork: true,
+	allowUnsandboxedCommands: true,
+	sandboxMcpServers: true,
+	sandboxLspServers: true,
+	authenticateGit: true,
+	authenticateGh: true,
+	allowDevToolAccess: true,
+};
+
 /** Returns the assignment when it is complete; `{}` and partial values mean no profile. */
 export function getSandboxProfileAssignment(value: Partial<ISandboxProfileAssignment> | undefined): ISandboxProfileAssignment | undefined {
-	return value?.id && typeof value.name === 'string' && value.sandbox ? { id: value.id, name: value.name, sandbox: value.sandbox } : undefined;
+	return value?.id && typeof value.name === 'string' && value.sandbox
+		? { id: value.id, name: value.name, sandbox: value.sandbox, ...(typeof value.updatedAt === 'number' ? { updatedAt: value.updatedAt } : undefined) }
+		: undefined;
+}
+
+/** Overlay only the rules supplied; nested filesystem and credential objects merge field by field. */
+export function mergeSandboxConfig(base: ISandboxConfigValue | undefined, overlay: ISandboxConfigValue): ISandboxConfigValue {
+	const result = { ...base, ...overlay };
+	for (const key of [AgentHostSandboxKey.LinuxFileSystem, AgentHostSandboxKey.MacFileSystem, AgentHostSandboxKey.WindowsFileSystem] as const) {
+		if (base?.[key] && overlay[key]) {
+			result[key] = { ...base[key], ...overlay[key] };
+		}
+	}
+	if (base?.[AgentHostSandboxKey.UserConfiguredPaths] && overlay[AgentHostSandboxKey.UserConfiguredPaths]) {
+		result[AgentHostSandboxKey.UserConfiguredPaths] = { ...base[AgentHostSandboxKey.UserConfiguredPaths], ...overlay[AgentHostSandboxKey.UserConfiguredPaths] };
+	}
+	if (base?.credentials && overlay.credentials) {
+		result.credentials = { ...base.credentials, ...overlay.credentials };
+	}
+	return result;
 }
 
 /**
- * Returns the host's default sandbox values for new sessions: the
- * {@link AgentHostSandboxConfigKey.Sandbox} values with the assigned profile's
- * values on top. Keys the profile omits keep the sandbox values. Session
- * overrides and managed policy apply later.
+ * Returns the host's default sandbox values for legacy chats (those without a
+ * {@link SessionConfigKey.SandboxSource}): {@link AgentHostSandboxConfigKey.Sandbox}
+ * with the assigned profile's values on top.
  */
 export function resolveRootSandboxConfig(sandbox: ISandboxConfigValue | undefined, assignment: Partial<ISandboxProfileAssignment> | undefined): ISandboxConfigValue | undefined {
 	const profile = getSandboxProfileAssignment(assignment);
-	return profile ? { ...sandbox, ...profile.sandbox } : sandbox;
+	return profile ? mergeSandboxConfig(sandbox, profile.sandbox) : sandbox;
 }
+
+function isValidSandboxValueKeys(value: ISandboxConfigValue): boolean {
+	const knownProps = sandboxValueSchema.properties!;
+	return Object.keys(value).every(key => Object.hasOwn(knownProps, key))
+		&& (!value.credentials || (Object.keys(value.credentials).every(key => key === 'envVars')
+			&& Object.values(value.credentials.envVars ?? {}).every(entry => Object.keys(entry).every(key => key === 'injectHosts'))));
+}
+
+function isValidSandboxSourceEntry(entry: ISandboxSourceEntry): boolean {
+	return Object.keys(entry).every(key => key === 'rules' || key === 'policy' || key === 'updatedAt')
+		&& (!entry.rules || isValidSandboxValueKeys(entry.rules))
+		&& (!entry.policy || isValidSandboxValueKeys(entry.policy));
+}
+
+/** Compares two source entries by their semantic content (`rules` and `policy`), ignoring `updatedAt`. */
+export function equalsSandboxSourceEntry(a: ISandboxSourceEntry | undefined, b: ISandboxSourceEntry | undefined): boolean {
+	return equals(a?.rules ?? {}, b?.rules ?? {}) && equals(a?.policy ?? {}, b?.policy ?? {});
+}
+
+/**
+ * Atomically merges a client's `sandboxBySource` patch into the host's existing
+ * `sandboxBySource` map so concurrent windows with different profiles never
+ * overwrite each other's entries. Unchanged entries keep their existing
+ * `updatedAt` so the state manager treats redundant pushes as no-ops.
+ */
+export function mergeSandboxBySourceUpdate(
+	currentValues: Readonly<Record<string, unknown>> | undefined,
+	action: IRootConfigChangedAction,
+	now: () => number = () => Date.now(),
+): IRootConfigChangedAction {
+	if (action.replace || !Object.hasOwn(action.config, AgentHostSandboxConfigKey.SandboxBySource)) {
+		return action;
+	}
+	const incoming = action.config[AgentHostSandboxConfigKey.SandboxBySource];
+	sandboxConfigSchema.values({ [AgentHostSandboxConfigKey.SandboxBySource]: incoming as Readonly<Record<string, ISandboxSourceEntry>> });
+	const incomingMap = incoming as Readonly<Record<string, ISandboxSourceEntry>>;
+	for (const [sourceId, entry] of Object.entries(incomingMap)) {
+		if (!sourceId.trim() || !isValidSandboxSourceEntry(entry)) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Invalid sandboxBySource entry '${sourceId}'.`);
+		}
+	}
+	const existingRaw = currentValues?.[AgentHostSandboxConfigKey.SandboxBySource];
+	const existingMap: Readonly<Record<string, ISandboxSourceEntry>> = sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxBySource, existingRaw)
+		? existingRaw
+		: {};
+	const merged: Record<string, ISandboxSourceEntry> = { ...existingMap };
+	for (const [sourceId, entry] of Object.entries(incomingMap)) {
+		const previous = existingMap[sourceId];
+		if (previous && equalsSandboxSourceEntry(previous, entry)) {
+			merged[sourceId] = previous;
+		} else {
+			merged[sourceId] = {
+				...(entry.rules && Object.keys(entry.rules).length ? { rules: entry.rules } : {}),
+				...(entry.policy && Object.keys(entry.policy).length ? { policy: entry.policy } : {}),
+				updatedAt: now(),
+			};
+		}
+	}
+	return {
+		...action,
+		config: {
+			...action.config,
+			[AgentHostSandboxConfigKey.SandboxBySource]: merged,
+		},
+	};
+}
+
+/** Reads the opaque {@link SessionConfigKey.SandboxSource} identifier from a chat's config values, if present. */
+export function readChatSandboxSource(chatValues: Readonly<Record<string, unknown>> | undefined): string | undefined {
+	const value = chatValues?.[SessionConfigKey.SandboxSource];
+	return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/**
+ * Resolves a chat's base sandbox configuration before per-chat `sandboxEnabled`,
+ * workspace/session path grants, and runtime managed settings. Shared by the
+ * host resolver and client UI so both always agree.
+ *
+ * Resolution order for a chat with a `sandboxSource`:
+ * 1. Product defaults (`defaultAgentHostSandbox`)
+ * 2. Assigned host `sandboxProfile` (if set), OR `sandboxBySource[source].rules` (when no host profile is assigned)
+ * 3. `sandboxBySource[source].policy` (VS Code policy — applies above both personal rules and an assigned host profile)
+ *
+ * A chat without `sandboxSource` (created before per-source isolation or by an
+ * older client) uses legacy `root.sandbox` with `sandboxProfile` on top.
+ */
+export function resolveChatBaseSandboxConfig(
+	rootValues: Readonly<Record<string, unknown>> | undefined,
+	chatValues: Readonly<Record<string, unknown>> | undefined,
+): ISandboxConfigValue | undefined {
+	const rawProfile = rootValues?.[AgentHostSandboxConfigKey.SandboxProfile];
+	const assignment = sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxProfile, rawProfile) ? rawProfile : undefined;
+	const source = readChatSandboxSource(chatValues);
+	if (!source) {
+		const rawLegacy = rootValues?.[AgentHostSandboxConfigKey.Sandbox];
+		const legacy = sandboxConfigSchema.validate(AgentHostSandboxConfigKey.Sandbox, rawLegacy) ? rawLegacy : undefined;
+		return resolveRootSandboxConfig(legacy, assignment);
+	}
+	const rawBySource = rootValues?.[AgentHostSandboxConfigKey.SandboxBySource];
+	const bySource = sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxBySource, rawBySource) ? rawBySource : undefined;
+	const entry = bySource?.[source];
+	const profile = getSandboxProfileAssignment(assignment);
+	let resolved: ISandboxConfigValue = defaultAgentHostSandbox;
+	if (profile) {
+		resolved = mergeSandboxConfig(resolved, profile.sandbox);
+	} else if (entry?.rules) {
+		resolved = mergeSandboxConfig(resolved, entry.rules);
+	}
+	if (entry?.policy) {
+		resolved = mergeSandboxConfig(resolved, entry.policy);
+	}
+	return resolved;
+}
+
+/**
+ * Whether a chat following the default (`sandboxEnabled: 'default'`) runs
+ * sandboxed on the connected host. Returns `undefined` only when the host's
+ * root configuration is not yet available.
+ */
+export function isChatDefaultSandboxEnabled(
+	rootConfig: { readonly schema: SessionConfigSchema; readonly values: Readonly<Record<string, unknown>> } | undefined,
+	chatValues: Readonly<Record<string, unknown>> | undefined,
+): boolean | undefined {
+	if (!rootConfig) {
+		return undefined;
+	}
+	const enabled = resolveChatBaseSandboxConfig(rootConfig.values, chatValues)?.enabled;
+	return enabled !== undefined ? enabled === AgentSandboxEnabledValue.On : undefined;
+}
+
 /**
  * Maps modern workbench sandbox setting IDs (the ones the engine asks about)
  * to the sub-keys inside the agent host's `sandbox` config object.

@@ -15,7 +15,7 @@ import { ContextKeyExpr, RawContextKey } from '../../../../platform/contextkey/c
 import { ChatEntitlementContextKeys } from '../../../services/chat/common/chatEntitlementService.js';
 import { IsAuxiliaryWindowContext, IsSessionsWindowContext } from '../../../common/contextkeys.js';
 import { URI } from '../../../../base/common/uri.js';
-import { getChatSessionType, getNewChatSessionResource } from './model/chatUri.js';
+import { getChatSessionType } from './model/chatUri.js';
 import { clearUserSelectedSessionType, getRememberedSessionType, storeUserSelectedSessionType } from './chatSessionTypePreference.js';
 import { IAgentHostEnablementService } from '../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { LOCAL_AGENT_HOST_SCHEME_PREFIX } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -85,6 +85,7 @@ export enum ChatConfiguration {
 	AgentEnabled = 'chat.agent.enabled',
 	HooksShowWarnings = 'chat.hooks.showWarnings',
 	ChatViewSessionsListEnabled = 'chat.viewSessions.sessionsList.enabled',
+	/** Shows the workspaces filter in every grouping of the Sessions list, in the Agents window and in editor windows without folders. */
 	AgentsPickerInAttachContextMenu = 'sessions.chat.experimental.agentsPickerInAttachContextMenu',
 	/** Desktop only: lets chat attach a screenshot of the window of another app. */
 	AppWindowScreenshotsEnabled = 'chat.appWindowScreenshots.enabled',
@@ -155,12 +156,14 @@ export enum ChatConfiguration {
 	SubagentToolCustomAgents = 'chat.customAgentInSubagent.enabled',
 	SubagentsAllowInvocationsFromSubagents = 'chat.subagents.allowInvocationsFromSubagents',
 	SubagentsShowCreditUsage = 'chat.subagents.showCreditUsage',
+	ModelLogos = 'chat.modelLogos.enabled',
 	ShowCodeBlockProgressAnimation = 'chat.agent.codeBlockProgress',
 	RestoreLastPanelSession = 'chat.restoreLastPanelSession',
 	ExitAfterDelegation = 'chat.exitAfterDelegation',
 	ExplainChangesEnabled = 'chat.editing.explainChanges.enabled',
 	RevealNextChangeOnResolve = 'chat.editing.revealNextChangeOnResolve',
 	OpenChangedFileInDiffEditor = 'chat.editing.openChangedFileInDiffEditor',
+	ReviewInDiffEditor = 'chat.editing.reviewInDiffEditor',
 	EditorWorkingSetEnabled = 'chat.editor.workingSet.enabled',
 	GrowthNotificationEnabled = 'chat.growthNotification.enabled',
 	ChatClosedPromoNotification = 'chat.closedPromoNotification',
@@ -171,6 +174,7 @@ export enum ChatConfiguration {
 	WelcomePageAgentsWindowSectionStyle = 'chat.welcomePage.agentsWindowSectionStyle',
 	WelcomePageCardSurface = 'chat.welcomePage.cardSurface',
 	TitleBarOpenInAgentsWindowEnabled = 'chat.titleBar.openInAgentsWindow.enabled',
+	TitleBarOpenInAgentsWindowRevealCurrentSession = 'chat.titleBar.openInAgentsWindow.revealCurrentSession',
 	OpenInAgentsWindowTransferDraft = 'chat.experimental.openInAgentsWindow.transferDraft',
 	AgentsParallelWorkBannerEnabled = 'chat.agentsParallelWorkBanner.enabled',
 	AgentsWindowBannerEnabled = 'chat.agentsWindowBanner.enabled',
@@ -180,7 +184,7 @@ export enum ChatConfiguration {
 	HarnessSwitchFeedbackSurveyEnabled = 'chat.harnessSwitchFeedbackSurvey.enabled',
 
 	ChatCustomizationsStructuredPreviewEnabled = 'chat.customizations.structuredPreview.enabled',
-	ChatCustomizationsLocation = 'chat.customizations.location',
+	ChatCustomizationsShowInChatInput = 'chat.customizations.showInChatInput',
 	ChatCustomizationsToggleStyle = 'chat.experimental.customizations.toggleStyle',
 	ChatCustomizationsPromptMigrationEnabled = 'chat.customizations.promptMigration.enabled',
 	ChatCustomizationsUserDataMigrationEnabled = 'chat.customizations.userDataMigration.enabled',
@@ -211,6 +215,7 @@ export enum ChatConfiguration {
 	BtwTipEnabled = 'chat.btwTip.enabled',
 	AutomateTipEnabled = 'chat.automateTip.enabled',
 	SendInBackgroundTipEnabled = 'chat.sendInBackgroundTip.enabled',
+	ComputerUseTipEnabled = 'chat.computerUseTip.enabled',
 	CopilotCliCommandEnabled = 'chat.copilotCliCommand.enabled',
 
 	IncrementalRendering = 'chat.experimental.incrementalRendering.enabled',
@@ -253,6 +258,14 @@ export const enum WelcomeSignInStyle {
 	GitHubCard = 'githubCard',
 	/** A card at the bottom of the page that sums up what signing in brings in one sentence. */
 	CompactCard = 'compactCard',
+	/** A card at the bottom of the page that leads with the AI models that GitHub Copilot offers, then agents and GitHub. */
+	ModelsCard = 'modelsCard',
+	/** Like {@link GitHubCard}, but its GitHub Copilot benefit names the AI models that GitHub Copilot offers. */
+	GitHubModelsCard = 'githubModelsCard',
+	/** Like {@link CopilotCard}, but it names the AI models that GitHub Copilot offers instead of its free features. */
+	CopilotModelsCard = 'copilotModelsCard',
+	/** Like {@link CompactCard}, but its sentence names the AI models that GitHub Copilot offers. */
+	CompactModelsCard = 'compactModelsCard',
 }
 
 /** Reads the sign-in style, falling back to the setting's default, {@link WelcomeSignInStyle.Button}. */
@@ -262,6 +275,10 @@ export function getWelcomeSignInStyle(configurationService: IConfigurationServic
 		case WelcomeSignInStyle.CopilotCard:
 		case WelcomeSignInStyle.GitHubCard:
 		case WelcomeSignInStyle.CompactCard:
+		case WelcomeSignInStyle.ModelsCard:
+		case WelcomeSignInStyle.GitHubModelsCard:
+		case WelcomeSignInStyle.CopilotModelsCard:
+		case WelcomeSignInStyle.CompactModelsCard:
 			return style;
 		default:
 			return WelcomeSignInStyle.Button;
@@ -579,16 +596,6 @@ export function getComputedDefaultSessionType(
 		?? (localChatHidden && !isLocalChatExemptFromHiding(configurationService, workspace) ? SessionType.AgentHostCopilot : localChatSessionType);
 }
 
-export function getComputedDefaultSessionResource(
-	configurationService: IConfigurationService,
-	chatSessionsService: Pick<IChatSessionsService, 'getChatSessionContribution' | 'getAllChatSessionContributions'>,
-	workspace: IWorkspace,
-	agentHostEnabled: boolean
-): URI {
-	const defaultType = getComputedDefaultSessionType(configurationService, chatSessionsService, workspace, agentHostEnabled);
-	return getNewChatSessionResource(defaultType);
-}
-
 export function isNewChatSessionTypeUsable(
 	sessionType: string,
 	configurationService: IConfigurationService,
@@ -750,19 +757,6 @@ function getUsableRememberedSessionType(
 	return remembered && isNewChatSessionTypeUsable(remembered, configurationService, chatSessionsService, workspace, agentHostEnabled, managedSandboxEnforced, false, localChatHidden) ? remembered : undefined;
 }
 
-export function getDefaultNewChatSessionResource(
-	configurationService: IConfigurationService,
-	chatSessionsService: Pick<IChatSessionsService, 'getChatSessionContribution' | 'getAllChatSessionContributions'>,
-	storageService: IStorageService,
-	workspace: IWorkspace,
-	agentHostEnabled: boolean,
-	options?: IDefaultNewChatSessionTypeOptions,
-	managedSandboxEnforced = false
-): URI {
-	const defaultType = getDefaultNewChatSessionType(configurationService, chatSessionsService, storageService, workspace, agentHostEnabled, options, managedSandboxEnforced);
-	return getNewChatSessionResource(defaultType);
-}
-
 export function recordUserSelectedSessionType(
 	storageService: IStorageService,
 	configurationService: IConfigurationService,
@@ -884,6 +878,8 @@ export { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, getAgentHostSessionResource } from 
 
 export const OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID = 'workbench.action.openWorkspaceInAgentsWindow';
 export const OPEN_AGENTS_WINDOW_COMMAND_ID = 'workbench.action.openAgentsWindow';
+/** Points out the title bar button that opens the Agents window, then opens it. */
+export const SHOW_AGENTS_WINDOW_ENTRY_POINT_COMMAND_ID = 'workbench.action.chat.showAgentsWindowEntryPoint';
 /** Shows the Agents Launcher, a small floating composer that starts agent sessions in the background. */
 export const AGENTS_LAUNCHER_COMMAND_ID = 'workbench.action.agentsLauncher';
 /** The arguments of {@link AGENTS_LAUNCHER_COMMAND_ID}, an `IAgentsLauncherOptions`, for completion in `keybindings.json`. */
@@ -906,6 +902,8 @@ export const AGENTS_LAUNCHER_COMMAND_METADATA: ICommandMetadata = {
 };
 /** Attaches a screenshot of the window of another app to chat. Desktop only; its keybinding can be made system-wide. */
 export const ATTACH_APP_WINDOW_SCREENSHOT_COMMAND_ID = 'workbench.action.chat.attachAppWindowScreenshot';
+/** Turns Computer Use on for Copilot on the local Agent Host, as `/computer on` does. */
+export const TURN_ON_COMPUTER_USE_COMMAND_ID = 'workbench.action.chat.turnOnComputerUse';
 export { AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY } from '../../../../platform/chat/common/agentsWindowInvitation.js';
 export const OPEN_AGENTS_WINDOW_PRECONDITION = ContextKeyExpr.and(
 	ChatEntitlementContextKeys.Setup.hidden.negate(),
@@ -917,6 +915,5 @@ export const OPEN_AGENTS_WINDOW_PRECONDITION = ContextKeyExpr.and(
 
 export const ChatEditorTitleMaxLength = 30;
 
-export const CHAT_TERMINAL_OUTPUT_MAX_PREVIEW_LINES = 1000;
 export const CONTEXT_MODELS_EDITOR = new RawContextKey<boolean>('inModelsEditor', false);
 export const CONTEXT_MODELS_SEARCH_FOCUS = new RawContextKey<boolean>('inModelsSearch', false);

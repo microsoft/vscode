@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { URI } from '../../../../../../base/common/uri.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IQuotaSnapshot } from '../../../../../services/chat/common/chatEntitlementService.js';
-import { addRecentChatRequests, canShowPlanNudge, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, CUSTOMIZATION_HINT_SETTING_ID, CustomizationHintTreatment, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getAgentLimitState, getCustomizationFileKind, getCustomizationHintPresentation, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanCreditsAvailableFact, getPlanCreditsPhrase, getPlanCreditsSentence, getPlanFactMarkdown, getPlanFacts, getPlanFactText, getPlanListParts, getSeenPlanNudges, ICustomizationHintContext, IChatWelcomeContext, IPlanModelInfo, IPlanNudgeState, IPlanSuggestionsContext, IPlanSummary, parseAgentCommandLine, parseTerminalAgents, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowCustomizationHint, shouldShowPlanInChatWelcome, shouldShowPlanSuggestions } from '../../../common/planAwareness/chatPlanAwareness.js';
+import { addRecentChatRequests, canShowPlanNudge, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, CUSTOMIZATION_HINT_SETTING_ID, CustomizationHintTreatment, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getAgentLimitState, getCustomizationFileKind, getCustomizationHintPresentation, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanCreditsAvailableFact, getPlanCreditsPhrase, getPlanCreditsSentence, getPlanFactMarkdown, getPlanFacts, getPlanFactText, getPlanListParts, getSeenPlanNudges, ICustomizationHintContext, IChatWelcomeContext, IPlanModelInfo, IPlanNudgeState, IPlanSuggestionsContext, IPlanSummary, parseAgentCommandLine, parseTerminalAgents, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parsePlanSuggestionKinds, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowCustomizationHint, shouldShowPlanInChatWelcome, shouldShowPlanSuggestions } from '../../../common/planAwareness/chatPlanAwareness.js';
 
 suite('ChatPlanAwareness', () => {
 
@@ -68,6 +68,24 @@ suite('ChatPlanAwareness', () => {
 			flagships: { names: ['Claude Opus 5.5', 'GPT-6 Astra', 'Grok 4.7'], hasMore: true },
 			withGemini: ['Claude Opus 5.5', 'GPT-6 Astra', 'Gemini 4 Argon'],
 			onlyAuto: { names: [], hasMore: false },
+		});
+	});
+
+	test('retiring models and variants in parentheses do not stand for their family', () => {
+		const model = (name: string, category: string, outputCost: number, extra?: Partial<IPlanModelInfo>): IPlanModelInfo => ({ vendor: 'copilot', family: name, id: name, name, isUserSelectable: true, category, outputCost, ...extra });
+		const retiring: Partial<IPlanModelInfo> = { warningText: { model_pending_deprecation: 'Retiring soon.' } };
+		const fastMode = model('Claude Opus 4.8 (fast mode) (preview)', 'powerful', 5000);
+		assert.deepStrictEqual({
+			gemini: getFlagshipModels([model('Gemini 4 Argon', 'powerful', 1000, retiring), model('Gemini 4 Carbon', 'powerful', 1000)], 'copilot').names,
+			// A family with nothing but retiring models still names its most capable one
+			onlyRetiring: getFlagshipModels([model('Gemini 4 Hydrogen', 'versatile', 750, retiring), model('Gemini 4 Argon', 'powerful', 1000, retiring)], 'copilot').names,
+			claude: findModelOfFamily([fastMode, model('Claude Opus 5.5', 'powerful', 2000), model('Claude Fable 5.2', 'powerful', 4000)], 'Claude', 'copilot')?.name,
+			sameVersion: findModelOfFamily([fastMode, model('Claude Opus 4.8', 'powerful', 2500)], 'Claude', 'copilot')?.name,
+		}, {
+			gemini: ['Gemini 4 Carbon'],
+			onlyRetiring: ['Gemini 4 Argon'],
+			claude: 'Claude Fable 5.2',
+			sameVersion: 'Claude Opus 4.8',
 		});
 	});
 
@@ -168,12 +186,12 @@ suite('ChatPlanAwareness', () => {
 		});
 	});
 
-	test('plan in the empty Chat view: organization plans, two requests in the period and experiment triggers', () => {
+	test('plan in the empty Chat view: organization plans, three requests in the period and experiment triggers', () => {
 		const day = 24 * 60 * 60 * 1000;
 		const now = 100 * day;
 		const decide = (context: Partial<IChatWelcomeContext>) => {
 			const telemetryService = new TestExperimentTriggerTelemetryService();
-			const show = shouldShowPlanInChatWelcome({ enabled: true, paidByOrganization: true, recentChatRequests: [now - 22 * day, now - 30 * day], inactiveDays: undefined, now, ...context }, telemetryService);
+			const show = shouldShowPlanInChatWelcome({ enabled: true, paidByOrganization: true, recentChatRequests: [now - 15 * day, now - 30 * day], inactiveDays: undefined, now, ...context }, telemetryService);
 			return { show, triggers: telemetryService.triggers };
 		};
 		const enabledTrigger = `config.${CHAT_WELCOME_SETTING_ID}`;
@@ -181,18 +199,18 @@ suite('ChatPlanAwareness', () => {
 			treatmentArm: decide({}),
 			controlArm: decide({ enabled: false }),
 			individualPlan: decide({ paidByOrganization: false }),
-			oneRecentRequest: decide({ recentChatRequests: [now - day, now - 30 * day] }),
-			twoRecentRequests: decide({ recentChatRequests: [now - day, now - 20 * day] }),
-			twoRecentRequestsShorterTreatment: decide({ recentChatRequests: [now - day, now - 20 * day], inactiveDays: 14 }),
+			twoRecentRequests: decide({ recentChatRequests: [now - day, now - 2 * day, now - 15 * day] }),
+			threeRecentRequests: decide({ recentChatRequests: [now - day, now - 2 * day, now - 13 * day] }),
+			threeRecentRequestsShorterTreatment: decide({ recentChatRequests: [now - day, now - 2 * day, now - 13 * day], inactiveDays: 7 }),
 			neverUsed: decide({ recentChatRequests: [] }),
 			stillUnknown: decide({ recentChatRequests: undefined }),
 		}, {
 			treatmentArm: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
 			controlArm: { show: false, triggers: [enabledTrigger] },
 			individualPlan: { show: false, triggers: [] },
-			oneRecentRequest: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
-			twoRecentRequests: { show: false, triggers: [ChatWelcomeTreatment.InactiveDays] },
-			twoRecentRequestsShorterTreatment: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
+			twoRecentRequests: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
+			threeRecentRequests: { show: false, triggers: [ChatWelcomeTreatment.InactiveDays] },
+			threeRecentRequestsShorterTreatment: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
 			neverUsed: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
 			stillUnknown: { show: false, triggers: [ChatWelcomeTreatment.InactiveDays] },
 		});
@@ -220,6 +238,25 @@ suite('ChatPlanAwareness', () => {
 			neverUsed: { show: false, triggers: [trigger] },
 			recentRequest: { show: false, triggers: [] },
 			stillUnknown: { show: false, triggers: [] },
+		});
+	});
+
+	test('plan suggestions: each one is on unless its key turns it off', () => {
+		const parse = (value: unknown) => [...parsePlanSuggestionKinds(value)].sort();
+		assert.deepStrictEqual({
+			notSet: parse(undefined),
+			onlyAgentUsageLimit: parse({ agentUsageLimit: true, reviewChanges: false, searchFallback: false }),
+			missingKeys: parse({ reviewChanges: false }),
+			notABoolean: parse({ searchFallback: 'off' }),
+			notControlled: parse({ customizationFile: false, chatWelcome: false }),
+			invalid: parse(false),
+		}, {
+			notSet: [PlanNudgeId.AgentUsageLimit, PlanNudgeId.ReviewChanges, PlanNudgeId.SearchFallback],
+			onlyAgentUsageLimit: [PlanNudgeId.AgentUsageLimit],
+			missingKeys: [PlanNudgeId.AgentUsageLimit, PlanNudgeId.SearchFallback],
+			notABoolean: [PlanNudgeId.AgentUsageLimit, PlanNudgeId.ReviewChanges, PlanNudgeId.SearchFallback],
+			notControlled: [PlanNudgeId.AgentUsageLimit, PlanNudgeId.ReviewChanges, PlanNudgeId.SearchFallback],
+			invalid: [PlanNudgeId.AgentUsageLimit, PlanNudgeId.ReviewChanges, PlanNudgeId.SearchFallback],
 		});
 	});
 

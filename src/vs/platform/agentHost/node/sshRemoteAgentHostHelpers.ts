@@ -3,12 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { timeout } from '../../../base/common/async.js';
-import { CancellationToken } from '../../../base/common/cancellation.js';
-import { CancellationError } from '../../../base/common/errors.js';
+import { raceTimeout, timeout } from '../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { vArray, vObj, vString, vUnknown } from '../../../base/common/validation.js';
 import { TelemetryConfiguration } from '../../telemetry/common/telemetry.js';
 import { getAgentHostEndpointIdentityKey, IAgentHostEndpointMetadata, parseAgentHostEndpointRegistry } from '../common/agentHostEndpointRegistry.js';
+import { redactSecretsInText } from '../common/logRedaction.js';
+import { redactToken } from '../common/remoteAgentHostBootstrapProgress.js';
 export { redactToken } from '../common/remoteAgentHostBootstrapProgress.js';
 
 /**
@@ -96,6 +98,16 @@ export function getRemoteCLIInstallRoot(serverDataFolderName: string): string {
  */
 export function getRemoteCLIDataDir(serverDataFolderName: string): string {
 	return `${getRemoteCLIInstallRoot(serverDataFolderName)}/cli`;
+}
+
+/**
+ * The log file of the detached `code agent host` supervisor on the remote,
+ * e.g. `~/.vscode-server-insiders/cli/agent-host-insider.log`. Like the
+ * lockfile, it is anchored on `serverDataFolderName` regardless of
+ * `--cli-data-dir` (see `cli/src/state.rs::agent_host_log_file`).
+ */
+export function getRemoteAgentHostLogFile(serverDataFolderName: string, quality: string): string {
+	return `${getRemoteCLIDataDir(serverDataFolderName)}/agent-host-${validateShellToken(quality, 'quality')}.log`;
 }
 
 /**
@@ -372,12 +384,35 @@ export function buildAgentEndpointsCommand(cliBin: string, cliDataDir: string, u
  * selection path is still relying on. `--new-instance` guarantees a
  * genuinely new process/registry entry every time this command runs,
  * leaving all existing standalone/editor entries untouched.
+ *
+ * `clientForwarding` passes `--client-forwarding`, which only CLIs that
+ * {@link cliVersionSupportsClientForwarding} accept.
  */
-export function buildAgentHostSpawnCommand(cliBin: string, serverDataFolderName: string, userDataPath: string, telemetryLevel: TelemetryConfiguration, idleTimeoutSec = 300): string {
+export function buildAgentHostSpawnCommand(cliBin: string, serverDataFolderName: string, userDataPath: string, telemetryLevel: TelemetryConfiguration, options: { readonly idleTimeoutSec?: number; readonly clientForwarding?: boolean } = {}): string {
+	const idleTimeoutSec = options.idleTimeoutSec ?? 300;
 	if (!Number.isSafeInteger(idleTimeoutSec) || idleTimeoutSec <= 0) {
 		throw new Error(`Unsafe idle timeout value for shell interpolation: ${JSON.stringify(idleTimeoutSec)}`);
 	}
-	return `${buildAgentHostBaseCommand(cliBin, serverDataFolderName, telemetryLevel)} --new-instance --user-data-dir ${shellEscape(userDataPath)} --idle-timeout ${idleTimeoutSec}`;
+	return `${buildAgentHostBaseCommand(cliBin, serverDataFolderName, telemetryLevel)} --new-instance --user-data-dir ${shellEscape(userDataPath)} --idle-timeout ${idleTimeoutSec}${options.clientForwarding ? ' --client-forwarding' : ''}`;
+}
+
+/**
+ * Whether a CLI that prints `version` for `--version`, e.g.,
+ * `code-insiders 1.149.0 (commit <sha>)`, accepts `agent host --client-forwarding`:
+ * CLIs from 1.149 on and those built from sources, which print `dev`, do.
+ * Builds of an Insiders version share it, so this treats all 1.149 builds as
+ * supporting it.
+ */
+export function cliVersionSupportsClientForwarding(version: string): boolean {
+	const match = /^\S+ (?:(?<major>\d+)\.(?<minor>\d+)\.\d+|(?<dev>dev)) \(commit /.exec(version.trim());
+	if (!match?.groups) {
+		return false;
+	}
+	const { major, minor, dev } = match.groups;
+	if (dev) {
+		return true;
+	}
+	return Number(major) > 1 || (Number(major) === 1 && Number(minor) >= 149);
 }
 
 /**
@@ -507,9 +542,20 @@ export interface IWaitForNewEndpointOptions {
 	readonly token?: CancellationToken;
 	/** Called periodically while endpoint registration is still pending. */
 	readonly progress?: (elapsedMs: number) => void;
+	/**
+	 * The remote agent host log file (see {@link getRemoteAgentHostLogFile}),
+	 * whose last lines the timeout error includes: the registry cannot tell
+	 * why an agent host never registered, e.g. because its server download failed.
+	 */
+	readonly logFile?: string;
 }
 
 const DEFAULT_ENDPOINT_REGISTRATION_POLL_COUNT = 20;
+const AGENT_HOST_LOG_TAIL_LINES = 10;
+/** Keeps the end of the log tail visible in notifications, which show only the first 1000 characters of a message. */
+const AGENT_HOST_LOG_TAIL_MAX_LENGTH = 700;
+/** Bounds the best-effort log read, e.g. for an unavailable home directory mount, so that the timeout is still reported. */
+const AGENT_HOST_LOG_TAIL_TIMEOUT_MS = 5_000;
 const MAX_ENDPOINT_REGISTRATION_POLL_INTERVAL_MS = 5_000;
 const ENDPOINT_REGISTRATION_PROGRESS_INTERVAL_MS = 10_000;
 export const COLD_AGENT_HOST_REGISTRATION_TIMEOUT_MS = 300_000;
@@ -559,7 +605,9 @@ export async function waitForNewStandaloneEndpoint(
 			nextProgressReport = (Math.floor(elapsedMs / ENDPOINT_REGISTRATION_PROGRESS_INTERVAL_MS) + 1) * ENDPOINT_REGISTRATION_PROGRESS_INTERVAL_MS;
 		}
 		if (Date.now() >= deadline) {
-			throw new Error(`Timed out waiting for the newly spawned agent host to register itself after ${Date.now() - startTime}ms (deadline ${timeoutMs}ms)`);
+			const message = `Timed out waiting for the newly spawned agent host to register itself after ${Date.now() - startTime}ms (deadline ${timeoutMs}ms)`;
+			const logTail = options?.logFile ? await readRemoteLogTail(exec, options.logFile) : undefined;
+			throw new Error(logTail ? `${message}\nRemote agent host log (${options?.logFile}):\n${logTail}` : message);
 		}
 
 		const intervalMs = Math.min(
@@ -572,5 +620,70 @@ export async function waitForNewStandaloneEndpoint(
 		} else {
 			await timeout(intervalMs);
 		}
+	}
+}
+
+/** The redacted end of a remote log file, or `undefined` when it cannot be read in time or is empty. */
+async function readRemoteLogTail(exec: ISshExec, logFile: string): Promise<string | undefined> {
+	try {
+		// `logFile` is built from validated tokens and must stay unquoted for `~` to expand.
+		const result = await raceTimeout(exec(`tail -n ${AGENT_HOST_LOG_TAIL_LINES} ${logFile}`, { ignoreExitCode: true }), AGENT_HOST_LOG_TAIL_TIMEOUT_MS);
+		const tail = result?.stdout.trim();
+		if (!tail) {
+			return undefined;
+		}
+		// Redact before shortening, so that a cut cannot hide a secret's context from the redaction.
+		const redacted = redactSecretsInText(redactToken(tail));
+		return redacted.length > AGENT_HOST_LOG_TAIL_MAX_LENGTH ? `...${redacted.slice(-AGENT_HOST_LOG_TAIL_MAX_LENGTH)}` : redacted;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The command that starts an agent host, e.g., {@link buildAgentHostSpawnCommand}, exited with an error. */
+export class AgentHostStartError extends Error {
+	constructor(readonly code: number, readonly stderr: string) {
+		super(`The agent host start command failed (exit code ${code})${stderr.trim() ? `: ${stderr.trim()}` : ''}`);
+	}
+
+	/** Whether the CLI does not know `--client-forwarding`, as 1.149 builds from before it do not. */
+	get rejectsClientForwarding(): boolean {
+		return this.stderr.includes('unexpected argument \'--client-forwarding\'');
+	}
+}
+
+/**
+ * Like {@link waitForNewStandaloneEndpoint}, but stops waiting as soon as `start`, the command starting the agent
+ * host, fails: when it exits with an error, with an {@link AgentHostStartError}. The command may also end
+ * successfully before the agent host registers, once the CLI started it in the background.
+ */
+export async function waitForStartedStandaloneEndpoint(
+	start: ReturnType<ISshExec>,
+	exec: ISshExec,
+	cliBin: string,
+	cliDataDir: string,
+	userDataPath: string,
+	before: readonly IAgentHostEndpointMetadata[],
+	options?: IWaitForNewEndpointOptions,
+): Promise<IAgentHostEndpointMetadata> {
+	const waiting = new CancellationTokenSource(options?.token);
+	const failed = new Promise<never>((_resolve, reject) => {
+		void start.then(({ code, stderr }) => {
+			if (code !== 0) {
+				reject(new AgentHostStartError(code, stderr));
+			}
+		}, error => {
+			if (!isCancellationError(error)) {
+				reject(error);
+			}
+		});
+	});
+	try {
+		return await Promise.race([
+			waitForNewStandaloneEndpoint(exec, cliBin, cliDataDir, userDataPath, before, { ...options, token: waiting.token }),
+			failed,
+		]);
+	} finally {
+		waiting.dispose(true);
 	}
 }

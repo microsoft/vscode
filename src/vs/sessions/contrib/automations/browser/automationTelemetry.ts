@@ -20,6 +20,15 @@ export function logAutomationViewShown(telemetryService: ITelemetryService): voi
 	telemetryService.publicLog2<AutomationViewShownEvent, AutomationViewShownClassification>('automation.viewShown', { surface: 'agentsWindow' });
 }
 
+export function logAutomationSwitchedToPreviousView(telemetryService: ITelemetryService): void {
+	type AutomationSwitchedToPreviousViewClassification = {
+		owner: 'eli-w-king';
+		comment: 'Tracks when someone leaves the Automations modal for the cards and history view with Switch to Previous View.';
+	};
+
+	telemetryService.publicLog2<{}, AutomationSwitchedToPreviousViewClassification>('automation.switchedToPreviousView');
+}
+
 
 type AutomationDialogOperation = 'create' | 'update';
 type AutomationDialogOutcome = 'saved' | 'cancelled' | 'validationFailed' | 'captureFailed' | 'persistenceFailed';
@@ -102,26 +111,4 @@ export async function withAutomationDialogPersistenceTelemetry<T>(
 		});
 		throw error;
 	}
-}
-
-export type AutomationConfigureOutcome = 'created' | 'updated' | 'blocked' | 'failed';
-
-type AutomationConfigureOutcomeEvent = {
-	operation: AutomationDialogOperation | 'unknown';
-	outcome: AutomationConfigureOutcome;
-};
-
-type AutomationConfigureOutcomeClassification = {
-	operation: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether configureAutomation attempted a create, update, or could not parse the operation.' };
-	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether configureAutomation created, updated, was blocked before persistence, or failed unexpectedly.' };
-	owner: 'ulugbekna';
-	comment: 'Tracks configureAutomation outcomes without collecting arguments, definition content, model IDs, paths, or Automation identifiers.';
-};
-
-export function logAutomationConfigureOutcome(
-	telemetryService: ITelemetryService,
-	operation: AutomationConfigureOutcomeEvent['operation'],
-	outcome: AutomationConfigureOutcome,
-): void {
-	telemetryService.publicLog2<AutomationConfigureOutcomeEvent, AutomationConfigureOutcomeClassification>('automation.configureOutcome', { operation, outcome });
 }

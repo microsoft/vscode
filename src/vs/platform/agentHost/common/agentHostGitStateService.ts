@@ -8,6 +8,7 @@ import { createDecorator } from '../../instantiation/common/instantiation.js';
 import type { RequestErrorKind } from '../../github/common/types.js';
 import { ISessionGitHubState, ISessionGitState, SessionSummaryMeta } from './state/sessionState.js';
 import type { IAgentHostCredentialSource } from './agentHostCredentials.js';
+import type { BaseBranch } from './agentHostGitService.js';
 
 export const META_GIT_STATE = 'agentHost.git';
 /** Git state of each normalized working-directory scope in the containing session. */
@@ -77,11 +78,14 @@ export interface IAgentHostGitStateService {
 	 * A read takes the key's primary working directory when it starts, or, for a subagent session without a working
 	 * directory of its own, its parent session's. A read whose key moved to another directory before it finished
 	 * publishes nothing.
-	 * @param sessionKey The key of the session or chat for which to refresh the git state.
+	 *
+	 * The changeset owner of a folder-only scope that has its own Agent Merge (a folder of the session other than its
+	 * first, or a repository found in one) refreshes through its session, whose read records that folder's state.
+	 * @param sessionKey The key of the session, chat or folder-only changeset owner for which to refresh the git state.
 	 */
 	refreshSessionGitState(sessionKey: string, source?: IAgentHostCredentialSource, options?: IRefreshSessionGitStateOptions): Promise<void>;
 
-	/** Returns the latest live or restored Git state for a session or folder-scoped chat. */
+	/** Returns the latest live or restored Git state for a session, folder-scoped chat or folder-only changeset owner. */
 	readonly getSessionGitState?: (sessionKey: string) => ISessionGitState | undefined;
 
 	/** Merges the branch identity known when an isolated worktree materializes into session metadata. */
@@ -89,6 +93,12 @@ export interface IAgentHostGitStateService {
 
 	/** Publishes and persists Git state for a chat's destination before its workspace changes. */
 	setFolderGitState(sessionKey: string, workingDirectories: readonly string[], gitState: ISessionGitState | undefined): Promise<void>;
+
+	/**
+	 * Publishes and persists a base branch just recorded for a session or chat in its Git state, so it shows before the
+	 * next read of the checkout updates what the base determines, such as the commits ahead of it.
+	 */
+	setSessionBaseBranch?(sessionKey: string, baseBranch: BaseBranch): Promise<void>;
 
 	/**
 	 * Resolves the base branch of a session exactly as recorded (e.g. `refs/remotes/origin/main`), preferring the
@@ -118,16 +128,18 @@ export interface IAgentHostGitStateService {
 	 * folder changeset owner URI resolves to.
 	 * @param sessionKey The session, chat channel or folder changeset owner URI whose folder's GitHub state to set.
 	 * @param state The GitHub state to set.
+	 * @param options.requirePersisted Rejects unless the state was written to the session's persisted state, which
+	 * otherwise only logs a failed write.
 	 */
-	setSessionGitHubState(sessionKey: string, state: ISessionGitHubState): Promise<void>;
+	setSessionGitHubState(sessionKey: string, state: ISessionGitHubState, options?: { readonly requirePersisted?: boolean }): Promise<void>;
 
 	/** Records a successful direct merge and its resulting target-branch HEAD. */
 	recordSessionMerge(sessionKey: string, commit: string): Promise<void>;
 
 	/**
 	 * Refresh git state (see {@link refreshSessionGitState}), then reconcile the actionable GitHub pull request for
-	 * the current branch.
-	 * @param sessionKey The key of the session or chat for which to check the GitHub pull request.
+	 * the current branch. For a folder-only changeset owner, that is the pull request of the folder's own branch.
+	 * @param sessionKey The key of the session, chat or folder-only changeset owner for which to check the GitHub pull request.
 	 * @returns Why looking up the pull request failed, if it did.
 	 */
 	attachSessionGitHubPullRequest(sessionKey: string, source?: IAgentHostCredentialSource): Promise<IPullRequestLookupFailure | void>;

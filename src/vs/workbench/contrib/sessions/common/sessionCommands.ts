@@ -15,6 +15,9 @@ import { localize } from '../../../../nls.js';
 /** Toggles the side pane (editor area and auxiliary bar). Registered in `baseSessionLayoutController.ts`. */
 export const TOGGLE_SIDE_PANEL_COMMAND_ID = 'workbench.action.agentToggleSidePanel';
 
+/** Opens the session's Desktop tab. Registered in `sessionDesktop.contribution.ts`. */
+export const OPEN_SESSION_DESKTOP_COMMAND_ID = 'workbench.action.agentSessions.openDesktop';
+
 /** Unarchives a session. Registered in `sessionsViewActions.ts`. */
 export const UNARCHIVE_SESSION_COMMAND_ID = 'sessionsViewPane.unarchiveSession';
 
@@ -73,6 +76,8 @@ export {
 
 /** Closes a chat tab. Registered in `sessionsActions.ts`. */
 export const CLOSE_CHAT_COMMAND_ID = 'sessions.chatCompositeBar.closeChat';
+/** Closes the other chat tabs of a tab's strip. Registered in `sessionsActions.ts`. */
+export const CLOSE_OTHER_CHATS_COMMAND_ID = 'sessions.chatCompositeBar.closeOtherChats';
 export const CLOSE_SESSION_COMMAND_ID = 'sessions.chatCompositeBar.close';
 /** Closes a chat of the chat part of an editor window. Registered in `agentsChatPartActions.ts`. */
 export const AGENTS_CHAT_PART_CLOSE_CHAT_COMMAND_ID = 'workbench.action.agentsView.closeChat';
@@ -89,11 +94,29 @@ export const COPY_AGENT_HOST_CHAT_LINK_COMMAND_ID = 'sessions.copyAgentHostChatL
 export const FOCUS_ACTIVE_SESSION_COMMAND_ID = 'sessions.focusActiveSession';
 
 export const ARRANGE_SESSIONS_COMMAND_ID = 'sessions.arrangeSessions';
+/** Gives the session panes, and the chat groups of each, equal sizes without changing their arrangement. */
+export const EVEN_SESSION_SIZES_COMMAND_ID = 'sessions.evenSessionSizes';
+/** Maximizes the focused session pane in the grid, or restores its size. */
+export const TOGGLE_MAXIMIZE_SESSION_COMMAND_ID = 'sessions.chatCompositeBar.toggleMaximize';
 export const SESSION_GRID_FOCUS_COMMANDS = {
 	left: 'sessions.focusSessionLeft',
 	right: 'sessions.focusSessionRight',
 	up: 'sessions.focusSessionAbove',
 	down: 'sessions.focusSessionBelow',
+} as const;
+/** Swap the focused session pane with the pane next to it, keeping the grid's shape. */
+export const SESSION_GRID_MOVE_COMMANDS = {
+	left: 'sessions.moveSessionLeft',
+	right: 'sessions.moveSessionRight',
+	up: 'sessions.moveSessionUp',
+	down: 'sessions.moveSessionDown',
+} as const;
+/** Dock the focused session pane beside the pane next to it, changing the grid's shape. */
+export const SESSION_GRID_DOCK_COMMANDS = {
+	left: 'sessions.dockSessionLeft',
+	right: 'sessions.dockSessionRight',
+	up: 'sessions.dockSessionUp',
+	down: 'sessions.dockSessionDown',
 } as const;
 
 export const FOCUS_NEW_SESSION_WORKSPACE_PICKER_COMMAND_ID = 'sessions.focusNewSessionWorkspacePicker';
@@ -102,8 +125,12 @@ export const OPEN_REMOTES_EDITOR_COMMAND_ID = 'sessions.openRemotes';
 export function getManageRemoteEnvironmentsDescription(): string {
 	return localize('manageRemoteEnvironmentsDescription', "Add, connect, and manage remote environments");
 }
+/** Connects the remote behind an agent host sessions provider, given the provider's id. Resolves to whether it found that remote. */
+export const CONNECT_REMOTE_COMMAND_ID = 'sessions.connectRemote';
 /** Turns this computer's remote connections on or off from the Agents window. */
 export const TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID = 'sessions.tunnelHost.toggleSharingFromAgents';
+/** Asks to share this computer as a GitHub environment and resolves to whether it is shared afterwards. */
+export const SHARE_THIS_COMPUTER_COMMAND_ID = 'sessions.shareThisComputerAsGitHubEnvironment';
 
 export const FOCUS_NEW_SESSION_ENVIRONMENT_PICKER_COMMAND_ID = 'sessions.focusNewSessionEnvironmentPicker';
 

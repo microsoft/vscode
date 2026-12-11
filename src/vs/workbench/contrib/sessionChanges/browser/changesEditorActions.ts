@@ -28,10 +28,11 @@ import { ContextKeyExpr, ContextKeyExpression, IContextKeyService, RawContextKey
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { DIFF_VIEW_MODE_INLINE_TEMPORARY, SET_DIFF_VIEW_MODE_AUTOMATIC, SET_DIFF_VIEW_MODE_INLINE, SET_DIFF_VIEW_MODE_SIDE_BY_SIDE, TOGGLE_DIFF_SIDE_BY_SIDE } from '../../../browser/parts/editor/diffEditorCommands.js';
-import { ActiveEditorContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext, TextCompareEditorActiveContext } from '../../../common/contextkeys.js';
+import { ActiveEditorContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext, TextCompareEditorActiveContext } from '../../../common/contextkeys.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IEditorCommandsContext, IEditorPane, isEditorCommandsContext } from '../../../common/editor.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
+import { ISessionHostService } from '../../../services/sessions/browser/sessionHost.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IDiffEditorOptionsService, SESSIONS_DIFF_EDITOR_WORD_WRAP_SETTING, SessionsDiffViewModeContext, SessionsWordWrap } from '../../../services/editor/common/diffEditorOptionsService.js';
 import { IChat, ISession, ISessionChangeset, ISessionChangesetOperation, ISessionFileChange, SessionChangesetOperationScope, SessionChangesetOperationStatus, SessionStatus, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../services/sessions/common/session.js';
@@ -43,7 +44,7 @@ import { MultiDiffEditorFileListAvailableContext, MultiDiffEditorFileListEnabled
 import { Menus } from '../../sessions/browser/menus.js';
 import { resolveSessionCommandTarget } from '../../sessions/browser/sessionCommandTarget.js';
 import { getChangesOfSession, IChangesSessionObservables, IChangesViewService } from '../../sessions/common/changesViewService.js';
-import { DesktopDiffEditorInputActiveContext, DesktopLayoutContext, SessionChangesEditorDrawsHeaderContext, SessionIsCreatedContext } from '../../sessions/common/contextkeys.js';
+import { DesktopDiffEditorInputActiveContext, DesktopLayoutContext, SessionChangesEditorDrawsHeaderContext } from '../../sessions/common/contextkeys.js';
 import { findChangesEditorFileChange, getChangesEditorFileResource } from './changesEditorLabels.js';
 import { SessionChangesFileResourceContext } from './changesMultiDiffSourceResolver.js';
 import { getChangesFileUri, isChangesFileResource } from './changesViewRenderer.js';
@@ -509,7 +510,7 @@ class OpenChangedFileAction extends Action2 {
 		if (!session) {
 			return;
 		}
-		const changes = scope?.changes ?? getChangesOfSession(changesViewService, mainWindowChangesOwner(accessor), session, target.chat);
+		const changes = scope?.changes ?? getChangesOfSession(changesViewService, mainWindowChangesOwner(accessor.get(ISessionHostService)), session, target.chat);
 		// From a chat window's Changes editor, in its group, not by focus; in the main window, as ever.
 		const group = editor instanceof SessionChangesEditor && !accessor.get(IEditorGroupsService).mainPart.groups.includes(editor.group) ? editor.group : undefined;
 		await accessor.get(IEditorService).openEditor({
@@ -665,7 +666,7 @@ function isChangesetOperationBusy(operation: ISessionChangesetOperation): boolea
  * of its uncommitted changes (except Sync and Checkout), and for an existing session the Commit operation of the
  * changeset selected in its Changes view; the title bar's button bar omits Commit, so that it always lives here.
  */
-export function getChangesetOperations(session: ISession | undefined, chat: IChat | undefined, changes: Pick<IChangesSessionObservables, 'changesetObs' | 'changesetOperationsObs'>, reader: IReader | undefined): IChangesetOperations {
+export function getChangesetOperations(session: ISession | undefined, chat: IChat | undefined, changes: Pick<IChangesSessionObservables, 'changesetObs' | 'changesetOperationsObs'> & Partial<Pick<IChangesSessionObservables, 'operationsChangesetObs'>>, reader: IReader | undefined): IChangesetOperations {
 	const entries: IChangesetOperationEntry[] = [];
 	const changeset = changes.changesetObs.read(reader);
 	for (const operation of changeset?.operations.read(reader) ?? []) {
@@ -689,7 +690,8 @@ export function getChangesetOperations(session: ISession | undefined, chat: ICha
 			.filter(operation => operation.scopes.includes(SessionChangesetOperationScope.Changeset)) ?? [];
 		hasUncommittedChanges = (session.workspace.read(reader)?.folders[0]?.gitRepository?.uncommittedChanges ?? 0) > 0;
 	} else {
-		titleChangeset = changeset;
+		// Of one repository shown on its own, its own changeset
+		titleChangeset = changes.operationsChangesetObs?.read(reader) ?? changeset;
 		operations = titleChangeset
 			? changes.changesetOperationsObs.read(reader)
 				.filter(operation => operation.id === AGENT_HOST_COMMIT_CHANGESET_OPERATION_ID)
@@ -711,45 +713,42 @@ function listHas(key: RawContextKey<string[]>, entry: string): ContextKeyExpress
 	return ContextKeyExpr.regex(key.key, new RegExp(`(^|,)${escapeRegExpCharacters(entry)}(,|$)`));
 }
 
-/** The Changes of the Changes editor whose file toolbar or title an action is invoked from, else those of the main window's session. */
-function getInvokingChangesScope(accessor: ServicesAccessor, args: readonly unknown[]): { readonly session: ISession | undefined; readonly chat: IChat | undefined; readonly changes: Pick<IChangesSessionObservables, 'changesObs' | 'changesetObs' | 'changesetOperationsObs'> } {
-	const fileContext = args[1] as Partial<IChangesEditorFileActionContext> | undefined;
-	const editorContext = args.find(isEditorCommandsContext);
-	const editor = fileContext?.editor instanceof SessionChangesEditor
-		? fileContext.editor
-		: editorContext ? accessor.get(IEditorGroupsService).getGroup(editorContext.groupId)?.activeEditorPane : undefined;
-	if (editor instanceof SessionChangesEditor) {
-		return { session: editor.changesScope.session.get(), chat: editor.changesScope.chat.get(), changes: editor.changesScope.changes };
+/** An action on the Changes of the Changes editor whose file toolbar or title it is invoked from, else on those of the main window's session. */
+abstract class InvokingChangesScopeAction extends Action2 {
+
+	/** The Changes the action is invoked on, from its command arguments and the services its `run` resolves. */
+	protected getInvokingChangesScope(args: readonly unknown[], editorGroupsService: IEditorGroupsService, changesViewService: IChangesViewService, sessionHostService: ISessionHostService): { readonly session: ISession | undefined; readonly chat: IChat | undefined; readonly changes: Pick<IChangesSessionObservables, 'changesObs' | 'changesetObs' | 'changesetOperationsObs' | 'operationsChangesetObs'> } {
+		const fileContext = args[1] as Partial<IChangesEditorFileActionContext> | undefined;
+		const editorContext = args.find(isEditorCommandsContext);
+		const editor = fileContext?.editor instanceof SessionChangesEditor
+			? fileContext.editor
+			: editorContext ? editorGroupsService.getGroup(editorContext.groupId)?.activeEditorPane : undefined;
+		if (editor instanceof SessionChangesEditor) {
+			return { session: editor.changesScope.session.get(), chat: editor.changesScope.chat.get(), changes: editor.changesScope.changes };
+		}
+		const owner = mainWindowChangesOwner(sessionHostService);
+		return {
+			session: owner.session,
+			chat: owner.chat,
+			changes: {
+				changesObs: changesViewService.activeSessionChangesObs,
+				changesetObs: changesViewService.activeSessionChangesetObs,
+				changesetOperationsObs: changesViewService.activeSessionChangesetOperationsObs,
+				operationsChangesetObs: changesViewService.activeSessionOperationsChangesetObs,
+			},
+		};
 	}
-	const changesViewService = accessor.get(IChangesViewService);
-	const owner = mainWindowChangesOwner(accessor);
-	return {
-		session: owner.session,
-		chat: owner.chat,
-		changes: {
-			changesObs: changesViewService.activeSessionChangesObs,
-			changesetObs: changesViewService.activeSessionChangesetObs,
-			changesetOperationsObs: changesViewService.activeSessionChangesetOperationsObs,
-		},
-	};
 }
 
 const CHANGESET_OPERATION_ACTION_PREFIX = 'workbench.contrib.sessions.changesetOperation.';
 const CHANGES_HEADER_CHANGESET_OPERATION_ACTION_PREFIX = 'workbench.contrib.sessions.changesHeaderChangesetOperation.';
 const CHANGES_HEADER_COMMIT_ACTION_ID = `${CHANGES_HEADER_CHANGESET_OPERATION_ACTION_PREFIX}${AGENT_HOST_COMMIT_CHANGESET_OPERATION_ID}`;
 
-/**
- * Whether the desktop main window shows the Commit of a new session's uncommitted changes in the header row of its
- * Changes editor, beside the changeset picker, instead of in its tab row. That row stays visible above the docked
- * Details, also while the editor content is hidden.
- */
-const commitInEditorHeader = ContextKeyExpr.and(DesktopLayoutContext, IsAuxiliaryWindowContext.toNegated(), SessionIsCreatedContext.negate())!;
-
 function registerChangesetOperationAction({ key, kind, operation, order }: IChangesetOperationEntry): IDisposable {
 	const shown = listHas(SessionChangesetOperationsContext, key);
 	const precondition = listHas(SessionEnabledChangesetOperationsContext, key);
 	if (kind === 'resource') {
-		return registerAction2(class extends Action2 {
+		return registerAction2(class extends InvokingChangesScopeAction {
 			constructor() {
 				super({
 					id: `${CHANGESET_OPERATION_ACTION_PREFIX}${operation.id}`,
@@ -778,7 +777,7 @@ function registerChangesetOperationAction({ key, kind, operation, order }: IChan
 				if (!URI.isUri(resource)) {
 					return;
 				}
-				const { changes } = getInvokingChangesScope(accessor, args);
+				const { changes } = this.getInvokingChangesScope(args, accessor.get(IEditorGroupsService), accessor.get(IChangesViewService), accessor.get(ISessionHostService));
 				const change = changes.changesObs.get().find(candidate => isChangesFileResource(candidate, resource));
 				if (change) {
 					await changes.changesetObs.get()?.invokeOperation(operation.id, { kind: 'resource', resource: getChangesFileUri(change) });
@@ -787,7 +786,7 @@ function registerChangesetOperationAction({ key, kind, operation, order }: IChan
 		});
 	}
 	const shownInChangesEditor = ContextKeyExpr.and(ActiveEditorContext.isEqualTo(SessionChangesEditor.ID), shown);
-	return registerAction2(class extends Action2 {
+	return registerAction2(class extends InvokingChangesScopeAction {
 		constructor() {
 			super({
 				id: `${CHANGES_HEADER_CHANGESET_OPERATION_ACTION_PREFIX}${operation.id}`,
@@ -796,16 +795,17 @@ function registerChangesetOperationAction({ key, kind, operation, order }: IChan
 				icon: operation.icon,
 				precondition,
 				f1: false,
+				// The desktop Agents window shows Commit in the header row of the Changes editor, beside the changeset picker.
 				menu: operation.id === AGENT_HOST_COMMIT_CHANGESET_OPERATION_ID ? [{
 					id: Menus.SessionsEditorTitle,
 					group: 'navigation',
 					order,
-					when: ContextKeyExpr.and(shownInChangesEditor, commitInEditorHeader.negate()),
+					when: ContextKeyExpr.and(shownInChangesEditor, DesktopLayoutContext.negate()),
 				}, {
 					id: Menus.SessionsEditorHeaderSecondary,
 					group: 'navigation',
 					order,
-					when: ContextKeyExpr.and(shownInChangesEditor, commitInEditorHeader),
+					when: ContextKeyExpr.and(shownInChangesEditor, DesktopLayoutContext),
 				}] : {
 					id: Menus.SessionsEditorTitle,
 					group: 'navigation',
@@ -816,7 +816,7 @@ function registerChangesetOperationAction({ key, kind, operation, order }: IChan
 		}
 
 		async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
-			const { session, chat, changes } = getInvokingChangesScope(accessor, args);
+			const { session, chat, changes } = this.getInvokingChangesScope(args, accessor.get(IEditorGroupsService), accessor.get(IChangesViewService), accessor.get(ISessionHostService));
 			await getChangesetOperations(session, chat, changes, undefined).titleChangeset?.invokeOperation(operation.id);
 		}
 	});
@@ -870,7 +870,15 @@ export function bindChangesetOperations(source: Pick<ISessionActionContextKeysSo
 	});
 }
 
-registerSessionActionContextKeyBinder((_accessor, source, contextKeyService) => bindChangesetOperations(source, contextKeyService));
+/** Registers the actions of the changeset operations the bound session's Changes offer. */
+class ChangesetOperationActions extends Disposable {
+	constructor(source: ISessionActionContextKeysSource, contextKeyService: IContextKeyService) {
+		super();
+		this._register(bindChangesetOperations(source, contextKeyService));
+	}
+}
+
+registerSessionActionContextKeyBinder(ChangesetOperationActions);
 
 class CommitActionViewItem extends MenuEntryActionViewItem {
 
@@ -892,8 +900,8 @@ class CommitActionViewItem extends MenuEntryActionViewItem {
 }
 
 /**
- * Renders the Commit operation with its label in the title of the Changes editor, in every window, and in the header
- * row of the desktop main window's Changes editor that shows it on the new session page.
+ * Renders the Commit operation with its label in the header row of the Changes editor of the desktop Agents window, and
+ * in its title elsewhere.
  */
 export class ChangesHeaderChangesetOperationsActionContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.sessions.changesHeaderChangesetOperationsAction';
@@ -955,7 +963,7 @@ export class ChangesetReviewAction extends Action2 {
 		if (!session) {
 			return;
 		}
-		const changes = scope?.changes ?? getChangesOfSession(changesViewService, mainWindowChangesOwner(accessor), session, target.chat);
+		const changes = scope?.changes ?? getChangesOfSession(changesViewService, mainWindowChangesOwner(accessor.get(ISessionHostService)), session, target.chat);
 		if (changes.changesetObs.get()?.capabilities?.review !== true) {
 			return;
 		}

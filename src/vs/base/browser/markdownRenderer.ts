@@ -25,7 +25,7 @@ import { StandardKeyboardEvent } from './keyboardEvent.js';
 import { StandardMouseEvent } from './mouseEvent.js';
 import { renderIcon, renderLabelWithIcons } from './ui/iconLabel/iconLabels.js';
 
-export type MarkdownActionHandler = (linkContent: string, mdStr: IMarkdownString) => void;
+export type MarkdownActionHandler = (linkContent: string, mdStr: IMarkdownString, event?: StandardMouseEvent | StandardKeyboardEvent) => void;
 
 /**
  * Options for the rendering of markdown with {@link renderMarkdown}.
@@ -321,6 +321,11 @@ export function renderMarkdown(markdown: IMarkdownString, options: MarkdownRende
 			}
 			activateLink(markdown, options, mouseEvent);
 		};
+		disposables.add(DOM.addDisposableListener(outElement, 'mousedown', (e) => {
+			if (e.button === 1 && e.target instanceof Element && e.target.closest('a[data-href]')) {
+				e.preventDefault();
+			}
+		}));
 		disposables.add(DOM.addDisposableListener(outElement, 'click', clickCb));
 		disposables.add(DOM.addDisposableListener(outElement, 'auxclick', clickCb));
 
@@ -590,7 +595,7 @@ function activateLink(mdStr: IMarkdownString, options: MarkdownRenderOptions, ev
 			if (mdStr.baseUri) {
 				href = resolveWithBaseUri(URI.from(mdStr.baseUri), href);
 			}
-			options.actionHandler?.(href, mdStr);
+			options.actionHandler?.(href, mdStr, event);
 		}
 	} catch (err) {
 		onUnexpectedError(err);

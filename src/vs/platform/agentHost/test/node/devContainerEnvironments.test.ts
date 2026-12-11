@@ -16,6 +16,7 @@ import { NullLogService } from '../../../log/common/log.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { IRequestService } from '../../../request/common/request.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
+import type { DevContainerEngine } from '../../common/devContainerAgentHost.js';
 import { devContainerEnvironmentImage, devContainerEnvironmentUri, findDevContainerEnvironment, parseDevContainerEnvironmentWorkspaceFolder } from '../../common/devContainerEnvironments.js';
 import { DevContainerAgentHostMainService } from '../../node/devContainerAgentHostService.js';
 import { devContainerEnvironmentLabel, devContainerVolumeLabel, hasDevContainerEnvironmentVolume, prepareDevContainerEnvironment, readDevContainerEnvironmentTestConfiguration, removeDevContainerEnvironment } from '../../node/devContainerEnvironments.js';
@@ -84,6 +85,20 @@ suite('Dev Container environments', () => {
 			prepared: { containerId: 'container', remoteWorkspaceFolder: workspace, cliArgs: ['--override-config', join(cacheDirectory, 'devcontainer.json'), ...idLabels.split(' ')] },
 			config: { image: devContainerEnvironmentImage, workspaceFolder: workspace, workspaceMount: `type=volume,source=${volumeName},target=/workspaces`, updateRemoteUserUID: false },
 		});
+	});
+
+	test('leaves out the shared server cache volume for an engine whose volumes only one running container can mount', async () => {
+		const upArgs: string[][] = [];
+		await prepareDevContainerEnvironment({ environmentId, image: devContainerEnvironmentImage }, cacheDirectory, {
+			onContainerStarted: () => { },
+			docker: async args => ({ stdout: args[1] === 'inspect' ? JSON.stringify({ [devContainerEnvironmentLabel]: environmentId }) : args[1] === 'ls' && args.includes('--filter') ? volumeName : '', stderr: '', code: 0 }),
+			devcontainer: async args => {
+				upArgs.push([...args]);
+				return { stdout: JSON.stringify({ outcome: 'success', containerId: 'container', remoteUser: 'vscode', remoteWorkspaceFolder: `/workspaces/${volumeName}` }), stderr: '', code: 0 };
+			},
+			shareServerCache: false,
+		});
+		assert.deepStrictEqual(upArgs.map(args => args.filter(arg => arg.includes('target=/vscode'))), [[]]);
 	});
 
 	test('names a new volume after the volumes that other owners and environments created at the same time took', async () => {
@@ -217,6 +232,9 @@ suite('Dev Container environments', () => {
 		const configuration = new TestConfigurationService({});
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const host = store.add(new class extends DevContainerAgentHostMainService {
+			protected override async _resolveEngineExecutable(engine: DevContainerEngine) {
+				return engine === 'docker' ? 'docker' : undefined;
+			}
 			protected override async _runDocker(args: readonly string[]) {
 				calls.push(args.join(' '));
 				const stdout = args[0] === 'ps' ? 'first\nsecond\n'
@@ -302,6 +320,9 @@ suite('Dev Container environments', () => {
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		let dockerAvailable = false;
 		const host = store.add(new class extends DevContainerAgentHostMainService {
+			protected override async _resolveEngineExecutable(engine: DevContainerEngine) {
+				return engine === 'docker' ? 'docker' : undefined;
+			}
 			protected override async _runDocker(args: readonly string[]) {
 				if (!dockerAvailable) {
 					return { stdout: '', stderr: 'Cannot connect to the Docker daemon', code: 1 };
