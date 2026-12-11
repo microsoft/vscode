@@ -38,7 +38,7 @@ suite('ChatPlanAwareness', () => {
 	});
 
 	test('models only include pickable Copilot models, naming the most capable of each family', () => {
-		const model = (name: string, category?: string, outputCost?: number, extra?: Partial<IPlanModelInfo>): IPlanModelInfo => ({ vendor: 'copilot', family: name, id: name, name, isUserSelectable: true, category, outputCost, ...extra });
+		const model = (name: string, category?: string, outputCost?: number, extra?: Partial<IPlanModelInfo>): IPlanModelInfo => ({ vendor: 'copilot', family: name, id: name.toLowerCase().replace(/ /g, '-'), name, isUserSelectable: true, category, outputCost, ...extra });
 		const models = [
 			model('GPT-6 Luna', 'lightweight', 50),
 			model('GPT-6 Astra', 'powerful', 5000),
@@ -53,6 +53,9 @@ suite('ChatPlanAwareness', () => {
 			model('Grok 4.6', 'versatile', 600),
 			model('Grok 4.7', 'versatile', 600),
 			model('Gemini 4 Carbon', 'powerful', 1000, { vendor: 'ollama' }),
+			// Models the user brought never show, nor are their ids logged, even when they are more capable
+			model('Claude Opus 6', 'powerful', 9000, { isBYOK: true }),
+			model('Gemini 5 Ultra', 'powerful', 9000, { byokModelIdentifier: 'gemini-5-ultra' }),
 			model('Auto', undefined, undefined, { id: 'auto', family: 'claude-haiku-5.5' }),
 		];
 		assert.deepStrictEqual({
@@ -65,9 +68,9 @@ suite('ChatPlanAwareness', () => {
 		}, {
 			families: ['Claude', 'GPT', 'Grok'],
 			claude: 'Claude Opus 5.5',
-			flagships: { names: ['Claude Opus 5.5', 'GPT-6 Astra', 'Grok 4.7'], hasMore: true },
+			flagships: { names: ['Claude Opus 5.5', 'GPT-6 Astra', 'Grok 4.7'], ids: ['claude-opus-5.5', 'gpt-6-astra', 'grok-4.7'], hasMore: true },
 			withGemini: ['Claude Opus 5.5', 'GPT-6 Astra', 'Gemini 4 Argon'],
-			onlyAuto: { names: [], hasMore: false },
+			onlyAuto: { names: [], ids: [], hasMore: false },
 		});
 	});
 
@@ -97,10 +100,11 @@ suite('ChatPlanAwareness', () => {
 			credits: { kind: 'remaining', remaining: 10000, resetDate: new Date(Date.UTC(2026, 11, 1)), unit: 'credits' },
 			modelFamilies: ['Claude', 'GPT', 'Gemini'],
 			models: ['Claude Opus 5.5', 'GPT-6 Astra', 'Gemini 4 Argon'],
+			modelIds: ['claude-opus-5.5', 'gpt-6-astra', 'gemini-4-argon'],
 			hasMoreModels: true,
 			harnesses: ['Claude', 'Codex'],
 		};
-		const individual: IPlanSummary = { ...plan, planName: 'Copilot Pro', paidByOrganization: false, organization: undefined, credits: undefined, models: ['Claude Opus 5.5'], hasMoreModels: false, harnesses: [] };
+		const individual: IPlanSummary = { ...plan, planName: 'Copilot Pro', paidByOrganization: false, organization: undefined, credits: undefined, models: ['Claude Opus 5.5'], modelIds: ['claude-opus-5.5'], hasMoreModels: false, harnesses: [] };
 		assert.deepStrictEqual({
 			facts: getPlanFacts(plan, 'en').map(getPlanFactMarkdown),
 			individual: getPlanFacts(individual, 'en').map(getPlanFactText),
@@ -224,6 +228,7 @@ suite('ChatPlanAwareness', () => {
 			credits: { kind: 'remaining', remaining: 10000, resetDate: undefined, unit: 'credits' },
 			modelFamilies: ['Claude'],
 			models: ['Claude Opus 5.5'],
+			modelIds: ['claude-opus-5.5'],
 			hasMoreModels: false,
 			harnesses: [],
 		};

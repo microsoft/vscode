@@ -106,6 +106,11 @@ export interface IPlanSummary {
 	readonly modelFamilies: readonly string[];
 	/** The most capable model the user can pick in each family, by display name. */
 	readonly models: readonly string[];
+	/**
+	 * The ids of {@link models}, in the same order, for telemetry. They are only
+	 * models of the Copilot endpoint, never models the user brought.
+	 */
+	readonly modelIds: readonly string[];
 	/** Whether the user can pick more models than {@link models} names. */
 	readonly hasMoreModels: boolean;
 	/** Agent harnesses that run with the plan, for example `Claude` or `Codex`. */
@@ -301,20 +306,23 @@ export function findModelOfFamily<T extends IPlanModelInfo>(models: readonly T[]
 
 /**
  * The most capable model of each well-known family that the user can pick, by
- * display name, so that the plan can name the models it includes. Like
+ * display name and id, so that the plan can name the models it includes. Like
  * {@link getModelFamilies}, it only names models the organization allows, so a
- * family that the organization disables makes room for the next one.
+ * family that the organization disables makes room for the next one. It never
+ * names models the user brought, so their ids can be logged.
  */
-export function getFlagshipModels(models: readonly IPlanModelInfo[], copilotVendor: string, max = 3): { readonly names: string[]; readonly hasMore: boolean } {
+export function getFlagshipModels(models: readonly IPlanModelInfo[], copilotVendor: string, max = 3): { readonly names: string[]; readonly ids: string[]; readonly hasMore: boolean } {
 	const pickable = models.filter(model => isPickableCopilotModel(model, copilotVendor));
 	const names: string[] = [];
+	const ids: string[] = [];
 	for (const family of MODEL_FAMILIES) {
 		const best = getMostCapableModel(pickable.filter(model => family.pattern.test(`${model.family} ${model.id} ${model.name}`)));
 		if (best && names.length < max) {
 			names.push(best.name);
+			ids.push(best.id);
 		}
 	}
-	return { names, hasMore: pickable.length > names.length };
+	return { names, ids, hasMore: pickable.length > names.length };
 }
 
 /**
