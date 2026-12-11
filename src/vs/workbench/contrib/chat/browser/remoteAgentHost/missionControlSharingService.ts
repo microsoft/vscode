@@ -227,7 +227,8 @@ export class MissionControlSharingService extends Disposable implements IMission
 
 	async setEnabled(enabled: boolean, options?: { readonly nextToDevTunnel?: boolean }): Promise<void> {
 		const nextToDevTunnel = enabled && !!options?.nextToDevTunnel && !this._usesMissionControl();
-		if (enabled && !this._canShare(nextToDevTunnel || this._usesMissionControl())) {
+		if (enabled && (!this._canShare(nextToDevTunnel || this._usesMissionControl())
+			|| isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy.get()))) {
 			throw new GitHubEnvironmentSharingError(localize('missionControlSharing.unavailable', "GitHub environment sharing is unavailable."), 'unavailable');
 		}
 		this._setNextToDevTunnel(nextToDevTunnel);
@@ -282,8 +283,7 @@ export class MissionControlSharingService extends Disposable implements IMission
 
 	private _canShare(sharesThisComputer = this._sharesThisComputer()): boolean {
 		return !!this._agentHost.configureMissionControl && sharesThisComputer
-			&& this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) && !this._entitlement.sentiment.hidden
-			&& !isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy.get());
+			&& this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) && !this._entitlement.sentiment.hidden;
 	}
 
 	private _usesMissionControl(): boolean {

@@ -905,6 +905,24 @@ suite('Mission Control sharing service', () => {
 		assert.deepStrictEqual({ state: sharing.state.get(), calls }, { state: 'disabled', calls: [] });
 	}));
 
+	test('stops connecting when the host denies sharing during authentication', () => runWithFakedTimers({}, async () => {
+		const authenticating = new DeferredPromise<void>();
+		const sessions = new DeferredPromise<readonly AuthenticationSession[]>();
+		const { calls, hostPolicy, sharing } = fixture({
+			getSessions: async () => {
+				void authenticating.complete();
+				return sessions.p;
+			},
+		});
+		const enabling = sharing.setEnabled(true);
+		await authenticating.p;
+		hostPolicy.set('requireSSOUnsatisfied', undefined);
+		await timeout(0);
+		await sessions.complete([session]);
+		await enabling;
+		assert.deepStrictEqual({ state: sharing.state.get(), calls }, { state: 'disabled', calls: [] });
+	}));
+
 	test('does not restore sharing in another window before explicit enablement succeeds', () => runWithFakedTimers({}, async () => {
 		const sessions = new DeferredPromise<readonly AuthenticationSession[]>();
 		const first = fixture({ getSessions: () => sessions.p });
