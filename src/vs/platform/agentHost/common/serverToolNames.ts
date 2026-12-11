@@ -80,5 +80,5 @@ export function isPresentWorkTool(toolName: string): boolean {
 
 /** Name of the tool that offers the user to hand the chat off to another agent with a new prompt. */
 export const enum HandoffServerToolName {
-	Handoff = 'handoff',
+	Handoff = 'request_agent_handoff',
 }

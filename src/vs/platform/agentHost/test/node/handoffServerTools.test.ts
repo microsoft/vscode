@@ -126,9 +126,9 @@ suite('Handoff tool', () => {
 		const staleResult = await run(handoffs);
 		const disabledAgain = advertised();
 		assert.deepStrictEqual({ off, on, staleResult, disabledAgain, questions, ...handoff() }, {
-			off: { definitions: [], session: [], result: 'Error: Server tool "handoff" is disabled.' },
+			off: { definitions: [], session: [], result: 'Error: Server tool "request_agent_handoff" is disabled.' },
 			on: { definitions: [toolName], session: [toolName] },
-			staleResult: 'Error: Server tool "handoff" is disabled.',
+			staleResult: 'Error: Server tool "request_agent_handoff" is disabled.',
 			disabledAgain: { definitions: [], session: [] },
 			questions: [],
 			draftAgent: undefined,
@@ -333,7 +333,7 @@ suite('Handoff tool', () => {
 			run({ handoffs: [{ ...handoffs.handoffs[0], model: '  ' }] }),
 			run({ ...handoffs, extra: true }),
 		]);
-		assert.deepStrictEqual(results.map(result => result.startsWith('Error: handoff takes')), [true, true, true, true]);
+		assert.deepStrictEqual(results.map(result => result.startsWith('Error: request_agent_handoff takes')), [true, true, true, true]);
 	});
 
 	test('does not offer a handoff when the user cannot be asked', async () => {

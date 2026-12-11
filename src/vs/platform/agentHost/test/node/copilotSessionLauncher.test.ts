@@ -4679,7 +4679,7 @@ suite('CopilotSessionLauncher resume config', () => {
 		assert.deepStrictEqual(results, [
 			{ hasHandoffInstructions: false, tools: ['read_file'] },
 			{ hasHandoffInstructions: false, tools: ['read_file'] },
-			{ hasHandoffInstructions: true, tools: ['read_file', 'handoff'] },
+			{ hasHandoffInstructions: true, tools: ['read_file', 'request_agent_handoff'] },
 		]);
 	});
 
