@@ -587,6 +587,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				return;
 			}
 			this._decorationResolver.inlineBoxes = this._editorView.supportsInlineBoxes === true;
+			this._decorationResolver.inlineBlocks = this._editorView.supportsInlineBlocks === true;
 
 			// The renderer is ready; the planner still holds its initial full-reload
 			// state, so the first present sizes the mirror and sends the lines it paints.
@@ -1040,9 +1041,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 
 	/**
 	 * Inline boxes for a line's width-only injected text and for its inline
-	 * decorations' backgrounds and padding. The DOM draws an inline class on
-	 * each span it splits the text into, so each token in a styled run gets
-	 * its own box, padding and corners.
+	 * decorations' backgrounds and padding, and the margins of inline-blocks.
+	 * The DOM draws an inline class on each span it splits the text into, so
+	 * each token in a styled run gets its own box, padding and corners.
 	 */
 	private _buildInlineBoxes(tokens: readonly TokenInput[], textStyle: ILineTextStyle): InlineBoxInput[] {
 		const boxes: InlineBoxInput[] = textStyle.gaps.map(gap => ({ startColumn: gap.column, endColumn: gap.column, width: gap.width }));
@@ -1052,9 +1053,17 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			while (run < runs.length && runs[run].end <= token.startColumn) {
 				run++;
 			}
-			const box = runs[run]?.style.box;
-			if (box && runs[run].start <= token.startColumn && token.startColumn < token.endColumn) {
-				boxes.push({ startColumn: token.startColumn, endColumn: token.endColumn, ...box });
+			const style = runs[run]?.style;
+			if (style?.box && runs[run].start <= token.startColumn && token.startColumn < token.endColumn) {
+				// An inline-block's margins are space outside its box.
+				const [marginLeft, marginRight] = style.margins ?? [0, 0];
+				if (marginLeft > 0) {
+					boxes.push({ startColumn: token.startColumn, endColumn: token.startColumn, width: marginLeft });
+				}
+				boxes.push({ startColumn: token.startColumn, endColumn: token.endColumn, ...style.box });
+				if (marginRight > 0) {
+					boxes.push({ startColumn: token.endColumn, endColumn: token.endColumn, width: marginRight });
+				}
 			}
 		}
 		return boxes;
@@ -1144,7 +1153,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		for (const segment of LineDecorationsNormalizer.normalize(lineData.content, decorations)) {
 			const style = this._decorationResolver.resolveInlineStyle(segment.className);
 			if (style) {
-				runs.push({ start: segment.startOffset, end: segment.endOffset + 1, style });
+				const end = segment.endOffset + 1;
+				// A fixed-size inline-block, such as a color swatch, around text
+				// that draws nothing.
+				const block = style.block && /^\s+$/.test(lineData.content.substring(segment.startOffset, end)) ? style.block : undefined;
+				runs.push({ start: segment.startOffset, end, style: block ?? style });
 			}
 		}
 		return { runs, gaps };
