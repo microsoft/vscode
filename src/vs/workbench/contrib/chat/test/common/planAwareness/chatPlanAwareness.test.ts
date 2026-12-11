@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { URI } from '../../../../../../base/common/uri.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IQuotaSnapshot } from '../../../../../services/chat/common/chatEntitlementService.js';
-import { addRecentChatRequests, canShowPlanNudge, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, CUSTOMIZATION_HINT_SETTING_ID, CustomizationHintTreatment, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getAgentLimitState, getCustomizationFileKind, getCustomizationHintPresentation, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanCreditsAvailableFact, getPlanCreditsPhrase, getPlanCreditsSentence, getPlanFactMarkdown, getPlanFacts, getPlanFactText, getPlanListParts, getSeenPlanNudges, ICustomizationHintContext, IChatWelcomeContext, IPlanModelInfo, IPlanNudgeState, IPlanSuggestionsContext, IPlanSummary, parseAgentCommandLine, parseTerminalAgents, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parsePlanSuggestionKinds, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowCustomizationHint, shouldShowPlanInChatWelcome, shouldShowPlanSuggestions } from '../../../common/planAwareness/chatPlanAwareness.js';
+import { addRecentChatRequests, canShowPlanNudge, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, CUSTOMIZATION_HINT_SETTING_ID, CustomizationHintTreatment, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getAgentLimitState, getCustomizationFileKind, getChatWelcomePresentation, getCustomizationHintPresentation, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanCreditsAvailableFact, getPlanCreditsPhrase, getPlanCreditsSentence, getPlanFactMarkdown, getPlanFacts, getPlanFactText, getPlanListParts, getPlanOrganization, getSeenPlanNudges, ICustomizationHintContext, IChatWelcomeContext, IChatWelcomeTextTreatments, IPlanModelInfo, IPlanNudgeState, IPlanSuggestionsContext, IPlanSummary, parseAgentCommandLine, parseTerminalAgents, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parsePlanSuggestionKinds, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowCustomizationHint, shouldShowPlanInChatWelcome, shouldShowPlanSuggestions } from '../../../common/planAwareness/chatPlanAwareness.js';
 
 suite('ChatPlanAwareness', () => {
 
@@ -213,6 +213,78 @@ suite('ChatPlanAwareness', () => {
 			threeRecentRequestsShorterTreatment: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
 			neverUsed: { show: true, triggers: [enabledTrigger, ChatWelcomeTreatment.InactiveDays] },
 			stillUnknown: { show: false, triggers: [ChatWelcomeTreatment.InactiveDays] },
+		});
+	});
+
+	test('plan in the empty Chat view: text treatments and the organization they name', () => {
+		const plan: IPlanSummary = {
+			planName: 'Copilot Enterprise',
+			paidByOrganization: true,
+			organization: 'contoso',
+			credits: { kind: 'remaining', remaining: 10000, resetDate: undefined, unit: 'credits' },
+			modelFamilies: ['Claude'],
+			models: ['Claude Opus 5.5'],
+			hasMoreModels: false,
+			harnesses: [],
+		};
+		const covered: IPlanSummary = { ...plan, credits: { kind: 'organizationCovered' } };
+		const individual: IPlanSummary = { ...plan, planName: 'Copilot Pro', paidByOrganization: false, organization: undefined };
+		const present = (summary: IPlanSummary, treatments: Partial<IChatWelcomeTextTreatments>, organizationName?: string) => {
+			const telemetryService = new TestExperimentTriggerTelemetryService();
+			const presentation = getChatWelcomePresentation(summary, 'en', { title: undefined, credits: undefined, organizationCovered: undefined, ...treatments }, `Included in your ${summary.planName} plan`, organizationName, telemetryService);
+			return { title: presentation.title, facts: presentation.facts.map(getPlanFactMarkdown), namesOrganization: presentation.namesOrganization, triggers: telemetryService.triggers };
+		};
+		const credits = (template: unknown, summary = plan) => present(summary, { credits: template }, 'Contoso').facts[0];
+		const creditsTriggers = [ChatWelcomeTreatment.Title, ChatWelcomeTreatment.CreditsText];
+		assert.deepStrictEqual({
+			// Only exactly one organization is named
+			organizations: [undefined, [], ['contoso'], ['contoso', 'fabrikam']].map(getPlanOrganization),
+			defaults: present(plan, {}, 'Contoso'),
+			defaultsCovered: present(covered, {}),
+			availableToYou: credits('{credits} available to you'),
+			fromYourOrganization: credits('{credits} from your organization'),
+			fromOrganization: credits('{credits} available to you from {organization}'),
+			// Not one organization, or its name is not known yet
+			fromUnnamedOrganization: credits('{credits} available to you from {organization}', { ...plan, organization: undefined }),
+			fromOrganizationNameUnknown: present(plan, { credits: '{credits} available to you from {organization}' }).facts[0],
+			treatments: present(covered, { title: 'Your {plan} seat from {organization}', organizationCovered: '{organization} covers your {plan} usage' }, 'Contoso'),
+			invalid: ['', '   ', 42, 'Available to you', '{credits} for {user}', `{credits} ${'available to you '.repeat(8)}`].map(template => credits(template)),
+			invalidCovered: ['{credits} from {organization}', 'Covered by your organization'].map(template => present(covered, { organizationCovered: template }).facts[0]),
+			individual: present(individual, { title: 'From {organization}', credits: '{credits} from {organization}' }),
+		}, {
+			organizations: [undefined, undefined, 'contoso', undefined],
+			defaults: {
+				title: 'Included in your Copilot Enterprise plan',
+				facts: ['**10,000 AI credits** available, paid by your organization', '**Claude Opus 5.5** models'],
+				namesOrganization: false,
+				triggers: creditsTriggers,
+			},
+			defaultsCovered: {
+				title: 'Included in your Copilot Enterprise plan',
+				facts: ['Copilot usage is **paid by your organization**', '**Claude Opus 5.5** models'],
+				namesOrganization: false,
+				triggers: [ChatWelcomeTreatment.Title, ChatWelcomeTreatment.OrganizationCoveredText],
+			},
+			availableToYou: '**10,000 AI credits** available to you',
+			fromYourOrganization: '**10,000 AI credits** from your organization',
+			fromOrganization: '**10,000 AI credits** available to you from Contoso',
+			fromUnnamedOrganization: '**10,000 AI credits** available to you from your organization',
+			fromOrganizationNameUnknown: '**10,000 AI credits** available to you from your organization',
+			treatments: {
+				title: 'Your Copilot Enterprise seat from Contoso',
+				facts: ['**Contoso** covers your Copilot Enterprise usage', '**Claude Opus 5.5** models'],
+				namesOrganization: true,
+				triggers: [ChatWelcomeTreatment.Title, ChatWelcomeTreatment.OrganizationCoveredText],
+			},
+			invalid: Array(6).fill('**10,000 AI credits** available, paid by your organization'),
+			invalidCovered: Array(2).fill('Copilot usage is **paid by your organization**'),
+			// The organization does not pay for an individual plan, so treatments do not apply
+			individual: {
+				title: 'Included in your Copilot Pro plan',
+				facts: ['**10,000 AI credits** available in your Copilot Pro plan', '**Claude Opus 5.5** models'],
+				namesOrganization: false,
+				triggers: [],
+			},
 		});
 	});
 

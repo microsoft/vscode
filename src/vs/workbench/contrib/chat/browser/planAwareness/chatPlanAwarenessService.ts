@@ -30,7 +30,7 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { convertLegacyChatSessionTiming, IChatDetail, IChatService } from '../../common/chatService/chatService.js';
 import { ChatModeKind } from '../../common/constants.js';
 import { COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../common/languageModels.js';
-import { addRecentChatRequests, canShowPlanNudge, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanFacts, getSeenPlanNudges, IPlanFact, IPlanNudgeState, IPlanSummary, isPlanNudgeBudgetUsed, isPlanSuggestionsTarget, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parsePlanSuggestionKinds, parseRecentChatRequests, PLAN_SUGGESTION_IDS, PLAN_SUGGESTION_KINDS_SETTING_ID, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowPlanSuggestions } from '../../common/planAwareness/chatPlanAwareness.js';
+import { addRecentChatRequests, canShowPlanNudge, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanFacts, getPlanOrganization, getSeenPlanNudges, IPlanFact, IPlanNudgeState, IPlanSummary, isPlanNudgeBudgetUsed, isPlanSuggestionsTarget, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parsePlanSuggestionKinds, parseRecentChatRequests, PLAN_SUGGESTION_IDS, PLAN_SUGGESTION_KINDS_SETTING_ID, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowPlanSuggestions } from '../../common/planAwareness/chatPlanAwareness.js';
 import { ACTION_ID_NEW_CHAT, CHAT_OPEN_ACTION_ID, IChatViewOpenOptions } from '../actions/chatActions.js';
 import { AgentSessionProviders, AgentSessionTarget } from '../agentSessions/agentSessions.js';
 import { SessionTypeAvailability } from '../agentSessions/sessionTypeAvailability.js';
@@ -414,7 +414,7 @@ export class ChatPlanAwarenessService extends Disposable implements IChatPlanAwa
 			return {
 				planName: getChatPlanName(entitlement),
 				paidByOrganization: isOrganizationPlan,
-				organization: isOrganizationPlan ? chatEntitlementService.organisations?.[0] : undefined,
+				organization: isOrganizationPlan ? getPlanOrganization(chatEntitlementService.organisations) : undefined,
 				credits: getPlanCredits(quotas.premiumChat, quotas.usageBasedBilling, quotas.resetDate),
 				modelFamilies: getModelFamilies(models, COPILOT_VENDOR_ID),
 				models: flagships.names,
