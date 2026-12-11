@@ -542,6 +542,13 @@ export interface ICommonNativeHostService {
 	quit(): Promise<void>;
 	exit(code: number): Promise<void>;
 
+	// Telemetry
+	/**
+	 * Tells the main process the experiment assignment context this window puts on its
+	 * telemetry, so that main-process events about the window carry the same one.
+	 */
+	setWindowAssignmentContext(assignmentContext: string | undefined): Promise<void>;
+
 	// Development
 	openDevTools(options?: Partial<OpenDevToolsOptions> & INativeHostOptions): Promise<void>;
 	toggleDevTools(options?: INativeHostOptions): Promise<void>;

@@ -7,6 +7,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
+import type { IAgentModelRouterDecisionMatch, ModelRouterDecisionAction, ModelRouterDecisionReason } from '../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
 import { IEditorOptions, IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.js';
@@ -60,6 +61,30 @@ export class ModelRoutersEditorInput extends EditorInput implements IModalEditor
 		return null;
 	}
 }
+
+export const EDIT_DECISION_MODEL_ROUTER_COMMAND_ID = 'workbench.action.chat.editDecisionModelRouter';
+export const TUNE_DECISION_MODEL_ROUTER_COMMAND_ID = 'workbench.action.chat.tuneDecisionModelRouter';
+
+/** A routing decision: its router, what the router did with the message and why, which the decision's buttons act on. */
+export interface IModelRouterDecisionTarget {
+	/** The router's id as a language model, in the provider of the chat the decision was made in. */
+	readonly model: string;
+	readonly action: ModelRouterDecisionAction;
+	readonly reason: ModelRouterDecisionReason;
+	/** The route the turn ran on, as the decision names it: its name, or its model's id when it has none. */
+	readonly route: string;
+	/** The routes that matched the message best on its own, best first, when any matched. */
+	readonly matches?: readonly IAgentModelRouterDecisionMatch[];
+	/** The message the decision was about. */
+	readonly text: string;
+}
+
+/** What came of opening a router in the editor. */
+export type ModelRouterOpenResult =
+	| { readonly kind: 'form' }
+	/** The router opened as its file, which the form can't change or can't read. */
+	| { readonly kind: 'file' }
+	| { readonly kind: 'blocked'; readonly reason: string };
 
 /** Whether this window has an editor for model routers, which only a window that has routers registers. */
 export function hasModelRoutersEditor(): boolean {

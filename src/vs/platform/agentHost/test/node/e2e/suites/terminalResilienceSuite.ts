@@ -9,6 +9,7 @@ import { createRequire } from 'module';
 import { tmpdir } from 'os';
 import { retry } from '../../../../../../base/common/async.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../../base/common/network.js';
 import { join } from '../../../../../../base/common/path.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
@@ -55,7 +56,7 @@ export function defineTerminalResilienceTests(context: IAgentHostE2ETestContext)
 			for (let i = 0; i < count; i++) {
 				const workspace = createTestDirectory(join(tmpdir(), 'ahp-terminal-resilience-'));
 				context.tempDirs.push(workspace);
-				const uri = URI.from({ scheme: 'agenthost-terminal', authority: 'e2e', path: `/${generateUuid()}` }).toString();
+				const uri = URI.from({ scheme: Schemas.agentHostTerminal, authority: 'e2e', path: `/${generateUuid()}` }).toString();
 				await context.client.call('createTerminal', {
 					channel: uri,
 					claim: { kind: TerminalClaimKind.Client, clientId },

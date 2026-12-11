@@ -32,7 +32,7 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { IInstantiationService, ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
-import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
+import { IOpenerService, OPEN_LINKS_IN_MODAL_ON_MIDDLE_CLICK_SETTING } from '../../../../../../platform/opener/common/opener.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { FolderThemeIcon, IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { fillEditorsDragData } from '../../../../../browser/dnd.js';
@@ -71,7 +71,7 @@ type InlineAnchorWidgetMetadata = {
 };
 
 export interface IRenderFileWidgetsOptions {
-	readonly openResource?: (resource: URI, editorOptions: ITextEditorOptions, openToSide?: boolean) => Promise<boolean>;
+	readonly openResource?: (resource: URI, editorOptions: ITextEditorOptions, openToSide?: boolean, openInModal?: boolean) => Promise<boolean>;
 	/** When provided, only render links carrying one of these metadata types. */
 	readonly linkTypes?: readonly string[];
 
@@ -314,8 +314,11 @@ export class InlineAnchorWidget extends Disposable {
 		}
 
 		// Click handler to open with custom editor association from chat.editorAssociations setting
-		this._register(dom.addDisposableListener(element, 'click', async (e) => {
+		const handleActivate = async (e: MouseEvent) => {
 			dom.EventHelper.stop(e, true);
+
+			const openInModal = e.button === 1 && this.configurationService.getValue<boolean>(OPEN_LINKS_IN_MODAL_ON_MIDDLE_CLICK_SETTING);
+			const openToSide = !openInModal && e.altKey;
 
 			const editorOverride = this.metadata?.vscodeLinkType === 'markdown-preview'
 				? 'vscode.markdown.preview.editor'
@@ -327,7 +330,7 @@ export class InlineAnchorWidget extends Disposable {
 
 			let opened = false;
 			const open = async () => {
-				if (this.options?.openResource && await this.options.openResource(location.uri, editorOptions, e.altKey)) {
+				if (this.options?.openResource && await this.options.openResource(location.uri, editorOptions, openToSide, openInModal)) {
 					opened = true;
 					return;
 				}
@@ -343,7 +346,8 @@ export class InlineAnchorWidget extends Disposable {
 				opened = await this.openerService.open(location.uri, {
 					fromUserGesture: true,
 					editorOptions,
-					...(e.altKey ? { openToSide: true } : undefined),
+					...(openToSide ? { openToSide: true } : undefined),
+					...(openInModal ? { openInModal: true } : undefined),
 				});
 			};
 
@@ -354,6 +358,17 @@ export class InlineAnchorWidget extends Disposable {
 			}
 			if (opened) {
 				this.chatPetService.unlockAchievement(ChatPetAchievementIds.ChatReferenceOpened);
+			}
+		};
+		this._register(dom.addDisposableListener(element, 'mousedown', (e) => {
+			if (e.button === 1) {
+				e.preventDefault();
+			}
+		}));
+		this._register(dom.addDisposableListener(element, 'click', handleActivate));
+		this._register(dom.addDisposableListener(element, 'auxclick', (e) => {
+			if (e.button === 1) {
+				void handleActivate(e);
 			}
 		}));
 

@@ -15,7 +15,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { FileService } from '../../../files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { CopilotModelRouterCatalog, describeSkippedModelRoutes, findModelRouter, modelRouterFileModelId, RegisteredModelRouterSource, UserModelRouterSource, type IModelRouterFile, type IModelRouterSource } from '../../node/copilot/copilotModelRouterCatalog.js';
+import { UserModelRouterSource, type IModelRouterFile, type IModelRouterSource } from '../../common/modelRouterFiles.js';
+import { CopilotModelRouterCatalog, describeSkippedModelRoutes, findModelRouter, modelRouterFileModelId, RegisteredModelRouterSource } from '../../node/copilot/copilotModelRouterCatalog.js';
 
 const router = (description: string) => `version: 1\ndescription: ${description}\nroutes:\n  - model: a\n    when: A.\n  - model: b\n    when: B.\n`;
 
@@ -42,9 +43,9 @@ suite('CopilotModelRouterCatalog', () => {
 		await write(copilotFolder, 'notes.yaml', router('Not a router file.'));
 		const source = store.add(new UserModelRouterSource([agentsFolder, copilotFolder], home, fileService, new NullLogService()));
 		const files = await source.read(CancellationToken.None);
-		assert.deepStrictEqual(files.map(file => [file.name, file.router?.description, file.diagnostics.length > 0]), [
-			['daily', 'From agents.', false],
-			['broken', undefined, true],
+		assert.deepStrictEqual(files.map(file => [file.name, file.router?.description, file.diagnostics.length > 0, file.content]), [
+			['daily', 'From agents.', false, router('From agents.')],
+			['broken', undefined, true, 'version: 2\n'],
 		]);
 	});
 

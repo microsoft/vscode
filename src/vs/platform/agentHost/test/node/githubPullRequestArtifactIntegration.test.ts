@@ -30,7 +30,6 @@ import { IPullRequestResources } from '../../../github/common/pullRequestResourc
 import { NullLogService } from '../../../log/common/log.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
-import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { AgentHostGitHubArtifactIgnoredChecksConfigKey, platformSessionSchema } from '../../common/agentHostSchema.js';
 import { arePullRequestArtifactChecksReady, gitHubPullRequestArtifactIntegrationId, gitHubPullRequestArtifactWorkspaceSettingsKey } from '../../common/githubPullRequestArtifact.js';
@@ -46,13 +45,30 @@ import { AgentHostArtifactEventService } from '../../node/artifactIntegrations/a
 import { GitHubPullRequestArtifactIntegration, getPullRequestGroupPresentation } from '../../node/artifactIntegrations/githubPullRequestArtifactIntegration.js';
 import { createPullRequestArtifactSnapshot } from '../common/githubPullRequestArtifactTestUtils.js';
 import { createTestGitHubService } from './testGitHubService.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
+
+/** Records the log lines of pull request artifacts and their runs, with generated IDs replaced so that tests can compare them. */
+class PullRequestLogService extends NullLogService {
+	readonly lines: string[] = [];
+	override info(message: string): void {
+		this.record(message);
+	}
+	override warn(message: string): void {
+		this.record(message);
+	}
+	private record(message: string): void {
+		if (message.startsWith('[GitHubPullRequestArtifact]') || message.startsWith('[ArtifactIntegrations]')) {
+			this.lines.push(message.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<id>'));
+		}
+	}
+}
 
 async function fixture(store: DisposableStore, initial = createPullRequestArtifactSnapshot(), options: { credentialError?: GitHubRequestError; acquireError?: 'match' | 'createResource'; missingSponsor?: boolean; enterpriseUri?: string; storage?: IArtifactIntegrationStorage } = {}) {
 	const session = 'copilot:/pull-request-artifact';
 	const chat = buildDefaultChatUri(session);
 	const directory = URI.file('/workspace').toString();
 	const artifact: ArtifactRecord = { id: 'pr', label: 'PR', resource: `${options.enterpriseUri ?? 'https://github.com'}/octo/repo/pull/42`, isArtifact: true, origin: { chat } };
-	const logService = store.add(new NullLogService());
+	const logService = store.add(new PullRequestLogService());
 	const stateManager = store.add(new AgentHostStateManager(logService));
 	stateManager.createSession({ resource: session, defaultChat: chat, provider: 'copilot', title: 'Artifacts', status: SessionStatus.Idle, createdAt: '2026-01-01', modifiedAt: '2026-01-01', workingDirectories: [directory] });
 	stateManager.setSessionConfig(session, { schema: platformSessionSchema.toProtocol(), values: {} });
@@ -89,7 +105,7 @@ async function fixture(store: DisposableStore, initial = createPullRequestArtifa
 	const mutations: string[] = [];
 	const prompts: ArtifactPromptRequest[] = [];
 	const checkoutRequests: string[] = [];
-	const git = new class extends mock<IAgentHostGitService>() {
+	const git = new class extends TestAgentHostGitService {
 		override async getRepositoryRoot(root: URI): Promise<URI> {
 			checkoutRequests.push(root.toString());
 			await checkoutHook?.();
@@ -1068,6 +1084,60 @@ suite('GitHub pull request artifact integration', () => {
 			recorded: 0,
 			notices: [['status', '\\#42: octocat removed it from the merge queue. It is not added to the queue again automatically until it changes.', f.chat]],
 		});
+	}));
+
+	test('logs how automatic merging adds a pull request to its merge queue, and why it does not add it again after a removal', () => run(async store => {
+		const ready = removedFromQueue(undefined);
+		const f = await fixture(store, ready);
+		await f.model.configure(gitHubPullRequestArtifactIntegrationId, 0, { merge: 'always' });
+		await timeout(1_000);
+		await f.service.whenIdle();
+		f.snapshot.set({ ...ready, mergeability: { ...ready.mergeability, complete: false, value: { ...ready.mergeability.value!, mergeable: 'UNKNOWN', mergeQueueEntryId: 'MQE1', mergeQueueEntryState: 'AWAITING_CHECKS', mergeQueuePosition: 2 } } }, undefined);
+		await timeout(1_000);
+		const removed = removedFromQueue({ id: 'R1', reason: 'manual', removedAt: '2026-11-17T07:09:23Z', removedBy: 'octocat' });
+		f.snapshot.set(removed, undefined);
+		await timeout(1_000);
+		await f.service.whenIdle();
+		// GitHub keeps refusing the checks, which never loaded.
+		const failing = { ...removed, checks: { status: 'error' as const, complete: false, error: { kind: 'server' as const, statusCode: 502, message: 'Bad gateway' } } };
+		f.snapshot.set(failing, undefined);
+		await timeout(1_000);
+		// Each poll makes the fragments stale while they are read again and, like the pull request resource, clears an error
+		// until the read fails again. Neither may log the same state and decisions again.
+		f.onRefresh(async () => {
+			f.snapshot.set({ ...failing, core: { ...failing.core, status: 'stale' }, mergeability: { ...failing.mergeability, status: 'loading' }, checks: { status: 'loading', complete: false } }, undefined);
+			await timeout(10);
+			f.snapshot.set(failing, undefined);
+		});
+		await timeout(125_000);
+		await f.service.whenIdle();
+		const resource = '[GitHubPullRequestArtifact] octo/repo#42:';
+		const binding = `${resource.slice(0, -1)} in copilot:/pull-request-artifact:`;
+		const state = (mergeability: string) => `open head=head base=main@base ${mergeability} checks=passed requiredChecksUnknown unresolvedThreads=0 (feedback 0)`;
+		const mergeable = 'mergeable=MERGEABLE mergeState=CLEAN review=none canMerge=true queueRequired=true autoMerge=false';
+		const removal = 'manual, at 2026-11-17T07:09:23Z, by octocat, event R1';
+		assert.deepStrictEqual(f.logService.lines, [
+			`${resource} ${state(mergeable)}`,
+			`${binding} Bound with checkpoint null`,
+			`${binding} Automation configuration revision 1: merge=always`,
+			`${binding} Automation: merge: requested run <id> for head head`,
+			'[ArtifactIntegrations] github.pullRequest merge run <id> (automation): queued -> preparing',
+			`${binding} merge run <id> (automation): prepared at head head`,
+			'[ArtifactIntegrations] github.pullRequest merge run <id> (automation): preparing -> running, dispatched',
+			`${binding} merge run <id> (automation): GitHub merge preparation: ${state(mergeable)}`,
+			`${binding} merge run <id> (automation): adding head head to the merge queue`,
+			`${binding} merge run <id> (automation): GitHub queued it (entry queue)`,
+			'[ArtifactIntegrations] github.pullRequest merge run <id> (automation): running -> completed, dispatched: Pull request added to the merge queue.',
+			`${binding} Automation: merge: run <id> already completed after dispatch for this state`,
+			`${resource} ${state('mergeable=UNKNOWN mergeState=CLEAN review=none canMerge=true queueRequired=true autoMerge=false queue={AWAITING_CHECKS at position 2, entry MQE1}')}`,
+			`${binding} Entered the merge queue at head head (entry MQE1, AWAITING_CHECKS)`,
+			`${binding} Automation: merge: already in the merge queue (AWAITING_CHECKS)`,
+			`${resource} ${state(`${mergeable} lastRemoval={${removal}}`)}`,
+			`${binding} Removed from the merge queue: ${removal}`,
+			`${binding} Automation: merge: not adding it to the merge queue again after its removal (${removal})`,
+			`${resource} open head=head base=main@base ${mergeable} lastRemoval={${removal}} checks=error unresolvedThreads=0 (feedback 0) errors=[checks: server 502 Bad gateway]`,
+			`${binding} Automation: merge: required checks are not ready`,
+		]);
 	}));
 
 	test('offers adding a ready pull request to a required merge queue, then shows its queue entry instead of an action', () => run(async store => {

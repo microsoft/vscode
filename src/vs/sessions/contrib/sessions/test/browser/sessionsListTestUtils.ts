@@ -16,16 +16,21 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/common/assignmentService.js';
+import { AppearanceCustomizationSettings } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IVoicePlaybackService } from '../../../../../workbench/contrib/chat/common/voicePlaybackService.js';
+import { IChatSessionAttentionService } from '../../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
 import { ISessionAttentionService } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
+import { ISessionInboxDecisionsService } from '../../../../../workbench/contrib/sessions/common/sessionInboxDecisions.js';
 import { IDeletedSessionGroups, ISessionGroup, ISessionGroupAppearance, ISessionGroupPlacement, ISessionGroupsChangeEvent, ISessionGroupsService, SessionGroupTree } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
@@ -288,6 +293,7 @@ export interface IListHarness {
 	readonly instantiationService: TestInstantiationService;
 	readonly managementService: TestSessionsManagementService;
 	readonly commandService: TestCommandService;
+	readonly workspacesService: TestSessionWorkspacesService;
 	readonly deletedGroupIds: string[];
 	readonly cancelledComparisonIds: string[];
 	readonly archivedComparisonIds: string[];
@@ -344,6 +350,8 @@ type ConfigureListHarness = (instantiationService: TestInstantiationService) => 
 export function createListHarness(disposables: Pick<DisposableStore, 'add'>, sessions: ISession[], optionsOrConfigure: IListHarnessOptions | ConfigureListHarness = {}): IListHarness {
 	const store = disposables.add(new DisposableStore());
 	const instantiationService = workbenchInstantiationService(undefined, store);
+	// The list offers the Appearance flyout by default; tests of the separate icon and color items turn it off
+	(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, true);
 	// Created on first use, from the session providers stubbed by then
 	instantiationService.set(ISessionAgentMergeService, new SyncDescriptor(SessionAgentMergeService) as unknown as ISessionAgentMergeService);
 	const managementService = new TestSessionsManagementService(sessions);
@@ -488,20 +496,22 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 			return status === SessionStatus.Error ? Codicon.error : isArchived ? Codicon.passFilled : completedStateIcon ?? Codicon.circleSmallFilled;
 		}
 	});
-	instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService(options.workspaces));
+	const workspacesService = new TestSessionWorkspacesService(options.workspaces);
+	instantiationService.stub(ISessionWorkspacesService, workspacesService);
 	const appearanceChanges = store.add(new Emitter<ISessionGroupsChangeEvent>());
 	const sectionAppearances = new Map(options.sectionAppearances);
 	instantiationService.stub(ISessionGroupsService, new class extends mock<ISessionGroupsService>() {
 		override readonly onDidChange = appearanceChanges.event;
 		override getSectionAppearance(sectionId: string) { return sectionAppearances.get(sectionId); }
 		override setSectionIcon(sectionId: string, icon: string | undefined) {
-			this.setSectionAppearance(sectionId, { ...sectionAppearances.get(sectionId), icon });
+			this.setSectionAppearance(sectionId, { icon });
 		}
 		override setSectionColor(sectionId: string, color: string | undefined) {
-			this.setSectionAppearance(sectionId, { ...sectionAppearances.get(sectionId), color });
+			this.setSectionAppearance(sectionId, { color });
 		}
-		private setSectionAppearance(sectionId: string, appearance: ISessionGroupAppearance): void {
+		override setSectionAppearance(sectionId: string, patch: ISessionGroupAppearance): void {
 			const previous = sectionAppearances.get(sectionId);
+			const appearance = { ...previous, ...patch };
 			if (previous?.icon === appearance.icon && previous?.color === appearance.color) {
 				return;
 			}
@@ -514,11 +524,14 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 		}
 		override getGroups() { return [...groups]; }
 		override setGroupColor(groupId: string, color: string | undefined): void {
+			this.setGroupAppearance(groupId, { color });
+		}
+		override setGroupAppearance(groupId: string, patch: ISessionGroupAppearance): void {
 			const index = groups.findIndex(group => group.id === groupId);
 			if (index < 0) {
 				throw new Error(`Unknown test group: ${groupId}`);
 			}
-			groups[index] = { ...groups[index], color };
+			groups[index] = { ...groups[index], ...patch };
 			appearanceChanges.fire({ groupsChanged: true, membershipChanged: new Set() });
 		}
 		override getTree() { return new SessionGroupTree(groups); }
@@ -605,10 +618,16 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 		override readonly sessionAttention = constObservable(new Map());
 		override acquireSessionAttention() { return toDisposable(() => { }); }
 	});
+	instantiationService.stub(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
+		override readonly decisions = constObservable(new Map());
+		override readonly hasPriorities = constObservable(undefined);
+		override readonly prioritiesHintDismissed = constObservable(false);
+	});
 	instantiationService.stub(ISessionsWindowUsageService, new class extends mock<ISessionsWindowUsageService>() {
 		override readonly hadPriorWindowOpen = true;
 		override readonly windowOpenCount = 2;
 	});
+	instantiationService.stub(IChatSessionAttentionService, new class extends mock<IChatSessionAttentionService>() { override readonly onDidChangeAttention = Event.None; override getAttention() { return undefined; } }());
 	instantiationService.stub(IVoicePlaybackService, new class extends mock<IVoicePlaybackService>() {
 		override readonly pendingResponseVersion = constObservable(0);
 		override hasPendingResponse() { return false; }
@@ -639,5 +658,5 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 		return container;
 	};
 
-	return { store, instantiationService, managementService, commandService, deletedGroupIds, cancelledComparisonIds, archivedComparisonIds, addedToGroups, removedFromGroups, createdGroups, movedGroups, movedSections, pinChanges, sortChanges, sectionReorders, createContainer };
+	return { store, instantiationService, managementService, commandService, workspacesService, deletedGroupIds, cancelledComparisonIds, archivedComparisonIds, addedToGroups, removedFromGroups, createdGroups, movedGroups, movedSections, pinChanges, sortChanges, sectionReorders, createContainer };
 }

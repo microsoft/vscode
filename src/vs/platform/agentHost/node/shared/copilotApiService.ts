@@ -83,6 +83,8 @@ interface ICachedClient {
 	readonly copilotSku?: string;
 	/** GitHub login returned by `/copilot_internal/user`, when present. */
 	readonly login?: string;
+	/** GitHub.com organization logins returned by `/copilot_internal/user`, when present. */
+	readonly organizations?: readonly string[];
 	/** The CAPI `endpoints.telemetry` base URL discovered for this token, if any. */
 	readonly telemetryEndpoint?: string;
 	/** The CAPI `endpoints.api` base URL discovered (or overridden) for this token, if any. */
@@ -143,7 +145,7 @@ type CopilotAccountDiscoveryClassification = {
 	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether discovery was published to the cache, superseded by other discovery or invalidation, or failed.' };
 	copilotSku?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Raw access_type_sku returned by this user-endpoint lookup, when available.' };
 	previousSku?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Raw SKU in the previous discovery cache entry when the lookup was requested.' };
-	copilotTrackingId?: { classification: 'EndUserPseudonymizedInformation'; purpose: 'BusinessInsight'; endpoint: 'GoogleAnalyticsID'; comment: 'Analytics tracking ID returned by this discovery response, without an additional hash.' };
+	copilotTrackingId?: { classification: 'EndUserPseudonymizedInformation'; purpose: 'BusinessInsight'; endPoint: 'GoogleAnalyticsID'; comment: 'Analytics tracking ID returned by this discovery response, without an additional hash.' };
 	httpStatus?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'User-endpoint HTTP response status, absent when no response was received.' };
 	gitHubRequestId?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Validated x-github-request-id response header for tracing the discovery request, when present.' };
 	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Milliseconds from starting the user-endpoint HTTP request through discovery completion or failure, including body consumption.' };
@@ -516,6 +518,9 @@ export interface ICopilotApiService {
 	/** Resolve the GitHub login cached from `/copilot_internal/user`. */
 	resolveUserLogin?(githubToken: string): Promise<string | undefined>;
 
+	/** Resolve the GitHub.com organization logins cached from `/copilot_internal/user`. */
+	resolveOrganizationLogins?(githubToken: string): Promise<readonly string[] | undefined>;
+
 	/** Resolve the raw Copilot entitlement SKU cached from `/copilot_internal/user`. */
 	resolveCopilotSku?(githubToken: string): Promise<string | undefined>;
 
@@ -840,6 +845,10 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		return (await this._getEntryForToken(githubToken)).login;
 	}
 
+	async resolveOrganizationLogins(githubToken: string): Promise<readonly string[] | undefined> {
+		return (await this._getEntryForToken(githubToken)).organizations;
+	}
+
 	async resolveCopilotSku(githubToken: string): Promise<string | undefined> {
 		return (await this._getEntryForToken(githubToken)).copilotSku;
 	}
@@ -1114,11 +1123,16 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		const isInternal = isInternalAccount(envelope.is_staff, envelope.organization_login_list);
 		const isVscodeTeamMember = internalOrganization === 'vscode';
 
+		const organizations = Array.isArray(envelope.organization_login_list)
+			? envelope.organization_login_list.filter((org): org is string => typeof org === 'string' && org.length > 0)
+			: undefined;
+
 		return {
 			capiClient,
 			expiresAt: Date.now() / 1000 + CAPI_CONTEXT_TTL_SECONDS,
 			copilotSku,
 			login: envelope.login,
+			organizations,
 			telemetryEndpoint: envelope.endpoints?.telemetry,
 			apiEndpoint: envelope.endpoints?.api,
 			copilotIgnoreEnabled: envelope.copilotignore_enabled,

@@ -7,7 +7,7 @@ import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, re
 import { withoutAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { readUsageInfoMeta, readAgentContextUsage, readChatUsage } from '../../../../../../platform/agentHost/common/meta/agentUsageMeta.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
-import { Delayer, disposableTimeout, raceCancellation, raceCancellationError } from '../../../../../../base/common/async.js';
+import { Delayer, disposableTimeout, raceCancellation, raceCancellationError, RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { CancellationError, getErrorCode, getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
@@ -56,6 +56,19 @@ import { findDeepestContainingWorkingDirectory } from '../../../../../../platfor
 import { AgentHostElementAttachmentDisplayKind, getElementAttachmentCorrelationId, toElementAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/agentElementAttachments.js';
 import { AgentFeedbackAttachmentDisplayKind, AgentFeedbackAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAttachments.js';
 import { BrowserViewAttachmentDisplayKind, BrowserViewAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/browserViewAttachments.js';
+import {
+	DebugPausedLocationNoteDisplayKind,
+	DebugSessionAttachmentDisplayKind,
+	DebugSessionConsoleAttachmentDisplayKind,
+	DebugVariableAttachmentDisplayKind,
+	toDebugSessionAttachmentMeta,
+	toDebugVariableAttachmentMeta,
+} from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
+import {
+	TestResultAttachmentDisplayKind,
+	TestResultOutputAttachmentDisplayKind,
+	toTestResultAttachmentMeta,
+} from '../../../../../../platform/agentHost/common/meta/testingAttachments.js';
 import { readToolCallMeta, readAgentToolOutputDelta } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { readMcpRoutingServers, readMcpServerConnectorName } from '../../../../../../platform/agentHost/common/meta/mcpCustomizationMeta.js';
 import { filterSessionConfigValues } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
@@ -100,7 +113,9 @@ import { IWorkbenchAssignmentService } from '../../../../../services/assignment/
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { isVirtualResource } from '../../../../../../platform/workspace/common/virtualWorkspace.js';
-import { isSavedWorkspace, IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { getSessionFoldersTrustMessages, isSessionWorkspaceFileTrustRequired } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { ITerminalChatService, type IChatTerminalOutputSource, type ITerminalInstance } from '../../../../terminal/browser/terminal.js';
@@ -108,18 +123,27 @@ import { CellUri } from '../../../../notebook/common/notebookCommon.js';
 import {
 	AgentHostCompletionReferenceKind,
 	ChatTranscriptContextAttachmentDisplayKind,
+	formatDebugSessionSnapshot,
+	formatDebugVariableSnapshot,
+	formatTestResultSnapshot,
 	getAgentHostCompletionReferenceKind,
 	isAgentFeedbackVariableEntry,
 	isBrowserViewVariableEntry,
 	isChatReferenceVariableEntry,
 	isChatTranscriptContextVariableEntry,
+	isDebugSessionVariableEntry,
+	isDebugVariableEntry,
 	isImageVariableEntry,
+	isTestResultVariableEntry,
+	MAX_INLINE_TEST_RESULT_OUTPUT_CHARS,
 	toChatTranscriptContextAttachmentMeta,
 	type IAgentFeedbackVariableEntry,
 	type IChatRequestChatReferenceVariableEntry,
 	type IChatRequestVariableEntry,
+	type IDebugSessionVariableEntry,
 	type IElementVariableEntry,
-	type IImageVariableEntry
+	type IImageVariableEntry,
+	type ITestResultVariableEntry
 } from '../../../common/attachments/chatVariableEntries.js';
 import { toAttachedContextDynamicVariable, type IDynamicVariable } from '../../../common/attachments/chatVariables.js';
 import { coerceImageBuffer } from '../../../common/chatImageExtraction.js';
@@ -134,6 +158,7 @@ import { ChatMode } from '../../../common/chatModes.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatAgentLocation, ChatConfiguration, ChatModeKind, getAgentHostSessionResource } from '../../../common/constants.js';
 import { readAgentCustomizationMeta } from '../../../../../../platform/agentHost/common/meta/agentCustomizationMeta.js';
 import { normalizeAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
+import { AgentHostSandboxSource } from '../../../../../services/agentHost/common/agentHostSandboxSource.js';
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
 import { IChatSessionReviewPreferencesService } from '../../../common/editing/chatSessionReviewPreferences.js';
 import { HIDE_AUTO_EXPLAINABILITY_TREATMENT } from '../../../common/chatAutoModeExplainability.js';
@@ -178,7 +203,8 @@ import { ICopilotHomeService } from '../../../../../services/environment/common/
 import { toolDataToDefinition } from './agentHostToolUtils.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 import { IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
-import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecisionChat, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
+import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecision, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
+import { ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
@@ -186,6 +212,8 @@ import { findSameModel } from '../../widget/input/chatInputModelUtils.js';
 import { autoAuthenticateMcpServer, agentHostMcpServerId, modelRequiresAgentAuthentication } from './agentHostAuth.js';
 import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubagentProgress.js';
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
+import { AgentHostNextActionPrediction, shipsAgentHostNextActionPrediction } from './agentHostNextActionPrediction.js';
+import { readNextActionSuggestion, withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 export { toolDataToDefinition };
 
 /**
@@ -492,6 +520,8 @@ function getSubagentTiming(state: ISessionWithDefaultChat): { startedAt: number 
 	return { startedAt, duration: endedAt !== undefined ? Math.max(0, endedAt - startedAt) : undefined };
 }
 
+const NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS = 400;
+
 function requestMessage(text: string, attachments: readonly MessageAttachment[] | undefined, metadata: Record<string, unknown> | undefined, isSystemInitiated: boolean | undefined, origin?: IChatAgentRequest['agentHostMessageOrigin']): Message {
 	return {
 		text,
@@ -531,6 +561,14 @@ export function unwrapSessionLoadErrorMessage(err: unknown): string | undefined 
  */
 function lastTurnModelSelection(state: ISessionWithDefaultChat | undefined): ModelSelection | undefined {
 	return lastTurnMessage(state)?.model;
+}
+
+/**
+ * The model a turn sent without a selection runs on: the host keeps a chat's model until a turn selects another, and
+ * a turn sent without one records none, so this is the most recent selection of the active turn or an earlier turn.
+ */
+function currentTurnModelSelection(state: ISessionWithDefaultChat | undefined): ModelSelection | undefined {
+	return state?.activeTurn?.message.model ?? state?.turns.findLast(turn => turn.message.model)?.message.model;
 }
 
 /**
@@ -1426,7 +1464,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	static readonly QUEUED_TURN_HANDOFF_MS = 10_000;
 
 	private readonly _activeSessions = new ResourceMap<AgentHostChatSession>();
+	private readonly _sandboxSource: AgentHostSandboxSource;
 	private readonly _chatURIsBySessionResource = new ResourceMap<string>();
+	private readonly _nextActionPrediction: AgentHostNextActionPrediction | undefined;
+	private readonly _nextActionPredictionBindings = this._register(new DisposableResourceMap());
 	/** Per-session subscription to chat model pending request changes. */
 	private readonly _pendingMessageSubscriptions = this._register(new DisposableResourceMap());
 	private readonly _remotePendingMessageProjections = new ResourceSet();
@@ -1604,6 +1645,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		@IChatEntitlementService private readonly _chatEntitlementService: IChatEntitlementService,
 		@IWorkspaceTrustRequestService private readonly _workspaceTrustRequestService: IWorkspaceTrustRequestService,
 		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 		@IModelService private readonly _modelService: IModelService,
 		@IWorkingCopyService private readonly _workingCopyService: IWorkingCopyService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
@@ -1623,6 +1665,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	) {
 		super();
 		this._config = config;
+		this._sandboxSource = this._instantiationService.createInstance(AgentHostSandboxSource);
 		const workingSetEnabled = observableConfigValue(ChatConfiguration.EditorWorkingSetEnabled, false, this._configurationService);
 		const reviewEnabled = derived(reader => workingSetEnabled.read(reader) && reviewPreferences.keepUndoEnabled.read(reader));
 		this._register(autorun(reader => {
@@ -1635,6 +1678,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			this._canvases = { provider, available: config.supportsCanvasPresentation };
 		}
 		this._localModels = this._register(this._instantiationService.createInstance(AgentHostLocalModelSupport, config.connection, config.sessionType));
+		// Only the Copilot runtime predicts, on the host's custom channels.
+		this._nextActionPrediction = isCopilotAgentHostProvider(config.provider) && config.connection.subscribeCustomChannel && shipsAgentHostNextActionPrediction()
+			? this._register(this._instantiationService.createInstance(AgentHostNextActionPrediction, config.connection))
+			: undefined;
 
 		const readHideAutoExplainability = () => assignmentService.getTreatment<boolean>(HIDE_AUTO_EXPLAINABILITY_TREATMENT)
 			.then(hidden => this._hideAutoExplainability.set(hidden === true, undefined))
@@ -1776,13 +1823,20 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		} else {
 			backendSession = this._resolveSessionUri(sessionResource);
 		}
+		let chat = this._getChatURIOrDefault(sessionResource, backendSession);
+		if (!chat) {
+			const state = await this._readEagerlyCreatedSessionState(backendSession, token);
+			chat = state && this._getChatURIOrDefault(sessionResource, backendSession, state);
+		}
+		if (!chat || token.isCancellationRequested) {
+			return undefined;
+		}
 		// Note: we don't forward `token` across IPC \u2014 cancellation tokens
 		// don't round-trip through the proxy channel today. The post-await
 		// `isCancellationRequested` check below is enough to drop a stale
 		// result if the user kept typing while the request was in flight.
-		const result = await this._config.connection.completions({
+		const result = await this._config.connection.completions(URI.parse(chat), {
 			kind: AhpCompletionItemKind.UserMessage,
-			channel: backendSession.toString(),
 			text: params.text,
 			offset: params.offset,
 		});
@@ -2172,6 +2226,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					this._surfacedMcpAuthServers.delete(sessionResource);
 					const chatURI = this._chatURIsBySessionResource.get(sessionResource);
 					this._chatURIsBySessionResource.delete(sessionResource);
+					this._nextActionPredictionBindings.deleteAndDispose(sessionResource);
 					this._releaseChatSessionSubscriptions(resolvedSession.toString(), chatURI);
 				},
 				() => {
@@ -2409,7 +2464,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				);
 			} else {
 				failureStage = 'authentication';
-				await this._ensureRequiredAuthentication(this._createModelSelection(request.userSelectedModelId, request.modelConfiguration));
+				// A turn without a model selection keeps the chat's current model, so that is the model to authenticate for.
+				const currentModel = currentTurnModelSelection(this._getSessionState(sessionKey, this._getChatURIOrDefault(request.sessionResource, resolvedSession, existingState)));
+				await this._ensureRequiredAuthentication(this._createModelSelection(request.userSelectedModelId, request.modelConfiguration) ?? currentModel);
 				if (this._isInvocationAbandoned(cancellationToken)) {
 					return {};
 				}
@@ -2435,9 +2492,13 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					...this._config.resolveInitialSessionConfig?.(request.sessionResource),
 					...request.agentHostSessionConfig,
 				};
+				// Creation already recorded the session's sandbox source; replaying draft config on an existing session must not overwrite it.
+				delete sessionConfig[SessionConfigKey.SandboxSource];
 				// A draft is offered the worktree folders before the host knows its folders; the created session may not be
-				if (existingState.config && !Object.hasOwn(existingState.config.schema.properties, SessionConfigKey.WorktreeFolders)) {
-					delete sessionConfig[SessionConfigKey.WorktreeFolders];
+				for (const key of [SessionConfigKey.WorktreeFolders, SessionConfigKey.WorktreeFolderBranches]) {
+					if (existingState.config && !Object.hasOwn(existingState.config.schema.properties, key)) {
+						delete sessionConfig[key];
+					}
 				}
 				if (Object.keys(sessionConfig).length > 0) {
 					this._dispatchAction(resolvedSession, {
@@ -2599,8 +2660,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	/**
-	 * Returns the {@link SessionState} for a session that was eagerly created
-	 * at folder-pick time, or `undefined` if no such session exists. Uses the
+	 * Returns the {@link SessionState} held by a session's creator (for
+	 * example, eagerly created at folder-pick time or via provisional draft
+	 * sync), or `undefined` if no such session exists. Uses the
 	 * unmanaged subscription accessor so we don't accidentally open a fresh
 	 * subscription (which would issue a duplicate snapshot fetch on the wire,
 	 * and in tests would synthesise placeholder state via the mock's auto-
@@ -2664,6 +2726,23 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return modeInstructions?.uri ? this._config.connection.resourceUris.toAgentHost(fromAgentHostUri(modeInstructions.uri)).toString() : undefined;
 	}
 
+	/** A pending message's suggestion, decided once when this window queues it: re-syncs must not change the message. */
+	private readonly _nextActionSuggestionByPendingId = new Map<string, INextActionSuggestionTake | null>();
+
+	/** Only a message this window is queueing now is attributed here; one the host already has keeps its own. */
+	private _withNextActionSuggestion(sessionResource: URI, pendingId: string, text: string, known: boolean, metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+		const key = JSON.stringify([sessionResource.toString(), pendingId]);
+		let take = this._nextActionSuggestionByPendingId.get(key);
+		if (take === undefined) {
+			take = readNextActionSuggestion(metadata) ?? (known ? undefined : this._nextActionPrediction?.attributionFor(sessionResource, text)) ?? null;
+			this._nextActionSuggestionByPendingId.set(key, take);
+			if (this._nextActionSuggestionByPendingId.size > 256) {
+				this._nextActionSuggestionByPendingId.delete(this._nextActionSuggestionByPendingId.keys().next().value!);
+			}
+		}
+		return take ? withNextActionSuggestion(metadata, take) : metadata;
+	}
+
 	/**
 	 * Diffs the chat model's pending requests against the protocol state in
 	 * `_clientState` and dispatches Set/Removed/Reordered actions as needed.
@@ -2696,7 +2775,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const model = this._createModelSelection(p.sendOptions.userSelectedModelId, p.sendOptions.userSelectedModelConfiguration);
 			const previousMessage = previousMessages.get(p.request.id);
 			const isSystemInitiated = p.request.isSystemInitiated ?? p.sendOptions.isSystemInitiated;
-			const metadata = p.sendOptions.metadata ?? previousMessage?._meta;
+			const metadata = this._withNextActionSuggestion(sessionResource, p.request.id, p.request.message.text, isSystemInitiated || !!previousMessage, p.sendOptions.metadata ?? previousMessage?._meta);
 			const roundTripMetadata = previousMessage && previousMessage.text !== p.request.message.text ? withoutAgentMessageDelegationMeta(metadata) : metadata;
 			// Requests projected from another client carry no mode, so they keep the agent the host already has.
 			const modeInfo = p.request.modeInfo ?? p.sendOptions.modeInfo;
@@ -2927,6 +3006,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	private _setChatURI(sessionResource: URI, chatURI: string): void {
 		this._chatURIsBySessionResource.set(sessionResource, chatURI);
+		if (this._nextActionPrediction) {
+			this._nextActionPredictionBindings.set(sessionResource, this._nextActionPrediction.bind(sessionResource, chatURI));
+		}
 	}
 
 	private _getChatURI(sessionResource: URI): string {
@@ -3907,6 +3989,23 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		onFailureStage('prepareTurn');
+		// Ensure this profile's sandboxBySource entry exists on the host (recreating it if missing) before the turn runs.
+		if (this._config.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+			try {
+				const pendingSync = this._sandboxSource.sync(this._config.connection);
+				if (pendingSync && typeof pendingSync !== 'string') {
+					await raceCancellationError(pendingSync, cancellationToken);
+					if (this._isInvocationAbandoned(cancellationToken)) {
+						return;
+					}
+				}
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				this._logService.error('[AgentHost] Failed to sync profile sandbox settings before turn', error);
+			}
+		}
 		// Synchronous, so the turn dispatched next observes the current script.
 		this._shellInitSynchronizer.reconcile(session);
 		if (request.acceptedConfirmationData?.some(isResumeTurnConfirmationData)) {
@@ -4014,12 +4113,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		// Dispatch session/turnStarted — the server will call sendMessage on
 		// the provider as a side effect.
+		const metadata = request.isSystemInitiated || readNextActionSuggestion(request.metadata) ? request.metadata
+			: withNextActionSuggestion(request.metadata, this._nextActionPrediction?.attributionFor(request.sessionResource, request.message));
 		const turnAction: ChatTurnStartedAction = {
 			type: ActionType.ChatTurnStarted,
 			turnId,
 			startedAt: new Date().toISOString(),
 			message: withMessageHiddenFromTranscript({
-				...requestMessage(request.message, messageAttachments, request.metadata, request.isSystemInitiated, request.agentHostMessageOrigin),
+				...requestMessage(request.message, messageAttachments, metadata, request.isSystemInitiated, request.agentHostMessageOrigin),
 				...(selectedModel ? { model: selectedModel } : {}),
 				...(requestedAgentUri ? { agent: { uri: requestedAgentUri } } : {}),
 			}, request.hideFromTranscript),
@@ -4389,7 +4490,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		});
 		const responseParts$ = derived(reader => turn$.read(reader)?.responseParts ?? []);
 		const usage$ = derived(reader => turn$.read(reader)?.usage);
-		const modelRouterDecisionChat$ = derived(reader => readModelRouterDecisionChat(responseParts$.read(reader)));
+		const modelRouterDecision$ = derivedOpts({ equalsFn: equals }, reader => readModelRouterDecision(responseParts$.read(reader)));
 		const routerPickSettled$ = derived(reader => isModelRouterPickSettled(mergedState$.read(reader)?.turns ?? [], opts.turnId, modelRouterNameFromModelId(turn$.read(reader)?.message.model?.id)));
 		const previousRouted$ = derivedOpts({ equalsFn: equals }, reader => previousModelRouted(mergedState$.read(reader)?.turns ?? [], opts.turnId));
 		store.add(autorun(reader => {
@@ -4551,7 +4652,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const turn = turn$.read(reader);
 				const selectedModelId = turn?.message?.model?.id;
 				const resolution = this._createTurnModelLookup(opts.sessionResource, selectedModelId, this._hideAutoExplainability.read(reader))
-					.toAutoModeResolution?.(usage$.read(reader), lastAutoModeResolution !== undefined && !lastAutoModeResolution.resolved, previousRouted$.read(reader), modelRouterDecisionChat$.read(reader));
+					.toAutoModeResolution?.(usage$.read(reader), lastAutoModeResolution !== undefined && !lastAutoModeResolution.resolved, previousRouted$.read(reader), modelRouterDecision$.read(reader));
 				// An unresolved row is skipped for a slash command, and for a model router that already picked for this chat.
 				const skipUnresolved = !resolution?.resolved && (turn?.message.text.startsWith('/') || routerPickSettled$.read(reader));
 				if (!resolution || skipUnresolved || equals(lastAutoModeResolution, resolution)) {
@@ -5241,18 +5342,23 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			disposable: new MutableDisposable()
 		};
 		store.add(toDisposable(() => this._releaseOutputTerminal(outputTerminalAttachment, part$.get().toolCall, opts.sessionResource)));
-		store.add(this._config.connection.onDidAction(envelope => {
-			const action = envelope.action;
-			if (envelope.rejectionReason || envelope.channel !== opts.chatURI || action.type !== ActionType.ChatToolCallDelta
-				|| action.turnId !== opts.turnId || action.toolCallId !== toolCallId || IChatToolInvocation.isComplete(invocation)) {
+		store.add(autorun(reader => {
+			if (IChatToolInvocation.isComplete(invocation, reader)) {
 				return;
 			}
-			const call = part$.get().toolCall;
-			const chunk = readAgentToolOutputDelta(action, initial, call);
-			if (!chunk) {
-				return;
-			}
-			appendToolOutput(invocation, call, chunk);
+			reader.store.add(this._config.connection.onDidAction(envelope => {
+				const action = envelope.action;
+				if (envelope.rejectionReason || envelope.channel !== opts.chatURI || action.type !== ActionType.ChatToolCallDelta
+					|| action.turnId !== opts.turnId || action.toolCallId !== toolCallId || IChatToolInvocation.isComplete(invocation)) {
+					return;
+				}
+				const call = part$.read(undefined).toolCall;
+				const chunk = readAgentToolOutputDelta(action, initial, call);
+				if (!chunk) {
+					return;
+				}
+				appendToolOutput(invocation, call, chunk);
+			}));
 		}));
 
 		// Reuse the invocation whenever a tool enters confirmation to avoid duplicate cards.
@@ -5762,6 +5868,39 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}));
 	}
 
+	/**
+	 * Shares the answers the user types in a carousel with the host as drafts, while the host serves the chat's Next Action
+	 * Prediction. Returns the ids of the questions whose draft the host holds.
+	 */
+	private _syncAnswerDrafts(carousel: ChatQuestionCarouselData, part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): () => readonly string[] {
+		const requestId = part$.get().request.id;
+		const sent = new Map<string, string>();
+		const pending = new Map<string, string>();
+		const scheduler = store.add(new RunOnceScheduler(() => {
+			for (const [questionId, text] of pending) {
+				if ((sent.get(questionId) ?? '') === text || part$.get().response !== undefined) {
+					continue;
+				}
+				sent.set(questionId, text);
+				this._dispatchAction(opts.backendSession, {
+					type: ActionType.ChatInputAnswerChanged,
+					requestId,
+					questionId,
+					answer: text ? { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: text } } : undefined,
+				}, opts.chatURI);
+			}
+			pending.clear();
+		}, NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
+		carousel.onDidChangeAnswerText = (questionId, text) => {
+			if (part$.get().response === undefined && this._nextActionPrediction?.isServed(opts.sessionResource)) {
+				pending.set(questionId, text);
+				scheduler.schedule();
+			}
+		};
+		store.add(toDisposable(() => carousel.onDidChangeAnswerText = undefined));
+		return () => [...sent].filter(([, text]) => !!text).map(([questionId]) => questionId);
+	}
+
 	private _setupInputRequestPart(
 		part$: IObservable<InputRequestResponsePart>,
 		store: DisposableStore,
@@ -5802,6 +5941,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		const carousel = createInputRequestCarousel(inputReq, this._config.connectionAuthority);
+		const draftedQuestions = this._syncAnswerDrafts(carousel, part$, store, opts);
 		opts.sink([carousel]);
 
 		let completedFromServer = false;
@@ -5835,7 +5975,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				return;
 			}
 			const completed: ChatInputCompletedAction = result.answers
-				? { type: ActionType.ChatInputCompleted, requestId: inputReq.id, response: ChatInputResponseKind.Accept, answers: convertCarouselAnswers(result.answers, inputReq.questions) }
+				// A question with a draft the host holds that the user skipped is skipped, not answered with its draft.
+				? { type: ActionType.ChatInputCompleted, requestId: inputReq.id, response: ChatInputResponseKind.Accept, answers: { ...Object.fromEntries(draftedQuestions().map(id => [id, { state: ChatInputAnswerState.Skipped }])), ...convertCarouselAnswers(result.answers, inputReq.questions) } }
 				: { type: ActionType.ChatInputCompleted, requestId: inputReq.id, response: ChatInputResponseKind.Cancel };
 			// The same completions follow cancellation, disposal, and answers submitted for the person.
 			this._config.connection.dispatch(opts.chatURI, carousel.submittedByUser ? withHumanChatInputResponse(completed) : completed);
@@ -7453,6 +7594,25 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (this._isInvocationAbandoned(cancellationToken)) {
 			throw new CancellationError();
 		}
+		if (this._config.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+			try {
+				const pendingSync = this._sandboxSource.sync(this._config.connection);
+				const sandboxSource = typeof pendingSync === 'string' || pendingSync === undefined
+					? pendingSync
+					: await raceCancellationError(pendingSync, cancellationToken);
+				if (this._isInvocationAbandoned(cancellationToken)) {
+					throw new CancellationError();
+				}
+				if (sandboxSource && !config?.[SessionConfigKey.SandboxSource]) {
+					config = { ...config, [SessionConfigKey.SandboxSource]: sandboxSource };
+				}
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				this._logService.error('[AgentHost] Failed to sync profile sandbox settings before creating session', error);
+			}
+		}
 		if (config && Object.keys(config).length > 0) {
 			const resolved = await raceCancellationError(this._config.connection.resolveSessionConfig({
 				provider: this._config.provider,
@@ -7737,9 +7897,21 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				})).sort((a, b) => Range.compareRangesUsingStarts(a.range, b.range) || a.id.localeCompare(b.id)),
 			};
 		};
+		// The model that a draft with a model that was not chosen keeps: the one the channel holds, or the one a chat
+		// with history is meant to run on, when the input shows another in its place until that model is offered again.
+		const keptModel = (state: IChatModelInputState | undefined): ModelSelection | undefined => {
+			if (draftState.remoteModel) {
+				return draftState.remoteModel;
+			}
+			const intended = inputModel.intendedModel;
+			return intended && intended.modelId !== state?.selectedModel?.identifier && chatModel.getRequests().length
+				? this._createModelSelection(intended.modelId, intended.configuration)
+				: undefined;
+		};
 		let initialDraft = hasLocalDraft ? this._inputStateToDraft(sessionResource, initialInputState) : undefined;
-		if (initialDraft && draftState.remoteModel && !isInConversationModelChoice(initialInputState?.selectedModelReason)) {
-			initialDraft = { ...initialDraft, model: draftState.remoteModel };
+		const initialModel = initialDraft && !isInConversationModelChoice(initialInputState?.selectedModelReason) ? keptModel(initialInputState) : undefined;
+		if (initialDraft && initialModel) {
+			initialDraft = { ...initialDraft, model: initialModel };
 		}
 		let syncedInputState = !hasLocalDraft || equals(draftState.synced, initialDraft)
 			? inputModel.state.get()
@@ -7757,9 +7929,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			let draft = this._inputStateToDraft(sessionResource, state);
 			syncedInputState = state;
 			const chosen = isInConversationModelChoice(state?.selectedModelReason);
-			// Don't overwrite the channel's model with one we only fell back to.
-			if (draft && draftState.remoteModel && !chosen) {
-				draft = { ...draft, model: draftState.remoteModel };
+			// Don't overwrite the channel's model, or the one the chat is meant to run on, with one we only fell back to.
+			const model = draft && !chosen ? keptModel(state) : undefined;
+			if (draft && model) {
+				draft = { ...draft, model };
 			}
 			if (!draftState.shouldPublish(draft, chosen)) {
 				return;
@@ -7772,7 +7945,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		};
 		store.add(autorun(reader => {
 			const state = inputModel.state.read(reader);
-			delayer.trigger(() => syncDraft(state)).catch(() => { /* delayer disposed */ });
+			const delay = this._nextActionPrediction?.isServed(sessionResource) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
+			delayer.trigger(() => syncDraft(state), delay).catch(() => { /* delayer disposed */ });
 		}));
 		store.add(chatSubscription.onDidChange(() => {
 			const remoteDraft = readRemoteDraft();
@@ -7793,15 +7967,30 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			);
 			// Compare the applied input, not a potentially lossy protocol round trip.
 			if (modelChanged || !equals(inputContent(syncedInputState), inputContent(localState))) {
-				// The pending outbound debounce will publish the local edit (last writer wins). An agent
-				// selected elsewhere (another client, or the host) still applies unless this composer
-				// changed its agent too, so the local edit is published with the new agent.
-				const syncedAgent = draftState.synced?.agent?.uri;
-				if (remoteDraft && remoteDraft.agent?.uri !== syncedAgent && this._inputStateToDraft(sessionResource, localState)?.agent?.uri === syncedAgent) {
-					const mode = this._draftToInputState(sessionResource, remoteDraft)?.mode;
-					draftState.applyRemote(remoteDraft);
-					if (mode) {
-						inputModel.setState({ mode });
+				// Publish the pending local edit with incoming selections, unless this composer changed them too.
+				if (remoteDraft) {
+					const syncedAgent = draftState.synced?.agent?.uri;
+					const takeAgent = remoteDraft.agent?.uri !== syncedAgent && this._inputStateToDraft(sessionResource, localState)?.agent?.uri === syncedAgent;
+					const takeModel = !modelChanged && remoteDraft.model !== undefined && !equals(remoteDraft.model, draftState.synced?.model);
+					if (takeAgent || takeModel) {
+						const remote = this._draftToInputState(sessionResource, remoteDraft);
+						const mode = takeAgent ? remote?.mode : undefined;
+						const model = takeModel ? remote?.selectedModel : undefined;
+						if (mode || model) {
+							const selection = {
+								...(mode ? { mode } : {}),
+								...(model ? {
+									selectedModel: { identifier: model.identifier, metadata: model.metadata },
+									modelConfiguration: model.modelConfiguration,
+									modelConfigurationIsTransient: false,
+								} : {}),
+							};
+							draftState.applyRemote(remoteDraft);
+							if (syncedInputState) {
+								syncedInputState = { ...syncedInputState, ...selection };
+							}
+							inputModel.setState(selection);
+						}
 					}
 				}
 				return;
@@ -7844,6 +8033,16 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (state.selectedModel) {
 			partialState.selectedModel = state.selectedModel;
 			partialState.modelConfiguration = state.modelConfiguration;
+		} else {
+			// The draft names a model that is not offered for now. When it is the model the chat is meant to run on, and the
+			// input shows another in its place, the input is told so, and keeps waiting for it: told nothing, it takes the
+			// model it shows meanwhile for the draft's. An input that still holds the chat's model keeps it, and its settings.
+			const intended = inputModel.intendedModel;
+			if (intended?.model && intended.modelId === this._toLanguageModelId(sessionResource, draft.model?.id) && inputModel.state.get()?.selectedModel?.identifier !== intended.modelId) {
+				partialState.selectedModel = intended.model;
+				partialState.modelConfiguration = draft.model?.config ?? intended.configuration;
+				partialState.modelConfigurationIsTransient = intended.configurationIsTransient;
+			}
 		}
 		inputModel.setState(partialState);
 	}
@@ -8020,6 +8219,16 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (targetSessionType && languageModelIdentifier.startsWith(targetSessionType + ':')) {
 			return languageModelIdentifier.substring(targetSessionType.length + 1);
 		}
+		// Such a chat keeps naming its model while that model is not offered, as a model router yet to be registered again.
+		const { sessionType, provider } = this._config;
+		if (sessionType.endsWith(provider)) {
+			for (const agent of this._getRootState()?.agents ?? []) {
+				const prefix = `${sessionType.slice(0, sessionType.length - provider.length)}${agent.provider}:`;
+				if (languageModelIdentifier.startsWith(prefix)) {
+					return languageModelIdentifier.substring(prefix.length);
+				}
+			}
+		}
 		if (languageModelIdentifier.includes('/')) {
 			// Another pool's model, e.g. regular chat's: run it only as this host publishes that same model.
 			const metadata = this._languageModelsService.lookupLanguageModel(languageModelIdentifier);
@@ -8189,7 +8398,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const modelName = knownModel ? displayName(knownModel) : rawBilledId && isCopilotFusionTier(rawBilledId) ? fusionModelName(rawBilledId) : rawBilledId;
 				return modelId && modelName ? { modelId, modelName, ...(runtimeModelConfiguration ? { runtimeModelConfiguration } : {}) } : undefined;
 			},
-			toAutoModeResolution: (usage, settlesPendingRow, previousRouted, decisionChat) => {
+			toAutoModeResolution: (usage, settlesPendingRow, previousRouted, decision) => {
 				const routed = readUsageInfoMeta(usage).modelRouted;
 				if (routed) {
 					// A chat keeps its route when the route moves to another model, such as a family's newer version or a fallback.
@@ -8198,7 +8407,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					// A turn with no effort ran on its model's default.
 					const effortChangedFrom = kept && previousRouted && previousRouted.effort !== routed.effort ? { effort: previousRouted.effort } : undefined;
 					// A turn that stayed on its model and effort has nothing new to report, but a row already showing "picking a model" still has to settle, and a decision still has its chat to open.
-					if (kept && !effortChangedFrom && !settlesPendingRow && !decisionChat) {
+					if (kept && !effortChangedFrom && !settlesPendingRow && !decision) {
 						return undefined;
 					}
 					const routedModel = lookupRawModel(routed.chosenModel);
@@ -8215,7 +8424,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						defaulted: routed.defaulted,
 						kept: kept || undefined,
 						...(effortChangedFrom ? { effortChangedFrom } : {}),
-						...(decisionChat ? { decisionChat } : {}),
+						...(decision ? { decisionChat: decision.chat, decisionRequestId: decision.turnId } : {}),
 					};
 				}
 				if (isModelRouterModelId(fallbackRawModelId)) {
@@ -8412,7 +8621,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return this._withSavedWorkspaceFile(this._resolveRequestedWorkingDirectories(sessionResource) ?? [], this._resolveSessionCreation(sessionResource)?.metadata);
 	}
 
-	/** The folders and, as an editor window trusts a workspace, the saved workspace file the session is created in. */
+	/** The folders and, as an editor window trusts a workspace, the saved workspace file the session is created in, unless the Agents window owns it. */
 	private _withSavedWorkspaceFile(folders: readonly URI[] | undefined, meta: Record<string, unknown> | undefined): { readonly folders: readonly URI[]; readonly workspaceFile?: URI } | undefined {
 		if (!folders) {
 			return undefined;
@@ -8420,7 +8629,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const recorded = readSessionMultiRootMetadata(meta)?.workspaceFile;
 		// Recorded in the host's URI space, as the folders are
 		const workspaceFile = recorded ? this._config.connection.resourceUris.fromAgentHost(URI.parse(recorded)) : undefined;
-		return { folders, workspaceFile: workspaceFile && isSavedWorkspace(workspaceFile, this._environmentService) ? workspaceFile : undefined };
+		return { folders, workspaceFile: workspaceFile && isSessionWorkspaceFileTrustRequired(workspaceFile, this._environmentService) ? workspaceFile : undefined };
 	}
 
 	/**
@@ -8447,6 +8656,20 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const isWorkspaceFileUntrusted = !!localWorkspaceFile && !trustInfos[localFolders.length].trusted;
 		if (untrustedFolders.length === 0 && !isWorkspaceFileUntrusted) {
 			return true;
+		}
+
+		// In Agents mode the chat is an agent session: its folders are asked for by name, all in one dialog, as a new
+		// session asks for them, also those of the window's workspace. Those are trusted with the saved workspace file the
+		// window shows them in, as trusting the workspace would trust them.
+		if (this._agentsModeService.isActive) {
+			const shownWorkspaceFile = this._workspaceContextService.getWorkspace().configuration;
+			const sessionWorkspaceFile = localWorkspaceFile ?? (shownWorkspaceFile?.scheme === Schemas.file && isSessionWorkspaceFileTrustRequired(shownWorkspaceFile, this._environmentService)
+				&& untrustedFolders.some(folder => this._workspaceContextService.getWorkspaceFolder(folder)) ? shownWorkspaceFile : undefined);
+			const uri = untrustedFolders[0] ?? sessionWorkspaceFile;
+			if (uri) {
+				onInteractionRequired();
+				return !!await this._workspaceTrustRequestService.requestResourcesTrust({ uri, uris: untrustedFolders, workspaceFile: sessionWorkspaceFile, ...getSessionFoldersTrustMessages() });
+			}
 		}
 
 		// A folder in the open workspace is gated via whole-workspace trust (matching
@@ -8696,13 +8919,27 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 		// File/implicit: a selection Location → 'selection'; a whole document/URI → 'document' (range dropped).
 		if ((v.kind === 'file' || (v.kind === 'implicit' && v.isSelection)) && isLocation(v.value)) {
-			return this._toSelectionAttachment(v.value, v.name, 'selection', sessionResource, v._meta, referenceRange);
+			const selectionAttachment = this._toSelectionAttachment(v.value, v.name, 'selection', sessionResource, v._meta, referenceRange);
+			if (selectionAttachment && v.kind === 'file' && v.modelDescription && v.id.startsWith('debug-paused-location:')) {
+				return [
+					selectionAttachment,
+					this._toDebugPausedLocationNoteAttachment(v.value.uri, v.value.range.startLineNumber, v.name, v.modelDescription, sessionResource),
+				];
+			}
+			return selectionAttachment;
 		}
 		if (v.kind === 'implicit' && isLocation(v.value)) {
 			return this._toResourceAttachment(v.value.uri, v.name, 'document', sessionResource, v._meta, referenceRange);
 		}
 		if ((v.kind === 'file' || v.kind === 'implicit') && v.value instanceof URI) {
-			return this._toResourceAttachment(v.value, v.name, 'document', sessionResource, v._meta, referenceRange);
+			const resourceAttachment = this._toResourceAttachment(v.value, v.name, 'document', sessionResource, v._meta, referenceRange);
+			if (resourceAttachment && v.kind === 'file' && v.modelDescription && v.id.startsWith('debug-paused-location:')) {
+				return [
+					resourceAttachment,
+					this._toDebugPausedLocationNoteAttachment(v.value, undefined, v.name, v.modelDescription, sessionResource),
+				];
+			}
+			return resourceAttachment;
 		}
 		if (v.kind === 'directory' && v.value instanceof URI) {
 			return this._toResourceAttachment(v.value, v.name, 'directory', sessionResource, v._meta, referenceRange);
@@ -8745,6 +8982,29 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				referenceRange,
 			);
 		}
+		if (isDebugVariableEntry(v)) {
+			return this._toSimpleAttachment(
+				v.fullName ?? v.name,
+				formatDebugVariableSnapshot(v),
+				{
+					...v._meta,
+					...toDebugVariableAttachmentMeta({
+						id: v.id,
+						expression: v.expression,
+						value: v.value,
+						...(v.type !== undefined ? { type: v.type } : {}),
+					}),
+				},
+				DebugVariableAttachmentDisplayKind,
+				referenceRange,
+			);
+		}
+		if (isDebugSessionVariableEntry(v)) {
+			return this._toDebugSessionAttachments(v, sessionResource, referenceRange);
+		}
+		if (isTestResultVariableEntry(v)) {
+			return this._toTestResultAttachments(v, sessionResource, referenceRange);
+		}
 		if (v.kind === 'element') {
 			const correlationId = getElementAttachmentCorrelationId(v) ?? v.id;
 			const metadata = { ...v._meta, ...toElementAttachmentMeta(correlationId) };
@@ -8771,6 +9031,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return this._toSimpleAttachment(v.name, v.value, v._meta, undefined, referenceRange);
 		}
 		if (v.kind === 'generic') {
+			if (v.id.startsWith('debug-paused-location-note:') && typeof v.value === 'string') {
+				return this._toSimpleAttachment(v.name, v.value, v._meta, DebugPausedLocationNoteDisplayKind, referenceRange);
+			}
 			const detail = readAttachmentDetail(v);
 			if (detail) {
 				const displayKind = detail.type.replaceAll('_', '-');
@@ -8805,6 +9068,140 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return this._toChatReferenceAttachment(v, referenceRange);
 		}
 		return undefined;
+	}
+
+	private _toDebugPausedLocationNoteAttachment(uri: URI, lineNumber: number | undefined, label: string, modelDescription: string, sessionResource: URI): MessageAttachment {
+		const hostUri = this._config.connection.resourceUris.toAgentHost(this._rebaseAttachmentUri(uri, sessionResource));
+		const formattedPath = hostUri.scheme === Schemas.file ? hostUri.fsPath : hostUri.toString();
+		const location = lineNumber && lineNumber > 0 ? `${formattedPath}:${lineNumber}` : formattedPath;
+		return this._toSimpleAttachment(
+			label,
+			`${modelDescription}: ${location}`,
+			undefined,
+			DebugPausedLocationNoteDisplayKind,
+		);
+	}
+
+	private _toDebugSessionAttachments(v: IDebugSessionVariableEntry, sessionResource: URI, range: MessageAttachment['range'] | undefined): MessageAttachment | MessageAttachment[] {
+		const formatUri = (uri: URI) => {
+			const hostUri = this._config.connection.resourceUris.toAgentHost(this._rebaseAttachmentUri(uri, sessionResource));
+			return hostUri.scheme === Schemas.file ? hostUri.fsPath : hostUri.toString();
+		};
+		const hasConsoleOutput = !!v.consoleOutput;
+		const consoleAttachmentLabel = hasConsoleOutput
+			? `${v.name} debug-console.log`
+			: undefined;
+		const hasStructuredSnapshot = !!(
+			v.stoppedDetails
+			|| v.callStack?.length
+			|| v.breakpoints?.length
+			|| v.watches?.length
+			|| v.scopes?.length
+			|| v.consoleOutput
+		);
+		const modelRepresentation = v.isRestoredAgentHostSnapshot
+			? v.value
+			: hasStructuredSnapshot
+				? formatDebugSessionSnapshot(v, {
+					formatUri,
+					consoleAttachmentLabel,
+				})
+				: (v.modelDescription || v.value || formatDebugSessionSnapshot(v, { formatUri }));
+
+		const metadata = {
+			...v._meta,
+			...toDebugSessionAttachmentMeta({
+				debugSessionId: v.debugSessionId,
+				sessionType: v.sessionType,
+				sessionState: v.sessionState,
+				...(v.requestType !== undefined ? { requestType: v.requestType } : {}),
+				...(hasConsoleOutput ? { hasConsoleOutput: true } : {}),
+			}),
+		};
+
+		const sessionAttachment = this._toSimpleAttachment(
+			v.name,
+			modelRepresentation,
+			metadata,
+			DebugSessionAttachmentDisplayKind,
+			range,
+		);
+
+		if (v.consoleOutput && consoleAttachmentLabel) {
+			const consoleAttachment: MessageEmbeddedResourceAttachment = {
+				type: MessageAttachmentKind.EmbeddedResource,
+				label: consoleAttachmentLabel,
+				displayKind: DebugSessionConsoleAttachmentDisplayKind,
+				data: encodeBase64(VSBuffer.fromString(v.consoleOutput)),
+				contentType: 'text/plain',
+				_meta: metadata,
+			};
+			return [sessionAttachment, consoleAttachment];
+		}
+
+		return sessionAttachment;
+	}
+
+	private _toTestResultAttachments(v: ITestResultVariableEntry, sessionResource: URI, range: MessageAttachment['range'] | undefined): MessageAttachment | MessageAttachment[] {
+		const formatUri = (uri: URI) => {
+			const hostUri = this._config.connection.resourceUris.toAgentHost(this._rebaseAttachmentUri(uri, sessionResource));
+			return hostUri.scheme === Schemas.file ? hostUri.fsPath : hostUri.toString();
+		};
+		const shouldMaterializeOutput = !!v.rawOutput && v.rawOutput.length > MAX_INLINE_TEST_RESULT_OUTPUT_CHARS;
+		const outputAttachmentLabel = shouldMaterializeOutput
+			? `${v.testLabel || v.name} test-output.log`
+			: undefined;
+		const hasStructuredSnapshot = !!(
+			v.uri
+			|| v.failures?.length
+			|| v.coverageSummary
+			|| v.rawOutput
+		);
+		const modelRepresentation = v.isRestoredAgentHostSnapshot
+			? v.value
+			: hasStructuredSnapshot
+				? formatTestResultSnapshot(v, {
+					formatUri,
+					outputAttachmentLabel,
+				})
+				: (v.modelDescription || v.value || formatTestResultSnapshot(v, { formatUri }));
+
+		const metadata = {
+			...v._meta,
+			...toTestResultAttachmentMeta({
+				id: v.id,
+				resultId: v.resultId,
+				...(v.testExtId !== undefined ? { testExtId: v.testExtId } : {}),
+				testLabel: v.testLabel,
+				...(v.passedCount !== undefined ? { passedCount: v.passedCount } : {}),
+				...(v.failedCount !== undefined ? { failedCount: v.failedCount } : {}),
+				...(v.skippedCount !== undefined ? { skippedCount: v.skippedCount } : {}),
+				...(v.state !== undefined ? { state: v.state } : {}),
+				...(shouldMaterializeOutput ? { hasOutput: true } : {}),
+			}),
+		};
+
+		const resultAttachment = this._toSimpleAttachment(
+			v.name,
+			modelRepresentation,
+			metadata,
+			TestResultAttachmentDisplayKind,
+			range,
+		);
+
+		if (shouldMaterializeOutput && v.rawOutput && outputAttachmentLabel) {
+			const outputAttachment: MessageEmbeddedResourceAttachment = {
+				type: MessageAttachmentKind.EmbeddedResource,
+				label: outputAttachmentLabel,
+				displayKind: TestResultOutputAttachmentDisplayKind,
+				data: encodeBase64(VSBuffer.fromString(v.rawOutput)),
+				contentType: 'text/plain',
+				_meta: metadata,
+			};
+			return [resultAttachment, outputAttachment];
+		}
+
+		return resultAttachment;
 	}
 
 	private _toChatReferenceAttachment(v: IChatRequestChatReferenceVariableEntry, range?: MessageAttachment['range']): MessageAttachment {
@@ -9105,7 +9502,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (ref?.object.value instanceof Error) {
 			this._sessionSubscriptions.delete(sessionUri);
 			ref.dispose();
-			this._workingDirectoryRegistrations.deleteAndDispose(sessionUri);
+			// The working-directory registration is replaced below, which disposes
+			// it only after its replacement has taken over its pending folder edits.
 			this._shellInitRegistrations.deleteAndDispose(sessionUri);
 			ref = undefined;
 		}

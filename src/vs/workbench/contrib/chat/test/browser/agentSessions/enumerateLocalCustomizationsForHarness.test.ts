@@ -8,7 +8,6 @@ import { CancellationToken } from '../../../../../../base/common/cancellation.js
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { type ILocalCustomizationFile } from '../../../browser/agentSessions/agentHost/agentHostClientCustomizationsService.js';
 import { AICustomizationSources, BUILTIN_STORAGE } from '../../../common/aiCustomizationWorkspaceService.js';
@@ -17,10 +16,14 @@ import { PromptFileSource, PromptsType } from '../../../common/promptSyntax/prom
 import { type IPromptPath, PromptsStorage } from '../../../common/promptSyntax/service/promptsService.js';
 import { createClientCustomizationsService, type ILocalCustomizationSources, makeLocalCustomizationSources } from './localCustomizationSourcesTestUtils.js';
 import { SessionType } from '../../../common/chatSessionsService.js';
-import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IMcpServer, IMcpService, McpCollectionDefinition, McpCollectionProvenance, McpServerDefinition } from '../../../../mcp/common/mcpTypes.js';
+import { ExtensionIdentifier, IExtensionDescription } from '../../../../../../platform/extensions/common/extensions.js';
+import { IExtensionService } from '../../../../../services/extensions/common/extensions.js';
 import { type IAgentPlugin, type IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
-import { ContributionEnablementState } from '../../../common/enablement.js';
+import { ContributionEnablementState, EnablementModel, IEnablementModel } from '../../../common/enablement.js';
 
 function makePromptPath(uri: URI, type: PromptsType, storage: PromptsStorage, sessionTypes?: readonly string[]): IPromptPath {
 	return { uri, type, storage, sessionTypes } as IPromptPath;
@@ -43,7 +46,7 @@ async function enumerateLocalCustomizationsForHarness(sources: ILocalCustomizati
 
 suite('enumerateLocalCustomizationsForHarness', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('emits built-in skills with BUILTIN_STORAGE even when no other storage source has files', async () => {
 		const builtin = URI.file('/builtin/create-pr/SKILL.md');
@@ -283,11 +286,12 @@ suite('enumerateLocalCustomizationsForHarness', () => {
 	test('fires onDidChange when a plugin changes, until the listener is disposed', () => {
 		const plugins = observableValue<readonly IAgentPlugin[]>('plugins', []);
 		const service = createClientCustomizationsService(makeLocalCustomizationSources(new Map()), {
-			agentPluginService: upcastPartial<IAgentPluginService>({ plugins }),
+			agentPluginService: upcastPartial<IAgentPluginService>({ plugins, enablementModel: upcastPartial<IEnablementModel>({ readProfileEnabled: () => true }) }),
 		});
 		let changes = 0;
 		const listener = service.onDidChange(() => changes++);
 		plugins.set([upcastPartial<IAgentPlugin>({
+			uri: URI.file('/plugins/a'),
 			enablement: constObservable(ContributionEnablementState.EnabledProfile),
 			hooks: constObservable([]), commands: constObservable([]), skills: constObservable([]),
 			agents: constObservable([]), instructions: constObservable([]), mcpServerDefinitions: constObservable([]),
@@ -295,5 +299,104 @@ suite('enumerateLocalCustomizationsForHarness', () => {
 		listener.dispose();
 		plugins.set([], undefined);
 		assert.strictEqual(changes, 1);
+	});
+
+	test('fires onDidChange when the published global decision changes behind a workspace override', () => {
+		const pluginEnablement = store.add(new EnablementModel('test.pluginEnablement', store.add(new InMemoryStorageService())));
+		const mcpEnablement = store.add(new EnablementModel('test.mcpEnablement', store.add(new InMemoryStorageService())));
+		const pluginKey = URI.file('/plugins/a').toString();
+		const plugin = upcastPartial<IAgentPlugin>({
+			uri: URI.file('/plugins/a'),
+			enablement: derived(reader => pluginEnablement.readEnabled(pluginKey, reader)),
+			hooks: constObservable([]), commands: constObservable([]), skills: constObservable([]),
+			agents: constObservable([]), instructions: constObservable([]), mcpServerDefinitions: constObservable([]),
+		});
+		const server = upcastPartial<IMcpServer>({
+			definition: upcastPartial<McpServerDefinition>({ id: 'server' }),
+			enablement: derived(reader => mcpEnablement.readEnabled('server', reader)),
+			readDefinitions: () => constObservable({ server: undefined, collection: undefined }),
+		});
+		const service = createClientCustomizationsService(makeLocalCustomizationSources(new Map()), {
+			agentPluginService: upcastPartial<IAgentPluginService>({ plugins: constObservable([plugin]), enablementModel: pluginEnablement }),
+			mcpService: upcastPartial<IMcpService>({ servers: constObservable([server]), enablementModel: mcpEnablement }),
+		});
+		pluginEnablement.setEnabled(pluginKey, ContributionEnablementState.DisabledWorkspace);
+		mcpEnablement.setEnabled('server', ContributionEnablementState.DisabledWorkspace);
+		let changes = 0;
+		const listener = service.onDidChange(() => changes++);
+
+		// The effective enablement stays disabled by the workspace override.
+		pluginEnablement.setGlobalEnabled(pluginKey, false);
+		mcpEnablement.setGlobalEnabled('server', false);
+		listener.dispose();
+
+		assert.deepStrictEqual({
+			changes,
+			workspace: [pluginEnablement.readWorkspaceEnabled(pluginKey), mcpEnablement.readWorkspaceEnabled('server')],
+		}, { changes: 2, workspace: [false, false] });
+	});
+
+	test('changes the global decision of a forwarded plugin only', async () => {
+		const pluginEnablement = store.add(new EnablementModel('test.pluginEnablement', store.add(new InMemoryStorageService())));
+		const forwarded = upcastPartial<IAgentPlugin>({ uri: URI.file('/plugins/a'), discovery: 'configured' });
+		const managed = upcastPartial<IAgentPlugin>({ uri: URI.file('/plugins/managed'), discovery: 'configured', policyEnablement: constObservable(true) });
+		const runtimeOwned = upcastPartial<IAgentPlugin>({ uri: URI.file('/plugins/runtime'), discovery: 'harness' });
+		const service = createClientCustomizationsService(makeLocalCustomizationSources(new Map()), {
+			agentPluginService: upcastPartial<IAgentPluginService>({ plugins: constObservable([forwarded, managed, runtimeOwned]), enablementModel: pluginEnablement }),
+		});
+		const key = forwarded.uri.toString();
+		pluginEnablement.setEnabled(key, ContributionEnablementState.DisabledWorkspace);
+
+		await service.getPluginEnablement(forwarded.uri)!.setEnabled(false);
+
+		assert.deepStrictEqual({
+			global: pluginEnablement.readProfileEnabled(key),
+			workspace: pluginEnablement.readWorkspaceEnabled(key),
+			managed: service.getPluginEnablement(managed.uri)?.organizationRequiredEnabled,
+			runtimeOwned: service.getPluginEnablement(runtimeOwned.uri),
+			unknown: service.getPluginEnablement(URI.file('/plugins/unknown')),
+		}, { global: false, workspace: false, managed: true, runtimeOwned: undefined, unknown: undefined });
+	});
+
+	test('describes an MCP server it bundles by where it comes from, and changes only its global decision', async () => {
+		const mcpEnablement = store.add(new EnablementModel('test.mcpEnablement', store.add(new InMemoryStorageService())));
+		const server = (id: string, label: string, collection: Partial<McpCollectionDefinition> & Pick<McpCollectionDefinition, 'id'>) => upcastPartial<IMcpServer>({
+			definition: upcastPartial<McpServerDefinition>({ id, label }),
+			collection: { id: collection.id, label: 'collection', order: 0 },
+			readDefinitions: () => constObservable({ server: undefined, collection: upcastPartial<McpCollectionDefinition>(collection) }),
+		});
+		const service = createClientCustomizationsService(makeLocalCustomizationSources(new Map()), {
+			mcpService: upcastPartial<IMcpService>({
+				servers: constObservable([
+					server('mcp.config.ws.fetch', 'fetch', { id: 'mcp.config.ws', provenance: McpCollectionProvenance.WorkspaceFolderConfiguration, presentation: { origin: URI.file('/workspace/.vscode/mcp.json') } }),
+					server('acme', 'acme', { id: 'acme.tools/servers', provenance: McpCollectionProvenance.Extension, source: new ExtensionIdentifier('acme.tools') }),
+					server('docs', 'docs', { id: 'plugin.file:///plugins/docs', provenance: McpCollectionProvenance.Plugin }),
+				]),
+				enablementModel: mcpEnablement,
+			}),
+			extensionService: upcastPartial<IExtensionService>({ extensions: [upcastPartial<IExtensionDescription>({ identifier: new ExtensionIdentifier('acme.tools'), displayName: 'Acme Tools' })] }),
+		});
+		mcpEnablement.setEnabled('mcp.config.ws.fetch', ContributionEnablementState.DisabledWorkspace);
+		const fetch = service.getMcpServer('fetch')!;
+		const acme = service.getMcpServer('acme')!;
+
+		await fetch.setEnabled(false);
+
+		assert.deepStrictEqual({
+			fetch: { scope: fetch.scope, definition: fetch.definitionUri?.path },
+			acme: { scope: acme.scope, supplier: acme.supplier },
+			// Servers of plugins are delivered with their plugin, not bundled.
+			plugin: service.getMcpServer('docs'),
+			unknown: service.getMcpServer('unknown'),
+			global: mcpEnablement.readProfileEnabled('mcp.config.ws.fetch'),
+			workspace: mcpEnablement.readWorkspaceEnabled('mcp.config.ws.fetch'),
+		}, {
+			fetch: { scope: 'workspace', definition: '/workspace/.vscode/mcp.json' },
+			acme: { scope: 'user', supplier: { kind: 'extension', id: 'acme.tools', label: 'Acme Tools' } },
+			plugin: undefined,
+			unknown: undefined,
+			global: false,
+			workspace: false,
+		});
 	});
 });

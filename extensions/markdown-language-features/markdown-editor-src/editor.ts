@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CommentModeController, CommentsModel, CommentsView, EditorController, EditorModel, EditorView, GutterMarker, OffsetRange, Selection, StringEdit, StringReplacement, StringValue, commands, findNodeOffsetById, vscodeHostKeyboardProfile, vscodeLocalKeyboardProfile, type CodeBlockAstNode, type LinkPresentationKind } from '@vscode/markdown-editor';
+import { CommentModeController, CommentsModel, CommentsView, EditorController, EditorModel, EditorView, GutterMarker, OffsetRange, Selection, StringEdit, StringReplacement, StringValue, commands, findNodeOffsetById, vscodeHostKeyboardProfile, vscodeLocalKeyboardProfile, type CodeBlockAstNode, type InsertAction, type LinkPresentationKind } from '@vscode/markdown-editor';
 import type { IframeEmbeddedEditorHostTransport, IframeEmbeddedEditorProvider, ResolvedIframeEmbeddedEditor } from '@vscode/markdown-editor/web-editors';
 import { Disposable, autorun, observableValue, transaction } from '@vscode/observables';
 import { HubRpcConnection } from '@vscode/hubrpc';
@@ -219,6 +219,7 @@ class Editor extends Disposable {
 			codeBlockEditorProviders: ({ codeBlockEditorProviders }) => {
 				this.#codeBlockEditorProviders = codeBlockEditorProviders;
 				this.#embeddedCodeEditorFactory?.updateProviders(this.#createIframeProviders(codeBlockEditorProviders));
+				this.#syncExtraBlockActions();
 			},
 			codeBlockEditorHostTransportMessage: ({ runtimeId, message }) => {
 				this.#codeBlockEditorHostTransports.get(runtimeId)?.acceptMessage(message);
@@ -307,6 +308,7 @@ class Editor extends Disposable {
 			configurationChanged: configuration => {
 				applyTypography(configuration);
 				this.#view?.highlightActiveBlock.set(configuration.highlightActiveBlock, undefined);
+				this.#controller?.insertActions.enabled.set(configuration.insertActionsEnabled, undefined);
 				this.#view?.zoomPercent.set(configuration.zoomPercent, undefined);
 				this.model.renderWhitespace.set(configuration.renderWhitespace, undefined);
 				this.model.lineBreak.set(configuration.lineBreak, undefined);
@@ -317,7 +319,7 @@ class Editor extends Disposable {
 			},
 		}));
 		applyTypography(initialState);
-		this.#createView(host, initialState.content, initialState.highlightActiveBlock, initialState.zoomPercent);
+		this.#createView(host, initialState.content, initialState.highlightActiveBlock, initialState.insertActionsEnabled, initialState.zoomPercent);
 		// The host's edits map the selection precisely; comparing texts would move it past all text between separate changes.
 		this._register(content.onDidApplyHostEdits(({ edits, content: text }) => {
 			if (typeof text === 'string' && this.#initialText === undefined && text !== this.model.sourceText.get().value) {
@@ -521,7 +523,7 @@ class Editor extends Disposable {
 		this.#readonlyFeedbackElement?.classList.remove('visible');
 	}
 
-	#createView(host: HTMLElement, content: string, highlightActiveBlock: boolean, zoomPercent: number): void {
+	#createView(host: HTMLElement, content: string, highlightActiveBlock: boolean, insertActionsEnabled: boolean, zoomPercent: number): void {
 		const model = this.model;
 		const scriptNonce = document.querySelector<HTMLMetaElement>('meta[name="vscode-markdown-editor-script-nonce"]')?.content;
 		const iframeBootstrapUrl = new URL(location.href);
@@ -577,7 +579,11 @@ class Editor extends Disposable {
 				));
 			},
 			onOpenLink: (url, event) => {
-				this.#send('openLink', this.#host.openLink({ href: url, openToSide: event.altKey }));
+				this.#send('openLink', this.#host.openLink({
+					href: url,
+					openToSide: event.altKey,
+					middleClick: event.button === 1,
+				}));
 			},
 			onToggleCheckbox: (item, newChecked) => {
 				if (this.#documentReadonly) {
@@ -628,6 +634,9 @@ class Editor extends Disposable {
 			})),
 			keyboardProfile: vscodeLocalKeyboardProfile,
 			forwardedKeyboardProfile: vscodeHostKeyboardProfile,
+			onInsertActionsTelemetry: event => {
+				this.#host.insertActionTelemetry(event);
+			},
 			historyStrategy: {
 				undo: () => this.#send('history undo', this.#host.history({ command: 'undo' })),
 				redo: () => this.#send('history redo', this.#host.history({ command: 'redo' })),
@@ -644,6 +653,8 @@ class Editor extends Disposable {
 		view.element.addEventListener('pointerdown', onPointerDown);
 		this._register({ dispose: () => view.element.removeEventListener('pointerdown', onPointerDown) });
 		let lastEditorFocus: boolean | undefined;
+		this.#controller.insertActions.enabled.set(insertActionsEnabled, undefined);
+		this.#syncExtraBlockActions();
 		const postEditorFocus = (): void => {
 			const focused = document.hasFocus() && document.activeElement === view.element;
 			if (focused === lastEditorFocus) {
@@ -845,6 +856,36 @@ class Editor extends Disposable {
 		this.#restoreScroll(host, savedViewState.scrollTop);
 	}
 
+	#syncExtraBlockActions(): void {
+		if (!this.#controller) {
+			return;
+		}
+		const seen = new Set<string>(['mermaid', 'widget:task-progress']);
+		const actions: InsertAction[] = [];
+		for (const provider of this.#codeBlockEditorProviders) {
+			const language = provider.selector.language;
+			if (!language || seen.has(language)) {
+				continue;
+			}
+			seen.add(language);
+			const entries = provider.insertActions ?? [{}];
+			for (const entry of entries) {
+				const label = entry.label ?? formatCodeBlockEditorLabel(language);
+				// Place the caret on a new line after the closing fence so the embedded editor renders immediately.
+				const text = entry.content !== undefined
+					? `\`\`\`${language}\n${entry.content}\n\`\`\`\n`
+					: `\`\`\`${language}\n\n\`\`\`\n`;
+				actions.push({
+					id: language === 'drawio' ? 'drawio' : 'contributed',
+					label,
+					text,
+					cursorOffset: text.length,
+				});
+			}
+		}
+		this.#controller.insertActions.extraBlockActions.set(actions, undefined);
+	}
+
 	#createIframeProviders(definitions: readonly CodeBlockEditorProviderDefinition[]): readonly IframeEmbeddedEditorProvider[] {
 		return [...definitions.map<IframeEmbeddedEditorProvider>(definition => ({
 			id: definition.id,
@@ -939,6 +980,7 @@ function isInitialState(value: unknown): value is InitialState {
 		&& typeof candidate.readonlyMessage === 'string'
 		&& typeof candidate.documentReadonly === 'boolean'
 		&& typeof candidate.highlightActiveBlock === 'boolean'
+		&& typeof candidate.insertActionsEnabled === 'boolean'
 		&& typeof candidate.renderWhitespace === 'boolean'
 		&& (candidate.lineBreak === '\n' || candidate.lineBreak === '\r\n')
 		&& (candidate.fontFamily === undefined || typeof candidate.fontFamily === 'string')
@@ -1019,6 +1061,18 @@ function toStringEdit(edits: readonly ContentEdit[]): StringEdit | undefined {
 		delta += edit.newText.length - edit.length;
 		return StringReplacement.replace(new OffsetRange(start, start + edit.length), edit.newText);
 	}));
+}
+
+function formatCodeBlockEditorLabel(language: string): string {
+	const normalized = language.toLowerCase();
+	if (normalized === 'drawio') {
+		return 'Draw.io';
+	}
+	return language
+		.split(/[-_:/]+/)
+		.filter(Boolean)
+		.map(part => part.charAt(0).toUpperCase() + part.slice(1))
+		.join(' ');
 }
 
 new Editor(document.getElementById('editor')!, readInitialState());

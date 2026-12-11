@@ -25,7 +25,7 @@ suite('Copilot model sources', () => {
 		requiresCredential: true,
 		models: [
 			{ id: 'gpt-x', name: 'GPT X', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, toolCalling: true, maxInputTokens: 100, reasoningEfforts: ['low', 'high'] },
-			{ id: 'claude', endpoint: { type: 'anthropic', baseUrl: 'https://anthropic.example.test' }, vision: true },
+			{ id: 'claude', endpoint: { type: 'anthropic', baseUrl: 'https://anthropic.example.test' }, vision: true, adaptiveThinking: true },
 			{ id: 'azure', endpoint: { type: 'azure', wireApi: 'responses', baseUrl: 'https://res.openai.azure.com/openai/v1', auth: 'bearer', headers: { 'X-Org': 'acme' } } },
 		],
 	};
@@ -49,7 +49,8 @@ suite('Copilot model sources', () => {
 			},
 			claude: {
 				provider: { name: undefined, type: 'anthropic', baseUrl: 'https://anthropic.example.test', apiKey: 'key-1' },
-				model: { id: 'claude', provider: undefined, modelId: 'claude', capabilities: { supports: { vision: true } } },
+				// Adaptive thinking even for an id the runtime knows with a fixed thinking budget.
+				model: { id: 'claude', provider: undefined, modelId: 'claude', capabilities: { supports: { vision: true, adaptive_thinking: 'required' } } },
 			},
 			// A sign-in token goes in `Authorization: Bearer` instead of the provider's key header.
 			azure: { name: undefined, type: 'azure', wireApi: 'responses', baseUrl: 'https://res.openai.azure.com/openai/v1', headers: { 'X-Org': 'acme' }, bearerToken: 'key-1' },
@@ -137,6 +138,8 @@ suite('CopilotCompletionSessions', () => {
 		readonly clientStarted?: Promise<void>;
 		/** The models the Copilot account lists with its utility models. */
 		readonly accountModels?: readonly { readonly id: string; readonly utility?: boolean }[];
+		/** The MCP servers the Copilot home configures, its plugins' included. */
+		readonly mcpServers?: readonly string[];
 		/** Whether the client restarts while the session serves the prompt, which ends its runtime. */
 		readonly restartDuringRun?: boolean;
 	}
@@ -202,6 +205,11 @@ suite('CopilotCompletionSessions', () => {
 						return { models: (run.accountModels ?? []) as ModelsListResult['models'] };
 					},
 				},
+				mcp: {
+					async discover() {
+						return { servers: (run.mcpServers ?? []).map(name => ({ name, source: 'plugin' as const, enabled: true })) };
+					},
+				},
 			},
 		};
 		const registrations = [...run.registrations ?? [model]];
@@ -221,7 +229,8 @@ suite('CopilotCompletionSessions', () => {
 	}
 
 	test('runs a completion in a session that can only call the model, hidden until it is deleted', async () => {
-		const { completions, calls, settled, config } = setup({ events: [{ type: 'assistant.usage', data: { model: 'gpt-x', inputTokens: 20, outputTokens: 5, reasoningTokens: 2 } } as Partial<SessionEvent>] });
+		// The Copilot home's MCP servers, a plugin's included, would hold back the first turn until they loaded.
+		const { completions, calls, settled, config } = setup({ mcpServers: ['plugin-server'], events: [{ type: 'assistant.usage', data: { model: 'gpt-x', inputTokens: 20, outputTokens: 5, reasoningTokens: 2 } } as Partial<SessionEvent>] });
 		const result = await completions.completeWithModelSource(model.id, { system: 'rules', prompt: 'request', maxOutputTokens: 32 }, new CancellationTokenSource().token, () => calls.push('rejected'));
 		const { sessionId, ...options } = config()!;
 		const hiddenWhileAlive = completions.isCompletionSession(sessionId!) && completions.usesModel(new Set([model.id]));
@@ -246,7 +255,8 @@ suite('CopilotCompletionSessions', () => {
 				tools: { availableTools: [] },
 				skills: { enabled: false },
 				instructions: { skipCustomInstructions: true },
-				mcp: { disabledServers: ['github-mcp-server'] },
+				mcp: { disabledServers: ['github-mcp-server', 'plugin-server'] },
+				hooks: { enableHostHooks: false, enableRepositoryHooks: false },
 				extensions: { enabled: false },
 				canvases: { requestRenderer: false },
 				git: { enableHostGitOperations: false },
@@ -345,7 +355,7 @@ suite('CopilotCompletionSessions', () => {
 
 	test('runs a utility completion on the account\'s first utility model, with the caller\'s account, and remembers the model', async () => {
 		const usage = { type: 'assistant.usage', data: { model: 'gpt-4o-mini', responseModel: 'gpt-4o-mini-2024-07-18', finishReason: 'stop', serviceRequestId: 'service-1', providerCallId: 'github-1', inputTokens: 20, outputTokens: 5, cacheReadTokens: 4 } } as Partial<SessionEvent>;
-		const { completions, calls, settled, config } = setup({ accountModels, events: [usage] });
+		const { completions, calls, settled, config } = setup({ accountModels, mcpServers: ['docs'], events: [usage] });
 		const result = await completions.completeWithUtilityModel('gh-token', { system: 'rules', prompt: 'request', maxOutputTokens: 32 }, new CancellationTokenSource().token);
 		const { sessionId, ...options } = config()!;
 		const hiddenWhileAlive = completions.isCompletionSession(sessionId!) && !completions.usesModel(new Set(['gpt-4o-mini']));
@@ -368,7 +378,8 @@ suite('CopilotCompletionSessions', () => {
 				tools: { availableTools: [] },
 				skills: { enabled: false },
 				instructions: { skipCustomInstructions: true },
-				mcp: { disabledServers: ['github-mcp-server'] },
+				mcp: { disabledServers: ['github-mcp-server', 'docs'] },
+				hooks: { enableHostHooks: false, enableRepositoryHooks: false },
 				extensions: { enabled: false },
 				canvases: { requestRenderer: false },
 				git: { enableHostGitOperations: false },

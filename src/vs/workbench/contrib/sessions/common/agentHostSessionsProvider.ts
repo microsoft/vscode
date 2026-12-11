@@ -17,8 +17,11 @@ import { AuthenticateParams, AuthenticateResult, IAgentConnection } from '../../
 import { type AgentProvider, type IAgentPluginInstallation } from '../../../../platform/agentHost/common/agent.js';
 import { RemoteAgentHostConnectionStatus } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ResolveSessionConfigResult, SessionConfigValueItem } from '../../../../platform/agentHost/common/state/protocol/commands.js';
-import { AgentCustomization, Customization, McpServerStatus, RootConfigState, type CustomizationEnablement, type McpServerState, type RootState, type TextRange } from '../../../../platform/agentHost/common/state/protocol/state.js';
-import { type CustomizationDisabledReason } from '../../../../platform/agentHost/common/customizationEnablement.js';
+import { AgentCustomization, Customization, CustomizationEnablementKind, McpServerStatus, RootConfigState, type CustomizationEnablement, type McpServerCustomization, type McpServerState, type RootState, type TextRange } from '../../../../platform/agentHost/common/state/protocol/state.js';
+import { withCustomizationEnablement, type CustomizationDisabledReason } from '../../../../platform/agentHost/common/customizationEnablement.js';
+import { isNativeAgentHost } from '../../../../platform/agentHost/common/meta/agentHostSessionUrisMeta.js';
+import { ActionType } from '../../../../platform/agentHost/common/state/sessionActions.js';
+import { StateComponents } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { type McpServerSource } from '../../../../platform/agentHost/common/meta/mcpCustomizationMeta.js';
 import type { IMcpServerConfiguration } from '../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { ISessionConfigProvider, ISessionPermissionOption, ISessionsProvider } from './sessionsProvider.js';
@@ -186,7 +189,37 @@ export interface IAgentHostMcpServer {
 	 * connection can route MCP requests.
 	 */
 	listTools?(): Promise<readonly AgentHostMcpTool[]>;
-	setEnabled(enabled: boolean): void;
+	/** Sets session enablement and resolves after the host confirms the change. */
+	setEnabled(enabled: boolean): Promise<void>;
+}
+
+/** Changes session intent using a host-space customization snapshot only for standard AHP peers. */
+export async function setSessionMcpServerEnabled(connection: IAgentConnection | undefined, session: URI | undefined, server: McpServerCustomization, enabled: boolean): Promise<void> {
+	if (!connection || !session) {
+		throw new Error(localize('mcpEnablementUnavailable', "Connect to this session's host to change MCP server enablement."));
+	}
+	if (connection.setSessionMcpServerEnabled) {
+		return connection.setSessionMcpServerEnabled(session, server.id, enabled);
+	}
+	const initialize = connection.initializeResult.get();
+	const root = connection.rootState.value;
+	if (!initialize || isNativeAgentHost(initialize, root instanceof Error ? undefined : root)) {
+		throw new Error(localize('mcpScopedEnablementUnavailable', "This Agent Host connection does not support session-only MCP server changes."));
+	}
+	// Standard AHP peers publish fully resolved decisions and accept a complete replacement.
+	const subscription = connection.getSubscription(StateComponents.Session, session, 'mcpServerEnablement');
+	try {
+		const result = await connection.dispatchConfirmed(session.toString(), subscription.object, {
+			type: ActionType.SessionCustomizationToggled,
+			id: server.id,
+			enablement: withCustomizationEnablement(server.enablement, CustomizationEnablementKind.Session, { kind: CustomizationEnablementKind.Session, enabled }),
+		}, CancellationToken.None);
+		if (result.rejectionReason) {
+			throw new Error(result.rejectionReason);
+		}
+	} finally {
+		subscription.dispose();
+	}
 }
 
 /**
@@ -395,8 +428,19 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	 * there since the schema is still being resolved.
 	 */
 	replaceSessionConfig(sessionId: string, values: Record<string, unknown>): Promise<void>;
-	/** Returns dynamic completions; new-session branch lists reuse the request started when their workspace was selected. */
-	getSessionConfigCompletions(sessionId: string, property: string, query?: string): Promise<readonly SessionConfigValueItem[]>;
+	/**
+	 * Returns dynamic completions; new-session branch lists reuse the request started when their workspace was selected.
+	 * Pass `workingDirectory`, a session folder, for the branches of the repository of that folder rather than of the default folder.
+	 */
+	getSessionConfigCompletions(sessionId: string, property: string, query?: string, workingDirectory?: URI): Promise<readonly SessionConfigValueItem[]>;
+	/**
+	 * The base branch picked for the worktree of `folder`, a folder after the first of the new session `sessionId`, when
+	 * it gets a worktree of its own; `undefined` when none was picked, and the worktree starts from its repository's
+	 * default branch.
+	 */
+	getWorktreeFolderBranch(sessionId: string, folder: URI): string | undefined;
+	/** Picks the base branch of the worktree of `folder`, a folder after the first of the new session `sessionId`. */
+	setWorktreeFolderBranch(sessionId: string, chat: URI, folder: URI, branch: string): Promise<void>;
 	/** Returns the resolved config that should be sent to createSession. */
 	getCreateSessionConfig(sessionId: string): Record<string, unknown> | undefined;
 	/** Clears dynamic configuration state for an abandoned new session. */
@@ -467,15 +511,22 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	 */
 	getCustomAgents(sessionId: string): readonly AgentCustomization[];
 
+	/** Whether an untitled session is still restoring its remembered agent. */
+	isRestoringAgent?(sessionId: string, reader?: IReader): boolean;
+
 	/** Resolves a draft source or advertised URI to its current published agent, when known. */
 	resolveCustomAgent?(sessionId: string, uri: string): AgentCustomization | undefined;
 
-	readonly onDidChangeCustomizations: Event<void>;
+	/** Session whose customization snapshot changed, or void for a provider-wide change. */
+	readonly onDidChangeCustomizations: Event<ISession | void>;
 
 	/**
 	 * Returns the full set of customizations.
 	 */
 	getCustomizations(sessionId: string): readonly Customization[];
+
+	/** First customization snapshot readiness: `undefined` while pending, `false` if unavailable. */
+	observeCustomizationSnapshot?(sessionId: string): IObservable<boolean | undefined>;
 
 	/**
 	 * Returns the host-provided working directory, tracking updates when a reader is supplied.

@@ -228,6 +228,8 @@ export const enum AgentsWindowOpenSource {
 	ParallelWorkSameWindow = 'parallelWorkSameWindow',
 	ParallelWorkAllWindows = 'parallelWorkAllWindows',
 	WelcomeTryOut = 'welcomeTryOut',
+	/** The Copilot walkthrough on the Welcome page, the Level Up with Copilot guide. */
+	Walkthrough = 'walkthrough',
 	ChatTip = 'chatTip',
 	CommandLine = 'commandLine',
 	Link = 'link',
@@ -261,6 +263,7 @@ export function isAgentsWindowOpenSource(value: unknown): value is AgentsWindowO
 		case AgentsWindowOpenSource.ParallelWorkSameWindow:
 		case AgentsWindowOpenSource.ParallelWorkAllWindows:
 		case AgentsWindowOpenSource.WelcomeTryOut:
+		case AgentsWindowOpenSource.Walkthrough:
 		case AgentsWindowOpenSource.ChatTip:
 		case AgentsWindowOpenSource.CommandLine:
 		case AgentsWindowOpenSource.Link:

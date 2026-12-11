@@ -20,6 +20,7 @@ import { IChatSendRequestOptions } from '../../chat/common/chatService/chatServi
 import { IChatSessionInitialMessage } from '../../chat/common/chatSessionsService.js';
 import { ILanguageModelChatMetadataAndIdentifier, type IModelConfigurationAccess } from '../../chat/common/languageModels.js';
 import { ModelIdentifierResolution } from '../../chat/common/modelSelection.js';
+import type { IChatAgentAttachmentCapabilities } from '../../chat/common/participants/chatAgents.js';
 import { IAgentModelPreferences } from '../../chat/common/promptSyntax/languageProviders/promptModelResolver.js';
 import { IAutomationSessionTemplate } from '../../chat/common/automations/automation.js';
 import { AutomationUnavailableReasonCode, IAutomationProviderConfiguration, IAutomationStore } from '../../chat/common/automations/automationService.js';
@@ -101,6 +102,11 @@ export interface ISessionChangesetOperationInvokedEvent {
 	readonly operationId: string;
 	/** The operation-specific request metadata the operation was invoked with. */
 	readonly metadata?: Record<string, unknown>;
+	/**
+	 * Whether the operation ran on one repository's own changeset (see `ISession.getRepositoryChangeset`) rather than the
+	 * session's, which spans all its repositories.
+	 */
+	readonly isRepositoryChangeset?: boolean;
 }
 
 /**
@@ -424,6 +430,8 @@ export interface ISessionsProviderCanvasDraft extends IDisposable {
 
 export interface ISessionsProvider {
 	readonly sessionConfig?: ISessionConfigProvider;
+	/** Attachments accepted on first send, also before a draft exists. Undefined uses the chat agent's declaration. */
+	getDraftAttachmentCapabilities?(sessionId: string | undefined): IChatAgentAttachmentCapabilities | undefined;
 	/** The checked state of the terminal sandbox toggle for this chat, when the provider offers one. */
 	getSandboxToggleChecked?(session: ISession, chat: URI): IObservable<boolean>;
 	/**
@@ -552,6 +560,8 @@ export interface ISessionsProvider {
 	 * own latency budget; it carries no provider-specific policy.
 	 */
 	resolveSessionResource?(resource: URI, reason?: SessionResourceResolveReason): Promise<URI | undefined>;
+	/** Optionally selects the conversation for an explicit open from Automations History. */
+	resolveAutomationHistoryResource?(resource: URI): Promise<URI | undefined>;
 	/**
 	 * Optional. Prepares a known session for opening or restoration; it may already be visible.
 	 * Startup restoration invokes this only for the active session.
@@ -638,6 +648,9 @@ export interface ISessionsProvider {
 
 	/** An alternate creation context for New Session gestures from an existing session. */
 	getNewSessionTarget?(sessionResource: URI): ISessionCreationTarget | undefined;
+
+	/** Creation targets from cached sessions, most recently active first, without refreshing or connecting. */
+	getRecentSessionTargets?(): readonly ISessionCreationTarget[];
 
 	/**
 	 * Returns the canonical URI for a workspace represented by this provider.

@@ -393,6 +393,36 @@ suite('mapSessionEvents — history replay', () => {
 		});
 	}
 
+	test('restores a Fusion answer without a recorded task_complete start, and truncated tool work, in the right chats', async () => {
+		const committed = { fusionId: 'fusion-1', phaseId: 'phase-1', syntheticModel: 'hydrafusion', policy: 'max', pattern: 'cascade', commitId: 'commit-1' };
+		const markdown = (parts: readonly ResponsePart[] | undefined) => (parts ?? []).flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content] : part.kind === ResponsePartKind.ToolCall ? [part.toolCall.toolCallId] : []);
+		const restore = async (events: SessionEvent[]) => {
+			const { turns, subagentTurnsByToolCallId } = await mapSessionEvents(session, undefined, [
+				event('user.message', { content: 'Fix the parser.' }),
+				event('session.fusion_resolved', fusion.resolved),
+				event('assistant.fusion_phase_completed', fusion.phaseCompleted),
+				...events,
+			]);
+			return {
+				root: markdown(turns[0].responseParts).filter(item => item !== 'fusion:fusion-1:phase-1'),
+				phaseChat: markdown(subagentTurnsByToolCallId.get('fusion:fusion-1:phase-1')?.[0]?.responseParts),
+			};
+		};
+		assert.deepStrictEqual({
+			missingStart: await restore([
+				event('assistant.message', { messageId: 'm1', content: 'Final answer', toolRequests: [{ toolCallId: 'tc-complete', name: 'task_complete', arguments: { summary: 'Done.' } }], fusion: committed }),
+				event('tool.execution_complete', { toolCallId: 'tc-complete', success: true, result: { content: 'Done' }, fusion: committed }),
+				event('session.task_complete', { summary: 'Done.', success: true, outcome: 'completed' }),
+			]),
+			truncatedWork: await restore([
+				event('assistant.message', { messageId: 'm1', apiCallId: 'work', chunkCount: 2, chunkIndex: 0, content: 'Checking the parser', toolRequests: [{ toolCallId: 'tc-view', name: 'view', arguments: {} }], fusion: committed }),
+			]),
+		}, {
+			missingStart: { root: ['Final answer', '\n\n**Task completed:**\n\nDone.'], phaseChat: ['\n\n**Summary:**\n\nDone.'] },
+			truncatedWork: { root: [], phaseChat: ['Checking the parser', 'tc-view'] },
+		});
+	});
+
 	test('restores the runtime review of a committed Fusion task_complete', async () => {
 		const restore = async (phaseCompleted: SessionEventPayload<'assistant.fusion_phase_completed'>['data'], review: SessionEventPayload<'session.task_complete'>['data']) => {
 			const committed = { fusionId: 'fusion-1', phaseId: 'phase-1', syntheticModel: 'hydrafusion', policy: 'max', pattern: 'cascade', commitId: 'commit-1' };
@@ -2734,6 +2764,51 @@ suite('mapSessionEvents — history replay', () => {
 				],
 			},
 		]);
+	});
+
+	test('a steer Next Action Prediction applied starts its own turn, labeled the assistant\'s', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Fix the tests' } },
+			{ type: 'user.message', id: 'steer-event', data: { interactionId: 'interaction-1', content: 'Run *only* the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>', source: 'autopilot', agentAuthored: true } },
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => turn.id), ['user-event', 'steer-event']);
+		assert.deepStrictEqual({ message: turns[1].message, parts: partKinds(turns[1].responseParts) }, {
+			message: { text: 'Run *only* the unit tests', origin: { kind: MessageKind.Agent }, _meta: { 'copilot.source': 'next-action-prediction' } },
+			parts: [{ kind: ResponsePartKind.Markdown, content: 'Done.' }],
+		});
+	});
+
+	test('an answer Next Action Prediction gave is labeled the assistant\'s by its note, which never shows in history; other host automation is not, and keeps all its text', async () => {
+		const note = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
+		const ask = (toolCallId: string, answer: string, content: string): ISessionEvent[] => [
+			{ type: 'tool.execution_start', data: { toolCallId, toolName: 'ask_user', arguments: { question: 'Which helper file?', choices: ['greetings.py', 'salutations.py'] } } },
+			{ type: 'human_response.recorded', data: { actor: 'host_automation', requestId: toolCallId, toolCallId, response: { responseKind: 'user_input', question: 'Which helper file?', answer, wasFreeform: false } } },
+			{ type: 'tool.execution_complete', data: { toolCallId, success: true, result: { content } } },
+		];
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
+			...ask('ask-nap', 'greetings.py', `User selected: greetings.py${note}`),
+			...ask('ask-host', 'salutations.py', 'User selected: salutations.py\n<system_reminder>an example</system_reminder>'),
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual({
+			parts: turns[0].responseParts.map(p => p.kind === ResponsePartKind.SystemNotification ? p.content : p.kind),
+			shown: JSON.stringify(turns).includes('User selected: greetings.py'),
+			note: JSON.stringify(turns).includes('The user is away'),
+			kept: JSON.stringify(turns).includes('<system_reminder>an example</system_reminder>'),
+		}, {
+			parts: [ResponsePartKind.ToolCall, 'Answered by your assistant: greetings.py', ResponsePartKind.ToolCall, ResponsePartKind.Markdown],
+			shown: true,
+			note: false,
+			kept: true,
+		});
 	});
 
 	test('strips prompt scaffolding from user message content', async () => {

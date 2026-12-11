@@ -1102,11 +1102,16 @@ export class CommandCenter {
 
 	/** The email that git records as the author of new commits in the repository, if an identity is configured. */
 	@command('_git.getAuthorEmail')
-	async getAuthorEmail(repositoryPath: string): Promise<string | undefined> {
-		const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
-		const repo = new GitRepository(this.git, repositoryPath, undefined, dotGit, this.logger);
+	async getAuthorEmail(repositoryUri: Uri): Promise<string | undefined> {
 		try {
-			const result = await repo.exec(['var', 'GIT_AUTHOR_IDENT']);
+			// Resolve the repository without `{ repository: true }`: for a URI that matches no open
+			// repository, that shows a repository picker or a modal error to a background caller.
+			const repository = this.model.getRepository(repositoryUri);
+			if (!repository) {
+				return undefined;
+			}
+
+			const result = await this.git.exec(repository.root, ['var', 'GIT_AUTHOR_IDENT']);
 			return /<(?<email>[^>]*)>/.exec(result.stdout)?.groups?.email || undefined;
 		} catch {
 			return undefined;

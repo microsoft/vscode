@@ -16,7 +16,7 @@ import { toAction } from '../../../../../../base/common/actions.js';
 import { DeferredPromise, retry, timeout } from '../../../../../../base/common/async.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { Event } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
@@ -37,7 +37,7 @@ import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
-import { Action2, IMenuService, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
+import { Action2, IMenuService, MenuId, MenuRegistry, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../../platform/actions/common/menuService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -182,7 +182,7 @@ suite('ChatListWidget', () => {
 		});
 	});
 
-	for (const persistent of [false, true]) {
+	for (const persistent of [undefined, 'command', 'submenu'] as const) {
 		test(`names the last complete response that shows its toolbar, and keeps that toolbar visible while it has a persistent action (persistent=${persistent})`, async () => {
 			// The footer's menu needs to evaluate the context of each row.
 			const { model, viewModel, container, widget, contextKeyService } = createWidget({}, (_configurationService, instantiationService) => {
@@ -191,14 +191,28 @@ suite('ChatListWidget', () => {
 			});
 			// Like the setting that turns Continue on on and off.
 			const enabled = contextKeyService.createKey<boolean>('test.persistentFooterActionEnabled', true);
-			if (persistent) {
-				// Like Continue on Web, offered only on the last complete response.
+			// Like Continue on, offered only on the last complete response.
+			const when = ContextKeyExpr.and(ContextKeyExpr.has('test.persistentFooterActionEnabled'), ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastCompleteResponseId.key));
+			if (persistent === 'command') {
 				store.add(registerAction2(class extends Action2 {
 					constructor() {
-						super({ id: 'test.persistentFooterAction', title: 'Persistent', icon: Codicon.globe, menu: { id: MenuId.ChatMessageFooter, group: 'navigation', when: ContextKeyExpr.and(ContextKeyExpr.has('test.persistentFooterActionEnabled'), ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastCompleteResponseId.key)) } });
+						super({ id: 'test.persistentFooterAction', title: 'Persistent', icon: Codicon.globe, menu: { id: MenuId.ChatMessageFooter, group: 'navigation', when } });
 					}
 					run() { }
 				}));
+				store.add(registerPersistentChatResponseFooterCommand('test.persistentFooterAction'));
+			} else if (persistent === 'submenu') {
+				// Like Continue on Web in the Share menu, which shows as a dropdown with Copy.
+				const submenu = new MenuId('test.persistentFooterSubmenu');
+				for (const id of ['test.persistentFooterCopy', 'test.persistentFooterAction']) {
+					store.add(registerAction2(class extends Action2 {
+						constructor() {
+							super({ id, title: id, menu: { id: submenu, group: 'navigation' } });
+						}
+						run() { }
+					}));
+				}
+				store.add(MenuRegistry.appendMenuItem(MenuId.ChatMessageFooter, { submenu, title: 'Share', icon: Codicon.share, group: 'navigation', when }));
 				store.add(registerPersistentChatResponseFooterCommand('test.persistentFooterAction'));
 			}
 			const addRequest = (text: string) => model.addRequest({ text, parts: [] }, { variables: [] }, 0);
@@ -780,6 +794,29 @@ suite('ChatListWidget', () => {
 		widget.setVisible(true);
 		return { disposables, instantiationService, configurationService, model, viewModel, container, widget, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
+
+	test('renders a suggested request as a row of its own, not a pending request, and updates it when its contents change', async () => {
+		const { model, viewModel, container, widget, disposables } = createWidget();
+		const changed = disposables.add(new Emitter<URI>());
+		let drafts = [{ id: 'd', session: model.sessionResource, text: 'Before text', label: 'Before label', warning: 'Before warning', createdAt: 0 }];
+		viewModel.setSuggestedRequestSource({ getSuggestedRequests: () => drafts, onDidChangeSuggestedRequests: changed.event });
+		widget.layout(300, 500);
+		widget.refresh();
+		await waitForStableLayout(widget);
+		const row = () => container.querySelector('.interactive-item-container.suggested-request');
+		assert.deepStrictEqual({
+			text: row()?.querySelector('.suggested-request-text')?.textContent, label: row()?.querySelector('.suggested-request-label')?.textContent,
+			pending: row()?.classList.contains('pending-request'), dividers: container.querySelectorAll('.pending-divider').length,
+			actionsInRow: !!row()?.querySelector('.suggested-request-header .suggested-request-actions'),
+		}, { text: 'Before text', label: 'Before label', pending: false, dividers: 0, actionsInRow: true });
+
+		drafts = [{ ...drafts[0], text: 'After text', label: 'After label', warning: 'After warning' }];
+		changed.fire(model.sessionResource);
+		widget.refresh();
+		await waitForStableLayout(widget);
+		assert.deepStrictEqual([row()?.querySelector('.suggested-request-text')?.textContent, row()?.querySelector('.suggested-request-label')?.textContent, row()?.querySelector('.suggested-request-warning')?.getAttribute('aria-label')],
+			['After text', 'After label', 'After warning']);
+	});
 
 	for (const complete of [false, true]) {
 		test(`renders a newly opened large response once when measured preceding rows push it out of the initial viewport (complete=${complete})`, async () => {

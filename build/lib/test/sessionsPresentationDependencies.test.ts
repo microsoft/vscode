@@ -65,6 +65,7 @@ const servicesMobileNeverCreates: Record<string, string> = {
 	IPinnedCanvasService: 'Used by a sessions list action whose when clause requires a pinned canvas, which the phone cannot create.',
 	IReplaceService: 'Used by the search view and its results, which the phone never shows.',
 	ISearchHistoryService: 'Used by the search view and its actions, which the phone never shows.',
+	ISessionPortsService: 'Used by the Sandbox Desktop pill, which shared chat only creates in native windows.',
 	IWorkbenchIssueService: 'Used by an extension install failure action, which the phone never shows.',
 };
 const chatBackgroundPresentation = [
@@ -267,6 +268,31 @@ suite('Sessions presentation entry isolation', () => {
 				edit: [['IChatEditPresentationService', mobile ? 'MobileChatEditPresenter' : 'DefaultChatEditPresentationService']],
 				list: [['ISessionsListPresentation', mobile ? 'MobileSessionsListPresentation' : 'DefaultSessionsListPresentation']],
 				attachments: [['IChatAttachmentWidgetRegistry', mobile ? 'ChatAttachmentWidgetRegistry' : 'DefaultChatAttachmentWidgetRegistry']],
+			});
+		});
+
+		test(`${entry} selects only its own Automations view, dialog and accessible view`, () => {
+			const mobile = entry.includes('.mobile.');
+			const dependencies = collectSourceDependencies(entry);
+			const automationsRoot = 'src/vs/sessions/contrib/automations/browser/';
+			const normal = [
+				automationsRoot + 'automations.desktop.contribution.ts',
+				automationsRoot + 'defaultAutomationDialogService.ts',
+				automationsRoot + 'automationsEditor.ts',
+				automationsRoot + 'automationsModalWidget.ts',
+				'src/vs/sessions/contrib/sessions/browser/views/automationsView.ts',
+				'src/vs/sessions/contrib/sessions/browser/views/automationsAccessibility.ts',
+			];
+			const experimental = ['mobileAutomationsView.ts', 'mobileAutomationDialogService.ts', 'mobileAutomationsAccessibility.ts'].map(file => mobilePresentationRoot + file);
+			const registrations = [
+				automationsRoot + 'automations.contribution.ts', automationsRoot + 'automations.desktop.contribution.ts', mobilePresentationRoot + 'mobile.contribution.ts',
+			].filter(file => dependencies.has(file)).flatMap(getSingletonRegistrations);
+			assert.deepStrictEqual({
+				files: [...normal, ...experimental].filter(file => dependencies.has(file)),
+				dialog: registrations.filter(([id]) => id === 'IAutomationDialogService'),
+			}, {
+				files: mobile ? experimental : normal,
+				dialog: [['IAutomationDialogService', mobile ? 'MobileAutomationDialogService' : 'DefaultAutomationDialogService']],
 			});
 		});
 

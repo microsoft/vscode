@@ -14,6 +14,7 @@ import type { IShellInitScript } from './shellInitScript.js';
 import type { SessionConfigPropertySchema, SessionConfigSchema } from './state/protocol/commands.js';
 import { JsonRpcErrorCodes, ProtocolError } from './state/sessionProtocol.js';
 import { MODEL_ROUTER_DEFAULT_DECISION_MODEL, ModelRouterDecisionModelConfigKey, ModelRouterEnabledConfigKey } from './modelRouterConfig.js';
+import { NeedsYouDecisionsConfigKey, InboxPrioritiesDecisionsConfigKey } from './agentDecisions.js';
 
 // ---- Schema builder --------------------------------------------------------
 
@@ -395,6 +396,13 @@ export const platformSessionSchema = createSchema({
 		sessionMutable: true,
 		chatMutable: true,
 	}),
+	[SessionConfigKey.SandboxSource]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.sessionConfig.sandboxSource', "Sandbox Source"),
+		description: localize('agentHost.sessionConfig.sandboxSourceDescription', "Identifies which client profile's sandbox settings apply to this chat."),
+		sessionMutable: true,
+		chatMutable: true,
+	}),
 	[SessionConfigKey.AutoApprove]: schemaProperty<AutoApproveLevel>({
 		type: 'string',
 		title: localize('agentHost.sessionConfig.autoApprove', "Approvals"),
@@ -570,6 +578,12 @@ export const AgentHostAutoReplyEnabledConfigKey = 'autoReplyEnabled';
 
 export const AgentHostAutoReplyAnswer = 'The user is not available to answer your question. Choose a pragmatic option best aligned with the context of the request.';
 
+export const AgentHostNextActionPredictionEnabledConfigKey = 'nextActionPredictionEnabled';
+export const AgentHostNextActionPredictionEnabledDefault = false;
+export const AgentHostNextActionPredictionWorkIqConfigKey = 'nextActionPredictionWorkIq';
+export const AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey = 'nextActionPredictionHarnessAnswerQuestions';
+export const AgentHostNextActionPredictionHarnessApplySteersConfigKey = 'nextActionPredictionHarnessApplySteers';
+
 export const AgentHostWorkspaceTrustConfigKey = 'workspaceTrust';
 
 /**
@@ -710,6 +724,9 @@ export type AgentHostAgentOrchestrationLimits = 'on' | 'off';
 export const AgentHostSessionModelOptionsConfigKey = 'sessionModelOptions';
 export const agentHostSessionModelOptionsValues = ['off', 'inline', 'tool'] as const;
 export type AgentHostSessionModelOptions = typeof agentHostSessionModelOptionsValues[number];
+
+/** Root config key controlling the host-provided `request_agent_handoff` tool. */
+export const AgentHostHandoffsEnabledConfigKey = 'handoffsEnabled';
 
 /** Root config key forwarded from the renderer for the artifact tools and their instruction. */
 export const AgentHostArtifactToolsConfigKey = 'artifactTools';
@@ -1052,6 +1069,30 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.autoReplyEnabled.description', "Whether VS Code's auto-reply setting is enabled. When `true`, `ask_user` questions are auto-answered instead of blocking on the user, mirroring autopilot mode."),
 		default: false,
 	}),
+	[AgentHostNextActionPredictionEnabledConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionEnabled.title', "Next Action Prediction"),
+		description: localize('agentHost.config.nextActionPredictionEnabled.description', "Whether Copilot sessions request suggestions, and may share drafts and other chat sessions from opted-in clients."),
+		default: false,
+	}),
+	[AgentHostNextActionPredictionWorkIqConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionWorkIq.title', "Next Action Prediction: Work IQ"),
+		description: localize('agentHost.config.nextActionPredictionWorkIq.description', "VS Code's `chat.nextActionPrediction.workiq.enabled` setting: the `workIq` option."),
+		default: false,
+	}),
+	[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionHarnessAnswerQuestions.title', "Next Action Prediction: Answer Questions in Autopilot"),
+		description: localize('agentHost.config.nextActionPredictionHarnessAnswerQuestions.description', "VS Code's `chat.nextActionPrediction.harness.answerQuestions` setting: whether, in autopilot, Next Action Prediction answers the agent's questions with the reply it predicts, instead of telling the agent the user is not available."),
+		default: false,
+	}),
+	[AgentHostNextActionPredictionHarnessApplySteersConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.nextActionPredictionHarnessApplySteers.title', "Next Action Prediction: Apply Steers in Autopilot"),
+		description: localize('agentHost.config.nextActionPredictionHarnessApplySteers.description', "VS Code's `chat.nextActionPrediction.harness.applySteers` setting: whether, in autopilot, Next Action Prediction sends its steers to the running agent itself."),
+		default: false,
+	}),
 	[AgentHostSystemProxyEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.systemProxyEnabled.title', "System Proxy Discovery"),
@@ -1080,7 +1121,7 @@ export const platformRootSchema = createSchema({
 		type: 'boolean',
 		title: localize('agentHost.config.mcpToolRoutingEnabled.title', "MCP Tool Routing"),
 		description: localize('agentHost.config.mcpToolRoutingEnabled.description', "Whether Copilot agent sessions use cached MCP tool metadata for routing."),
-		default: false,
+		default: true,
 	}),
 	[AgentHostMcpGalleryServiceUrlConfigKey]: schemaProperty<string>({
 		type: 'string',
@@ -1180,6 +1221,12 @@ export const platformRootSchema = createSchema({
 		],
 		default: 'off',
 	}),
+	[AgentHostHandoffsEnabledConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.handoffs.title', "Agent Handoffs"),
+		description: localize('agentHost.config.handoffs.description', "Whether agents can offer user-confirmed handoffs to another agent with a follow-up prompt."),
+		default: false,
+	}),
 	[AgentHostArtifactToolsConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.artifactTools.title', "Artifact Tools"),
@@ -1232,7 +1279,7 @@ export const platformRootSchema = createSchema({
 	[ModelRouterEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.modelRouterEnabled.title', "Model Routers"),
-		description: localize('agentHost.config.modelRouterEnabled.description', "Whether model routers from ~/.agents/model-routers are offered as Copilot models."),
+		description: localize('agentHost.config.modelRouterEnabled.description', "Whether model routers are offered as Copilot models: the routers in ~/.agents/model-routers and ~/.copilot/model-routers, and the routers that clients register."),
 		default: false,
 	}),
 	[ModelRouterDecisionModelConfigKey]: schemaProperty<string>({
@@ -1240,6 +1287,18 @@ export const platformRootSchema = createSchema({
 		title: localize('agentHost.config.modelRouterDecisionModel.title', "Model Router Decision Model"),
 		description: localize('agentHost.config.modelRouterDecisionModel.description', "The id of the decision model that picks a model router's route for each turn. Empty uses the default decision model."),
 		default: MODEL_ROUTER_DEFAULT_DECISION_MODEL,
+	}),
+	[NeedsYouDecisionsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.needsYouDecisions.title', "Needs You Decisions"),
+		description: localize('agentHost.config.needsYouDecisions.description', "Whether directly connected clients may ask Copilot decision models with the host's account whether a finished session needs the user."),
+		default: false,
+	}),
+	[InboxPrioritiesDecisionsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.inboxPrioritiesDecisions.title', "Inbox Priorities Decisions"),
+		description: localize('agentHost.config.inboxPrioritiesDecisions.description', "Whether directly connected clients may ask Copilot decision models with the host's account which of the user's priorities a session matches."),
+		default: false,
 	}),
 	[AgentHostOverlapProviderPreparationConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
@@ -1319,7 +1378,7 @@ export const platformRootSchema = createSchema({
 
 /**
  * Root config keys the connected client re-pushes on every connect and
- * reconnect, and which gate permission prompts or policy restrictions.
+ * reconnect, and which gate permission prompts, data-sharing consent or policy restrictions.
  *
  * These must NOT be restored from `agent-host-config.json` on startup. Their
  * persisted value is a snapshot of one client's settings, so reviving it would
@@ -1337,4 +1396,8 @@ export const clientOwnedApprovalRootConfigKeys: ReadonlySet<string> = new Set([
 	AgentHostAutoReplyEnabledConfigKey,
 	AgentHostWorkspaceTrustConfigKey,
 	AgentHostAssistedApprovalInstructionsConfigKey,
+	AgentHostNextActionPredictionEnabledConfigKey,
+	AgentHostNextActionPredictionWorkIqConfigKey,
+	AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey,
+	AgentHostNextActionPredictionHarnessApplySteersConfigKey,
 ]);

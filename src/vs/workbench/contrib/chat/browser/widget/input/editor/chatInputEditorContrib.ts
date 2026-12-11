@@ -6,6 +6,7 @@
 import { MarkdownString } from '../../../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../../base/common/observable.js';
+import { InlineCompletionsController } from '../../../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { themeColorFromId } from '../../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { isUUID } from '../../../../../../../base/common/uuid.js';
@@ -90,6 +91,7 @@ class InputEditorDecorations extends Disposable {
 	private readonly inputEditorDisposables = this._register(new MutableDisposable<DisposableStore>());
 
 	private readonly updateThrottle = this._register(new ThrottledDelayer<void>(InputEditorDecorations.UPDATE_DELAY));
+	private updateCompletion: Promise<void> | undefined;
 
 	constructor(
 		private readonly widget: IChatWidget,
@@ -168,6 +170,13 @@ class InputEditorDecorations extends Disposable {
 				this.triggerInputEditorDecorationsUpdate();
 			}
 		}));
+		const inlineCompletions = InlineCompletionsController.get(editor);
+		if (inlineCompletions) {
+			store.add(autorun(reader => {
+				inlineCompletions.model.read(reader)?.state.read(reader);
+				this.updateInputPlaceholderDecoration();
+			}));
+		}
 		store.add(editor.onMouseDown(e => {
 			this.mouseDownReference = undefined;
 
@@ -241,7 +250,17 @@ class InputEditorDecorations extends Disposable {
 		this.updateInputPlaceholderDecoration();
 
 		// with a delay, update the rest of the decorations
-		this.updateThrottle.trigger(token => this.updateAsyncInputEditorDecorations(token)).catch(err => {
+		const completion = this.updateThrottle.trigger(token => this.updateAsyncInputEditorDecorations(token));
+		// Rescheduling the pending update returns the same promise.
+		if (completion === this.updateCompletion) {
+			return;
+		}
+		this.updateCompletion = completion;
+		void completion.finally(() => {
+			if (this.updateCompletion === completion) {
+				this.updateCompletion = undefined;
+			}
+		}).catch(err => {
 			// Throttled delayers reject with CancellationError when disposed mid-flight.
 			if (!isCancellationError(err)) {
 				throw err;
@@ -264,6 +283,9 @@ class InputEditorDecorations extends Disposable {
 		}
 
 		if (!inputValue) {
+			// Ghost text in the empty input takes the placeholder's place on screen, not for screen readers.
+			const ghostText = !!InlineCompletionsController.get(this.widget.inputEditor)?.model.get()?.state.get();
+			this.widget.inputEditor.getDomNode()?.classList.toggle('chat-input-ghost-text', ghostText);
 			// If the editor's placeholder option is set (e.g. dictation shows
 			// "Listening…"), PlaceholderTextContribution renders it already; skip
 			// the decoration placeholder so the two don't render on top of each
@@ -297,7 +319,7 @@ class InputEditorDecorations extends Disposable {
 				}
 			];
 			this.updateAriaPlaceholder(displayPlaceholder || undefined);
-			this.widget.inputEditor.setDecorationsByType(decorationDescription, placeholderDecorationType, decoration);
+			this.widget.inputEditor.setDecorationsByType(decorationDescription, placeholderDecorationType, ghostText ? [] : decoration);
 			return;
 		}
 
