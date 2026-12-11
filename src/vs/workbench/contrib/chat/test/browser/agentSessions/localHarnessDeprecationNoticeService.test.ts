@@ -115,7 +115,7 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 		const onDidChangeSurvey = store.add(new Emitter<void>());
 		const opened: unknown[] = [];
 		const events: { readonly eventName: string | undefined; readonly data: object | undefined }[] = [];
-		const state = { refreshes: 0, pickerOpens: 0, harnessOffered: true, moveError: undefined as Error | undefined, surveyInput: options.surveyInput };
+		const state = { refreshes: 0, pickerOpens: 0, harnessOffered: true, moveError: undefined as Error | undefined, surveyInput: options.surveyInput, copilotAvailable: options.copilotAvailable !== false, copilotHidden: false };
 
 		const configurationService = new TestConfigurationService({
 			[ChatConfiguration.LocalHarnessSwitchNoticeEnabled]: options.switchNotice ?? false,
@@ -158,7 +158,7 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 		instantiationService.stub(IChatSessionsService, new class extends mock<IChatSessionsService>() {
 			override readonly onDidChangeAvailability = onDidChangeAvailability.event;
 			override getChatSessionContribution(type: string) {
-				return type === SessionType.AgentHostCopilot && options.copilotAvailable !== false ? upcastPartial<ResolvedChatSessionsExtensionPoint>({ type }) : undefined;
+				return type === SessionType.AgentHostCopilot && state.copilotAvailable ? upcastPartial<ResolvedChatSessionsExtensionPoint>({ type, hideFromSessionTypePicker: state.copilotHidden }) : undefined;
 			}
 		}());
 		instantiationService.stub(IAgentSessionsService, upcastPartial<IAgentSessionsService>({
@@ -284,6 +284,42 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 			afterShown: { sameChat: true, laterLocalChat: false, afterFirstRequest: false },
 			selections: [AgentSessionProviders.AgentHostCopilot, AgentSessionProviders.AgentHostCopilot],
 			pickerOpens: 1,
+		});
+	});
+
+	test('offers to switch back only while the window offers the harness that the user left', () => {
+		const newChat = context({ sessionStarted: false });
+		const h = createHarness({ switchNotice: true });
+		h.service.showSwitchNotice(inputUri, AgentSessionProviders.AgentHostCopilot);
+		const shown = () => h.shows(switchNotice, newChat);
+		const offered = shown();
+		// The harness leaves the window, as when its agent host disconnects.
+		h.state.copilotAvailable = false;
+		h.onDidChangeAvailability.fire();
+		const gone = shown();
+		h.state.copilotAvailable = true;
+		h.state.copilotHidden = true;
+		h.onDidChangeAvailability.fire();
+		const hiddenFromThePicker = shown();
+		h.state.copilotHidden = false;
+		h.onDidChangeAvailability.fire();
+		const back = shown();
+		// A harness that the window does not have.
+		h.service.showSwitchNotice(inputUri, AgentSessionProviders.Background);
+		const neverOffered = createHarness({ switchNotice: true, copilotAvailable: false });
+		neverOffered.service.showSwitchNotice(inputUri, AgentSessionProviders.AgentHostCopilot);
+
+		assert.deepStrictEqual({
+			offered, gone, hiddenFromThePicker, back,
+			otherHarness: shown(),
+			refreshes: h.state.refreshes,
+			neverOffered: { shown: neverOffered.shows(switchNotice, newChat), triggers: neverOffered.triggers },
+		}, {
+			offered: true, gone: false, hiddenFromThePicker: false, back: true,
+			otherHarness: false,
+			refreshes: 3,
+			// No arm shows the notice there, so the experiment does not trigger.
+			neverOffered: { shown: false, triggers: [] },
 		});
 	});
 

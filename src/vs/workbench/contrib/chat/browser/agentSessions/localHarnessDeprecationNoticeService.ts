@@ -222,22 +222,30 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 
 	/** Whether the input shows a Local harness chat, in a window that offers the Copilot harness in its place. */
 	private isLocalHarnessChat(context: IChatInputNotificationContext): boolean {
-		const copilot = this.chatSessionsService.getChatSessionContribution(SessionType.AgentHostCopilot);
 		return !!context.inputUri && isLocalChat(context.sessionResource)
-			&& !!copilot && !copilot.hideFromSessionTypePicker
 			&& this.agentSessionsService.getSession(context.sessionResource)?.isArchived() !== true
 			&& this.isRelevant(context, SessionType.AgentHostCopilot);
 	}
 
-	/** Whether leaving the Local harness for the Copilot harness `copilotSessionType` is up to the user in this chat. */
+	/** Whether the window offers the Copilot harness `copilotSessionType`, and leaving the Local harness for it is up to the user in this chat. */
 	private isRelevant(context: IChatInputNotificationContext, copilotSessionType: string): boolean {
 		return !context.isTransientChat
+			&& this.offersHarness(copilotSessionType)
 			// The survey asks first why the user switched; the notice follows its answer.
 			&& !(context.inputUri && this.surveyService.isAsking(context.inputUri))
 			&& !this.chatEntitlementService.sentiment.hidden
 			// The organization already makes Local harness chats read-only, and offers to move them.
 			&& !requiresCopilotAgentHost(this.managedSettingsService, this.configurationService)
 			&& !this.usesUnsupportedByokModel(context, copilotSessionType);
+	}
+
+	/**
+	 * Whether the harness picker of the window lists the harness. A harness leaves the window with its agent host, as
+	 * when a remote one disconnects, and a notice must not offer the way to it until it is back.
+	 */
+	private offersHarness(sessionType: string): boolean {
+		const contribution = this.chatSessionsService.getChatSessionContribution(sessionType);
+		return !!contribution && !contribution.hideFromSessionTypePicker;
 	}
 
 	/** Whether the chat uses a BYOK model that the Copilot harness can't use in this window, as in most remote windows. */
@@ -288,6 +296,7 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 
 	private switchToCopilot(inputUri: unknown, target: unknown): void {
 		const input = URI.isUri(inputUri) ? this.chatWidgetService.getWidgetByInputUri(inputUri)?.input : undefined;
+		// The picker tells why a harness that it lists can't be picked, such as a missing sign-in.
 		if (input && typeof target === 'string' && !input.selectSessionTarget(target)) {
 			input.openSessionTargetPicker();
 		}
