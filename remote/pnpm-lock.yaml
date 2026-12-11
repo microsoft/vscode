@@ -316,8 +316,8 @@ importers:
         specifier: ^1.2.0-beta.19
         version: 1.2.0-beta.19
       tar:
-        specifier: ^7.5.24
-        version: 7.5.24
+        specifier: ^8.0.2
+        version: 8.1.7
       tas-client:
         specifier: 0.4.6
         version: 0.4.6
@@ -960,6 +960,10 @@ packages:
     resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
     engines: {node: '>=18'}
 
+  tar@8.1.7:
+    resolution: {integrity: sha512-3UV/00hTZUoslA2syKZQlFlQwxNwy40Qcy3YCKBV3dOCkhbseSsF3GtTRXoFAoJXFtfm7QrBM0nkfj0CQED+AQ==}
+    engines: {node: '>=22'}
+
   tas-client@0.4.6:
     resolution: {integrity: sha512-mmefC5nu8YZ5zGY4IyeXWnvK6YWv2YCz60/7q5banNU+R8JGZT2Q4lOS4g4xJyvnQIbqBFXzMFPsIitI8kVXqA==}
     engines: {node: '>=22'}
@@ -1555,6 +1559,8 @@ snapshots:
       minipass: 7.1.3
       minizlib: 3.1.0
       yallist: 5.0.0
+
+  tar@8.1.7: {}
 
   tas-client@0.4.6: {}
 
