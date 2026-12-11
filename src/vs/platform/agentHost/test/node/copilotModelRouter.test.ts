@@ -352,13 +352,17 @@ suite('CopilotModelRouter', () => {
 	test('a chat on a low-cost model moves up for a message that carries on with its work and clearly fits a route on a costlier model', async () => {
 		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1, text: 'hi', input: 'hi', inputKind: 'text', routes: [], questions: [] };
 		const priced = (haiku: string | undefined, opus: string | undefined) => [{ ...model('haiku'), ...(haiku ? { _meta: { priceCategory: haiku } } : {}) }, { ...model('opus'), ...(opus ? { _meta: { priceCategory: opus } } : {}) }];
-		const route = async (available: readonly IAgentModelInfo[], fit: number, current = 'haiku') => {
+		const route = async (available: readonly IAgentModelInfo[], fit: number, current = 'haiku', conversationTokens?: number) => {
 			const other = current === 'haiku' ? 'opus' : 'haiku';
 			const picker = new FakePicker({ model: other, confidence: fit, probabilities: { [other]: fit, [current]: 1 - fit }, carriesOn: { route: current, probability: 0.9 }, call });
-			const resolution = await resolve({ file: routerFile('switching: auto\neffort: off\n'), models: available, previousTurns: [routedTurn({ router: 'daily', chosenModel: current })], picker, text: 'this needs a deeper look and a fix' });
+			const resolution = await resolve({ file: routerFile('switching: auto\neffort: off\n'), models: available, previousTurns: [routedTurn({ router: 'daily', chosenModel: current }, conversationTokens)], picker, text: 'this needs a deeper look and a fix' });
 			const reply = resolution.decisions?.[0].turn.responseParts[0];
-			return { selection: resolution.selection?.id, kept: resolution.routed?.kept, why: reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n')[2] : undefined };
+			const marker = resolution.decisions?.[0].turn.responseParts.at(-1);
+			// Whether the routes' scores decided the turn, which a client's card says.
+			const decided = marker?.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(marker).modelRouterDecision?.card?.matchDecided : undefined;
+			return { selection: resolution.selection?.id, kept: resolution.routed?.kept, decided, why: reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n')[2] : undefined };
 		};
+		const [lowHaiku, highOpus] = priced('low', 'high');
 		const stays = 'This message continues the **haiku** work, so the chat stayed on that route. On its own it fits **opus** best, but a message that continues earlier work doesn\'t move.';
 		assert.deepStrictEqual({
 			clearFit: await route(priced('low', 'high'), 0.8),
@@ -370,14 +374,17 @@ suite('CopilotModelRouter', () => {
 			// A host that reports no price category moves nothing.
 			costNotKnown: await route(priced(undefined, undefined), 0.9),
 			targetCostNotKnown: await route(priced('low', undefined), 0.9),
+			// The chat stays for its length, and it is the costlier model that it is too long for.
+			tooLong: await route([lowHaiku, { ...highOpus, maxPromptTokens: 100_000 }], 0.9, 'haiku', 150_000),
 		}, {
-			clearFit: { selection: 'opus', kept: undefined, why: 'This message continues the **haiku** work, but it clearly matches the **opus** route, which runs on a costlier model, so the chat moved up to it.' },
-			weakerFit: { selection: 'haiku', kept: true, why: stays },
-			fromMediumCost: { selection: 'haiku', kept: true, why: stays },
-			toSameCost: { selection: 'haiku', kept: true, why: stays },
-			down: { selection: 'opus', kept: true, why: 'This message continues the **opus** work, so the chat stayed on that route. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t move.' },
-			costNotKnown: { selection: 'haiku', kept: true, why: stays },
-			targetCostNotKnown: { selection: 'haiku', kept: true, why: stays },
+			clearFit: { selection: 'opus', kept: undefined, decided: true, why: 'This message continues the **haiku** work, but it clearly matches the **opus** route, which runs on a costlier model, so the chat moved up to it.' },
+			weakerFit: { selection: 'haiku', kept: true, decided: false, why: stays },
+			fromMediumCost: { selection: 'haiku', kept: true, decided: false, why: stays },
+			toSameCost: { selection: 'haiku', kept: true, decided: false, why: stays },
+			down: { selection: 'opus', kept: true, decided: false, why: 'This message continues the **opus** work, so the chat stayed on that route. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t move.' },
+			costNotKnown: { selection: 'haiku', kept: true, decided: false, why: stays },
+			targetCostNotKnown: { selection: 'haiku', kept: true, decided: false, why: stays },
+			tooLong: { selection: 'haiku', kept: true, decided: true, why: 'This message fits the **opus** route, but this chat is too long for OPUS, so it stayed on **haiku** rather than compact the conversation.' },
 		});
 	});
 

@@ -236,12 +236,12 @@ function describeWhy(input: IModelRouterDecisionInput, action: ModelRouterDecisi
 			: localize('modelRouterDecision.why.noWinner.stayed', "No single route stood out for this message, so the chat stayed on {0}.", name);
 		case 'routeUnavailable': return localize('modelRouterDecision.why.cannotUse', "The route this message matched can't be used, so the chat stayed on {0}.", name);
 		case 'chatTooLong': {
-			const matched = input.continuesEarlierWork ? pick?.carriesOn?.route : pick?.model;
+			const { route: matched, goesBack } = tooLongTarget(input);
 			const model = matched && input.routeModels.get(matched);
 			if (!matched || !model) {
 				return localize('modelRouterDecision.why.tooLong.unnamed', "This chat is too long for the model of the route this message fits, so it stayed on {0} rather than compact the conversation.", name);
 			}
-			return input.continuesEarlierWork
+			return goesBack
 				? localize('modelRouterDecision.why.tooLong.continues', "This message continues the {0} work, but this chat is too long for {1}, so it stayed on {2} rather than compact the conversation.", `**${inline(matched)}**`, inline(model), name)
 				: localize('modelRouterDecision.why.tooLong', "This message fits the {0} route, but this chat is too long for {1}, so it stayed on {2} rather than compact the conversation.", `**${inline(matched)}**`, inline(model), name);
 		}
@@ -264,11 +264,22 @@ function describeWhy(input: IModelRouterDecisionInput, action: ModelRouterDecisi
 }
 
 /**
+ * The route a chat was too long to move to. A message that carries on with earlier work on another route
+ * would have gone back to it. One that carries on with the work of the route the chat is on has nowhere to go
+ * back to: it was held back from moving up to the route it matches, as a message that starts new work is.
+ */
+function tooLongTarget({ continuesEarlierWork, pick, route }: IModelRouterDecisionInput): { readonly route: string | undefined; readonly goesBack: boolean } {
+	const earlier = continuesEarlierWork ? pick?.carriesOn?.route : undefined;
+	return earlier && earlier !== route ? { route: earlier, goesBack: true } : { route: pick?.model, goesBack: false };
+}
+
+/**
  * Whether the routes' scores decided: a message that carries on with an earlier turn runs on that turn's route
  * whatever they are, and so does one the chat was too long to go back to that route for.
  */
-function usedScores({ reason, continuesEarlierWork }: IModelRouterDecisionInput): boolean {
-	return reason !== 'carriedOn' && reason !== 'wentBack' && !(reason === 'chatTooLong' && continuesEarlierWork);
+function usedScores(input: IModelRouterDecisionInput): boolean {
+	const { reason } = input;
+	return reason !== 'carriedOn' && reason !== 'wentBack' && !(reason === 'chatTooLong' && tooLongTarget(input).goesBack);
 }
 
 /** The model the turn runs on, why, and how well the routes that matched did, when that decided. */
