@@ -84,14 +84,7 @@ If `artifacts-npm-credprovider` isn't installed, install it with the first comma
 
 Before continuing, compare the full records in both lockfiles, including integrity hashes and resolution URLs. Only `@microsoft/copilot-sdk` and its eight `@microsoft/copilot-sdk-<platform>` packages should change, with no new `tarball:` entries. Preserve the existing records for unchanged dependencies; the feed can return only SHA-1 for an existing package and cause pnpm to replace its stronger hash.
 
-## 3. Compile and adapt
-
-```bash
-pnpm run typecheck-client
-pnpm run build-fast --client-only
-```
-
-For new compile errors, read what changed in the SDK's types under `node_modules/@microsoft/copilot-sdk` and adapt the callers and test doubles with the smallest typed change. Don't add `any` or casts to silence errors, and don't change unrelated behavior. Every SDK client VS Code creates must keep using `RuntimeConnection.forSpawnedStdio` so the runtime stays out of process.
+## 3. Review upstream changes, compile, and adapt
 
 To see what changed upstream, list the runtime commits between the old and new runtime tags (the compare API returns at most 250 commits):
 
@@ -102,7 +95,14 @@ gh api repos/github/copilot-agent-runtime/compare/cli-<old-runtime>...cli-<new-r
 
 Use this to explain test failures and to note upstream changes that matter to VS Code, such as permissions, prompts, session lifecycle, MCP, or telemetry. Account for every change in the PR and every observed behavior difference. Treat upstream changes as intentional by default: routine prompt wording changes can be accepted after review without tracing each line to an upstream commit. Investigate when a change appears to violate a VS Code assumption or make VS Code behave incorrectly; compare against the previous SDK when that helps separate a regression from existing behavior.
 
-When a change appears to need human review, check the Copilot Agent Runtime commit and PR history, relevant GitHub issues, and Slack if available. Look for whether the change was intentional, whether the VS Code impact was already discussed, and what remains uncertain. For example, if a new SDK permission callback might produce an extra VS Code prompt, check whether callers are expected to show it or handle it without prompting.
+For a breaking API change that affects a VS Code caller or a behavior change that puts a VS Code assumption at risk, check prior discussion **before choosing or implementing an adaptation**, even if no human review seems necessary. Read the upstream PR and linked issues, look for related VS Code PRs or issues, and search Slack when available (start with `#copilot-cli-vscode` and `#ci-copilot-sdk-vscode`). Search by PR number, API name, and affected behavior. Establish what was intentional, what migration is supported, what VS Code behavior needs to be preserved, and what is still unanswered. If you need to ask the teams, link the earlier discussion and ask only what remains open. If a source is unavailable, state that rather than assuming there was no discussion.
+
+```bash
+pnpm run typecheck-client
+pnpm run build-fast --client-only
+```
+
+For new compile errors, read what changed in the SDK's types under `node_modules/@microsoft/copilot-sdk` and adapt the callers and test doubles with the smallest typed change. Don't add `any` or casts to silence errors, and don't change unrelated behavior. Every SDK client VS Code creates must keep using `RuntimeConnection.forSpawnedStdio` so the runtime stays out of process.
 
 ## 4. Run the Agent Host tests
 
