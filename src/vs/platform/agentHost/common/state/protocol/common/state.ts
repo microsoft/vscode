@@ -16,7 +16,6 @@ import type { ChatState } from '../channels-chat/state.js';
 import type { CanvasState } from '../channels-canvas/state.js';
 import type { AutomationState } from '../channels-automation/state.js';
 import type { AutomationRunState } from '../channels-automation-run/state.js';
-import type { ModelResponseState } from '../channels-model-response/state.js';
 import type { AhpErrorCode } from './errors.js';
 
 // ─── Type Aliases ────────────────────────────────────────────────────────────
@@ -438,20 +437,7 @@ export interface UsageInfo {
  * @preserveUnknownMembers
  */
 export interface ErrorInfo {
-	/**
-	 * Error type identifier. Hosts MAY send any value; clients treat one they
-	 * don't recognize as a generic failure. These values are well-known
-	 * wherever an `ErrorInfo` appears, including turn errors and model
-	 * responses:
-	 *
-	 * - `rateLimited`: the host or the provider is over a rate or capacity
-	 *   limit. Retry later, with backoff.
-	 * - `quotaExceeded`: the account's quota is used up. Don't retry until the
-	 *   user acts.
-	 * - `timeout`: the host's time limit passed. May retry.
-	 * - `invalidToolCall`: a model called a tool that wasn't offered, or with
-	 *   arguments that aren't a JSON object. May retry.
-	 */
+	/** Error type identifier */
 	errorType: string;
 	/**
 	 * The {@link AhpErrorCodes} value for this error, when one applies. For
@@ -488,7 +474,7 @@ export interface Snapshot {
 	 * new kinds of state; a client MUST NOT fail on a state that it does not
 	 * recognize, and ignores that snapshot.
 	 */
-	state: RootState | SessionState | TerminalState | ChangesetState | ResourceWatchState | AnnotationsState | ChatState | CanvasState | AutomationState | AutomationRunState | ModelResponseState | EmptyState;
+	state: RootState | SessionState | TerminalState | ChangesetState | ResourceWatchState | AnnotationsState | ChatState | CanvasState | AutomationState | AutomationRunState | EmptyState;
 	/** The `serverSeq` at which this snapshot was taken. Subsequent actions will have `serverSeq > fromSeq`. */
 	fromSeq: number;
 }

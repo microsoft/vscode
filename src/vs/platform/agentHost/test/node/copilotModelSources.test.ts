@@ -12,10 +12,9 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { NullLogService } from '../../../log/common/log.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpointsDefinition } from '../../common/byokModelSource.js';
 import { AgentCompletionRequestError, AgentModelResponseError, AgentModelResponseInvalidError, type AgentModelResponseOutputAction, type IAgentModelResponseRequest, type IAgentModelSource } from '../../common/agent.js';
-import { ActionType } from '../../common/state/protocol/common/actions.js';
-import { ResponsePartKind, ToolResultContentType } from '../../common/state/protocol/channels-chat/state.js';
-import { ModelToolMode } from '../../common/state/protocol/channels-model-response/commands.js';
-import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason } from '../../common/state/protocol/channels-model-response/state.js';
+import { ModelResponseActionType } from '../../common/state/sessionActions.js';
+import { ModelToolMode } from '../../common/state/sessionProtocol.js';
+import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason, ResponsePartKind, ToolResultContentType } from '../../common/state/sessionState.js';
 import { validateCopilotModelResponse } from '../../node/copilot/copilotModelResponses.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME } from '../../node/copilot/copilotManagedSettings.js';
 import { CopilotCompletionSessions } from '../../node/copilot/copilotCompletionSessions.js';
@@ -491,10 +490,10 @@ suite('CopilotCompletionSessions', () => {
 		/** Reasoning timing comes from the clock; only its presence matters. */
 		function normalize(actions: readonly AgentModelResponseOutputAction[]): unknown[] {
 			return actions.map(action => {
-				if (action.type === ActionType.ModelResponsePart && action.part.kind === ResponsePartKind.Reasoning && action.part.startedAt !== undefined) {
+				if (action.type === ModelResponseActionType.Part && action.part.kind === ResponsePartKind.Reasoning && action.part.startedAt !== undefined) {
 					return { ...action, part: { ...action.part, startedAt: 'recorded' } };
 				}
-				if (action.type === ActionType.ModelResponseReasoning && action.duration !== undefined) {
+				if (action.type === ModelResponseActionType.Reasoning && action.duration !== undefined) {
 					return { ...action, duration: 'recorded' };
 				}
 				return action;
@@ -527,12 +526,12 @@ suite('CopilotCompletionSessions', () => {
 			}, {
 				lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.EndTurn, usage: { inputTokens: 30, outputTokens: 3, model: 'gpt-4o-mini' } },
 				actions: [
-					{ type: ActionType.ModelResponsePart, part: { kind: ResponsePartKind.Reasoning, id: 'r1', content: '', startedAt: 'recorded' } },
-					{ type: ActionType.ModelResponseReasoning, partId: 'r1', content: 'Short' },
-					{ type: ActionType.ModelResponseReasoning, partId: 'r1', content: '', duration: 'recorded' },
-					{ type: ActionType.ModelResponsePart, part: { kind: ResponsePartKind.Markdown, id: 'm1', content: '' } },
-					{ type: ActionType.ModelResponseDelta, partId: 'm1', content: 'Fix ' },
-					{ type: ActionType.ModelResponseDelta, partId: 'm1', content: 'flaky test' },
+					{ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Reasoning, id: 'r1', content: '', startedAt: 'recorded' } },
+					{ type: ModelResponseActionType.Reasoning, partId: 'r1', content: 'Short' },
+					{ type: ModelResponseActionType.Reasoning, partId: 'r1', content: '', duration: 'recorded' },
+					{ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Markdown, id: 'm1', content: '' } },
+					{ type: ModelResponseActionType.Delta, partId: 'm1', content: 'Fix ' },
+					{ type: ModelResponseActionType.Delta, partId: 'm1', content: 'flaky test' },
 				],
 				session: {
 					// The system messages replace the system prompt; the host adds nothing.
@@ -575,9 +574,9 @@ suite('CopilotCompletionSessions', () => {
 			assert.deepStrictEqual({ lifecycle, actions, calls: calls.slice(2) }, {
 				lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.ToolCalls, usage: { inputTokens: 40, outputTokens: 12, model: 'gpt-4o-mini' } },
 				actions: [
-					{ type: ActionType.ModelResponsePart, part: { kind: ResponsePartKind.ToolCall, toolCall: { toolCallId: 'call_2', toolName: 'search', input: { query: 'label:bug' } } } },
+					{ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.ToolCall, toolCall: { toolCallId: 'call_2', toolName: 'search', input: { query: 'label:bug' } } } },
 					// A call without arguments has an empty object as its input.
-					{ type: ActionType.ModelResponsePart, part: { kind: ResponsePartKind.ToolCall, toolCall: { toolCallId: 'call_3', toolName: 'search', input: {} } } },
+					{ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.ToolCall, toolCall: { toolCallId: 'call_3', toolName: 'search', input: {} } } },
 				],
 				calls: ['sendMessages 0 and wait', 'abort', 'disconnect', 'delete the session'],
 			});

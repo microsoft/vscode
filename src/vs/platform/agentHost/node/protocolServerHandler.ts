@@ -81,10 +81,9 @@ import { isActionEnvelopeRelevantToSubscriptionUris } from '../common/state/agen
 import { IS_CLIENT_DISPATCHABLE } from '../common/state/protocol/action-origin.generated.js';
 import { ChatMoveDestinationKind, ChatSourceKind } from '../common/state/protocol/channels-chat/commands.js';
 import { AgentChatMoveRefusedError, type AgentChatMoveDestination } from '../common/agentHostChatMove.js';
-import type { CommandMap } from '../common/state/protocol/messages.js';
 import type { ChatConfigChangedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
 import { MessageAttachmentKind, type AutomationEntry, type ChatState, type RootConfigState } from '../common/state/protocol/state.js';
-import { ActionEnvelope, ActionType, INotification, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isChangesetAction, isChatAction, isClientModelSourceAction, isSessionAction, isTerminalAction, type ClientAutomationAction } from '../common/state/sessionActions.js';
+import { ActionEnvelope, ActionType, INotification, ProtocolActionEnvelope, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isChangesetAction, isChatAction, isClientModelSourceAction, isSessionAction, isTerminalAction, type ClientAutomationAction } from '../common/state/sessionActions.js';
 import { AutomationTargetKind, type AutomationDefinition, type AutomationSessionTemplate } from '../common/state/protocol/channels-automation/state.js';
 import { compareProtocolVersions, isActionKnownToVersion, PROTOCOL_VERSION } from '../common/state/protocol/version/registry.js';
 import { AgentHostTcpBudget } from '../common/agentHostTcpConnection.js';
@@ -104,6 +103,7 @@ import {
 	AHP_PROVIDER_NOT_FOUND,
 	AHP_SESSION_NOT_FOUND,
 	AHP_UNSUPPORTED_PROTOCOL_VERSION,
+	CREATE_MODEL_RESPONSE_METHOD,
 	JsonRpcRequest,
 	isJsonRpcNotification,
 	isJsonRpcRequest,
@@ -112,6 +112,7 @@ import {
 	JsonRpcErrorCodes,
 	ProtocolError,
 	type AhpServerNotification,
+	type CommandMap,
 	type InitializeParams,
 	type JsonRpcResponse,
 	type JsonRpcNotification,
@@ -124,7 +125,7 @@ import {
 	type DispatchActionParams,
 } from '../common/state/sessionProtocol.js';
 import { isShapedChatUri } from '../common/agentHostChatIdentity.js';
-import { ROOT_STATE_URI, isAhpRootChannel, isAhpAutomationCatalogChannel, isAhpResourceWatchChannel, isAhpModelResponseChannel, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, isAhpChatChannel, withSessionStatusFlag, type ISessionWithDefaultChat, type Message, type ModelSelection, type RootState, type SessionState, type SessionConfigState, type SessionSummary } from '../common/state/sessionState.js';
+import { ROOT_STATE_URI, isAhpRootChannel, isAhpAutomationCatalogChannel, isAhpResourceWatchChannel, isAhpModelResponseChannel, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, isAhpChatChannel, withSessionStatusFlag, type ISessionWithDefaultChat, type Message, type ModelSelection, type RootState, type SessionState, type SessionConfigState, type SessionSummary, type Snapshot } from '../common/state/sessionState.js';
 import { getArtifactChangeOwner } from './shared/sessionArtifacts.js';
 import type { IProtocolServer, IProtocolTransport } from '../common/state/sessionTransport.js';
 import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
@@ -676,7 +677,7 @@ export interface IProtocolServerExtension {
 	/** Listener-owned configuration overlaid onto the relay's host configuration, including before authentication. */
 	readonly rootConfig: RootConfigState;
 	/** Already-sequenced, listener-owned actions that do not update shared host configuration. */
-	readonly onDidEmitAction: Event<ActionEnvelope>;
+	readonly onDidEmitAction: Event<ProtocolActionEnvelope>;
 	initialize(): Promise<void>;
 }
 
@@ -828,11 +829,11 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 * consults this to force a snapshot response for such channels.
 	 */
 	private readonly _baselineDebt = new Map<string, Set<string>>();
-	private readonly _replayBuffer: ActionEnvelope[] = [];
+	private readonly _replayBuffer: ProtocolActionEnvelope[] = [];
 	private _lastEvictedServerSeq = 0;
 	private readonly _chatSubscribeResults = new WeakMap<SubscribeResult, Extract<ChannelSubscription, { kind: ChannelKind.State }>>();
 	private readonly _extensionEnvelopes = new WeakSet<ActionEnvelope>();
-	private readonly _relayRootConfigEnvelopes = new WeakMap<ActionEnvelope, ActionEnvelope>();
+	private readonly _relayRootConfigEnvelopes = new WeakMap<ProtocolActionEnvelope, ProtocolActionEnvelope>();
 	private readonly _telemetryReporter: AgentHostTelemetryReporter;
 	private readonly _managedSettingsOwnerId = generateUuid();
 	private readonly _connectionDisposables = this._register(new DisposableMap<IProtocolTransport, DisposableStore>());
@@ -1291,7 +1292,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const clientForwardingReady = this._clientForwarding.enabled ? raceTimeout(this._clientForwarding.whenEnvironmentReady(), 10_000) : undefined;
 			this._registerClientFileSystemAuthority(params.clientId, initializationDisposables);
 
-			const snapshots: IStateSnapshot[] = [];
+			const snapshots: Snapshot[] = [];
 			const pendingSnapshots: Promise<void>[] = [];
 			if (params.initialSubscriptions) {
 				for (const uri of params.initialSubscriptions) {
@@ -1450,7 +1451,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 * with no recognised level) are silently dropped. Valid state channels
 	 * remain subscribed even when their snapshot has not materialized yet.
 	 */
-	private _addInitialSubscription(client: IConnectedClient, channel: string): IStateSnapshot | undefined | Promise<IStateSnapshot | undefined> {
+	private _addInitialSubscription(client: IConnectedClient, channel: string): Snapshot | undefined | Promise<Snapshot | undefined> {
 		if (this._customChannelProvider(channel)) {
 			return undefined;
 		}
@@ -1479,7 +1480,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		// Keep missing chat baselines on the normal debt/restore path: a fresh
 		// host may need authentication before it can materialize those chats.
 		if (isAnnotationsUri(channel) || hasChangesetPath(channel) || (isAhpChatChannel(channel) && this._stateManager.getSnapshot(channel))) {
-			return this._requestHandlers.subscribe(client, { channel }).then(result => result.snapshot).catch(error => {
+			return this._requestHandlers.subscribe(client, { channel }).then(result => result.snapshot as Snapshot | undefined).catch(error => {
 				this._logService.info(`[ProtocolServer] Initialize: failed to restore subscription ${channel}: ${error instanceof Error ? error.message : String(error)}`);
 				return undefined;
 			});
@@ -1529,7 +1530,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		});
 	}
 
-	private async _subscribeStateChannel(channel: string, client: IConnectedClient, isActive?: () => boolean): Promise<IStateSnapshot> {
+	private async _subscribeStateChannel(channel: string, client: IConnectedClient, isActive?: () => boolean): Promise<Snapshot> {
 		const clientId = client.clientId;
 		if (!this._isChannelVisible(client, channel)) {
 			throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Resource not available to this client: ${channel}`);
@@ -1585,7 +1586,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return new ChatHistoryView(count, turn => this._usesCopilotModelConfig(channel) ? projectCopilotTurn(turn, vscode) : turn);
 	}
 
-	private _pagedChatBaseline(client: IConnectedClient, channel: string, view: ChatHistoryView): IStateSnapshot {
+	private _pagedChatBaseline(client: IConnectedClient, channel: string, view: ChatHistoryView): Snapshot {
 		const snapshot = this._agentService.getSnapshot(channel);
 		if (!snapshot || !hasKey(snapshot.state, { turns: true }) || !this._isChannelVisible(client, channel)) {
 			throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Session not found: ${channel}`);
@@ -1597,8 +1598,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return { ...base, fromSeq, state: { ...base.state as ChatState, turns, ...(turnsNextCursor ? { turnsNextCursor } : {}) } };
 	}
 
-	private _serveStateWindow(client: IConnectedClient, channel: string, snapshot: IStateSnapshot): void {
-		let restored: IStateSnapshot | undefined = snapshot;
+	private _serveStateWindow(client: IConnectedClient, channel: string, snapshot: Snapshot): void {
+		let restored: Snapshot | undefined = snapshot;
 		client.channels.serveState(channel, () => {
 			const current = this._agentService.getSnapshot(channel) ?? restored;
 			if (!current) {
@@ -2032,7 +2033,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const windows = params.windows ? { windows: { items } } : {};
 
 		if (canReplay) {
-			const actions: ActionEnvelope[] = [];
+			const actions: ProtocolActionEnvelope[] = [];
 			const resumed = [...this._stateAndResourceWatchUris(client)];
 			for (const envelope of this._replayBuffer) {
 				if (envelope.serverSeq > params.lastSeenServerSeq && !client.channels.has(envelope.channel) && isActionEnvelopeRelevantToSubscriptionUris(envelope, resumed)) {
@@ -2068,7 +2069,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 			return refreshed;
 		});
-		return { type: ReconnectResultType.Snapshot, snapshots: refreshedSnapshots.filter((s): s is IStateSnapshot => s !== undefined), ...windows };
+		return { type: ReconnectResultType.Snapshot, snapshots: refreshedSnapshots.filter((s): s is Snapshot => s !== undefined), ...windows };
 	}
 
 	private _exceedsChatReplayBudget(actions: readonly ActionEnvelope[]): boolean {
@@ -2662,10 +2663,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 			return client.channels.tcp.create(params);
 		},
-		createModelResponse: async (client, params) => {
+		[CREATE_MODEL_RESPONSE_METHOD]: async (client, params) => {
 			const createModelResponse = this._agentService.createModelResponse?.bind(this._agentService);
 			if (!createModelResponse) {
-				throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'Method not found: createModelResponse');
+				throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, `Method not found: ${CREATE_MODEL_RESPONSE_METHOD}`);
 			}
 			if (!this._servesModelResponses(client.transport)) {
 				throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Model responses are not available to this connection');
@@ -3160,7 +3161,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			? { ...result, items: result.items.map(summary => withholdSessionSummaryDetails(summary)) }
 			: result,
 		subscribe: (client, result) => {
-			if (!result.snapshot) {
+			if (!result.snapshot || isAhpModelResponseChannel(result.snapshot.resource)) {
 				return result;
 			}
 			const sub = this._chatSubscribeResults.get(result);
@@ -3178,7 +3179,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				}
 			}
 			// Refresh before the ordinary response discards the window's queued actions.
-			const snapshot = client.channels.getStateSnapshot(result.snapshot.resource) ?? this._projectRelayRootSnapshot(client, result.snapshot);
+			const snapshot = client.channels.getStateSnapshot(result.snapshot.resource) ?? this._projectRelayRootSnapshot(client, result.snapshot as Snapshot);
 			if (sub && client.transport.relayClientId !== undefined && Buffer.byteLength(JSON.stringify(snapshot)) > DEFAULT_MAX_REASSEMBLY_BYTES - 1024) {
 				this._removeSubscription(client, sub.uri);
 				throw new ProtocolError(JsonRpcErrorCodes.InternalError, 'Chat snapshot exceeds the transport message size limit; subscribe with view.turns');
@@ -3790,7 +3791,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return false;
 	}
 
-	private _projectRelayRootSnapshot(client: IConnectedClient, snapshot: IStateSnapshot): IStateSnapshot {
+	private _projectRelayRootSnapshot(client: IConnectedClient, snapshot: Snapshot): Snapshot {
 		snapshot = this._projectModelSelections(client, this._projectSnapshotChats(client, this._projectSnapshot(snapshot)));
 		if (isAhpRootChannel(snapshot.resource) && hasKey(snapshot.state, { agents: true })) {
 			snapshot = { ...snapshot, state: { ...snapshot.state, agents: this._projectModelConfigAliases(client, this._projectScopedModels(client, snapshot.state.agents)) } };
@@ -3820,7 +3821,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		};
 	}
 
-	private _projectRelaySnapshots(client: IConnectedClient, snapshots: readonly IStateSnapshot[]): IStateSnapshot[] {
+	private _projectRelaySnapshots(client: IConnectedClient, snapshots: readonly Snapshot[]): Snapshot[] {
 		return snapshots
 			.filter(snapshot => client.transport.relayAuthentication?.authenticated !== false || isAhpRootChannel(snapshot.resource))
 			.filter(snapshot => !isAhpChatChannel(snapshot.resource) || (client.subscriptions.has(snapshot.resource) && this._isChannelVisible(client, snapshot.resource)))
@@ -4215,12 +4216,12 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 	}
 
-	private _getSnapshot(channel: string): IStateSnapshot | undefined {
+	private _getSnapshot(channel: string): Snapshot | undefined {
 		const source = this._stateManager.getSnapshot(channel);
 		return source && this._projectSnapshot(source);
 	}
 
-	private _projectSnapshot(snapshot: IStateSnapshot): IStateSnapshot {
+	private _projectSnapshot(snapshot: Snapshot): Snapshot {
 		if ((this._config.relayRootMeta || this._config.extension) && isAhpRootChannel(snapshot.resource) && hasKey(snapshot.state, { agents: true })) {
 			snapshot = {
 				...snapshot, state: {
@@ -4275,7 +4276,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return this._stateManager.getSessionSummary(session)?.provider === COPILOT_CLI_AGENT_PROVIDER_ID;
 	}
 
-	private _projectModelSelections(client: IConnectedClient, snapshot: IStateSnapshot): IStateSnapshot {
+	private _projectModelSelections(client: IConnectedClient, snapshot: Snapshot): Snapshot {
 		const vscode = getAgentHostClientType(client.clientInfo) !== AgentHostClientType.Unknown;
 		if (isAhpAutomationCatalogChannel(snapshot.resource) && hasKey(snapshot.state, { entries: true })) {
 			return { ...snapshot, state: { ...snapshot.state, entries: snapshot.state.entries.map(entry => projectCopilotAutomation(entry, vscode)) } };
@@ -5526,7 +5527,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 
 	// ---- Broadcasting -------------------------------------------------------
 
-	private _recordAndBroadcastAction(envelope: ActionEnvelope, listenerOwned = false): void {
+	private _recordAndBroadcastAction(envelope: ProtocolActionEnvelope, listenerOwned = false): void {
 		if (this._config.sessionConfigAdapter && (envelope.action.type === ActionType.SessionConfigChanged || envelope.action.type === ActionType.ChatConfigChanged)) {
 			envelope = { ...envelope, action: this._config.sessionConfigAdapter.toClientAction(envelope.action, !!envelope.rejectionReason) };
 		}
@@ -5552,7 +5553,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		this._broadcastAction(envelope);
 	}
 
-	private _broadcastAction(envelope: ActionEnvelope): void {
+	private _broadcastAction(envelope: ProtocolActionEnvelope): void {
 		this._logService.trace(`[ProtocolServer] Broadcasting action: ${envelope.action.type}`);
 		for (const record of this._clients.values()) {
 			const client = this._getActiveClientFromRecord(record);
@@ -5676,7 +5677,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 	}
 
-	private _projectRelayRootAction(client: IConnectedClient, envelope: ActionEnvelope): ActionEnvelope {
+	private _projectRelayRootAction(client: IConnectedClient, envelope: ProtocolActionEnvelope): ProtocolActionEnvelope {
 		if (envelope.action.type === ActionType.RootAgentsChanged) {
 			envelope = { ...envelope, action: { ...envelope.action, agents: this._projectModelConfigAliases(client, this._projectScopedModels(client, envelope.action.agents)) } };
 		}
@@ -5745,7 +5746,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 * must not receive it. Chat list actions about opaque chats are dropped, and a
 	 * reorder is filtered, since a reorder that does not list every known chat is ignored.
 	 */
-	private _projectActionForClient(client: IConnectedClient, envelope: ActionEnvelope): ActionEnvelope | undefined {
+	private _projectActionForClient(client: IConnectedClient, envelope: ProtocolActionEnvelope): ProtocolActionEnvelope | undefined {
 		const vscode = getAgentHostClientType(client.clientInfo) !== AgentHostClientType.Unknown;
 		if (envelope.action.type === ActionType.AutomationSet) {
 			envelope = { ...envelope, action: { ...envelope.action, automation: projectCopilotAutomation(envelope.action.automation, vscode) } };
@@ -5786,7 +5787,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 	}
 
-	private _projectSnapshotChats(client: IConnectedClient, snapshot: IStateSnapshot): IStateSnapshot {
+	private _projectSnapshotChats(client: IConnectedClient, snapshot: Snapshot): Snapshot {
 		if (!client.legacyChatUris || !hasKey(snapshot.state, { chats: true }) || !Array.isArray(snapshot.state.chats)) {
 			return snapshot;
 		}

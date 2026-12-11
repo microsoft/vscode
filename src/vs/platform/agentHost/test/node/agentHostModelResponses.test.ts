@@ -25,11 +25,11 @@ import { AgentHostFileSystemProvider } from '../../common/agentHostFileSystemPro
 import { IAgentHostResourceService } from '../../common/agentHostResourceService.js';
 import type { IAgentModelResponseRun, IAgentService } from '../../common/agentService.js';
 import { NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
+import { withModelResponsesCapabilityMeta } from '../../common/meta/agentModelResponsesMeta.js';
 import { ResponsePartKind, ToolResultContentType } from '../../common/state/protocol/channels-chat/state.js';
-import { ModelRequesterKind, ModelToolMode, type CreateModelResponseParams } from '../../common/state/protocol/channels-model-response/commands.js';
-import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason, type ModelAssistantPart, type ModelMessage, type ModelResponseState, type ModelUserPart } from '../../common/state/protocol/channels-model-response/state.js';
-import { ActionType } from '../../common/state/protocol/common/actions.js';
-import { AhpErrorCodes, isJsonRpcResponse, JsonRpcErrorCodes, ProtocolError, type JsonRpcRequest, type ProtocolMessage } from '../../common/state/sessionProtocol.js';
+import { ModelResponseActionType } from '../../common/state/sessionActions.js';
+import { AHP_MODEL_RESPONSE_SCHEME, ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason, type ModelAssistantPart, type ModelMessage, type ModelResponseState, type ModelUserPart } from '../../common/state/sessionState.js';
+import { AhpErrorCodes, CREATE_MODEL_RESPONSE_METHOD, isJsonRpcResponse, JsonRpcErrorCodes, ModelRequesterKind, ModelToolMode, ProtocolError, type CreateModelResponseParams, type JsonRpcRequest, type ProtocolMessage } from '../../common/state/sessionProtocol.js';
 import { parseProtocolMessage, type IProtocolTransport } from '../../common/state/sessionTransport.js';
 import { NullAgentHostClientForwardingService } from '../../node/agentHostClientForwarding.js';
 import { AgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
@@ -76,11 +76,11 @@ class Wire extends Disposable implements IProtocolTransport {
 	/** The methods of the messages this end sent on model response channels. */
 	modelResponseMethods(): string[] {
 		return this.sent.flatMap(message => hasKey(message, { method: true }) && hasKey(message, { params: true })
-			&& String((message.params as { channel?: unknown } | undefined)?.channel).startsWith('ahp-model-response:') ? [message.method] : []);
+			&& String((message.params as { channel?: unknown } | undefined)?.channel).startsWith(`${AHP_MODEL_RESPONSE_SCHEME}:`) ? [message.method] : []);
 	}
 }
 
-const model: IAgentModelInfo = { provider: 'copilot', id: 'small', name: 'Small', supportsVision: false, modelResponses: {} };
+const model: IAgentModelInfo = { provider: 'copilot', id: 'small', name: 'Small', supportsVision: false, _meta: withModelResponsesCapabilityMeta(undefined) };
 
 const messages: ModelMessage[] = [
 	{ role: ModelMessageRole.System, parts: [{ kind: ModelInputPartKind.Text, text: 'Write a short title.' }] },
@@ -179,8 +179,8 @@ suite('AHP model responses', function () {
 	}
 
 	const streamed: AgentModelResponseOutputAction[] = [
-		{ type: ActionType.ModelResponsePart, part: { kind: ResponsePartKind.Markdown, id: 'p1', content: 'Read config ' } },
-		{ type: ActionType.ModelResponseDelta, partId: 'p1', content: 'from env vars' },
+		{ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Markdown, id: 'p1', content: 'Read config ' } },
+		{ type: ModelResponseActionType.Delta, partId: 'p1', content: 'from env vars' },
 	];
 
 	test('the VS Code client creates, streams and releases a model response, subscribing without waiting for creation', async () => {
@@ -194,7 +194,7 @@ suite('AHP model responses', function () {
 				lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.EndTurn, usage: { inputTokens: 12, outputTokens: 3 } },
 			},
 			// The subscribe goes right after the command; the client unsubscribes once the response is done.
-			sent: ['createModelResponse', 'subscribe', 'unsubscribe'],
+			sent: [CREATE_MODEL_RESPONSE_METHOD, 'subscribe', 'unsubscribe'],
 			running: ModelResponseLifecycleStatus.Running,
 			requester: { kind: 'client', id: 'chatTitles' },
 		});
@@ -209,8 +209,8 @@ suite('AHP model responses', function () {
 	test('the host starts the call only once the subscription is in place, and an earlier unsubscribe means it never starts', async () => {
 		const h = await harness(streamed);
 		const wire = await h.raw('raw-client');
-		const channel = 'ahp-model-response:/never-subscribed';
-		assert.deepStrictEqual(await wire.request('createModelResponse', { channel, provider: 'copilot', model: { id: 'small' }, messages }), {});
+		const channel = `${AHP_MODEL_RESPONSE_SCHEME}:/never-subscribed`;
+		assert.deepStrictEqual(await wire.request(CREATE_MODEL_RESPONSE_METHOD, { channel, provider: 'copilot', model: { id: 'small' }, messages }), {});
 		const startedBeforeSubscribe = h.runs[0].started;
 		wire.send({ jsonrpc: '2.0', method: 'unsubscribe', params: { channel } });
 		const resubscribe = await wire.request('subscribe', { channel }).then(() => undefined, (error: ProtocolError) => error.code);
@@ -225,14 +225,14 @@ suite('AHP model responses', function () {
 	test('a subscriber without windowed delivery gets the snapshot in its result, then the actions', async () => {
 		const h = await harness(streamed);
 		const wire = await h.raw('plain-client');
-		const channel = 'ahp-model-response:/plain';
-		await wire.request('createModelResponse', { channel, provider: 'copilot', model: { id: 'small' }, messages });
+		const channel = `${AHP_MODEL_RESPONSE_SCHEME}:/plain`;
+		await wire.request(CREATE_MODEL_RESPONSE_METHOD, { channel, provider: 'copilot', model: { id: 'small' }, messages });
 		const subscribed = await wire.request('subscribe', { channel }) as { snapshot: { state: ModelResponseState } };
 		await timeout(0);
 		const actions = wire.peer.sent.flatMap(message => hasKey(message, { method: true }) && message.method === 'action' && hasKey(message, { params: true }) && (message.params as { channel?: string }).channel === channel ? [(message.params as { action: { type: string } }).action.type] : []);
 		assert.deepStrictEqual({ snapshot: subscribed.snapshot.state, actions }, {
 			snapshot: { parts: [], lifecycle: { status: ModelResponseLifecycleStatus.Running } },
-			actions: [ActionType.ModelResponsePart, ActionType.ModelResponseDelta, ActionType.ModelResponseLifecycleChanged],
+			actions: [ModelResponseActionType.Part, ModelResponseActionType.Delta, ModelResponseActionType.LifecycleChanged],
 		});
 	});
 
@@ -249,7 +249,7 @@ suite('AHP model responses', function () {
 		assert.deepStrictEqual({ outcome, cancelled: h.runs[0].cancelled, sent: h.wire.modelResponseMethods() }, {
 			outcome: 'Canceled',
 			cancelled: true,
-			sent: ['createModelResponse', 'subscribe', 'unsubscribe'],
+			sent: [CREATE_MODEL_RESPONSE_METHOD, 'subscribe', 'unsubscribe'],
 		});
 	});
 
@@ -257,8 +257,8 @@ suite('AHP model responses', function () {
 		const h = await harness(streamed);
 		const owner = await h.raw('owner');
 		const other = await h.raw('other');
-		const channel = 'ahp-model-response:/private';
-		const create = () => owner.request('createModelResponse', { channel, provider: 'copilot', model: { id: 'small' }, messages }).then(() => 'created', (error: ProtocolError) => error.code);
+		const channel = `${AHP_MODEL_RESPONSE_SCHEME}:/private`;
+		const create = () => owner.request(CREATE_MODEL_RESPONSE_METHOD, { channel, provider: 'copilot', model: { id: 'small' }, messages }).then(() => 'created', (error: ProtocolError) => error.code);
 		const created = await create();
 		// Knowing the URI gives another connection no access, and the creating connection can't replace it.
 		const foreignSubscribe = await other.request('subscribe', { channel }).then(() => 'subscribed', (error: ProtocolError) => error.code);
@@ -298,7 +298,7 @@ suite('validateModelResponseParams', () => {
 
 	function check(params: Partial<CreateModelResponseParams>, target: IAgentModelInfo = model): string {
 		try {
-			validateModelResponseParams({ channel: 'ahp-model-response:/r', provider: 'copilot', model: { id: target.id }, messages, ...params }, target);
+			validateModelResponseParams({ channel: `${AHP_MODEL_RESPONSE_SCHEME}:/r`, provider: 'copilot', model: { id: target.id }, messages, ...params }, target);
 			return 'valid';
 		} catch (error) {
 			return error instanceof ProtocolError && error.code === JsonRpcErrorCodes.InvalidParams ? error.message : String(error);
@@ -314,7 +314,7 @@ suite('validateModelResponseParams', () => {
 	test('enforces the model response channel\'s message, tool and model rules', () => {
 		assert.deepStrictEqual({
 			toolLoop: check({ messages: [...messages, assistant(toolCall('c1')), user(toolResult('c1'), text)] }),
-			noModelResponses: check({}, { ...model, modelResponses: undefined }),
+			noModelResponses: check({}, { ...model, _meta: undefined }),
 			systemAfterUser: check({ messages: [...messages, messages[0]] }),
 			unansweredCall: check({ messages: [...messages, assistant(toolCall('c1')), user(text)] }),
 			resultAfterText: check({ messages: [...messages, assistant(toolCall('c1')), user(text, toolResult('c1'))] }),

@@ -9,12 +9,9 @@ import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { isObject } from '../../../../base/common/types.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { AgentModelResponseError, AgentModelResponseInvalidError, type AgentModelResponseOutputAction, type IAgentModelResponseRequest } from '../../common/agent.js';
-import { ActionType } from '../../common/state/protocol/common/actions.js';
-import { ResponsePartKind, ToolResultContentType } from '../../common/state/protocol/channels-chat/state.js';
-import { ModelToolMode } from '../../common/state/protocol/channels-model-response/commands.js';
-import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason, type ModelMessage, type ModelResponseCompletedLifecycleState, type ModelToolResultContent } from '../../common/state/protocol/channels-model-response/state.js';
-import type { ToolDefinition } from '../../common/state/protocol/channels-session/state.js';
-import type { UsageInfo } from '../../common/state/protocol/common/state.js';
+import { ModelResponseActionType } from '../../common/state/sessionActions.js';
+import { ModelToolMode } from '../../common/state/sessionProtocol.js';
+import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason, ResponsePartKind, ToolResultContentType, type ModelMessage, type ModelResponseCompletedLifecycleState, type ModelToolResultContent, type ToolDefinition, type UsageInfo } from '../../common/state/sessionState.js';
 import { CopilotReasoningEffortConfigKey, ThinkingLevelConfigKey } from './copilotSessionLauncher.js';
 
 type HistoryImportEvent = Parameters<CopilotSession['rpc']['history']['importConversation']>[0]['events'][number];
@@ -225,26 +222,26 @@ export class CopilotModelResponseStream {
 		switch (event.type) {
 			case 'assistant.reasoning_delta':
 				this._startReasoning(event.data.reasoningId);
-				this._onAction({ type: ActionType.ModelResponseReasoning, partId: event.data.reasoningId, content: event.data.deltaContent });
+				this._onAction({ type: ModelResponseActionType.Reasoning, partId: event.data.reasoningId, content: event.data.deltaContent });
 				break;
 			case 'assistant.reasoning': {
 				const startedAt = this._reasoning.get(event.data.reasoningId);
 				if (startedAt === undefined) {
 					this._reasoning.set(event.data.reasoningId, this._now());
-					this._onAction({ type: ActionType.ModelResponsePart, part: { kind: ResponsePartKind.Reasoning, id: event.data.reasoningId, content: event.data.content } });
+					this._onAction({ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Reasoning, id: event.data.reasoningId, content: event.data.content } });
 				} else {
-					this._onAction({ type: ActionType.ModelResponseReasoning, partId: event.data.reasoningId, content: '', duration: Math.max(0, this._now() - startedAt) });
+					this._onAction({ type: ModelResponseActionType.Reasoning, partId: event.data.reasoningId, content: '', duration: Math.max(0, this._now() - startedAt) });
 				}
 				break;
 			}
 			case 'assistant.message_delta':
 				this._startMarkdown(event.data.messageId);
-				this._onAction({ type: ActionType.ModelResponseDelta, partId: event.data.messageId, content: event.data.deltaContent });
+				this._onAction({ type: ModelResponseActionType.Delta, partId: event.data.messageId, content: event.data.deltaContent });
 				break;
 			case 'assistant.message':
 				if (!this._markdown.has(event.data.messageId) && event.data.content) {
 					this._markdown.add(event.data.messageId);
-					this._onAction({ type: ActionType.ModelResponsePart, part: { kind: ResponsePartKind.Markdown, id: event.data.messageId, content: event.data.content } });
+					this._onAction({ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Markdown, id: event.data.messageId, content: event.data.content } });
 				}
 				for (const request of event.data.toolRequests ?? []) {
 					this._addToolCall(request.toolCallId, request.name, request.arguments);
@@ -294,14 +291,14 @@ export class CopilotModelResponseStream {
 		if (!this._reasoning.has(id)) {
 			const now = this._now();
 			this._reasoning.set(id, now);
-			this._onAction({ type: ActionType.ModelResponsePart, part: { kind: ResponsePartKind.Reasoning, id, content: '', startedAt: new Date(now).toISOString() } });
+			this._onAction({ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Reasoning, id, content: '', startedAt: new Date(now).toISOString() } });
 		}
 	}
 
 	private _startMarkdown(id: string): void {
 		if (!this._markdown.has(id)) {
 			this._markdown.add(id);
-			this._onAction({ type: ActionType.ModelResponsePart, part: { kind: ResponsePartKind.Markdown, id, content: '' } });
+			this._onAction({ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Markdown, id, content: '' } });
 		}
 	}
 
@@ -316,6 +313,6 @@ export class CopilotModelResponseStream {
 			return;
 		}
 		this._toolCalls.push({ toolCallId, toolName });
-		this._onAction({ type: ActionType.ModelResponsePart, part: { kind: ResponsePartKind.ToolCall, toolCall: { toolCallId, toolName, input: args as Record<string, unknown> } } });
+		this._onAction({ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.ToolCall, toolCall: { toolCallId, toolName, input: args as Record<string, unknown> } } });
 	}
 }

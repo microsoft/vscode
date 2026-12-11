@@ -78,8 +78,7 @@ import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, COPILOT_HYDR
 import { agentModelCatalogErrorKey, agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus.js';
 import { getCopilotRuntimeOpenSslErrorMessage } from '../../node/copilot/copilotRuntimeOpenSsl.js';
 import { isAgentModelFusion, readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, readAgentModelFusionInlineChatTier } from '../../common/meta/agentModelMeta.js';
-import { isModelResponsesOnlyModel } from '../../common/meta/agentModelResponsesOnlyMeta.js';
-import { isRecommendedUtilityModel } from '../../common/meta/agentUtilityModelMeta.js';
+import { hasModelResponsesCapability, isModelHidden } from '../../common/meta/agentModelResponsesMeta.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
 import { AgentHostGitHubMcpServerEnabledSettingId, buildAgentHostOTelEnv } from '../../common/agentService.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostBrowserUseEnabledConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpServersConfigKey, AgentHostProxyConfigKey, AgentHostSystemProxyEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, telemetryLevelToAgentHostConfigValue } from '../../common/agentHostSchema.js';
@@ -14004,11 +14003,17 @@ suite('CopilotAgent', () => {
 		await agent.authenticate('https://api.github.com', 'token');
 		await waitForState(agent.models, models => models.length > 0);
 
-		assert.deepStrictEqual(agent.models.get().map(model => ({ id: model.id, modelResponses: !!model.modelResponses, responsesOnly: isModelResponsesOnlyModel(model), recommendedUtility: isRecommendedUtilityModel(model) })), [
-			{ id: 'gpt-4o', modelResponses: true, responsesOnly: false, recommendedUtility: false },
-			{ id: 'small-utility', modelResponses: true, responsesOnly: true, recommendedUtility: true },
-			{ id: 'other-utility', modelResponses: true, responsesOnly: true, recommendedUtility: false },
-		]);
+		assert.deepStrictEqual({
+			models: agent.models.get().map(model => ({ id: model.id, modelResponses: hasModelResponsesCapability(model), hidden: isModelHidden(model) })),
+			utilityModel: agent.utilityModel.get(),
+		}, {
+			models: [
+				{ id: 'gpt-4o', modelResponses: true, hidden: false },
+				{ id: 'small-utility', modelResponses: true, hidden: true },
+				{ id: 'other-utility', modelResponses: true, hidden: true },
+			],
+			utilityModel: { id: 'small-utility' },
+		});
 	});
 
 	test('coalesces concurrent refreshModels calls onto one models.list request', async () => {

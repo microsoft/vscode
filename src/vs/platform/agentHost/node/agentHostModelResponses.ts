@@ -11,16 +11,13 @@ import { AgentModelResponseError, type AgentModelResponseOutputAction, type IAge
 import { AgentHostChannelSubscription, agentHostStateChannelPolicy, agentHostStateReceiveLimits, negotiateChannelFlowControl } from '../common/agentHostChannel.js';
 import type { IAgentModelResponseRun } from '../common/agentService.js';
 import type { AgentHostChannelScheduler } from '../common/agentHostChannelDelivery.js';
-import { ModelToolMode, type CreateModelResponseParams, type CreateModelResponseResult } from '../common/state/protocol/channels-model-response/commands.js';
-import { modelResponseReducer } from '../common/state/protocol/channels-model-response/reducer.js';
-import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, type ModelMessage, type ModelResponseLifecycleState, type ModelResponseState, type ModelToolResultContent } from '../common/state/protocol/channels-model-response/state.js';
+import { hasModelResponsesCapability } from '../common/meta/agentModelResponsesMeta.js';
 import { ResponsePartKind, ToolResultContentType } from '../common/state/protocol/channels-chat/state.js';
-import type { ModelResponseAction } from '../common/state/protocol/action-origin.generated.js';
-import type { SubscribeParams, SubscribeResult } from '../common/state/protocol/common/commands.js';
 import type { ChannelFlowControl, ErrorInfo } from '../common/state/protocol/common/state.js';
-import { ActionType, type ActionEnvelope } from '../common/state/sessionActions.js';
-import { AHP_MODEL_RESPONSE_SCHEME } from '../common/state/sessionState.js';
-import { AhpErrorCodes, JsonRpcErrorCodes, ProtocolError, type IStateSnapshot, type JsonRpcNotification } from '../common/state/sessionProtocol.js';
+import { ModelResponseActionType, type ActionEnvelope, type ModelResponseAction } from '../common/state/sessionActions.js';
+import { modelResponseReducer } from '../common/state/sessionReducers.js';
+import { AHP_MODEL_RESPONSE_SCHEME, ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, type ModelMessage, type ModelResponseLifecycleState, type ModelResponseState, type ModelToolResultContent } from '../common/state/sessionState.js';
+import { AhpErrorCodes, JsonRpcErrorCodes, ModelToolMode, ProtocolError, type CreateModelResponseParams, type CreateModelResponseResult, type IStateSnapshot, type JsonRpcNotification, type SubscribeParams, type SubscribeResult } from '../common/state/sessionProtocol.js';
 import type { IProtocolTransport } from '../common/state/sessionTransport.js';
 import type { IAgentHostServedChannel } from './agentHostConnectionChannels.js';
 
@@ -68,7 +65,7 @@ function validateToolResultContent(content: unknown, model: IAgentModelInfo): Mo
  * @throws {@link ProtocolError} with `InvalidParams` when a rule is broken.
  */
 export function validateModelResponseParams(params: CreateModelResponseParams, model: IAgentModelInfo): void {
-	if (!model.modelResponses) {
+	if (!hasModelResponsesCapability(model)) {
 		throw invalid(`The model ${model.id} doesn't support model responses`);
 	}
 	if (params.model.config !== undefined) {
@@ -303,7 +300,7 @@ class ModelResponseChannel extends Disposable implements IAgentHostServedChannel
 		clearTimeout(this._lease);
 		const run = this._run;
 		if (run instanceof Error) {
-			this._dispatch({ type: ActionType.ModelResponseLifecycleChanged, lifecycle: { status: ModelResponseLifecycleStatus.Failed, error: toErrorInfo(run) } });
+			this._dispatch({ type: ModelResponseActionType.LifecycleChanged, lifecycle: { status: ModelResponseLifecycleStatus.Failed, error: toErrorInfo(run) } });
 			return;
 		}
 		let timedOut = false;
@@ -312,14 +309,14 @@ class ModelResponseChannel extends Disposable implements IAgentHostServedChannel
 			this._cts.cancel();
 		}, MODEL_RESPONSE_RUN_TIMEOUT_MS);
 		run.run(action => this._dispatch(action), this._cts.token).then(lifecycle => {
-			this._dispatch({ type: ActionType.ModelResponseLifecycleChanged, lifecycle });
+			this._dispatch({ type: ModelResponseActionType.LifecycleChanged, lifecycle });
 		}, error => {
 			const errorInfo: ErrorInfo = timedOut ? { errorType: 'timeout', message: 'The model response took too long' } : toErrorInfo(error);
-			this._dispatch({ type: ActionType.ModelResponseLifecycleChanged, lifecycle: { status: ModelResponseLifecycleStatus.Failed, error: errorInfo } });
+			this._dispatch({ type: ModelResponseActionType.LifecycleChanged, lifecycle: { status: ModelResponseLifecycleStatus.Failed, error: errorInfo } });
 		}).finally(() => clearTimeout(timer));
 	}
 
-	private _dispatch(action: AgentModelResponseOutputAction | Extract<ModelResponseAction, { type: ActionType.ModelResponseLifecycleChanged }>): void {
+	private _dispatch(action: AgentModelResponseOutputAction | Extract<ModelResponseAction, { type: ModelResponseActionType.LifecycleChanged }>): void {
 		// After an unsubscribe the output is discarded, and after a final lifecycle nothing more is sent.
 		if (this._store.isDisposed || isFinal(this._state.lifecycle)) {
 			return;

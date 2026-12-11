@@ -14,10 +14,10 @@ import { ExtensionIdentifier } from '../../../../../platform/extensions/common/e
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IAgentHostService, type IAgentModelResponseParams } from '../../../../../platform/agentHost/common/agentService.js';
-import { withRecommendedUtilityModelMeta } from '../../../../../platform/agentHost/common/meta/agentUtilityModelMeta.js';
+import { withAgentUtilityModelMeta, withModelResponsesCapabilityMeta } from '../../../../../platform/agentHost/common/meta/agentModelResponsesMeta.js';
 import type { IAgentSubscription } from '../../../../../platform/agentHost/common/state/agentSubscription.js';
-import { ModelRequesterKind } from '../../../../../platform/agentHost/common/state/protocol/channels-model-response/commands.js';
-import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason, PolicyState, ResponsePartKind, type ModelResponseState, type RootState, type SessionModelInfo } from '../../../../../platform/agentHost/common/state/sessionState.js';
+import { ModelRequesterKind } from '../../../../../platform/agentHost/common/state/sessionProtocol.js';
+import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason, PolicyState, ResponsePartKind, type ModelResponseState, type ModelSelection, type RootState, type SessionModelInfo } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { BYOKUtilityModelDefault, ChatConfiguration } from '../../common/constants.js';
 import { ChatUtilityModelService, IChatUtilityModelRequest } from '../../common/chatUtilityModelService.js';
@@ -183,10 +183,14 @@ suite('ChatUtilityModelService', () => {
 	function createHost(models: SessionModelInfo[], respond: (params: IAgentModelResponseParams) => ModelResponseState = () => ({
 		parts: [{ kind: ResponsePartKind.Markdown, id: 'p1', content: 'Host ' }, { kind: ResponsePartKind.Markdown, id: 'p2', content: 'answer' }],
 		lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.EndTurn },
-	})): IAgentHostService {
+	}), utilityModel: ModelSelection | null = { id: 'small-utility' }): IAgentHostService {
 		return new class extends mock<IAgentHostService>() {
 			override readonly rootState = new class extends mock<IAgentSubscription<RootState>>() {
-				override readonly value: RootState = { agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models }], activeSessions: 0, terminals: [] };
+				override readonly value: RootState = {
+					agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models, _meta: withAgentUtilityModelMeta(undefined, utilityModel ?? undefined) }],
+					activeSessions: 0,
+					terminals: [],
+				};
 			}();
 			override async createModelResponse(params: IAgentModelResponseParams): Promise<ModelResponseState> {
 				return respond(params);
@@ -195,16 +199,17 @@ suite('ChatUtilityModelService', () => {
 	}
 
 	// Any ID: the client follows the host's recommendation rather than a model it knows.
-	const recommended: SessionModelInfo = { id: 'small-utility', provider: 'copilotcli', name: 'Small Utility', supportsVision: false, modelResponses: {}, _meta: withRecommendedUtilityModelMeta(undefined) };
+	const recommended: SessionModelInfo = { id: 'small-utility', provider: 'copilotcli', name: 'Small Utility', supportsVision: false, _meta: withModelResponsesCapabilityMeta(undefined) };
 
 	test('selects the agent host\'s recommended utility model, unless the user chose a model of their own', async () => {
 		const enabled = { [ChatConfiguration.AgentHostUtilityRequestsEnabled]: true };
-		const select = (settings: Record<string, unknown>, models: SessionModelInfo[] = [recommended]) => createService(new TestConfigurationService(settings), createHost(models)).selectSmallModel();
+		const select = (settings: Record<string, unknown>, models: SessionModelInfo[] = [recommended], utilityModel: ModelSelection | null = { id: 'small-utility' }) =>
+			createService(new TestConfigurationService(settings), createHost(models, undefined, utilityModel)).selectSmallModel();
 		const selections = {
 			recommended: await select(enabled),
-			// A host that doesn't publish VS Code's marker, or doesn't serve the model, recommends none.
-			unmarked: await select(enabled, [{ ...recommended, _meta: undefined }]),
-			notServed: await select(enabled, [{ ...recommended, modelResponses: undefined }]),
+			// A host that doesn't publish `x-utilityModel`, or doesn't serve the model, recommends none.
+			unmarked: await select(enabled, [recommended], null),
+			notServed: await select(enabled, [{ ...recommended, _meta: undefined }]),
 			policyDisabled: await select(enabled, [{ ...recommended, policyState: PolicyState.Disabled }]),
 			// Copilot's `copilot-utility-small` applies the user's own model choices.
 			override: await select({ ...enabled, [ChatConfiguration.UtilitySmallModel]: 'openai/my-model' }),
