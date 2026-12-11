@@ -1293,8 +1293,11 @@ export class CamelCaseAction extends AbstractCaseAction {
 		// Lowercase all-caps words first, so `FOO_BAR` becomes `fooBar` (as Pascal Case turns it into `FooBar`).
 		const words = text.split(wordBoundary).map(word => word.length > 1 && upperCaseWordMatcher.test(word) ? word.toLocaleLowerCase() : word);
 		const firstWord = words.shift()?.replace(validWordStart, (start: string) => start.toLocaleLowerCase());
-		return firstWord + words.map((word: string) => word.substring(0, 1).toLocaleUpperCase() + word.substring(1))
-			.join('');
+		return firstWord + words.map((word: string) => {
+			// Uppercase the whole first code point, which is two UTF-16 units for letters outside the BMP.
+			const firstCharLength = word.length > 0 ? String.fromCodePoint(word.codePointAt(0)!).length : 0;
+			return word.substring(0, firstCharLength).toLocaleUpperCase() + word.substring(firstCharLength);
+		}).join('');
 	}
 }
 

@@ -1107,6 +1107,8 @@ suite('Editor Contrib - Line Operations', () => {
 				'\t}',
 				'MAX_RETRY_COUNT',
 				'get_HTTP_response',
+				'FOO_𐐀𐐁',
+				'foo_𐐨𐐩',
 			], {}, (editor) => {
 				const model = editor.getModel()!;
 				const camelcaseAction = new CamelCaseAction();
@@ -1154,6 +1156,14 @@ suite('Editor Contrib - Line Operations', () => {
 				editor.setSelection(new Selection(13, 1, 13, 18));
 				executeAction(camelcaseAction, editor);
 				assert.strictEqual(model.getLineContent(13), 'getHttpResponse');
+
+				editor.setSelection(new Selection(14, 1, 14, 9));
+				executeAction(camelcaseAction, editor);
+				assert.strictEqual(model.getLineContent(14), 'foo𐐀𐐩');
+
+				editor.setSelection(new Selection(15, 1, 15, 9));
+				executeAction(camelcaseAction, editor);
+				assert.strictEqual(model.getLineContent(15), 'foo𐐀𐐩');
 			}
 		);
 
