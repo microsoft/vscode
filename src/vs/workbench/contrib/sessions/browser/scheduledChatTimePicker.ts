@@ -18,11 +18,8 @@ import { localize } from '../../../../nls.js';
 import { ActionListItemKind, IActionListItem } from '../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../platform/actionWidget/browser/actionWidget.js';
 import { IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
-import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { defaultButtonStyles, defaultInputBoxStyles, defaultSelectBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
-import { isPhoneLayout } from '../../../browser/parts/sessions/mobileLayout.js';
-import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 import { parseScheduledChatTime } from '../common/scheduledChatRequest.js';
 
 function startOfDay(date: Date): Date {
@@ -197,130 +194,100 @@ class ScheduledChatCalendar extends Disposable {
 	}
 }
 
-interface ISendLaterChoice {
-	readonly id: string;
-	readonly label: string;
-	/** When to send. Absent from the choices that send now or open the calendar. */
-	readonly date?: Date;
-}
-
-function getSendLaterTimes(now: Date): ISendLaterChoice[] {
-	const tomorrow = new Date(now);
-	tomorrow.setDate(tomorrow.getDate() + 1);
-	tomorrow.setHours(9, 0, 0, 0);
-	return [
-		{ id: 'sendLater.fiveMinutes', label: localize('sendLater.fiveMinutes', "In 5 Minutes"), date: new Date(now.getTime() + 5 * 60_000) },
-		{ id: 'sendLater.oneHour', label: localize('sendLater.oneHour', "In 1 Hour"), date: new Date(now.getTime() + 60 * 60_000) },
-		{ id: 'sendLater.tomorrowMorning', label: localize('sendLater.tomorrowMorning', "Tomorrow Morning"), date: tomorrow },
-	];
-}
-
 /** What was chosen when asked when to send: a time, or to send right away. */
 export type ScheduledChatTimeChoice = Date | 'sendNow';
 
-export const IScheduledChatTimePickerService = createDecorator<IScheduledChatTimePickerService>('scheduledChatTimePickerService');
-
-export interface IScheduledChatTimePickerService {
-	readonly _serviceBrand: undefined;
-
-	/**
-	 * Asks when to send a request. Given the control that asked, the choices open beside it, except on a phone;
-	 * otherwise they open where Quick Input does.
-	 */
-	pickTime(anchor?: HTMLElement, offerSendNow?: boolean): Promise<ScheduledChatTimeChoice | undefined>;
-
-	/**
-	 * Asks for a date and time with the shared calendar, without the Send Later choices. Given the control that asked,
-	 * the calendar opens beside it, except on a phone; otherwise it opens where Quick Input does.
-	 */
-	pickDateTime(options: IDateTimePickerOptions, anchor?: HTMLElement, token?: CancellationToken): Promise<Date | undefined>;
+interface ISendLaterChoice {
+	readonly id: string;
+	readonly label: string;
+	/** What choosing this means. Absent from the choice that opens the calendar. */
+	readonly value?: ScheduledChatTimeChoice;
 }
 
-export class ScheduledChatTimePickerService implements IScheduledChatTimePickerService {
-	declare readonly _serviceBrand: undefined;
+interface ISendLaterMenu {
+	readonly title: string;
+	/** Offered first, apart from the rest, when the request can also be sent right away. */
+	readonly sendNow: ISendLaterChoice | undefined;
+	/** The times to send at, ending with {@link customTime}. */
+	readonly choices: readonly ISendLaterChoice[];
+	readonly customTime: ISendLaterChoice;
+	readonly calendar: IDateTimePickerOptions;
+}
 
-	constructor(
-		@IQuickInputService private readonly quickInputService: IQuickInputService,
-		@IActionWidgetService private readonly actionWidgetService: IActionWidgetService,
-		@IContextViewService private readonly contextViewService: IContextViewService,
-		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
-	) { }
-
-	async pickTime(anchorElement?: HTMLElement, offerSendNow = false): Promise<ScheduledChatTimeChoice | undefined> {
-		const times = getSendLaterTimes(new Date());
-		const sendNow: ISendLaterChoice | undefined = offerSendNow ? { id: 'sendLater.sendNow', label: localize('sendLater.sendNow', "Send Now") } : undefined;
-		const customTime: ISendLaterChoice = { id: 'sendLater.customTime', label: localize('sendLater.customTime', "Choose Date and Time...") };
-		const title = offerSendNow ? localize('sendLater.whenToSend', "When to Send") : localize('sendLater.title', "Send Later");
-		// A rerender may replace the control while the choices are open, or before the calendar opens after them.
-		const anchor = this.popupAnchor(anchorElement);
-		const choices = [...times, customTime];
-		const picked = anchor
-			? await this.pickChoiceAtAnchor(anchor, title, sendNow, choices)
-			: await this.pickChoiceAtWindowTop(title, sendNow, choices);
-		if (picked && picked === sendNow) {
-			return 'sendNow';
-		}
-		if (picked !== customTime) {
-			return picked?.date;
-		}
-
-		const options: IDateTimePickerOptions = {
+function getSendLaterMenu(offerSendNow: boolean): ISendLaterMenu {
+	const now = new Date();
+	const tomorrow = new Date(now);
+	tomorrow.setDate(tomorrow.getDate() + 1);
+	tomorrow.setHours(9, 0, 0, 0);
+	const customTime: ISendLaterChoice = { id: 'sendLater.customTime', label: localize('sendLater.customTime', "Choose Date and Time...") };
+	return {
+		title: offerSendNow ? localize('sendLater.whenToSend', "When to Send") : localize('sendLater.title', "Send Later"),
+		sendNow: offerSendNow ? { id: 'sendLater.sendNow', label: localize('sendLater.sendNow', "Send Now"), value: 'sendNow' } : undefined,
+		choices: [
+			{ id: 'sendLater.fiveMinutes', label: localize('sendLater.fiveMinutes', "In 5 Minutes"), value: new Date(now.getTime() + 5 * 60_000) },
+			{ id: 'sendLater.oneHour', label: localize('sendLater.oneHour', "In 1 Hour"), value: new Date(now.getTime() + 60 * 60_000) },
+			{ id: 'sendLater.tomorrowMorning', label: localize('sendLater.tomorrowMorning', "Tomorrow Morning"), value: tomorrow },
+			customTime,
+		],
+		customTime,
+		calendar: {
 			title: localize('sendLater.customTitle', "Send Later - Date and Time"),
 			confirmLabel: localize('sendLater.schedule', "Schedule"),
 			hint: localize('sendLater.calendarHint', "Pick a day in the calendar and a time from the dropdown. Times use this device's time zone. The local agent host sends when available."),
 			summary: date => localize('sendLater.summary', "Send {0}", date.toLocaleString(undefined, { timeZoneName: 'short' })),
-		};
-		return this.showDateTimePicker(options, anchor, CancellationToken.None);
-	}
+		},
+	};
+}
 
-	pickDateTime(options: IDateTimePickerOptions, anchorElement?: HTMLElement, token = CancellationToken.None): Promise<Date | undefined> {
-		return this.showDateTimePicker(options, this.popupAnchor(anchorElement), token);
-	}
+/** Asks when to send a request, where Quick Input opens. */
+export async function pickScheduledChatTime(quickInputService: IQuickInputService, offerSendNow = false): Promise<ScheduledChatTimeChoice | undefined> {
+	const menu = getSendLaterMenu(offerSendNow);
+	const picked = await quickInputService.pick<ISendLaterChoice>([
+		...(menu.sendNow ? [menu.sendNow, { type: 'separator' as const }] : []),
+		...menu.choices,
+	], { title: menu.title, hideInput: true, activeItem: menu.sendNow ? menu.choices[0] : undefined });
+	return picked === menu.customTime ? pickDateTime(quickInputService, menu.calendar) : picked?.value;
+}
 
-	/** A phone shows its pickers as sheets at the bottom of the screen, which Quick Input does there, not beside a control. */
-	private popupAnchor(element: HTMLElement | undefined): PopupAnchor | undefined {
-		return element && !isPhoneLayout(this.layoutService) ? new PopupAnchor(element) : undefined;
-	}
+/**
+ * Asks when to send a request, beside the control that asked: the choices in an action list, like the other pickers of
+ * the chat input, and the calendar in a context view.
+ */
+export async function pickScheduledChatTimeAtAnchor(actionWidgetService: IActionWidgetService, contextViewService: IContextViewService, anchorElement: HTMLElement, offerSendNow = false): Promise<ScheduledChatTimeChoice | undefined> {
+	const menu = getSendLaterMenu(offerSendNow);
+	// A rerender may replace the control while the choices are open, or before the calendar opens after them.
+	const anchor = new PopupAnchor(anchorElement);
+	const picked = await showSendLaterChoices(actionWidgetService, contextViewService, anchor, menu);
+	return picked === menu.customTime ? showDateTimePopup(contextViewService, anchor, menu.calendar, CancellationToken.None) : picked?.value;
+}
 
-	private showDateTimePicker(options: IDateTimePickerOptions, anchor: PopupAnchor | undefined, token: CancellationToken): Promise<Date | undefined> {
-		return anchor ? showDateTimePopup(this.contextViewService, anchor, options, token) : pickDateTime(this.quickInputService, options, token);
-	}
-
-	private pickChoiceAtWindowTop(title: string, sendNow: ISendLaterChoice | undefined, choices: readonly ISendLaterChoice[]): Promise<ISendLaterChoice | undefined> {
-		return this.quickInputService.pick<ISendLaterChoice>([
-			...(sendNow ? [sendNow, { type: 'separator' as const }] : []),
-			...choices,
-		], { title, hideInput: true, activeItem: sendNow ? choices[0] : undefined });
-	}
-
-	private pickChoiceAtAnchor(anchor: PopupAnchor, title: string, sendNow: ISendLaterChoice | undefined, choices: readonly ISendLaterChoice[]): Promise<ISendLaterChoice | undefined> {
-		const previouslyFocused = getActiveElement();
-		const toItem = (choice: ISendLaterChoice): IActionListItem<ISendLaterChoice> => ({ kind: ActionListItemKind.Action, item: choice, label: choice.label, hideIcon: true });
-		return new Promise<ISendLaterChoice | undefined>(resolve => {
-			this.actionWidgetService.show<ISendLaterChoice>(
-				'sendLaterTimePicker',
-				false,
-				[...(sendNow ? [toItem(sendNow), { kind: ActionListItemKind.Separator, label: '' }] : []), ...choices.map(toItem)],
-				{
-					onSelect: choice => {
-						// Resolve first: hiding runs onHide synchronously, which would report a cancellation.
-						resolve(choice);
-						this.actionWidgetService.hide();
-					},
-					onHide: () => {
-						restoreFocus(this.contextViewService, anchor.element, previouslyFocused);
-						resolve(undefined);
-					},
+function showSendLaterChoices(actionWidgetService: IActionWidgetService, contextViewService: IContextViewService, anchor: PopupAnchor, menu: ISendLaterMenu): Promise<ISendLaterChoice | undefined> {
+	const previouslyFocused = getActiveElement();
+	const toItem = (choice: ISendLaterChoice): IActionListItem<ISendLaterChoice> => ({ kind: ActionListItemKind.Action, item: choice, label: choice.label, hideIcon: true });
+	return new Promise<ISendLaterChoice | undefined>(resolve => {
+		actionWidgetService.show<ISendLaterChoice>(
+			'sendLaterTimePicker',
+			false,
+			[...(menu.sendNow ? [toItem(menu.sendNow), { kind: ActionListItemKind.Separator, label: '' }] : []), ...menu.choices.map(toItem)],
+			{
+				onSelect: choice => {
+					// Resolve first: hiding runs onHide synchronously, which would report a cancellation.
+					resolve(choice);
+					actionWidgetService.hide();
 				},
-				anchor,
-				undefined,
-				[],
-				{ getAriaLabel: item => item.label ?? '', getWidgetAriaLabel: () => title },
-				// Sending now is offered first but is not what the list starts on.
-				{ preferredAnchorPosition: AnchorPosition.ABOVE, initialFocusItemId: sendNow ? choices[0].id : undefined, hideDefaultKeybindingTooltip: true },
-			);
-		});
-	}
+				onHide: () => {
+					restoreFocus(contextViewService, anchor.element, previouslyFocused);
+					resolve(undefined);
+				},
+			},
+			anchor,
+			undefined,
+			[],
+			{ getAriaLabel: item => item.label ?? '', getWidgetAriaLabel: () => menu.title },
+			// Sending now is offered first but is not what the list starts on.
+			{ preferredAnchorPosition: AnchorPosition.ABOVE, initialFocusItemId: menu.sendNow ? menu.choices[0].id : undefined, hideDefaultKeybindingTooltip: true },
+		);
+	});
 }
 
 /**
@@ -363,7 +330,7 @@ function restoreFocus(contextViewService: IContextViewService, anchor: HTMLEleme
 	}
 }
 
-export interface IDateTimePickerOptions {
+interface IDateTimePickerOptions {
 	readonly title: string;
 	readonly confirmLabel: string;
 	readonly hint: string;
@@ -498,7 +465,11 @@ export async function pickDateTime(quickInputService: IQuickInputService, option
 	}
 }
 
-/** Opens the shared calendar and time picker beside the control that asked for it. */
+/** Opens the shared calendar and time picker beside the control that asked for it, without the Send Later presets. */
+export function pickDateTimeAtAnchor(contextViewService: IContextViewService, anchor: HTMLElement, options: IDateTimePickerOptions, token = CancellationToken.None): Promise<Date | undefined> {
+	return showDateTimePopup(contextViewService, new PopupAnchor(anchor), options, token);
+}
+
 async function showDateTimePopup(contextViewService: IContextViewService, anchor: PopupAnchor, options: IDateTimePickerOptions, token: CancellationToken): Promise<Date | undefined> {
 	if (token.isCancellationRequested) {
 		return undefined;

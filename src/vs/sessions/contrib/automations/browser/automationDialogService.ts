@@ -37,7 +37,6 @@ import { IHostService } from '../../../../workbench/services/host/browser/host.j
 import { IWorkbenchLayoutService } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IChatViewFactory } from '../../../../workbench/contrib/sessions/browser/chatViewFactory.js';
-import { IScheduledChatTimePickerService } from '../../../../workbench/contrib/sessions/browser/scheduledChatTimePicker.js';
 import { IAutomationSessionConfiguration } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { AutomationDialogMessageSource, AutomationSessionConfigurationCapture, buildAutomationDisableConditions, createAutomationTarget, getAutomationDialogProviders, IAutomationDialogMessage, IAutomationFormPresentation, IFormState, IValidationState, isAutomationDialogPopupTarget, registerAutomationDialogKeyboardNavigation, renderForm, updateSaveButtonState } from './automationDialog.js';
 import { AutomationDialogTelemetry } from './automationTelemetry.js';
@@ -203,7 +202,6 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@IChatViewFactory private readonly chatViewFactory: IChatViewFactory,
 		@INotificationService private readonly notificationService: INotificationService,
-		@IScheduledChatTimePickerService private readonly timePickerService: IScheduledChatTimePickerService,
 	) { }
 
 	/** Creates and shows the surface that hosts the form. */
@@ -625,7 +623,7 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 				const scrollable = DOM.append(container, $('.automation-dialog-scrollable'));
 				const formPane = DOM.append(scrollable, $('.automation-form-pane'));
 				const form = DOM.append(formPane, $('.automation-form'));
-				const handle = renderForm(form, state, disposables, validation, () => revalidate(), this.instantiationService, inline?.contextKeyService ?? this.contextKeyService, this.contextViewService, this.configurationService, this.layoutService, this.logService, this.sessionsManagementService, this.workspaceTrustRequestService, this.timePickerService, initial?.prompt ?? '', initialTarget, initialSessionConfiguration, allowedProviders, providerId => this.automationService.getProviderConfiguration?.(providerId), isEdit, { service: this.automationService, hoverService: this.hoverService, existingId: existing?.id }, error => setDialogMessage('operationError', { severity: 'error', text: getErrorMessage(error) }), this.quickInputService, setRepositoryWarningVisible, setDialogMessage, () => notificationCenter?.focus(), this.chatViewFactory.inputEditorOptions, this.formPresentation);
+				const handle = renderForm(form, state, disposables, validation, () => revalidate(), this.instantiationService, inline?.contextKeyService ?? this.contextKeyService, this.contextViewService, this.configurationService, this.layoutService, this.logService, this.sessionsManagementService, this.workspaceTrustRequestService, initial?.prompt ?? '', initialTarget, initialSessionConfiguration, allowedProviders, providerId => this.automationService.getProviderConfiguration?.(providerId), isEdit, { service: this.automationService, hoverService: this.hoverService, existingId: existing?.id }, error => setDialogMessage('operationError', { severity: 'error', text: getErrorMessage(error) }), this.quickInputService, setRepositoryWarningVisible, setDialogMessage, () => notificationCenter?.focus(), this.chatViewFactory.inputEditorOptions, this.formPresentation);
 				getPrompt = handle.getPrompt;
 				getSessionConfiguration = handle.getSessionConfiguration;
 				getBranch = handle.getBranch;

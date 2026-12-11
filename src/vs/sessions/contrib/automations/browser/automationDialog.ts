@@ -92,7 +92,8 @@ import { setHostSessionContextKeys } from '../../../../workbench/contrib/session
 import { SessionUsesCombinedConfigPickerContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { Menus } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
-import { IScheduledChatTimePickerService } from '../../../../workbench/contrib/sessions/browser/scheduledChatTimePicker.js';
+import { pickDateTime, pickDateTimeAtAnchor } from '../../../../workbench/contrib/sessions/browser/scheduledChatTimePicker.js';
+import { isPhoneLayout } from '../../../../workbench/browser/parts/sessions/mobileLayout.js';
 
 const $ = DOM.$;
 
@@ -1131,7 +1132,6 @@ export function renderForm(
 	logService: ILogService,
 	sessionsManagementService: ISessionsManagementService,
 	workspaceTrustRequestService: IWorkspaceTrustRequestService,
-	timePickerService: IScheduledChatTimePickerService,
 	initialPrompt: string,
 	initialTarget: AutomationTarget | undefined,
 	initialSessionConfiguration: IAutomationSessionConfiguration | undefined,
@@ -2030,13 +2030,17 @@ export function renderForm(
 	disposables.add(endDateButton.onDidClick(async () => {
 		endDateButton.element.setAttribute('aria-expanded', 'true');
 		try {
-			const date = await timePickerService.pickDateTime({
+			const options = {
 				title: localize('automation.form.pickEndDate', "End Date"),
 				confirmLabel: localize('automation.form.selectEndDate', "Select"),
 				hint: localize('automation.form.endDateHint', "Pick a day and time. Times use this device's time zone."),
-				summary: date => localize('automation.form.endDateSummary', "Ends {0}", date.toLocaleString(undefined, { timeZoneName: 'short' })),
+				summary: (date: Date) => localize('automation.form.endDateSummary', "Ends {0}", date.toLocaleString(undefined, { timeZoneName: 'short' })),
 				initialValue: state.endDate && isAutomationAfterDate(state.endDate) ? new Date(state.endDate) : undefined,
-			}, endDateButton.element, pickerCancellation);
+			};
+			// A phone shows its pickers as sheets at the bottom of the screen, which Quick Input does there.
+			const date = quickInputService && isPhoneLayout(layoutService)
+				? await pickDateTime(quickInputService, options, pickerCancellation)
+				: await pickDateTimeAtAnchor(contextViewService, endDateButton.element, options, pickerCancellation);
 			if (date && !disposables.isDisposed) {
 				state.endDate = date.toISOString();
 				revalidate();

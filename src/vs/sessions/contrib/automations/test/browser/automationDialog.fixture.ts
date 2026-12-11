@@ -29,7 +29,6 @@ import { stubSessionHosts } from '../../../../../workbench/contrib/sessions/test
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
-import { IScheduledChatTimePickerService } from '../../../../../workbench/contrib/sessions/browser/scheduledChatTimePicker.js';
 import { ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IFormState, IValidationState, renderForm } from '../../browser/automationDialog.js';
@@ -132,7 +131,6 @@ function renderAutomationForm({ container, disposableStore, theme }: ComponentFi
 		instantiationService.get(IContextViewService), instantiationService.get(IConfigurationService),
 		instantiationService.get(IWorkbenchLayoutService), instantiationService.get(ILogService),
 		instantiationService.get(ISessionsManagementService), instantiationService.get(IWorkspaceTrustRequestService),
-		new class extends mock<IScheduledChatTimePickerService>() { }(),
 		'Review recent changes and summarize anything that needs attention.', undefined, undefined, constObservable([]),
 	);
 	// Avoid shared chat's auto-margin/min-content sizing in the isolated form.

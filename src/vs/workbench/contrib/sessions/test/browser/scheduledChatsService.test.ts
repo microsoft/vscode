@@ -4,7 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $ } from '../../../../../base/browser/dom.js';
+import { $, isHTMLElement } from '../../../../../base/browser/dom.js';
+import { IAnchor } from '../../../../../base/browser/ui/contextview/contextview.js';
+import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { parse } from '../../../../../base/common/marshalling.js';
 import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
@@ -14,11 +16,16 @@ import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
+import { ActionListItemKind, IActionListDelegate, IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
+import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IContextViewDelegate, IContextViewService, IOpenContextView } from '../../../../../platform/contextview/browser/contextView.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { IPickOptions, IQuickInputHideEvent, IQuickInputService, IQuickPickItem, IQuickWidget, QuickInputHideReason, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
 import { InMemoryStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
+import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { ChatInteractivity, IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { IWorkingCopyService } from '../../../../services/workingCopy/common/workingCopyService.js';
 import { IChatDraft } from '../../../chat/common/attachments/chatDraft.js';
@@ -34,7 +41,6 @@ import { IAutomationDescriptor, IAutomationRun } from '../../../chat/common/auto
 import { AutomationMutationGuard, IAutomationRunRequestResult, IAutomationService, ICreateAutomationOptions, IUpdateAutomationOptions } from '../../../chat/common/automations/automationService.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../chat/common/automations/automationsEnabled.js';
 import { IScheduledChatRequestOptions, ScheduledChatsService } from '../../browser/scheduledChatsService.js';
-import { IScheduledChatTimePickerService, ScheduledChatTimeChoice } from '../../browser/scheduledChatTimePicker.js';
 import { ISessionsService } from '../../browser/sessionsService.js';
 import { IScheduledSessionDraft, ISessionDraftsService } from '../../browser/sessionDraftsService.js';
 import { ISessionGroupsService } from '../../browser/sessionGroupsService.js';
@@ -44,8 +50,8 @@ import { SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING } 
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../common/sessionsManagement.js';
 
 suite('Scheduled chat handoffs', () => {
-	// The time picker fixture's custom time is 9:30 on the 15th of next month. Tests that use it freeze the clock,
-	// which makes that `customTime`.
+	// The custom picker fixture chooses the 15th of next month at 9:30. Tests that use it freeze the clock at a local
+	// midday mid-month, so the picker's initial suggestion never rounds into another month.
 	const fixedNow = new Date(2030, 4, 15, 12, 0).getTime();
 	const customTime = new Date(2030, 5, 15, 9, 30);
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -173,18 +179,87 @@ suite('Scheduled chat handoffs', () => {
 				}
 			}
 		};
-		const timePicker = new class extends mock<IScheduledChatTimePickerService>() {
-			override async pickTime(anchor?: HTMLElement, offerSendNow?: boolean): Promise<ScheduledChatTimeChoice | undefined> {
+		// What the fixture chooses when asked when to send: to send now, the calendar, or the first future time.
+		const choose = <T extends { readonly label?: string }>(choices: readonly T[]): T | undefined => sendNow
+			? choices.find(choice => choice.label === 'Send Now')
+			: customTime ? choices.at(-1) : choices.find(choice => choice.label === 'In 5 Minutes');
+		const chooseCustomTime = (form: HTMLElement) => {
+			form.querySelectorAll<HTMLElement>('.scheduled-chat-calendar-header .monaco-button')[1].click();
+			[...form.querySelectorAll<HTMLElement>('[role="gridcell"]')].find(cell => cell.textContent === '15')!.click();
+			const time = form.querySelector('select')!;
+			time.selectedIndex = 38;
+			time.dispatchEvent(new InputEvent('change'));
+			form.querySelector<HTMLElement>('.scheduled-chat-time-actions .monaco-button')!.click();
+		};
+		// Without a control to open beside, and on a phone, the choices and the calendar open in Quick Input.
+		const quickInput = new class extends mock<IQuickInputService>() {
+			override pick<T extends IQuickPickItem>(items: QuickPickInput<T>[] | Promise<QuickPickInput<T>[]>, options?: IPickOptions<T> & { canPickMany: true }): Promise<T[] | undefined>;
+			override pick<T extends IQuickPickItem>(items: QuickPickInput<T>[] | Promise<QuickPickInput<T>[]>, options?: IPickOptions<T> & { canPickMany: false }): Promise<T | undefined>;
+			override pick<T extends IQuickPickItem>(items: QuickPickInput<T>[] | Promise<QuickPickInput<T>[]>, options?: Omit<IPickOptions<T>, 'canPickMany'>): Promise<T | undefined>;
+			override async pick<T extends IQuickPickItem>(items: QuickPickInput<T>[] | Promise<QuickPickInput<T>[]>, options?: IPickOptions<T>): Promise<T | T[] | undefined> {
 				picks++;
-				pickerAnchors.push(anchor);
+				pickerAnchors.push(undefined);
 				await pickerWait;
-				if (sendNow) {
-					return offerSendNow ? 'sendNow' : undefined;
-				}
-				const now = new Date();
-				return customTime ? new Date(now.getFullYear(), now.getMonth() + 1, 15, 9, 30) : new Date(now.getTime() + 5 * 60_000);
+				const item = choose((await items).filter((item): item is T => item.type !== 'separator'));
+				return options?.canPickMany ? item && [item] : item;
+			}
+			override createQuickWidget(): IQuickWidget {
+				const onDidHide = disposables.add(new Emitter<IQuickInputHideEvent>());
+				const picker = upcastPartial<IQuickWidget>({
+					onDidHide: onDidHide.event,
+					show: () => chooseCustomTime(picker.widget as HTMLElement),
+					hide: () => onDidHide.fire({ reason: QuickInputHideReason.Gesture }),
+					dispose: () => { },
+				});
+				return picker;
 			}
 		};
+		// Beside a control, the choices open in an action list and the calendar in a context view.
+		const actionWidget = new class extends mock<IActionWidgetService>() {
+			private hideList: (() => void) | undefined;
+			override show<T>(_user: string, _supportsPreview: boolean, items: readonly IActionListItem<T>[], delegate: IActionListDelegate<T>, anchor: HTMLElement | StandardMouseEvent | IAnchor): void {
+				picks++;
+				// The list is told where to open by an anchor that carries the control it opens beside.
+				const control: unknown = Reflect.get(anchor, 'element');
+				pickerAnchors.push(isHTMLElement(control) ? control : undefined);
+				this.hideList = () => delegate.onHide();
+				void Promise.resolve(pickerWait).then(() => {
+					const choice = choose(items.filter(item => item.kind === ActionListItemKind.Action))?.item;
+					if (choice) {
+						delegate.onSelect(choice);
+					} else {
+						this.hide();
+					}
+				});
+			}
+			override hide(): void {
+				const hide = this.hideList;
+				this.hideList = undefined;
+				hide?.();
+			}
+		};
+		const contextView = new class extends mock<IContextViewService>() {
+			private readonly element = $('.context-view');
+			private hideCalendar: (() => void) | undefined;
+			override showContextView(delegate: IContextViewDelegate): IOpenContextView {
+				const rendered = delegate.render(this.element);
+				this.hideCalendar = () => {
+					delegate.onHide?.();
+					rendered.dispose();
+				};
+				// The calendar listens for its result once it is shown.
+				queueMicrotask(() => chooseCustomTime(this.element));
+				return { close: () => this.hideContextView() };
+			}
+			override hideContextView(): void {
+				const hide = this.hideCalendar;
+				this.hideCalendar = undefined;
+				hide?.();
+			}
+			override getContextViewElement(): HTMLElement { return this.element; }
+			override layout(): void { }
+		};
+		const mainContainer = $('div');
 		const service = disposables.add(new ScheduledChatsService(config, automationService,
 			new class extends mock<ISessionsManagementService>() {
 				override readonly onDidChangeSessions = sessionsChanged.event;
@@ -194,7 +269,7 @@ suite('Scheduled chat handoffs', () => {
 			new class extends mock<IChatEntitlementService>() {
 				override readonly sentiment = {};
 				override readonly onDidChangeSentiment = Event.None;
-			}, timePicker, storage,
+			}, quickInput, storage,
 			new class extends mock<ITextModelService>() { }, new class extends mock<IFileService>() { },
 			new class extends mock<IWorkingCopyService>() { override isDirty() { return false; } },
 			new class extends mock<IChatService>() {
@@ -233,7 +308,7 @@ suite('Scheduled chat handoffs', () => {
 						calls.push('group');
 					}
 				}
-			}));
+			}, actionWidget, contextView, upcastPartial<IWorkbenchLayoutService>({ mainContainer })));
 		return {
 			service, storage, config, calls, openedDrafts, previewInputs, previewTargets, loadedChats, openedChats, recoveredInputs, requests, automations, runs, sessions, sessionsChanged, memberships, pickerAnchors, dispatched,
 			get preview(): IObservable<IChatScheduledRequest | undefined> {
@@ -246,6 +321,7 @@ suite('Scheduled chat handoffs', () => {
 			},
 			set customTime(value: boolean) { customTime = value; },
 			set sendNow(value: boolean) { sendNow = value; },
+			set phone(value: boolean) { mainContainer.classList.toggle('phone-layout', value); },
 			set runResult(value: IAutomationRunRequestResult) { runResult = value; },
 			set configuration(value: typeof configuration) { configuration = value; },
 			get picks() { return picks; },
@@ -309,6 +385,17 @@ suite('Scheduled chat handoffs', () => {
 			assert.deepStrictEqual(fixture.pickerAnchors, [source.anchor]);
 		}));
 	}
+
+	test('on a phone, the time picker and its calendar open in Quick Input, which docks them there, even when a control asks', () => runWithFakedTimers({ startTime: fixedNow }, async () => {
+		const fixture = create();
+		fixture.phone = true;
+		fixture.customTime = true;
+		const source = registerInput(fixture.service);
+		await fixture.service.scheduleChatInput(source.widget);
+		assert.deepStrictEqual({ anchors: fixture.pickerAnchors, runAt: fixture.automations.get()[0].schedule.runAt }, {
+			anchors: [undefined], runAt: customTime.toISOString(),
+		});
+	}));
 
 	test('opening the time picker retains dropdown availability but prevents duplicate scheduling', async () => {
 		const picker = new DeferredPromise<void>();

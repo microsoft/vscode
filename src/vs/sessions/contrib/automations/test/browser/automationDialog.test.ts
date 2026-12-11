@@ -48,7 +48,7 @@ import { NoMatchingKb, ResultKind } from '../../../../../platform/keybinding/com
 import { KeybindingsRegistry } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
-import { IQuickInputHideEvent, IQuickInputService, IQuickTree, IQuickTreeItem, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputHideEvent, IQuickInputService, IQuickTree, IQuickTreeItem, IQuickWidget, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
 import { IHoverOptions } from '../../../../../base/browser/ui/hover/hover.js';
@@ -75,7 +75,6 @@ import { SessionModelSelection } from '../../../../../workbench/contrib/sessions
 import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
 import { IAutomationSessionConfiguration, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { IScheduledChatTimePickerService, ScheduledChatTimePickerService } from '../../../../../workbench/contrib/sessions/browser/scheduledChatTimePicker.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { registerMobileSheetNavigation } from '../../../../../workbench/contrib/sessions/browser/mobile/mobileSheetNavigation.js';
 import { DefaultAutomationDialogService } from '../../browser/defaultAutomationDialogService.js';
@@ -133,7 +132,6 @@ suite('Automation dialog creation', () => {
 		instantiationService.stub(IActionWidgetService, actionWidgetService);
 		const quickInputService = new RecordingQuickInputService();
 		instantiationService.stub(IQuickInputService, quickInputService);
-		instantiationService.stub(IScheduledChatTimePickerService, instantiationService.createInstance(ScheduledChatTimePickerService));
 		instantiationService.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ getChatSessionContribution: () => undefined }));
 		instantiationService.stub(IChatEntitlementService, upcastPartial<IChatEntitlementService>({ entitlement: ChatEntitlement.Pro }));
 		instantiationService.stub(IGitService, upcastPartial<IGitService>({ openRepository: async () => repository }));
@@ -3487,6 +3485,25 @@ suite('Automation dialog creation', () => {
 		});
 	});
 
+	test('on a phone, the end date calendar opens in Quick Input, which docks it there, and its selection is saved', async () => {
+		const now = new Date(2030, 4, 15, 12);
+		const clock = sinon.useFakeTimers({ now: now.getTime(), toFake: ['Date'] });
+		disposables.add(toDisposable(() => clock.restore()));
+		const dialog = openDialog({ phoneNavigation: () => Disposable.None });
+		dialog.container.classList.add('phone-layout');
+		disposables.add(toDisposable(() => dialog.container.classList.remove('phone-layout')));
+		dialog.setPrompt('Review changes');
+		dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
+		const [calendar] = dialog.quickInputService.widgets;
+		chooseCalendarDate(calendar.content);
+		await timeout(0);
+		dialog.saveButton.click();
+		const result = await dialog.result;
+		assert.deepStrictEqual({ title: calendar.title, conditions: result?.value.disableConditions }, {
+			title: 'End Date', conditions: buildAutomationDisableConditions(new Date(now.getFullYear(), now.getMonth() + 1, 15, 9, 30).toISOString()),
+		});
+	});
+
 	test('clears only the end date of a disabled automation without changing enablement or schedule', async () => {
 		const existing: IAutomationDescriptor = {
 			id: 'existing', name: 'Expired automation', prompt: 'Review changes',
@@ -3749,7 +3766,6 @@ suite('Automation dialog layout', () => {
 			form, state, formDisposables, validation, () => validationCalls++, instantiationService, contextKeyService,
 			instantiationService.get(IContextViewService), configurationService, instantiationService.get(IWorkbenchLayoutService),
 			new NullLogService(), sessionsManagementService, instantiationService.get(IWorkspaceTrustRequestService),
-			instantiationService.createInstance(ScheduledChatTimePickerService),
 			'Review the workspace', undefined, undefined,
 			constObservable([]),
 		);
@@ -4111,6 +4127,21 @@ function chooseCalendarDate(widget: HTMLElement): void {
 
 class RecordingQuickInputService extends mock<IQuickInputService>() {
 	trees: RecordingQuickTree[] = [];
+	/** The custom content shown through quick widgets, with the title it was shown under. */
+	widgets: { readonly title: string | undefined; readonly content: HTMLElement }[] = [];
+	override createQuickWidget(): IQuickWidget {
+		const onDidHide = new Emitter<IQuickInputHideEvent>();
+		const widget = upcastPartial<IQuickWidget>({
+			onDidHide: onDidHide.event,
+			show: () => {
+				assert.ok(DOM.isHTMLElement(widget.widget));
+				this.widgets.push({ title: widget.title, content: widget.widget });
+			},
+			hide: () => onDidHide.fire({ reason: QuickInputHideReason.Gesture }),
+			dispose: () => onDidHide.dispose(),
+		});
+		return widget;
+	}
 	override createQuickTree<T extends IQuickTreeItem>(): IQuickTree<T> {
 		const tree = new RecordingQuickTree();
 		this.trees.push(tree);
@@ -5544,7 +5575,6 @@ suite('Automation dialog end date', () => {
 			form, options.state, formDisposables, validation, () => refresh(), instantiationService, contextKeyService,
 			instantiationService.get(IContextViewService), configurationService, instantiationService.get(IWorkbenchLayoutService),
 			new NullLogService(), sessionsManagementService, instantiationService.get(IWorkspaceTrustRequestService),
-			instantiationService.createInstance(ScheduledChatTimePickerService),
 			'Prompt', undefined, undefined,
 			constObservable(options.allowedProviders ?? []),
 			undefined, options.disableConditions !== undefined,
