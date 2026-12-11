@@ -388,6 +388,44 @@ suite('CopilotModelRouter', () => {
 		});
 	});
 
+	test('a chat moves down to a cheaper model only for a message the router is sure starts new work', async () => {
+		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1, text: 'hi', input: 'hi', inputKind: 'text', routes: [], questions: [] };
+		const priced = (haiku: string | undefined, opus: string | undefined) => [{ ...model('haiku'), ...(haiku ? { _meta: { priceCategory: haiku } } : {}) }, { ...model('opus'), ...(opus ? { _meta: { priceCategory: opus } } : {}) }];
+		const route = async (available: readonly IAgentModelInfo[], carriesOn: IModelRouterPick['carriesOn'], current = 'opus') => {
+			const other = current === 'haiku' ? 'opus' : 'haiku';
+			const picker = new FakePicker({ model: other, confidence: 0.9, probabilities: { [other]: 0.9, [current]: 0.1 }, ...(carriesOn ? { carriesOn } : {}), call });
+			const resolution = await resolve({ file: routerFile('switching: auto\neffort: off\n'), models: available, previousTurns: [routedTurn({ router: 'daily', chosenModel: current })], picker, text: 'how did you verify that?' });
+			const reply = resolution.decisions?.[0].turn.responseParts[0];
+			const marker = resolution.decisions?.[0].turn.responseParts.at(-1);
+			const decided = marker?.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(marker).modelRouterDecision?.card?.matchDecided : undefined;
+			return { selection: resolution.selection?.id, kept: resolution.routed?.kept, decided, why: reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n')[2] : undefined };
+		};
+		const newWork = (probability: number) => ({ route: undefined, probability });
+		const moved = { selection: 'haiku', kept: undefined, decided: true, why: 'This message starts new work, and it matches the **haiku** route: "Small edits."' };
+		assert.deepStrictEqual({
+			sure: await route(priced('low', 'high'), newWork(0.7)),
+			leansNewWork: await route(priced('low', 'high'), newWork(0.69)),
+			// An earlier turn the router is not sure the message carries on with is not an answer of new work.
+			leansEarlierWork: await route(priced('low', 'high'), { route: 'opus', probability: 0.4 }),
+			noAnswer: await route(priced('low', 'high'), undefined),
+			// Only a move down asks for more: one to a model that costs the same or more moves as before.
+			sameCost: (await route(priced('high', 'high'), newWork(0.55))).selection,
+			up: (await route(priced('low', 'high'), newWork(0.55), 'haiku')).selection,
+			// A host that reports no price category for either model holds nothing back.
+			costNotKnown: (await route(priced(undefined, undefined), newWork(0.55))).selection,
+			targetCostNotKnown: (await route(priced(undefined, 'high'), newWork(0.55))).selection,
+		}, {
+			sure: moved,
+			leansNewWork: { selection: 'opus', kept: true, decided: false, why: 'This message matches the **haiku** route, which runs on a cheaper model. The router was not sure enough that it starts new work (69%) to move the chat there, so it stayed on **opus**.' },
+			leansEarlierWork: { selection: 'opus', kept: true, decided: false, why: 'This message matches the **haiku** route, which runs on a cheaper model. The router was not sure that it starts new work, so the chat stayed on **opus**.' },
+			noAnswer: { selection: 'opus', kept: true, decided: false, why: 'This message matches the **haiku** route, which runs on a cheaper model. The router was not sure that it starts new work, so the chat stayed on **opus**.' },
+			sameCost: 'haiku',
+			up: 'opus',
+			costNotKnown: 'haiku',
+			targetCostNotKnown: 'haiku',
+		});
+	});
+
 	test('a chat that left its work for a question on the side goes back to that work\'s route', async () => {
 		// The message reads as quick work on its own, but it carries on with the turn that ran on opus.
 		const picker = new FakePicker({ model: 'haiku', confidence: 0.9, probabilities: { haiku: 0.9, opus: 0.1 }, carriesOn: { route: 'opus', probability: 0.9 } });

@@ -231,6 +231,16 @@ function describeWhy(input: IModelRouterDecisionInput, action: ModelRouterDecisi
 				? localize('modelRouterDecision.why.movedUp', "This message continues the {0} work, but it clearly matches the {1} route, which runs on a costlier model, so the chat moved up to it.", `**${inline(earlier)}**`, name)
 				: localize('modelRouterDecision.why.movedUp.unnamed', "This message clearly matches the {0} route, which runs on a costlier model than the chat was on, so the chat moved up to it.", name);
 		}
+		case 'unsureNewWork': {
+			const matched = pick?.model ? `**${inline(pick.model)}**` : undefined;
+			if (!matched) {
+				return localize('modelRouterDecision.why.unsureNewWork.unnamed', "This message matches a route on a cheaper model, but the router was not sure that it starts new work, so the chat stayed on {0}.", name);
+			}
+			// Only an answer of "new work" has a score to show: one that named an earlier turn, or none, was not for new work at all.
+			return pick?.carriesOn && pick.carriesOn.route === undefined
+				? localize('modelRouterDecision.why.unsureNewWork.scored', "This message matches the {0} route, which runs on a cheaper model. The router was not sure enough that it starts new work ({1}) to move the chat there, so it stayed on {2}.", matched, percent(pick.carriesOn.probability), name)
+				: localize('modelRouterDecision.why.unsureNewWork', "This message matches the {0} route, which runs on a cheaper model. The router was not sure that it starts new work, so the chat stayed on {1}.", matched, name);
+		}
 		case 'noRouteWon': return first
 			? localize('modelRouterDecision.why.noWinner.first', "No single route stood out for this message, so the router used the first route in your list, {0}.", name)
 			: localize('modelRouterDecision.why.noWinner.stayed', "No single route stood out for this message, so the chat stayed on {0}.", name);
@@ -275,11 +285,12 @@ function tooLongTarget({ continuesEarlierWork, pick, route }: IModelRouterDecisi
 
 /**
  * Whether the routes' scores decided: a message that carries on with an earlier turn runs on that turn's route
- * whatever they are, and so does one the chat was too long to go back to that route for.
+ * whatever they are, and so does one the chat was too long to go back to that route for. A message that stayed
+ * because the router was not sure it starts new work matched another route well, and stayed all the same.
  */
 function usedScores(input: IModelRouterDecisionInput): boolean {
 	const { reason } = input;
-	return reason !== 'carriedOn' && reason !== 'wentBack' && !(reason === 'chatTooLong' && tooLongTarget(input).goesBack);
+	return reason !== 'carriedOn' && reason !== 'wentBack' && reason !== 'unsureNewWork' && !(reason === 'chatTooLong' && tooLongTarget(input).goesBack);
 }
 
 /** The model the turn runs on, why, and how well the routes that matched did, when that decided. */

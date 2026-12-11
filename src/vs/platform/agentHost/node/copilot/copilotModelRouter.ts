@@ -138,6 +138,12 @@ export const modelRouterSwitchPolicy = {
 	 * it with a message that carries on with its work. Such a chat started on a question that read as small.
 	 */
 	minMoveUpProbability: 0.8,
+	/**
+	 * How sure the picker must be that a message starts new work for the chat to move to a route on a cheaper
+	 * model. A check, a question on the side or a write-up in the middle of the work often reads as new work,
+	 * barely, and moving for it takes the work to a smaller model and resets the prompt cache.
+	 */
+	minNewWorkToMoveDown: 0.7,
 } as const;
 
 /**
@@ -181,13 +187,15 @@ export function decideModelRouterEffort({ current, score, supported }: IModelRou
 }
 
 /** Whether a follow-up moves the chat, or the rule that kept it where it is. */
-export type ModelRouterSwitchDecision = 'switch' | 'returns' | 'movesUp' | 'carriesOn' | 'samePick' | 'lowScore';
+export type ModelRouterSwitchDecision = 'switch' | 'returns' | 'movesUp' | 'carriesOn' | 'samePick' | 'lowScore' | 'unsureNewWork';
 
 export interface IModelRouterSwitchInput {
 	readonly currentModel: string;
 	readonly pick: IModelRouterPick;
 	/** The routes whose model costs more than the chat's, when the chat is on a low-cost model. None when the costs aren't known. */
 	readonly costlierRoutes?: ReadonlySet<string>;
+	/** The routes whose model costs less than the chat's. None when the costs aren't known. */
+	readonly cheaperRoutes?: ReadonlySet<string>;
 }
 
 /**
@@ -197,8 +205,11 @@ export interface IModelRouterSwitchInput {
  *
  * A chat on a low-cost model is the exception: a message that carries on with its work and clearly fits
  * a route on a costlier model moves up to that route. The work has outgrown the model it started on.
+ *
+ * A move to a cheaper model takes more than a move to any other: the picker must be sure the message starts
+ * new work, not only lean that way.
  */
-export function decideModelRouterSwitch({ currentModel, pick, costlierRoutes }: IModelRouterSwitchInput): ModelRouterSwitchDecision {
+export function decideModelRouterSwitch({ currentModel, pick, costlierRoutes, cheaperRoutes }: IModelRouterSwitchInput): ModelRouterSwitchDecision {
 	const policy = modelRouterSwitchPolicy;
 	if (pick.carriesOn?.route && pick.carriesOn.probability >= policy.minCarriesOn) {
 		if (pick.carriesOn.route !== currentModel) {
@@ -211,6 +222,9 @@ export function decideModelRouterSwitch({ currentModel, pick, costlierRoutes }: 
 	}
 	if ((pick.probabilities[pick.model] ?? pick.confidence) < policy.minPickProbability) {
 		return 'lowScore';
+	}
+	if (cheaperRoutes?.has(pick.model) && !(pick.carriesOn && pick.carriesOn.route === undefined && pick.carriesOn.probability >= policy.minNewWorkToMoveDown)) {
+		return 'unsureNewWork';
 	}
 	return 'switch';
 }
@@ -388,7 +402,7 @@ export class CopilotModelRouter {
 			this._logService.warn(`[ModelRouter] ${request.chat}: follow-up pick failed; staying on ${current.model.id}`, error);
 			return { ...stay, ...decisionsOf(context, current, stay.routed, { request: pickRequest, error, reason: 'noAnswer' }) };
 		}
-		const outcome = decideModelRouterSwitch({ currentModel: routeKey(current), pick, costlierRoutes: costlierRoutesOf(routes, current) });
+		const outcome = decideModelRouterSwitch({ currentModel: routeKey(current), pick, costlierRoutes: costlierRoutesOf(routes, current), cheaperRoutes: cheaperRoutesOf(routes, current) });
 		this._logService.info(`[ModelRouter] ${request.chat}: follow-up ${outcome}; current=${current.model.id} pick=${pick.model}${pick.carriesOn ? ` carriesOn=${pick.carriesOn.route ?? 'new work'} (${pick.carriesOn.probability})` : ''}${describeDecision(pick)}`);
 		const effort = router.effort === 'auto' && !current.effort
 			? decideModelRouterEffort({ current: currentEffort, score: pick.effortScore, supported: current.supportedEfforts })
@@ -411,6 +425,7 @@ function reasonToStay(outcome: ModelRouterSwitchDecision, pick: IModelRouterPick
 	switch (outcome) {
 		case 'carriesOn': return 'carriedOn';
 		case 'lowScore': return 'noClearFit';
+		case 'unsureNewWork': return 'unsureNewWork';
 		case 'samePick':
 			if (!pick.model) {
 				return 'noRouteWon';
@@ -432,6 +447,15 @@ function costlierRoutesOf(routes: readonly IResolvedModelRoute[], current: IReso
 		return new Set();
 	}
 	return new Set(routes.filter(route => (modelRouterPriceRank(route.model) ?? 0) > 0).map(routeKey));
+}
+
+/** The routes whose model is in a lower price category than the model of `current`. A model whose price category the host does not report is neither cheaper nor costlier. */
+function cheaperRoutesOf(routes: readonly IResolvedModelRoute[], current: IResolvedModelRoute): ReadonlySet<string> {
+	const rank = modelRouterPriceRank(current.model);
+	if (rank === undefined) {
+		return new Set();
+	}
+	return new Set(routes.filter(route => (modelRouterPriceRank(route.model) ?? rank) < rank).map(routeKey));
 }
 
 /** A message with only an attachment still has something a route can go by. */
