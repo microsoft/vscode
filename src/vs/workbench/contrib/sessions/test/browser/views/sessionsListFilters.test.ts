@@ -53,6 +53,10 @@ suite('SessionsListFilters', () => {
 			{ kind: 'application', environment: 'local', id: 'my_team_bot' },
 			{ kind: 'application', environment: 'agenthost-ssh%3Aalice%40devbox', id: 'vscode' },
 			{ kind: 'worktree', id: '/home/alice/repo' },
+			{ kind: 'harness', id: 'claude' },
+			{ kind: 'harness', id: 'codex' },
+			{ kind: 'harness', id: 'other.10' },
+			{ kind: 'harness', id: 'private-team-agent' },
 		];
 
 		assert.deepStrictEqual(filters.map((filter, index) => getSessionFilterActionId(filter, index)), [
@@ -63,7 +67,20 @@ suite('SessionsListFilters', () => {
 			'sessionsViewPane.filter.application.local.other.4',
 			'sessionsViewPane.filter.application.remote-agent-host.vscode.5',
 			'sessionsViewPane.filter.worktree.6',
+			'sessionsViewPane.filter.harness.claude',
+			'sessionsViewPane.filter.harness.codex',
+			'sessionsViewPane.filter.harness.other.9',
+			'sessionsViewPane.filter.harness.other.10',
 		]);
+	});
+
+	test('restores exclusions by the real custom harness id, not the opaque action id', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const filter = { kind: 'harness', id: 'private-team-agent' } as const;
+		createFilters(storage).setExcluded(filter, true);
+		const restored = createFilters(storage);
+		assert.strictEqual(restored.isExcluded(filter), true);
+		assert.strictEqual(restored.isExcluded({ kind: 'harness', id: 'other.9' }), false);
 	});
 
 	test('tells apart worktree folders whose paths differ only in case where their file system does, such as an agent host\'s', () => {

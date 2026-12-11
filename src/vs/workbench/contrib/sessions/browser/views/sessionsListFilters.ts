@@ -103,6 +103,9 @@ export function sessionFilterKey(filter: SessionFilter): string {
  * `opaqueId`, a number the caller keeps for the option, so its id stays the same as the options change.
  */
 export function getSessionFilterActionId(filter: SessionFilter, opaqueId: number): string {
+	if (filter.kind === 'harness' && !KNOWN_HARNESSES.some(harness => harness.id === filter.id)) {
+		return `sessionsViewPane.filter.harness.other.${opaqueId}`;
+	}
 	const ids = filter.kind === 'application' ? [filter.environment, filter.id] : filter.kind === 'worktree' ? [] : [filter.id];
 	const names = filter.kind === 'application'
 		? [getSessionsTelemetryEnvironmentId(filter.environment), getKnownSessionApplicationIdOrOther(filter.id)]
