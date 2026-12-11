@@ -101,13 +101,10 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 				void this.refresh(CancellationToken.None).catch(error => this._reportBackgroundError(error));
 			}
 		};
-		let available = this._availabilityService.available.get();
-		let hostPolicyDenied = isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy?.get());
+		let hostPolicyDenied = isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy.get());
 		this._register(autorun(reader => {
-			const next = this._availabilityService.available.read(reader);
-			const nextDenied = isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy?.read(reader));
-			if (next !== available || nextDenied !== hostPolicyDenied) {
-				available = next;
+			const nextDenied = isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy.read(reader));
+			if (nextDenied !== hostPolicyDenied) {
 				hostPolicyDenied = nextDenied;
 				updateEnabled();
 			}
@@ -135,8 +132,7 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 	get accountKey(): string | undefined { return this._accountKey; }
 	get enabled(): boolean {
 		return !this._entitlement.sentiment.hidden
-			&& this._availabilityService.available.get() === true
-			&& !isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy?.get())
+			&& !isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy.get())
 			&& this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true
 			&& this._configuration.getValue<boolean>('chat.disableAIFeatures') !== true
 			&& this._configuration.getValue<boolean>(RemoteAgentHostsEnabledSettingId) === true;

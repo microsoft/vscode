@@ -385,7 +385,6 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 			// The switch shares the row with the label, so the explanation is a hover and the accessible description.
 			hover: { content: detail },
 			ariaDescription: detail,
-			...(shown !== 'devTunnel' ? { badge: localize('remoteConnections.preview', "Preview"), className: 'remote-connections-preview' } : {}),
 		};
 	}
 
@@ -422,8 +421,6 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 				}),
 				labelIcon: environments === 'policyDisabled' ? Codicon.briefcase : compact ? undefined : Codicon.github,
 				...explain(getGitHubEnvironmentsDetail(environments, this._sharing.gitHubEnvironmentsHostPolicy)),
-				badge: localize('remoteConnections.preview', "Preview"),
-				className: 'remote-connections-preview',
 			});
 		}
 		methods.push({

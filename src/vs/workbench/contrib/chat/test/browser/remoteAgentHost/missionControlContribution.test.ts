@@ -18,6 +18,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { IAgentHostService, IMissionControlOptions } from '../../../../../../platform/agentHost/common/agentService.js';
 import { CloudSandboxAutoConnectOnOpenSettingId, ICloudSandboxDraftPreparationService } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentSharingFailureReason, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, MissionControlOwnerMismatchError, MissionControlUseLocalCredentialsConfigKey, MissionControlUseLocalCredentialsSettingId } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { type GitHubEnvironmentsHostPolicyState } from '../../../../../../platform/agentHost/common/missionControlRemoteControlPolicy.js';
 import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { ConfigurationModelParser } from '../../../../../../platform/configuration/common/configurationModels.js';
@@ -122,15 +123,15 @@ suite('Mission Control sharing service', () => {
 		userHome?: URI;
 		localSetting?: string;
 		localSettingConfig?: IConfigurationValue<boolean | string | null>;
-		available?: boolean | 'pending';
+		environmentsEnabled?: boolean;
 		existingEnvironment?: string;
 	} = {}) {
 		const instantiation = store.add(new TestInstantiationService());
-		const availability = observableValue<boolean | undefined>('availability', options.available === 'pending' ? undefined : options.available ?? true);
-		instantiation.stub(IMissionControlAvailabilityService, { available: availability });
+		const hostPolicy = observableValue<GitHubEnvironmentsHostPolicyState | undefined>('hostPolicy', undefined);
+		instantiation.stub(IMissionControlAvailabilityService, { hostPolicy });
 		const configuration = options.configuration ?? new TestConfigurationService({
 			[AgentHostRemoteConnectionsSettingId]: options.backend ?? 'githubEnvironment',
-			[GitHubEnvironmentsEnabledSettingId]: true,
+			[GitHubEnvironmentsEnabledSettingId]: options.environmentsEnabled ?? true,
 			[MissionControlUseLocalCredentialsSettingId]: configurationProperties[MissionControlUseLocalCredentialsSettingId].default,
 			...removedSettings,
 		});
@@ -209,7 +210,7 @@ suite('Mission Control sharing service', () => {
 			protected override get isWindowsPlatform(): boolean { return options.windows ?? false; }
 		}));
 		return {
-			calls, configuration, storage, sharing, hostStarted, sessionsChanged, createdFolders, logService, notificationService, availability, starts: () => starts,
+			calls, configuration, storage, sharing, hostPolicy, hostStarted, sessionsChanged, createdFolders, logService, notificationService, starts: () => starts,
 			disableAI: () => { hidden = true; sentimentChanged.fire(); },
 			changeDefaultAccount: (account: IDefaultAccount | null) => { defaultAccount = account; defaultAccountChanged.fire(account); },
 		};
@@ -222,26 +223,19 @@ suite('Mission Control sharing service', () => {
 		});
 	}
 
-	for (const available of [false, 'pending'] as const) {
-		test(`withdraws an existing same-owner registration after reload: ${available}`, () => runWithFakedTimers({}, async () => {
-			const { sharing, availability, calls } = fixture({ available, existingEnvironment: 'registered-host' });
-			await timeout(0);
-			if (available === 'pending') {
-				assert.deepStrictEqual(calls, []);
-				availability.set(false, undefined);
-				await timeout(0);
-			}
-			assert.deepStrictEqual({ state: sharing.state.get(), calls }, {
-				state: 'disabled',
-				calls: [{ options: undefined, withdrawingAccountId: session.account.id }],
-			});
-		}));
-	}
+	test('withdraws an existing same-owner registration after reload when GitHub Environments is disabled', () => runWithFakedTimers({}, async () => {
+		const { sharing, calls } = fixture({ environmentsEnabled: false, existingEnvironment: 'registered-host' });
+		await timeout(0);
+		assert.deepStrictEqual({ state: sharing.state.get(), calls }, {
+			state: 'disabled',
+			calls: [{ options: undefined, withdrawingAccountId: session.account.id }],
+		});
+	}));
 
 	// Pins existing behaviour: the owner lookup already requires the default account's provider to be the GitHub provider.
 	test('does not withdraw an existing registration with a Microsoft default account and an unrelated GitHub session', () => runWithFakedTimers({}, async () => {
 		const { calls } = fixture({
-			available: false, existingEnvironment: 'registered-host',
+			environmentsEnabled: false, existingEnvironment: 'registered-host',
 			defaultAccount: { authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false }, accountName: 'alice', sessionId: 'microsoft-session', enterprise: false },
 		});
 		await timeout(0);
@@ -250,7 +244,7 @@ suite('Mission Control sharing service', () => {
 
 	test('does not guess an owner for an existing registration with multiple signed-in accounts', () => runWithFakedTimers({}, async () => {
 		const { calls, logService } = fixture({
-			available: false, existingEnvironment: 'registered-host',
+			environmentsEnabled: false, existingEnvironment: 'registered-host',
 			getSessions: async () => [session, { ...session, id: 'another-session', account: { id: 'another-account', label: 'Other' } }],
 		});
 		const warning = stub(logService, 'warn');
@@ -313,7 +307,7 @@ suite('Mission Control sharing service', () => {
 		assert.strictEqual(sharing.state.get(), 'disabled');
 	}));
 
-	test('registers preview availability and default-on experiment-controlled local credentials', () => {
+	test('registers stable availability with device policy and default-on experiment-controlled local credentials', () => {
 		const availability = configurationProperties[GitHubEnvironmentsEnabledSettingId];
 		const credentials = configurationProperties[MissionControlUseLocalCredentialsSettingId];
 		assert.deepStrictEqual({
@@ -322,8 +316,6 @@ suite('Mission Control sharing service', () => {
 				default: availability.default, experiment: availability.experiment, tags: availability.tags,
 				policy: availability.policy?.name,
 				previewDisabled: availability.policy?.value?.({ chat_preview_features_enabled: false }),
-				previewEnabled: availability.policy?.value?.({ chat_preview_features_enabled: true }),
-				consumer: availability.policy?.value?.({}),
 			},
 			credentials: { default: credentials.default, experiment: credentials.experiment },
 			backend: {
@@ -337,11 +329,11 @@ suite('Mission Control sharing service', () => {
 		}, {
 			removed: [{ key: localCredentialSetting, default: true }],
 			availability: {
-				default: true, experiment: { mode: 'auto' }, tags: ['preview', 'advanced', 'onExP'], policy: 'ChatAgentHostGitHubEnvironments',
-				previewDisabled: false, previewEnabled: undefined, consumer: undefined,
+				default: true, experiment: undefined, tags: ['advanced'], policy: 'ChatAgentHostGitHubEnvironments',
+				previewDisabled: undefined,
 			},
 			credentials: { default: true, experiment: { mode: 'auto' } },
-			backend: { default: 'devTunnel', enum: ['devTunnel', 'githubEnvironment'], scope: ConfigurationScope.APPLICATION, restricted: true, tags: ['preview', 'advanced'], dataHandling: true },
+			backend: { default: 'devTunnel', enum: ['devTunnel', 'githubEnvironment'], scope: ConfigurationScope.APPLICATION, restricted: true, tags: ['advanced'], dataHandling: true },
 		});
 	});
 
@@ -373,7 +365,7 @@ suite('Mission Control sharing service', () => {
 			denialRemoved: { lock: undefined, source: 'nativeMdm' },
 			ssoOnly: { lock: undefined, source: 'server' },
 			unmanaged: { lock: undefined, source: undefined },
-			previewDisabled: { lock: false, source: 'server' },
+			previewDisabled: { lock: undefined, source: 'server' },
 		});
 	});
 
@@ -572,6 +564,20 @@ suite('Mission Control sharing service', () => {
 		});
 	}));
 
+	test('a host-advertised SSO denial withdraws sharing and blocks stale activation', () => runWithFakedTimers({}, async () => {
+		const { calls, hostPolicy, sharing } = fixture();
+		await sharing.setEnabled(true);
+		hostPolicy.set('requireSSOUnsatisfied', undefined);
+		await timeout(0);
+		await assert.rejects(sharing.setEnabled(true), sharingFailure('unavailable', /unavailable/));
+		assert.deepStrictEqual({ calls, state: sharing.state.get(), enabled: sharing.enabled.get() }, {
+			calls: [
+				{ options: expectedOptions, withdrawingAccountId: undefined },
+				{ options: undefined, withdrawingAccountId: 'account' },
+			], state: 'disabled', enabled: false,
+		});
+	}));
+
 	test('changing local credentials disconnects existing clients before re-registering', () => runWithFakedTimers({}, async () => {
 		const { calls, configuration, sharing } = fixture();
 		await sharing.setEnabled(true);
@@ -590,35 +596,18 @@ suite('Mission Control sharing service', () => {
 		]);
 	}));
 
-	test('hard experiment disablement withdraws sharing despite an explicitly enabled setting', () => runWithFakedTimers({}, async () => {
-		const { availability, sharing, configuration, calls } = fixture();
-		await sharing.setEnabled(true);
-		availability.set(false, undefined);
-		await timeout(0);
-		await assert.rejects(sharing.setEnabled(true), /unavailable/);
-		assert.deepStrictEqual({
-			enabledSetting: configuration.getValue(GitHubEnvironmentsEnabledSettingId),
-			state: sharing.state.get(),
-			lastCall: calls.at(-1),
-		}, {
-			enabledSetting: true, state: 'disabled', lastCall: { options: undefined, withdrawingAccountId: 'account' },
-		});
-	}));
-
-	test('reports an availability withdrawal failure once without retrying setup', () => runWithFakedTimers({}, async () => {
+	test('reports a startup withdrawal failure once without retrying setup', () => runWithFakedTimers({}, async () => {
 		const error = new Error('Withdrawal failed');
-		const { availability, sharing, calls, logService } = fixture({
+		const { sharing, calls, logService } = fixture({
+			environmentsEnabled: false,
+			existingEnvironment: 'registered-host',
 			configure: async options => {
 				if (!options) {
 					throw error;
 				}
 			},
 		});
-		await sharing.setEnabled(true);
-		await timeout(0);
 		const logError = stub(logService, 'error');
-		calls.length = 0;
-		availability.set(false, undefined);
 		await timeout(2000);
 		assert.deepStrictEqual({ state: sharing.state.get(), calls, errors: logError.args }, {
 			state: 'disabled',
@@ -912,6 +901,24 @@ suite('Mission Control sharing service', () => {
 		assert.strictEqual(sharing.state.get(), 'connecting');
 		await sharing.setEnabled(false);
 		sessions.complete([session]);
+		await enabling;
+		assert.deepStrictEqual({ state: sharing.state.get(), calls }, { state: 'disabled', calls: [] });
+	}));
+
+	test('stops connecting when the host denies sharing during authentication', () => runWithFakedTimers({}, async () => {
+		const authenticating = new DeferredPromise<void>();
+		const sessions = new DeferredPromise<readonly AuthenticationSession[]>();
+		const { calls, hostPolicy, sharing } = fixture({
+			getSessions: async () => {
+				void authenticating.complete();
+				return sessions.p;
+			},
+		});
+		const enabling = sharing.setEnabled(true);
+		await authenticating.p;
+		hostPolicy.set('requireSSOUnsatisfied', undefined);
+		await timeout(0);
+		await sessions.complete([session]);
 		await enabling;
 		assert.deepStrictEqual({ state: sharing.state.get(), calls }, { state: 'disabled', calls: [] });
 	}));

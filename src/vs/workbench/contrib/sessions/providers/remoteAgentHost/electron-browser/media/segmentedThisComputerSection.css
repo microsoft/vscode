@@ -73,20 +73,6 @@
 	min-width: 0;
 }
 
-/* The neutral Preview tag, the same recipe as the described section's. */
-.remotes-segmented-this-computer-preview {
-	flex-shrink: 0;
-	padding: 0 var(--vscode-spacing-size40);
-	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
-	border-radius: var(--vscode-cornerRadius-xSmall);
-	background: var(--vscode-toolbar-hoverBackground);
-	/* The small text on the tag's fill needs the full foreground to reach 4.5:1. */
-	color: var(--vscode-foreground);
-	font-size: var(--vscode-fontSize-label3);
-	line-height: 16px;
-	white-space: nowrap;
-}
-
 .remotes-segmented-this-computer .monaco-custom-radio {
 	min-width: 0;
 	max-width: 100%;
