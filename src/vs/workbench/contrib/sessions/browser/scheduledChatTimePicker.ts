@@ -228,6 +228,12 @@ export interface IScheduledChatTimePickerService {
 	 * otherwise they open where Quick Input does.
 	 */
 	pickTime(anchor?: HTMLElement, offerSendNow?: boolean): Promise<ScheduledChatTimeChoice | undefined>;
+
+	/**
+	 * Asks for a date and time with the shared calendar, without the Send Later choices. Given the control that asked,
+	 * the calendar opens beside it, except on a phone; otherwise it opens where Quick Input does.
+	 */
+	pickDateTime(options: IDateTimePickerOptions, anchor?: HTMLElement, token?: CancellationToken): Promise<Date | undefined>;
 }
 
 export class ScheduledChatTimePickerService implements IScheduledChatTimePickerService {
@@ -245,9 +251,8 @@ export class ScheduledChatTimePickerService implements IScheduledChatTimePickerS
 		const sendNow: ISendLaterChoice | undefined = offerSendNow ? { id: 'sendLater.sendNow', label: localize('sendLater.sendNow', "Send Now") } : undefined;
 		const customTime: ISendLaterChoice = { id: 'sendLater.customTime', label: localize('sendLater.customTime', "Choose Date and Time...") };
 		const title = offerSendNow ? localize('sendLater.whenToSend', "When to Send") : localize('sendLater.title', "Send Later");
-		// A phone shows its pickers as sheets at the bottom of the screen, which Quick Input does there, not beside a control.
-		// Elsewhere, a rerender may replace the control while the choices are open, or before the calendar opens after them.
-		const anchor = anchorElement && !isPhoneLayout(this.layoutService) ? new PopupAnchor(anchorElement) : undefined;
+		// A rerender may replace the control while the choices are open, or before the calendar opens after them.
+		const anchor = this.popupAnchor(anchorElement);
 		const choices = [...times, customTime];
 		const picked = anchor
 			? await this.pickChoiceAtAnchor(anchor, title, sendNow, choices)
@@ -265,7 +270,20 @@ export class ScheduledChatTimePickerService implements IScheduledChatTimePickerS
 			hint: localize('sendLater.calendarHint', "Pick a day in the calendar and a time from the dropdown. Times use this device's time zone. The local agent host sends when available."),
 			summary: date => localize('sendLater.summary', "Send {0}", date.toLocaleString(undefined, { timeZoneName: 'short' })),
 		};
-		return anchor ? showDateTimePopup(this.contextViewService, anchor, options, CancellationToken.None) : pickDateTime(this.quickInputService, options);
+		return this.showDateTimePicker(options, anchor, CancellationToken.None);
+	}
+
+	pickDateTime(options: IDateTimePickerOptions, anchorElement?: HTMLElement, token = CancellationToken.None): Promise<Date | undefined> {
+		return this.showDateTimePicker(options, this.popupAnchor(anchorElement), token);
+	}
+
+	/** A phone shows its pickers as sheets at the bottom of the screen, which Quick Input does there, not beside a control. */
+	private popupAnchor(element: HTMLElement | undefined): PopupAnchor | undefined {
+		return element && !isPhoneLayout(this.layoutService) ? new PopupAnchor(element) : undefined;
+	}
+
+	private showDateTimePicker(options: IDateTimePickerOptions, anchor: PopupAnchor | undefined, token: CancellationToken): Promise<Date | undefined> {
+		return anchor ? showDateTimePopup(this.contextViewService, anchor, options, token) : pickDateTime(this.quickInputService, options, token);
 	}
 
 	private pickChoiceAtWindowTop(title: string, sendNow: ISendLaterChoice | undefined, choices: readonly ISendLaterChoice[]): Promise<ISendLaterChoice | undefined> {
@@ -345,7 +363,7 @@ function restoreFocus(contextViewService: IContextViewService, anchor: HTMLEleme
 	}
 }
 
-interface IDateTimePickerOptions {
+export interface IDateTimePickerOptions {
 	readonly title: string;
 	readonly confirmLabel: string;
 	readonly hint: string;
@@ -480,11 +498,7 @@ export async function pickDateTime(quickInputService: IQuickInputService, option
 	}
 }
 
-/** Opens the shared calendar and time picker beside the control that asked for it. A phone uses {@link pickDateTime} instead. */
-export function pickDateTimeAtAnchor(contextViewService: IContextViewService, anchor: HTMLElement, options: IDateTimePickerOptions, token = CancellationToken.None): Promise<Date | undefined> {
-	return showDateTimePopup(contextViewService, new PopupAnchor(anchor), options, token);
-}
-
+/** Opens the shared calendar and time picker beside the control that asked for it. */
 async function showDateTimePopup(contextViewService: IContextViewService, anchor: PopupAnchor, options: IDateTimePickerOptions, token: CancellationToken): Promise<Date | undefined> {
 	if (token.isCancellationRequested) {
 		return undefined;
@@ -512,9 +526,11 @@ async function showDateTimePopup(contextViewService: IContextViewService, anchor
 							view.close();
 						}
 					}));
-					// The popup grows with the weeks of the month shown and the exact time field, and stays beside its anchor.
+					// The popup grows with the weeks of the month shown and the exact time field, and its control may change size
+					// under it. Either way it stays beside the control.
 					const resizeObserver = store.add(new DisposableResizeObserver('ScheduledChatTimePicker.popup', () => contextViewService.layout(), getWindow(container)));
 					store.add(resizeObserver.observe(popup));
+					store.add(resizeObserver.observe(anchor.element));
 					const focusTracker = store.add(trackFocus(popup));
 					store.add(focusTracker.onDidBlur(() => view.close()));
 					return store;

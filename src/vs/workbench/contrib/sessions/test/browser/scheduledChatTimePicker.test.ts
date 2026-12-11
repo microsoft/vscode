@@ -8,7 +8,7 @@ import { $ } from '../../../../../base/browser/dom.js';
 import { IAnchor } from '../../../../../base/browser/ui/contextview/contextview.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
-import { Emitter } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { AnchorPosition } from '../../../../../base/common/layout.js';
 import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -19,7 +19,7 @@ import { IActionWidgetService } from '../../../../../platform/actionWidget/brows
 import { IContextViewDelegate, IContextViewService, IOpenContextView } from '../../../../../platform/contextview/browser/contextView.js';
 import { IPickOptions, IQuickInputHideEvent, IQuickInputService, IQuickPickItem, IQuickWidget, QuickInputHideReason, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
-import { pickDateTime, pickDateTimeAtAnchor, ScheduledChatTimePickerService } from '../../browser/scheduledChatTimePicker.js';
+import { ScheduledChatTimePickerService } from '../../browser/scheduledChatTimePicker.js';
 
 suite('Scheduled chat time picker', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -64,11 +64,12 @@ suite('Scheduled chat time picker', () => {
 			}
 			override createQuickWidget() { return picker; }
 		};
-		const choice = dateTime ? pickDateTime(quickInput, {
+		const service = new ScheduledChatTimePickerService(quickInput, new class extends mock<IActionWidgetService>() { }, new class extends mock<IContextViewService>() { },
+			upcastPartial<IWorkbenchLayoutService>({ mainContainer: $(phoneAnchor ? 'div.phone-layout' : 'div') }));
+		const choice = dateTime ? service.pickDateTime({
 			title: 'End Date', confirmLabel: 'Select', hint: 'Device time zone',
 			summary: date => `Ends ${date.toLocaleString()}`, initialValue: dateTime.initialValue,
-		}, dateTime.token) : new ScheduledChatTimePickerService(quickInput, new class extends mock<IActionWidgetService>() { }, new class extends mock<IContextViewService>() { },
-			upcastPartial<IWorkbenchLayoutService>({ mainContainer: $(phoneAnchor ? 'div.phone-layout' : 'div') })).pickTime(phoneAnchor, offerSendNow);
+		}, phoneAnchor, dateTime.token) : service.pickTime(phoneAnchor, offerSendNow);
 		const result = choice.then(value => value === 'sendNow' ? undefined : value);
 		const ready = async () => {
 			await shown.p;
@@ -108,6 +109,7 @@ suite('Scheduled chat time picker', () => {
 		};
 		let list: { readonly items: readonly IActionListItem<unknown>[]; readonly delegate: IActionListDelegate<unknown>; readonly anchor: unknown; readonly options: IActionListOptions | undefined } | undefined;
 		let calendar: { readonly delegate: IContextViewDelegate; readonly rendered: IDisposable } | undefined;
+		const onDidLayout = store.add(new Emitter<void>());
 		const actionWidget = new class extends mock<IActionWidgetService>() {
 			override show<T>(_user: string, _supportsPreview: boolean, items: readonly IActionListItem<T>[], delegate: IActionListDelegate<T>, anchor: unknown, _container?: HTMLElement, _actions?: unknown, _accessibility?: unknown, options?: IActionListOptions): void {
 				list = { items, delegate: delegate as IActionListDelegate<unknown>, anchor, options };
@@ -129,7 +131,7 @@ suite('Scheduled chat time picker', () => {
 				shown?.rendered.dispose();
 			}
 			override getContextViewElement(): HTMLElement { return view; }
-			override layout(): void { }
+			override layout(): void { onDidLayout.fire(); }
 		};
 		const picker = new ScheduledChatTimePickerService(new class extends mock<IQuickInputService>() { }, actionWidget, contextView, upcastPartial<IWorkbenchLayoutService>({ mainContainer: $('div') }));
 		const query = (selector: string) => view.querySelector<HTMLElement>(selector)!;
@@ -140,6 +142,8 @@ suite('Scheduled chat time picker', () => {
 			get calendar() { return calendar!.delegate; },
 			get calendarPosition() { return position(calendar!.delegate.getAnchor()); },
 			get popup() { return query('[role="dialog"]'); },
+			/** Resolves the next time the calendar is asked to take its place beside its control again. */
+			nextLayout: () => Event.toPromise(onDidLayout.event),
 			choose: (label: string) => list!.delegate.onSelect(list!.items.find(item => item.label === label)!.item),
 			scheduleNextMonth: () => {
 				view.querySelectorAll<HTMLElement>('.scheduled-chat-calendar-header .monaco-button')[1].click();
@@ -387,6 +391,32 @@ suite('Scheduled chat time picker', () => {
 		});
 	});
 
+	timedTest('on a phone, a control that asks for a date and time alone gets the calendar from Quick Input too', async () => {
+		const anchor = document.body.appendChild($('button'));
+		store.add(toDisposable(() => anchor.remove()));
+		const fixture = create(undefined, false, {}, anchor);
+		const { nextMonth, day, selectTime, schedule } = await fixture.ready();
+		nextMonth.click();
+		day(15).click();
+		selectTime(38);
+		schedule.click();
+		assert.deepStrictEqual((await fixture.result)?.getTime(), new Date(new Date().getFullYear(), new Date().getMonth() + 1, 15, 9, 30).getTime());
+	});
+
+	test('the anchored calendar takes its place again when its control changes size under it', async () => {
+		const fixture = createAnchored();
+		const result = fixture.picker.pickDateTime({ title: 'End Date', confirmLabel: 'Select', hint: 'Device time zone', summary: date => `Ends ${date.toLocaleString()}` }, fixture.anchor);
+		// The sizes the popup and its control open with are reported once, together. Resizing waits for that report to end.
+		await fixture.nextLayout();
+		await timeout(0);
+		const resized = fixture.nextLayout();
+		fixture.anchor.style.width = '200px';
+		await resized;
+		const position = fixture.calendarPosition;
+		fixture.contextView.hideContextView();
+		assert.deepStrictEqual({ position, date: await result }, { position: { x: 40, y: 300, width: 200, height: 24 }, date: undefined });
+	});
+
 	timedTest('the choices and the calendar stay where their control was once a rerender has replaced the control', async () => {
 		const fixture = createAnchored();
 		const result = fixture.picker.pickTime(fixture.anchor);
@@ -402,7 +432,7 @@ suite('Scheduled chat time picker', () => {
 
 	timedTest('Escape closes the anchored calendar from its own surface, where a click on it leaves focus', async () => {
 		const fixture = createAnchored();
-		const result = pickDateTimeAtAnchor(fixture.contextView, fixture.anchor, { title: 'End Date', confirmLabel: 'Select', hint: 'Device time zone', summary: date => `Ends ${date.toLocaleString()}` });
+		const result = fixture.picker.pickDateTime({ title: 'End Date', confirmLabel: 'Select', hint: 'Device time zone', summary: date => `Ends ${date.toLocaleString()}` }, fixture.anchor);
 		const popup = fixture.popup;
 		popup.focus();
 		const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
@@ -416,7 +446,7 @@ suite('Scheduled chat time picker', () => {
 		const fixture = createAnchored();
 		const elsewhere = document.body.appendChild($('input'));
 		store.add(toDisposable(() => elsewhere.remove()));
-		const result = pickDateTimeAtAnchor(fixture.contextView, fixture.anchor, { title: 'End Date', confirmLabel: 'Select', hint: 'Device time zone', summary: date => `Ends ${date.toLocaleString()}` });
+		const result = fixture.picker.pickDateTime({ title: 'End Date', confirmLabel: 'Select', hint: 'Device time zone', summary: date => `Ends ${date.toLocaleString()}` }, fixture.anchor);
 		const popup = fixture.popup;
 		// A test window without system focus reports no focus changes of its own.
 		popup.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
@@ -430,7 +460,7 @@ suite('Scheduled chat time picker', () => {
 	timedTest('disposing the owner closes the anchored calendar', async () => {
 		const fixture = createAnchored();
 		const cancellation = store.add(new CancellationTokenSource());
-		const result = pickDateTimeAtAnchor(fixture.contextView, fixture.anchor, { title: 'End Date', confirmLabel: 'Select', hint: 'Device time zone', summary: date => `Ends ${date.toLocaleString()}` }, cancellation.token);
+		const result = fixture.picker.pickDateTime({ title: 'End Date', confirmLabel: 'Select', hint: 'Device time zone', summary: date => `Ends ${date.toLocaleString()}` }, fixture.anchor, cancellation.token);
 		const popup = fixture.popup;
 		cancellation.cancel();
 		assert.deepStrictEqual({ date: await result, removed: !popup.isConnected }, { date: undefined, removed: true });

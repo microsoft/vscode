@@ -75,6 +75,7 @@ import { SessionModelSelection } from '../../../../../workbench/contrib/sessions
 import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
 import { IAutomationSessionConfiguration, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { IScheduledChatTimePickerService, ScheduledChatTimePickerService } from '../../../../../workbench/contrib/sessions/browser/scheduledChatTimePicker.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { registerMobileSheetNavigation } from '../../../../../workbench/contrib/sessions/browser/mobile/mobileSheetNavigation.js';
 import { DefaultAutomationDialogService } from '../../browser/defaultAutomationDialogService.js';
@@ -132,6 +133,7 @@ suite('Automation dialog creation', () => {
 		instantiationService.stub(IActionWidgetService, actionWidgetService);
 		const quickInputService = new RecordingQuickInputService();
 		instantiationService.stub(IQuickInputService, quickInputService);
+		instantiationService.stub(IScheduledChatTimePickerService, instantiationService.createInstance(ScheduledChatTimePickerService));
 		instantiationService.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ getChatSessionContribution: () => undefined }));
 		instantiationService.stub(IChatEntitlementService, upcastPartial<IChatEntitlementService>({ entitlement: ChatEntitlement.Pro }));
 		instantiationService.stub(IGitService, upcastPartial<IGitService>({ openRepository: async () => repository }));
@@ -3747,6 +3749,7 @@ suite('Automation dialog layout', () => {
 			form, state, formDisposables, validation, () => validationCalls++, instantiationService, contextKeyService,
 			instantiationService.get(IContextViewService), configurationService, instantiationService.get(IWorkbenchLayoutService),
 			new NullLogService(), sessionsManagementService, instantiationService.get(IWorkspaceTrustRequestService),
+			instantiationService.createInstance(ScheduledChatTimePickerService),
 			'Review the workspace', undefined, undefined,
 			constObservable([]),
 		);
@@ -5541,6 +5544,7 @@ suite('Automation dialog end date', () => {
 			form, options.state, formDisposables, validation, () => refresh(), instantiationService, contextKeyService,
 			instantiationService.get(IContextViewService), configurationService, instantiationService.get(IWorkbenchLayoutService),
 			new NullLogService(), sessionsManagementService, instantiationService.get(IWorkspaceTrustRequestService),
+			instantiationService.createInstance(ScheduledChatTimePickerService),
 			'Prompt', undefined, undefined,
 			constObservable(options.allowedProviders ?? []),
 			undefined, options.disableConditions !== undefined,
