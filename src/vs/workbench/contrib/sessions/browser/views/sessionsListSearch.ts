@@ -68,6 +68,8 @@ export interface ISessionSearchMatch {
 	readonly matchesBeyondTitle: boolean;
 	/** The words that neither the title nor a chat title contains. */
 	readonly fieldWords: readonly ISessionSearchFieldWord[];
+	/** Why a host's search matched the session, such as a message, when its own text does not match. */
+	readonly hint?: ISessionSearchHint;
 }
 
 const COMBINING_DIACRITICAL_MARKS = /[\u0300-\u036f]/g;
@@ -206,6 +208,9 @@ export function matchSessionSearch(query: SessionsListSearchQuery, document: ISe
  * the other texts that its row and the section headers above it show: names the first field that contains such a word.
  */
 export function getSessionSearchHint(match: ISessionSearchMatch, shownTexts: readonly string[]): ISessionSearchHint | undefined {
+	if (match.hint) {
+		return match.hint;
+	}
 	let shown: readonly string[] | undefined;
 	for (const { word, fields } of match.fieldWords) {
 		shown ??= shownTexts.map(text => foldSearchText(text));
@@ -306,10 +311,7 @@ export class SessionsListFindController<T> extends AbstractFindController<T, Fuz
 	}
 
 	protected applyPattern(): void {
-		for (const tree of this.trees) {
-			tree.refilter();
-		}
-		this.delegate.didFilter();
+		this.refilterTrees();
 		const searching = this.delegate.isSearching();
 		if (searching) {
 			for (const tree of this.trees) {
@@ -324,6 +326,25 @@ export class SessionsListFindController<T> extends AbstractFindController<T, Fuz
 			}
 		}
 		this._onDidSearch.fire(this.renderResults(searching));
+	}
+
+	/** Filters again as the filter's matches changed while the pattern stayed the same, announcing the results when `announce` is set. */
+	refilter(announce: boolean): void {
+		if (!this.delegate.isSearching()) {
+			return;
+		}
+		this.refilterTrees();
+		const results = this.renderResults(announce);
+		if (results) {
+			this._onDidChangeResults.fire(results);
+		}
+	}
+
+	private refilterTrees(): void {
+		for (const tree of this.trees) {
+			tree.refilter();
+		}
+		this.delegate.didFilter();
 	}
 
 	private renderResults(announce: boolean): ISessionsListSearchResults | undefined {

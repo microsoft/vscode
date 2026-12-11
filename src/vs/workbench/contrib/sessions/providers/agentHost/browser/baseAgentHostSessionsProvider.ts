@@ -35,6 +35,7 @@ import { readAgentSdkSetupInfos } from '../../../../../../platform/agentHost/com
 import { AgentHostPrewarmSessionsSettingId, type IAgentCanvasInfo, IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { readSessionArtifacts } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
 import { AgentHostSessionSearch, supportsAgentHostSessionSearch } from '../../../../../../platform/agentHost/common/agentHostSessionSearch.js';
+import { focusSessionSearchExcerpt } from '../../../common/sessionSearch.js';
 import { fromAgentHostUri, identityAgentHostResourceUriMapper, type AgentHostUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import type { IAgentHostManagedWorktree } from '../../../../../../platform/agentHost/common/agentHostWorktreeCleanup.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -6203,7 +6204,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 					const highlights = result.match.highlights.map(highlight => ({ start: highlight.rangeStart, end: highlight.rangeEnd }));
 					// The host matched its own title; highlight the row's title only when it shows that same text.
 					const matchInTitle = result.match.text === result.title && result.title === session.title.read(reader);
-					matches.push({ session, score: result.score ?? 0, match: result.match.text, highlights, matchInTitle });
+					const excerpt = matchInTitle ? { text: result.match.text, highlights } : focusSessionSearchExcerpt(result.match.text, highlights);
+					matches.push({ session, score: result.score ?? 0, match: excerpt.text, highlights: excerpt.highlights, matchInTitle });
 				}
 			}
 			return matches;

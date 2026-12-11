@@ -107,7 +107,7 @@ import { ISessionsService } from '../../../../../workbench/contrib/sessions/brow
 import { ISessionsNavigationService } from '../../../../../workbench/contrib/sessions/browser/sessionsNavigationService.js';
 import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, GITHUB_REMOTE_FILE_SCHEME, ChatOriginKind, IChat, ISession, ISessionArtifact, ISessionChangeset, ISessionChangesSummary, ISessionFileChange, ISessionFolder, ISessionType, ISessionWorkspace, SessionArtifactKind, SessionStatus, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
 import { ICreateNewSessionOptions, ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { ISessionChangeEvent, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { ISessionChangeEvent, ISessionSearchResult, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ISessionComparison, ISessionComparisonService, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { SessionsList, SessionsListSnapshotNode } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
@@ -12605,6 +12605,34 @@ suite('Sessions - SessionsList', () => {
 			} finally {
 				await Promise.all([date.closeSearch(), compact.closeSearch(), workspace.closeSearch()]);
 			}
+		});
+
+		test('shows a session that only a host search matched, with the matched message as its hint', async () => {
+			const results = observableValue<readonly ISessionSearchResult[]>('results', []);
+			const queries: string[] = [];
+			const sessions = [createSession('Fix the build'), createSession('Write the docs')];
+			const { rows, search, closeSearch } = renderSearch(sessions, instantiationService => {
+				instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
+					override readonly onDidChangeProviders = Event.None;
+					override getProviders(): ISessionsProvider[] {
+						return [upcastPartial<ISessionsProvider>({
+							createSessionSearch: () => ({ results, complete: constObservable(true), setQuery: text => queries.push(text), dispose: () => queries.push('disposed') }),
+						})];
+					}
+					override getProvider() { return undefined; }
+				});
+			});
+			const local = search('flaky');
+			await timeout(150);
+			results.set([{ session: sessions[1], score: 1, match: 'the flaky test fails', highlights: [{ start: 4, end: 9 }], matchInTitle: false }], undefined);
+			const host = rows();
+			await closeSearch();
+
+			assert.deepStrictEqual({ local, host, queries }, {
+				local: [],
+				host: ['Recent', '  Write the docs [the «flaky» test fails]'],
+				queries: ['flaky', 'disposed'],
+			});
 		});
 
 		test('shows the status of the whole session on a row whose chats a search hides', async () => {

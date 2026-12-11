@@ -32,7 +32,9 @@ import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { disposableTimeout } from '../../../../../base/common/async.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, isDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, IObservable, IReader, ITransaction, autorun, derived, derivedOpts, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, runOnChange, transaction } from '../../../../../base/common/observable.js';
-import { hasKey } from '../../../../../base/common/types.js';
+import { hasKey, isDefined } from '../../../../../base/common/types.js';
+import { SessionSearchModel } from '../../common/sessionSearch.js';
+import type { ISessionSearchResult } from '../../common/sessionsProvider.js';
 import { distinct } from '../../../../../base/common/arrays.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -210,13 +212,15 @@ function getSessionPullRequestSearchTexts(session: ISession): string[] {
 /**
  * Filters the Sessions list by its search. A session shows when its title, the titles of its chats, or its other text
  * (see {@link ISessionSearchDocument}) contain each word of the query, and its chats show when their title contains
- * one of them. Sections and groups show while they contain a session or chat that shows.
+ * one of them. Sections and groups show while they contain a session or chat that shows. A session whose own text does not
+ * match also shows when a host's search matched its title or messages ({@link setHostResults}).
  */
 class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
 
 	private query = SessionsListSearchQuery.empty;
 	/** The match of each session and standalone chat that the current query has matched, or `null` for a mismatch. */
 	private readonly matches = new Map<ISession | ISessionChatItem | IPendingSessionItem, ISessionSearchMatch | null>();
+	private hostResults: ReadonlyMap<string, ISessionSearchResult> = new Map();
 
 	constructor(
 		private readonly getDocument: (session: ISession) => ISessionSearchDocument,
@@ -225,6 +229,27 @@ class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
 	set pattern(pattern: string) {
 		this.query = new SessionsListSearchQuery(pattern);
 		this.matches.clear();
+	}
+
+	/** Sets the sessions that the hosts' searches matched for the current query. */
+	setHostResults(results: readonly ISessionSearchResult[] | undefined): void {
+		this.hostResults = new Map(results?.map(result => [result.session.sessionId, result]));
+	}
+
+	get hasHostResults(): boolean {
+		return this.hostResults.size > 0;
+	}
+
+	/** How a host's search matched a session, which the session's own text does not match. */
+	private getHostMatch(session: ISession): ISessionSearchMatch | undefined {
+		const result = this.hostResults.get(session.sessionId);
+		return result && {
+			words: this.query.words,
+			titleMatches: result.matchInTitle ? result.highlights : [],
+			matchesBeyondTitle: !result.matchInTitle,
+			fieldWords: [],
+			hint: result.matchInTitle ? undefined : { kind: 'message', text: result.match, matches: result.highlights },
+		};
 	}
 
 	get isSearching(): boolean {
@@ -250,7 +275,7 @@ class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
 			match = matchSessionSearch(this.query, getDocument()) ?? null;
 			this.matches.set(session, match);
 		}
-		return match ?? undefined;
+		return match ?? this.getHostMatch(session);
 	}
 
 	/** How a session or a standalone chat matches the search, or `undefined` when it does not or there is none. */
@@ -277,7 +302,7 @@ class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
 			match = matchSessionSearch(this.query, document) ?? null;
 			this.matches.set(element, match);
 		}
-		return match ?? undefined;
+		return match ?? (isSessionItem(element) ? this.getHostMatch(element) : undefined);
 	}
 
 	filter(element: SessionListItem): TreeFilterResult<FuzzyScore> {
@@ -727,6 +752,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private readonly findOpen = observableValue(this, false);
 	private readonly searchFilter: SessionsListSearchFilter;
 	private readonly findController: SessionsListFindController<SessionListItem | null>;
+	/** The hosts' searches of the current Find query, while it has words and a host can search. */
+	private readonly hostSearch = this._register(new MutableDisposable<DisposableStore>());
+	private hostSearchModel: SessionSearchModel | undefined;
 	/**
 	 * While searching, the collapse state of the rows from before the search expanded them. A search expands the rows
 	 * that hold its results without persisting that, and restores this state once it ends.
@@ -2052,6 +2080,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const searchOpenContext = SessionsListSearchOpenContext.bindTo(listContextKeyService);
 		this._register(this.findController.onDidChangeOpenState(open => {
 			searchOpenContext.set(open);
+			if (!open) {
+				this.updateHostSearch('');
+			}
 			this.findOpen.set(open, undefined);
 			this._onDidChangeFindOpenState.fire(open);
 		}));
@@ -2062,6 +2093,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// reorder the list. Clearing its pattern restores the capped layout.
 		this._register(this.findController.onDidChangePattern(pattern => {
 			this.searchFilter.pattern = pattern;
+			this.updateHostSearch(pattern);
 			const wasSearching = this.hasFindPattern;
 			updateFindPatternState(!new SessionsListSearchQuery(pattern).isEmpty);
 			if (wasSearching === this.hasFindPattern && (this.isInboxLayout()
@@ -6564,13 +6596,49 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	/**
+	 * Also searches the sessions' hosts, such as their messages, while the Find query has words: the sessions they match
+	 * pass the filter too. Without a host that can search, the list searches only its own text.
+	 */
+	private updateHostSearch(pattern: string): void {
+		if (new SessionsListSearchQuery(pattern).isEmpty) {
+			if (this.hostSearchModel) {
+				this.hostSearch.clear();
+				this.hostSearchModel = undefined;
+				this.searchFilter.setHostResults(undefined);
+			}
+			return;
+		}
+		let model = this.hostSearchModel;
+		if (!model) {
+			const searches = this._sessionsProvidersService.getProviders().map(provider => provider.createSessionSearch?.()).filter(isDefined);
+			if (!searches.length) {
+				return;
+			}
+			const store = this.hostSearch.value = new DisposableStore();
+			const searchModel = model = this.hostSearchModel = store.add(new SessionSearchModel(searches));
+			store.add(autorun(reader => {
+				const results = searchModel.results.read(reader);
+				const complete = searchModel.complete.read(reader);
+				if (!results && !this.searchFilter.hasHostResults) {
+					return;
+				}
+				this.searchFilter.setHostResults(results);
+				// The list includes the sessions that match a search, so it updates before it filters again.
+				this.update();
+				this.withProgrammaticCollapseChange(() => this.findController.refilter(complete));
+			}));
+		}
+		model.setQuery(pattern);
+	}
+
+	/**
 	 * While searching, the field that explains why a session or a standalone chat matched when a word of the query is in
 	 * neither its title, its chat titles, `shownTexts` (what its row shows besides them), nor the headers of the sections
 	 * and groups above it.
 	 */
 	private getSearchHint(element: ISession | ISessionChatItem, shownTexts: readonly string[]): ISessionSearchHint | undefined {
 		const match = this.searchFilter.getMatch(element);
-		if (!match?.fieldWords.length) {
+		if (!match?.fieldWords.length && !match?.hint) {
 			return undefined;
 		}
 		const headerLabels: string[] = [];

@@ -6,9 +6,31 @@
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { derived, IObservable, observableValue } from '../../../../base/common/observable.js';
+import type { IMatch } from '../../../../base/common/filters.js';
 import { ISessionSearchResult, ISessionsProviderSearch } from './sessionsProvider.js';
 
 const SESSION_SEARCH_DEBOUNCE_DELAY = 100;
+/** How many characters of context an excerpt keeps before its first match. */
+const SESSION_SEARCH_EXCERPT_LEAD = 6;
+
+/**
+ * Starts a message excerpt shortly before its first match, at a word boundary, so rows that cut off its end still
+ * show the match.
+ */
+export function focusSessionSearchExcerpt(text: string, highlights: readonly IMatch[]): { readonly text: string; readonly highlights: readonly IMatch[] } {
+	const first = highlights[0]?.start ?? 0;
+	if (first <= SESSION_SEARCH_EXCERPT_LEAD) {
+		return { text, highlights };
+	}
+	let start = first - SESSION_SEARCH_EXCERPT_LEAD;
+	const space = text.indexOf(' ', start);
+	if (space !== -1 && space < first) {
+		start = space + 1;
+	}
+	// The excerpt gains a leading ellipsis in place of the text it drops.
+	const shift = start - 1;
+	return { text: `\u2026${text.slice(start)}`, highlights: highlights.map(highlight => ({ start: highlight.start - shift, end: highlight.end - shift })) };
+}
 
 /**
  * Orders the results of several providers' searches, whose scores compare only within one search: sessions whose

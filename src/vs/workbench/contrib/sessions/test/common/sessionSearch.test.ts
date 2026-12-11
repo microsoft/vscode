@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import type { ISession } from '../../../../services/sessions/common/session.js';
-import { rankSessionSearchResults } from '../../common/sessionSearch.js';
+import { focusSessionSearchExcerpt, rankSessionSearchResults } from '../../common/sessionSearch.js';
 import type { ISessionSearchResult } from '../../common/sessionsProvider.js';
 
 suite('rankSessionSearchResults', () => {
@@ -24,5 +24,16 @@ suite('rankSessionSearchResults', () => {
 		]);
 
 		assert.deepStrictEqual(ranked.map(r => r.session.sessionId), ['a-title-1', 'b-title-1', 'a-title-2', 'a-msg', 'b-msg-1', 'b-msg-2']);
+	});
+
+	test('focusSessionSearchExcerpt starts an excerpt shortly before its first match, at a word boundary', () => {
+		const text = 'We have a long preamble before the Rust CLI in ./cli is mentioned';
+		const start = text.indexOf('Rust');
+		const focused = focusSessionSearchExcerpt(text, [{ start, end: start + 8 }]);
+		assert.deepStrictEqual({
+			text: focused.text,
+			match: focused.text.slice(focused.highlights[0].start, focused.highlights[0].end),
+			early: focusSessionSearchExcerpt('the Rust CLI', [{ start: 4, end: 12 }]).text,
+		}, { text: '\u2026the Rust CLI in ./cli is mentioned', match: 'Rust CLI', early: 'the Rust CLI' });
 	});
 });
