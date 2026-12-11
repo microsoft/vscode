@@ -27,7 +27,7 @@ import product from '../../../product/common/product.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { BaseSecretStorageService, CROSS_APP_SHARED_SECRET_KEYS, secretStorageKey } from '../../../secrets/common/secrets.js';
 import { SaveStrategy, StateService } from '../../../state/node/stateService.js';
-import { IS_NEW_KEY, StorageScope } from '../../common/storage.js';
+import { IS_NEW_KEY, StorageScope, StorageTarget } from '../../common/storage.js';
 import { IBaseSerializableStorageRequest, ISerializableCompareAndSwapRequest, ISerializableCompareAndSwapResult, ISerializableItemsChangeEvent, ISerializableUpdateRequest } from '../../common/storageIpc.js';
 import { RemoteStorageService } from '../../common/storageService.js';
 import { IStorageChangeEvent, IStorageMain, IStorageMainOptions } from '../../electron-main/storageMain.js';
@@ -440,13 +440,13 @@ suite('StorageMainService', function () {
 		// No time may pass: a change that is sent after the regular delay comes too late
 		const keys = ['secret', CROSS_APP_SHARED_SECRET_KEYS[0]];
 		const start = Date.now();
-		const steps: Array<{ readonly changed: string[]; readonly value: string | undefined }> = [];
+		const steps: Array<{ readonly changed: string[]; readonly value: string | undefined; readonly ownValue: string | undefined }> = [];
 		for (const key of keys) {
 			await windowA.set(key, 'value');
-			steps.push({ changed: changedInWindowB.splice(0), value: await windowB.get(key) });
+			steps.push({ changed: changedInWindowB.splice(0), value: await windowB.get(key), ownValue: await windowA.get(key) });
 
 			await windowA.delete(key);
-			steps.push({ changed: changedInWindowB.splice(0), value: await windowB.get(key) });
+			steps.push({ changed: changedInWindowB.splice(0), value: await windowB.get(key), ownValue: await windowA.get(key) });
 		}
 		const elapsed = Date.now() - start;
 
@@ -455,8 +455,8 @@ suite('StorageMainService', function () {
 
 		deepStrictEqual({ steps, elapsed }, {
 			steps: keys.flatMap(key => [
-				{ changed: [key], value: 'value' },
-				{ changed: [key], value: undefined },
+				{ changed: [key], value: 'value', ownValue: 'value' },
+				{ changed: [key], value: undefined, ownValue: undefined },
 			]),
 			elapsed: 0
 		});
@@ -729,6 +729,49 @@ suite('StorageMainService', function () {
 				deepStrictEqual(firstReads, ['value1', 'value2', 'value3', 'value4', 'value5', 'value6']);
 			}));
 		}
+
+		test('storing a secret does not wait for the other changes of the window, and does not write them', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+			const application = createApplication();
+			const window = await application.openWindow(5);
+			await timeout(1000);
+
+			// The window writes something else every 50ms for a second, from the moment the secret is stored.
+			// Its changes that wait to be written are only written once there was no new one for 100ms.
+			for (let i = 0; i < 20; i++) {
+				setTimeout(() => window.storageService.store('other', String(i), StorageScope.APPLICATION, StorageTarget.MACHINE), i * 50);
+			}
+			const start = Date.now();
+			await window.secrets.set('token', 'value');
+			const storedAfter = Date.now() - start;
+			const otherChangeWrittenByThen = application.storageMainService.applicationStorage.get('other');
+			await timeout(2000);
+			const otherChangeWrittenLater = application.storageMainService.applicationStorage.get('other');
+			await application.close();
+
+			// Two requests and their answers, 5ms each
+			deepStrictEqual({ storedAfter, otherChangeWrittenByThen, otherChangeWrittenLater }, { storedAfter: 20, otherChangeWrittenByThen: undefined, otherChangeWrittenLater: '19' });
+		}));
+
+		test('a secret that another window stored later is not replaced when the changes of the first window are written', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+			const application = createApplication();
+			const first = await application.openWindow(5);
+			const second = await application.openWindow(5);
+			await timeout(1000);
+
+			await first.secrets.set('token', 'first');
+			await second.secrets.set('token', 'second');
+			// Makes the first window write its waiting changes, well after the second window stored the secret
+			first.storageService.store('other', 'value', StorageScope.APPLICATION, StorageTarget.MACHINE);
+			await timeout(1000);
+			const values = {
+				mainProcess: application.storageMainService.applicationStorage.get(secretStorageKey('token')),
+				first: await first.secrets.get('token'),
+				second: await second.secrets.get('token'),
+			};
+			await application.close();
+
+			deepStrictEqual(values, { mainProcess: 'second', first: 'second', second: 'second' });
+		}));
 
 		test('secrets stored without waiting for one another are all there for the other window', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 			const application = createApplication();

@@ -10,8 +10,8 @@ import { joinPath } from '../../../base/common/resources.js';
 import { IStorage, Storage } from '../../../base/parts/storage/common/storage.js';
 import { IEnvironmentService } from '../../environment/common/environment.js';
 import { IRemoteService } from '../../ipc/common/services.js';
-import { AbstractStorageService, isProfileUsingDefaultStorage, StorageScope, WillSaveStateReason } from './storage.js';
-import { ApplicationStorageDatabaseClient, ApplicationSharedStorageDatabaseClient, IBaseSerializableStorageRequest, ProfileStorageDatabaseClient, WorkspaceStorageDatabaseClient } from './storageIpc.js';
+import { AbstractStorageService, isProfileUsingDefaultStorage, StorageScope, StorageTarget, WillSaveStateReason } from './storage.js';
+import { ApplicationStorageDatabaseClient, ApplicationSharedStorageDatabaseClient, IBaseSerializableStorageRequest, ISerializableUpdateRequest, ProfileStorageDatabaseClient, WorkspaceStorageDatabaseClient } from './storageIpc.js';
 import { isUserDataProfile, IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
 import { IAnyWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 
@@ -139,16 +139,26 @@ export class RemoteStorageService extends AbstractStorageService {
 		}
 	}
 
-	override async flushNow(scope: StorageScope): Promise<void> {
-		await super.flushNow(scope);
+	override async writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
+		const request = this.getStorageRequest(scope);
+		if (!request) {
+			return super.writeThrough(key, value, scope, target);
+		}
+
+		this.updateKeyTarget(key, scope, value === undefined ? undefined : target);
+
+		// The value is sent on its own. It is not added to the changes of this
+		// window that wait to be written: those are written once there was no
+		// new change for a while, and a value that is written a second time
+		// with them would replace what another window has stored meanwhile.
+		const channel = this.remoteService.getChannel('storage');
+		const update: ISerializableUpdateRequest = value === undefined ? { ...request, delete: [key] } : { ...request, insert: [[key, value]] };
+		await channel.call('updateItems', update);
 
 		// The process that owns the storage collects changes for a while before
-		// it sends them to the other windows. Whoever waits for a write expects
-		// that the other windows can read it, so ask for the changes to be sent now.
-		const request = this.getStorageRequest(scope);
-		if (request) {
-			await this.remoteService.getChannel('storage').call('flushChangeEvents', request);
-		}
+		// it sends them to the windows. Asking for them now tells the other
+		// windows, and it is also how the storage of this window gets the value.
+		await channel.call('flushChangeEvents', request);
 	}
 
 	private getStorageRequest(scope: StorageScope): IBaseSerializableStorageRequest | undefined {
@@ -160,7 +170,7 @@ export class RemoteStorageService extends AbstractStorageService {
 			case StorageScope.PROFILE:
 				return { profile: isProfileUsingDefaultStorage(this.profileStorageProfile) ? undefined : this.profileStorageProfile, workspace: undefined };
 			default:
-				return undefined; // workspace storage is not shared with other windows
+				return undefined; // only this window uses the workspace storage
 		}
 	}
 

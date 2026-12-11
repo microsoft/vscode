@@ -312,16 +312,17 @@ suite('secrets', () => {
 	suite('BaseSecretStorageService waits for the write', () => {
 
 		/**
-		 * A storage service where a `flushNow` call resolves when the test says so.
+		 * A storage service where a `writeThrough` call takes until the test says so.
 		 */
-		class TestFlushStorageService extends InMemoryStorageService {
+		class TestWriteThroughStorageService extends InMemoryStorageService {
 
-			readonly pendingFlushes: { readonly scope: StorageScope; readonly written: DeferredPromise<void> }[] = [];
+			readonly pendingWrites: { readonly scope: StorageScope; readonly written: DeferredPromise<void> }[] = [];
 
-			override async flushNow(scope: StorageScope): Promise<void> {
+			override async writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
 				const written = new DeferredPromise<void>();
-				this.pendingFlushes.push({ scope, written });
+				this.pendingWrites.push({ scope, written });
 				await written.p;
+				return super.writeThrough(key, value, scope, target);
 			}
 		}
 
@@ -331,16 +332,16 @@ suite('secrets', () => {
 		];
 
 		for (const { name, key, scope } of cases) {
-			test(`set and delete resolve once the storage has written the scope (${name})`, async () => {
-				const storageService = store.add(new TestFlushStorageService());
+			test(`set and delete write the secret through, and resolve once it is written (${name})`, async () => {
+				const storageService = store.add(new TestWriteThroughStorageService());
 				const service = store.add(new TestSharedSecretStorageService(false, storageService, new TestEncryptionService(), store.add(new NullLogService())));
 
 				const resolved: string[] = [];
 				const whileWriting = async (operation: string, promise: Promise<void>) => {
 					promise.then(() => resolved.push(operation));
 					await timeout(0); // everything before the write is done by then
-					const state = { resolved: [...resolved], flushing: storageService.pendingFlushes.map(flush => flush.scope) };
-					storageService.pendingFlushes.shift()?.written.complete();
+					const state = { resolved: [...resolved], writingTo: storageService.pendingWrites.map(write => write.scope), stored: storageService.get(secretStorageKey(key), scope) };
+					storageService.pendingWrites.shift()?.written.complete();
 					await promise;
 					return state;
 				};
@@ -350,8 +351,9 @@ suite('secrets', () => {
 					delete: await whileWriting('delete', service.delete(key)),
 					resolved
 				}, {
-					set: { resolved: [], flushing: [scope] },
-					delete: { resolved: ['set'], flushing: [scope] },
+					// The secret only gets into the storage with `writeThrough`
+					set: { resolved: [], writingTo: [scope], stored: undefined },
+					delete: { resolved: ['set'], writingTo: [scope], stored: 'encrypted+value' },
 					resolved: ['set', 'delete']
 				});
 			});

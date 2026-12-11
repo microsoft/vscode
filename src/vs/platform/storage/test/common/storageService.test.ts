@@ -5,10 +5,8 @@
 
 import { deepStrictEqual, ok, strictEqual } from 'assert';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
-import { InMemoryStorageDatabase, IStorage, Storage } from '../../../../base/parts/storage/common/storage.js';
-import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { AbstractStorageService, InMemoryStorageService, IStorageService, IStorageTargetChangeEvent, IStorageValueChangeEvent, StorageScope, StorageTarget, TARGET_KEY } from '../../common/storage.js';
+import { InMemoryStorageService, IStorageService, IStorageTargetChangeEvent, IStorageValueChangeEvent, StorageScope, StorageTarget, TARGET_KEY } from '../../common/storage.js';
 
 export function createSuite<T extends IStorageService>(params: { setup: () => Promise<T>; teardown: (service: T) => Promise<void> }): void {
 
@@ -180,6 +178,18 @@ export function createSuite<T extends IStorageService>(params: { setup: () => Pr
 		strictEqual(storageValueChangeEvent?.key, 'test.remove');
 	}
 
+	test('writeThrough stores and removes a value', async () => {
+		const read: Array<string | undefined> = [];
+		for (const scope of [StorageScope.WORKSPACE, StorageScope.PROFILE, StorageScope.APPLICATION]) {
+			await storageService.writeThrough('test.writeThrough', 'value', scope, StorageTarget.MACHINE);
+			read.push(storageService.get('test.writeThrough', scope));
+			await storageService.writeThrough('test.writeThrough', undefined, scope, StorageTarget.MACHINE);
+			read.push(storageService.get('test.writeThrough', scope));
+		}
+
+		deepStrictEqual(read, ['value', undefined, 'value', undefined, 'value', undefined]);
+	});
+
 	test('Keys (in-memory)', () => {
 		let storageTargetEvent: IStorageTargetChangeEvent | undefined = undefined;
 		storageService.onDidChangeTarget(e => storageTargetEvent = e, undefined, disposables);
@@ -309,66 +319,4 @@ suite('StorageService (in-memory)', function () {
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();
-});
-
-suite('StorageService (flushNow)', function () {
-
-	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
-
-	/**
-	 * A storage service that writes after the regular delay,
-	 * which `InMemoryStorageService` does not.
-	 */
-	class DelayedStorageService extends AbstractStorageService {
-
-		readonly applicationDatabase = new InMemoryStorageDatabase();
-		readonly profileDatabase = new InMemoryStorageDatabase();
-
-		private readonly applicationStorage = this._register(new Storage(this.applicationDatabase));
-		private readonly profileStorage = this._register(new Storage(this.profileDatabase));
-
-		protected getStorage(scope: StorageScope): IStorage | undefined {
-			switch (scope) {
-				case StorageScope.APPLICATION:
-					return this.applicationStorage;
-				case StorageScope.PROFILE:
-					return this.profileStorage;
-				default:
-					return undefined;
-			}
-		}
-
-		protected getLogDetails(): string | undefined { return undefined; }
-		protected async doInitialize(): Promise<void> { }
-		protected async switchToProfile(): Promise<void> { }
-		protected async switchToWorkspace(): Promise<void> { }
-		hasScope(): boolean { return false; }
-	}
-
-	test('writes the pending changes of the scope without delay and without asking for state', () => runWithFakedTimers({}, async () => {
-		const storageService = disposables.add(new DelayedStorageService());
-		let willSaveStateEvents = 0;
-		disposables.add(storageService.onWillSaveState(() => willSaveStateEvents++));
-
-		storageService.store('key', 'value', StorageScope.APPLICATION, StorageTarget.MACHINE);
-		storageService.store('key', 'value', StorageScope.PROFILE, StorageTarget.MACHINE);
-		const writtenBeforeFlush = (await storageService.applicationDatabase.getItems()).get('key');
-
-		const start = Date.now();
-		await storageService.flushNow(StorageScope.APPLICATION);
-
-		deepStrictEqual({
-			writtenBeforeFlush,
-			writtenAfterFlush: (await storageService.applicationDatabase.getItems()).get('key'),
-			elapsed: Date.now() - start,
-			otherScopeWritten: (await storageService.profileDatabase.getItems()).has('key'),
-			willSaveStateEvents
-		}, {
-			writtenBeforeFlush: undefined,
-			writtenAfterFlush: 'value',
-			elapsed: 0,
-			otherScopeWritten: false,
-			willSaveStateEvents: 0
-		});
-	}));
 });

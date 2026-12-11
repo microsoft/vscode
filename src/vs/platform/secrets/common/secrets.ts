@@ -62,7 +62,7 @@ export async function readEncryptedSecret(
 export async function writeEncryptedSecret(
 	key: string,
 	value: string,
-	storageSet: (fullKey: string, encrypted: string) => void,
+	storageSet: (fullKey: string, encrypted: string) => void | Promise<void>,
 	encrypt: (value: string) => Promise<string>,
 	logService?: ILogService,
 ): Promise<void> {
@@ -70,7 +70,7 @@ export async function writeEncryptedSecret(
 	const encrypted = await encrypt(value);
 	const fullKey = secretStorageKey(key);
 	logService?.trace('[secrets] storing encrypted secret for key:', fullKey);
-	storageSet(fullKey, encrypted);
+	await storageSet(fullKey, encrypted);
 	logService?.trace('[secrets] stored encrypted secret for key:', fullKey);
 }
 
@@ -152,7 +152,7 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 				this._logService.error(e);
 				const fullKey = secretStorageKey(key);
 				this._logService.trace('[secrets] deleting invalid secret for key:', fullKey);
-				this.removeValueFromStorage(key, fullKey, storageService);
+				await this.removeValueFromStorage(key, fullKey, storageService);
 				this._logService.trace('[secrets] deleted invalid secret for key:', fullKey);
 				return undefined;
 			}
@@ -172,9 +172,6 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 					this._type === 'in-memory' ? (v) => Promise.resolve(v) : (v) => this._encryptionService.encrypt(v),
 					this._logService,
 				);
-				// Other windows read the storage of the main process, so the secret is
-				// only stored for them once the write has reached it
-				await storageService.flushNow(this.getStorageScope(key));
 			} catch (e) {
 				this._logService.error(e);
 				throw e;
@@ -188,8 +185,7 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 
 			const fullKey = secretStorageKey(key);
 			this._logService.trace('[secrets] deleting secret for key:', fullKey);
-			this.removeValueFromStorage(key, fullKey, storageService);
-			await storageService.flushNow(this.getStorageScope(key));
+			await this.removeValueFromStorage(key, fullKey, storageService);
 			this._logService.trace('[secrets] deleted secret for key:', fullKey);
 		});
 	}
@@ -216,17 +212,18 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 		return storageService.get(fullKey, StorageScope.APPLICATION);
 	}
 
-	private removeValueFromStorage(key: string, fullKey: string, storageService: IStorageService): void {
-		storageService.remove(fullKey, this.getStorageScope(key));
+	// Secrets are always written with `writeThrough`: another window, for example the
+	// next holder of an extension lock, has to read a secret as soon as it is stored
+
+	private removeValueFromStorage(key: string, fullKey: string, storageService: IStorageService): Promise<void> {
+		return storageService.writeThrough(fullKey, undefined, this.getStorageScope(key), StorageTarget.MACHINE);
 	}
 
-	private setValueInStorage(key: string, fullKey: string, value: string, storageService: IStorageService): void {
+	private setValueInStorage(key: string, fullKey: string, value: string, storageService: IStorageService): Promise<void> {
 		if (this.useSharedStorage(key)) {
 			this._logService.trace(`[SecretStorageService] Setting value for cross-app shared secret: ${fullKey}`);
-			storageService.store(fullKey, value, StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
-			return;
 		}
-		storageService.store(fullKey, value, StorageScope.APPLICATION, StorageTarget.MACHINE);
+		return storageService.writeThrough(fullKey, value, this.getStorageScope(key), StorageTarget.MACHINE);
 	}
 
 	private async initialize(): Promise<IStorageService> {

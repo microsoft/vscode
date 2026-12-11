@@ -229,16 +229,23 @@ export interface IStorageService {
 	flush(reason?: WillSaveStateReason): Promise<void>;
 
 	/**
-	 * Writes the changes of the given scope that are still waiting to
-	 * be written, without the usual delay.
+	 * Store a value under the given key like `store`, or remove the key
+	 * when the value is `undefined`, for callers that need other windows
+	 * to read the value as soon as it is stored.
 	 *
-	 * Unlike `flush`, this does not send out `onWillSaveState`: only
-	 * what was stored already is written, no one is asked for state.
+	 * Where other windows share the storage, the value is written on its
+	 * own, ahead of the other changes of this window that wait to be
+	 * written, and the other windows are told about it right away. For a
+	 * storage that only this window uses, this is the same as `store`.
 	 *
-	 * @returns a `Promise` that can be awaited on when the changes
-	 * have reached the underlying storage.
+	 * Do not also use `store` or `remove` for the same key: a value that
+	 * still waits to be written is written later, and replaces this one.
+	 *
+	 * @returns a `Promise` that can be awaited on when the value has
+	 * reached the underlying storage and the other windows that share
+	 * the storage have been told about it.
 	 */
-	flushNow(scope: StorageScope): Promise<void>;
+	writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void>;
 }
 
 export const enum StorageScope {
@@ -676,8 +683,8 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 		}
 	}
 
-	async flushNow(scope: StorageScope): Promise<void> {
-		await this.getStorage(scope)?.flush(0);
+	async writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
+		this.store(key, value, scope, target);
 	}
 
 	async log(): Promise<void> {
