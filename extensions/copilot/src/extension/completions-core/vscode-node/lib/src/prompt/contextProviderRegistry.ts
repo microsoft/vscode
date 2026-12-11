@@ -180,9 +180,7 @@ export class CoreContextProviderRegistry implements ICompletionsContextProviderR
 		}
 
 		// Fill in the active experiments for the matched providers.
-		if (documentContext.languageId === 'csharp') {
-			this.instantiationService.invokeFunction(fillInCSharpActiveExperiments, activeExperiments, telemetryData);
-		}
+		this.instantiationService.invokeFunction(fillInCSharpActiveExperiments, activeExperiments, telemetryData);
 		this.instantiationService.invokeFunction(fillInCppVSCodeActiveExperiments,
 			matchedProviders.map(p => p[0].id),
 			activeExperiments,
