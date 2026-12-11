@@ -13,7 +13,7 @@ import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { renderViewTree } from '../../browser/baseDebugView.js';
+import { getExpressionHoverText, renderViewTree } from '../../browser/baseDebugView.js';
 import { DebugExpressionRenderer } from '../../browser/debugExpressionRenderer.js';
 import { isStatusbarInDebugMode } from '../../browser/statusbarColorProvider.js';
 import { State } from '../../common/debug.js';
@@ -181,6 +181,16 @@ suite('Debug - Base Debug View', () => {
 
 		configurationService.setUserConfiguration('debug.showVariableTypes', true);
 		assertVariable(session, scope, disposables, true);
+	});
+
+	test('expression hover text describes the whole row', () => {
+		const expression = new Expression('holder.items[0]');
+		assert.strictEqual(getExpressionHoverText(expression), `holder.items[0] = ${Expression.DEFAULT_VALUE}`);
+		expression.value = '"critical"';
+		expression.type = 'str';
+		assert.strictEqual(getExpressionHoverText(expression), 'holder.items[0]: str = "critical"');
+		expression.value = '';
+		assert.strictEqual(getExpressionHoverText(expression), 'holder.items[0]: str');
 	});
 
 	test('statusbar in debug mode', () => {

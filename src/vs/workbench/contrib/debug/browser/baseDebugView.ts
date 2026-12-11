@@ -51,6 +51,15 @@ export interface IVariableTemplateData {
 	lazyButton: HTMLElement;
 }
 
+/**
+ * Gets the hover text for an expression's name and type, describing the whole
+ * row as `name: type = value` so it stays readable when the row is truncated.
+ */
+export function getExpressionHoverText(expression: IExpression): string {
+	const nameAndType = expression.type ? `${expression.name}: ${expression.type}` : expression.name;
+	return expression.value ? `${nameAndType} = ${expression.value}` : nameAndType;
+}
+
 export function renderViewTree(container: HTMLElement): HTMLElement {
 	const treeContainer = $('.');
 	treeContainer.classList.add('debug-view-content', 'file-icon-themable-tree');
@@ -170,6 +179,7 @@ export abstract class AbstractExpressionsRenderer<T = IExpression> implements IT
 		}
 
 		const template: IExpressionTemplateData = { expression, name, type, value, label, inputBoxContainer, actionBar, elementDisposable: new DisposableStore(), templateDisposable, lazyButton, currentElement: undefined };
+		templateDisposable.add(this.hoverService.setupManagedHover(getDefaultHoverDelegate('mouse'), type, () => template.currentElement && getExpressionHoverText(template.currentElement)));
 
 		templateDisposable.add(dom.addDisposableListener(lazyButton, dom.EventType.CLICK, () => {
 			if (template.currentElement) {
