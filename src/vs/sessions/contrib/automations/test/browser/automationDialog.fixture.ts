@@ -22,7 +22,6 @@ import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IWorkspaceTrustRequestService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
-import { IGitService } from '../../../../../workbench/contrib/git/common/gitService.js';
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { registerChatFixtureServices } from '../../../../../workbench/test/browser/componentFixtures/chat/chatFixtureUtils.js';
 import { stubSessionHosts } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
@@ -63,9 +62,6 @@ function renderAutomationForm({ container, disposableStore, theme }: ComponentFi
 			registration.defineInstance(IQuickInputService, new class extends mock<IQuickInputService>() {
 				override readonly onShow = Event.None;
 				override readonly onHide = Event.None;
-			}());
-			registration.defineInstance(IGitService, new class extends mock<IGitService>() {
-				override async openRepository() { return undefined; }
 			}());
 			registration.defineInstance(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 				override readonly automationSession = constObservable(undefined);

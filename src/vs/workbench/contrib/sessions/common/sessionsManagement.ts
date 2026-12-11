@@ -17,7 +17,7 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
 import { IAutomationSessionTemplate } from '../../chat/common/automations/automation.js';
 import { IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionCreationReference, ISessionWorkspaceConfig, ISessionType, ISessionWorkspace, ISideChatSelection, isSessionCreated, type SessionCanvasDefinitionSnapshot } from '../../../services/sessions/common/session.js';
 import type { ICanvasOpenOptions, ICanvasReference } from '../../../common/canvasReference.js';
-import { IAutomationSessionConfiguration, IChatMovedEvent, IDeleteChatOptions, type IForkChatOptions, type INestedChatWorkspace, ISessionChangesetOperationInvokedEvent, ISessionConfigurationSnapshot, ISessionCreationTarget, type ISessionReplacedEvent, ISendRequestOptions as ISessionsProviderSendRequestOptions, type SessionResourceResolveReason, ICreateNewChatOptions, ISessionDraftConfiguration } from './sessionsProvider.js';
+import { IAutomationSessionConfiguration, IChatMovedEvent, IDeleteChatOptions, type IFolderBranchInfo, type IForkChatOptions, type INestedChatWorkspace, ISessionChangesetOperationInvokedEvent, ISessionConfigurationSnapshot, ISessionCreationTarget, type ISessionReplacedEvent, ISendRequestOptions as ISessionsProviderSendRequestOptions, type SessionResourceResolveReason, ICreateNewChatOptions, ISessionDraftConfiguration } from './sessionsProvider.js';
 
 export interface IManagedSessionWorktree extends IAgentHostManagedWorktree {
 	readonly providerId: string;
@@ -71,6 +71,12 @@ export type NewSessionRequestOptions = ISendRequestOptions | IDeferredNewSession
 export interface IProviderSessionType {
 	readonly providerId: string;
 	readonly sessionType: ISessionType;
+}
+
+/** Options selecting the target provider and session type for {@link ISessionsManagementService.resolveFolderBranches}. */
+export interface IResolveFolderBranchesOptions {
+	readonly providerId?: string;
+	readonly sessionTypeId?: string;
 }
 
 /**
@@ -425,6 +431,15 @@ export interface ISessionsManagementService {
 	 * hosted on a remote agent environment.
 	 */
 	getRemoteHostLabel(workspace: ISessionWorkspace, providerId: string): string | undefined;
+
+	/** Whether a matching registered provider implements {@link ISessionsProvider.resolveFolderBranches} for `folderUri`. */
+	canResolveFolderBranches?(folderUri: URI, options?: IResolveFolderBranchesOptions): boolean;
+
+	/**
+	 * Resolves Git repository availability, current/default branch, and local branches for `folderUri`
+	 * through the matching provider, or `undefined` when no matching provider implements it.
+	 */
+	resolveFolderBranches?(folderUri: URI, options?: IResolveFolderBranchesOptions, token?: CancellationToken): Promise<IFolderBranchInfo | undefined>;
 
 	/**
 	 * Fires when available session types change (providers added/removed).
