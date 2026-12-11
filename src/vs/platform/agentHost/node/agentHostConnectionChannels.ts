@@ -14,10 +14,14 @@ import { AgentHostTcpBudget } from '../common/agentHostTcpConnection.js';
 import type { ChannelFlowControl } from '../common/state/protocol/common/state.js';
 import type { IStateSnapshot, JsonRpcNotification, JsonRpcResponse } from '../common/state/sessionProtocol.js';
 import type { IProtocolTransport } from '../common/state/sessionTransport.js';
+import type { ActionEnvelope, ModelResponseAction } from '../common/state/sessionActions.js';
+import { AgentHostModelResponses } from './agentHostModelResponses.js';
 import { AgentHostTcpConnections } from './agentHostTcpConnections.js';
 
 export interface IAgentHostServedChannel extends IDisposable {
 	start(flowControl: ChannelFlowControl): void;
+	/** Called after a subscribe response without windowed delivery. A channel without it is removed then. */
+	startWithoutWindow?(): void;
 	accept(message: JsonRpcNotification): void;
 	send?(message: JsonRpcNotification): void;
 }
@@ -70,11 +74,13 @@ export class AgentHostConnectionChannels extends Disposable {
 	private readonly _channels = this._register(new DisposableMap<string, IAgentHostServedChannel>());
 	readonly scheduler: AgentHostChannelScheduler;
 	readonly tcp: AgentHostTcpConnections;
+	readonly modelResponses: AgentHostModelResponses;
 
 	constructor(
 		private readonly _transport: IProtocolTransport,
 		budget: AgentHostTcpBudget,
 		getSequence: () => number,
+		sequence: { createServerActionEnvelope(channel: string, action: ModelResponseAction): ActionEnvelope; allocateSnapshotSequence(): number },
 		private readonly _logService: ILogService,
 		private readonly _telemetryService: ITelemetryService,
 	) {
@@ -83,6 +89,10 @@ export class AgentHostConnectionChannels extends Disposable {
 		this.tcp = this._register(new AgentHostTcpConnections(_transport, budget, this, getSequence,
 			error => _logService.error('[AgentHostTcp]', error),
 			(channel, error) => reportAgentHostChannelFailure(_logService, _telemetryService, 'host', channel, error, false)));
+		this.modelResponses = new AgentHostModelResponses(_transport, this.scheduler, this,
+			(channel, action) => sequence.createServerActionEnvelope(channel, action),
+			() => sequence.allocateSnapshotSequence(),
+			(channel, error) => reportAgentHostChannelFailure(_logService, _telemetryService, 'host', channel, error, true));
 	}
 
 	register(channel: string, served: IAgentHostServedChannel): IDisposable {
@@ -123,8 +133,11 @@ export class AgentHostConnectionChannels extends Disposable {
 			if (this._store.isDisposed) {
 				return;
 			}
+			const served = this._channels.get(channel);
 			if (flowControl) {
-				this._channels.get(channel)?.start(flowControl);
+				served?.start(flowControl);
+			} else if (served?.startWithoutWindow) {
+				served.startWithoutWindow();
 			} else {
 				this.remove(channel);
 			}

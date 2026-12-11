@@ -33,6 +33,13 @@ The generated copy uses the `.ahp-version` source commit `1928cd4e` plus these t
 
 - Optional `AuthenticateParams.idToken`, matching the merged [microsoft/agent-host-protocol#631](https://github.com/microsoft/agent-host-protocol/pull/631) at `c6388ccce7c78066f8f9982fcaef0e62bd20bd01`.
 - The model source registry: `RootState.modelSources`, the `root/modelSourceRegisterRequested`, `root/modelSourceSet` and `root/modelSourceRemoved` actions, the `modelSource` authentication target, `AhpErrorCodes.ModelSourceUnavailable`, and `ErrorInfo.errorCode`. It matches the merged [microsoft/agent-host-protocol#543](https://github.com/microsoft/agent-host-protocol/pull/543) at `745899da841764f19a2c27934f6b37fc4aaef1fc` and [microsoft/agent-host-protocol#627](https://github.com/microsoft/agent-host-protocol/pull/627) at `5c4fd945574cb980b34579400ad94d2edfacf9d7`: apply `git diff 745899da^1 745899da -- types/` and then `git diff c6388ccc 5c4fd945 -- types/` with `git apply -3`. In `types/common/state.ts`, keep only the `AhpErrorCode` import; the `SearchState` import belongs to the search channel, which this pin doesn't have.
+- Optional `AgentInfo.icons` and `AgentInfo._meta`, matching the merged upstream commit `b65d0d7f9c424a20bd8bf121f670a24617bcb24b`.
+
+### Adopted AHP extensions
+
+VS Code adopts selected non-core extensions from `agent-host-protocol/types/extensions/` (allowlisted in `ADOPTED_EXTENSIONS` inside `scripts/sync-agent-host-protocol.ts`) and merges their command maps, action unions, snapshots, state types, and reducers into VS Code's typed AHP wrapper layer (`sessionProtocol.ts`, `sessionActions.ts`, `sessionState.ts`, `sessionReducers.ts`). This lets server handlers and protocol clients use extension commands and channels with full compile-time typing without modifying core `protocol/**` files or falling back to weakly-typed custom request plumbing.
+
+- **`ext-model-responses`** (`protocol/extensions/ext-model-responses/`): one-off model calls via `x-createModelResponse`, the `x-model-response:` channel, `x-modelResponse/*` actions, and `_meta` discovery keys (`x-modelResponses`, `x-isHidden`, `x-utilityModel`). It matches the merged [microsoft/agent-host-protocol#751](https://github.com/microsoft/agent-host-protocol/pull/751) at `dc72f4d45ad63d7e25379187c2bdfd1be4462502`. For the narrow sync above, also copy `types/extensions/ext-model-responses/` from that commit into the protocol source worktree.
 
 The older `CreateChatParams.title`, deprecated `SessionChatSummary.archived`, and `ChatIsReadChanged` compatibility deltas are already present in this pin.
 

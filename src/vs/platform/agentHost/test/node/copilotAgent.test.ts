@@ -78,6 +78,7 @@ import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, COPILOT_HYDR
 import { agentModelCatalogErrorKey, agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus.js';
 import { getCopilotRuntimeOpenSslErrorMessage } from '../../node/copilot/copilotRuntimeOpenSsl.js';
 import { isAgentModelFusion, readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, readAgentModelFusionInlineChatTier } from '../../common/meta/agentModelMeta.js';
+import { hasModelResponsesCapability, isModelHidden } from '../../common/meta/agentModelResponsesMeta.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
 import { AgentHostGitHubMcpServerEnabledSettingId, buildAgentHostOTelEnv } from '../../common/agentService.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostBrowserUseEnabledConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpServersConfigKey, AgentHostProxyConfigKey, AgentHostSystemProxyEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, telemetryLevelToAgentHostConfigValue } from '../../common/agentHostSchema.js';
@@ -750,9 +751,11 @@ interface ITestCopilotModelInfo {
 	readonly id: string;
 	readonly name: string;
 	readonly capabilities?: {
-		readonly supports?: { readonly vision?: boolean };
+		readonly supports?: { readonly vision?: boolean; readonly toolCalls?: boolean };
 		readonly limits?: { readonly max_context_window_tokens?: number; readonly max_output_tokens?: number; readonly max_prompt_tokens?: number };
 	};
+	/** The runtime lists the model only with utility models. */
+	readonly utility?: boolean;
 	readonly policy?: { readonly state?: NonNullable<CopilotModelInfo['policy']>['state'] };
 	readonly billing?: CopilotModelInfo['billing'];
 	readonly modelPickerCategory?: CopilotModelInfo['modelPickerCategory'];
@@ -808,6 +811,7 @@ function toSdkModelInfo(model: ITestCopilotModelInfo): CopilotModelInfo {
 			supports: {
 				vision: model.capabilities?.supports?.vision ?? false,
 				reasoningEffort: !!model.supportedReasoningEfforts?.length,
+				...(model.capabilities?.supports?.toolCalls ? { toolCalls: true } : {}),
 			},
 			limits: {
 				max_context_window_tokens: model.capabilities?.limits?.max_context_window_tokens ?? 0,
@@ -816,6 +820,7 @@ function toSdkModelInfo(model: ITestCopilotModelInfo): CopilotModelInfo {
 			},
 		},
 		...(model.policy ? { policy: { state: model.policy.state ?? 'enabled', terms: '' } } : {}),
+		...(model.utility ? { utility: true } : {}),
 		...(model.billing ? { billing: model.billing } : {}),
 		...(model.modelPickerCategory ? { modelPickerCategory: model.modelPickerCategory } : {}),
 		...(model.modelPickerPriceCategory ? { modelPickerPriceCategory: model.modelPickerPriceCategory } : {}),
@@ -10263,7 +10268,7 @@ suite('CopilotAgent', () => {
 		await agent.authenticate('https://api.github.com', 'model-token');
 		await waitForState(agent.models, models => models.length > 0);
 
-		assert.deepStrictEqual(client.modelListRequests, [{ gitHubToken: 'model-token' }]);
+		assert.deepStrictEqual(client.modelListRequests, [{ gitHubToken: 'model-token', includeUtilityModels: true }]);
 	});
 
 	test('restarts an authenticated GitHub Enterprise client after a token change', async () => {
@@ -10311,7 +10316,7 @@ suite('CopilotAgent', () => {
 			enterpriseHosts: ['example.ghe.com', 'example.ghe.com'],
 			clientStarts: 2,
 			clientStops: 1,
-			modelListRequests: [{}, {}],
+			modelListRequests: [{ includeUtilityModels: true }, { includeUtilityModels: true }],
 			authenticationRequired: undefined,
 		});
 	});
@@ -10673,7 +10678,7 @@ suite('CopilotAgent', () => {
 					resources: agent.getProtectedResources().map(resource => resource.resource),
 				}, {
 					launches: ['create', 'resume'].map(kind => ({ kind, token: enterprise ? undefined : 'ordinary-token' })),
-					modelRequests: [enterprise ? {} : { gitHubToken: 'ordinary-token' }],
+					modelRequests: [enterprise ? { includeUtilityModels: true } : { gitHubToken: 'ordinary-token', includeUtilityModels: true }],
 					startupTokens: [enterprise ? 'ordinary-token' : undefined],
 					resources: [endpoints.getCopilotResource().resource, endpoints.getRepoResource().resource, copilotEntraDiscoveryResource],
 				});
@@ -13997,9 +14002,9 @@ suite('CopilotAgent', () => {
 			assert.deepStrictEqual({ catalogs, requests: client.modelListRequests }, {
 				catalogs: [['gpt-4o'], ['gpt-4o']],
 				requests: [
-					{ gitHubToken: 'token' },
-					{ gitHubToken: 'replacement-token' },
-					{ gitHubToken: 'replacement-token' },
+					{ gitHubToken: 'token', includeUtilityModels: true },
+					{ gitHubToken: 'replacement-token', includeUtilityModels: true },
+					{ gitHubToken: 'replacement-token', includeUtilityModels: true },
 				],
 			});
 		} finally {
@@ -14076,6 +14081,31 @@ suite('CopilotAgent', () => {
 		});
 	});
 
+	test('offers the account\'s tool-calling utility models for model responses only, and recommends the one its own utility requests run on', async () => {
+		const client = new TestCopilotClient([], [
+			{ id: 'gpt-4o', name: 'GPT-4o', capabilities: { supports: { toolCalls: true } } },
+			{ id: 'small-utility', name: 'Small Utility', utility: true, capabilities: { supports: { toolCalls: true } } },
+			{ id: 'other-utility', name: 'Other Utility', utility: true, capabilities: { supports: { toolCalls: true } } },
+			{ id: 'text-utility', name: 'Text Utility', utility: true },
+		]);
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		await agent.authenticate('https://api.github.com', 'token');
+		await waitForState(agent.models, models => models.length > 0);
+
+		assert.deepStrictEqual({
+			models: agent.models.get().map(model => ({ id: model.id, modelResponses: hasModelResponsesCapability(model), hidden: isModelHidden(model) })),
+			utilityModel: agent.utilityModel.get(),
+		}, {
+			models: [
+				{ id: 'gpt-4o', modelResponses: true, hidden: false },
+				{ id: 'small-utility', modelResponses: true, hidden: true },
+				{ id: 'other-utility', modelResponses: true, hidden: true },
+			],
+			utilityModel: { id: 'small-utility' },
+		});
+	});
+
 	test('coalesces concurrent refreshModels calls onto one models.list request', async () => {
 		const client = new TestCopilotClient([], [{
 			id: 'gpt-4o',
@@ -14099,7 +14129,7 @@ suite('CopilotAgent', () => {
 			requests: client.modelListRequests,
 			modelNames: agent.models.get().map(m => m.name),
 		}, {
-			requests: [{ gitHubToken: 'token' }],
+			requests: [{ gitHubToken: 'token', includeUtilityModels: true }],
 			modelNames: ['GPT-4o'],
 		});
 	});
