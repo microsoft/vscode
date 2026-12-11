@@ -4612,7 +4612,7 @@ suite('CopilotAgent', () => {
 
 	test('host harness governance ignores device keys VS Code does not read', async () => {
 		const client = new TestCopilotClient([]);
-		const device = { remoteControl: { mode: 'requireSSO' } };
+		const device = { features: { computerUse: false } };
 		const server = { permissions: { deny: ['shell(rm)'] } };
 		let governed = false;
 		client.resolveManagedSettings = async () => ({
