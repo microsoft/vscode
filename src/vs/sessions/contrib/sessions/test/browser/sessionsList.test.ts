@@ -491,7 +491,7 @@ suite('Sessions - SessionsList', () => {
 				const expanded = getGlyph()?.className;
 				clickRow(getRow().querySelector<HTMLElement>('.monaco-tl-twistie')!);
 				const recollapsed = getGlyph()?.className;
-				const announcesUnresolvedChild = getRow().getAttribute('aria-label')?.includes('Failed, including nested sessions: Needs input');
+				const announcesUnresolvedChild = getRow().getAttribute('aria-label')?.includes('1 inputs needed');
 				fixture.mainChat.status.set(SessionStatus.Completed, undefined);
 				peer.status.set(SessionStatus.InProgress, undefined);
 				const workingOnly = getGlyph()?.matches('.monaco-pixel-spinner, .codicon-session-in-progress');
@@ -500,6 +500,23 @@ suite('Sessions - SessionsList', () => {
 				assert.deepStrictEqual({ initial, parentWins, expanded, recollapsed, announcesUnresolvedChild, workingOnly, quiet: getGlyph() }, {
 					initial: 'codicon codicon-report-question', parentWins: 'codicon codicon-error', expanded: 'codicon codicon-error',
 					recollapsed: 'codicon codicon-report-question', announcesUnresolvedChild: true, workingOnly: true, quiet: undefined,
+				});
+			});
+		}
+
+		for (const compact of [false, true]) {
+			test(`collapsed status announces the winning category and tie count once (compact: ${compact})`, () => {
+				const { fixture, list } = render(compact, true);
+				const peer = fixture.chats.get('peer')!;
+				const statusLabel = () => list.getItemRow({ session: fixture.session.resource })!.getAttribute('aria-label')!
+					.split(', ').filter(part => /working|Working|input|Failed/.test(part));
+				peer.status.set(SessionStatus.InProgress, undefined);
+				const tied = statusLabel();
+				peer.status.set(SessionStatus.NeedsInput, undefined);
+				const childWins = statusLabel();
+				clickRow(list.getItemRow({ session: fixture.session.resource })!.querySelector<HTMLElement>('.monaco-tl-twistie')!);
+				assert.deepStrictEqual({ tied, childWins, expanded: statusLabel() }, {
+					tied: ['2 working'], childWins: ['1 inputs needed'], expanded: ['Working'],
 				});
 			});
 		}
@@ -13390,8 +13407,30 @@ suite('Sessions - SessionsList', () => {
 					label: attempt?.querySelector('.session-comparison-attempt-status.visible')?.textContent,
 					attentionRow: attempt?.querySelector('.session-input-needed-row.visible')?.textContent,
 				}, compact
-					? { titleOnly: true, inline: true, trailingStatus: true, details: undefined, label: undefined, attentionRow: undefined }
+					? { titleOnly: true, inline: true, trailingStatus: true, details: undefined, label: undefined, attentionRow: 'Attention needed' }
 					: { titleOnly: false, inline: true, trailingStatus: false, details: 'Attention needed', label: undefined, attentionRow: undefined });
+			});
+		}
+
+		for (const nestedStatus of [false, true]) {
+			test(`compact comparison attempts retain their input request without an approval (nested status: ${nestedStatus})`, () => {
+				const { attempt1, attempt2, container, list } = renderComparison(undefined, 'all', new Set(), false, SessionsGrouping.Workspace, undefined, harness => {
+					harness.managementService.sessions = harness.managementService.sessions.map(session => ({
+						...session, description: constObservable(new MarkdownString('Choose a target branch')),
+					}));
+				}, false, { compact: true, nestedStatus });
+				const row = () => list.getItemRow({ session: attempt1.session.resource })!;
+				const originalHeight = row().getBoundingClientRect().height;
+				attempt1.status.set(SessionStatus.NeedsInput, undefined);
+				attempt2.status.set(SessionStatus.NeedsInput, undefined);
+				const message = row().querySelector<HTMLElement>('.session-input-needed-row.visible')!;
+				const bounds = message?.getBoundingClientRect();
+				assert.deepStrictEqual({
+					message: message?.textContent,
+					visible: !!bounds && bounds.height > 0 && bounds.bottom <= row().getBoundingClientRect().bottom,
+					extraHeight: row().getBoundingClientRect().height - originalHeight,
+					titleLabel: container.querySelector('.session-comparison-attempt-status.visible')?.textContent,
+				}, { message: 'Choose a target branch', visible: true, extraHeight: 32, titleLabel: undefined });
 			});
 		}
 
