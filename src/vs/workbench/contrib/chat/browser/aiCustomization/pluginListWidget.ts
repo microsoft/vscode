@@ -57,7 +57,7 @@ import { IPluginUpdatesService, isManualPluginUpdateMarketplace } from './plugin
 import { UpdateAgentPluginsCommandId } from '../chat.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
-import { AICustomizationScope, AICustomizationScopes, IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
+import { AICustomizationScope, AICustomizationScopes } from '../../common/aiCustomizationWorkspaceService.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { focusFirstCustomizationTreeItem, setVirtualizedRowActionsTabbable, stopListRowActionKeyDownPropagation } from './customizationCardList.js';
 import { getCustomizationContributionSourceLabel } from './customizationContributionSource.js';
@@ -860,7 +860,6 @@ export class PluginListWidget extends Disposable {
 		@ILabelService private readonly labelService: ILabelService,
 		@ICommandService private readonly commandService: ICommandService,
 		@ICustomizationHarnessService private readonly harnessService: ICustomizationHarnessService,
-		@IAICustomizationWorkspaceService private readonly workspaceService: IAICustomizationWorkspaceService,
 		@IAICustomizationItemsModel private readonly itemsModel: IAICustomizationItemsModel,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ICustomizationMarketplaceService private readonly customizationMarketplaceService: ICustomizationMarketplaceService,
@@ -1782,14 +1781,6 @@ export class PluginListWidget extends Disposable {
 			hoverDelegate: getDefaultHoverDelegate('element'),
 		}));
 		button.element.classList.add('plugin-card-icon-button', 'plugin-card-ghost-button', 'plugin-update-button');
-		const setIcon = (icon: ThemeIcon) => {
-			if (this.workspaceService.isSessionsWindow) {
-				button.icon = icon;
-			} else {
-				button.label = `$(${icon.id})`;
-			}
-		};
-		setIcon(Codicon.refresh);
 		disposables.add(button.onDidClick(() => this.runUpdatePluginsAction(button)));
 		disposables.add(autorun(reader => {
 			const commandRunning = this.updateCommandRunning.read(reader);
@@ -1797,7 +1788,8 @@ export class PluginListWidget extends Disposable {
 			const state = this.pluginUpdatesService.state.read(reader);
 			const busy = commandRunning || updating;
 			button.enabled = !busy && !state.loading;
-			setIcon(busy ? ThemeIcon.modify(Codicon.sync, 'spin') : Codicon.refresh);
+			const icon = busy ? ThemeIcon.modify(Codicon.sync, 'spin') : Codicon.refresh;
+			button.label = `$(${icon.id})`;
 		}));
 	}
 
