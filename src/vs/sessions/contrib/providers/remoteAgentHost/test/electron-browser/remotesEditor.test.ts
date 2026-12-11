@@ -316,8 +316,8 @@ suite('RemotesEditor', () => {
 				before: {
 					selected: 'off', status: invitation, failure: undefined, name: 'my-workstation',
 					label: 'Share with other devices', labelsOptions: true,
-					options: [['Off', 'Only this computer'], ['GitHub Environment', 'Preview', 'VS Code, browser, and Copilot apps'], ['Dev Tunnel', 'VS Code and browser']],
-					optionNames: ['Off: Only this computer', 'GitHub Environment, Preview: VS Code, browser, and Copilot apps', 'Dev Tunnel: VS Code and browser'],
+					options: [['Off', 'Only this computer'], ['GitHub Environment', 'VS Code, browser, and Copilot apps'], ['Dev Tunnel', 'VS Code and browser']],
+					optionNames: ['Off: Only this computer', 'GitHub Environment: VS Code, browser, and Copilot apps', 'Dev Tunnel: VS Code and browser'],
 					arrowKeyFocus: 'githubEnvironment',
 					commands: 0,
 				},
@@ -330,7 +330,7 @@ suite('RemotesEditor', () => {
 					'Sharing name: my-workstation',
 					'Share with other devices',
 					'Off: Only this computer',
-					'GitHub Environment, Preview: VS Code, browser, and Copilot apps',
+					'GitHub Environment: VS Code, browser, and Copilot apps',
 					'Dev Tunnel: VS Code and browser (selected)',
 					'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.',
 				].join('\n'),
@@ -722,14 +722,14 @@ suite('RemotesEditor', () => {
 			options()[2].click();
 			await timeout(0);
 			assert.deepStrictEqual({ before, after: read(), commands, describedSection: !!container.querySelector('.remotes-this-computer'), accessible: editor.getAccessibilityContent().split('\n\n')[0], optionNames: options().map(button => button.getAttribute('aria-label')) }, {
-				before: { name: 'my-workstation', options: ['Off (selected)', 'GitHub Environments (Preview)', 'Dev Tunnels'], status: 'Remote connections are off.' },
-				after: { name: 'my-workstation', options: ['Off', 'GitHub Environments (Preview)', 'Dev Tunnels (selected)'], status: 'Remote connections are on via Dev Tunnels.' },
+				before: { name: 'my-workstation', options: ['Off (selected)', 'GitHub Environments', 'Dev Tunnels'], status: 'Remote connections are off.' },
+				after: { name: 'my-workstation', options: ['Off', 'GitHub Environments', 'Dev Tunnels (selected)'], status: 'Remote connections are on via Dev Tunnels.' },
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
 				describedSection: false,
 				accessible: 'This computer\nSharing name: my-workstation\nRemote connections are on via Dev Tunnels.\nLocal sessions run directly here. Sharing lets other devices use agents and folders on this computer. Files and tools stay here.\nLearn More: https://aka.ms/vscode-agent-environments',
 				optionNames: [
 					'Off: Sharing through this app is off. Agent tasks keep running on this computer.',
-					'GitHub Environments (Preview): Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.',
+					'GitHub Environments: Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.',
 					'Dev Tunnels: Connect from VS Code or the browser-based Agents window.',
 				],
 			});
@@ -793,7 +793,7 @@ suite('RemotesEditor', () => {
 			const section = container.querySelector<HTMLElement>('.remotes-segmented-this-computer')!;
 			const policy = section.querySelector<HTMLElement>('.remotes-segmented-this-computer-policy')!;
 			const radio = section.querySelector<HTMLElement>('.monaco-custom-radio')!;
-			const github = [...radio.querySelectorAll<HTMLElement>('.monaco-button')].find(button => button.textContent === 'GitHub Environments (Preview)')!;
+			const github = [...radio.querySelectorAll<HTMLElement>('.monaco-button')].find(button => button.textContent === 'GitHub Environments')!;
 			const link = policy.querySelector<HTMLElement>('.monaco-link')!;
 			link.focus();
 			link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));

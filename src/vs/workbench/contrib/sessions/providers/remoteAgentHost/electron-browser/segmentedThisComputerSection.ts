@@ -206,7 +206,7 @@ export class SegmentedThisComputerSection extends Disposable {
 			? { text: localize('segmentedThisComputer.methodOff', "Off"), detail: getOffDetail() }
 			: method === 'devTunnel'
 				? { text: getMethodLabel(method), detail: getDevTunnelsDetail() }
-				: { text: localize('segmentedThisComputer.githubEnvironmentsPreview', "GitHub Environments (Preview)"), detail: getGitHubEnvironmentsDetail(availability) };
+				: { text: getMethodLabel(method), detail: getGitHubEnvironmentsDetail(availability) };
 		return {
 			text,
 			tooltip: detail,

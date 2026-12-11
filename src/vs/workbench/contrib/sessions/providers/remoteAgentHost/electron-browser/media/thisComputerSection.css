@@ -62,21 +62,6 @@
 	margin-top: var(--vscode-spacing-size60);
 }
 
-/* Next to the label: the neutral Preview tag, the same recipe as the Customizations editor's inline badge. */
-.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-preview {
-	flex-shrink: 0;
-	padding: 0 var(--vscode-spacing-size40);
-	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
-	border-radius: var(--vscode-cornerRadius-xSmall);
-	background: var(--vscode-toolbar-hoverBackground);
-	/* The small text on the tag's fill needs the full foreground to reach 4.5:1. */
-	color: var(--vscode-foreground);
-	font-size: var(--vscode-fontSize-label3);
-	font-weight: var(--vscode-fontWeight-regular);
-	line-height: 16px;
-	white-space: nowrap;
-}
-
 /* The second line of an option. */
 .remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-description {
 	flex-basis: 100%;
@@ -86,7 +71,7 @@
 }
 
 /* A segmented radio reserves the bold width of every text child of an option; only the option's name turns bold. */
-.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > :is(.remotes-this-computer-preview, .remotes-this-computer-option-description)::after {
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-description::after {
 	content: none;
 }
 

@@ -44,9 +44,7 @@ const methodDescriptions: Record<RemoteConnectionsMethod, string> = {
 };
 
 function getOptionLabel(method: RemoteConnectionsMethod): string {
-	return method === 'githubEnvironment'
-		? localize('thisComputer.previewOptionLabel', "{0}, Preview: {1}", methodLabels[method], methodDescriptions[method])
-		: localize('thisComputer.optionLabel', "{0}: {1}", methodLabels[method], methodDescriptions[method]);
+	return localize('thisComputer.optionLabel', "{0}: {1}", methodLabels[method], methodDescriptions[method]);
 }
 
 /**
@@ -228,9 +226,6 @@ export class ThisComputerSection extends Disposable {
 			for (const [index, element] of this.radio.optionElements.entries()) {
 				const method = methods[index];
 				element.dataset.sharingMethod = method;
-				if (method === 'githubEnvironment') {
-					dom.append(element, dom.$('span.remotes-this-computer-preview', undefined, localize('thisComputer.preview', "Preview")));
-				}
 				dom.append(element, dom.$('span.remotes-this-computer-option-description', undefined, methodDescriptions[method]));
 			}
 		}

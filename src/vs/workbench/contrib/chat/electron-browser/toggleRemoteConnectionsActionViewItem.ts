@@ -352,8 +352,6 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 				}),
 				labelIcon: environments === 'policyDisabled' ? Codicon.briefcase : compact ? undefined : Codicon.github,
 				...explain(getGitHubEnvironmentsDetail(environments)),
-				badge: localize('remoteConnections.preview', "Preview"),
-				className: 'remote-connections-preview',
 			});
 		}
 		if (this._sharing.offersDevTunnel()) {

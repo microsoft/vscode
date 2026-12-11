@@ -38,8 +38,8 @@ export class MissionControlAvailabilityService extends Disposable implements IMi
 				this.available.set(treatment !== false, undefined);
 			}
 		} catch (error) {
-			if (!this._store.isDisposed && generation === this._generation) {
-				this.available.set(false, undefined);
+			if (!this._store.isDisposed && generation === this._generation && this.available.get() === undefined) {
+				this.available.set(true, undefined);
 			}
 			this._logService.error('Failed to resolve Mission Control experiment availability', error);
 		}

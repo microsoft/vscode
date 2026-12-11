@@ -42,7 +42,10 @@ suite('Mission Control experiment availability', () => {
 		test(`resolves availability without a user-setting override: ${treatment}`, async () => {
 			const pending = new DeferredPromise<boolean | undefined>();
 			const { service, context, requests } = fixture(pending.p);
-			const initial = service.available.get();
+			const initial = {
+				available: service.available.get(),
+				context: context.getContextKeyValue(GitHubEnvironmentsAvailableContext.key),
+			};
 			await pending.complete(treatment);
 			await timeout(0);
 			assert.deepStrictEqual({
@@ -51,7 +54,7 @@ suite('Mission Control experiment availability', () => {
 				context: context.getContextKeyValue(GitHubEnvironmentsAvailableContext.key),
 				requests,
 			}, {
-				initial: undefined, available: treatment !== false, context: treatment !== false,
+				initial: { available: undefined, context: false }, available: treatment !== false, context: treatment !== false,
 				requests: [GitHubEnvironmentsAvailabilityTreatment],
 			});
 		});
@@ -79,16 +82,20 @@ suite('Mission Control experiment availability', () => {
 		assert.strictEqual(service.available.get(), false);
 	});
 
-	test('assignment errors fail closed, are logged, and recover on refetch', async () => {
+	test('assignment errors are logged without losing the default or an explicit disablement', async () => {
 		const pending = new DeferredPromise<boolean | undefined>();
 		const { service, refetch, errors } = fixture(pending.p);
 		await pending.error(new Error('assignment failed'));
 		await timeout(0);
-		const afterFailure = service.available.get();
-		refetch(Promise.resolve(true));
+		const states = [service.available.get()];
+		refetch(Promise.resolve(false));
 		await timeout(0);
-		assert.deepStrictEqual({ afterFailure, recovered: service.available.get(), errors: errors.length }, {
-			afterFailure: false, recovered: true, errors: 1,
+		states.push(service.available.get());
+		refetch(Promise.reject(new Error('refetch failed')));
+		await timeout(0);
+		states.push(service.available.get());
+		assert.deepStrictEqual({ states, errors: errors.length }, {
+			states: [true, false, false], errors: 2,
 		});
 	});
 });

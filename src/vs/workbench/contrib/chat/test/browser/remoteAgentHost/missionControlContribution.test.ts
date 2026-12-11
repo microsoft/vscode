@@ -313,7 +313,7 @@ suite('Mission Control sharing service', () => {
 		assert.strictEqual(sharing.state.get(), 'disabled');
 	}));
 
-	test('registers preview availability and default-on experiment-controlled local credentials', () => {
+	test('registers stable availability with device policy and default-on experiment-controlled local credentials', () => {
 		const availability = configurationProperties[GitHubEnvironmentsEnabledSettingId];
 		const credentials = configurationProperties[MissionControlUseLocalCredentialsSettingId];
 		assert.deepStrictEqual({
@@ -322,8 +322,6 @@ suite('Mission Control sharing service', () => {
 				default: availability.default, experiment: availability.experiment, tags: availability.tags,
 				policy: availability.policy?.name,
 				previewDisabled: availability.policy?.value?.({ chat_preview_features_enabled: false }),
-				previewEnabled: availability.policy?.value?.({ chat_preview_features_enabled: true }),
-				consumer: availability.policy?.value?.({}),
 			},
 			credentials: { default: credentials.default, experiment: credentials.experiment },
 			backend: {
@@ -337,11 +335,11 @@ suite('Mission Control sharing service', () => {
 		}, {
 			removed: [{ key: localCredentialSetting, default: true }],
 			availability: {
-				default: true, experiment: { mode: 'auto' }, tags: ['preview', 'advanced', 'onExP'], policy: 'ChatAgentHostGitHubEnvironments',
-				previewDisabled: false, previewEnabled: undefined, consumer: undefined,
+				default: true, experiment: undefined, tags: ['advanced'], policy: 'ChatAgentHostGitHubEnvironments',
+				previewDisabled: undefined,
 			},
 			credentials: { default: true, experiment: { mode: 'auto' } },
-			backend: { default: 'devTunnel', enum: ['devTunnel', 'githubEnvironment'], scope: ConfigurationScope.APPLICATION, restricted: true, tags: ['preview', 'advanced'], dataHandling: true },
+			backend: { default: 'devTunnel', enum: ['devTunnel', 'githubEnvironment'], scope: ConfigurationScope.APPLICATION, restricted: true, tags: ['advanced'], dataHandling: true },
 		});
 	});
 
@@ -373,7 +371,7 @@ suite('Mission Control sharing service', () => {
 			denialRemoved: { lock: undefined, source: 'nativeMdm' },
 			ssoOnly: { lock: undefined, source: 'server' },
 			unmanaged: { lock: undefined, source: undefined },
-			previewDisabled: { lock: false, source: 'server' },
+			previewDisabled: { lock: undefined, source: 'server' },
 		});
 	});
 

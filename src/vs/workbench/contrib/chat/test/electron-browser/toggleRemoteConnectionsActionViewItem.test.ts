@@ -374,12 +374,12 @@ suite('RemoteConnectionsActionViewItem', () => {
 		});
 	}
 
-	test('shows explanatory second lines and marks GitHub Environments as preview', () => {
+	test('shows explanatory second lines for each sharing method', () => {
 		const { openMenu, menuItems } = fixture();
 		openMenu();
 		assert.deepStrictEqual(menuItems(), [
 			{ label: 'Off', detail: 'Sharing through this app is off. Agent tasks keep running on this computer.', badge: undefined, role: 'menuitemcheckbox' },
-			{ label: 'GitHub Environments', detail: 'Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.', badge: 'Preview', role: 'menuitemcheckbox' },
+			{ label: 'GitHub Environments', detail: 'Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.', badge: undefined, role: 'menuitemcheckbox' },
 			{ label: 'Dev Tunnels', detail: 'Connect from VS Code or the browser-based Agents window.', badge: undefined, role: 'menuitemcheckbox' },
 		]);
 	});
@@ -650,7 +650,7 @@ suite('RemoteConnectionsActionViewItem', () => {
 			control: { labels: ['Off', 'GitHub Environments', 'Dev Tunnels'], wrap: true },
 			items: [
 				{ label: 'Off', detail: undefined, badge: undefined, role: 'menuitemcheckbox' },
-				{ label: 'GitHub Environment', detail: undefined, badge: 'Preview', role: 'menuitemcheckbox' },
+				{ label: 'GitHub Environment', detail: undefined, badge: undefined, role: 'menuitemcheckbox' },
 				{ label: 'Dev Tunnel', detail: undefined, badge: undefined, role: 'menuitemcheckbox' },
 			],
 			methods: [
