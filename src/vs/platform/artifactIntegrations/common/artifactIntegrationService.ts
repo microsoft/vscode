@@ -10,6 +10,7 @@ import { structuralEquals } from '../../../base/common/equals.js';
 import { Disposable, DisposableMap, DisposableStore, IReference, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { autorun, constObservable, derived, IObservable, observableSignal, observableValue, observableValueOpts, waitForState } from '../../../base/common/observable.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
+import { escapeMarkdownSyntaxTokens } from '../../../base/common/htmlContent.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
 import { ArtifactActor, ArtifactAuthenticationRequest, ArtifactJsonValue, ArtifactAuthenticationRequiredError, ArtifactAutomationConfiguration, ArtifactAutomationOption, artifactBindingId, ArtifactContributionSnapshot, ArtifactContributionView, ArtifactRecord, ArtifactSnapshot, getArtifactMainContribution, IArtifactDetailsModel, IArtifactIntegrationAccess, IArtifactModel, isArtifactOptionEnabled, isArtifactRunSettled } from './artifactIntegration.js';
@@ -17,7 +18,7 @@ import { applyArtifactAutomationSelection, artifactOptionConsent, disableArtifac
 import { isArtifactActionDescriptor, isArtifactAuthenticationRequest, isArtifactJsonValue } from './artifactIntegrationValidation.js';
 import { hasValidArtifactPresentationReferences, isArtifactContributionView, isArtifactDetails } from './artifactPresentationValidation.js';
 import { ArtifactExecutionService, IArtifactExecutionBinding } from './artifactExecutionService.js';
-import { getArtifactAutomationNotices } from './artifactIntegrationNotices.js';
+import { getArtifactAutomationNotices, IArtifactAutomationNoticeLabels } from './artifactIntegrationNotices.js';
 import { IArtifactIntegrationRegistry, IRegisteredArtifactIntegration } from './artifactIntegrationRegistry.js';
 import { ArtifactConfigurationConflictError, ArtifactIntegrationState, ArtifactIntegrationStore, ArtifactStoredBinding } from './artifactIntegrationStore.js';
 import { ArtifactAutomationNotice, ArtifactSessionState, IArtifactIntegrationStorage, IArtifactRuntime, isArtifactRuntimeAvailable } from './artifactRuntime.js';
@@ -33,10 +34,19 @@ interface IModelEntry {
 	references: number;
 }
 
+interface ISessionEntry {
+	/** Settles once the session has loaded. */
+	readonly promise: Promise<IReference<IObservable<ArtifactSessionState>>>;
+	references: number;
+}
+
 export class ArtifactIntegrationService extends Disposable implements IArtifactIntegrationAccess {
 	readonly ledger: ArtifactIntegrationStore;
 	private readonly executor: ArtifactExecutionService;
 	private readonly models = new Map<string, IModelEntry>();
+	private readonly sessions = new Map<string, ISessionEntry>();
+	/** Whether sessions are archived, as read before restoring their bindings or as the runtime reported since. */
+	private readonly archivedSessions = new Map<string, boolean>();
 	private readonly lifetimeToken = this._register(new CancellationTokenSource());
 	private initialization: Promise<void> | undefined;
 
@@ -57,7 +67,13 @@ export class ArtifactIntegrationService extends Disposable implements IArtifactI
 			}
 		}));
 		if (runtime.onDidDeleteSession) {
-			this._register(runtime.onDidDeleteSession(session => void this.forgetSession(session)));
+			this._register(runtime.onDidDeleteSession(session => {
+				this.archivedSessions.delete(session);
+				void this.forgetSession(session);
+			}));
+		}
+		if (runtime.onDidChangeSessionArchived) {
+			this._register(runtime.onDidChangeSessionArchived(({ session, archived }) => this.onDidChangeSessionArchived(session, archived)));
 		}
 	}
 
@@ -73,9 +89,13 @@ export class ArtifactIntegrationService extends Disposable implements IArtifactI
 		if (this.runtime.postNotice) {
 			const posts = new SequencerByKey<string>();
 			let previous = this.ledger.state.get();
+			const labels: IArtifactAutomationNoticeLabels = {
+				getAgentName: chat => this.runtime.getAgentName?.(chat),
+				getArtifactKind: integrationId => this.registry.integrations.get().find(integration => integration.id === integrationId)?.artifactKind,
+			};
 			this._register(autorun(reader => {
 				const current = this.ledger.state.read(reader);
-				const notices = getArtifactAutomationNotices(previous, current);
+				const notices = getArtifactAutomationNotices(previous, current, labels);
 				previous = current;
 				for (const notice of notices) {
 					void posts.queue(notice.session, async () => {
@@ -106,18 +126,51 @@ export class ArtifactIntegrationService extends Disposable implements IArtifactI
 		await initialUpdate;
 	}
 
-	private async restoreBindings(): Promise<void> {
-		const retained = new Map(this.ledger.state.get().bindings.filter(binding => this.retains(binding.session, binding.artifact.id)).map(binding => [JSON.stringify([binding.session, binding.artifact.id]), binding]));
+	private async restoreBindings(session?: string): Promise<void> {
+		const retained = new Map(this.ledger.state.get().bindings
+			.filter(binding => (session === undefined || binding.session === session) && this.retains(binding.session, binding.artifact.id))
+			.map(binding => [JSON.stringify([binding.session, binding.artifact.id]), binding]));
 		for (const binding of retained.values()) {
 			if (this._store.isDisposed || this.runtime.enabled?.get() === false) {
 				return;
 			}
 			try {
+				// Acquiring loads the session, which a binding of an archived session would hold without automating anything.
+				await this.readSessionArchived(binding.session);
+				if (!this.retains(binding.session, binding.artifact.id)) {
+					continue;
+				}
 				const reference = await this.acquire(binding.session, binding.artifact.id);
 				reference.dispose();
 			} catch (error) {
 				this.logService.error('[ArtifactIntegrations] Could not restore artifact automation', error);
 			}
+		}
+	}
+
+	private async readSessionArchived(session: string): Promise<void> {
+		if (this.archivedSessions.has(session) || !this.runtime.isSessionArchived) {
+			return;
+		}
+		const archived = await this.runtime.isSessionArchived(session);
+		// A change reported while reading is newer.
+		if (!this.archivedSessions.has(session)) {
+			this.archivedSessions.set(session, archived);
+		}
+	}
+
+	/** Releases the bindings an archived session pauses, and restores them once it is unarchived. */
+	private onDidChangeSessionArchived(session: string, archived: boolean): void {
+		this.archivedSessions.set(session, archived);
+		if (archived) {
+			for (const [key, entry] of this.models) {
+				if (entry.session === session) {
+					this.releaseUnused(key, entry);
+				}
+			}
+		} else if (this.initialization) {
+			// Initialization reports its own failure, and restoring reports each binding's.
+			void this.initialization.then(() => this.restoreBindings(session), () => { });
 		}
 	}
 
@@ -220,10 +273,54 @@ export class ArtifactIntegrationService extends Disposable implements IArtifactI
 		}
 	}
 
-	private async createModel(session: string, artifactId: string): Promise<ArtifactModel> {
+	/**
+	 * Acquires a session once for all of its artifact models. Every acquisition from the runtime observes the session
+	 * on its own, so a session with hundreds of artifacts would otherwise add a listener, and recompute its artifacts
+	 * on every change, per artifact.
+	 */
+	private async acquireSession(session: string): Promise<IReference<IObservable<ArtifactSessionState>>> {
+		let entry = this.sessions.get(session);
+		if (!entry) {
+			entry = { promise: this.loadSession(session), references: 0 };
+			this.sessions.set(session, entry);
+		}
+		entry.references++;
+		const current = entry;
+		const release = toDisposable(() => {
+			if (--current.references === 0 && this.sessions.get(session) === current) {
+				this.sessions.delete(session);
+				void current.promise.then(reference => reference.dispose(), () => { /* Loading disposed the reference. */ });
+			}
+		});
+		try {
+			const reference = await current.promise;
+			return { object: reference.object, dispose: () => release.dispose() };
+		} catch (error) {
+			// The next acquisition loads the session again.
+			if (this.sessions.get(session) === current) {
+				this.sessions.delete(session);
+			}
+			release.dispose();
+			throw error;
+		}
+	}
+
+	private async loadSession(session: string): Promise<IReference<IObservable<ArtifactSessionState>>> {
 		const reference = await this.runtime.acquireSession(session);
+		try {
+			await waitForState(reference.object, value => value.availability.kind !== 'loading', undefined, this.lifetimeToken.token);
+			return reference;
+		} catch (error) {
+			reference.dispose();
+			throw error;
+		}
+	}
+
+	private async createModel(session: string, artifactId: string): Promise<ArtifactModel> {
+		const reference = await this.acquireSession(session);
 		let sessionState: ArtifactSessionState;
 		try {
+			// The session has loaded, but can be loading again, such as while its host reconnects.
 			sessionState = await waitForState(reference.object, value => value.availability.kind !== 'loading', undefined, this.lifetimeToken.token);
 		} catch (error) {
 			reference.dispose();
@@ -231,8 +328,9 @@ export class ArtifactIntegrationService extends Disposable implements IArtifactI
 		}
 		const stored = this.ledger.state.get().bindings.find(binding => binding.session === session && binding.artifact.id === artifactId)?.artifact;
 		const current = sessionState.artifacts.find(artifact => artifact.id === artifactId);
+		// A stored origin was captured when the binding was first changed and is kept; a binding stored without one adopts the current origin.
 		const artifact = current
-			? stored?.resource === current.resource ? { ...current, origin: stored.origin } : current
+			? stored?.resource === current.resource ? { ...current, origin: stored.origin ?? current.origin } : current
 			: sessionState.availability.kind !== 'available' ? stored : undefined;
 		if (!artifact) {
 			reference.dispose();
@@ -251,8 +349,10 @@ export class ArtifactIntegrationService extends Disposable implements IArtifactI
 	private retains(session: string, artifactId: string): boolean {
 		const state = this.ledger.state.get();
 		const enabled = this.runtime.enabled?.get() !== false;
+		// Automation is paused in an archived session, so only its runs keep its bindings.
+		const automating = enabled && this.archivedSessions.get(session) !== true;
 		return state.bindings.some(binding => binding.session === session && binding.artifact.id === artifactId
-			&& ((enabled && binding.options.some(option => isArtifactOptionEnabled(option, binding.configuration.values[option.id])))
+			&& ((automating && binding.options.some(option => isArtifactOptionEnabled(option, binding.configuration.values[option.id])))
 				|| state.runs.some(run => run.bindingId === binding.id && (!isArtifactRunSettled(run) || (enabled && run.indeterminate)))));
 	}
 
@@ -361,6 +461,23 @@ class ArtifactModel extends Disposable implements IArtifactModel {
 			initial = false;
 		}));
 		await this.refresh();
+		// Integrations read the origin when they bind, so an artifact that gains its first origin is bound again. That
+		// cancels active work, so it waits until the artifact's runs settle. An origin the model has is never replaced.
+		this._register(autorun(reader => {
+			const current = this.sessionReference.object.read(reader).artifacts.find(artifact => artifact.id === this.artifact.id && artifact.resource === this.artifact.resource);
+			if (this.artifact.origin || !current?.origin) {
+				return;
+			}
+			const state = this.ledger.state.read(reader);
+			const bindingIds = new Set(state.bindings.filter(binding => binding.session === this.session && binding.artifact.id === this.artifact.id).map(binding => binding.id));
+			if (state.runs.some(run => bindingIds.has(run.bindingId) && !isArtifactRunSettled(run))) {
+				return;
+			}
+			this.artifact = { ...this.artifact, origin: current.origin };
+			this.bindings.clearAndDisposeAll();
+			this.bindingsChanged.trigger(undefined);
+			void this.refresh().catch(error => this.logService.error('[ArtifactIntegrations] Could not refresh integrations', error));
+		}));
 		this._register(autorun(reader => {
 			this.bindingsChanged.read(reader);
 			const state = this.ledger.state.read(reader);
@@ -582,6 +699,7 @@ class ArtifactBinding extends Disposable {
 					state.bindings = state.bindings.map(candidate => candidate.id === this.id ? { ...binding, checkpoint: { revision: expectedRevision + 1, value } } : candidate);
 				}),
 			},
+			...this.runtime.postNotice ? { postNotice: (content: string) => this.postStatusNotice(content) } : {},
 		}, { authority: this.runtime.authority, runtimeId: this.registration.runtimeId }, token).catch(error => {
 			if (!(error instanceof ArtifactAuthenticationRequiredError) || token.isCancellationRequested) {
 				throw error;
@@ -634,6 +752,14 @@ class ArtifactBinding extends Disposable {
 					}
 					state.bindings = state.bindings.map(candidate => candidate.id === this.id
 						? { ...candidate, options: reconciled.options, configuration: reconciled.configuration } : candidate);
+				});
+			}
+			const origin = this.artifact.origin;
+			if (origin && !stored.artifact.origin && stored.artifact.resource === this.artifact.resource) {
+				// A binding stored before its artifact had an origin captures the one it gained; a captured origin never changes.
+				await this.ledger.transact(state => {
+					state.bindings = state.bindings.map(candidate => candidate.id === this.id && !candidate.artifact.origin
+						? { ...candidate, artifact: { ...candidate.artifact, origin } } : candidate);
 				});
 			}
 		}
@@ -748,6 +874,16 @@ class ArtifactBinding extends Disposable {
 		}
 		state.bindings.push(this.unstored);
 		return this.unstored;
+	}
+
+	private async postStatusNotice(content: string): Promise<void> {
+		const state = this.sessionState.get();
+		const artifact = state.artifacts.find(artifact => artifact.id === this.artifact.id && artifact.resource === this.artifact.resource);
+		if (!artifact || state.availability.kind !== 'available' || state.deleted || !this.runtime.postNotice
+			|| this._store.isDisposed || !isArtifactRuntimeAvailable(this.runtime) || !this.runtime.isOwner()) {
+			throw new Error(localize('artifactStatusNoticeUnavailable', "The artifact notice cannot be posted because its session or runtime is unavailable."));
+		}
+		await this.runtime.postNotice({ session: this.session, artifact, kind: 'status', content: escapeMarkdownSyntaxTokens(content), iconId: this.view.get().main?.icon.id });
 	}
 
 	async ensureStored(): Promise<void> {

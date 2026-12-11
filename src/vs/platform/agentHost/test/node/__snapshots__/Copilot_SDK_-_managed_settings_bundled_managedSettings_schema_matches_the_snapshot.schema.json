@@ -5,6 +5,26 @@
 	"description": "Schema for managed settings delivered via MDM (plist/registry), file-based (managed-settings.json), or server-managed (/copilot_internal/managed_settings). All keys are optional — an empty document or a document with only a subset of keys is valid.",
 	"type": "object",
 	"additionalProperties": false,
+	"allOf": [
+		{
+			"if": {
+				"required": [
+					"copilotInferenceAuthProvider"
+				]
+			},
+			"then": {
+				"required": [
+					"copilotInferenceUrl"
+				],
+				"properties": {
+					"copilotInferenceUrl": {
+						"type": "string",
+						"pattern": "\\S"
+					}
+				}
+			}
+		}
+	],
 	"properties": {
 		"allowedMcpServers": {
 			"description": "Managed allowlist of MCP servers users may load, aligned with Claude Code semantics. Each entry identifies servers by exactly one of serverUrl (URL with '*' wildcards), serverCommand (exact command+args), or serverName (literal label). Governs only non-default servers: trusted first-party servers (e.g. the built-in GitHub MCP server) are always exempt. Unset means all (non-default) servers are allowed; an empty array admits none of them; a populated list admits only matching ones. For remote (HTTP/SSE) servers the match must be a serverUrl entry (serverName counts only when no serverUrl entries exist); for stdio servers the match must be a serverCommand entry (serverName counts only when no serverCommand entries exist). Denied entries always win over allowed entries.",
@@ -24,6 +44,25 @@
 			},
 			"x-composition": {
 				"strategy": "deny-wins"
+			}
+		},
+		"allowedExtensionSources": {
+			"description": "Managed allowlist of executable Copilot extension source categories. Values are host (exact extensionPaths selections and validated runtime built-ins), plugins (otherwise-eligible active plugin extensions), user, project and session. The allowlist restricts execution without enabling a source, activating a plugin, overriding source selection or trust, changing individual disables, or bypassing launch approval. Unset adds no restriction; an empty array disables executable extensions and extension management.",
+			"type": "array",
+			"items": {
+				"type": "string",
+				"enum": [
+					"host",
+					"plugins",
+					"user",
+					"project",
+					"session"
+				]
+			},
+			"uniqueItems": true,
+			"x-composition": {
+				"strategy": "most-restrictive-wins",
+				"description": "Intersection across managed sources: a source category must be present in every allowlist that sets this key."
 			}
 		},
 		"strictPluginOnlyCustomization": {
@@ -71,11 +110,15 @@
 			}
 		},
 		"features": {
-			"description": "Open map of managed product feature availability. A false value blocks the named feature; true or absent does not force-enable it. Native MDM supports both a JSON-encoded features object and the features.computerUse boolean leaf. When both supply computerUse, false in either form wins and other feature entries are preserved.",
+			"description": "Open map of managed product feature availability. A false value blocks the named feature; true or absent does not force-enable it. Native MDM supports both a JSON-encoded features object and the features.computerUse and features.browserUse boolean leaves. When both forms supply a feature, false in either form wins and other feature entries are preserved.",
 			"type": "object",
 			"properties": {
 				"computerUse": {
 					"description": "Whether Computer Use is available. For native MDM, features.computerUse is a string containing the JSON boolean false or true.",
+					"type": "boolean"
+				},
+				"browserUse": {
+					"description": "Whether the built-in Browser Use plugin is available. False disables the entire bundle, including when enabledPlugins forces it on; true or absent does not opt users in. Independent of Computer Use and third-party plugins. For native MDM, features.browserUse is a string containing the JSON boolean false or true.",
 					"type": "boolean"
 				}
 			},
@@ -83,18 +126,10 @@
 				"type": "boolean"
 			}
 		},
-		"requireBase64ImageAttachments": {
-			"description": "When true, requires base64-encoded image attachments instead of attachment URLs. False or unset preserves existing behavior.",
-			"type": "boolean",
-			"default": false,
-			"x-composition": {
-				"strategy": "highest-layer-wins"
-			}
-		},
 		"vscode": {
-			"description": "VS Code-specific managed preferences. Preserved by the shared runtime for VS Code to consume; the runtime and other clients do not interpret these preferences. Delivered through server-managed or file-based settings, not native MDM.",
+			"description": "VS Code-specific managed preferences. Preserved unchanged by the shared runtime for VS Code to consume, including keys not declared here; the runtime and other clients do not interpret these preferences. Delivered through server-managed or file-based settings, not native MDM.",
 			"type": "object",
-			"additionalProperties": false,
+			"additionalProperties": true,
 			"x-mdm-delivery": false,
 			"properties": {
 				"temporaryDefaultToLocalHarness": {
@@ -143,6 +178,35 @@
 			"type": "string",
 			"x-composition": {
 				"strategy": "highest-layer-wins"
+			}
+		},
+		"copilotInferenceAuthProvider": {
+			"description": "An executable that prints a raw bearer token to stdout, used for authenticating requests to copilotInferenceUrl. Requires a non-blank copilotInferenceUrl in the same managed layer. Note that GitHub OAuth sign-in is still required for fetching model metadata and other non-inference requests.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"path"
+			],
+			"properties": {
+				"path": {
+					"$ref": "#/$defs/helperExecutablePath"
+				},
+				"args": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": []
+				},
+				"refreshIntervalMs": {
+					"type": "integer",
+					"minimum": 1,
+					"default": 300000
+				}
+			},
+			"x-composition": {
+				"strategy": "highest-layer-wins",
+				"description": "Coupled to copilotInferenceUrl so overriding the URL never inherits an auth provider from a weaker layer; policy helpers cannot set this property."
 			}
 		},
 		"effortLevel": {
@@ -298,14 +362,14 @@
 					"deprecated": true
 				},
 				"disableBypassPermissionsMode": {
-					"description": "Controls bypass-permissions ('allow-all' / 'yolo') escalation. 'disable' blocks combined bypass mode and individual tool, path, and URL allow-all flags across CLI and runtime APIs. Advisory auto-approval remains available because normal prompt paths stay active. Deliberately unconstrained: a client must not reject the document over a value it does not recognize, so a value a newer client or the server understands never fails the whole policy. Because the key is present only to restrict something, a client that cannot interpret the value must fail closed and enforce the most restrictive mode it knows.",
+					"description": "When true, blocks bypass-permissions ('allow-all' / 'yolo') and individual tool, path, and URL allow-all flags. False or omission imposes no default restriction. sandbox.permissions.disableBypassPermissionsMode overrides this default in that source's sandbox context. A relaxing override requires verified mandatory sandbox enforcement with bypass and permissive learning forbidden. Advisory auto-approval remains available. Legacy strings remain accepted: 'disable' means true; unknown strings fail closed.",
 					"type": "string",
 					"x-composition": {
 						"strategy": "most-restrictive-wins",
 						"restrictiveness": [
 							"disable"
 						],
-						"description": "The composed value is the most restrictive one any managed source supplies, ranked by 'restrictiveness' (most restrictive first). An absent key imposes no restriction. Any value outside that list ranks above every listed value and is enforced as the first entry, so an unrecognized string can never relax a restriction another source contributed."
+						"description": "True wins across sources. Each source's sandbox override falls back to its own default before the sandbox-context restrictions are combined, so one source cannot remove another source's restriction. Legacy strings use 'restrictiveness'; an unknown string is enforced as 'disable'."
 					}
 				},
 				"disableAssistedPermissionsMode": {
@@ -330,7 +394,7 @@
 					}
 				},
 				"deny": {
-					"description": "Permission rules that block matching operations. Deny takes precedence over ask and allow and is unioned across managed sources.",
+					"description": "Permission rules that block matching operations. Deny takes precedence over ask and allow and is unioned across managed sources. Shell(...), Bash(...), and PowerShell(...) rules here and in ask and allow also accept a JavaScript regular expression written as /pattern/flags.",
 					"type": "array",
 					"items": {
 						"type": "string",
@@ -456,6 +520,39 @@
 			},
 			"x-composition": {
 				"strategy": "deny-wins"
+			}
+		},
+		"pluginAssignments": {
+			"description": "Soft plugin defaults with an optional explanation. The runtime installs and activates assigned plugins on a best-effort basis. Explicit user choices override defaults. Hard enabledPlugins policy remains authoritative.",
+			"type": "object",
+			"propertyNames": {
+				"pattern": "^[A-Za-z0-9-](?:[A-Za-z0-9.-]{0,62}[A-Za-z0-9-])?@[A-Za-z0-9-](?:[A-Za-z0-9.-]{0,62}[A-Za-z0-9-])?$",
+				"not": {
+					"pattern": "\\.\\.|[^A-Za-z0-9.@-]"
+				}
+			},
+			"additionalProperties": {
+				"type": "object",
+				"required": [
+					"state"
+				],
+				"additionalProperties": false,
+				"properties": {
+					"state": {
+						"type": "string",
+						"enum": [
+							"defaultEnabled"
+						]
+					},
+					"reason": {
+						"description": "Administrator-provided explanation. It does not grant authorization or change user preferences.",
+						"type": "string"
+					}
+				}
+			},
+			"x-composition": {
+				"strategy": "highest-layer-wins-per-entry",
+				"description": "Combine distinct plugin entries. For the same plugin, select the complete entry from MDM, then server, then Policy Helper. Empty maps contribute no entries."
 			}
 		},
 		"extraKnownMarketplaces": {
@@ -809,7 +906,7 @@
 			"uniqueItems": true
 		},
 		"policyHelperFailureMode": {
-			"description": "What happens when the registered policy helper does not produce a usable layer, because it failed to start, timed out, exited non-zero, exceeded the output limit, or emitted output that failed schema validation. Use \"ignore\" (the default) to resolve policy from the remaining channels and report the fault as an error. Use \"failClosed\" to treat the fault as making policy undetermined, which engages the sandbox fail-closed protection. If device and server policy set different values, the device value takes priority.",
+			"description": "What happens when the registered policy helper does not produce a usable layer, because it failed to start, timed out, exited non-zero, exceeded the output limit, or emitted output that failed schema validation. Use \"ignore\" (the default) to resolve policy from the remaining channels and report the fault as an error. Use \"failClosed\" to treat the fault as making policy undetermined, which engages the sandbox fail-closed protection. If device and server policy set different values, the device value takes priority. When neither managed layer supplies a valid value for this setting, COPILOT_CLI_POLICY_HELPER_FAILURE_MODE supplies the fallback, even when unrelated managed settings are present.",
 			"type": "string",
 			"enum": [
 				"ignore",
@@ -861,34 +958,7 @@
 							],
 							"properties": {
 								"path": {
-									"type": "string",
-									"minLength": 1,
-									"allOf": [
-										{
-											"not": {
-												"pattern": "^\\s|\\s$|[/\\\\]$|^\\.{1,2}$"
-											}
-										},
-										{
-											"anyOf": [
-												{
-													"pattern": "^/.+"
-												},
-												{
-													"pattern": "^[A-Za-z]:[/\\\\].+"
-												},
-												{
-													"pattern": "^\\\\\\\\[^/\\\\]+[/\\\\].+"
-												},
-												{
-													"pattern": "^~[/\\\\].+"
-												},
-												{
-													"pattern": "^[^~/\\\\][^/\\\\]*$"
-												}
-											]
-										}
-									]
+									"$ref": "#/$defs/helperExecutablePath"
 								},
 								"args": {
 									"type": "array",
@@ -992,6 +1062,21 @@
 			"type": "object",
 			"additionalProperties": false,
 			"properties": {
+				"permissions": {
+					"description": "Permission-mode overrides while sandboxing is enabled. A relaxation takes effect only after mandatory sandbox enforcement is verified.",
+					"type": "object",
+					"additionalProperties": false,
+					"properties": {
+						"disableBypassPermissionsMode": {
+							"description": "Overrides this source's permissions.disableBypassPermissionsMode in the sandbox context. True blocks bypass while sandboxing is enabled. False permits bypass only after mandatory enforcement is verified, sandbox bypass is forbidden, and permissive learning is disabled. Omission inherits this source's default. External tools and host capabilities retain separate authorization.",
+							"type": "boolean",
+							"x-composition": {
+								"strategy": "most-restrictive-wins",
+								"description": "Apply each source's default fallback before combining sandbox restrictions; true from any source wins."
+							}
+						}
+					}
+				},
 				"enabled": {
 					"description": "Force sandboxing on by default. When a managed source sets true, ordinary user configuration, startup flags, and sandbox settings cannot disable the sandbox. If the effective policy also allows bypass, the user may explicitly disable it for the current session from an active sandbox-bypass permission prompt.",
 					"type": "boolean",
@@ -1082,7 +1167,7 @@
 					}
 				},
 				"userPolicy": {
-					"description": "Fine-grained sandbox policy (filesystem, network, seatbelt). Deprecated sub-keys (userPolicy.experimental) are excluded from the managed surface.",
+					"description": "Fine-grained sandbox policy (filesystem, network, seatbelt, Windows capabilities). Deprecated sub-keys (userPolicy.experimental) are excluded from the managed surface.",
 					"type": "object",
 					"additionalProperties": false,
 					"properties": {
@@ -1111,6 +1196,16 @@
 										"strategy": "allowlist-intersection"
 									}
 								},
+								"enumeratePaths": {
+									"description": "Paths granted enumerate-only access on Windows (list a directory and query its attributes, not read file contents). Managed policy can only shrink the effective grant (intersection).",
+									"type": "array",
+									"items": {
+										"type": "string"
+									},
+									"x-composition": {
+										"strategy": "allowlist-intersection"
+									}
+								},
 								"deniedPaths": {
 									"description": "Paths explicitly denied. Managed policy can only add denials (union).",
 									"type": "array",
@@ -1120,30 +1215,179 @@
 									"x-composition": {
 										"strategy": "denylist-union"
 									}
+								},
+								"platforms": {
+									"description": "Optional per-execution-OS filesystem path branches (`windows`, `linux`, `macos`). Each source resolves its own common lists followed by the matching execution-OS branch before managed floor composition.",
+									"type": "object",
+									"x-mdm-delivery": false,
+									"additionalProperties": false,
+									"properties": {
+										"windows": {
+											"description": "Filesystem path lists appended on Windows execution hosts.",
+											"type": "object",
+											"additionalProperties": false,
+											"properties": {
+												"readwritePaths": {
+													"description": "Paths granted read-write access on Windows. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"readonlyPaths": {
+													"description": "Paths granted read-only access on Windows. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"enumeratePaths": {
+													"description": "Paths granted enumerate-only access on Windows. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"deniedPaths": {
+													"description": "Paths explicitly denied on Windows. Managed policy can only add denials (union).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "denylist-union"
+													}
+												}
+											}
+										},
+										"linux": {
+											"description": "Filesystem path lists appended on Linux execution hosts (including native WSL runtimes).",
+											"type": "object",
+											"additionalProperties": false,
+											"properties": {
+												"readwritePaths": {
+													"description": "Paths granted read-write access on Linux. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"readonlyPaths": {
+													"description": "Paths granted read-only access on Linux. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"enumeratePaths": {
+													"description": "Paths granted enumerate-only access on Linux (ignored on non-Windows hosts). Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"deniedPaths": {
+													"description": "Paths explicitly denied on Linux. Managed policy can only add denials (union).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "denylist-union"
+													}
+												}
+											}
+										},
+										"macos": {
+											"description": "Filesystem path lists appended on macOS execution hosts.",
+											"type": "object",
+											"additionalProperties": false,
+											"properties": {
+												"readwritePaths": {
+													"description": "Paths granted read-write access on macOS. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"readonlyPaths": {
+													"description": "Paths granted read-only access on macOS. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"enumeratePaths": {
+													"description": "Paths granted enumerate-only access on macOS (ignored on non-Windows hosts). Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"deniedPaths": {
+													"description": "Paths explicitly denied on macOS. Managed policy can only add denials (union).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "denylist-union"
+													}
+												}
+											}
+										}
+									}
 								}
 							}
 						},
 						"network": {
-							"description": "Network access policy. Managed false wins for each toggle. Non-empty host allowlists intersect; denylists combine and take precedence. A managed proxy URL overrides the user's URL while credentials remain user-managed.",
+							"description": "Network access policy. Managed false wins for each toggle. Non-empty host allowlists intersect; denylists combine and take precedence. A managed proxy URL overrides the user's URL while credentials remain user-managed. Additional CA certificate lists combine.",
 							"type": "object",
 							"additionalProperties": false,
 							"properties": {
 								"allowOutbound": {
-									"description": "Whether outbound network access is permitted. Managed false wins.",
+									"description": "Whether outbound network destinations, including private networks, are permitted. Host-loopback access is controlled separately by allowLocalNetwork. Host rules still apply. Managed false wins.",
 									"type": "boolean",
 									"x-composition": {
 										"strategy": "deny-wins"
 									}
 								},
 								"allowLocalNetwork": {
-									"description": "Whether local-network access is permitted. Managed false wins.",
+									"description": "Whether host-local destinations, including loopback and unspecified addresses, are permitted. Private networks follow outbound and host rules. Managed false wins.",
 									"type": "boolean",
 									"x-composition": {
 										"strategy": "deny-wins"
 									}
 								},
 								"allowedHosts": {
-									"description": "Host allowlist for the built-in local proxy. Non-empty lists intersect with other configured allowlists; absent or empty lists add no restriction. Supports exact hosts, IP addresses, and *.example.com for strict subdomains.",
+									"description": "Allow rules for the built-in local proxy: hostnames, IPs, IPv4/IPv6 CIDRs (10.0.0.0/8, fd00::/8), and *.example.com for strict subdomains. CIDR host bits must be zero; the runtime suggests the corrected network otherwise. Matching names or addresses are alternative grants within a list; every nonempty user and managed list must permit every resolved address. Empty lists add no restriction. Network toggles still apply. Upstream proxies own DNS: CIDR-only grants cannot authorize unresolved names or constrain the upstream's chosen address.",
 									"type": "array",
 									"items": {
 										"$ref": "#/$defs/hostPattern"
@@ -1153,13 +1397,23 @@
 									}
 								},
 								"blockedHosts": {
-									"description": "Host denylist for the built-in local proxy. Combined with other denylists; deny takes precedence over allow. A domain also denies all its subdomains. IP addresses match exactly; *.example.com matches strict subdomains, and * denies every host.",
+									"description": "Deny rules for the built-in local proxy. Denylists combine; any matching name, IP, or IPv4/IPv6 CIDR denial overrides allow rules, including an allowed hostname's resolved addresses. CIDR host bits must be zero. A domain also denies its subdomains; *.example.com matches strict subdomains, and * denies every host. Address denials cannot constrain names resolved by an upstream proxy.",
 									"type": "array",
 									"items": {
 										"$ref": "#/$defs/hostPattern"
 									},
 									"x-composition": {
 										"strategy": "denylist-union"
+									}
+								},
+								"extraCaCertificates": {
+									"description": "Absolute paths to PEM files that each contain at least one CA certificate and no private key. The sandbox's local proxy and sandboxed processes trust these CAs in addition to the system roots, for example to reach an upstream proxy that intercepts TLS. Managed and user lists combine. Keep each file writable only by administrators, because a listed CA can vouch for any destination. A listed file that is missing or invalid on the device stops sandboxed launches that use the local proxy. A value that is not an array of strings is ignored.",
+									"type": "array",
+									"items": {
+										"type": "string"
+									},
+									"x-composition": {
+										"strategy": "union"
 									}
 								},
 								"proxy": {
@@ -1193,6 +1447,16 @@
 								}
 							}
 						},
+						"capabilities": {
+							"description": "Allowed additional Windows capability names. Intersected exactly with default or requested grants and other managed lists; an empty list denies all additional capabilities. Absence imposes no constraint.",
+							"type": "array",
+							"items": {
+								"type": "string"
+							},
+							"x-composition": {
+								"strategy": "intersection"
+							}
+						},
 						"seatbelt": {
 							"description": "macOS seatbelt policy.",
 							"type": "object",
@@ -1204,6 +1468,17 @@
 									"x-composition": {
 										"strategy": "deny-wins"
 									}
+								},
+								"extraMachLookups": {
+									"description": "Exact macOS Mach service names that sandboxed processes may look up. Patterns are not supported. Managed policy can only shrink the effective grant (intersection).",
+									"type": "array",
+									"items": {
+										"type": "string",
+										"pattern": "^[A-Za-z0-9._@-]{1,127}$"
+									},
+									"x-composition": {
+										"strategy": "allowlist-intersection"
+									}
 								}
 							}
 						}
@@ -1212,17 +1487,48 @@
 			},
 			"x-composition": {
 				"strategy": "restrictiveness-merge",
-				"description": "The managed sandbox is a floor: each field composes with the user's value in the safe direction (force-on for enabled and the MCP/LSP/extension routing flags, deny-wins for the remaining boolean toggles including allowDevToolAccess, intersection for the readwrite/readonly grant lists, union for the deny list). The proxy URL is a directional managed override: it replaces the user's URL while preserving user-managed credentials, and device-managed settings win conflicts between managed sources. Deprecated keys (sandbox.config, sandbox.userPolicy.experimental) are excluded. The runtime applies this per-field merge to compute the effective sandbox policy."
+				"description": "The managed sandbox is a floor: each field composes with the user's value in the safe direction (force-on for enabled and the MCP/LSP/extension routing flags, deny-wins for the remaining boolean toggles including allowDevToolAccess, intersection for the readwrite/readonly grant lists, union for the deny list and the additional CA certificate list). The proxy URL is a directional managed override: it replaces the user's URL while preserving user-managed credentials, and device-managed settings win conflicts between managed sources. Deprecated keys (sandbox.config, sandbox.userPolicy.experimental) are excluded. The runtime applies this per-field merge to compute the effective sandbox policy."
 			}
 		}
 	},
 	"$defs": {
+		"helperExecutablePath": {
+			"description": "Absolute path, home-relative path (`~/...` or `~\\...`), or bare program name resolved from PATH.",
+			"type": "string",
+			"minLength": 1,
+			"allOf": [
+				{
+					"not": {
+						"pattern": "^\\s|\\s$|[/\\\\]$|^\\.{1,2}$"
+					}
+				},
+				{
+					"anyOf": [
+						{
+							"pattern": "^/.+"
+						},
+						{
+							"pattern": "^[A-Za-z]:[/\\\\].+"
+						},
+						{
+							"pattern": "^\\\\\\\\[^/\\\\]+[/\\\\].+"
+						},
+						{
+							"pattern": "^~[/\\\\].+"
+						},
+						{
+							"pattern": "^[^~/\\\\][^/\\\\]*$"
+						}
+					]
+				}
+			]
+		},
 		"hostPattern": {
-			"description": "A host rule in standard ASCII DNS, dotted IPv4, or hexadecimal IPv6 notation. Domains may have a leading *. wildcard; * matches every host. No URL, port, userinfo, path, or IPv6 zone identifier is permitted.",
+			"description": "A network rule: an ASCII DNS name, IPv4 or IPv6 address, or IPv4 or IPv6 CIDR block. Domains may have a leading *. wildcard; * matches every host. CIDR prefixes range from 0 to 32 for IPv4 and 0 to 128 for IPv6. The runtime additionally requires CIDR host bits to be zero and suggests the network address otherwise. No URL, port, userinfo, path, or IPv6 zone identifier is permitted.",
 			"type": "string",
 			"minLength": 1,
 			"not": {
-				"pattern": "[\\s/@%?#\\\\]"
+				"pattern": "[\\s@%?#\\\\]"
 			},
 			"anyOf": [
 				{
@@ -1232,7 +1538,7 @@
 					"pattern": "^(?:\\*\\.)?(?!(?:.*\\.)?(?:[0-9]+|0[xX][0-9A-Fa-f]*)\\.*$)[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*\\.*$"
 				},
 				{
-					"pattern": "^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}\\.*$"
+					"pattern": "^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}(?:\\.*|/(?:[0-9]|[12][0-9]|3[0-2]))$"
 				},
 				{
 					"allOf": [
@@ -1240,9 +1546,12 @@
 							"pattern": "^(?:[^\\[\\]]*|\\[[^\\[\\]]*\\])$"
 						},
 						{
-							"pattern": "^\\[?(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(?:(?::[0-9A-Fa-f]{1,4}){1,6})|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:))\\]?$"
+							"pattern": "^\\[?(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(?:(?::[0-9A-Fa-f]{1,4}){1,6})|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:))\\]?(?:/(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?$"
 						}
 					]
+				},
+				{
+					"pattern": "^(?:(?:[0-9A-Fa-f]{1,4}:){6}|::(?:[0-9A-Fa-f]{1,4}:){0,5}|[0-9A-Fa-f]{1,4}::(?:[0-9A-Fa-f]{1,4}:){0,4}|(?:[0-9A-Fa-f]{1,4}:){1}[0-9A-Fa-f]{1,4}::(?:[0-9A-Fa-f]{1,4}:){0,3}|(?:[0-9A-Fa-f]{1,4}:){2}[0-9A-Fa-f]{1,4}::(?:[0-9A-Fa-f]{1,4}:){0,2}|(?:[0-9A-Fa-f]{1,4}:){3}[0-9A-Fa-f]{1,4}::(?:[0-9A-Fa-f]{1,4}:){0,1}|(?:[0-9A-Fa-f]{1,4}:){4}[0-9A-Fa-f]{1,4}::)(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}/(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$"
 				}
 			]
 		},

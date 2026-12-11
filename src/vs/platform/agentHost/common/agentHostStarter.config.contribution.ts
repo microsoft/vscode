@@ -7,17 +7,20 @@ import * as nls from '../../../nls.js';
 import { IPolicyData } from '../../../base/common/defaultAccount.js';
 import { PolicyCategory } from '../../../base/common/policy.js';
 import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationPropertySchema, IConfigurationRegistry } from '../../configuration/common/configurationRegistry.js';
-import { COPILOT_OTEL_CAPTURE_CONTENT_KEY, COPILOT_OTEL_CAPTURE_IDENTITY_KEY, COPILOT_OTEL_ENABLED_KEY, COPILOT_OTEL_ENDPOINT_KEY, COPILOT_OTEL_FILE_PATH_KEY, COPILOT_OTEL_HEADERS_KEY, COPILOT_OTEL_LOCK_CAPTURE_CONTENT_KEY, COPILOT_OTEL_PROTOCOL_KEY, COPILOT_OTEL_RESOURCE_ATTRIBUTES_KEY, COPILOT_OTEL_SERVICE_NAME_KEY, COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, managedSettingValue, thirdPartyAgentEnabledValue } from '../../policy/common/copilotManagedSettings.js';
+import { COPILOT_OTEL_CAPTURE_CONTENT_KEY, COPILOT_OTEL_CAPTURE_IDENTITY_KEY, COPILOT_OTEL_ENABLED_KEY, COPILOT_OTEL_ENDPOINT_KEY, COPILOT_OTEL_FILE_PATH_KEY, COPILOT_OTEL_HEADERS_KEY, COPILOT_OTEL_LOCK_CAPTURE_CONTENT_KEY, COPILOT_OTEL_PROTOCOL_KEY, COPILOT_OTEL_RESOURCE_ATTRIBUTES_KEY, COPILOT_OTEL_SERVICE_NAME_KEY, managedSettingValue, NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS, thirdPartyAgentEnabledValue } from '../../policy/common/copilotManagedSettings.js';
 import product from '../../product/common/product.js';
 import { Registry } from '../../registry/common/platform.js';
 import {
 	AgentHostAhpJsonlLoggingSettingId,
 	AgentHostAgentOrchestrationLimitsSettingId,
+	AgentHostSessionModelOptionsSettingId,
+	AgentHostHandoffsEnabledSettingId,
 	AgentHostAutoAttachPullRequestsSettingId,
+	AgentHostGitTurnCheckpointsSettingId,
 	AgentHostByokModelsEnabledSettingId,
 	CanvasesEnabledSettingId,
 	AgentHostGitHubMcpServerEnabledSettingId,
-	AgentHostComputerUseEnabledSettingId,
+	AgentHostBrowserUseEnabledSettingId,
 	AgentHostMcpToolRoutingEnabledSettingId,
 	AgentHostClaudeAgentEnabledSettingId,
 	AgentHostCodexAgentBinaryArgsSettingId,
@@ -27,6 +30,7 @@ import {
 	AgentHostMarkdownPlanRichLinksEnabledSettingId,
 	AgentHostOverlapProviderPreparationSettingId,
 	AgentHostPrewarmSessionsSettingId,
+	AgentHostResumeSessionsAfterRestartSettingId,
 	AgentHostOTelCaptureContentSettingId,
 	AgentHostOTelCaptureIdentitySettingId,
 	AgentHostOTelDbSpanExporterEnabledSettingId,
@@ -39,30 +43,43 @@ import {
 	AgentHostOTelServiceNameSettingId,
 	AgentHostSystemProxyEnabledSettingId,
 	AgentHostWorkspaceSnapshotEnabledSettingId,
+	AgentHostMcpSkillsEnabledSettingId,
 } from './agentService.js';
 import {
 	AgentHostAhpJsonlLoggingEnabledConfigKey,
 	AgentHostAgentOrchestrationLimitsConfigKey,
+	AgentHostSessionModelOptionsConfigKey,
+	AgentHostHandoffsEnabledConfigKey,
+	agentHostSessionModelOptionsValues,
 	AgentHostAutoAttachPullRequestsConfigKey,
+	AgentHostGitTurnCheckpointsConfigKey,
 	AgentHostByokModelsEnabledConfigKey,
 	AgentHostByokModelsEnabledDefault,
 	AgentHostCanvasesEnabledConfigKey,
 	AgentHostCodexEnabledConfigKey,
 	AgentHostGitHubMcpServerEnabledConfigKey,
-	AgentHostComputerUseEnabledConfigKey,
+	AgentHostBrowserUseEnabledConfigKey,
 	AgentHostMcpToolRoutingEnabledConfigKey,
 	AgentHostMarkdownPlanRichLinksEnabledConfigKey,
 	AgentHostOverlapProviderPreparationConfigKey,
 	AgentHostPrewarmSessionsConfigKey,
+	AgentHostResumeSessionsAfterRestartConfigKey,
+	AgentHostKeepAwakeConfigKey,
+	agentHostKeepAwakeConfiguration,
+	agentHostResumeSessionsConfiguration,
 	AgentHostSystemProxyEnabledConfigKey,
 	AgentHostWorkspaceSnapshotEnabledConfigKey,
+	AgentHostMcpSkillsEnabledConfigKey,
 } from './agentHostSchema.js';
 import { AgentMergeConfigKey, AgentMergeSettingId, AGENT_MERGE_SETTING_TAG } from './agentMerge.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from './agentHostChatProviders.js';
 import { artifactToolsConfigurationProperties } from './artifactToolsConfiguration.js';
+import { workPresentationConfigurationProperties } from './workPresentationConfiguration.js';
+import { computerUseConfigurationProperties } from './computerUseConfiguration.js';
 import { chatMoveConfigurationProperties } from './chatMoveConfiguration.js';
 import { titleGenerationConfigurationProperties } from './titleGenerationConfiguration.js';
 import { isAhpJsonlLoggingEnabled } from './ahpJsonlLogger.js';
+import { MODEL_ROUTER_DEFAULT_DECISION_MODEL, ModelRouterDecisionModelConfigKey, ModelRouterDecisionModelSettingId, ModelRouterEnabledConfigKey, ModelRouterEnabledSettingId } from './modelRouterConfig.js';
 
 // Settings consumed by the agent host starter (`electronAgentHostStarter.ts`
 // and `nodeAgentHostStarter.ts`) to populate the spawned agent host process's
@@ -224,15 +241,24 @@ configurationRegistry.registerConfiguration({
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
+			experiment: { mode: 'startup' },
 			agentHost: { key: ChatProvidersConfigKey.Enabled },
 		},
 		...chatMoveConfigurationProperties,
 		...titleGenerationConfigurationProperties,
+		'sessions.keepAwakeWhileWorking': {
+			...agentHostKeepAwakeConfiguration,
+			tags: ['preview'],
+			scope: ConfigurationScope.MACHINE,
+			description: nls.localize('sessions.keepAwakeWhileWorking', "Controls when each connected Agent Host keeps its machine from idle-sleeping while a chat is working, where supported. The hold is released shortly after work ends and does not require an open window. The display can turn off and explicit sleep is not inhibited."),
+			agentHost: { key: AgentHostKeepAwakeConfigKey },
+		},
 		...artifactToolsConfigurationProperties,
+		...workPresentationConfigurationProperties,
 		[CanvasesEnabledSettingId]: {
 			type: 'boolean',
-			markdownDescription: nls.localize('chat.canvases.enabled', "Controls whether Agent Host Copilot sessions can open Canvases with interactive content in the Agents Window and the Editor Window. Sessions on remote agent hosts also require `#{0}#`, so canvas pages load through the agent host's network. Newly created sessions pick up changes to this setting.", 'workbench.browser.enableRemoteProxy'),
-			default: false,
+			markdownDescription: nls.localize('chat.canvases.enabled', "Controls whether Agent Host Copilot sessions can open Canvases with interactive content in the Agents Window and the Editor Window. Sessions on remote agent hosts also require `#{0}#`, so canvas pages load through the agent host's network. Running sessions pick up changes to this setting when they next send a request or open a canvas.", 'workbench.browser.enableRemoteProxy'),
+			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['preview'],
 			experiment: { mode: 'auto' },
@@ -259,6 +285,15 @@ configurationRegistry.registerConfiguration({
 			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostAutoAttachPullRequestsConfigKey },
 		},
+		[AgentHostGitTurnCheckpointsSettingId]: {
+			type: 'boolean',
+			description: nls.localize('chat.agentHost.git.turnCheckpoints', "Controls whether the Agent Host captures git checkpoints when a session starts and at the start and end of each turn. Changes are computed from tracked file edits and do not use these checkpoints."),
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
+			agentHost: { key: AgentHostGitTurnCheckpointsConfigKey },
+		},
 		[AgentHostMarkdownPlanRichLinksEnabledSettingId]: {
 			type: 'boolean',
 			description: nls.localize('chat.agentHost.experimental.markdownPlanRichLinks', "When enabled, agents receive guidance for using rich links to issues, pull requests, commits, sessions, and chats, plus running task markers, when creating or editing Markdown plan documents."),
@@ -267,6 +302,22 @@ configurationRegistry.registerConfiguration({
 			tags: ['experimental', 'advanced'],
 			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostMarkdownPlanRichLinksEnabledConfigKey },
+		},
+		[ModelRouterEnabledSettingId]: {
+			type: 'boolean',
+			markdownDescription: nls.localize('chat.copilot.modelRouter.enabled', "When enabled, Copilot in Agent Host sessions offers each model router in `~/.agents/model-routers/` and `~/.copilot/model-routers/` as a model. A router picks a model for each turn from the routes you write. The routers on this machine are also registered with the remote agent hosts that VS Code connects to directly, such as over SSH, a tunnel, WSL or a dev container, so that sessions there offer them too. Every client connected to such a host can read the text of a registered router. Routers are not registered with a machine reached through GitHub Environments, which offers the routers in its own folders. The built-in `model-router` skill can write and check routers."),
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['preview', 'advanced', 'experimental'],
+			agentHost: { key: ModelRouterEnabledConfigKey },
+		},
+		[ModelRouterDecisionModelSettingId]: {
+			type: 'string',
+			markdownDescription: nls.localize('chat.copilot.modelRouter.decisionModel', "The id of the Copilot decision model that picks a model router's route for each turn, such as `{0}` or `{1}`. The model must be one your account can use; otherwise routers use their first route. Empty uses the default decision model. Requires `#{2}#`.", MODEL_ROUTER_DEFAULT_DECISION_MODEL, 'microsoft-decision-1-1', ModelRouterEnabledSettingId),
+			default: MODEL_ROUTER_DEFAULT_DECISION_MODEL,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['preview', 'advanced', 'experimental'],
+			agentHost: { key: ModelRouterDecisionModelConfigKey },
 		},
 		[AgentHostOverlapProviderPreparationSettingId]: {
 			type: 'boolean',
@@ -280,11 +331,27 @@ configurationRegistry.registerConfiguration({
 		[AgentHostPrewarmSessionsSettingId]: {
 			type: 'boolean',
 			description: nls.localize('chat.agentHost.experimental.prewarmSessions', "When enabled, new Agent Host Copilot chats start their runtime and MCP servers before the first message is sent, so connectors are ready sooner. Changes apply to new chats."),
-			default: false,
+			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
 			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostPrewarmSessionsConfigKey },
+		},
+		[AgentHostResumeSessionsAfterRestartSettingId]: {
+			...agentHostResumeSessionsConfiguration,
+			markdownDescription: nls.localize('chat.agentHost.resumeSessionsAfterRestart', "Controls when local Copilot sessions that are working as VS Code shuts down continue automatically once it has started again. VS Code doesn't ask for confirmation before such a shutdown while only these sessions are working. Sessions waiting for your input, such as a confirmation or an answer, don't continue."),
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			experiment: { mode: 'auto' },
+			agentHost: { key: AgentHostResumeSessionsAfterRestartConfigKey, scope: AgentHostConfigurationSyncScope.Local },
+		},
+		[AgentHostMcpSkillsEnabledSettingId]: {
+			type: 'boolean',
+			description: nls.localize('chat.agentHost.mcpSkills.enabled', "When enabled, Copilot agent sessions discover and use skills served by MCP servers. Changes apply to new sessions."),
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+			experiment: { mode: 'auto' },
+			agentHost: { key: AgentHostMcpSkillsEnabledConfigKey },
 		},
 		[AgentHostWorkspaceSnapshotEnabledSettingId]: {
 			type: 'boolean',
@@ -302,11 +369,35 @@ configurationRegistry.registerConfiguration({
 				nls.localize('chat.agentHost.agentOrchestrationLimits.on', "Enforce the limits."),
 				nls.localize('chat.agentHost.agentOrchestrationLimits.off', "Do not enforce the limits."),
 			],
-			description: nls.localize('chat.agentHost.agentOrchestrationLimits', "Controls per-session limits, over a sliding one-hour window, on sessions and chats created and messages sent, and the depth of recursive session spawning, by Agent Host session tools. Confirmation requirements and input validation are unchanged."),
+			description: nls.localize('chat.agentHost.agentOrchestrationLimits', "Controls per-session limits, over a sliding one-hour window, on sessions and chats created and messages sent, and the depth of recursive session spawning, by Agent Host session tools. When a session reaches its limit on sessions, chats, or messages, you're asked whether to allow more, except in Autopilot or with auto-reply on, where the tool is refused. Remote session messages have the same limit, counted separately in each Agents window. Confirmation requirements and input validation are unchanged."),
 			default: 'on',
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
 			agentHost: { key: AgentHostAgentOrchestrationLimitsConfigKey },
+		},
+		[AgentHostSessionModelOptionsSettingId]: {
+			type: 'string',
+			enum: [...agentHostSessionModelOptionsValues],
+			enumDescriptions: [
+				nls.localize('chat.agentHost.sessionModelOptions.off', "Agents choose only the model."),
+				nls.localize('chat.agentHost.sessionModelOptions.inline', "Agents can also choose the reasoning effort and context size. The session creation tool lists the available models and their options when an agent loads it through tool search."),
+				nls.localize('chat.agentHost.sessionModelOptions.tool', "Agents can also choose the reasoning effort and context size, and list the available models and their options with a separate tool."),
+			],
+			description: nls.localize('chat.agentHost.sessionModelOptions', "Controls whether Agent Host agents can choose the reasoning effort and context size of the model when they create a session or chat, and how they find the available models and options."),
+			default: 'off',
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
+			agentHost: { key: AgentHostSessionModelOptionsConfigKey },
+		},
+		[AgentHostHandoffsEnabledSettingId]: {
+			type: 'boolean',
+			description: nls.localize('chat.agentHost.handoffs.enabled', "Controls whether agents in Agent Host chats can offer handoffs that ask you to choose another agent and a follow-up prompt."),
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
+			agentHost: { key: AgentHostHandoffsEnabledConfigKey },
 		},
 		[AgentHostSystemProxyEnabledSettingId]: {
 			type: 'boolean',
@@ -324,18 +415,19 @@ configurationRegistry.registerConfiguration({
 			experiment: { mode: 'startup' },
 			agentHost: { key: AgentHostGitHubMcpServerEnabledConfigKey },
 		},
-		[AgentHostComputerUseEnabledSettingId]: {
+		...computerUseConfigurationProperties,
+		[AgentHostBrowserUseEnabledSettingId]: {
 			type: 'boolean',
-			markdownDescription: nls.localize('chat.agentHost.computerUse.enabled', "When enabled, local Copilot agent sessions on macOS and Windows offer GitHub's Computer Use plugin, which can operate desktop applications. The plugin is downloaded on first use. Turn it on with `/computer on` in a Copilot chat, or when the agent asks. Each application still requires your approval. Changes take effect after a restart."),
+			markdownDescription: nls.localize('chat.agentHost.browserUse.enabled', "When enabled, local Copilot agent sessions offer GitHub's Browser Use plugin, which can operate pages in Google Chrome or Microsoft Edge through the [GitHub Copilot browser extension](https://chromewebstore.google.com/detail/github-copilot/hblomdgalaelcilcdepgohfcogjiijhe). Turn it on with `/plugin enable browser-use` in a Copilot chat, then run `/browser-use:doctor` to check your setup. Requires Node.js 22 or later on your `PATH`. Changes take effect after a restart."),
 			default: false,
-			tags: ['experimental', 'advanced'],
+			tags: ['preview', 'advanced'],
 			experiment: { mode: 'startup' },
-			agentHost: { key: AgentHostComputerUseEnabledConfigKey, scope: AgentHostConfigurationSyncScope.Local },
+			agentHost: { key: AgentHostBrowserUseEnabledConfigKey, scope: AgentHostConfigurationSyncScope.Local },
 		},
 		[AgentHostMcpToolRoutingEnabledSettingId]: {
 			type: 'boolean',
 			description: nls.localize('chat.agentHost.experimental.mcpToolRouting', "When enabled and tool search is available, agent-host sessions offer routing tools for configured MCP servers and Connectors, using server names and cached MCP tool metadata to discover relevant servers. Selecting a routing tool can request authentication and waits for the server's current tools. Connector-owned servers do not show proactive sign-in hints when this setting is enabled. Other servers without routing tools retain proactive sign-in hints. Newly created sessions pick up changes to this setting."),
-			default: false,
+			default: true,
 			tags: ['experimental', 'advanced'],
 			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostMcpToolRoutingEnabledConfigKey },
@@ -344,16 +436,13 @@ configurationRegistry.registerConfiguration({
 			type: 'boolean',
 			description: nls.localize('chat.agentHost.claudeAgent.enabled', "When enabled, the agent host registers the Claude provider, subject to the Claude SDK being reachable. The agent host process must be restarted for changes to take effect."),
 			default: true,
-			tags: ['experimental', 'advanced'],
 			// Owns the policy so the account-side preview-features flag can disable Claude across all surfaces.
 			policy: {
 				name: 'Claude3PIntegration',
 				category: PolicyCategory.InteractiveSession,
 				minimumVersion: '1.113',
-				value: thirdPartyAgentEnabledValue,
-				managedSettings: {
-					[COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY]: { type: 'boolean' },
-				},
+				value: thirdPartyAgentEnabledValue('claude'),
+				managedSettings: NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS,
 				localization: {
 					description: {
 						key: 'chat.agentHost.claudeAgent.enabled.policy',
@@ -373,8 +462,7 @@ configurationRegistry.registerConfiguration({
 		[AgentHostCodexAgentEnabledSettingId]: {
 			type: 'boolean',
 			description: nls.localize('chat.agentHost.codexAgent.enabled', "When enabled, the agent host registers the Codex provider (subject to the Codex SDK being reachable). Enabling takes effect without restarting the agent host."),
-			default: product.quality !== 'stable',
-			tags: ['experimental'],
+			default: true,
 			// Allow the default to be overridden by an experiment. Uses `startup`
 			// to match the sibling agent-host provider settings.
 			experiment: { mode: 'startup' },
@@ -387,10 +475,8 @@ configurationRegistry.registerConfiguration({
 				name: 'Codex3PIntegration',
 				category: PolicyCategory.InteractiveSession,
 				minimumVersion: '1.126',
-				value: thirdPartyAgentEnabledValue,
-				managedSettings: {
-					[COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY]: { type: 'boolean' },
-				},
+				value: thirdPartyAgentEnabledValue('codex'),
+				managedSettings: NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS,
 				localization: {
 					description: {
 						key: 'chat.agentHost.codexAgent.enabled.policy',

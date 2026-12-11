@@ -10,7 +10,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { createInMemoryFileService } from '../../../../../platform/files/test/common/inMemoryFileService.js';
 import { getGitHubRepositoryFromRemoteUrl } from '../../../../../workbench/contrib/git/common/utils.js';
-import { parseGitHubRepositoryFromGitConfig, resolveGitHubRepositoryFromGitConfig, resolveGitRepositoryFromGitConfig } from '../../../../services/sessions/browser/gitHubRepositoryResolver.js';
+import { parseGitHubRepositoryFromGitConfig, resolveGitHubRepositoryFromGitConfig, resolveGitRepositoryFromGitConfig } from '../../../../../workbench/contrib/sessions/browser/gitHubRepositoryResolver.js';
 
 const ROOT = URI.from({ scheme: 'vscode-tests', path: '/workspace' });
 
@@ -56,12 +56,18 @@ suite('GitHubRepositoryResolver', () => {
 	});
 
 	test('resolves the configured GitHub Enterprise origin from git config', () => {
-		assert.deepStrictEqual(parseGitHubRepositoryFromGitConfig(`
-			[remote "origin"]
-				url = https://ghe.example.com/owner/project.git
-		`, ['ghe.example.com']), {
-			owner: 'owner',
-			repo: 'project',
+		assert.deepStrictEqual({
+			standard: parseGitHubRepositoryFromGitConfig(`
+				[remote "origin"]
+					url = https://ghe.example.com/owner/project.git
+			`, ['ghe.example.com']),
+			noSpaceBeforeQuotedName: parseGitHubRepositoryFromGitConfig(`
+				[ remote"origin"]
+					url = https://ghe.example.com/owner/project.git
+			`, ['ghe.example.com']),
+		}, {
+			standard: { owner: 'owner', repo: 'project' },
+			noSpaceBeforeQuotedName: { owner: 'owner', repo: 'project' },
 		});
 	});
 

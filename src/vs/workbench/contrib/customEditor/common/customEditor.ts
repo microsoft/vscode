@@ -8,6 +8,7 @@ import { Event } from '../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../base/common/htmlContent.js';
 import { IDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
+import { SymbolKind } from '../../../../editor/common/languages.js';
 import * as nls from '../../../../nls.js';
 import { FileFilter } from '../../../../platform/dialogs/common/dialogs.js';
 import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
@@ -95,6 +96,16 @@ export interface ICustomEditorModel extends IDisposable {
 	saveCustomEditorAs(resource: URI, targetResource: URI, currentOptions?: ISaveOptions): Promise<boolean>;
 }
 
+/** A symbol in the outline that an extension provides for a custom editor. */
+export interface ICustomEditorOutlineSymbol {
+	/** The position of the symbol in document order, in its version of the outline. */
+	readonly id: number;
+	readonly name: string;
+	readonly detail?: string;
+	readonly kind: SymbolKind;
+	readonly children?: readonly ICustomEditorOutlineSymbol[];
+}
+
 export const enum CustomEditorPriority {
 	default = 'default',
 	builtin = 'builtin',
@@ -119,6 +130,14 @@ export interface CustomEditorDescriptor {
 	readonly providerDisplayName: string;
 	readonly priority: CustomEditorPriorityInfo;
 	readonly selector: readonly CustomEditorSelector[];
+	/** Serialized context key expression under which the editor is available. */
+	readonly when?: string;
+	/** Maximum size in bytes of resources the editor is used for automatically. */
+	readonly maxFileSize?: number;
+	/**
+	 * Markdown of the accessibility help of the custom editor.
+	 */
+	readonly accessibilityHelpContent?: string;
 }
 
 export class CustomEditorInfo implements CustomEditorDescriptor {
@@ -128,6 +147,9 @@ export class CustomEditorInfo implements CustomEditorDescriptor {
 	public readonly providerDisplayName: string;
 	public readonly priority: CustomEditorPriorityInfo;
 	public readonly selector: readonly CustomEditorSelector[];
+	public readonly when: string | undefined;
+	public readonly maxFileSize: number | undefined;
+	public readonly accessibilityHelpContent: string | undefined;
 
 	constructor(descriptor: CustomEditorDescriptor) {
 		this.id = descriptor.id;
@@ -135,6 +157,9 @@ export class CustomEditorInfo implements CustomEditorDescriptor {
 		this.providerDisplayName = descriptor.providerDisplayName;
 		this.priority = descriptor.priority;
 		this.selector = descriptor.selector;
+		this.when = descriptor.when;
+		this.maxFileSize = descriptor.maxFileSize;
+		this.accessibilityHelpContent = descriptor.accessibilityHelpContent;
 	}
 
 	matches(resource: URI): boolean {

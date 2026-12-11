@@ -7,11 +7,17 @@ import * as dom from '../../../../../../base/browser/dom.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
+import { TIP_CATALOG } from '../../chatTipCatalog.js';
 import { IChatTipService } from '../../chatTipService.js';
 import { ChatContentMarkdownRenderer } from '../chatContentMarkdownRenderer.js';
 import { ChatTipContentPart } from '../chatContentParts/chatTipContentPart.js';
 import { ChatInputNoticeHost, ChatInputNoticeLane } from './chatInputNoticeHost.js';
 import { ChatInputStackSlot, setChatInputStackSlot } from './chatInputStack.js';
+
+const tipConfigurationContextKeys = new Set(TIP_CATALOG.flatMap(tip => tip.when?.keys().filter(key => key.startsWith('config.')) ?? []));
+/** Keys a tip's eligibility reads that change while its chat stays the same, such as when Computer Use is turned on elsewhere. */
+const tipStateContextKeys = new Set([ChatContextKeys.computerUseAvailability.key]);
 
 export interface IChatInputTipPresenterOptions {
 	/** The element the tip is rendered into. Hidden while no tip is showing. */
@@ -53,12 +59,31 @@ export class ChatInputTipPresenter extends Disposable {
 		// Takes the tip out of the container even if the notice host is already
 		// gone, so disposal never depends on a stand-down that will not arrive.
 		this._register(toDisposable(() => this._clearContent()));
-		this._register(this._chatTipService.onDidChangeTip(() => {
-			this._clearContent();
-			this.update();
+		this._register(this._chatTipService.onDidChangeTip(() => this._refreshTip()));
+		this._register(this._contextKeyService.onDidChangeContext(e => {
+			if (e.affectsSome(tipConfigurationContextKeys)) {
+				this._refreshTip();
+			} else if (e.affectsSome(tipStateContextKeys)) {
+				this._refreshTip({ keepUnchangedTip: true });
+			}
 		}));
 
 		this.update();
+	}
+
+	private _refreshTip(options?: { readonly keepUnchangedTip?: boolean }): void {
+		const hadFocus = this._partRef?.hasFocus() ?? false;
+		if (!options?.keepUnchangedTip) {
+			this._clearContent();
+		}
+		this.update();
+		if (hadFocus) {
+			if (this._partRef) {
+				this._partRef.focus();
+			} else {
+				this._options.focusInput();
+			}
+		}
 	}
 
 	/**

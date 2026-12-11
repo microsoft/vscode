@@ -14,9 +14,18 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
-import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
+import { AUTOMATIONS_MODAL_SETTING, AutomationsEditorInput } from '../../browser/automationsEditorInput.js';
+import '../../../sessions/browser/views/sessionsViewActions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationDefaults, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { ConfigurationService } from '../../../../../platform/configuration/common/configurationService.js';
+import { AgentHostConfigurationSyncTarget, getAgentHostConfigurationSyncEntries, resolveAgentHostConfigurationSyncValue } from '../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
+import { createInMemoryFileService } from '../../../../../platform/files/test/common/inMemoryFileService.js';
+import { NullPolicyService } from '../../../../../platform/policy/common/policy.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -25,18 +34,21 @@ import { ILogService, NullLogService } from '../../../../../platform/log/common/
 import { INotificationHandle, INotificationService, IPromptChoice, Severity } from '../../../../../platform/notification/common/notification.js';
 import { IQuickInputHideEvent, IQuickInputService, IQuickPick, IQuickPickDidAcceptEvent, IQuickPickItem, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { IAutomationDescriptor, IAutomationRun } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { IAutomationRunDispatch, IAutomationRunner } from '../../../../../workbench/contrib/chat/common/automations/automationRunner.js';
 import { AutomationCatalogueState, IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { ChatAutomationsEnabledContext, CHAT_AUTOMATIONS_ENABLED_SETTING, CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
-import { ISessionsProvidersService } from '../../../../services/sessions/browser/sessionsProvidersService.js';
-import { ICustomViewService } from '../../../../services/customView/browser/customViewService.js';
-import { IOpenSessionOptions, ISessionsService } from '../../../../services/sessions/browser/sessionsService.js';
-import { ISessionsProvider } from '../../../../services/sessions/common/sessionsProvider.js';
-import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../sessions/browser/automationsConstants.js';
+import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
+import { IOpenSessionOptions, ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
 
 import '../../browser/automations.contribution.js';
+import '../../browser/automations.desktop.contribution.js';
 
 const configurationRegistry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
 const automationEnabledProperty = configurationRegistry.getConfigurationProperties()[CHAT_AUTOMATIONS_ENABLED_SETTING];
@@ -66,6 +78,45 @@ suite('Automations Contribution', () => {
 			{ id: 'chat.automations.cloud.enabled', default: true, scope: ConfigurationScope.MACHINE, tags: ['preview', 'onExP'], experiment: { mode: 'auto' } });
 	});
 
+	test('GitHub environment Automation opt-in defaults off with automatic config treatment and mirrors only to the local host', () => {
+		const property = configurationRegistry.getConfigurationProperties()['chat.automations.githubEnvironments.enabled'];
+		assert.deepStrictEqual(property && { default: property.default, scope: property.scope, tags: property.tags, experiment: property.experiment, agentHost: property.agentHost },
+			{ default: false, scope: ConfigurationScope.MACHINE, tags: ['experimental', 'onExP'], experiment: { mode: 'auto' }, agentHost: { key: 'githubEnvironmentAutomationsEnabled', scope: AgentHostConfigurationSyncScope.Local } });
+	});
+
+	test('only an explicit choice opts a sharing host into GitHub environment Automations; an experiment treatment does not', async () => {
+		const setting = 'chat.automations.githubEnvironments.enabled';
+		const entry = getAgentHostConfigurationSyncEntries(AgentHostConfigurationSyncTarget.Local).find(candidate => candidate.settingId === setting);
+		assert.ok(entry);
+		const fileService = createInMemoryFileService(store);
+		const settingsResource = URI.from({ scheme: Schemas.inMemory, path: '/settings.json' });
+		const resolve = async (settings: Record<string, unknown>) => {
+			await fileService.writeFile(settingsResource, VSBuffer.fromString(JSON.stringify(settings)));
+			const configurationService = store.add(new ConfigurationService(settingsResource, fileService, new NullPolicyService(), new NullLogService()));
+			await configurationService.initialize();
+			return { setting: configurationService.getValue(setting), host: resolveAgentHostConfigurationSyncValue(configurationService, entry) };
+		};
+		const noTreatment = await resolve({});
+		// Experiment treatments are registered as defaults with this source; see ConfigurationService#processExperimentalSettings.
+		const treatment: IConfigurationDefaults = { overrides: { [setting]: true }, source: 'experiments' };
+		configurationRegistry.registerDefaultConfigurations([treatment]);
+		try {
+			assert.deepStrictEqual({
+				noTreatment,
+				treatmentOnly: await resolve({}),
+				explicitOff: await resolve({ [setting]: false }),
+				explicitOn: await resolve({ [setting]: true }),
+			}, {
+				noTreatment: { setting: false, host: false },
+				treatmentOnly: { setting: true, host: false },
+				explicitOff: { setting: false, host: false },
+				explicitOn: { setting: true, host: true },
+			});
+		} finally {
+			configurationRegistry.deregisterDefaultConfigurations([treatment]);
+		}
+	});
+
 	suite('Run Automation', () => {
 		const commandId = 'workbench.action.chat.runAutomation';
 		const automation: IAutomationDescriptor = {
@@ -87,9 +138,9 @@ suite('Automations Contribution', () => {
 			startedAt: '2026-01-01T00:00:00.000Z',
 		};
 
-		function setup(automations: readonly IAutomationDescriptor[] = [automation]) {
+		function setup(automations: readonly IAutomationDescriptor[] = [automation], modal?: boolean) {
 			const instantiationService = store.add(new TestInstantiationService());
-			const configurationService = new TestConfigurationService({ [CHAT_AUTOMATIONS_ENABLED_SETTING]: true });
+			const configurationService = new TestConfigurationService({ [CHAT_AUTOMATIONS_ENABLED_SETTING]: true, [AUTOMATIONS_MODAL_SETTING]: modal });
 			const catalogue = observableValue<readonly IAutomationDescriptor[]>('automations', automations);
 			const catalogueState = observableValue<AutomationCatalogueState>('catalogueState', 'ready');
 			const runnable = new Set(automations.map(item => item.id));
@@ -105,6 +156,7 @@ suite('Automations Contribution', () => {
 				pickerDisposed: false,
 				openedSessions: [] as { resource: URI; options: IOpenSessionOptions | undefined }[],
 				openedViews: [] as string[],
+				openedModals: 0,
 				openSession: async () => { },
 				select: (items: IQuickPickItem[]): IQuickPickItem | undefined => items[0],
 				refreshCalls: 0,
@@ -204,7 +256,20 @@ suite('Automations Contribution', () => {
 			}));
 			instantiationService.stub(ICustomViewService, upcastPartial<ICustomViewService>({
 				showCustomView: id => { state.openedViews.push(id); },
+				hideCustomView: () => { },
 			}));
+			instantiationService.stub(ITelemetryService, NullTelemetryService);
+			instantiationService.stub(ICommandService, {
+				executeCommand: async (id, ...args) => { await instantiationService.invokeFunction(CommandsRegistry.getCommand(id)!.handler, ...args); return undefined; },
+			});
+			instantiationService.stub(IEditorService, {
+				openEditor: async input => {
+					assert.ok(input instanceof AutomationsEditorInput);
+					store.add(input);
+					state.openedModals++;
+					return undefined;
+				},
+			});
 			const run = () => instantiationService.invokeFunction(CommandsRegistry.getCommand(commandId)!.handler);
 			const accept = (item: IQuickPickItem) => {
 				picker.selectedItems = [item];
@@ -370,16 +435,26 @@ suite('Automations Contribution', () => {
 			});
 		}
 
-		test('opens Automations when an accepted request has no correlated run', async () => {
-			const { state, run } = setup();
-			await run();
-			await state.choices[0].run();
-			assert.deepStrictEqual({
-				labels: state.choices.map(choice => choice.label),
-				sessions: state.openedSessions,
-				views: state.openedViews,
-			}, { labels: ['Show Automations'], sessions: [], views: [AUTOMATIONS_CUSTOM_VIEW_ID] });
-		});
+		for (const kind of ['accepted', 'queued'] as const) {
+			test(`opens Automations for ${kind} requests without owning a session`, async () => {
+				const { state, run } = setup();
+				state.dispatch = kind === 'queued' ? { kind, run: { ...automationRun, status: 'completed', sessionResource: undefined } } : { kind };
+				await run();
+				await state.choices[0].run();
+				assert.deepStrictEqual({
+					labels: state.choices.map(choice => choice.label),
+					sessions: state.openedSessions,
+					views: state.openedViews,
+				}, { labels: ['Show Automations'], sessions: [], views: [AUTOMATIONS_CUSTOM_VIEW_ID] });
+			});
+			test(`opens the modal for ${kind} requests when opted in`, async () => {
+				const { state, run } = setup([automation], true);
+				state.dispatch = kind === 'queued' ? { kind, run: { ...automationRun, status: 'completed', sessionResource: undefined } } : { kind };
+				await run();
+				await state.choices[0].run();
+				assert.deepStrictEqual({ modals: state.openedModals, views: state.openedViews, sessions: state.openedSessions }, { modals: 1, views: [], sessions: [] });
+			});
+		}
 
 		test('dismisses the notification after exactly ten seconds', async () => {
 			const clock = useFakeTimers();

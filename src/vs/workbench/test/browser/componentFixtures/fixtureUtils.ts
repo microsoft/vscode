@@ -5,7 +5,11 @@
 
 // This should be the only place that is allowed to import from @vscode/component-explorer
 // eslint-disable-next-line local/code-import-patterns
-import { defineFixture, defineFixtureGroup, defineFixtureVariants, FixtureInputControlOptions } from '@vscode/component-explorer';
+import { defineFixture, defineFixtureGroup, defineFixtureVariants, defineFlow, FixtureInputControlOptions, FlowExport } from '@vscode/component-explorer';
+
+export { defineFlow };
+// eslint-disable-next-line local/code-import-patterns
+export type { DefineFlowOptions, FlowEdge, FlowExport, FlowNode, FlowNodeInfo, FlowNodeRender } from '@vscode/component-explorer';
 // eslint-disable-next-line local/code-import-patterns, local/code-amd-node-module
 import { z } from 'zod';
 import { DisposableStore, DisposableTracker, IDisposable, IReference, MutableDisposable, setDisposableTracker, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -65,7 +69,10 @@ import { IAccessibilityService } from '../../../../platform/accessibility/common
 import { TestAccessibilityService } from '../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { IActionViewItemService, NullActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { IChatPhoneInputPresenter } from '../../../contrib/chat/browser/widget/input/chatPhoneInputPresenter.js';
+import { AgentHostModelRouterStatusService, IAgentHostModelRouterStatusService } from '../../../contrib/chat/browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
+import { AgentHostModelSourceStatusService, IAgentHostModelSourceStatusService } from '../../../contrib/chat/browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { IChatPasteTargetService } from '../../../contrib/chat/browser/chat.js';
+import { IChatWindowService } from '../../../contrib/chatWindow/browser/chatWindow.js';
 import { ChatPasteTargetService } from '../../../contrib/chat/browser/attachments/chatPasteTargetService.js';
 import { IMenuService } from '../../../../platform/actions/common/actions.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
@@ -97,26 +104,26 @@ import { NullTelemetryServiceShape } from '../../../../platform/telemetry/common
 import { TestThemeService } from '../../../../platform/theme/test/common/testThemeService.js';
 import { IUndoRedoService } from '../../../../platform/undoRedo/common/undoRedo.js';
 import { UndoRedoService } from '../../../../platform/undoRedo/common/undoRedoService.js';
-import { IUserDataProfile } from '../../../../platform/userDataProfile/common/userDataProfile.js';
+import { IUserDataProfile, toUserDataProfile } from '../../../../platform/userDataProfile/common/userDataProfile.js';
+import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
 import { IUserInteractionService } from '../../../../platform/userInteraction/browser/userInteractionService.js';
 import { IActionWidgetService } from '../../../../platform/actionWidget/browser/actionWidget.js';
 import { IAnyWorkspaceIdentifier, IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
-import { TestContextService } from '../../common/workbenchTestServices.js';
+import { IActivityService } from '../../../services/activity/common/activity.js';
+import { TestActivityService, TestContextService } from '../../common/workbenchTestServices.js';
 import { TestMenuService } from '../workbenchTestServices.js';
 import { IAccessibilitySignalService } from '../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { InMemoryTextModelService } from '../../../../editor/common/services/inMemoryTextModelService.js';
-// eslint-disable-next-line local/code-import-patterns
-import { AGENT_FEEDBACK_NEW_SESSION_RESOURCE, IAgentFeedbackService } from '../../../../sessions/contrib/agentFeedback/browser/agentFeedbackService.js';
+import { AGENT_FEEDBACK_NEW_SESSION_RESOURCE, IAgentFeedbackService } from '../../../contrib/sessions/browser/agentFeedback.js';
 import { IChatEditingService } from '../../../contrib/chat/common/editing/chatEditingService.js';
-// eslint-disable-next-line local/code-import-patterns
-import { ISessionsManagementService } from '../../../../sessions/services/sessions/common/sessionsManagement.js';
-// eslint-disable-next-line local/code-import-patterns
-import { ISessionsService } from '../../../../sessions/services/sessions/browser/sessionsService.js';
-// eslint-disable-next-line local/code-import-patterns
-import { ISessionChangesStatsCache, SessionChangesStatsCache } from '../../../../sessions/services/sessions/common/sessionChangesStatsCache.js';
-// eslint-disable-next-line local/code-import-patterns
-import { ICodeReviewService, PRReviewStateKind } from '../../../../sessions/contrib/codeReview/browser/codeReviewService.js';
+import { ISessionsManagementService } from '../../../contrib/sessions/common/sessionsManagement.js';
+import { ISessionsService } from '../../../contrib/sessions/browser/sessionsService.js';
+import { ISessionsHostLayoutService } from '../../../services/sessions/browser/sessionsHostLayoutService.js';
+import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
+import { SessionHost, SessionHostKind } from '../../../services/sessions/browser/sessionHost.js';
+import { ISessionChangesStatsCache, SessionChangesStatsCache } from '../../../services/sessions/common/sessionChangesStatsCache.js';
+import { ICodeReviewService, PRReviewStateKind } from '../../../contrib/sessions/browser/codeReviewService.js';
 import { constObservable } from '../../../../base/common/observable.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
 
@@ -170,6 +177,23 @@ sourceMapSupport.install({
 		return null;
 	},
 });
+
+// Parsing a source map sorts with Math.random, millions of times for a large bundle. Format stacks
+// with the native generator, so that a fixture's seeded Math.random (pushRandomOverwrite) yields
+// the same values whether or not an earlier fixture on the page has already parsed the map.
+const nativeRandom = Math.random;
+const sourceMappedPrepareStackTrace = Error.prepareStackTrace;
+if (sourceMappedPrepareStackTrace) {
+	Error.prepareStackTrace = (error, stackTraces) => {
+		const random = Math.random;
+		Math.random = nativeRandom;
+		try {
+			return sourceMappedPrepareStackTrace(error, stackTraces);
+		} finally {
+			Math.random = random;
+		}
+	};
+}
 
 /**
  * A storage service that never stores anything and always returns the default/fallback value.
@@ -288,19 +312,21 @@ import monokai from '../../../../../../extensions/theme-monokai/themes/monokai-c
 import quietlight from '../../../../../../extensions/theme-quietlight/themes/quietlight-color-theme.json' with { type: 'json' };
 import solarized_dark from '../../../../../../extensions/theme-solarized-dark/themes/solarized-dark-color-theme.json' with { type: 'json' };
 import solarized_light from '../../../../../../extensions/theme-solarized-light/themes/solarized-light-color-theme.json' with { type: 'json' };
+import { mainWindow } from '../../../../base/browser/window.js';
 /* eslint-enable local/code-import-patterns */
 
 function toThemeJsonText(theme: string | object): string {
 	return typeof theme === 'string' ? theme : JSON.stringify(theme);
 }
 
-export type ComponentFixtureFileIconTheme = 'none' | 'vs-seti' | 'vs-minimal' | 'vscode-modern-icons';
+export type ComponentFixtureFileIconTheme = 'none' | 'vs-seti' | 'vs-minimal' | 'vscode-modern-icons' | 'vscode-modern-color-icons';
 type BuiltInComponentFixtureFileIconTheme = Exclude<ComponentFixtureFileIconTheme, 'none'>;
 
 const fileIconThemeResources = {
 	'vs-seti': URI.parse(new URL('./extensions/theme-seti/icons/vs-seti-icon-theme.json', document.baseURI).href),
 	'vs-minimal': URI.parse(new URL('./extensions/theme-defaults/fileicons/vs_minimal-icon-theme.json', document.baseURI).href),
 	'vscode-modern-icons': URI.parse(new URL('./extensions/theme-modern-icons/fileicons/vscode-modern-icons-icon-theme.json', document.baseURI).href),
+	'vscode-modern-color-icons': URI.parse(new URL('./extensions/theme-modern-icons/fileicons/vscode-modern-color-icons-icon-theme.json', document.baseURI).href),
 } satisfies Record<BuiltInComponentFixtureFileIconTheme, URI>;
 const fileIconThemeResourceUrls = new Set(Object.values(fileIconThemeResources).map(resource => resource.toString(true)));
 
@@ -374,6 +400,7 @@ const fileIconThemes = {
 	'vs-seti': createBuiltInFileIconTheme('vs-seti', 'vscode-theme-seti'),
 	'vs-minimal': createBuiltInFileIconTheme('vs-minimal', 'theme-defaults'),
 	'vscode-modern-icons': createBuiltInFileIconTheme('vscode-modern-icons', 'vscode-modern-icons'),
+	'vscode-modern-color-icons': createBuiltInFileIconTheme('vscode-modern-color-icons', 'vscode-modern-icons'),
 } satisfies Record<ComponentFixtureFileIconTheme, FileIconThemeData>;
 const defaultFileIconTheme = fileIconThemes['vs-seti'];
 
@@ -456,6 +483,7 @@ export async function setupTheme(
 	fileIconThemeScope.classList.toggle('component-fixture-file-icon-theme-vs-seti', fileIconThemeId === 'vs-seti');
 	fileIconThemeScope.classList.toggle('component-fixture-file-icon-theme-vs-minimal', fileIconThemeId === 'vs-minimal');
 	fileIconThemeScope.classList.toggle('component-fixture-file-icon-theme-vscode-modern-icons', fileIconThemeId === 'vscode-modern-icons');
+	fileIconThemeScope.classList.toggle('component-fixture-file-icon-theme-vscode-modern-color-icons', fileIconThemeId === 'vscode-modern-color-icons');
 	if (fileIconThemeClassName) {
 		container.classList.add('file-icons-enabled');
 	}
@@ -735,6 +763,8 @@ export function createEditorServices(disposables: DisposableStore, options?: Cre
 		refresh: async () => null,
 		signIn: async () => null,
 		signOut: async () => { },
+		rememberMicrosoftAccount: async () => { },
+		forgetMicrosoftAccount: async () => { },
 	});
 
 	const overrideFocus = disposables instanceof FixtureDisposableStore ? disposables.overrideFocus : true;
@@ -819,7 +849,14 @@ export function createEditorServices(disposables: DisposableStore, options?: Cre
 
 	definePartialInstance(ISessionsService, {
 		_serviceBrand: undefined,
-		activeSession: constObservable(undefined),
+		// The main window's host, which shows no session.
+		gridHost: new SessionHost({
+			kind: SessionHostKind.MainWindow,
+			parent: undefined,
+			session: constObservable(undefined), chat: constObservable(undefined),
+			contextKeyService: () => { throw new Error('The fixture grid host binds no context keys'); },
+			windowId: constObservable(mainWindow.vscodeWindowId),
+		}),
 	});
 
 	// The real cache: it only reads and writes the (null) storage service, and
@@ -855,6 +892,17 @@ export function createEditorServices(disposables: DisposableStore, options?: Cre
 		},
 	});
 
+	// The Agents workbench is its own session host layout, with itself as the docked side pane. Unless a fixture defines
+	// one, resolve the host layout to the fixture's workbench layout service the same way, when it is first used.
+	if (!services.has(ISessionsHostLayoutService)) {
+		services.set(ISessionsHostLayoutService, new Proxy({}, {
+			get: (_target, property) => {
+				const layout = instantiationService.get(IWorkbenchLayoutService);
+				return property === 'sidePane' ? layout : Reflect.get(layout, property);
+			}
+		}) as ISessionsHostLayoutService);
+	}
+
 	// Pass `_properDispose: true` so the underlying `InstantiationService`'s
 	// dispose runs, which disposes services it instantiated lazily from
 	// `SyncDescriptor`s (e.g. MenuService, ContextKeyService). Without this,
@@ -884,6 +932,8 @@ export function createEditorServices(disposables: DisposableStore, options?: Cre
  */
 export function registerWorkbenchServices(registration: ServiceRegistration): void {
 	registration.defineInstance(IManagedSettingsService, new NullManagedSettingsService());
+	registration.define(IAgentHostModelSourceStatusService, AgentHostModelSourceStatusService);
+	registration.define(IAgentHostModelRouterStatusService, AgentHostModelRouterStatusService);
 	const accountPolicyGateService = {
 		_serviceBrand: undefined,
 		gateInfo: { state: AccountPolicyGateState.Inactive },
@@ -891,6 +941,9 @@ export function registerWorkbenchServices(registration: ServiceRegistration): vo
 		async whenInitialized(): Promise<void> { },
 	};
 	registration.defineInstance(IAccountPolicyGateService, accountPolicyGateService);
+	// No chat windows: the command center's session widget asks for one only as the user picks a session
+	registration.definePartialInstance(IChatWindowService, { getWindow: () => undefined });
+	registration.definePartialInstance(IUserDataProfileService, { currentProfile: toUserDataProfile('default', 'Default', URI.file('/fixture/profile'), URI.file('/fixture/cache')), onDidChangeCurrentProfile: Event.None });
 	registration.defineInstance(IContextMenuService, {
 		showContextMenu: () => { },
 		onDidShowContextMenu: () => ({ dispose: () => { } }),
@@ -911,6 +964,8 @@ export function registerWorkbenchServices(registration: ServiceRegistration): vo
 		getUriLabel: (uri: URI) => uri.path,
 		getUriBasenameLabel: (uri: URI) => uri.path.split('/').pop() ?? '',
 		getWorkspaceLabel: () => '',
+		getFolderLocationLabel: () => undefined,
+		registerWorkspaceLabelDecorator: () => ({ dispose: () => { } }),
 		getHostLabel: () => '',
 		getSeparator: () => '/',
 		registerFormatter: () => ({ dispose: () => { } }),
@@ -926,6 +981,8 @@ export function registerWorkbenchServices(registration: ServiceRegistration): vo
 	registration.define(IWorkspaceContextService, TestContextService);
 	registration.define(IMenuService, TestMenuService);
 	registration.define(IActionViewItemService, NullActionViewItemService);
+	// View panes render their title badge from the activity service; fixtures show none
+	registration.defineInstance(IActivityService, new TestActivityService());
 
 	// No-op phone presenter so chat-input fixtures don't crash on
 	// `chatPhoneInputPresenter.enabled.get()`. The real impl is in
@@ -941,13 +998,13 @@ export function registerWorkbenchServices(registration: ServiceRegistration): vo
 		setImpl: () => ({ dispose: () => { } }),
 	});
 
-	// Workspace trust stubs so chat-input fixtures can instantiate the model
-	// picker (ModelPickerWidget reads workspace trust to detect Restricted Mode).
-	// Reports the workspace as trusted so the picker renders normally.
+	// Chat-input fixtures use trusted workspace and folder state.
 	registration.defineInstance(IWorkspaceTrustManagementService, new class extends mock<IWorkspaceTrustManagementService>() {
 		override onDidChangeTrust = Event.None;
+		override onDidChangeTrustedFolders = Event.None;
 		override readonly workspaceTrustInitialized = Promise.resolve();
 		override isWorkspaceTrusted() { return true; }
+		override async getUriTrustInfo(uri: URI) { return { uri, trusted: true }; }
 	}());
 	registration.defineInstance(IWorkspaceTrustRequestService, new class extends mock<IWorkspaceTrustRequestService>() {
 		override async requestWorkspaceTrust() { return true; }
@@ -1193,12 +1250,13 @@ export function defineComponentFixture(options: ComponentFixtureOptions): Themed
 				context.addDisposable(disableScrollbarRevealOnScroll());
 			}
 
-			// Do not enable virtual time in explorer ui, as multiple fixtures are rendered in parallel.
-			const virtualTimeEnabled = (options.virtualTime?.enabled ?? true) && context.host.kind !== 'explorer-ui';
+			// Do not enable virtual time in explorer ui or flow boards, as multiple fixtures are rendered in parallel.
+			const inParallelHost = context.host.kind === 'explorer-ui' || Boolean(container.closest('.ce-flow'));
+			const virtualTimeEnabled = (options.virtualTime?.enabled ?? true) && !inParallelHost;
 			// Detect disposable leaks the same way unit tests do (`ensureNoDisposablesAreLeakedInTestSuite`).
 			// The tracker is global and therefore unsafe when fixtures render in parallel,
-			// so it is only enabled outside the explorer UI (e.g. in screenshot/CI mode).
-			const leakDetectionEnabled = true && context.host.kind !== 'explorer-ui';
+			// so it is only enabled when rendering a single fixture outside the explorer UI.
+			const leakDetectionEnabled = true && !inParallelHost;
 			if (leakDetectionEnabled && !sourceMapsInitialized) {
 				// Initialize source maps before async render timeouts start, not on the first fixture error.
 				void new Error().stack;
@@ -1444,7 +1502,7 @@ interface ThemedFixtureGroupOptions {
 	readonly labels?: ThemedFixtureGroupLabels;
 }
 
-type ThemedFixtureGroupFixtures = Record<string, ThemedFixtures | ReturnType<typeof defineFixtureGroup>>;
+type ThemedFixtureGroupFixtures = Record<string, ThemedFixtures | ReturnType<typeof defineFixtureGroup> | FlowExport>;
 
 /**
  * Creates a nested fixture group from themed fixtures.

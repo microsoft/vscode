@@ -63,7 +63,7 @@ export class ClaudeSdkMessageRouter extends Disposable {
 	) {
 		super();
 		this._editObserver = this._register(
-			instantiationService.createInstance(ClaudeFileEditObserver, _resource.toString(), _owner, dbRef),
+			instantiationService.createInstance(ClaudeFileEditObserver, _resource, _chatChannelUri, _owner, dbRef),
 		);
 		this._terminalOutputs = instantiationService.createInstance(ClaudeTerminalOutputs);
 	}
@@ -99,6 +99,11 @@ export class ClaudeSdkMessageRouter extends Disposable {
 		} catch (mapperErr) {
 			this._logService.warn(`[ClaudeSdkMessageRouter] mapper threw, skipping message: ${mapperErr}`);
 		}
+	}
+
+	/** Record a workbench result for a client tool call that is awaiting its `tool_result`; `false` if not applicable or already accepted. */
+	acceptClientToolResult(toolUseId: string): boolean {
+		return this._mapperState.toolCalls.acceptClientResult(toolUseId);
 	}
 
 	private _getEditChatUri(parentToolUseId: string | null): string {

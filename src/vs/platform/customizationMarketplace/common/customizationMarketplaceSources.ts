@@ -10,13 +10,14 @@ import { CancellationError } from '../../../base/common/errors.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { localize } from '../../../nls.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../configuration/common/configuration.js';
-import { mcpGalleryServiceUrlConfig } from '../../mcp/common/mcpManagement.js';
+import { mcpGalleryServiceEnablementConfig, mcpGalleryServiceUrlConfig } from '../../mcp/common/mcpManagement.js';
 import { CustomizationMarketplaceQueryProgressCallback, ICustomizationMarketplacePage, ICustomizationMarketplaceQuery, ICustomizationMarketplaceRequest, ICustomizationMarketplaceSourceInfo } from './customizationMarketplaceService.js';
 
 export const enum CustomizationMarketplaceConfiguration {
 	MarketplaceEnabled = 'chat.customizations.marketplace.enabled',
 	AgentFinderPublicFeedEnabled = 'chat.customizations.marketplace.sources.publicFeed.enabled',
 	CopilotConnectorsEnabled = 'chat.customizations.copilotConnectors.enabled',
+	CopilotConnectorSuggestionsEnabled = 'chat.customizations.copilotConnectors.suggestions.enabled',
 }
 
 export const CustomizationMarketplaceSources = {
@@ -29,7 +30,7 @@ export const CustomizationMarketplaceSources = {
 		id: 'mcpGallery',
 		displayName: localize('customizationMarketplace.mcpGallery', "MCP Gallery"),
 		enablementSetting: CustomizationMarketplaceConfiguration.MarketplaceEnabled,
-		configurationDependencies: [mcpGalleryServiceUrlConfig],
+		configurationDependencies: [mcpGalleryServiceUrlConfig, mcpGalleryServiceEnablementConfig],
 	},
 	AgentFinderPublicFeed: {
 		id: 'agentFinder',

@@ -37,6 +37,7 @@ import { ILabelService } from '../../../../platform/label/common/label.js';
 import { asCssVariable, badgeBackground, badgeForeground, contrastBorder } from '../../../../platform/theme/common/colorRegistry.js';
 import { isWorkspaceFolder, IWorkspaceContextService, IWorkspaceFolder, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import { IWorkbenchConfigurationService } from '../../../services/configuration/common/configuration.js';
 import { settingsEditIcon, settingsScopeDropDownIcon } from './preferencesIcons.js';
 
 export class FolderSettingsActionViewItem extends BaseActionViewItem {
@@ -210,7 +211,7 @@ export class FolderSettingsActionViewItem extends BaseActionViewItem {
 	}
 }
 
-export type SettingsTarget = ConfigurationTarget.APPLICATION | ConfigurationTarget.USER_LOCAL | ConfigurationTarget.USER_REMOTE | ConfigurationTarget.WORKSPACE | URI;
+export type SettingsTarget = ConfigurationTarget.APPLICATION | ConfigurationTarget.USER_LOCAL | ConfigurationTarget.USER_REMOTE | ConfigurationTarget.WORKSPACE | ConfigurationTarget.LAYOUT | URI;
 
 export interface ISettingsTargetsWidgetOptions {
 	enableRemoteSettings?: boolean;
@@ -224,9 +225,11 @@ export class SettingsTargetsWidget extends Widget {
 	private workspaceSettings!: Action;
 	private folderSettingsAction!: Action;
 	private folderSettings!: FolderSettingsActionViewItem;
+	private layoutSettings!: Action;
 	private options: ISettingsTargetsWidgetOptions;
 
 	private _settingsTarget: SettingsTarget | null = null;
+	private isAgentsMode = false;
 
 	private readonly _onDidTargetChange = this._register(new Emitter<SettingsTarget>());
 	readonly onDidTargetChange: Event<SettingsTarget> = this._onDidTargetChange.event;
@@ -238,13 +241,15 @@ export class SettingsTargetsWidget extends Widget {
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@ILabelService private readonly labelService: ILabelService,
-		@ILanguageService private readonly languageService: ILanguageService
+		@ILanguageService private readonly languageService: ILanguageService,
+		@IWorkbenchConfigurationService private readonly configurationService: IWorkbenchConfigurationService
 	) {
 		super();
 		this.options = options ?? {};
 		this.create(parent);
 		this._register(this.contextService.onDidChangeWorkbenchState(() => this.onWorkbenchStateChanged()));
 		this._register(this.contextService.onDidChangeWorkspaceFolders(() => this.update()));
+		this._register(this.configurationService.onDidChangeLayoutSettings(() => this.onLayoutSettingsChanged()));
 	}
 
 	private resetLabels() {
@@ -254,6 +259,17 @@ export class SettingsTargetsWidget extends Widget {
 		this.userRemoteSettings.label = localize('userSettingsRemote', "Remote") + (hostLabel ? ` [${hostLabel}]` : '');
 		this.workspaceSettings.label = this.contextService.getWorkspace().name || localize('workspaceSettings', "Workspace");
 		this.folderSettingsAction.label = localize('folderSettings', "Folder");
+		this.layoutSettings.label = this.getLayoutSettingsLabel();
+	}
+
+	/**
+	 * The label of the tab of the settings of the active named layout, which includes its name.
+	 */
+	private getLayoutSettingsLabel(): string {
+		const layoutName = this.configurationService.layoutSettings?.name;
+		return layoutName
+			? localize({ key: 'layoutSettingsWithName', comment: ['{0} is the name of the active layout'] }, "Layout [{0}]", layoutName)
+			: localize('layoutSettings', "Layout");
 	}
 
 	private create(parent: HTMLElement): void {
@@ -281,10 +297,13 @@ export class SettingsTargetsWidget extends Widget {
 		}));
 		this.folderSettings = this._register(this.instantiationService.createInstance(FolderSettingsActionViewItem, this.folderSettingsAction));
 
+		// Shown only while a named layout is active, whose settings take precedence over all other scopes
+		this.layoutSettings = this._register(new Action('layoutSettings', '', '.settings-tab', false, () => this.updateTarget(ConfigurationTarget.LAYOUT)));
+
 		this.resetLabels();
 		this.update();
 
-		this.settingsSwitcherBar.push([this.userLocalSettings, this.userRemoteSettings, this.workspaceSettings, this.folderSettingsAction]);
+		this.settingsSwitcherBar.push([this.userLocalSettings, this.userRemoteSettings, this.workspaceSettings, this.folderSettingsAction, this.layoutSettings]);
 	}
 
 	get settingsTarget(): SettingsTarget | null {
@@ -296,6 +315,7 @@ export class SettingsTargetsWidget extends Widget {
 		this.userLocalSettings.checked = ConfigurationTarget.USER_LOCAL === this.settingsTarget;
 		this.userRemoteSettings.checked = ConfigurationTarget.USER_REMOTE === this.settingsTarget;
 		this.workspaceSettings.checked = ConfigurationTarget.WORKSPACE === this.settingsTarget;
+		this.layoutSettings.checked = ConfigurationTarget.LAYOUT === this.settingsTarget;
 		if (this.settingsTarget instanceof URI) {
 			this.folderSettings.action.checked = true;
 			this.folderSettings.folder = this.contextService.getWorkspaceFolder(this.settingsTarget as URI);
@@ -319,6 +339,13 @@ export class SettingsTargetsWidget extends Widget {
 			}
 
 			this.userLocalSettings.label = label;
+		} else if (settingsTarget === ConfigurationTarget.LAYOUT) {
+			let label = this.getLayoutSettingsLabel();
+			if (count) {
+				label += ` (${count})`;
+			}
+
+			this.layoutSettings.label = label;
 		} else if (settingsTarget instanceof URI) {
 			this.folderSettings.setCount(settingsTarget, count);
 		}
@@ -341,8 +368,34 @@ export class SettingsTargetsWidget extends Widget {
 	private onWorkbenchStateChanged(): void {
 		this.folderSettings.folder = null;
 		this.update();
-		if (this.settingsTarget === ConfigurationTarget.WORKSPACE && this.contextService.getWorkbenchState() === WorkbenchState.WORKSPACE) {
+		if (this.settingsTarget === ConfigurationTarget.WORKSPACE && (this.contextService.getWorkbenchState() === WorkbenchState.WORKSPACE || this.isAgentsMode)) {
 			this.updateTarget(ConfigurationTarget.USER_LOCAL);
+		}
+	}
+
+	/**
+	 * Disables the workspace target while Agents mode is active, moving a workspace target to the user target.
+	 */
+	setAgentsMode(isActive: boolean): void {
+		if (this.isAgentsMode !== isActive) {
+			this.isAgentsMode = isActive;
+			this.update();
+			if (isActive && this.settingsTarget === ConfigurationTarget.WORKSPACE) {
+				this.updateTarget(ConfigurationTarget.USER_LOCAL);
+			}
+		}
+	}
+
+	private onLayoutSettingsChanged(): void {
+		// The Layout tab hides once no named layout is active: the focus that it has goes to the User tab
+		const layoutTabFocused = !this.configurationService.layoutSettings && this.settingsSwitcherBar.isFocused(this.settingsSwitcherBar.viewItems.findIndex(item => item.action === this.layoutSettings));
+		this.layoutSettings.label = this.getLayoutSettingsLabel();
+		this.update();
+		if (this.settingsTarget === ConfigurationTarget.LAYOUT && !this.configurationService.layoutSettings) {
+			this.updateTarget(ConfigurationTarget.USER_LOCAL);
+		}
+		if (layoutTabFocused) {
+			this.settingsSwitcherBar.focus(this.settingsSwitcherBar.viewItems.findIndex(item => item.action === this.userLocalSettings));
 		}
 	}
 
@@ -360,13 +413,19 @@ export class SettingsTargetsWidget extends Widget {
 		return Promise.resolve(undefined);
 	}
 
+	private hasWorkspaceSettings(): boolean {
+		return this.contextService.getWorkbenchState() !== WorkbenchState.EMPTY && !this.isAgentsMode;
+	}
+
 	private async update(): Promise<void> {
-		this.settingsSwitcherBar.domNode.classList.toggle('empty-workbench', this.contextService.getWorkbenchState() === WorkbenchState.EMPTY);
+		this.settingsSwitcherBar.domNode.classList.toggle('empty-workbench', !this.hasWorkspaceSettings());
 		this.userRemoteSettings.enabled = !!(this.options.enableRemoteSettings && this.environmentService.remoteAuthority);
-		this.workspaceSettings.enabled = this.contextService.getWorkbenchState() !== WorkbenchState.EMPTY;
+		this.workspaceSettings.enabled = this.hasWorkspaceSettings();
 		this.folderSettings.action.enabled = this.contextService.getWorkbenchState() === WorkbenchState.WORKSPACE && this.contextService.getWorkspace().folders.length > 0;
+		this.layoutSettings.enabled = !!this.configurationService.layoutSettings;
 
 		this.workspaceSettings.tooltip = localize('workspaceSettings', "Workspace");
+		this.layoutSettings.tooltip = localize('layoutSettingsTooltip', "Settings of the active layout {0}. They take precedence over user and workspace settings in this window.", this.configurationService.layoutSettings?.name ?? '');
 	}
 }
 

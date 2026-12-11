@@ -42,6 +42,7 @@
 
 /* In the Agents window / editor the surface is the editor background. */
 .agent-sessions-workbench .interactive-session .chat-plan-review-container > .chat-confirmation-widget2.chat-plan-review,
+.sessions-chat .interactive-session .chat-plan-review-container > .chat-confirmation-widget2.chat-plan-review,
 .editor-instance .interactive-session .chat-plan-review-container > .chat-confirmation-widget2.chat-plan-review {
 	background-color: var(--vscode-editor-background);
 }
@@ -381,4 +382,14 @@
 .interactive-session .chat-plan-review-container.chat-plan-review-used > .chat-confirmation-widget2.chat-plan-review > .chat-plan-review-feedback,
 .interactive-session .chat-plan-review-container.chat-plan-review-used > .chat-confirmation-widget2.chat-plan-review > .chat-confirmation-widget-buttons {
 	display: none;
+}
+
+/* Keyboard focus keeps its own outline, also on a split button's wrapper. */
+.interactive-session .chat-plan-review-container .chat-plan-review-suggested-action:not(:focus-within) {
+	outline: 1px dashed var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.interactive-session .chat-plan-review-container .chat-plan-review-feedback-textarea.chat-plan-review-feedback-suggested::placeholder {
+	font-style: italic;
 }

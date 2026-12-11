@@ -62,6 +62,7 @@ import '../platform/actions/common/actions.contribution.js';
 import '../platform/undoRedo/common/undoRedoService.js';
 import '../platform/mcp/common/mcpResourceScannerService.js';
 import './services/workspaces/common/editSessionIdentityService.js';
+import './services/workspaces/common/workspaceFolderLocationService.js';
 import './services/extensions/browser/extensionUrlHandler.js';
 import './services/keybinding/common/keybindingEditing.js';
 import './services/decorations/browser/decorationsService.js';
@@ -132,6 +133,7 @@ import './services/textMate/browser/textMateTokenizationFeature.contribution.js'
 import './services/treeSitter/browser/treeSitter.contribution.js';
 import './services/userActivity/common/userActivityService.js';
 import './services/userActivity/browser/userActivityBrowser.js';
+import './services/lifecycle/common/unattendedRestart.js';
 import './services/userAttention/browser/userAttentionBrowser.js';
 import './services/editor/browser/editorPaneService.js';
 import './services/editor/common/customEditorLabelService.js';
@@ -141,6 +143,7 @@ import './services/inlineCompletions/common/inlineCompletionsUnification.js';
 import './services/chat/common/chatEntitlementService.js';
 import './services/agentHost/common/agentHostResourceService.js';
 import '../platform/agentHost/browser/agentHostConnectionsService.js';
+import '../platform/agentHost/browser/remoteAgentHostLocationPreferenceService.js';
 import './services/log/common/defaultLogLevels.js';
 
 import { InstantiationType, registerSingleton } from '../platform/instantiation/common/extensions.js';
@@ -227,6 +230,7 @@ import './contrib/speech/browser/speech.contribution.js';
 
 // Chat
 import './contrib/chat/browser/chat.shared.contribution.js';
+import './contrib/chat/browser/sessionObserver/sessionObserver.contribution.js';
 import './contrib/chat/browser/chat.contribution.js';
 import './contrib/chat/browser/agentSessions/agentHost/agentHost.contribution.js';
 import './contrib/chat/browser/remoteAgentHost/remoteAgentHost.contribution.js';
@@ -238,8 +242,28 @@ import './contrib/agentsVoice/browser/agentsVoice.contribution.js';
 import './contrib/mcp/browser/mcp.contribution.js';
 import './contrib/mcp/browser/mcp.view.contribution.js';
 import './contrib/chat/browser/chatSessions/chatSessions.contribution.js';
+import './contrib/sessions/browser/editorWindow/editorWindowSessions.contribution.js';
+// Agent Feedback on the changes of the chat an editor window shows, while its experimental setting is on
+import './contrib/sessions/browser/agentFeedback/editorWindowAgentFeedback.contribution.js';
+import './contrib/sessionChanges/browser/sessionChanges.contribution.js';
+import './contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanup.contribution.js';
+import './contrib/sessions/browser/chatView/chatViewOpenInChatPart.contribution.js';
+import './contrib/sessions/providers/agentsView/browser/agentsViewProviders.contribution.js';
+// Worktree support of the editor window, not of the Agents window or its mobile package
+import './contrib/chat/browser/agentSessions/agentHost/agentHostWorktree.contribution.js';
+import './contrib/sessions/browser/agentsView/agentHostWorktreeComposerFolders.js';
+import './contrib/sessions/browser/agentsView/agentHostWorktreeChatResolver.contribution.js';
 import './contrib/chat/browser/contextContrib/chatContext.contribution.js';
 import './contrib/imageCarousel/browser/imageCarousel.contribution.js';
+import './contrib/sessions/browser/chatView/chatViewSessionsList.contribution.js';
+// Continue on > Web and Mobile for cloud and local sessions
+import './contrib/sessions/browser/openOn/sessionOpenOn.contribution.js';
+// Forwarded ports of the cloud sandbox a chat runs in
+import './contrib/sessions/browser/sessionPorts/editorWindowSessionPorts.contribution.js';
+import './contrib/sessions/providers/remoteAgentHost/browser/editorCloudSandboxPorts.contribution.js';
+
+// Screenshot Tool
+import './contrib/screenshotTool/browser/screenshotTool.contribution.js';
 
 // Interactive
 import './contrib/interactive/browser/interactive.contribution.js';
@@ -306,6 +330,9 @@ import './contrib/mergeEditor/browser/mergeEditor.contribution.js';
 
 // Multi Diff Editor
 import './contrib/multiDiffEditor/browser/multiDiffEditor.contribution.js';
+
+// Named Layouts
+import './contrib/namedLayouts/browser/namedLayouts.contribution.js';
 
 // Commands
 import './contrib/commands/common/commands.contribution.js';
@@ -394,7 +421,6 @@ import './contrib/surveys/browser/languageSurveys.contribution.js';
 
 // Welcome
 import './contrib/welcomeGettingStarted/browser/gettingStarted.contribution.js';
-import './contrib/welcomeAgentSessions/browser/agentSessionsWelcome.contribution.js';
 import './contrib/welcomeWalkthrough/browser/walkThrough.contribution.js';
 import './contrib/welcomeViews/common/viewsWelcome.contribution.js';
 import './contrib/welcomeViews/common/newFile.contribution.js';
@@ -405,7 +431,9 @@ import './contrib/welcomeOnboarding/browser/welcomeOnboarding.contribution.js';
 // Onboarding (scenario engine)
 import './contrib/onboarding/browser/onboarding.contribution.js';
 import './contrib/chat/browser/onboarding/modelPickerTryout.contribution.js';
+import './contrib/chat/browser/onboarding/agentsWindowTryouts.contribution.js';
 import './contrib/chat/browser/onboarding/chatInputSpotlightTour.js';
+import './contrib/chat/browser/onboarding/agentPickerSpotlight.contribution.js';
 import './contrib/codeEditor/browser/diffEditorTryout.contribution.js';
 
 // Call Hierarchy
@@ -454,6 +482,7 @@ import './contrib/workspace/browser/workspace.contribution.js';
 
 // Workspaces
 import './contrib/workspaces/browser/workspaces.contribution.js';
+import './contrib/workspaces/browser/folderLocationWorkingSets.contribution.js';
 
 // List
 import './contrib/list/browser/list.contribution.js';
@@ -484,6 +513,9 @@ import './contrib/dropOrPasteInto/browser/dropOrPasteInto.contribution.js';
 
 // Edit Telemetry
 import './contrib/editTelemetry/browser/editTelemetry.contribution.js';
+
+// AI Tool Usage
+import './contrib/aiToolUsage/browser/aiToolUsage.contribution.js';
 
 // Opener
 import './contrib/opener/browser/opener.contribution.js';

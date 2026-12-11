@@ -17,13 +17,19 @@ import { CommentMenus } from './commentMenus.js';
 import { ICellRange } from '../../notebook/common/notebookRange.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { ICommentService } from './commentService.js';
 
 export class CommentThreadAdditionalActions<T extends IRange | ICellRange> extends Disposable {
 	private _container: HTMLElement | null;
 	private _buttonBar: HTMLElement | null;
 	private _commentFormActions!: CommentFormActions;
 
+	get domNode(): HTMLElement | null {
+		return this._container;
+	}
+
 	constructor(
+		private readonly _owner: string,
 		container: HTMLElement,
 		private _commentThread: languages.CommentThread<T>,
 		private _contextKeyService: IContextKeyService,
@@ -31,6 +37,7 @@ export class CommentThreadAdditionalActions<T extends IRange | ICellRange> exten
 		private _actionRunDelegate: (() => void) | null,
 		@IKeybindingService private _keybindingService: IKeybindingService,
 		@IContextMenuService private _contextMenuService: IContextMenuService,
+		@ICommentService private readonly _commentService: ICommentService,
 	) {
 		super();
 
@@ -43,6 +50,21 @@ export class CommentThreadAdditionalActions<T extends IRange | ICellRange> exten
 
 	private _showMenu() {
 		this._container?.classList.remove('hidden');
+	}
+
+	/**
+	 * Measures the width the buttons need, which don't wrap.
+	 */
+	measureWidth(): number {
+		if (!this._container || !this._buttonBar || this._container.classList.contains('hidden')) {
+			return 0;
+		}
+		let width = 0;
+		for (const button of this._buttonBar.children) {
+			width += dom.isHTMLElement(button) ? dom.getTotalWidth(button) : 0;
+		}
+		const style = dom.getWindow(this._container).getComputedStyle(this._container);
+		return (parseFloat(style.marginLeft) || 0) + width + (parseFloat(style.marginRight) || 0);
 	}
 
 	private _hideMenu() {
@@ -85,6 +107,7 @@ export class CommentThreadAdditionalActions<T extends IRange | ICellRange> exten
 		this._commentFormActions = new CommentFormActions(this._keybindingService, this._contextKeyService, this._contextMenuService, container, async (action: IAction) => {
 			this._actionRunDelegate?.();
 
+			this._commentService.logCommentAction(this._owner, 'threadAction', this._commentThread.comments?.length ?? 0);
 			action.run({
 				thread: this._commentThread,
 				$mid: MarshalledId.CommentThreadInstance

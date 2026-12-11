@@ -7,6 +7,9 @@ import { execFile } from 'child_process';
 import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
+import { Sequencer, timeout } from '../../../base/common/async.js';
+import { IDisposable } from '../../../base/common/lifecycle.js';
+import { connectionTokenQueryName } from '../../../base/common/network.js';
 import { join } from '../../../base/common/path.js';
 import { ILogService } from '../../log/common/log.js';
 import {
@@ -16,16 +19,25 @@ import {
 	IAgentHostEndpointMetadata,
 	dedupeAgentHostEndpointMetadata,
 	getAgentHostEndpointIdentityHashInput,
+	isSameAgentHostEndpointIdentity,
+	isShareableAgentHostEndpoint,
 	parseAgentHostEndpointMetadataEntry,
 	parseAgentHostEndpointRegistry,
+	selectAgentHostEndpoint,
 } from '../common/agentHostEndpointRegistry.js';
+import type { RemoteAgentHostLocationPreference } from '../common/remoteAgentHostLocationPreference.js';
 import { PROTOCOL_VERSION } from '../common/state/protocol/version/registry.js';
-import { isPidAlive } from './agentHostLockfile.js';
+import type { WebSocketProtocolServer } from './webSocketTransport.js';
 
 const metadataDirectoryName = 'agent-host';
 const endpointDirectoryName = 'local-endpoint';
 const entriesDirectoryName = 'entries';
 const legacyMetadataFileName = 'metadata.json';
+
+interface IAgentHostEndpointPublication {
+	readonly entry: IAgentHostEndpointMetadata;
+	readonly mtimeMs: number;
+}
 
 /** The editor's own entry in the shared local agent host endpoint registry. */
 export type ILocalAgentHostEndpointMetadata = IAgentHostEndpointMetadata & {
@@ -90,7 +102,7 @@ export async function prepareLocalAgentHostEndpointSocketDirectory(userDataPath:
  * filesystem failure; callers must stay running but undiscoverable rather than
  * retrying non-atomically.
  */
-export async function publishLocalAgentHostEndpointMetadata(userDataPath: string, metadata: ILocalAgentHostEndpointMetadata, logService?: ILogService): Promise<void> {
+export async function publishLocalAgentHostEndpointMetadata(userDataPath: string, metadata: IAgentHostEndpointMetadata, logService?: ILogService): Promise<void> {
 	await prepareLocalAgentHostEndpointMetadataDirectory(userDataPath);
 	const entriesDirectory = getEntriesDirectory(userDataPath);
 	const entryPath = join(entriesDirectory, getAgentHostEndpointEntryFileName(metadata));
@@ -103,7 +115,7 @@ export async function publishLocalAgentHostEndpointMetadata(userDataPath: string
  * shared entries directory is left in place to avoid racing concurrent
  * publishers, and failures are logged, never thrown.
  */
-export function cleanupLocalAgentHostEndpointMetadataSync(userDataPath: string, owner: ILocalAgentHostEndpointMetadata, logService?: ILogService): void {
+export function cleanupLocalAgentHostEndpointMetadataSync(userDataPath: string, owner: IAgentHostEndpointMetadata, logService?: ILogService): void {
 	const entryPath = join(getEntriesDirectory(userDataPath), getAgentHostEndpointEntryFileName(owner));
 	try {
 		// eslint-disable-next-line local/code-no-sync-fs -- This cleanup runs from the process exit/disposal path; Node exit handlers cannot await I/O, so the registry entry must be removed before returning.
@@ -125,29 +137,229 @@ export function cleanupLocalAgentHostEndpointSocketSync(endpointPath: string): v
  * merging a read-only legacy `metadata.json` array left by older builds.
  * Confirmed-dead entries are pruned (and their own files best-effort removed);
  * the rest are deduped by identity — a live entry file winning over a colliding
- * legacy entry — and returned in a deterministic order.
+ * legacy entry — and returned newest-published first, then by server type and instance ID.
  */
 export async function readLocalAgentHostEndpointRegistry(userDataPath: string, logService?: ILogService): Promise<IAgentHostEndpointMetadata[]> {
 	const entryFiles = await readEntryFilesAsync(getEntriesDirectory(userDataPath), logService);
 	const legacy = await readLegacyRegistryAsync(getLegacyMetadataPath(userDataPath), logService);
 
 	const live: IAgentHostEndpointMetadata[] = [];
+	const publishTimes = new Map<IAgentHostEndpointMetadata, number>();
 	// Legacy entries first so a live entry file wins the dedupe on collision.
-	for (const entry of legacy) {
+	for (const { entry, mtimeMs } of legacy) {
 		if (isPidAlive(entry.pid)) {
 			live.push(entry);
+			publishTimes.set(entry, mtimeMs);
 		}
 	}
-	for (const { entry, path } of entryFiles) {
+	for (const { entry, path, mtimeMs } of entryFiles) {
 		if (isPidAlive(entry.pid)) {
 			live.push(entry);
+			publishTimes.set(entry, mtimeMs);
 		} else {
 			logService?.info(`[AgentHost] Pruning stale local endpoint registry entry: ${entry.type} PID ${entry.pid} (instance ${entry.instanceId}) is no longer running`);
 			await fs.promises.rm(path, { force: true }).catch(() => { /* best effort */ });
 		}
 	}
 
-	return sortForDeterministicOrder(dedupeAgentHostEndpointMetadata(live));
+	return sortForDeterministicOrder(dedupeAgentHostEndpointMetadata(live), publishTimes);
+}
+
+/** Returns a live endpoint using the same location preference as remote clients. */
+export async function readLocalAgentHostEndpoint(userDataPath: string, quality: string | undefined, preference?: RemoteAgentHostLocationPreference, logService?: ILogService): Promise<IAgentHostEndpointMetadata | undefined> {
+	const entries = await readLocalAgentHostEndpointRegistry(userDataPath, logService);
+	return selectAgentHostEndpoint(entries, quality, preference);
+}
+
+const automationOnlyHostExitTimeoutMs = 5000;
+const automationOnlyHostExitPollMs = 50;
+const automationOnlyHostYieldRequestTimeoutMs = 5000;
+/** Path of the request that asks an automation-only host to hand its scheduled work to a new host. */
+const automationOnlyHostYieldPath = '/yield';
+
+/**
+ * Like {@link readLocalAgentHostEndpoint}, for a VS Code server about to share
+ * or start an agent host. Hosts that stay alive only for scheduled Automations
+ * (other than `ownConnectionToken`'s) are not shared: another live host is
+ * preferred, and only without one are they asked to yield, so the caller
+ * starts a fresh host that takes over their persisted schedules. A host that
+ * declines, because it is no longer automation-only, is shared as usual.
+ */
+export async function readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath: string, quality: string | undefined, ownConnectionToken: string, preference?: RemoteAgentHostLocationPreference, logService?: ILogService): Promise<IAgentHostEndpointMetadata | undefined> {
+	const entries = await readLocalAgentHostEndpointRegistry(userDataPath, logService);
+	const replaceable = entries.filter(entry => entry.automationOnly && entry.connectionToken !== ownConnectionToken && isShareableAgentHostEndpoint(entry, quality));
+	const preferred = selectAgentHostEndpoint(entries.filter(entry => !replaceable.includes(entry)), quality, preference);
+	if (preferred) {
+		return preferred;
+	}
+	const yielded = await Promise.all(replaceable.map(entry => {
+		logService?.info(`[AgentHost] Asking agent host PID ${entry.pid} (instance ${entry.instanceId}) that stays alive only for scheduled Automations to yield`);
+		return requestAgentHostYield(entry, logService);
+	}));
+	const declined = selectAgentHostEndpoint(replaceable.filter((_, index) => !yielded[index]), quality, preference);
+	if (declined) {
+		return declined;
+	}
+	for (const entry of replaceable) {
+		const deadline = Date.now() + automationOnlyHostExitTimeoutMs;
+		while (isPidAlive(entry.pid) && Date.now() < deadline) {
+			await timeout(automationOnlyHostExitPollMs);
+		}
+		if (isPidAlive(entry.pid)) {
+			logService?.warn(`[AgentHost] Agent host PID ${entry.pid} is still running after it agreed to yield`);
+		}
+	}
+	return undefined;
+}
+
+/** Resolves `true` only when the host at `entry` agreed to yield and shut down. */
+async function requestAgentHostYield(entry: IAgentHostEndpointMetadata, logService?: ILogService): Promise<boolean> {
+	const http = await import('http');
+	return new Promise<boolean>(resolve => {
+		const target = entry.endpoint.type === 'tcp' ? { host: entry.endpoint.host, port: entry.endpoint.port } : { socketPath: entry.endpoint.path };
+		const request = http.request({
+			...target,
+			method: 'POST',
+			path: `${automationOnlyHostYieldPath}?${connectionTokenQueryName}=${encodeURIComponent(entry.connectionToken)}`,
+			timeout: automationOnlyHostYieldRequestTimeoutMs,
+		}, response => {
+			response.resume();
+			if (response.statusCode !== 200) {
+				logService?.info(`[AgentHost] Agent host PID ${entry.pid} declined to yield (HTTP ${response.statusCode})`);
+			}
+			resolve(response.statusCode === 200);
+		});
+		request.on('timeout', () => request.destroy(new Error('Request timed out')));
+		request.on('error', error => {
+			logService?.warn(`[AgentHost] Failed to ask agent host PID ${entry.pid} to yield`, error);
+			resolve(false);
+		});
+		request.end();
+	});
+}
+
+/**
+ * Answers `POST /yield` on a host's protocol server: 409 unless the host is
+ * marked as staying alive only for scheduled Automations and `canYield`
+ * holds; otherwise 200, and `onYield` runs once the response is sent.
+ */
+export function registerAgentHostYieldRoute(server: Pick<WebSocketProtocolServer, 'setRequestHandler'>, marker: Pick<AgentHostAutomationOnlyRegistryMarker, 'yield'>, canYield: () => boolean, onYield: () => void): IDisposable {
+	return server.setRequestHandler((request, response) => {
+		if (request.method !== 'POST' || new URL(request.url ?? '', 'http://localhost').pathname !== automationOnlyHostYieldPath) {
+			return false;
+		}
+		void marker.yield(canYield).then(yielded => {
+			if (yielded) {
+				response.writeHead(200).end(onYield);
+			} else {
+				response.writeHead(409).end();
+			}
+		});
+		return true;
+	});
+}
+
+/**
+ * Advertises in a host's own registry entry whether scheduled Automations are
+ * the only reason it stays alive. The marker is only set while no other live
+ * host shares the registry, and that is checked again before every set.
+ */
+export class AgentHostAutomationOnlyRegistryMarker implements IDisposable {
+	private readonly _sequencer = new Sequencer();
+	private _marked = false;
+	private _yielded = false;
+	private _disposed = false;
+
+	constructor(
+		private readonly _userDataPath: string,
+		private readonly _entry: IAgentHostEndpointMetadata,
+		private readonly _logService: ILogService,
+	) { }
+
+	/** Resolves with whether the published entry carries the marker. */
+	set(automationOnly: boolean): Promise<boolean> {
+		return this._sequencer.queue(async () => {
+			if (this._disposed || this._yielded) {
+				return false;
+			}
+			try {
+				const mark = automationOnly && await this._isOnlyLiveHost();
+				if (this._disposed || this._yielded) {
+					return false;
+				}
+				if (mark !== this._marked) {
+					await publishLocalAgentHostEndpointMetadata(this._userDataPath, mark ? { ...this._entry, automationOnly: true } : this._entry, this._logService);
+					this._marked = mark;
+					this._logService.info(`[AgentHost] ${mark ? 'Advertised' : 'Cleared'} that this agent host stays alive only for scheduled Automations`);
+				}
+			} catch (error) {
+				this._logService.error('[AgentHost] Failed to update the automation-only marker of our local agent host endpoint entry', error);
+			}
+			return this._marked;
+		});
+	}
+
+	/**
+	 * Agrees to hand scheduled work to another host when this host is marked
+	 * and `canYield` holds, and stops publishing from then on. Asking again
+	 * after agreeing still resolves `true`, so no one shares a host on its way out.
+	 */
+	yield(canYield: () => boolean): Promise<boolean> {
+		return this._sequencer.queue(async () => {
+			if (!this._yielded && !this._disposed && this._marked && canYield()) {
+				this._yielded = true;
+				this._logService.info('[AgentHost] Yielding scheduled Automations to another agent host');
+			}
+			return this._yielded;
+		});
+	}
+
+	private async _isOnlyLiveHost(): Promise<boolean> {
+		const entries = await readLocalAgentHostEndpointRegistry(this._userDataPath, this._logService);
+		return entries.every(entry => isSameAgentHostEndpointIdentity(entry, this._entry));
+	}
+
+	/** Stops publishing, so a late request cannot recreate an entry that shutdown removed. */
+	dispose(): void {
+		this._disposed = true;
+	}
+}
+
+/**
+ * Applies a parent server's automation-only request to the host's registry
+ * marker once its endpoint is published. Resolves `false` when the host has no
+ * published endpoint (for example under the CLI, which publishes its own).
+ */
+export async function setAgentHostAutomationOnly(marker: Promise<Pick<AgentHostAutomationOnlyRegistryMarker, 'set'> | undefined>, automationOnly: boolean): Promise<boolean> {
+	let resolved: Pick<AgentHostAutomationOnlyRegistryMarker, 'set'> | undefined;
+	try {
+		resolved = await marker;
+	} catch {
+		return false;
+	}
+	return resolved ? resolved.set(automationOnly) : false;
+}
+
+/**
+ * Returns `true` if a process with the given PID exists. Uses signal 0
+ * which never delivers a signal but performs the existence/permission
+ * check. EPERM means the process exists but we cannot signal it (still
+ * counts as alive).
+ */
+export function isPidAlive(pid: number): boolean {
+	if (!Number.isSafeInteger(pid) || pid <= 0) {
+		return false;
+	}
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err: unknown) {
+		const code = (err as NodeJS.ErrnoException | undefined)?.code;
+		// EPERM: process exists but we lack permission to signal it (still alive).
+		// ESRCH: no such process.
+		// On Windows, `process.kill` with signal 0 throws ESRCH for missing PIDs.
+		return code === 'EPERM';
+	}
 }
 
 function getMetadataDirectory(userDataPath: string): string {
@@ -186,7 +398,7 @@ function getEndpointPath(userDataPath: string, instanceId: string): string {
 	return join(getSocketDirectory(userDataPath), `${instanceId}.sock`);
 }
 
-async function readEntryFilesAsync(entriesDirectory: string, logService?: ILogService): Promise<{ readonly entry: IAgentHostEndpointMetadata; readonly path: string }[]> {
+async function readEntryFilesAsync(entriesDirectory: string, logService?: ILogService): Promise<(IAgentHostEndpointPublication & { readonly path: string })[]> {
 	let names: string[];
 	try {
 		names = await fs.promises.readdir(entriesDirectory);
@@ -197,36 +409,38 @@ async function readEntryFilesAsync(entriesDirectory: string, logService?: ILogSe
 		throw error;
 	}
 
-	const results: { entry: IAgentHostEndpointMetadata; path: string }[] = [];
+	const results: (IAgentHostEndpointPublication & { readonly path: string })[] = [];
 	for (const name of names) {
 		// Ignore temp staging files and other non-entry files quietly.
 		if (!name.endsWith('.json')) {
 			continue;
 		}
 		const path = join(entriesDirectory, name);
-		const entry = await readEntryFileAsync(path, logService);
-		if (!entry) {
+		const publication = await readEntryFileAsync(path, logService);
+		if (!publication) {
 			continue;
 		}
 		// A valid entry must live under its own canonical identity file name;
 		// otherwise a misnamed copy could shadow or delete the real entry.
-		if (name !== getAgentHostEndpointEntryFileName(entry)) {
+		if (name !== getAgentHostEndpointEntryFileName(publication.entry)) {
 			logService?.warn(`[AgentHost] Ignoring local agent host endpoint entry ${path} whose file name does not match its identity`);
 			continue;
 		}
-		results.push({ entry, path });
+		results.push({ ...publication, path });
 	}
 	return results;
 }
 
-async function readEntryFileAsync(path: string, logService?: ILogService): Promise<IAgentHostEndpointMetadata | undefined> {
+async function readEntryFileAsync(path: string, logService?: ILogService): Promise<IAgentHostEndpointPublication | undefined> {
 	let raw: string;
+	let mtimeMs: number;
 	try {
 		const stat = await fs.promises.lstat(path);
 		if (!stat.isFile() || stat.isSymbolicLink()) {
 			return undefined;
 		}
 		raw = await fs.promises.readFile(path, 'utf8');
+		mtimeMs = stat.mtimeMs;
 	} catch (error) {
 		if (isNotFound(error)) {
 			return undefined;
@@ -250,17 +464,19 @@ async function readEntryFileAsync(path: string, logService?: ILogService): Promi
 		logService?.warn(`[AgentHost] Ignoring invalid or unsupported local agent host endpoint entry ${path}`);
 		return undefined;
 	}
-	return entry;
+	return { entry, mtimeMs };
 }
 
-async function readLegacyRegistryAsync(metadataPath: string, logService?: ILogService): Promise<IAgentHostEndpointMetadata[]> {
+async function readLegacyRegistryAsync(metadataPath: string, logService?: ILogService): Promise<IAgentHostEndpointPublication[]> {
 	let raw: string;
+	let mtimeMs: number;
 	try {
 		const stat = await fs.promises.lstat(metadataPath);
 		if (!stat.isFile() || stat.isSymbolicLink()) {
 			return [];
 		}
 		raw = await fs.promises.readFile(metadataPath, 'utf8');
+		mtimeMs = stat.mtimeMs;
 	} catch (error) {
 		if (isNotFound(error)) {
 			return [];
@@ -269,7 +485,7 @@ async function readLegacyRegistryAsync(metadataPath: string, logService?: ILogSe
 	}
 
 	try {
-		return parseAgentHostEndpointRegistry(JSON.parse(raw));
+		return parseAgentHostEndpointRegistry(JSON.parse(raw)).map(entry => ({ entry, mtimeMs }));
 	} catch (error) {
 		if (error instanceof SyntaxError) {
 			logService?.warn(`[AgentHost] Ignoring malformed legacy local agent host endpoint registry ${metadataPath}`);
@@ -311,9 +527,13 @@ async function renameReplacingAsync(from: string, to: string, logService?: ILogS
 	}
 }
 
-/** Deterministic order (standalone before editor, then `instanceId`), matching the Rust reader. */
-function sortForDeterministicOrder(entries: IAgentHostEndpointMetadata[]): IAgentHostEndpointMetadata[] {
+/** Newest-published first, then standalone before editor and `instanceId`, matching the Rust reader. */
+function sortForDeterministicOrder(entries: IAgentHostEndpointMetadata[], publishTimes: ReadonlyMap<IAgentHostEndpointMetadata, number>): IAgentHostEndpointMetadata[] {
 	return entries.sort((a, b) => {
+		const timeDelta = (publishTimes.get(b) ?? 0) - (publishTimes.get(a) ?? 0);
+		if (timeDelta !== 0) {
+			return timeDelta;
+		}
 		const rankDelta = serverTypeSortRank(a.type) - serverTypeSortRank(b.type);
 		if (rankDelta !== 0) {
 			return rankDelta;
@@ -341,11 +561,7 @@ async function applyWindowsOwnerOnlyAcl(path: string): Promise<void> {
 		throw new Error('Unable to resolve the Windows system directory for local agent host metadata.');
 	}
 	const systemDirectory = join(systemRoot, 'System32');
-	const whoAmI = await runWindowsCommand(join(systemDirectory, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh']);
-	const sid = whoAmI.match(/S-\d+(?:-\d+)+/)?.[0];
-	if (!sid) {
-		throw new Error('Unable to determine the current Windows user SID for local agent host metadata.');
-	}
+	const sid = await getCurrentWindowsUserSid(systemDirectory);
 	const icacls = join(systemDirectory, 'icacls.exe');
 	await runWindowsCommand(icacls, [path, '/reset']);
 	await runWindowsCommand(icacls, [
@@ -356,6 +572,22 @@ async function applyWindowsOwnerOnlyAcl(path: string): Promise<void> {
 		'*S-1-5-18:(OI)(CI)F',
 		'*S-1-5-32-544:(OI)(CI)F',
 	]);
+}
+
+let currentUserSid: Promise<string> | undefined;
+
+function getCurrentWindowsUserSid(systemDirectory: string): Promise<string> {
+	return currentUserSid ??= (async () => {
+		const whoAmI = await runWindowsCommand(join(systemDirectory, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh']);
+		const sid = whoAmI.match(/S-\d+(?:-\d+)+/)?.[0];
+		if (!sid) {
+			throw new Error('Unable to determine the current Windows user SID for local agent host metadata.');
+		}
+		return sid;
+	})().catch(error => {
+		currentUserSid = undefined;
+		throw error;
+	});
 }
 
 function runWindowsCommand(command: string, args: readonly string[]): Promise<string> {

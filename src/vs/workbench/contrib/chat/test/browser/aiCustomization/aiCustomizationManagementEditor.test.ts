@@ -13,12 +13,12 @@ import { CancellationToken } from '../../../../../../base/common/cancellation.js
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CancellationError, errorHandler, setUnexpectedErrorHandler } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { SaveReason } from '../../../../../common/editor.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import { Schemas } from '../../../../../../base/common/network.js';
-import { ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
-import { dirname } from '../../../../../../base/common/resources.js';
+import { derived, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { dirname, isEqual } from '../../../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
@@ -39,10 +39,11 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { NotificationTelemetryId, type NotificationTelemetry } from '../../../../../../platform/notification/common/notificationTelemetry.js';
 import { IProgressService, Progress, ProgressLocation } from '../../../../../../platform/progress/common/progress.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { CustomizationInstallationConfigurationService, ICustomizationInstallationConfigurationService } from '../../../browser/agentSessions/agentHost/customizationInstallationConfigurationService.js';
 import { AICustomizationManagementEditor, CopilotConnectorDetailOpenResult, isCurrentConnectorDetailNavigation, isCurrentPluginContributionNavigation } from '../../../browser/aiCustomization/aiCustomizationManagementEditor.js';
 import { ICopilotConnector, ICopilotConnectorsService } from '../../../browser/aiCustomization/copilotConnectorsService.js';
 import { IAICustomizationListItem } from '../../../browser/aiCustomization/aiCustomizationItemSource.js';
-import { AgentPluginItemKind, IAgentPluginItem } from '../../../browser/agentPluginEditor/agentPluginItems.js';
+import { IHarnessPluginDetailInput, PluginDetailInput } from '../../../browser/aiCustomization/customizationHarnessPlugins.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { PromptsConfig } from '../../../common/promptSyntax/config/config.js';
 import { CustomizationMigration, CustomizationMigrationCandidate, CustomizationMigrationType, FileCustomizationMigrationFailureReason, GuidanceCustomizationMigration, ICustomizationMigrationService, IMcpServerCustomizationMigrationCandidate, IMcpServerCustomizationMigrationExclusion, IPluginMarketplaceCustomizationMigrationCandidate, isFileCustomizationMigrationCandidate, McpServerCustomizationMigrationFailureReason, MigratableConfiguration } from '../../../common/promptSyntax/service/customizationMigrationService.js';
@@ -52,11 +53,11 @@ import { IHeaderAttribute, PromptFileParser } from '../../../common/promptSyntax
 import { PromptFileSource, PromptsType, Target } from '../../../common/promptSyntax/promptTypes.js';
 import { AICustomizationManagementSection, AICustomizationSources, type AICustomizationSource } from '../../../common/aiCustomizationWorkspaceService.js';
 import { CustomizationMigrationCategoryId, getCustomizationMigrationCategory, ICustomizationMigrationCategory } from '../../../browser/aiCustomization/customizationMigrationCategories.js';
-import type { ICustomizationHarnessService, ICustomizationSourceFolder } from '../../../common/customizationHarnessService.js';
+import type { ICustomizationHarnessService, ICustomizationSourceFolder, IHarnessDescriptor } from '../../../common/customizationHarnessService.js';
 import type { IMigratedCustomizationsWithFailureReasonsResult } from '../../../browser/aiCustomization/customizationMigration.js';
 import type { ICustomizationMigrationCategorySummary, IInstalledCustomizationTarget } from '../../../browser/aiCustomization/aiCustomizationWelcomePage.js';
 import { AICustomizationManagementEditorInput } from '../../../browser/aiCustomization/aiCustomizationManagementEditorInput.js';
-import { aiCustomizationManagementSectionRegistry, IAICustomizationManagementSectionContribution, IAICustomizationManagementSectionWidget } from '../../../browser/aiCustomization/aiCustomizationManagementSectionRegistry.js';
+import { AICustomizationManagementSectionBadgeProvider, aiCustomizationManagementSectionRegistry, IAICustomizationManagementSectionWidget } from '../../../browser/aiCustomization/aiCustomizationManagementSectionRegistry.js';
 import { IMcpServerDetailInput } from '../../../browser/aiCustomization/embeddedMcpServerDetail.js';
 import { TestProgressService, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { McpServerType } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
@@ -69,8 +70,13 @@ import { ITelemetryService } from '../../../../../../platform/telemetry/common/t
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IMcpWorkbenchService, McpServerInstallState, mcpOAuthClientSecretStorageKey } from '../../../../mcp/common/mcpTypes.js';
 import type { IEditorService } from '../../../../../services/editor/common/editorService.js';
-import { IAgentPlugin, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
+import { ICustomizationPlugin, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
 import { Severity } from '../../../../../../platform/notification/common/notification.js';
+
+function createHarnessPluginDetailInput(contentUri: URI, label: string): IHarnessPluginDetailInput {
+	const plugin: ICustomizationPlugin = { id: contentUri.toString(), label, scope: 'user', contentUri, enablement: { effective: true, global: true }, removable: true };
+	return { plugin, operations: new class extends mock<ICustomizationPluginOperations>() { }() };
+}
 
 suite('aiCustomizationManagementEditor', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -83,6 +89,23 @@ suite('aiCustomizationManagementEditor', () => {
 		});
 	});
 
+	test('preserves the marketplace subpage when plugin counts update the sidebar selection', () => {
+		const selections: AICustomizationManagementSection[] = [];
+		const harness = {
+			pluginMarketplacesVisible: true,
+			selectedSection: AICustomizationManagementSection.Plugins,
+			showMarketplaceInDiscover: () => false,
+			ensureSectionsListReflectsActiveSection: (section: AICustomizationManagementSection) => selections.push(section),
+		};
+		const selectSection = Reflect.get(AICustomizationManagementEditor.prototype, 'selectSection') as (
+			this: typeof harness, section: AICustomizationManagementSection,
+		) => void;
+		selectSection.call(harness, AICustomizationManagementSection.Plugins);
+		assert.deepStrictEqual({ visible: harness.pluginMarketplacesVisible, selections }, {
+			visible: true, selections: [AICustomizationManagementSection.Plugins],
+		});
+	});
+
 	test('includes the customization target in the modal title', () => {
 		const input = store.add(new AICustomizationManagementEditorInput());
 		const labels = [[input.getName(), input.getDescription()]];
@@ -90,12 +113,24 @@ suite('aiCustomizationManagementEditor', () => {
 		labels.push([input.getName(), input.getDescription()]);
 		input.setTargetLabels('Copilot', 'vscode');
 		labels.push([input.getName(), input.getDescription()]);
+		input.setTargetLabels('Copilot', 'vscode', 'Cloud');
+		labels.push([input.getName(), input.getDescription()]);
+		input.setTargetLabels('Copilot', undefined, 'hawks-mac-mini');
+		labels.push([input.getName(), input.getDescription()]);
+		input.setTargetLabels('', 'vscode');
+		labels.push([input.getName(), input.getDescription()]);
+		input.setTargetLabels('', '');
+		labels.push([input.getName(), input.getDescription()]);
 		input.setTargetLabels(undefined);
 		labels.push([input.getName(), input.getDescription()]);
 		assert.deepStrictEqual(labels, [
 			['Customizations', undefined],
 			['Customizations', '(Copilot)'],
 			['Customizations', '(Copilot · vscode)'],
+			['Customizations', '(Copilot · vscode · Cloud)'],
+			['Customizations', '(Copilot · hawks-mac-mini)'],
+			['Customizations', '(vscode)'],
+			['Customizations', undefined],
 			['Customizations', undefined],
 		]);
 	});
@@ -359,6 +394,41 @@ suite('aiCustomizationManagementEditor', () => {
 			isCurrentConnectorDetailNavigation(2, 2, requestInput, {}),
 			isCurrentConnectorDetailNavigation(2, 2, undefined, undefined),
 		], [true, false, false, false]);
+	});
+
+	test('opens an MCP skill bundle after Skills loads and ignores superseded navigation', async () => {
+		const calls: string[] = [];
+		const sectionLoad = new DeferredPromise<void>();
+		const sessionResource = observableValue('session', URI.parse('test:///session'));
+		const editor = {
+			contentNavigationGeneration: 0,
+			selectedSection: AICustomizationManagementSection.McpServers as AICustomizationManagementSection,
+			listWidgetSectionLoad: sectionLoad.p,
+			harnessService: { activeSessionResource: sessionResource },
+			selectSectionById: (section: AICustomizationManagementSection) => {
+				calls.push(`section:${section}`);
+				editor.selectedSection = section;
+				return true;
+			},
+			listWidget: { showSkillBundle: (id: string) => calls.push(`bundle:${id}`) },
+		};
+		const showMcpServerSkills = AICustomizationManagementEditor.prototype.showMcpServerSkills as (
+			this: typeof editor, bundleId: string,
+		) => Promise<void>;
+		const opening = showMcpServerSkills.call(editor, 'opaque/server');
+		const beforeLoaded = [...calls];
+		await sectionLoad.complete();
+		await opening;
+		const superseded = showMcpServerSkills.call(editor, 'old-server');
+		editor.contentNavigationGeneration++;
+		await superseded;
+		const switchedSession = showMcpServerSkills.call(editor, 'other-session-server');
+		sessionResource.set(URI.parse('test:///other-session'), undefined);
+		await switchedSession;
+		assert.deepStrictEqual({ beforeLoaded, calls }, {
+			beforeLoaded: [`section:${AICustomizationManagementSection.Skills}`],
+			calls: [`section:${AICustomizationManagementSection.Skills}`, 'bundle:opaque/server', `section:${AICustomizationManagementSection.Skills}`, `section:${AICustomizationManagementSection.Skills}`],
+		});
 	});
 
 	test('routes installed discovery items to their focused list rows', async () => {
@@ -725,6 +795,9 @@ suite('aiCustomizationManagementEditor', () => {
 		editorPreviewDisposables: DisposableStore;
 		editorPreviewRenderScheduler: { cancel(): void; schedule(): void };
 		viewMode: 'list' | 'migration' | 'editor' | 'marketplaceDetail' | 'mcpDetail' | 'connectorDetail' | 'pluginDetail';
+		mcpInstallPage: MutableDisposable<never>;
+		mcpInstallPresenter: MutableDisposable<never>;
+		installationConfigurationService: ICustomizationInstallationConfigurationService;
 		mcpDetailInput: IMcpServerDetailInput | undefined;
 		embeddedMcpDetail: { setMigratable(migratable: boolean): void; setManualReviewReason(reason: string | undefined): void } | undefined;
 		mcpListWidget: { setMcpServerMigrationCandidates(candidates: readonly IMcpServerCustomizationMigrationCandidate[]): void } | undefined;
@@ -738,13 +811,17 @@ suite('aiCustomizationManagementEditor', () => {
 		harnessService: {
 			activeSessionResource: ISettableObservable<URI>;
 			activeHarness: ISettableObservable<string>;
+			availableHarnesses: ISettableObservable<readonly IHarnessDescriptor[]>;
 			getActiveDescriptor: ICustomizationHarnessService['getActiveDescriptor'];
 			findHarnessById: ICustomizationHarnessService['findHarnessById'];
 		};
 		migrationFlowId: string | undefined;
 		labelService: { getUriLabel(uri: URI, options?: { relative?: boolean }): string };
 		editorService: Pick<IEditorService, 'openEditor'>;
-		agentPluginService: IAgentPluginService;
+		pluginListWidget: {
+			getInstalledPluginDetailInput(contentUri: URI): IHarnessPluginDetailInput | undefined;
+			resolveInstalledPluginDetailInput?(input: IHarnessPluginDetailInput): IHarnessPluginDetailInput | undefined;
+		} | undefined;
 		mcpWorkbenchService: Pick<IMcpWorkbenchService, 'local'>;
 		customizationMigrationService: Pick<ICustomizationMigrationService, 'migrateMcpServers' | 'migratePluginMarketplaces'> & {
 			computeMigration?(session: URI, type: CustomizationMigrationType, token?: CancellationToken): Promise<CustomizationMigration>;
@@ -787,7 +864,7 @@ suite('aiCustomizationManagementEditor', () => {
 		handleEditorActionButton(): Promise<void>;
 		openCustomizationItem(item: IAICustomizationListItem, origin?: {
 			readonly kind: 'pluginDetail';
-			readonly item: IAgentPluginItem;
+			readonly item: PluginDetailInput;
 			readonly origin: { readonly kind: 'section'; readonly section: AICustomizationManagementSection };
 		}): Promise<void>;
 		showCustomizationDetail(
@@ -799,11 +876,11 @@ suite('aiCustomizationManagementEditor', () => {
 			isReadOnly: boolean,
 			origin: {
 				readonly kind: 'pluginDetail';
-				readonly item: IAgentPluginItem;
+				readonly item: PluginDetailInput;
 				readonly origin: { readonly kind: 'section'; readonly section: AICustomizationManagementSection };
 			},
 		): Promise<void>;
-		showEmbeddedPluginDetail(item: IAgentPluginItem): Promise<void>;
+		showEmbeddedPluginDetail(item: PluginDetailInput): Promise<void>;
 		goBackToList(): void;
 		onDidChangeSidebarSelection(e: IListEvent<{ readonly id: AICustomizationManagementSection }>): void;
 		showDiscover(searchQuery?: string): void;
@@ -814,7 +891,11 @@ suite('aiCustomizationManagementEditor', () => {
 		refreshCustomizationMigrationInfoFromPromptChange(): void;
 		refreshCustomizationMigrationInfoFromMcpChange(): void;
 		refreshCustomizationMigrationInfo(): Promise<void>;
-		restoreDetailOrigin(origin: { readonly kind: 'section'; readonly section: AICustomizationManagementSection }, preserveFocus?: boolean): Promise<void>;
+		restoreDetailOrigin(origin: { readonly kind: 'section'; readonly section: AICustomizationManagementSection } | {
+			readonly kind: 'pluginDetail';
+			readonly item: PluginDetailInput;
+			readonly origin: { readonly kind: 'section'; readonly section: AICustomizationManagementSection };
+		}, preserveFocus?: boolean): Promise<void>;
 		refreshAgentMigrationRecoveries(): Promise<void>;
 		cancelCustomizationMigrationRefresh(): void;
 		registerCustomizationMigrationSessionRefresh(): void;
@@ -851,7 +932,7 @@ suite('aiCustomizationManagementEditor', () => {
 		selectSectionById(section: AICustomizationManagementSection, options?: { showMarketplace?: boolean; marketplaceSourceId?: string; preserveFocus?: boolean }): void;
 		rebuildVisibleSections(): void;
 		sectionBadges: Map<AICustomizationManagementSection, string>;
-		registerContributedSectionBadges(): void;
+		registerSectionBadges(): void;
 		updateContributedSectionEnablement(): void;
 		setVisible(visible: boolean): void;
 		editorGroupsService: {
@@ -894,6 +975,7 @@ suite('aiCustomizationManagementEditor', () => {
 			}) as IConfigurationValue<Readonly<T>>,
 			inspectValues,
 			updateValue: async (key: string, value: unknown) => { merged[key] = value; },
+			onDidChangeConfiguration: Event.None,
 		} as unknown as IConfigurationService & {
 			setValue(key: string, value: unknown): void;
 			inspectValues: MutableConfigurationInspection;
@@ -945,6 +1027,9 @@ suite('aiCustomizationManagementEditor', () => {
 		editor.editorMigrationDetailWarning = document.createElement('section');
 		editor.editorPreviewDisposables = new DisposableStore();
 		editor.editorDisposables = editor.editorPreviewDisposables.add(new DisposableStore());
+		editor.mcpInstallPage = editor.editorPreviewDisposables.add(new MutableDisposable());
+		editor.mcpInstallPresenter = editor.editorPreviewDisposables.add(new MutableDisposable());
+		editor.installationConfigurationService = new CustomizationInstallationConfigurationService();
 		editor.customizationMigrationRefreshSequence = 0;
 		editor.customizationMigrationRefreshDelayer = editor.editorPreviewDisposables.add(new Delayer<void>(0));
 		editor.customizationMigrationRequest = editor.editorPreviewDisposables.add(new DisposableStore());
@@ -963,12 +1048,13 @@ suite('aiCustomizationManagementEditor', () => {
 		editor.harnessService = {
 			activeSessionResource: observableValue('activeSessionResource', URI.parse('agent-host-test:/session-a')),
 			activeHarness: observableValue('activeHarness', 'agent-host-copilotcli'),
+			availableHarnesses: observableValue<readonly IHarnessDescriptor[]>('availableHarnesses', []),
 			getActiveDescriptor: () => ({
 				id: 'agent-host-copilotcli',
 				label: 'Copilot',
 				icon: Codicon.copilot,
 			}),
-			findHarnessById: () => undefined,
+			findHarnessById: id => editor.harnessService.availableHarnesses.get().find(harness => harness.id === id),
 		};
 		editor.hoverService = hoverService ?? { ...NullHoverService };
 		editor.instantiationService = workbenchInstantiationService({}, editor.editorPreviewDisposables);
@@ -1242,7 +1328,7 @@ suite('aiCustomizationManagementEditor', () => {
 		});
 	});
 
-	function createContributedSectionEditor(enablementSettings?: readonly string[], initializeOnEditorOpen = false, getBadge?: IAICustomizationManagementSectionContribution['getBadge']) {
+	function createContributedSectionEditor(enablementSettings?: readonly string[], initializeOnEditorOpen = false, getBadge?: AICustomizationManagementSectionBadgeProvider) {
 		const editor = createTestEditor();
 		store.add(editor.editorPreviewDisposables);
 		const visibilityChanges: boolean[] = [];
@@ -1269,7 +1355,6 @@ suite('aiCustomizationManagementEditor', () => {
 			enablementSettings,
 			initializeOnEditorOpen,
 			supportsHarness: id => id === harnessId,
-			getBadge,
 			create: () => {
 				state.created++;
 				return {
@@ -1282,6 +1367,9 @@ suite('aiCustomizationManagementEditor', () => {
 				};
 			},
 		}));
+		if (getBadge) {
+			store.add(aiCustomizationManagementSectionRegistry.registerBadge(section, getBadge, id => id === harnessId));
+		}
 		return { editor, section, state, visibilityChanges, focusedVisibility };
 	}
 
@@ -1294,7 +1382,7 @@ suite('aiCustomizationManagementEditor', () => {
 		assert.deepStrictEqual(state, { created: 1, visible: false, promptsFocused: 0, disposed: 0 });
 	});
 
-	function createGatedSectionEditor(enabled?: boolean, enablementSettings: readonly string[] = [CustomizationMarketplaceConfiguration.AgentFinderPublicFeedEnabled], getBadge?: IAICustomizationManagementSectionContribution['getBadge'], initializeOnEditorOpen = false) {
+	function createGatedSectionEditor(enabled?: boolean, enablementSettings: readonly string[] = [CustomizationMarketplaceConfiguration.AgentFinderPublicFeedEnabled], getBadge?: AICustomizationManagementSectionBadgeProvider, initializeOnEditorOpen = false) {
 		const context = createContributedSectionEditor(enablementSettings, initializeOnEditorOpen, getBadge);
 		const { editor, section } = context;
 		const configuration = createConfigurationServiceStub({ [CustomizationMarketplaceConfiguration.AgentFinderPublicFeedEnabled]: enabled });
@@ -1360,7 +1448,7 @@ suite('aiCustomizationManagementEditor', () => {
 		Object.assign(editor.workspaceService, { managementSections: [AICustomizationManagementSection.Agents, section] });
 		const readBadges = () => sections.map(item => ({ id: item.id, badge: item.badge }));
 
-		editor.registerContributedSectionBadges();
+		editor.registerSectionBadges();
 		editor.rebuildVisibleSections();
 		const shown = readBadges();
 		badge.set(undefined, undefined);
@@ -1371,6 +1459,42 @@ suite('aiCustomizationManagementEditor', () => {
 			shown: [{ id: AICustomizationManagementSection.Agents, badge: undefined }, { id: section, badge: 'Suggestions to review.' }],
 			cleared: [{ id: AICustomizationManagementSection.Agents, badge: undefined }, { id: section, badge: undefined }],
 			updated: [{ id: AICustomizationManagementSection.Agents, badge: undefined }, { id: section, badge: 'More suggestions to review.' }],
+		});
+	});
+
+	test('restores the badges of built-in sections that the harness shows again and does not read them while hidden', () => {
+		const editor = createTestEditor();
+		store.add(editor.editorPreviewDisposables);
+		const section = AICustomizationManagementSection.Skills;
+		const harnessId = editor.harnessService.activeHarness.get();
+		let reads = 0;
+		const badge = derived(() => {
+			reads++;
+			return 'Skills to review.';
+		});
+		store.add(aiCustomizationManagementSectionRegistry.registerBadge(section, () => badge));
+		editor.harnessService.availableHarnesses.set([{ id: harnessId, label: 'Copilot', icon: Codicon.copilot, hiddenSections: [section] }], undefined);
+		const sections: { id: AICustomizationManagementSection; badge?: string }[] = [];
+		Object.assign(editor.workspaceService, { managementSections: [AICustomizationManagementSection.Agents, section] });
+		Object.assign(editor, {
+			allSections: [
+				{ id: AICustomizationManagementSection.Agents, label: 'Agents', description: '', count: 0 },
+				{ id: section, label: 'Skills', description: '', count: 3 },
+			],
+			sections,
+			showWelcomePage() { editor.selectedSection = undefined; },
+		});
+		const readBadges = () => sections.map(item => ({ id: item.id, badge: item.badge }));
+
+		editor.registerSectionBadges();
+		editor.rebuildVisibleSections();
+		const hidden = { sections: readBadges(), reads };
+		editor.harnessService.availableHarnesses.set([{ id: harnessId, label: 'Copilot', icon: Codicon.copilot }], undefined);
+		editor.rebuildVisibleSections();
+
+		assert.deepStrictEqual({ hidden, shown: readBadges() }, {
+			hidden: { sections: [{ id: AICustomizationManagementSection.Agents, badge: undefined }], reads: 0 },
+			shown: [{ id: AICustomizationManagementSection.Agents, badge: undefined }, { id: section, badge: 'Skills to review.' }],
 		});
 	});
 
@@ -1553,6 +1677,36 @@ suite('aiCustomizationManagementEditor', () => {
 		editor.showWelcomePage({ preserveFocus: true });
 
 		assert.deepStrictEqual({ resetFocus, focusCount }, { resetFocus: [true], focusCount: 0 });
+	});
+
+	test('going back to a plugin\'s page shows the plugin as the active harness lists it, or else the page\'s origin', async () => {
+		const { editor } = createContributedSectionEditor();
+		const pluginUri = URI.file('/plugins/example');
+		// The page was opened in another session, whose harness released its operations.
+		const stale = createHarnessPluginDetailInput(pluginUri, 'Example Plugin');
+		const current = createHarnessPluginDetailInput(pluginUri, 'Example Plugin');
+		let listed = true;
+		const shown: string[] = [];
+		Object.assign(editor, {
+			updateContentVisibility() { },
+			selectSection(section: AICustomizationManagementSection) {
+				shown.push(`section ${section}`);
+			},
+			showEmbeddedPluginDetail: async (item: PluginDetailInput) => {
+				shown.push(item === current ? 'current plugin' : 'stale plugin');
+			},
+			pluginListWidget: {
+				getInstalledPluginDetailInput: () => undefined,
+				resolveInstalledPluginDetailInput: (input: IHarnessPluginDetailInput) => listed && input.plugin.id === current.plugin.id ? current : undefined,
+			},
+		});
+		const origin = { kind: 'pluginDetail', item: stale, origin: { kind: 'section', section: AICustomizationManagementSection.Plugins } } as const;
+
+		await editor.restoreDetailOrigin(origin, true);
+		listed = false;
+		await editor.restoreDetailOrigin(origin, true);
+
+		assert.deepStrictEqual(shown, ['current plugin', `section ${AICustomizationManagementSection.Plugins}`]);
 	});
 
 	test('restoring an MCP section origin can preserve focus', async () => {
@@ -2039,12 +2193,33 @@ suite('aiCustomizationManagementEditor', () => {
 		});
 	});
 
+	test('selecting a section by id moves focus into it unless focus is preserved', () => {
+		const editor = createTestEditor();
+		store.add(editor.editorPreviewDisposables);
+		const focused: AICustomizationManagementSection[] = [];
+		Object.assign(editor, {
+			sections: [{ id: AICustomizationManagementSection.Instructions }, { id: AICustomizationManagementSection.McpServers }],
+			sectionContextKey: { set() { } },
+			listWidget: { setSection: async () => { }, focusSearch: () => focused.push(AICustomizationManagementSection.Instructions) },
+			mcpListWidget: { setVisible() { }, focusSearch: () => focused.push(AICustomizationManagementSection.McpServers) },
+		});
+
+		editor.selectSectionById(AICustomizationManagementSection.Instructions);
+		editor.selectSectionById(AICustomizationManagementSection.McpServers);
+		editor.selectSectionById(AICustomizationManagementSection.Instructions, { preserveFocus: true });
+
+		assert.deepStrictEqual({ focused, selected: editor.selectedSection }, {
+			focused: [AICustomizationManagementSection.Instructions, AICustomizationManagementSection.McpServers],
+			selected: AICustomizationManagementSection.Instructions,
+		});
+	});
+
 	test('opens a plugin skill when section counts change while it loads', async () => {
 		type SectionItem = { readonly id: AICustomizationManagementSection; readonly label: string; readonly description: string; count: number };
 		type NavigationEditor = TestableEditor & {
 			sectionsList: List<SectionItem>;
 			contentNavigationGeneration: number;
-			pluginDetailInput: IAgentPluginItem | undefined;
+			pluginDetailInput: PluginDetailInput | undefined;
 			pluginDetailOrigin: { readonly kind: 'section'; readonly section: AICustomizationManagementSection } | undefined;
 			openSkillFromPluginDetail(uri: URI): Promise<void>;
 			updateSectionCount(section: AICustomizationManagementSection, count: number): void;
@@ -2085,12 +2260,7 @@ suite('aiCustomizationManagementEditor', () => {
 		});
 		editor.selectedSection = AICustomizationManagementSection.Plugins;
 		editor.viewMode = 'pluginDetail';
-		editor.pluginDetailInput = new class extends mock<Extract<IAgentPluginItem, { kind: AgentPluginItemKind.Installed }>>() {
-			override readonly kind = AgentPluginItemKind.Installed;
-			override readonly plugin = new class extends mock<IAgentPlugin>() {
-				override readonly uri = pluginUri;
-			}();
-		};
+		editor.pluginDetailInput = createHarnessPluginDetailInput(pluginUri, 'Example Plugin');
 		editor.pluginDetailOrigin = { kind: 'section', section: AICustomizationManagementSection.Plugins };
 
 		const navigation = editor.openSkillFromPluginDetail(skillDirectoryUri);
@@ -2114,16 +2284,13 @@ suite('aiCustomizationManagementEditor', () => {
 		const editor = createTestEditor();
 		const pluginUri = URI.file('/plugins/example');
 		const skillUri = URI.joinPath(pluginUri, 'skills', 'review', 'SKILL.md');
-		const plugin = new class extends mock<IAgentPlugin>() {
-			override readonly uri = pluginUri;
-			override readonly label = 'Example Plugin';
-		};
-		editor.agentPluginService = new class extends mock<IAgentPluginService>() {
-			override readonly plugins = observableValue<readonly IAgentPlugin[]>('plugins', [plugin]);
+		const installed = createHarnessPluginDetailInput(pluginUri, 'Example Plugin');
+		editor.pluginListWidget = {
+			getInstalledPluginDetailInput: contentUri => isEqual(contentUri, pluginUri) ? installed : undefined,
 		};
 		editor.selectedSection = AICustomizationManagementSection.Skills;
 		editor.viewMode = 'list';
-		let opened: IAgentPluginItem | undefined;
+		let opened: PluginDetailInput | undefined;
 		editor.showEmbeddedPluginDetail = async item => {
 			opened = item;
 		};
@@ -2139,15 +2306,35 @@ suite('aiCustomizationManagementEditor', () => {
 			pluginUri,
 		});
 
-		assert.deepStrictEqual(opened && {
-			kind: opened.kind,
-			name: opened.name,
-			pluginUri: opened.kind === AgentPluginItemKind.Installed ? opened.plugin.uri.toString() : undefined,
-		}, {
-			kind: AgentPluginItemKind.Installed,
-			name: 'Example Plugin',
-			pluginUri: pluginUri.toString(),
+		assert.strictEqual(opened, installed);
+		editor.editorPreviewDisposables.dispose();
+	});
+
+	test('opens a plugin-provided skill itself when the harness doesn\'t report its plugin', async () => {
+		const editor = createTestEditor();
+		// For example a plugin that VS Code provides to an Agent Host session.
+		const pluginUri = URI.file('/plugins/provided');
+		const skillUri = URI.joinPath(pluginUri, 'skills', 'review', 'SKILL.md');
+		editor.pluginListWidget = { getInstalledPluginDetailInput: () => undefined };
+		editor.selectedSection = AICustomizationManagementSection.Skills;
+		editor.viewMode = 'list';
+		let opened: string | undefined;
+		editor.showCustomizationDetail = async uri => {
+			opened = uri.toString();
+		};
+
+		await editor.openCustomizationItem({
+			id: skillUri.toString(),
+			uri: skillUri,
+			name: 'Review',
+			filename: 'SKILL.md',
+			source: AICustomizationSources.plugin,
+			promptType: PromptsType.skill,
+			disabled: false,
+			pluginUri,
 		});
+
+		assert.strictEqual(opened, skillUri.toString());
 		editor.editorPreviewDisposables.dispose();
 	});
 
@@ -2155,16 +2342,7 @@ suite('aiCustomizationManagementEditor', () => {
 		const editor = createTestEditor();
 		const pluginUri = URI.file('/plugins/example');
 		const skillUri = URI.joinPath(pluginUri, 'skills', 'review', 'SKILL.md');
-		const plugin = new class extends mock<IAgentPlugin>() {
-			override readonly uri = pluginUri;
-			override readonly label = 'Example Plugin';
-		};
-		const pluginItem: IAgentPluginItem = {
-			kind: AgentPluginItemKind.Installed,
-			name: plugin.label,
-			description: '',
-			plugin,
-		};
+		const pluginItem = createHarnessPluginDetailInput(pluginUri, 'Example Plugin');
 		let opened: {
 			readonly uri: string;
 			readonly source: AICustomizationSource;
@@ -3324,7 +3502,7 @@ suite('aiCustomizationManagementEditor', () => {
 			sameTokens: migrationTokens.every(token => folderTokens.includes(token)),
 			applied,
 		}, {
-			firstCancelled: true, migrationRequests: 10, folderRequests: 2, sameTokens: true, applied: [[candidate]],
+			firstCancelled: true, migrationRequests: 12, folderRequests: 2, sameTokens: true, applied: [[candidate]],
 		});
 	}));
 

@@ -11,7 +11,8 @@ import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { type ISyncedCustomization } from '../../common/agentPluginManager.js';
-import { AgentPermissionKind, AgentSession, type AgentChatMigrationResult, type AgentProvider, type AgentSignal, type IActiveClient, type IAgent, type IAgentActionSignal, type IAgentCapabilities, type IAgentChatConfigCompletionsParams, type IAgentChatContext, type IAgentChatMetadata, type IAgentChats, type IAgentCreateChatOptions, type IAgentCreateChatResult, type IAgentCreateSessionConfig, type IAgentDescriptor, type IAgentDiscoveredChat, type IAgentListedChat, type IAgentModelInfo, type IAgentPendingMessageSender, type IAgentResolveChatConfigParams, type IAgentSessionMetadata, type IAgentToolPendingConfirmationSignal, resolveAgentChatContext } from '../../common/agent.js';
+import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
+import { AgentPermissionKind, AgentSession, type IAgentPermissionResponseContext, type AgentChatMigrationResult, type AgentProvider, type AgentSignal, type IActiveClient, type IAgent, type IAgentActionSignal, type IAgentCapabilities, type IAgentChatConfigCompletionsParams, type IAgentChatContext, type IAgentChatMetadata, type IAgentChats, type IAgentCreateChatOptions, type IAgentCreateChatResult, type IAgentCreateSessionConfig, type IAgentDescriptor, type IAgentDiscoveredChat, type IAgentListedChat, type IAgentModelInfo, type IAgentPendingMessageSender, type IAgentResolveChatConfigParams, type IAgentSessionMetadata, type IAgentToolPendingConfirmationSignal, resolveAgentChatContext } from '../../common/agent.js';
 import { buildSubagentTurnsFromHistory, buildTurnsFromHistory, type IHistoryRecord } from './historyRecordFixtures.js';
 import { ProtectedResourceMetadata, ToolCallContributorKind, type AgentSelection, type MessageAttachment, type ModelSelection, type ToolDefinition } from '../../common/state/protocol/state.js';
 import type { ResolveSessionConfigResult, SessionConfigCompletionsResult } from '../../common/state/protocol/commands.js';
@@ -63,8 +64,8 @@ export class MockAgent implements IAgent {
 	getTurnDiagnosticSnapshot?: IAgent['getTurnDiagnosticSnapshot'];
 	captureTurnTelemetryContext?: IAgent['captureTurnTelemetryContext'];
 
-	recordModelCallTurnCorrelation(chat: URI, modelCallId: string, turnId: string): void {
-		this.modelCallTurnCorrelationCalls.push({ chat, modelCallId, turnId });
+	recordModelCallTurnCorrelation(chat: URI, modelCallId: string, turnId: string, executingChat?: URI): void {
+		this.modelCallTurnCorrelationCalls.push({ chat, modelCallId, turnId, ...(executingChat ? { executingChat } : {}) });
 	}
 	private readonly _onDidSendMessage = new Emitter<IMockSendMessageCall>();
 	readonly onDidSendMessage = this._onDidSendMessage.event;
@@ -94,7 +95,7 @@ export class MockAgent implements IAgent {
 	readonly setClientCustomizationsCalls: { clientId: string; customizations: ClientPluginCustomization[] }[] = [];
 	readonly setClientToolsCalls: { clientId: string; tools: readonly ToolDefinition[] }[] = [];
 	readonly removeActiveClientCalls: { chat: URI; clientId: string }[] = [];
-	readonly modelCallTurnCorrelationCalls: { chat: URI; modelCallId: string; turnId: string }[] = [];
+	readonly modelCallTurnCorrelationCalls: { chat: URI; modelCallId: string; turnId: string; executingChat?: URI }[] = [];
 	/**
 	 * Every host-supplied {@link IAgentChatContext} this agent was handed,
 	 * keyed by the boundary it arrived at. Lets shared tests assert that Agent
@@ -270,7 +271,7 @@ export class MockAgent implements IAgent {
 		this.setPendingMessagesCalls.push({ chat, steeringMessage, queuedMessages, steeringSender });
 	}
 
-	sendSteeringMessage(chat: URI, message: PendingMessage, sender?: IAgentPendingMessageSender): boolean | void | Promise<boolean> {
+	sendSteeringMessage(chat: URI, message: PendingMessage, sender?: IAgentPendingMessageSender, _provenance?: AgentMessageProvenance): boolean | void | Promise<boolean> {
 		return this.setPendingMessages(chat, message, [], sender);
 	}
 
@@ -310,7 +311,7 @@ export class MockAgent implements IAgent {
 		this.truncateChatCalls.push({ chat, turnId, context });
 	}
 
-	respondToPermissionRequest(requestId: string, approved: boolean): void {
+	respondToPermissionRequest(requestId: string, approved: boolean, _context?: IAgentPermissionResponseContext): void {
 		this.respondToPermissionCalls.push({ requestId, approved });
 	}
 
@@ -540,6 +541,7 @@ export class ScriptedMockAgent implements IAgent {
 
 	private readonly _sessions = new Map<string, URI>();
 	private readonly _supportsMultipleChats = process.env['VSCODE_AGENT_HOST_MOCK_MULTIPLE_CHATS'] === '1';
+	private readonly _supportsMultipleWorkingDirectories = process.env['VSCODE_AGENT_HOST_MOCK_MULTIPLE_WORKING_DIRECTORIES'] === '1';
 
 	/**
 	 * Message history for the pre-existing session: a single user→assistant
@@ -591,7 +593,10 @@ export class ScriptedMockAgent implements IAgent {
 			provider: 'mock',
 			displayName: 'Mock Agent',
 			description: 'Scripted test agent',
-			capabilities: this._supportsMultipleChats ? { multipleChats: { fork: true } } : undefined,
+			capabilities: this._supportsMultipleChats || this._supportsMultipleWorkingDirectories ? {
+				...(this._supportsMultipleChats ? { multipleChats: { fork: true } } : {}),
+				...(this._supportsMultipleWorkingDirectories ? { multipleWorkingDirectories: {} } : {}),
+			} : undefined,
 		};
 	}
 

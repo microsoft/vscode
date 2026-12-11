@@ -34,29 +34,24 @@ export interface IForkConversationOptions extends IChatSessionForkOptions {
 }
 
 /**
- * Parses the argument after `/fork` for the `prompt` keyword that agent-host
- * chats reserve: `/fork prompt <prompt>` forks and sends `<prompt>`.
+ * Parses the argument after `/fork` in agent-host chats, where
+ * `/fork <prompt>` forks and sends `<prompt>`.
  *
- * @returns `undefined` without the keyword; otherwise the prompt and its offset
- * within the argument. The prompt is empty for a bare `/fork prompt`.
+ * @returns `undefined` for a blank argument; otherwise the prompt and its offset
+ * within the argument.
  */
 export function parseForkPromptArgument(argument: string): { readonly text: string; readonly offset: number } | undefined {
-	const keyword = /^\s*prompt(?=\s|$)/.exec(argument);
-	if (!keyword) {
+	// Drop the whitespace separating the prompt from `/fork`. The remainder,
+	// including internal newlines and whitespace, is user-authored prompt text.
+	const offset = argument.length - argument.trimStart().length;
+	if (offset === argument.length) {
 		return undefined;
 	}
-	const afterKeyword = argument.slice(keyword[0].length);
-	if (!afterKeyword.trim()) {
-		return { text: '', offset: argument.length };
-	}
-	// Drop only the keyword separator. The remainder, including internal
-	// newlines and whitespace, is user-authored prompt text.
-	const separatorLength = /^\s/.test(afterKeyword) ? 1 : 0;
-	return { text: afterKeyword.slice(separatorLength), offset: keyword[0].length + separatorLength };
+	return { text: argument.slice(offset), offset };
 }
 
 /**
- * Owns the source chat's draft of a submitted `/fork prompt <prompt>` until the
+ * Owns the source chat's draft of a submitted `/fork <prompt>` until the
  * fork's outcome is known. Disposing releases the source chat without clearing
  * the draft, so a fork that was not created leaves the prompt to retry.
  */
@@ -66,7 +61,7 @@ export interface IForkPromptSourceInput extends IDisposable {
 }
 
 /**
- * Captures the draft of a widget submitting `/fork prompt <prompt>` in an
+ * Captures the draft of a widget submitting `/fork <prompt>` in an
  * agent-host chat, or returns `undefined` for any other submission.
  *
  * The fork opens before the `/fork` command settles, which releases the source
@@ -138,6 +133,7 @@ export class ForkConversationAction extends Action2 {
 		const chatService = accessor.get(IChatService);
 		const chatSessionsService = accessor.get(IChatSessionsService);
 		const forkedTitlePrefix = localize('chat.forked.titlePrefix', "Forked: ");
+		const canOpenFork = this._captureForkNavigation(accessor);
 
 		// When invoked via /fork slash command, args[0] is a URI (sessionResource).
 		// Fork at the last request in that session.
@@ -149,10 +145,10 @@ export class ForkConversationAction extends Action2 {
 			const contentProviderSchemes = chatSessionsService.getContentProviderSchemes();
 			if (contentProviderSchemes.includes(getChatSessionType(sourceSessionResource))) {
 				try {
-					if (await this._tryForkAsChat(instantiationService, sourceSessionResource, undefined, options)) {
+					if (await this._tryForkAsChat(instantiationService, sourceSessionResource, undefined, options, canOpenFork)) {
 						return;
 					}
-					return await this.forkContributedChatSession(sourceSessionResource, undefined, false, chatSessionsService, instantiationService, options);
+					return await this.forkContributedChatSession(sourceSessionResource, undefined, false, chatSessionsService, instantiationService, options, canOpenFork);
 				} catch (error) {
 					await this._handleForkPromptError(error, sourceSessionResource, instantiationService, options);
 					throw error;
@@ -194,7 +190,7 @@ export class ForkConversationAction extends Action2 {
 			const newSessionResource = modelRef.object.sessionResource;
 			setTimeout(async () => {
 				try {
-					await this._openForkedSession(instantiationService, chatModel.sessionResource, newSessionResource);
+					await this._openForkedSession(instantiationService, chatModel.sessionResource, newSessionResource, undefined, canOpenFork);
 				} finally {
 					modelRef.dispose();
 				}
@@ -257,10 +253,10 @@ export class ForkConversationAction extends Action2 {
 				}
 			}
 			try {
-				if (await this._tryForkAsChat(instantiationService, sessionResource, request, options)) {
+				if (await this._tryForkAsChat(instantiationService, sessionResource, request, options, canOpenFork)) {
 					return;
 				}
-				return await this.forkContributedChatSession(sessionResource, request, true, chatSessionsService, instantiationService, options);
+				return await this.forkContributedChatSession(sessionResource, request, true, chatSessionsService, instantiationService, options, canOpenFork);
 			} catch (error) {
 				await this._handleForkPromptError(error, sessionResource, instantiationService, options);
 				throw error;
@@ -327,13 +323,21 @@ export class ForkConversationAction extends Action2 {
 		// Navigate to the new session in the chat view pane
 		try {
 			const newSessionResource = modelRef.object.sessionResource;
-			await this._openForkedSession(instantiationService, chatModel.sessionResource, newSessionResource, options);
+			await this._openForkedSession(instantiationService, chatModel.sessionResource, newSessionResource, options, canOpenFork);
 		} finally {
 			modelRef.dispose();
 		}
 	}
 
-	protected async _openForkedSession(instantiationService: IInstantiationService, parentSessionResource: URI, forkedSessionResource: URI, _options?: IForkConversationOptions): Promise<void> {
+	/** Captures whether the invoking surface still permits navigation after the fork completes. */
+	protected _captureForkNavigation(_accessor: ServicesAccessor): () => boolean {
+		return () => true;
+	}
+
+	protected async _openForkedSession(instantiationService: IInstantiationService, parentSessionResource: URI, forkedSessionResource: URI, _options?: IForkConversationOptions, canOpenFork: () => boolean = () => true): Promise<void> {
+		if (!canOpenFork()) {
+			return;
+		}
 		await instantiationService.invokeFunction(async accessor => {
 			const chatWidgetService = accessor.get(IChatWidgetService);
 			await chatWidgetService.openSession(forkedSessionResource, ChatViewPaneTarget, { sessionTypeSelectionReason: 'currentSession' });
@@ -347,13 +351,13 @@ export class ForkConversationAction extends Action2 {
 	 * implementation does nothing and returns `false`, so the standard
 	 * session-creating fork path runs.
 	 */
-	protected async _tryForkAsChat(_instantiationService: IInstantiationService, _sourceSessionResource: URI, _request: IChatSessionRequestHistoryItem | undefined, _options?: IForkConversationOptions): Promise<boolean> {
+	protected async _tryForkAsChat(_instantiationService: IInstantiationService, _sourceSessionResource: URI, _request: IChatSessionRequestHistoryItem | undefined, _options?: IForkConversationOptions, _canOpenFork?: () => boolean): Promise<boolean> {
 		return false;
 	}
 
 	private readonly pendingForks = new Set<{ readonly key: string; readonly context: object | undefined; readonly promise: Promise<void> }>();
 
-	private async forkContributedChatSession(sourceSessionResource: URI, request: IChatSessionRequestHistoryItem | undefined, openForkedSessionImmediately: boolean, chatSessionsService: IChatSessionsService, instantiationService: IInstantiationService, options?: IForkConversationOptions) {
+	private async forkContributedChatSession(sourceSessionResource: URI, request: IChatSessionRequestHistoryItem | undefined, openForkedSessionImmediately: boolean, chatSessionsService: IChatSessionsService, instantiationService: IInstantiationService, options: IForkConversationOptions | undefined, canOpenFork: () => boolean) {
 		const title = options?.title?.trim() || undefined;
 		const forkOptions: IChatSessionForkOptions | undefined = title || options?.initialMessage
 			? { ...(title ? { title } : {}), ...(options?.initialMessage ? { initialMessage: options.initialMessage } : {}), ...(options?.sourceRequestId ? { sourceRequestId: options.sourceRequestId } : {}) }
@@ -371,7 +375,7 @@ export class ForkConversationAction extends Action2 {
 			const cts = new CancellationTokenSource();
 			try {
 				const forkedItem = await chatSessionsService.forkChatSession(sourceSessionResource, request, cts.token, forkOptions);
-				const open = () => this._openForkedSession(instantiationService, sourceSessionResource, forkedItem.resource, options);
+				const open = () => this._openForkedSession(instantiationService, sourceSessionResource, forkedItem.resource, options, canOpenFork);
 				if (openForkedSessionImmediately || options?.initialMessage) {
 					try {
 						await open();

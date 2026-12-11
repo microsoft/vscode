@@ -7,11 +7,20 @@
 // Mirrors sessions.web.main.internal.ts but uses TestSessionsBrowserMain.
 
 import '../sessions.web.main.js';
-import { create } from './web.test.factory.js';
+import './web.test.terminal.js';
+import { create as createTestWorkbench } from './web.test.factory.js';
+import { DesktopWorkbench } from '../browser/desktopWorkbench.js';
+import { connectNotificationsActivityBar } from '../browser/notificationsActivityBar.contribution.js';
+import { IWorkbenchConstructionOptions } from '../../workbench/browser/web.api.js';
 import { URI } from '../../base/common/uri.js';
 import { Event, Emitter } from '../../base/common/event.js';
 import { Disposable } from '../../base/common/lifecycle.js';
 import { LogLevel } from '../../platform/log/common/log.js';
+
+function create(domElement: HTMLElement, options: IWorkbenchConstructionOptions) {
+	return createTestWorkbench(domElement, options, (parent, workbenchOptions, serviceCollection, logService) =>
+		new DesktopWorkbench(parent, { ...workbenchOptions, connectNotificationsActivityBar }, serviceCollection, logService));
+}
 
 export {
 	create,

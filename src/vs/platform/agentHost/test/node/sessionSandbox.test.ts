@@ -5,13 +5,14 @@
 
 import assert from 'assert';
 import { timeout } from '../../../../base/common/async.js';
+import { AgentApprovalRequirement } from '../../common/agent.js';
 import { ChatProvidersConfigKey } from '../../common/agentHostChatProviders.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { platformSessionSchema } from '../../common/agentHostSchema.js';
-import { AgentHostSandboxKey, ISandboxConfigValue } from '../../common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, AgentHostSandboxKey, ISandboxConfigValue, isChatDefaultSandboxEnabled, mergeSandboxBySourceUpdate, sandboxConfigSchema } from '../../common/sandboxConfigSchema.js';
 import { readSessionSandboxPolicy } from '../../common/meta/agentSandboxPolicyMeta.js';
 import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, withChatSandboxState, withSessionSandboxState } from '../../common/meta/agentSandboxStateMeta.js';
 import { omitTransientSessionConfigValues, SessionConfigKey } from '../../common/sessionConfigKeys.js';
@@ -96,6 +97,201 @@ suite('Session sandbox configuration', () => {
 			property: platformSessionSchema.toProtocol().properties.sandboxEnabled.enum,
 			mutable: platformSessionSchema.toProtocol().properties.sandboxEnabled.sessionMutable,
 		}, { values: {}, property: ['default', 'on', 'off'], mutable: true });
+	});
+
+	test('per-source sandbox settings isolate profiles, respect host profile and policy precedence, and preserve workspace grants', () => {
+		const { configuration, create } = setupSession();
+		// Legacy root sandbox must not leak into chats carrying a sandboxSource.
+		configuration.updateRootConfig({
+			[AgentHostSandboxConfigKey.Sandbox]: { enabled: 'on', allowNetwork: false },
+			[AgentHostSandboxConfigKey.SandboxBySource]: {
+				'src-a': { rules: { enabled: 'off', allowLocalNetwork: true, allowNetwork: true } },
+				'src-b': { rules: { enabled: 'on', allowLocalNetwork: false, allowNetwork: false }, policy: { allowNetwork: true } },
+			},
+		});
+		const chatA = create('profile-a', { [SessionConfigKey.SandboxSource]: 'src-a' });
+		const chatB = create('profile-b', { [SessionConfigKey.SandboxSource]: 'src-b' });
+		const chatMissingSource = create('missing-source', { [SessionConfigKey.SandboxSource]: 'src-missing' });
+		const legacyChat = create('legacy-chat');
+		const target = (session: string) => ({ session, chat: buildDefaultChatUri(session) });
+		const summarize = (session: string) => {
+			const s = getSessionSandboxConfig(configuration, target(session), 'linux');
+			return { enabled: s.enabled, allowLocalNetwork: s.allowLocalNetwork, allowNetwork: s.allowNetwork };
+		};
+
+		const initial = { a: summarize(chatA), b: summarize(chatB), missing: summarize(chatMissingSource), legacy: summarize(legacyChat) };
+
+		// Assigning a host profile overrides personal rules, while VS Code policy still overrides the profile.
+		configuration.updateRootConfig({
+			[AgentHostSandboxConfigKey.SandboxProfile]: { id: 'strict', name: 'Strict', sandbox: { enabled: 'on', allowLocalNetwork: false, allowNetwork: false } },
+		});
+		const withProfile = { a: summarize(chatA), b: summarize(chatB) };
+
+		// Explicit chat picker 'off' overrides policy/profile unless runtime managed policy forbids it.
+		const chatPickerOff = create('picker-off', { [SessionConfigKey.SandboxSource]: 'src-b', [SessionConfigKey.SandboxEnabled]: 'off' });
+		const pickerOffEnabled = getSessionSandboxConfig(configuration, target(chatPickerOff), 'linux').enabled;
+
+		// Client UI helper mirrors the exact same resolution for source-backed and legacy chats.
+		const rootConfig = {
+			schema: sandboxConfigSchema.toProtocol(),
+			values: {
+				[AgentHostSandboxConfigKey.Sandbox]: { enabled: 'on' },
+				[AgentHostSandboxConfigKey.SandboxBySource]: {
+					'src-a': { rules: { enabled: 'off' } },
+					'src-p': { rules: { enabled: 'off' }, policy: { enabled: 'on' } },
+				},
+			},
+		};
+
+		assert.deepStrictEqual({
+			initial,
+			withProfile,
+			pickerOffEnabled,
+			uiLabels: [
+				isChatDefaultSandboxEnabled(rootConfig, { [SessionConfigKey.SandboxSource]: 'src-a' }),
+				isChatDefaultSandboxEnabled(rootConfig, { [SessionConfigKey.SandboxSource]: 'src-p' }),
+				isChatDefaultSandboxEnabled(rootConfig, {}),
+				isChatDefaultSandboxEnabled({ schema: sandboxConfigSchema.toProtocol(), values: {} }, {}),
+			],
+		}, {
+			initial: {
+				a: { enabled: 'off', allowLocalNetwork: true, allowNetwork: true },
+				b: { enabled: 'on', allowLocalNetwork: false, allowNetwork: true },
+				missing: { enabled: 'off', allowLocalNetwork: true, allowNetwork: true },
+				legacy: { enabled: 'on', allowLocalNetwork: undefined, allowNetwork: false },
+			},
+			withProfile: {
+				a: { enabled: 'on', allowLocalNetwork: false, allowNetwork: false },
+				b: { enabled: 'on', allowLocalNetwork: false, allowNetwork: true },
+			},
+			pickerOffEnabled: 'off',
+			uiLabels: [false, true, true, undefined],
+		});
+	});
+
+	test('mergeSandboxBySourceUpdate merges keys atomically, preserves unchanged timestamps, and rejects invalid entries', () => {
+		const current = {
+			[AgentHostSandboxConfigKey.SandboxBySource]: {
+				'src-a': { rules: { enabled: 'off' }, updatedAt: 100 },
+			},
+		};
+		const mergedB = mergeSandboxBySourceUpdate(current, {
+			type: ActionType.RootConfigChanged,
+			config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-b': { rules: { enabled: 'on' } } } },
+		}, () => 200);
+		const noOpA = mergeSandboxBySourceUpdate(mergedB.config, {
+			type: ActionType.RootConfigChanged,
+			config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-a': { rules: { enabled: 'off' } } } },
+		}, () => 300);
+
+		assert.deepStrictEqual(noOpA.config[AgentHostSandboxConfigKey.SandboxBySource], {
+			'src-a': { rules: { enabled: 'off' }, updatedAt: 100 },
+			'src-b': { rules: { enabled: 'on' }, updatedAt: 200 },
+		});
+		assert.throws(() => mergeSandboxBySourceUpdate(current, {
+			type: ActionType.RootConfigChanged,
+			config: { [AgentHostSandboxConfigKey.SandboxBySource]: { '': { rules: {} } } },
+		}));
+		assert.throws(() => mergeSandboxBySourceUpdate(current, {
+			type: ActionType.RootConfigChanged,
+			config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-x': { rules: { bogusKey: true } as unknown as ISandboxConfigValue } } },
+		}));
+	});
+
+	test('the assigned sandbox profile overrides host values for new sessions within the managed policy', () => {
+		const { configuration, create } = setupSession();
+		const owner = create('profiles');
+		const target = { session: owner, chat: buildDefaultChatUri(owner) };
+		const read = () => {
+			const sandbox = getSessionSandboxConfig(configuration, target, 'linux');
+			return { allowNetwork: sandbox.allowNetwork, allowLocalNetwork: sandbox.allowLocalNetwork, allowedNetworkDomains: sandbox.allowedNetworkDomains };
+		};
+		const open = { id: 'open', name: 'Open', sandbox: { allowNetwork: true, allowLocalNetwork: false } };
+		configuration.updateRootConfig({ [AgentHostSandboxConfigKey.Sandbox]: { enabled: 'on', allowNetwork: false, allowLocalNetwork: true, allowedNetworkDomains: ['host.example'] } });
+		const unassigned = read();
+		configuration.updateRootConfig({ [AgentHostSandboxConfigKey.SandboxProfile]: open });
+		const assigned = read();
+		configuration.setSessionSandboxPolicy(owner, { enabled: true, allowOutbound: false });
+		const managed = read();
+		configuration.setSessionSandboxPolicy(owner, { enabled: true });
+		configuration.updateRootConfig({ [AgentHostSandboxConfigKey.SandboxProfile]: {} });
+		const cleared = read();
+		configuration.updateRootConfig({ [AgentHostSandboxConfigKey.SandboxProfile]: { id: 'open', name: 'Open' } });
+		assert.deepStrictEqual({
+			unassigned, assigned, managed, cleared, partial: read(),
+			schema: [open, {}, { id: 'open', name: 'Open', sandbox: { enabled: 'maybe' } }, { id: 7, name: 'Open', sandbox: {} }]
+				.map(value => sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxProfile, value)),
+		}, {
+			unassigned: { allowNetwork: false, allowLocalNetwork: true, allowedNetworkDomains: ['host.example'] },
+			assigned: { allowNetwork: true, allowLocalNetwork: false, allowedNetworkDomains: ['host.example'] },
+			managed: { allowNetwork: false, allowLocalNetwork: false, allowedNetworkDomains: ['host.example'] },
+			cleared: { allowNetwork: false, allowLocalNetwork: true, allowedNetworkDomains: ['host.example'] },
+			partial: { allowNetwork: false, allowLocalNetwork: true, allowedNetworkDomains: ['host.example'] },
+			schema: [true, true, false, false],
+		});
+	});
+
+	test('session path upgrades reach every peer but not other sessions, and managed lists remain authoritative', () => {
+		const { configuration, create, registerChat } = setupSession();
+		const owner = create('path-owner');
+		const other = create('other-owner');
+		const peers = [registerChat(owner, 'first'), registerChat(owner, 'second')];
+		const changes: string[] = [];
+		store.add(configuration.onDidChatConfigChange(event => changes.push(event.chat)));
+		const base = { readonlyPaths: ['/upgrade', '/keep'], readwritePaths: ['/inherited'], deniedPaths: ['/secret'] };
+		configuration.updateRootConfig({ sandbox: { enabled: 'on', [AgentHostSandboxKey.UserConfiguredPaths]: base } });
+		configuration.setSessionSandboxPaths(owner, { readonlyPaths: ['/read'], readwritePaths: ['/upgrade'], removedReadonlyPaths: ['/upgrade'] });
+		const resolve = (session: string, chat = buildDefaultChatUri(session)) => getSessionSandboxConfig(configuration, { session, chat }, 'linux')[AgentHostSandboxKey.UserConfiguredPaths];
+		const personal = peers.map(chat => resolve(owner, chat));
+		configuration.setSessionSandboxPolicy(owner, { enabled: true, readwritePaths: [], readonlyPaths: ['/upgrade'], deniedPaths: ['/managed-secret'] });
+		const managed = resolve(owner);
+		configuration.setSessionSandboxPolicy(owner, { enabled: false });
+		assert.deepStrictEqual({
+			personal,
+			peerNotifications: peers.map(chat => changes.includes(chat)),
+			other: resolve(other),
+			managed,
+			afterPolicyRemoval: resolve(owner),
+			base,
+		}, {
+			personal: peers.map(() => ({ readonlyPaths: ['/keep', '/read'], readwritePaths: ['/inherited', '/upgrade'], deniedPaths: ['/secret'] })),
+			peerNotifications: [true, true],
+			other: base,
+			managed: { readonlyPaths: ['/upgrade'], readwritePaths: [], deniedPaths: ['/secret', '/managed-secret'] },
+			afterPolicyRemoval: { readonlyPaths: ['/keep', '/read'], readwritePaths: ['/inherited', '/upgrade'], deniedPaths: ['/secret'] },
+			base: { readonlyPaths: ['/upgrade', '/keep'], readwritePaths: ['/inherited'], deniedPaths: ['/secret'] },
+		});
+	});
+
+	test('workspace paths compose before Session upgrades and managed filesystem lists', () => {
+		const { configuration, create } = setupSession();
+		const owner = create('workspace-layers');
+		const target = { session: owner, chat: buildDefaultChatUri(owner) };
+		const workspace = { readonlyPaths: ['/workspace-read'], readwritePaths: ['/workspace-write'], removedReadonlyPaths: ['/user-read'] };
+		configuration.updateRootConfig({ sandbox: { enabled: 'on', [AgentHostSandboxKey.UserConfiguredPaths]: { readonlyPaths: ['/user-read'], readwritePaths: ['/user-write'], deniedPaths: ['/secret'] } } });
+		configuration.setSessionSandboxPaths(owner, { readonlyPaths: ['/session-read'], readwritePaths: ['/workspace-read'], removedReadonlyPaths: ['/workspace-read'] });
+		const resolve = () => getSessionSandboxConfig(configuration, target, 'linux', workspace)[AgentHostSandboxKey.UserConfiguredPaths];
+		const personal = resolve();
+		configuration.setSessionSandboxPolicy(owner, { enabled: true, readonlyPaths: ['/managed-read'], readwritePaths: [], deniedPaths: ['/managed-secret'] });
+		const managed = resolve();
+		configuration.setSessionSandboxPolicy(owner, { enabled: false });
+		assert.deepStrictEqual({ personal, managed, restored: resolve() }, {
+			personal: { readonlyPaths: ['/session-read'], readwritePaths: ['/user-write', '/workspace-write', '/workspace-read'], deniedPaths: ['/secret'] },
+			managed: { readonlyPaths: ['/managed-read'], readwritePaths: [], deniedPaths: ['/secret', '/managed-secret'] },
+			restored: personal,
+		});
+	});
+
+	test('restored sandbox paths can precede session publication and are evicted with the session', () => {
+		const { manager, configuration, create } = setupSession();
+		const owner = 'copilot:/restore-before-publish';
+		const paths = { readonlyPaths: ['/restored'], readwritePaths: [], removedReadonlyPaths: [] };
+		configuration.setSessionSandboxPaths(owner, paths);
+		create('restore-before-publish');
+		const restored = configuration.getSessionSandboxPaths(owner);
+		manager.removeSession(owner);
+		create('restore-before-publish');
+		assert.deepStrictEqual({ restored, recreated: configuration.getSessionSandboxPaths(owner) }, { restored: paths, recreated: undefined });
 	});
 
 	test('resolution preserves confirmed bypass metadata without mutating applied state', () => {
@@ -1460,15 +1656,15 @@ suite('Session sandbox configuration', () => {
 		const owner = create('grant-options');
 		const permissions = store.add(new SessionPermissionManager(manager, {}, configuration, new NullLogService(), createSessionDataService(), createTestChatOwnershipService(manager)));
 		const grant = { path: '/outside', access: 'read' } as const;
-		const options = [false, true].map(managedApprovalRequired => permissions.createToolReadyAction({
-			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), requestSandboxBypass: true, managedApprovalRequired,
+		const options = [undefined, AgentApprovalRequirement.Managed].map(approvalRequirement => permissions.createToolReadyAction({
+			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), requestSandboxBypass: true, approvalRequirement,
 			state: {
 				status: ToolCallStatus.PendingConfirmation, toolCallId: 'tool', toolName: 'read', displayName: 'Read',
 				_meta: { 'vscode.sandboxPathGrant': grant },
-				...getSandboxPathGrantConfirmation(grant),
+				...getSandboxPathGrantConfirmation(grant, undefined, true),
 			},
 		}, owner, 'turn').options?.map(option => option.id));
-		assert.deepStrictEqual(options, [['save-sandbox-path', 'skip'], ['allow-once', 'skip']]);
+		assert.deepStrictEqual(options, [['save-session-sandbox-path', 'save-workspace-sandbox-path', 'save-sandbox-path', 'skip'], ['allow-once', 'skip']]);
 	});
 
 	test('managed sandbox confirmations keep only the one-time and deny actions', () => {
@@ -1476,7 +1672,7 @@ suite('Session sandbox configuration', () => {
 		const owner = create('managed-approval');
 		const permissions = store.add(new SessionPermissionManager(manager, {}, configuration, new NullLogService(), createSessionDataService(), createTestChatOwnershipService(manager)));
 		const ready = permissions.createToolReadyAction({
-			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), requestSandboxBypass: true, managedApprovalRequired: true,
+			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), requestSandboxBypass: true, approvalRequirement: AgentApprovalRequirement.Managed,
 			state: { status: ToolCallStatus.PendingConfirmation, toolCallId: 'tool', toolName: 'bash', displayName: 'Bash', invocationMessage: 'run', confirmationTitle: 'Outside sandbox?' },
 		}, owner, 'turn');
 		assert.deepStrictEqual(ready.options?.map(option => ({ id: option.id, label: option.label })), [
@@ -1488,10 +1684,10 @@ suite('Session sandbox configuration', () => {
 		const { manager, configuration, create } = setupSession();
 		const owner = create('ordinary-options');
 		const permissions = store.add(new SessionPermissionManager(manager, {}, configuration, new NullLogService(), createSessionDataService(), createTestChatOwnershipService(manager)));
-		const labels = [false, true].map(managedApprovalRequired => permissions.createToolReadyAction({
-			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), managedApprovalRequired,
+		const labels = [undefined, AgentApprovalRequirement.Managed].map(approvalRequirement => permissions.createToolReadyAction({
+			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), approvalRequirement,
 			state: { status: ToolCallStatus.PendingConfirmation, toolCallId: 'tool', toolName: 'bash', displayName: 'Bash', invocationMessage: 'run', confirmationTitle: 'Run command?' },
 		}, owner, 'turn').options?.map(option => option.label));
-		assert.deepStrictEqual(labels, [['Allow in this Session', 'Allow Once', 'Skip'], ['Allow Once', 'Skip']]);
+		assert.deepStrictEqual(labels, [['Allow Once', 'Allow in this Session', 'Skip'], ['Allow Once', 'Skip']]);
 	});
 });

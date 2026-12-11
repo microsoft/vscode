@@ -8,7 +8,7 @@ import type * as nbformat from '@jupyterlab/nbformat';
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 import { jupyterCellOutputToCellOutput, jupyterNotebookModelToNotebookData } from '../deserializers';
-import { createMarkdownCellFromNotebookCell, getCellMetadata } from '../serializers';
+import { createMarkdownCellFromNotebookCell, getCellMetadata, serializeNotebookToString } from '../serializers';
 
 function deepStripProperties(obj: any, props: string[]) {
 	for (const prop in obj) {
@@ -635,6 +635,30 @@ suite(`ipynb serializer`, () => {
 					);
 				});
 			});
+		});
+
+		test('Preserves falsy application/json and array +json output values across round-trip', () => {
+			const outputs: nbformat.IOutput[] = [
+				{ output_type: 'execute_result', execution_count: 1, metadata: {}, data: { 'application/json': 0 } },
+				{ output_type: 'execute_result', execution_count: 2, metadata: {}, data: { 'application/json': false } },
+				{ output_type: 'execute_result', execution_count: 3, metadata: {}, data: { 'application/json': null } },
+				{ output_type: 'display_data', metadata: {}, data: { 'application/vnd.custom+json': [1, 2, 3] } },
+			];
+			const notebook = jupyterNotebookModelToNotebookData({
+				cells: [{ cell_type: 'code', execution_count: 1, metadata: {}, source: 'x', outputs }],
+				nbformat: 4,
+				nbformat_minor: 5,
+				metadata: {}
+			}, 'python');
+
+			const roundTripped = JSON.parse(serializeNotebookToString(notebook)) as nbformat.INotebookContent;
+			const actual = (roundTripped.cells[0] as nbformat.ICodeCell).outputs.map(output => (output as nbformat.IDisplayData).data);
+			assert.deepStrictEqual(actual, [
+				{ 'application/json': 0 },
+				{ 'application/json': false },
+				{ 'application/json': null },
+				{ 'application/vnd.custom+json': [1, 2, 3] },
+			]);
 		});
 	});
 

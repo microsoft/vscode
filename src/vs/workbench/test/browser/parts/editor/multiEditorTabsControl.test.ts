@@ -5,8 +5,12 @@
 
 import assert from 'assert';
 import { stub } from 'sinon';
+import { isSafari } from '../../../../../base/browser/browser.js';
 import { $, Dimension, EventType, ModifierKeyEmitter, reset, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { Menu } from '../../../../../base/browser/ui/menu/menu.js';
+import { defaultMenuStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -15,25 +19,40 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TreeViewsDnDService } from '../../../../../editor/common/services/treeViewsDnd.js';
 import { ITreeViewsDnDService } from '../../../../../editor/common/services/treeViewsDndService.js';
-import { IMenu, IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { IMenu, IMenuActionOptions, IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { Action } from '../../../../../base/common/actions.js';
+import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { IContextMenuMenuDelegate, IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { CapturingTelemetryService } from '../../../../../platform/telemetry/test/common/testTelemetryService.js';
 import { ColorScheme } from '../../../../../platform/theme/common/theme.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { DEFAULT_EDITOR_PART_OPTIONS, IEditorGroupMenuIds, IEditorGroupsView, IEditorGroupView, IEditorPartsView } from '../../../../browser/parts/editor/editor.js';
 import { MultiEditorTabsControl } from '../../../../browser/parts/editor/multiEditorTabsControl.js';
+import { EditorAddTabControl } from '../../../../browser/parts/editor/editorAddTabControl.js';
 import { MultiRowEditorControl } from '../../../../browser/parts/editor/multiRowEditorTabsControl.js';
-import { EditorInputCapabilities, EditorsOrder, IEditorPartOptions, Verbosity } from '../../../../common/editor.js';
+import { EditorInputCapabilities, EditorsOrder, IEditorCommandsContext, IEditorPartOptions, Verbosity } from '../../../../common/editor.js';
 import { EditorGroupModel } from '../../../../common/editor/editorGroupModel.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
+import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
 import { DecorationsService } from '../../../../services/decorations/browser/decorationsService.js';
 import { IDecorationsService } from '../../../../services/decorations/common/decorations.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { INotebookDocumentService, NotebookDocumentWorkbenchService } from '../../../../services/notebook/common/notebookDocumentService.js';
 import { createEditorPart, TestFileEditorInput, TestHostService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
+import { IEditorTransferVeto } from '../../../../browser/parts/editor/editorTransferVeto.js';
+import { IEditorTabContextMenuAdapter, IEditorTabContextMenuContext, registerEditorTabContextMenuAdapter } from '../../../../browser/parts/editor/editorTabContextMenu.js';
+import { IAuxiliaryEditorPart, IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import '../../../../contrib/modernUI/browser/media/tabs.css';
 import '../../../../contrib/modernUI/browser/connectedEditorTabs.js';
 
 suite('MultiEditorTabsControl', () => {
+
+	// WebKit mispositions RTL sticky Add controls: https://bugs.webkit.org/show_bug.cgi?id=203120
+	const stickyAddTabDirections = isSafari ? ['ltr'] : ['ltr', 'rtl'];
 
 	let disposables: DisposableStore;
 
@@ -49,10 +68,13 @@ suite('MultiEditorTabsControl', () => {
 	let editorPartsView: IEditorPartsView;
 	let addMenuVisible: boolean;
 	let addMenuChange: Emitter<void>;
+	/** What drags of tabs out of the window did: the editors that moved, the windows created, the vetoes shown. */
+	let newWindowTransfers: string[];
 
 	setup(() => {
 		disposables = new DisposableStore();
 		partOptions = { ...DEFAULT_EDITOR_PART_OPTIONS };
+		newWindowTransfers = [];
 		addMenuVisible = true;
 		addMenuChange = disposables.add(new Emitter<void>());
 
@@ -94,6 +116,14 @@ suite('MultiEditorTabsControl', () => {
 			override createEditorActions() { return { actions: { primary: [], secondary: [] }, onDidChange: Event.None }; }
 			override relayout() { }
 			override readonly onDidActiveEditorChange = Event.None;
+			override get disposed() { return false; }
+			override moveEditors(editors: { editor: EditorInput }[]): boolean {
+				newWindowTransfers.push(`move ${editors.map(({ editor }) => editor.getName()).join(', ')}`);
+				return true;
+			}
+			override copyEditors(editors: { editor: EditorInput }[]): void {
+				newWindowTransfers.push(`copy ${editors.map(({ editor }) => editor.getName()).join(', ')}`);
+			}
 		};
 
 		groupsView = new class extends mock<IEditorGroupsView>() {
@@ -107,6 +137,22 @@ suite('MultiEditorTabsControl', () => {
 		editorPartsView = new class extends mock<IEditorPartsView>() {
 			override get count() { return 1; }
 			override getGroup() { return groupView; }
+			override async createAuxiliaryEditorPart(): Promise<IAuxiliaryEditorPart> {
+				newWindowTransfers.push('new window');
+				const targetGroup = new class extends mock<IEditorGroup>() {
+					override readonly id = 4242;
+					override readonly isEmpty = true;
+					override focus(): void { }
+				}();
+				return new class extends mock<IAuxiliaryEditorPart>() {
+					override readonly onWillClose = Event.None;
+					override readonly activeGroup = targetGroup;
+					override readonly groups = [targetGroup];
+				}();
+			}
+			override showTransferVeto(veto: IEditorTransferVeto): void {
+				newWindowTransfers.push(`veto: ${veto.message}`);
+			}
 		};
 
 		container = $('.title.tabs');
@@ -212,6 +258,54 @@ suite('MultiEditorTabsControl', () => {
 				: indicator.getBoundingClientRect().top - fill.getBoundingClientRect().top,
 		};
 	}
+
+	/** Drags the tab at `tabIndex` and releases it outside the window, which opens a new window for the dragged editors. */
+	async function dragTabOutOfWindow(tabIndex: number): Promise<void> {
+		const tab = container.querySelectorAll('.tabs-container > .tab')[tabIndex];
+		// Not over a window of the workbench, which tests that dispatch drag events over it may have left behind
+		mainWindow.dispatchEvent(new DragEvent(EventType.DRAG_LEAVE));
+		tab.dispatchEvent(new DragEvent(EventType.DRAG_START, { dataTransfer: new DataTransfer(), bubbles: true }));
+		tab.dispatchEvent(new DragEvent(EventType.DRAG_END, { dataTransfer: new DataTransfer(), bubbles: true, screenX: 100000, screenY: 100000 }));
+		await timeout(0);
+	}
+
+	test('a tab dragged out of the window moves its editor, while an inactive editor of the group that cannot go stays', async () => {
+		(model.getEditorByIndex(1) as TestFileEditorInput).setMoveDisabled('Cannot leave');
+
+		await dragTabOutOfWindow(0);
+
+		assert.deepStrictEqual(newWindowTransfers, ['new window', 'move file0.txt']);
+	});
+
+	test('a tab dragged out of the window, whose editor cannot go, opens no window', async () => {
+		(model.getEditorByIndex(0) as TestFileEditorInput).setMoveDisabled('Cannot leave');
+
+		await dragTabOutOfWindow(0);
+
+		assert.deepStrictEqual(newWindowTransfers, ['veto: Cannot leave']);
+	});
+
+	function setModalEditorOptions(editor: EditorInput, options: IModalEditorOptions): void {
+		const provider: IModalEditorOptionsProvider = { getModalEditorOptions: () => options };
+		Object.assign(editor, provider);
+	}
+
+	test('a tab whose editor is always modal and cannot move into an editor area is not dragged', async () => {
+		setModalEditorOptions(model.getEditorByIndex(0)!, { alwaysModal: true, canMoveToEditorArea: false });
+
+		await dragTabOutOfWindow(0);
+
+		assert.deepStrictEqual(newWindowTransfers, []);
+	});
+
+	test('a tab whose editor is only always modal, or only cannot move into an editor area, is still dragged', async () => {
+		setModalEditorOptions(model.getEditorByIndex(0)!, { alwaysModal: true });
+		await dragTabOutOfWindow(0);
+		setModalEditorOptions(model.getEditorByIndex(0)!, { canMoveToEditorArea: false });
+		await dragTabOutOfWindow(0);
+
+		assert.deepStrictEqual(newWindowTransfers, ['new window', 'move file0.txt', 'new window', 'move file0.txt']);
+	});
 
 	test('modern tab scrollbars overlay the top edge without changing header or body geometry', async () => {
 		const group = connectedGroup();
@@ -353,7 +447,6 @@ suite('MultiEditorTabsControl', () => {
 					visibleEditors: tabs.every(tab => tab.offsetWidth > 0 && !tab.classList.contains('connected-tab-hidden')),
 					terminalEditor: tabs.map(tab => tab.classList.contains('connected-tab-last')),
 					addTab: {
-						visible: !addTab.classList.contains('hidden'),
 						isLast: addTab === addTab.parentElement!.lastElementChild,
 						terminalEditor: addTab.classList.contains('connected-tab-last'),
 						upperRow: addTab.classList.contains('connected-tab-upper-row'),
@@ -370,7 +463,7 @@ suite('MultiEditorTabsControl', () => {
 				renderedHeight: tabHeight === 'compact' ? 28 : 32,
 				visibleEditors: true,
 				terminalEditor: [false, true],
-				addTab: { visible: true, isLast: true, terminalEditor: false, upperRow: false },
+				addTab: { isLast: true, terminalEditor: false, upperRow: false },
 			}))),
 		});
 	});
@@ -431,6 +524,11 @@ suite('MultiEditorTabsControl', () => {
 			const oppositeShoulder = mainWindow.getComputedStyle(activeFill, direction === 'rtl' ? '::after' : '::before');
 			const shoulderWidth = Number.parseFloat(oppositeShoulder.width) * zoom;
 			const activeFillBounds = activeFill.getBoundingClientRect();
+			const activeClip = mainWindow.getComputedStyle(activeFill.parentElement!).clipPath;
+			const clipInsets = activeClip === 'none' ? undefined : activeClip.slice(6, -1).split(' ');
+			const shoulderClipEdge = clipInsets
+				? direction === 'rtl' ? activeFillBounds.left + Number.parseFloat(clipInsets[3]) * zoom : activeFillBounds.right - Number.parseFloat(clipInsets[1]) * zoom
+				: direction === 'rtl' ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
 			const activeVisibleWidth = Math.min(activeFillBounds.right, tabs.getBoundingClientRect().right) - Math.max(activeFillBounds.left, boundary);
 			const rtlCapExpected = direction === 'rtl' && activeVisibleWidth > shoulderWidth;
 			const oppositeShoulderOutsideViewport = direction === 'rtl'
@@ -443,15 +541,17 @@ suite('MultiEditorTabsControl', () => {
 					? Math.abs(overlay.getBoundingClientRect().left - boundary) < 1 / 32
 					: !overlay.classList.contains('connected-tab-left-clipped')),
 				oppositeShoulderPresentWhenVisible: oppositeShoulderOutsideViewport || oppositeShoulder.content === '""',
+				activeClipPreservesBodyBoundary: Math.abs(shoulderClipEdge - boundary) < 1 / 32,
 				matchingClip: rendered.every(tab => {
 					const expected = Math.max(0, (direction === 'rtl' ? boundary - tab.getBoundingClientRect().left : tab.getBoundingClientRect().right - boundary) / zoom);
-					const match = mainWindow.getComputedStyle(tab).clipPath.match(direction === 'rtl' ? /^inset\(-1px -8px -1px ([\d.]+)px\)$/ : /^inset\(-1px ([\d.]+)px -1px -8px\)$/);
-					return expected < 1 / 32 ? !tab.style.clipPath || !!match && Number.parseFloat(match[1]) < 1 / 32 : !!match && Math.abs(Number.parseFloat(match[1]) - expected) < 1 / 32;
+					const inset = expected - (tab.classList.contains('active') && expected + shoulderWidth / zoom <= 8 ? 8 : 0);
+					const match = mainWindow.getComputedStyle(tab).clipPath.match(direction === 'rtl' ? /^inset\(-1px -8px -1px (-?[\d.]+)px\)$/ : /^inset\(-1px (-?[\d.]+)px -1px -8px\)$/);
+					return expected < 1 / 32 ? !tab.style.clipPath || !!match && Math.abs(Number.parseFloat(match[1]) - inset) < 1 / 32 : !!match && Math.abs(Number.parseFloat(match[1]) - inset) < 1 / 32;
 				}),
 			};
 		};
 		const results = [];
-		for (const direction of ['ltr', 'rtl']) {
+		for (const direction of stickyAddTabDirections) {
 			for (const zoom of [1, 1.25]) {
 				const root = group.closest<HTMLElement>('.monaco-workbench')!;
 				root.dir = direction;
@@ -461,7 +561,11 @@ suite('MultiEditorTabsControl', () => {
 				tabs.scrollLeft = 0;
 				tabs.dispatchEvent(new mainWindow.Event(EventType.SCROLL));
 				const resting = readClipping(direction, zoom);
-				tabs.scrollLeft = direction === 'rtl' ? -90 : 90;
+				const boundary = direction === 'rtl' ? add.getBoundingClientRect().right + 8 * zoom : add.getBoundingClientRect().left - 8 * zoom;
+				const activeBounds = tabs.querySelector<HTMLElement>('.tab.active')!.getBoundingClientRect();
+				const overlap = direction === 'rtl' ? boundary - activeBounds.left : activeBounds.right - boundary;
+				const scrollAmount = Math.min(90, Math.max(0, overlap / (2 * zoom)));
+				tabs.scrollLeft = direction === 'rtl' ? -scrollAmount : scrollAmount;
 				tabs.dispatchEvent(new mainWindow.Event(EventType.SCROLL));
 				results.push({ direction, zoom, resting, scrolled: readClipping(direction, zoom) });
 			}
@@ -480,10 +584,107 @@ suite('MultiEditorTabsControl', () => {
 			results, hiddenAddClippingCleared,
 			wrappedClippingCleared: Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).every(tab => !tab.style.clipPath),
 		}, {
-			results: results.map(result => ({ ...result, resting: { hasClippedTab: true, hasClippedActive: true, rtlCapAtBoundary: true, oppositeShoulderPresentWhenVisible: true, matchingClip: true }, scrolled: { hasClippedTab: true, hasClippedActive: true, rtlCapAtBoundary: true, oppositeShoulderPresentWhenVisible: true, matchingClip: true } })),
+			results: results.map(result => ({ ...result, resting: { hasClippedTab: true, hasClippedActive: true, rtlCapAtBoundary: true, oppositeShoulderPresentWhenVisible: true, activeClipPreservesBodyBoundary: true, matchingClip: true }, scrolled: { hasClippedTab: true, hasClippedActive: true, rtlCapAtBoundary: true, oppositeShoulderPresentWhenVisible: true, activeClipPreservesBodyBoundary: true, matchingClip: true } })),
 			hiddenAddClippingCleared: true,
 			wrappedClippingCleared: true,
 		});
+	});
+
+	test('Connected active tabs cover the separator when Add Tab clips them', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		root.classList.add('test-connected-tab-seam');
+		const probe = mainWindow.document.createElement('style');
+		// Expose the painted surfaces to the browser's stacking-order hit test.
+		probe.textContent = '.test-connected-tab-seam.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs > .tabs-and-actions-container::after { pointer-events: auto; }';
+		root.appendChild(probe);
+		control.dispose();
+		reset(container);
+		control = createControl({ tabsBarAddTab: MenuId.for('test.connectedTabs.activeSeam') });
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fixed', tabSizingFixedMinWidth: 120, tabSizingFixedMaxWidth: 120, wrapTabs: false, editorActionsLocation: 'hidden' };
+		control.updateOptions(oldOptions, partOptions);
+		const results = [];
+		for (const count of [1, 3]) {
+			const editors = openNamedEditors(Array.from({ length: count }, (_, index) => `file${index}.ts`));
+			for (let activeIndex = 0; activeIndex < count; activeIndex++) {
+				model.setActive(editors[activeIndex]);
+				control.openEditor(editors[activeIndex]);
+				for (const direction of stickyAddTabDirections) {
+					root.dir = direction;
+					for (const width of [600, 100, 600]) {
+						await layoutConnectedGroup(group, width);
+						control.layout({ container: new Dimension(width, 33), available: new Dimension(width, 300) }, { forceRevealActiveTab: true });
+						await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+						const strip = container.querySelector<HTMLElement>('.tabs-and-actions-container')!;
+						const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+						const active = tabs.querySelector<HTMLElement>('.tab.active')!;
+						const fill = active.querySelector<HTMLElement>('.tab-fill')!;
+						fill.style.pointerEvents = 'auto';
+						const add = tabs.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
+						if (direction === 'rtl') {
+							tabs.classList.add('scroll');
+							tabs.scrollLeft += active.getBoundingClientRect().right - tabs.getBoundingClientRect().right;
+							tabs.dispatchEvent(new mainWindow.Event(EventType.SCROLL));
+						}
+						const bounds = fill.getBoundingClientRect();
+						const viewport = tabs.getBoundingClientRect();
+						const left = Math.max(bounds.left, viewport.left, direction === 'rtl' ? add.getBoundingClientRect().right + 8 : viewport.left);
+						const right = Math.min(bounds.right, viewport.right, direction === 'ltr' ? add.getBoundingClientRect().left - 8 : viewport.right);
+						const hit = mainWindow.document.elementFromPoint((left + right) / 2, strip.getBoundingClientRect().bottom - 0.5);
+						results.push({
+							count, activeIndex, direction, width,
+							clipped: !!active.style.clipPath,
+							stacking: mainWindow.getComputedStyle(active).zIndex,
+							visible: right > left,
+							seamOwner: hit === fill ? 'activeFill' : hit?.className,
+						});
+					}
+				}
+			}
+		}
+		assert.deepStrictEqual(results, results.map(result => ({
+			...result, clipped: result.width === 100, stacking: result.width === 100 ? '1' : 'auto', visible: true, seamOwner: 'activeFill',
+		})));
+	});
+
+	test('fractional terminal tabs retain a natural shoulder when its gutter fits beside Add Tab', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		control.dispose();
+		reset(container);
+		control = createControl({ tabsBarAddTab: MenuId.for('test.connectedTabs.fractionalShoulder') });
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fixed', tabSizingFixedMinWidth: 120.25, tabSizingFixedMaxWidth: 120.25, wrapTabs: false, editorActionsLocation: 'hidden' };
+		control.updateOptions(oldOptions, partOptions);
+		openNamedEditors(['first.ts', 'middle.ts', 'last.ts']);
+		const results = [];
+		for (const direction of stickyAddTabDirections) {
+			root.dir = direction;
+			for (const zoom of [1, 1.25]) {
+				root.style.zoom = String(zoom);
+				await layoutConnectedGroup(group, 600);
+				await layoutConnectedGroup(group, 300);
+				const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+				tabs.classList.add('scroll');
+				const active = tabs.querySelector<HTMLElement>('.tab.active')!;
+				tabs.scrollLeft += direction === 'rtl'
+					? active.getBoundingClientRect().right - tabs.getBoundingClientRect().right
+					: tabs.scrollWidth;
+				tabs.dispatchEvent(new mainWindow.Event(EventType.SCROLL));
+				const fill = active.querySelector<HTMLElement>('.tab-fill')!;
+				const shoulder = mainWindow.getComputedStyle(fill, direction === 'rtl' ? '::before' : '::after');
+				const insets = mainWindow.getComputedStyle(active).clipPath;
+				const clip = insets === 'none' ? undefined : insets.slice(6, -1).split(' ');
+				const naturalEdge = direction === 'rtl' ? fill.getBoundingClientRect().left : fill.getBoundingClientRect().right;
+				const clipEdge = clip ? naturalEdge + (direction === 'rtl' ? Number.parseFloat(clip[3]) : -Number.parseFloat(clip[1])) * zoom : undefined;
+				results.push({
+					direction, zoom, shoulder: shoulder.content,
+					completeCurve: clipEdge === undefined || (direction === 'rtl' ? naturalEdge - clipEdge : clipEdge - naturalEdge) >= Number.parseFloat(shoulder.width) * zoom - 1 / 32,
+				});
+			}
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, shoulder: '""', completeCurve: true })));
 	});
 
 	test('scrolling Add clipping reads every tab before changing clip styles', async () => {
@@ -542,22 +743,22 @@ suite('MultiEditorTabsControl', () => {
 					control.updateOptions(oldOptions, partOptions);
 					await layoutConnectedGroup(group, 300);
 					const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
-					const add = container.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
 					for (const visible of [false, true, false, true]) {
 						addMenuVisible = visible;
 						addMenuChange.fire();
 						await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+						const add = container.querySelector<HTMLElement>('.tabs-bar-add-tab');
 						results.push({
 							connected, direction, wrapTabs, visible,
-							hidden: add.classList.contains('hidden'),
-							widthCurrent: Number.parseFloat(tabs.style.getPropertyValue('--last-tab-add-tab-width')) === add.offsetWidth,
-							clippingCurrent: Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).some(tab => !!tab.style.clipPath) === (connected && !wrapTabs && visible),
+							shown: !!add,
+							widthCurrent: Number.parseFloat(tabs.style.getPropertyValue('--last-tab-add-tab-width')) === (add?.offsetWidth ?? 0),
+							clippingCurrent: Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).some(tab => !!tab.style.clipPath) === (!wrapTabs && visible),
 						});
 					}
 				}
 			}
 		}
-		assert.deepStrictEqual(results, results.map(result => ({ ...result, hidden: !result.visible, widthCurrent: true, clippingCurrent: true })));
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, shown: result.visible, widthCurrent: true, clippingCurrent: true })));
 	});
 
 	test('wrapped fit check includes the terminal gutter and the independent controls row', async () => {
@@ -582,7 +783,10 @@ suite('MultiEditorTabsControl', () => {
 					const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
 					const addWidth = container.querySelector<HTMLElement>('.tabs-bar-add-tab')?.offsetWidth ?? 0;
 					const terminal = Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).at(-1)!;
-					const gutter = Number.parseFloat(mainWindow.getComputedStyle(terminal).marginInlineEnd) - (hasAdd ? 0 : toolbar.offsetWidth);
+					// Following the last tab, the Add Tab control and the toolbar add to the margin of the last tab around a second gutter
+					const margin = Number.parseFloat(mainWindow.getComputedStyle(terminal).marginInlineEnd);
+					const follows = tabs.closest<HTMLElement>('.tabs-and-actions-container')!.classList.contains('add-tab-follows-last-tab');
+					const gutter = follows ? (margin - addWidth - toolbar.offsetWidth) / 2 : margin - (hasAdd ? 0 : toolbar.offsetWidth);
 					const threshold = (hasAdd ? Math.max(80, toolbar.offsetWidth + addWidth) : 80 + toolbar.offsetWidth) + gutter;
 					for (const delta of [-2, 2, -2, 2]) {
 						await layoutConnectedGroup(group, threshold + delta);
@@ -614,7 +818,7 @@ suite('MultiEditorTabsControl', () => {
 			control.updateOptions(previousOptions, partOptions);
 			root.dir = direction;
 			root.classList.toggle('modern-ui-connected-editor-tabs', connected);
-			for (const width of [320, 900, 320, 1500]) {
+			for (const width of [320, 380, 320, 440]) {
 				await layoutConnectedGroup(group, width);
 				const terminal = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab')).at(-1)!;
 				const add = container.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
@@ -655,7 +859,7 @@ suite('MultiEditorTabsControl', () => {
 		for (const { connected, direction } of [false, true].flatMap(connected => ['ltr', 'rtl'].map(direction => ({ connected, direction })))) {
 			root.dir = direction;
 			root.classList.toggle('modern-ui-connected-editor-tabs', connected);
-			for (const width of [300, 600, 300]) {
+			for (const width of [300, 420, 300]) {
 				await layoutConnectedGroup(group, width);
 				const terminal = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab')).at(-1)!;
 				const close = terminal.querySelector<HTMLElement>('.action-label')!;
@@ -820,6 +1024,383 @@ suite('MultiEditorTabsControl', () => {
 			}
 		}
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, allIconsVisible: true })));
+	});
+
+	test('fixed tabs respect configured width bounds across tab styles', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		openNamedEditors(['short.ts', 'a-significantly-longer-filename.ts', 'another-significantly-longer-filename.ts']);
+		const results = [];
+		for (const style of ['legacy', 'pill', 'connected']) {
+			root.classList.toggle('modern-ui-tabs', style !== 'legacy');
+			root.classList.toggle('modern-ui-connected-editor-tabs', style === 'connected');
+			for (const [minimum, maximum] of [[50, 50], [50, 60], [50, 160], [120, 140]]) {
+				for (const tabActionLocation of ['left', 'right'] as const) {
+					if (style !== 'connected' && tabActionLocation === 'left') {
+						continue;
+					}
+					for (const tabActionReserveSpace of [false, true]) {
+						const oldOptions = partOptions;
+						partOptions = { ...partOptions, tabSizing: 'fixed', tabActionLocation, tabActionReserveSpace, tabSizingFixedMinWidth: minimum, tabSizingFixedMaxWidth: maximum, editorActionsLocation: 'hidden' };
+						control.updateOptions(oldOptions, partOptions);
+						for (const [available, expectedWidth] of [[maximum * 3 + 100, maximum], [minimum * 3 - 20, minimum]]) {
+							await layoutConnectedGroup(group, available);
+							const tabs = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
+							results.push({
+								style, tabActionLocation, tabActionReserveSpace, minimum, maximum, available,
+								widths: tabs.map(tab => tab.getBoundingClientRect().width),
+								widthsMatch: tabs.every(tab => Math.abs(tab.getBoundingClientRect().width - expectedWidth) < 1 / 32),
+								actionsInBounds: style === 'legacy' || tabs.every(tab => {
+									const action = tab.querySelector<HTMLElement>('.action-label')!;
+									const bounds = action.getBoundingClientRect();
+									const tabBounds = tab.getBoundingClientRect();
+									return bounds.left >= tabBounds.left && bounds.right <= tabBounds.right;
+								}),
+							});
+						}
+					}
+				}
+			}
+		}
+		assert.deepStrictEqual(results.filter(result => !result.widthsMatch || !result.actionsInBounds), []);
+	});
+
+	test('connected fixed width bounds leave compact and shrink pinned tabs at their dedicated widths', async () => {
+		const group = connectedGroup();
+		openNamedEditors(['sticky.ts', 'regular.ts']);
+		const sticky = model.getEditorByIndex(0)!;
+		model.stick(sticky);
+		control.stickEditor(sticky);
+		const results = [];
+		for (const pinnedTabSizing of ['compact', 'shrink'] as const) {
+			for (const minimum of [50, 120]) {
+				const oldOptions = partOptions;
+				partOptions = { ...partOptions, tabSizing: 'fixed', pinnedTabSizing, tabSizingFixedMinWidth: minimum, tabSizingFixedMaxWidth: 140, editorActionsLocation: 'hidden' };
+				control.updateOptions(oldOptions, partOptions);
+				await layoutConnectedGroup(group, 600);
+				results.push({
+					pinnedTabSizing, minimum,
+					width: container.querySelector<HTMLElement>('.tab.sticky')!.getBoundingClientRect().width,
+				});
+			}
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, width: result.pinnedTabSizing === 'compact' ? 28 : 80 })));
+	});
+
+	test('fit and shrink tabs ignore fixed width bounds and respond to available space', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		openNamedEditors(['short.ts', 'a-significantly-longer-filename.ts', 'another-significantly-longer-filename.ts']);
+		const results = [];
+		for (const connected of [false, true]) {
+			root.classList.toggle('modern-ui-connected-editor-tabs', connected);
+			for (const tabSizing of ['fit', 'shrink'] as const) {
+				let baseline: number[] | undefined;
+				for (const fixedWidth of [38, 200]) {
+					const oldOptions = partOptions;
+					partOptions = { ...partOptions, tabSizing, tabActionReserveSpace: true, tabSizingFixedMinWidth: fixedWidth, tabSizingFixedMaxWidth: fixedWidth, editorActionsLocation: 'hidden' };
+					control.updateOptions(oldOptions, partOptions);
+					await layoutConnectedGroup(group, 1200);
+					const tabs = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
+					const widths = () => tabs.map(tab => tab.getBoundingClientRect().width);
+					const fullNames = () => tabs.every(tab => {
+						const name = tab.querySelector<HTMLElement>('.monaco-icon-name-container')!;
+						return name.scrollWidth <= name.clientWidth;
+					});
+					const wide = widths();
+					const baselineWidths = baseline ??= wide;
+					const wideNamesComplete = fullNames();
+					await layoutConnectedGroup(group, 240);
+					const narrow = widths();
+					const narrowMatchesMode = tabSizing === 'fit'
+						? narrow.every((width, index) => width <= wide[index] + 1 / 32) && !fullNames() && tabs[0].parentElement!.scrollWidth > tabs[0].parentElement!.clientWidth
+						: narrow.every((width, index) => width <= wide[index] + 1 / 32) && narrow.some((width, index) => width < wide[index] - 1) && !fullNames();
+					await layoutConnectedGroup(group, 1200);
+					results.push({
+						connected, tabSizing, fixedWidth, wideNamesComplete, narrowMatchesMode,
+						ignoresFixedBounds: wide.every((width, index) => Math.abs(width - baselineWidths[index]) < 1 / 32),
+						restored: widths().every((width, index) => Math.abs(width - wide[index]) < 1 / 32) && fullNames(),
+					});
+				}
+			}
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, wideNamesComplete: true, narrowMatchesMode: true, ignoresFixedBounds: true, restored: true })));
+	});
+
+	test('fit tabs preserve ordinary and preview widths', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		const baselineStyle = mainWindow.document.createElement('style');
+		baselineStyle.textContent = `
+			.test-original-fit.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fit {
+				width: 120px;
+				min-width: fit-content;
+				max-width: none;
+			}
+			.test-original-fit.monaco-workbench:not(.modern-ui-tabs) .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fit .monaco-icon-label {
+				min-width: auto;
+			}
+			.test-original-fit.monaco-workbench:not(.modern-ui-tabs) .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fit .monaco-icon-label-container {
+				overflow-x: visible;
+			}
+		`;
+		root.appendChild(baselineStyle);
+		const [, normalEditor] = openNamedEditors(['short.ts', 'a-normal-filename-with-details.ts']);
+		const results = [];
+		for (const preview of [false, true]) {
+			if (preview) {
+				model.unpin(normalEditor);
+				control.pinEditor(normalEditor);
+			}
+			for (const style of ['legacy', 'pill', 'connected'] as const) {
+				root.classList.toggle('modern-ui-tabs', style !== 'legacy');
+				root.classList.toggle('modern-ui-connected-editor-tabs', style === 'connected');
+				for (const tabActionReserveSpace of [false, true]) {
+					const oldOptions = partOptions;
+					partOptions = { ...partOptions, tabSizing: 'fit', tabActionReserveSpace, wrapTabs: false, editorActionsLocation: 'hidden' };
+					control.updateOptions(oldOptions, partOptions);
+					await layoutConnectedGroup(group, 1200);
+					const tabs = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
+					const currentWidths = tabs.map(tab => tab.getBoundingClientRect().width);
+					root.classList.add('test-original-fit');
+					await layoutConnectedGroup(group, 1200);
+					const originalWidths = tabs.map(tab => tab.getBoundingClientRect().width);
+					root.classList.remove('test-original-fit');
+					results.push({ style, preview, tabActionReserveSpace, unchanged: currentWidths.every((width, index) => Math.abs(width - originalWidths[index]) < 1 / 32) });
+				}
+			}
+		}
+		assert.deepStrictEqual(results.filter(result => !result.unchanged), []);
+	});
+
+	test('fit tabs cap exceptionally long labels while preserving normal widths and scrolling', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		const [, normalEditor] = openNamedEditors(['short.ts', 'a-normal-filename-with-details.ts', longName]);
+		model.unpin(normalEditor);
+		control.pinEditor(normalEditor);
+		const results = [];
+		for (const style of ['legacy', 'pill', 'connected'] as const) {
+			root.classList.toggle('modern-ui-tabs', style !== 'legacy');
+			root.classList.toggle('modern-ui-connected-editor-tabs', style === 'connected');
+			const oldOptions = partOptions;
+			partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: false, tabActionReserveSpace: false, tabActionLocation: 'right', editorActionsLocation: 'hidden' };
+			control.updateOptions(oldOptions, partOptions);
+			await layoutConnectedGroup(group, 1200);
+			const tabs = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
+			const [short, normal, long] = tabs;
+			const normalName = normal.querySelector<HTMLElement>('.monaco-icon-name-container')!;
+			const normalLabel = normal.querySelector<HTMLElement>('.monaco-icon-label-container')!;
+			const normalRange = mainWindow.document.createRange();
+			normalRange.selectNodeContents(normalName);
+			const longNameElement = long.querySelector<HTMLElement>('.monaco-icon-name-container')!;
+			const longLabel = long.querySelector<HTMLElement>('.monaco-icon-label-container')!;
+			const longRange = mainWindow.document.createRange();
+			longRange.selectNodeContents(longNameElement);
+			const action = long.querySelector<HTMLElement>('.tab-actions .action-label')!;
+			action.focus();
+			const longBounds = long.getBoundingClientRect();
+			const actionBounds = action.getBoundingClientRect();
+			const wide = {
+				normalIsPreview: !!normal.querySelector('.monaco-icon-label.italic'),
+				normalFits: normalRange.getBoundingClientRect().width <= normalLabel.getBoundingClientRect().width + 1 / 64,
+				normalIsNarrower: normal.getBoundingClientRect().width < longBounds.width && short.getBoundingClientRect().width < longBounds.width,
+				capped: Math.abs(longBounds.width - 400) < 1 / 32,
+				truncated: longRange.getBoundingClientRect().width > longLabel.getBoundingClientRect().width,
+				ellipsis: mainWindow.getComputedStyle(style === 'legacy' ? longLabel : longNameElement).textOverflow === 'ellipsis',
+				fullAccessibleName: long.getAttribute('aria-label')?.includes(longName) ?? false,
+				actionInBounds: actionBounds.left >= longBounds.left && actionBounds.right <= longBounds.right,
+			};
+			action.blur();
+			await layoutConnectedGroup(group, 240);
+			const narrow = {
+				respectsViewportCap: long.getBoundingClientRect().width <= long.parentElement!.clientWidth + 1 / 32,
+				hasOverflow: long.parentElement!.scrollWidth > long.parentElement!.clientWidth,
+			};
+			results.push({ style, ...wide, ...narrow });
+		}
+		assert.deepStrictEqual(results.filter(result => !result.normalIsPreview || !result.normalFits || !result.normalIsNarrower || !result.capped || !result.truncated || !result.ellipsis || !result.fullAccessibleName || !result.actionInBounds || !result.respectsViewportCap || !result.hasOverflow), []);
+	});
+
+	test('fit tabs reserve sticky tabs, connected terminal space, and Add Tab from their viewport-based maximum', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		root.classList.remove('modern-ui-connected-editor-tabs');
+		control.dispose();
+		reset(container);
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: false, pinnedTabSizing: 'compact', editorActionsLocation: 'hidden' };
+		control = createControl({ tabsBarAddTab: MenuId.for('test.pillTabs.stickyAddTab') });
+		control.updateOptions(oldOptions, partOptions);
+		// Mirror the editor group: clicking a tab activates it in the model, then reports the open back to the tabs
+		groupView.openEditor = async editor => {
+			model.openEditor(editor, { active: true });
+			control.openEditor(editor);
+			return undefined;
+		};
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		const [stickyEditor] = openNamedEditors(['pinned.ts', longName, `second-${longName}`, `third-${longName}`]);
+		model.stick(stickyEditor);
+		control.stickEditor(stickyEditor);
+
+		await layoutConnectedGroup(group, 360);
+		const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+		const addTab = container.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
+		const stickyTab = container.querySelector<HTMLElement>('.tab.sticky')!;
+		const longTabs = Array.from(container.querySelectorAll<HTMLElement>('.tab:not(.sticky)'));
+		const activeClose = container.querySelector<HTMLElement>('.tab.active .tab-actions .action-label')!;
+		const results = [];
+		for (const connected of [false, true]) {
+			root.classList.toggle('modern-ui-connected-editor-tabs', connected);
+			await layoutConnectedGroup(group, 200);
+			const terminalTab = longTabs[longTabs.length - 1];
+			// Connected tabs reserve a shoulder on both sides so a revealed tab fits completely
+			const shoulderReserve = connected ? Number.parseFloat(mainWindow.getComputedStyle(terminalTab).marginInlineEnd) || 0 : 0;
+			const availableWidth = tabs.offsetWidth - stickyTab.getBoundingClientRect().width - addTab.offsetWidth - 2 * shoulderReserve;
+			const tabWidths = longTabs.map(tab => tab.getBoundingClientRect().width);
+			const addTabBounds = addTab.getBoundingClientRect();
+			const activeCloseBounds = activeClose.getBoundingClientRect();
+			const terminalTabEndsBeforeAddTab = terminalTab.getBoundingClientRect().right <= addTabBounds.left + 1 / 32;
+
+			// Click a middle tab that is clipped on the right; its right shoulder must clear Add Tab
+			for (const index of [1, 2]) {
+				longTabs[index - 1].dispatchEvent(new MouseEvent(EventType.MOUSE_DOWN, { button: 0, bubbles: true, cancelable: true }));
+				await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+			}
+			const revealedFill = longTabs[1].querySelector<HTMLElement>('.tab-fill')!.getBoundingClientRect();
+			const revealedShoulder = connected ? Number.parseFloat(mainWindow.getComputedStyle(longTabs[1].querySelector<HTMLElement>('.tab-fill')!, '::after').width) : 0;
+			results.push({
+				tabWidthsUseAvailableSpace: tabWidths.every(tabWidth => Math.abs(tabWidth - availableWidth) < 1 / 32),
+				longTabsKeepIndependentFitWidths: Math.abs(tabWidths[0] - tabWidths[1]) < 1 / 32,
+				activeCloseVisibleBeforeAddTab: activeCloseBounds.right <= addTabBounds.left + 1 / 32,
+				terminalTabEndsBeforeAddTab,
+				revealedTabShouldersBeforeAddTab: revealedFill.left >= stickyTab.getBoundingClientRect().right - 1 / 32 && revealedFill.right + revealedShoulder <= addTabBounds.left + 1 / 32,
+			});
+			model.openEditor(model.getEditorByIndex(3)!, { active: true });
+			control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
+		}
+
+		assert.deepStrictEqual(results, results.map(() => ({
+			tabWidthsUseAvailableSpace: true,
+			longTabsKeepIndependentFitWidths: true,
+			activeCloseVisibleBeforeAddTab: true,
+			terminalTabEndsBeforeAddTab: true,
+			revealedTabShouldersBeforeAddTab: true,
+		})));
+	});
+
+	test('connected fit tabs reveal Close when clicked without Add Tab', async () => {
+		const group = connectedGroup();
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: false, editorActionsLocation: 'hidden' };
+		control.updateOptions(oldOptions, partOptions);
+		groupView.openEditor = async editor => {
+			model.openEditor(editor, { active: true });
+			control.openEditor(editor);
+			return undefined;
+		};
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		openNamedEditors(['short.ts', longName, `second-${longName}`, `third-${longName}`]);
+		const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+		const longTabs = Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).slice(1);
+		const results = [];
+		for (const width of [285, 200, 600, 285.5]) {
+			await layoutConnectedGroup(group, width);
+			for (const index of [0, 1, 2, 1, 0]) {
+				longTabs[index].dispatchEvent(new MouseEvent(EventType.MOUSE_DOWN, { button: 0, bubbles: true, cancelable: true }));
+				await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+				const viewportBounds = tabs.getBoundingClientRect();
+				const close = longTabs[index].querySelector<HTMLElement>('.tab-actions .action-label')!;
+				const closeBounds = close.getBoundingClientRect();
+				const hit = mainWindow.document.elementFromPoint((closeBounds.left + closeBounds.right) / 2, (closeBounds.top + closeBounds.bottom) / 2);
+				results.push({
+					active: longTabs[index].classList.contains('active'),
+					closeFullyVisible: closeBounds.left >= viewportBounds.left && closeBounds.right <= viewportBounds.right,
+					closeHitTarget: hit === close || !!hit && close.contains(hit),
+				});
+			}
+		}
+		assert.deepStrictEqual(results, results.map(() => ({
+			active: true,
+			closeFullyVisible: true,
+			closeHitTarget: true,
+		})));
+	});
+
+	test('fit preview tabs truncate long labels without losing their accessible name', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		const longName = `a-long-preview-filename-${'with-more-details-'.repeat(12)}.ts`;
+		const [, previewEditor] = openNamedEditors(['short.ts', longName]);
+		model.unpin(previewEditor);
+		control.pinEditor(previewEditor);
+		const results = [];
+		for (const style of ['legacy', 'pill', 'connected'] as const) {
+			root.classList.toggle('modern-ui-tabs', style !== 'legacy');
+			root.classList.toggle('modern-ui-connected-editor-tabs', style === 'connected');
+			const oldOptions = partOptions;
+			partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: false, editorActionsLocation: 'hidden' };
+			control.updateOptions(oldOptions, partOptions);
+			await layoutConnectedGroup(group, 1200);
+			const tab = container.querySelectorAll<HTMLElement>('.tabs-container > .tab')[1];
+			const name = tab.querySelector<HTMLElement>('.monaco-icon-name-container')!;
+			const label = tab.querySelector<HTMLElement>('.monaco-icon-label-container')!;
+			const range = mainWindow.document.createRange();
+			range.selectNodeContents(name);
+			results.push({
+				style,
+				preview: !!tab.querySelector('.monaco-icon-label.italic'),
+				capped: Math.abs(tab.getBoundingClientRect().width - 400) < 1 / 32,
+				truncated: range.getBoundingClientRect().width > label.getBoundingClientRect().width,
+				fullAccessibleName: tab.getAttribute('aria-label')?.includes(longName) ?? false,
+			});
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, preview: true, capped: true, truncated: true, fullAccessibleName: true })));
+	});
+
+	test('fit tabs preserve compact and shrink pinned widths', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		const [sticky] = openNamedEditors([`a-pinned-filename-${'with-more-details-'.repeat(12)}.ts`, 'regular.ts']);
+		model.stick(sticky);
+		control.stickEditor(sticky);
+		const results = [];
+		for (const style of ['legacy', 'pill', 'connected'] as const) {
+			root.classList.toggle('modern-ui-tabs', style !== 'legacy');
+			root.classList.toggle('modern-ui-connected-editor-tabs', style === 'connected');
+			for (const pinnedTabSizing of ['compact', 'shrink'] as const) {
+				const oldOptions = partOptions;
+				partOptions = { ...partOptions, tabSizing: 'fit', pinnedTabSizing, wrapTabs: false, editorActionsLocation: 'hidden' };
+				control.updateOptions(oldOptions, partOptions);
+				await layoutConnectedGroup(group, 1200);
+				results.push({
+					style, pinnedTabSizing,
+					width: container.querySelector<HTMLElement>('.tab.sticky')!.getBoundingClientRect().width,
+				});
+			}
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, width: result.pinnedTabSizing === 'shrink' ? 80 : result.style === 'legacy' ? 38 : 28 })));
+	});
+
+	test('shrink tabs continue to use available space for exceptionally long labels', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		openNamedEditors(['short.ts', `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`]);
+		const results = [];
+		for (const style of ['legacy', 'pill', 'connected'] as const) {
+			root.classList.toggle('modern-ui-tabs', style !== 'legacy');
+			root.classList.toggle('modern-ui-connected-editor-tabs', style === 'connected');
+			const oldOptions = partOptions;
+			partOptions = { ...partOptions, tabSizing: 'shrink', wrapTabs: false, editorActionsLocation: 'hidden' };
+			control.updateOptions(oldOptions, partOptions);
+			await layoutConnectedGroup(group, 1600);
+			const long = container.querySelectorAll<HTMLElement>('.tabs-container > .tab')[1];
+			const wide = long.getBoundingClientRect().width;
+			await layoutConnectedGroup(group, 240);
+			results.push({ style, growsBeyondFitCap: wide > 400, shrinksWithSpace: long.getBoundingClientRect().width < wide });
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, growsBeyondFitCap: true, shrinksWithSpace: true })));
 	});
 
 	test('connected shrink tabs preserve icons as the editor width changes', async () => {
@@ -1026,7 +1607,7 @@ suite('MultiEditorTabsControl', () => {
 		partOptions = { ...partOptions, tabSizing: 'fit', tabActionReserveSpace: false, wrapTabs: true, editorActionsLocation: 'hidden' };
 		control.updateOptions(oldOptions, partOptions);
 		const results = [];
-		for (const width of [300, 900, 300]) {
+		for (const width of [300, 380, 300]) {
 			await layoutConnectedGroup(group, width);
 			const tab = container.querySelector<HTMLElement>('.tab')!;
 			const name = tab.querySelector<HTMLElement>('.monaco-icon-name-container')!;
@@ -1040,6 +1621,150 @@ suite('MultiEditorTabsControl', () => {
 			});
 		}
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, wrapped: true, contained: true, trimmed: true, ellipsis: 'ellipsis' })));
+	});
+
+	test('wrapped Legacy Fit rows preserve compact and shrink pinned tab widths', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		root.classList.remove('modern-ui-tabs', 'modern-ui-connected-editor-tabs');
+		const editors = openNamedEditors(['pinned-a.ts', 'pinned-b.ts', 'pinned-c.ts', 'unpinned.ts']);
+		control.dispose();
+		container.replaceChildren();
+		for (const editor of editors.slice(0, 3)) {
+			model.stick(editor);
+		}
+		const results = [];
+		for (const pinnedTabSizing of ['compact', 'shrink'] as const) {
+			const oldOptions = partOptions;
+			partOptions = { ...partOptions, tabSizing: 'fit', pinnedTabSizing, pinnedTabsOnSeparateRow: true, wrapTabs: true, editorActionsLocation: 'hidden' };
+			const multiRowControl = disposables.add(instantiationService.createInstance(MultiRowEditorControl, container, editorPartsView, groupsView, groupView, model, undefined, false, false));
+			multiRowControl.updateOptions(oldOptions, partOptions);
+			multiRowControl.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
+			await layoutConnectedGroup(group, pinnedTabSizing === 'compact' ? 110 : 230, multiRowControl);
+			const bar = container.querySelector<HTMLElement>('.tabs-and-actions-container')!;
+			const tabs = Array.from(bar.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
+			const stickyClass = pinnedTabSizing === 'compact' ? 'sticky-compact' : 'sticky-shrink';
+			const rowEndTabs = tabs.filter(tab => tab.classList.contains(stickyClass) && tab.classList.contains('last-in-row') && !!tab.nextElementSibling);
+			results.push({
+				pinnedTabSizing,
+				wrapped: bar.classList.contains('wrapping'),
+				rowEndWidths: rowEndTabs.map(tab => tab.getBoundingClientRect().width),
+			});
+			multiRowControl.dispose();
+			container.replaceChildren();
+		}
+		assert.deepStrictEqual(results.map(result => ({
+			pinnedTabSizing: result.pinnedTabSizing,
+			wrapped: result.wrapped,
+			hasRowEndTab: result.rowEndWidths.length > 0,
+			rowEndWidthsWithinLimit: result.rowEndWidths.every(width => width <= (result.pinnedTabSizing === 'compact' ? 38 : 80)),
+		})), [
+			{ pinnedTabSizing: 'compact', wrapped: true, hasRowEndTab: true, rowEndWidthsWithinLimit: true },
+			{ pinnedTabSizing: 'shrink', wrapped: true, hasRowEndTab: true, rowEndWidthsWithinLimit: true },
+		]);
+	});
+
+	test('wrapped Legacy fit tabs reserve editor actions across repeated layouts', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		root.classList.remove('modern-ui-tabs', 'modern-ui-connected-editor-tabs');
+		openNamedEditors(['short.ts', `long-${'filename-'.repeat(30)}.ts`]);
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: true, editorActionsLocation: 'default' };
+		control.updateOptions(oldOptions, partOptions);
+		const bar = container.querySelector<HTMLElement>('.tabs-and-actions-container')!;
+		const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+		const toolbar = container.querySelector<HTMLElement>('.editor-toolbars')!;
+		const results = [];
+		for (const direction of ['ltr', 'rtl']) {
+			root.dir = direction;
+			for (const width of [300, 160, 480]) {
+				for (let pass = 0; pass < 4; pass++) {
+					const toolbarWidth = pass === 2 ? 80 : 56;
+					toolbar.style.width = `${toolbarWidth}px`;
+					await layoutConnectedGroup(group, width);
+					const last = tabs.querySelector<HTMLElement>('.tab.last-tab')!;
+					const tabBounds = last.getBoundingClientRect();
+					const toolbarBounds = toolbar.getBoundingClientRect();
+					const close = last.querySelector<HTMLElement>('.tab-actions .action-label')!;
+					close.focus();
+					const closeBounds = close.getBoundingClientRect();
+					const target = mainWindow.document.elementFromPoint(closeBounds.x + closeBounds.width / 2, closeBounds.y + closeBounds.height / 2);
+					results.push({
+						direction, width, pass,
+						toolbarMatches: toolbar.offsetWidth === toolbarWidth,
+						wrapped: bar.classList.contains('wrapping'),
+						contained: tabBounds.width + toolbar.offsetWidth <= tabs.clientWidth + 1,
+						clearOfToolbar: direction === 'rtl' ? tabBounds.left >= toolbarBounds.right - 1 : tabBounds.right <= toolbarBounds.left + 1,
+						closeClickable: !!target && (target === close || close.contains(target)),
+					});
+					close.blur();
+				}
+			}
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, toolbarMatches: true, wrapped: true, contained: true, clearOfToolbar: true, closeClickable: true })));
+	});
+
+	test('wrapped Legacy fit tabs grow to fill their row beyond the unwrapped cap', async () => {
+		const group = connectedGroup();
+		const root = group.closest<HTMLElement>('.monaco-workbench')!;
+		root.classList.remove('modern-ui-tabs', 'modern-ui-connected-editor-tabs');
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', tabActionReserveSpace: false, wrapTabs: true, editorActionsLocation: 'hidden' };
+		control.updateOptions(oldOptions, partOptions);
+		const mediumName = 'a-somewhat-longer-medium-length-filename.ts';
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		const results = [];
+		for (const names of [[mediumName, longName], [longName, mediumName]]) {
+			openNamedEditors(['short.ts', ...names]);
+			for (let pass = 0; pass < 2; pass++) {
+				await layoutConnectedGroup(group, 700);
+				const row = container.querySelector<HTMLElement>('.tabs-container')!.getBoundingClientRect();
+				const [first, rowEnd, last] = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab')).map(tab => ({ lastInRow: tab.classList.contains('last-in-row'), bounds: tab.getBoundingClientRect() }));
+				results.push({
+					rowEndIsLastInRow: rowEnd.lastInRow,
+					rowEndGrewPastCap: rowEnd.bounds.width > 400,
+					rowEndFillsRow: Math.abs(rowEnd.bounds.right - row.right) <= 1,
+					sharesFirstRow: rowEnd.bounds.top === first.bounds.top,
+					lastWrapped: last.bounds.top >= rowEnd.bounds.bottom - 1,
+					lastContained: last.bounds.right <= row.right + 1 / 64,
+				});
+			}
+		}
+		assert.deepStrictEqual(results, results.map(() => ({
+			rowEndIsLastInRow: true, rowEndGrewPastCap: true, rowEndFillsRow: true,
+			sharesFirstRow: true, lastWrapped: true, lastContained: true,
+		})));
+	});
+
+	test('wrapped Legacy fit rows reflow on resize and release row-end bases when sizing changes', async () => {
+		const group = connectedGroup();
+		group.closest<HTMLElement>('.monaco-workbench')!.classList.remove('modern-ui-tabs', 'modern-ui-connected-editor-tabs');
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		openNamedEditors(['short.ts', 'a-somewhat-longer-medium-length-filename.ts', longName, `second-${longName}`]);
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: true, editorActionsLocation: 'hidden' };
+		control.updateOptions(oldOptions, partOptions);
+		const tabs = Array.from(container.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
+		const rows = [];
+		for (const width of [700, 1000, 700]) {
+			await layoutConnectedGroup(group, width);
+			const tops = tabs.map(tab => tab.offsetTop);
+			const rowTops = [...new Set(tops)];
+			rows.push(tops.map(top => rowTops.indexOf(top)));
+		}
+		const clearedBases = [];
+		for (const tabSizing of ['shrink', 'fixed'] as const) {
+			const oldOptions = partOptions;
+			partOptions = { ...partOptions, tabSizing };
+			control.updateOptions(oldOptions, partOptions);
+			await layoutConnectedGroup(group, 700);
+			clearedBases.push(tabs.every(tab => !tab.style.flexBasis));
+		}
+		assert.deepStrictEqual({ rows, clearedBases }, {
+			rows: [[0, 0, 1, 2], [0, 0, 0, 1], [0, 0, 1, 2]],
+			clearedBases: [true, true],
+		});
 	});
 
 	test('modern tab labels preserve icons and ellipsis with transient actions across sizing modes', async () => {
@@ -1117,32 +1842,35 @@ suite('MultiEditorTabsControl', () => {
 
 	test('connected fit tabs reallocate filename width to transient actions', async () => {
 		const group = connectedGroup();
-		openNamedEditors(['a-natural-width-label-longer-than-the-short-fit-minimum.ts', 'another-natural-width-label-longer-than-the-short-fit-minimum.ts']);
-		model.openEditor(model.getEditorByIndex(0)!, { active: true });
-		control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
 		const oldOptions = partOptions;
 		partOptions = { ...partOptions, tabSizing: 'fit', tabActionReserveSpace: false };
 		control.updateOptions(oldOptions, partOptions);
-		await layoutConnectedGroup(group, 400);
+		const results = [];
+		for (const [name, capped] of [['natural-width-label.ts', false], [`long-label-${'details-'.repeat(20)}.ts`, true]] as const) {
+			openNamedEditors(['short.ts', name]);
+			model.openEditor(model.getEditorByIndex(0)!, { active: true });
+			control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
+			await layoutConnectedGroup(group, 1000);
 
-		const tab = container.querySelectorAll<HTMLElement>('.tab')[1];
-		const label = tab.querySelector<HTMLElement>('.tab-label')!;
-		const action = tab.querySelector<HTMLElement>('.action-label')!;
-		tab.style.removeProperty('--tab-sizing-fit-width');
-		const resting = { tab: tab.getBoundingClientRect().width, label: label.getBoundingClientRect().width };
-		hoverTab(1);
-		action.focus();
-		const focused = { tab: tab.getBoundingClientRect().width, label: label.getBoundingClientRect().width };
-
-		assert.deepStrictEqual({
-			stableTabWidth: Math.abs(focused.tab - resting.tab) < 1 / 32,
-			labelYieldedSpace: focused.label < resting.label,
-			fitWidthMatches: Math.abs(parseFloat(tab.style.getPropertyValue('--tab-sizing-fit-width')) - resting.tab) < 1 / 32,
-		}, {
-			stableTabWidth: true,
-			labelYieldedSpace: true,
-			fitWidthMatches: true,
-		}, JSON.stringify({ resting, focused, cache: tab.style.getPropertyValue('--tab-sizing-fit-width') }));
+			const tab = container.querySelectorAll<HTMLElement>('.tab')[1];
+			const label = tab.querySelector<HTMLElement>('.tab-label')!;
+			const action = tab.querySelector<HTMLElement>('.action-label')!;
+			tab.style.removeProperty('--tab-sizing-fit-width');
+			const resting = { tab: tab.getBoundingClientRect().width, label: label.getBoundingClientRect().width };
+			hoverTab(1);
+			action.focus();
+			const focused = { tab: tab.getBoundingClientRect().width, label: label.getBoundingClientRect().width };
+			const cachedWidth = parseFloat(tab.style.getPropertyValue('--tab-sizing-fit-width'));
+			results.push({
+				capped,
+				cacheExceedsCap: cachedWidth > 400,
+				stableTabWidth: Math.abs(focused.tab - resting.tab) < 1 / 32,
+				labelYieldedSpace: focused.label < resting.label,
+				fitWidthMatches: Math.abs(Math.min(cachedWidth, 400) - resting.tab) < 1 / 32,
+			});
+			action.blur();
+		}
+		assert.deepStrictEqual(results, results.map(result => ({ ...result, cacheExceedsCap: result.capped, stableTabWidth: true, labelYieldedSpace: true, fitWidthMatches: true })));
 	});
 
 	function openNamedEditors(names: string[]): TestFileEditorInput[] {
@@ -1884,6 +2612,42 @@ suite('MultiEditorTabsControl', () => {
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, addTabIsLastChild: true, closeFullyVisible: true, closeReceivesPointer: true, shoulderFullyVisible: true, noClipping: true, noMask: true })));
 	});
 
+	test('Pill tabs keep the revealed Close action clear of the sticky Add Tab and clip tabs scrolling beneath it', async () => {
+		const group = connectedGroup();
+		group.closest<HTMLElement>('.monaco-workbench')!.classList.remove('modern-ui-connected-editor-tabs');
+		control.dispose();
+		reset(container);
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, wrapTabs: false, tabSizing: 'fixed', tabSizingFixedMinWidth: 120, tabSizingFixedMaxWidth: 120, editorActionsLocation: 'hidden' };
+		control = createControl({ tabsBarAddTab: MenuId.for('test.pillTabs.stickyAddTab') });
+		control.updateOptions(oldOptions, partOptions);
+		const editors = openNamedEditors(['first.ts', 'second.ts', 'third.ts', 'last.ts']);
+		await layoutConnectedGroup(group, 240);
+		model.openEditor(editors[3], { active: true });
+		control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
+		control.layout({ container: new Dimension(240, 33), available: new Dimension(240, 300) }, { forceRevealActiveTab: true });
+		await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+		const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+		const add = container.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
+		const close = container.querySelector<HTMLElement>('.tab.active .tab-actions .action-label')!;
+		const closeBounds = close.getBoundingClientRect();
+		const target = mainWindow.document.elementFromPoint(closeBounds.x + closeBounds.width / 2, closeBounds.y + closeBounds.height / 2);
+		const revealed = {
+			addPosition: mainWindow.getComputedStyle(add).position,
+			closeBeforeAdd: closeBounds.right <= add.getBoundingClientRect().left,
+			closeReceivesPointer: !!target && close.contains(target),
+		};
+		tabs.classList.add('scroll');
+		tabs.scrollLeft = 0;
+		tabs.dispatchEvent(new mainWindow.Event(EventType.SCROLL));
+		const addLeft = add.getBoundingClientRect().left;
+		const beneathAdd = Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).filter(tab => tab.getBoundingClientRect().right > addLeft && tab.getBoundingClientRect().left < addLeft);
+		assert.deepStrictEqual({ revealed, scrolledBeneathAddClipped: beneathAdd.map(tab => !!tab.style.clipPath && mainWindow.getComputedStyle(tab).clipPath !== 'none') }, {
+			revealed: { addPosition: 'sticky', closeBeforeAdd: true, closeReceivesPointer: true },
+			scrolledBeneathAddClipped: [true],
+		});
+	});
+
 	test('reveals the left shoulder of non-first tabs and keeps the first tab flush', async () => {
 		const group = connectedGroup();
 		const oldOptions = partOptions;
@@ -2485,6 +3249,38 @@ suite('MultiEditorTabsControl', () => {
 			capColor: 'rgb(255, 170, 0)',
 			borders: ['0px', '0px', '0px', '0px'],
 			ariaSelected: 'true',
+		});
+	});
+
+	test('Connected tabs join the surface their part sets where the active tab meets its editor, as the theme joins them to the editor, also in an unfocused group; a theme accent below the active tab stays', async () => {
+		const group = connectedGroup();
+		group.style.setProperty('--modern-ui-connected-tab-surface', '#333333');
+		const themeService = instantiationService.get(IThemeService);
+		assert.ok(themeService instanceof TestThemeService);
+		const active = model.getEditorByIndex(1)!;
+		model.openEditor(active, { active: true });
+		const read = async (colors: { [id: string]: string }, active = true) => {
+			themeService.setTheme(new TestColorTheme(colors));
+			control.setActive(active);
+			control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
+			await layoutConnectedGroup(group, 600);
+			const tab = container.querySelector<HTMLElement>('.tab.active')!;
+			return {
+				belowActiveTab: mainWindow.getComputedStyle(tab.querySelector<HTMLElement>('.tab-border-bottom-container')!).backgroundColor,
+				title: mainWindow.getComputedStyle(group.querySelector<HTMLElement>(':scope > .title')!).backgroundColor,
+			};
+		};
+
+		assert.deepStrictEqual({
+			joinsEditor: await read({ 'tab.activeBorder': '#121314', 'editor.background': '#121314' }),
+			accent: await read({ 'tab.activeBorder': '#22d3ee', 'editor.background': '#121314' }),
+			unfocusedJoinsEditor: await read({ 'tab.activeBorder': '#22d3ee', 'tab.unfocusedActiveBorder': '#12131480', 'editor.background': '#121314' }, false),
+			unfocusedAccent: await read({ 'tab.activeBorder': '#121314', 'tab.unfocusedActiveBorder': '#22d3ee', 'editor.background': '#121314' }, false),
+		}, {
+			joinsEditor: { belowActiveTab: 'rgb(51, 51, 51)', title: 'rgb(51, 51, 51)' },
+			accent: { belowActiveTab: 'rgb(34, 211, 238)', title: 'rgb(51, 51, 51)' },
+			unfocusedJoinsEditor: { belowActiveTab: 'rgb(51, 51, 51)', title: 'rgb(51, 51, 51)' },
+			unfocusedAccent: { belowActiveTab: 'rgb(34, 211, 238)', title: 'rgb(51, 51, 51)' },
 		});
 	});
 
@@ -3291,7 +4087,7 @@ suite('MultiEditorTabsControl', () => {
 		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: true, editorActionsLocation: 'hidden' };
 		control.updateOptions(oldOptions, partOptions);
 		const results = [];
-		for (const width of [500, 240, 350, 240]) {
+		for (const width of [380, 240, 350, 240]) {
 			await layoutConnectedGroup(group, width);
 			const titleBounds = container.getBoundingClientRect();
 			const name = container.querySelector<HTMLElement>('.label-name')!;
@@ -4562,5 +5358,273 @@ suite('MultiEditorTabsControl', () => {
 		]);
 	});
 
+	test('runs the Add Tab entries with the group of its tabs bar, so that they act on that group rather than on the active one', async () => {
+		const ran: unknown[][] = [];
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<R>(_id: string, ...args: unknown[]): Promise<R> { ran.push(args); return undefined as R; }
+		}());
+		let shownMenu: IContextMenuDelegate | undefined;
+		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+			override readonly onDidShowContextMenu = Event.None;
+			override readonly onDidHideContextMenu = Event.None;
+			override showContextMenu(delegate: IContextMenuDelegate): void { shownMenu = delegate; }
+		}());
+		control.dispose();
+		reset(container);
+		control = createControl({ tabsBarAddTab: MenuId.for('test.addTab.context') });
+
+		container.querySelector<HTMLElement>('.tabs-bar-add-tab .action-label')!.dispatchEvent(new MouseEvent(EventType.MOUSE_DOWN, { button: 0, detail: 1, bubbles: true }));
+		const [entry] = shownMenu?.getActions() ?? [];
+		await entry?.run(shownMenu?.getActionsContext?.());
+
+		assert.deepStrictEqual(ran, [[{ groupId: groupView.id }]]);
+	});
+
+	test('logs the journey through the Add Tab menu: opened, then picked or dismissed', async () => {
+		const telemetryService = new CapturingTelemetryService();
+		instantiationService.stub(ITelemetryService, telemetryService);
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<R>(): Promise<R> { return undefined as R; }
+		}());
+		let shownMenu: IContextMenuDelegate | undefined;
+		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+			override readonly onDidShowContextMenu = Event.None;
+			override readonly onDidHideContextMenu = Event.None;
+			override showContextMenu(delegate: IContextMenuDelegate): void { shownMenu = delegate; }
+		}());
+		control.dispose();
+		reset(container);
+		control = createControl({ tabsBarAddTab: MenuId.for('test.addTab.journey') });
+
+		const open = () => container.querySelector<HTMLElement>('.tabs-bar-add-tab .action-label')!.dispatchEvent(new MouseEvent(EventType.MOUSE_DOWN, { button: 0, detail: 1, bubbles: true }));
+		open();
+		const [entry] = shownMenu!.getActions();
+		// Like the context menu: running an entry first hides the menu
+		const onWillRun = shownMenu!.actionRunner!.onWillRun(() => shownMenu!.onHide?.(false));
+		await shownMenu!.actionRunner!.run(entry, shownMenu!.getActionsContext?.());
+		onWillRun.dispose();
+		open();
+		shownMenu!.onHide?.(true);
+		await timeout(0);
+
+		assert.deepStrictEqual(telemetryService.events.filter(e => e.eventName === 'editorAddTabMenu').map(e => e.data), [
+			{ kind: 'opened', menuId: 'test.addTab.journey', entry: undefined },
+			{ kind: 'picked', menuId: 'test.addTab.journey', entry: 'test.connectedTabs.newEditor' },
+			{ kind: 'opened', menuId: 'test.addTab.journey', entry: undefined },
+			{ kind: 'dismissed', menuId: 'test.addTab.journey', entry: undefined },
+		]);
+	});
+
+	test('dragging a tab after the last tab shows the drop indicator on the last tab, with and without the add tab button', async () => {
+		const group = connectedGroup();
+		const dropTargetsAfterLastTab = async (withAddTab: boolean) => {
+			control.dispose();
+			reset(container);
+			control = createControl(withAddTab ? { tabsBarAddTab: MenuId.for('test.addTab.dropTarget') } : undefined);
+			await layoutConnectedGroup(group, 2000);
+			const tabsContainer = container.querySelector<HTMLElement>('.tabs-container')!;
+			const tabs = [...tabsContainer.querySelectorAll<HTMLElement>(':scope > .tab')];
+			const dropTargets = () => [...tabsContainer.children].filter(child => child.classList.contains('drop-target-left')).map(child => child.classList.contains('tab')
+				? `tab ${tabs.indexOf(child as HTMLElement)}${mainWindow.getComputedStyle(child, '::after').display === 'none' ? ' (hidden)' : ''}`
+				: child.className);
+			const dragOver = (target: HTMLElement) => {
+				target.dispatchEvent(new DragEvent(EventType.DRAG_ENTER, { dataTransfer: new DataTransfer(), bubbles: true }));
+				const result = dropTargets();
+				target.dispatchEvent(new DragEvent(EventType.DRAG_LEAVE, { dataTransfer: new DataTransfer(), bubbles: true }));
+				return result;
+			};
+			tabs[0].dispatchEvent(new DragEvent(EventType.DRAG_START, { dataTransfer: new DataTransfer(), bubbles: true }));
+			const result = {
+				emptySpace: dragOver(tabsContainer),
+				addTabButton: withAddTab ? dragOver(container.querySelector<HTMLElement>('.tabs-bar-add-tab .action-label')!) : undefined,
+			};
+			tabs[0].dispatchEvent(new DragEvent(EventType.DRAG_END, { dataTransfer: new DataTransfer(), bubbles: true }));
+			return result;
+		};
+
+		assert.deepStrictEqual({ without: await dropTargetsAfterLastTab(false), with: await dropTargetsAfterLastTab(true) }, {
+			without: { emptySpace: [`tab ${model.count - 1}`], addTabButton: undefined },
+			with: { emptySpace: [`tab ${model.count - 1}`], addTabButton: [`tab ${model.count - 1}`] },
+		});
+	});
+
+	test('the new tab button lists the entry picked last above its entries, as its default entry that a second press picks', async () => {
+		const executed: string[] = [];
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<R>(id: string, ...args: unknown[]): Promise<R> { executed.push(`${id} in group ${(args[0] as IEditorCommandsContext | undefined)?.groupId}`); return undefined as R; }
+		}());
+		instantiationService.stub(IMenuService, new class extends TestMenuService {
+			override createMenu(): IMenu {
+				return {
+					onDidChange: Event.None,
+					dispose: () => { },
+					getActions: options => [['navigation', ['test.newTabButton.first', 'test.newTabButton.second'].map(id =>
+						instantiationService.createInstance(MenuItemAction, { id, title: id }, undefined, options, undefined, undefined))]],
+				};
+			}
+		}());
+		let shownMenu: IContextMenuDelegate | undefined;
+		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+			override readonly onDidShowContextMenu = Event.None;
+			override readonly onDidHideContextMenu = Event.None;
+			override showContextMenu(delegate: IContextMenuDelegate): void { shownMenu = delegate; }
+		}());
+		instantiationService.stub(IContextViewService, new class extends mock<IContextViewService>() {
+			override hideContextView(): void { const menu = shownMenu; shownMenu = undefined; menu?.onHide?.(true); }
+		}());
+
+		const createButton = () => disposables.add(instantiationService.createInstance(EditorAddTabControl, container, MenuId.for('test.newTabButton'), instantiationService.get(IContextKeyService), { recentFirst: true, defaultEntry: true, context: { groupId: 7 } }));
+		const press = (button: EditorAddTabControl, clientX?: number) => {
+			const bounds = button.element.getBoundingClientRect();
+			button.element.querySelector<HTMLElement>('.action-label')!.dispatchEvent(new MouseEvent(EventType.MOUSE_DOWN, { button: 0, detail: 1, bubbles: true, clientX: clientX ?? bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2 }));
+		};
+		const open = (button: EditorAddTabControl) => {
+			press(button);
+			const menu = shownMenu!.getActions().map(action => action.id);
+			shownMenu!.onHide?.(true);
+			return menu;
+		};
+
+		const button = createButton();
+		const initially = open(button);
+		press(button);
+		// Like the context menu: picking an entry hides the menu first
+		const picked = shownMenu!;
+		picked.onHide?.(false);
+		await picked.actionRunner!.run(picked.getActions()[1], picked.getActionsContext?.());
+		const afterPickingSecond = open(button);
+		// A second press while the menu is open picks the default entry and closes the menu
+		press(button);
+		press(button);
+		await timeout(0);
+		const menuOpen = !!shownMenu;
+		// Also on the part of the visible button outside the control, as with the negative margin of the Connected tab style
+		const label = button.element.querySelector<HTMLElement>('.action-label')!;
+		label.style.marginInlineStart = '-5px';
+		const labelLeft = label.getBoundingClientRect().left;
+		press(button);
+		press(button, labelLeft + 1);
+		await timeout(0);
+		const menuOpenAfterEdgePress = !!shownMenu;
+
+		assert.deepStrictEqual({
+			initially,
+			afterPickingSecond,
+			inAnotherButton: open(createButton()),
+			executed,
+			menuOpen,
+			pressedOutsideControl: labelLeft + 1 < button.element.getBoundingClientRect().left,
+			menuOpenAfterEdgePress,
+		}, {
+			initially: ['test.newTabButton.first', 'test.newTabButton.second'],
+			afterPickingSecond: ['test.newTabButton.second', 'test.newTabButton.first'],
+			inAnotherButton: ['test.newTabButton.second', 'test.newTabButton.first'],
+			// Each pick runs in the group of the button, also when a second press picks it
+			executed: ['test.newTabButton.second in group 7', 'test.newTabButton.second in group 7', 'test.newTabButton.second in group 7'],
+			menuOpen: false,
+			pressedOutsideControl: true,
+			menuOpenAfterEdgePress: false,
+		});
+	});
+
+	test('the new tab button menu describes the recent entry and highlights it only while the pointer is over the button', async () => {
+		instantiationService.stub(IMenuService, new class extends TestMenuService {
+			override createMenu(): IMenu {
+				return {
+					onDidChange: Event.None,
+					dispose: () => { },
+					getActions: options => [['navigation', ['test.newTabButton.first', 'test.newTabButton.second'].map(id =>
+						instantiationService.createInstance(MenuItemAction, { id, title: id }, undefined, options, undefined, undefined))]],
+				};
+			}
+		}());
+		// Renders the menu like the context menu service does: in a context view with the menu's class names
+		const menuStore = disposables.add(new DisposableStore());
+		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+			override readonly onDidShowContextMenu = Event.None;
+			override readonly onDidHideContextMenu = Event.None;
+			override showContextMenu(delegate: IContextMenuDelegate): void {
+				const contextView = $(`.context-view.${delegate.getMenuClassName!().split(' ').join('.')}`);
+				mainWindow.document.body.appendChild(contextView);
+				menuStore.add(toDisposable(() => contextView.remove()));
+				menuStore.add(new Menu(contextView, delegate.getActions(), {}, defaultMenuStyles));
+			}
+		}());
+		instantiationService.get(IStorageService).store('editor.addTabMenu.recentEntry.test.newTabButton.decorated', 'test.newTabButton.second', StorageScope.PROFILE, StorageTarget.MACHINE);
+
+		const button = disposables.add(instantiationService.createInstance(EditorAddTabControl, container, MenuId.for('test.newTabButton.decorated'), instantiationService.get(IContextKeyService), { recentFirst: true, defaultEntry: true }));
+		// The button can have no size in a headless browser
+		Object.assign(button.element.style, { display: 'inline-block', width: '20px', height: '20px' });
+		// The button can move once the menu shows, so its center is read for each event
+		const onButton = () => {
+			const bounds = button.element.getBoundingClientRect();
+			return { clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2 };
+		};
+		button.element.querySelector<HTMLElement>('.action-label')!.dispatchEvent(new MouseEvent(EventType.MOUSE_DOWN, { button: 0, detail: 1, bubbles: true, ...onButton() }));
+		await timeout(0);
+		const menu = () => [...mainWindow.document.querySelectorAll('.context-view.editor-add-tab-menu .action-item')].map(item => (item.classList.contains('focused') ? '* ' : '') + item.textContent);
+		const onOpen = menu();
+		const { clientX, clientY } = onButton();
+		mainWindow.document.body.dispatchEvent(new MouseEvent(EventType.MOUSE_MOVE, { bubbles: true, clientX: clientX + 300, clientY: clientY + 300 }));
+		const pointerElsewhere = menu();
+		button.element.dispatchEvent(new MouseEvent(EventType.MOUSE_MOVE, { bubbles: true, ...onButton() }));
+		const pointerOnButton = menu();
+		menuStore.clear();
+
+		assert.deepStrictEqual({ onOpen, pointerElsewhere, pointerOnButton }, {
+			onOpen: ['* test.newTabButton.secondrecently used', 'test.newTabButton.first'],
+			pointerElsewhere: ['test.newTabButton.secondrecently used', 'test.newTabButton.first'],
+			pointerOnButton: ['* test.newTabButton.secondrecently used', 'test.newTabButton.first'],
+		});
+	});
+
+	test('an editor type adapts the context menu of its clicked tab, also when inactive, and other menus stay registry built', () => {
+		instantiationService.stub(IMenuService, new class extends TestMenuService {
+			override getMenuActions(id: MenuId, _contextKeyService: IContextKeyService, options?: IMenuActionOptions): [string, MenuItemAction[]][] {
+				return id === MenuId.EditorTitleContext ? [['1_test', ['test.contributed', 'test.replaced'].map(id => instantiationService.createInstance(MenuItemAction, { id, title: id }, undefined, options, undefined, undefined))]] : [];
+			}
+		}());
+		let shownMenu: IContextMenuMenuDelegate | undefined;
+		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+			override readonly onDidShowContextMenu = Event.None;
+			override readonly onDidHideContextMenu = Event.None;
+			override showContextMenu(delegate: IContextMenuMenuDelegate): void { shownMenu = delegate; }
+		}());
+		control.dispose();
+		reset(container);
+		control = createControl();
+		Object.assign(groupView, { focus: () => { } });
+
+		const tabs = [...container.querySelectorAll<HTMLElement>('.tabs-container > .tab')];
+		const adapted: string[] = [];
+		const registration = registerEditorTabContextMenuAdapter('testEditorInput', class implements IEditorTabContextMenuAdapter {
+			adapt(context: IEditorTabContextMenuContext) {
+				adapted.push(`${context.editor.getName()} at ${context.tab === tabs[1] ? 'its tab' : 'another element'}${context.fromKeyboard ? ' from keyboard' : ''}: ${context.actions.map(action => action.id).join(', ')}`);
+				const replacement = new Action('test.content');
+				return { actions: context.actions.map(action => action.id === 'test.replaced' ? replacement : action), dispose: () => { adapted.push('disposed'); replacement.dispose(); } };
+			}
+		});
+		const open = (event: MouseEvent | KeyboardEvent) => {
+			tabs[1].dispatchEvent(event);
+			const menu = { menuId: shownMenu?.menuId?.id, actions: shownMenu?.getActions?.().map(action => action.id) };
+			shownMenu?.onHide?.(true);
+			return menu;
+		};
+		const pointer = open(new MouseEvent(EventType.CONTEXT_MENU, { button: 2, detail: 1, bubbles: true }));
+		const keyboard = open(new KeyboardEvent(EventType.KEY_DOWN, { key: 'F10', keyCode: 121, shiftKey: true, bubbles: true }));
+		registration.dispose();
+		const unadapted = open(new MouseEvent(EventType.CONTEXT_MENU, { button: 2, detail: 1, bubbles: true }));
+
+		assert.deepStrictEqual({ activeEditor: model.activeEditor?.getName(), adapted, pointer, keyboard, unadapted }, {
+			activeEditor: 'file0.txt',
+			adapted: [
+				'file1.txt at its tab: test.contributed, test.replaced', 'disposed',
+				'file1.txt at its tab from keyboard: test.contributed, test.replaced', 'disposed',
+			],
+			pointer: { menuId: undefined, actions: ['test.contributed', 'test.content'] },
+			keyboard: { menuId: undefined, actions: ['test.contributed', 'test.content'] },
+			unadapted: { menuId: MenuId.EditorTitleContext.id, actions: undefined },
+		});
+	});
 	ensureNoDisposablesAreLeakedInTestSuite();
 });

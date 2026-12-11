@@ -12,7 +12,7 @@ import * as nls from '../../../nls.js';
 import { getLanguageTagSettingPlainKey } from './configuration.js';
 import { Extensions as JSONExtensions, IJSONContributionRegistry } from '../../jsonschemas/common/jsonContributionRegistry.js';
 import { Registry } from '../../registry/common/platform.js';
-import { IPolicy, IPolicyReference, ManagedSettingValue, PolicyName } from '../../../base/common/policy.js';
+import { IPolicy, IPolicyReference, ManagedSettingsData, ManagedSettingValue, PolicyName } from '../../../base/common/policy.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import product from '../../product/common/product.js';
 
@@ -65,10 +65,9 @@ export interface IAgentHostConfigurationSync {
 
 	/**
 	 * Additional root configuration keys written alongside {@link key}, each
-	 * computed from the mirrored value. Use to keep legacy keys that older agent
-	 * hosts still read in step with a setting that replaced them.
+	 * computed from the mirrored value and optional policy value.
 	 */
-	readonly derivedKeys?: Readonly<Record<string, (value: unknown) => unknown>>;
+	readonly derivedKeys?: Readonly<Record<string, (value: unknown, policyValue?: unknown) => unknown>>;
 
 	/** Which Agent Host targets receive this setting. Defaults to {@link AgentHostConfigurationSyncScope.All}. */
 	readonly scope?: AgentHostConfigurationSyncScope;
@@ -310,6 +309,13 @@ export interface IConfigurationPropertySchema extends IJSONSchema {
 	managedSettingsPresentation?: (read: (key: string) => ManagedSettingValue | undefined, localValue?: unknown) => ManagedSettingsPresentationValue | undefined;
 
 	/**
+	 * Explains a default that the organization supplies through managed settings without locking the
+	 * setting, shown as an informational indicator in the Settings UI. Return undefined when there is
+	 * none. Ignored while the setting has a policy value, which has its own indicator.
+	 */
+	managedDefaultDescription?: (managedSettings: ManagedSettingsData) => string | undefined;
+
+	/**
 	 * When specified, this setting's globally-scoped value is mirrored into the
 	 * agent host's root configuration automatically, without any per-setting
 	 * plumbing. See {@link IAgentHostConfigurationSync}.
@@ -332,6 +338,15 @@ export interface IConfigurationPropertySchema extends IJSONSchema {
 		 * The name of the experiment. By default, this is `config.${settingId}`
 		 */
 		name?: string;
+
+		/**
+		 * For object settings: when `true`, each key's default value is assigned by its own treatment,
+		 * `${name}.${key}`, instead of the whole default value by one treatment, so that separate experiments
+		 * can control separate keys. Treatments can't be enumerated, so a key's treatment is only resolved
+		 * once the key has been requested, and the mode applies to each key separately. Values that users set
+		 * for a key still win over its experiment value.
+		 */
+		keyed?: boolean;
 	};
 
 	/**
@@ -349,6 +364,14 @@ export interface IConfigurationPropertySchema extends IJSONSchema {
 		 */
 		readOnly?: boolean;
 	};
+
+	/**
+	 * When `true`, a named workbench layout can define the value of this setting
+	 * for the window in which the layout is active. Only workbench presentation
+	 * settings that take effect without a reload should opt in. Settings
+	 * contributed by extensions cannot opt in.
+	 */
+	layoutOverridable?: boolean;
 }
 
 export interface IExtensionInfo {
@@ -377,6 +400,14 @@ export type ConfigurationDefaultSource = IExtensionInfo | string;
  */
 export function getConfigurationExperimentName(key: string, experiment: { readonly name?: string } | undefined): string {
 	return experiment?.name ?? `config.${key}`;
+}
+
+/**
+ * The treatment through which an experiment assigns the default value of one key of a keyed
+ * experiment-controlled object setting, see {@link IConfigurationPropertySchema.experiment}.
+ */
+export function getConfigurationKeyExperimentName(key: string, experiment: { readonly name?: string } | undefined, objectKey: string): string {
+	return `${getConfigurationExperimentName(key, experiment)}.${objectKey}`;
 }
 
 export function isConfigurationDefaultSourceEquals(a: ConfigurationDefaultSource | undefined, b: ConfigurationDefaultSource | undefined): boolean {

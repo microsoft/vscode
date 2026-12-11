@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { $, append } from '../../../../../base/browser/dom.js';
 import { setFullscreen } from '../../../../../base/browser/browser.js';
 import { CodeWindow, mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -13,7 +14,13 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IMenu, IMenuService } from '../../../../../platform/actions/common/actions.js';
+import { IMenu, IMenuCreateOptions, IMenuService, MenuId, MenuRegistry, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { MenuService } from '../../../../../platform/actions/common/menuService.js';
+import { WorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
+import { timeout } from '../../../../../base/common/async.js';
 import { IActionViewItemFactory, IActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
 import { ActionViewItem } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -31,7 +38,7 @@ import { IActivityService } from '../../../../services/activity/common/activity.
 import { ACCOUNTS_ACTIVITY_ID, GLOBAL_ACTIVITY_ID } from '../../../../common/activity.js';
 import { IEditorGroupsContainer } from '../../../../services/editor/common/editorGroupsService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
-import { ActivityBarPosition, EditorActionsLocation, EditorTabsMode, isCompactMenuInTitlebar, IWorkbenchLayoutService, Parts } from '../../../../services/layout/browser/layoutService.js';
+import { ActivityBarPosition, EditorActionsLocation, EditorTabsMode, isCompactMenuInTitlebar, IWorkbenchLayoutService, Parts, shouldShowCustomTitleBar } from '../../../../services/layout/browser/layoutService.js';
 import { TestContextMenuService, TestHostService, TestLayoutService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
 import { TestActivityService } from '../../../common/workbenchTestServices.js';
 
@@ -57,6 +64,52 @@ function stubMenubarServices(instantiationService: TestInstantiationService): vo
 	disposables.add(instantiationService.createInstance(CustomMenubarControl));
 	disposables.dispose();
 }
+
+suite('TitlebarPart layout', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('spaces center-adjacent actions like navigation actions beside the command center', () => {
+		const measure = (inputClass: string) => {
+			const workbench = append(document.body, $('.monaco-workbench'));
+			workbench.style.setProperty('--vscode-spacing-size40', '4px');
+			workbench.style.setProperty('--vscode-spacing-size60', '6px');
+			store.add(toDisposable(() => workbench.remove()));
+			const titlebar = append(workbench, $('.part.titlebar'));
+			titlebar.style.height = '35px';
+			const container = append(titlebar, $('.titlebar-container.has-center'));
+			append(container, $('.titlebar-left'));
+			const center = append(container, $('.titlebar-center'));
+			const title = append(center, $('.window-title'));
+			const commandCenter = append(title, $('.command-center'));
+			const toolbar = append(commandCenter, $('.monaco-toolbar'));
+			const actionBar = append(toolbar, $('.monaco-action-bar'));
+			const actions = append(actionBar, $('ul.actions-container'));
+			const navigation = append(actions, $('li.action-item'));
+			navigation.style.width = '22px';
+			const input = append(actions, $(`li.action-item.${inputClass}`));
+			input.style.width = '300px';
+			const right = append(container, $('.titlebar-right'));
+			const adjacent = append(right, $('.center-adjacent-toolbar-container'));
+			adjacent.style.width = '24px';
+
+			return [1200, 800].map(width => {
+				workbench.style.width = `${width}px`;
+				return {
+					before: input.getBoundingClientRect().left - navigation.getBoundingClientRect().right,
+					after: adjacent.getBoundingClientRect().left - input.getBoundingClientRect().right,
+				};
+			});
+		};
+
+		assert.deepStrictEqual({
+			commandCenter: measure('command-center-center'),
+			agentStatus: measure('agent-status-container'),
+		}, {
+			commandCenter: [{ before: 10, after: 10 }, { before: 10, after: 10 }],
+			agentStatus: [{ before: 4, after: 4 }, { before: 4, after: 4 }],
+		});
+	});
+});
 
 suite('TitlebarPart colors', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -274,7 +327,7 @@ suite('Workbench - Titlebar Part', () => {
 		});
 	});
 
-	test('compact menu is owned by the titlebar only when the activity bar is at the top or bottom', () => {
+	test('compact menu is owned by the titlebar only when the activity bar is at the top, bottom or hidden', () => {
 		const config = (menuBarVisibility: string, location: string) => new TestConfigurationService({
 			window: { menuBarVisibility },
 			workbench: { activityBar: { location } }
@@ -290,21 +343,62 @@ suite('Workbench - Titlebar Part', () => {
 			compactHidden: owner('compact', ActivityBarPosition.HIDDEN),
 			classicTop: owner('classic', ActivityBarPosition.TOP),
 			classicBottom: owner('classic', ActivityBarPosition.BOTTOM),
+			classicHidden: owner('classic', ActivityBarPosition.HIDDEN),
 		}, {
 			compactTop: compactSupported,
 			compactDefault: false,
 			compactBottom: compactSupported,
-			compactHidden: false,
+			compactHidden: compactSupported,
 			classicTop: false,
 			classicBottom: false,
+			classicHidden: false,
 		});
 	});
 
-	function createHandoffConfiguration(): TestConfigurationService {
+	test('custom title bar stays visible in fullscreen to host the compact menu of a hidden activity bar', () => {
+		const config = (menuBarVisibility: string, location: string) => new TestConfigurationService({
+			window: { menuBarVisibility },
+			workbench: { activityBar: { location } }
+		});
+		const hidden = config('compact', ActivityBarPosition.HIDDEN);
+		const compactSupported = getMenuBarVisibility(hidden) === 'compact';
+		const auxiliaryWindow = new class extends mock<CodeWindow>() {
+			override vscodeWindowId = mainWindow.vscodeWindowId + 1000;
+		}();
+		const observe = () => ({
+			hidden: shouldShowCustomTitleBar(hidden, mainWindow),
+			default: shouldShowCustomTitleBar(config('compact', ActivityBarPosition.DEFAULT), mainWindow),
+			hiddenAuxiliary: shouldShowCustomTitleBar(hidden, auxiliaryWindow),
+			classicHidden: shouldShowCustomTitleBar(config('classic', ActivityBarPosition.HIDDEN), mainWindow),
+			toggleHidden: shouldShowCustomTitleBar(config('toggle', ActivityBarPosition.HIDDEN), mainWindow),
+		});
+
+		setFullscreen(true, mainWindow);
+		setFullscreen(true, auxiliaryWindow);
+		let result: ReturnType<typeof observe>;
+		try {
+			result = observe();
+		} finally {
+			setFullscreen(false, mainWindow);
+			setFullscreen(false, auxiliaryWindow);
+		}
+
+		// Only the compact menu needs the title bar: auxiliary windows never host the menu bar, and
+		// other menu bar visibilities keep their existing fullscreen behavior.
+		assert.deepStrictEqual(result, {
+			hidden: compactSupported,
+			default: false,
+			hiddenAuxiliary: false,
+			classicHidden: false,
+			toggleHidden: false,
+		});
+	});
+
+	function createHandoffConfiguration(location: ActivityBarPosition): TestConfigurationService {
 		// A native title bar with a custom menu keeps the compact menu bar while allowing the custom title bar to be hidden.
 		return new TestConfigurationService({
 			window: { titleBarStyle: 'native', menuStyle: 'custom', menuBarVisibility: 'compact', customTitleBarVisibility: 'auto' },
-			workbench: { activityBar: { location: ActivityBarPosition.TOP } }
+			workbench: { activityBar: { location } }
 		});
 	}
 
@@ -318,59 +412,61 @@ suite('Workbench - Titlebar Part', () => {
 		configurationService.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: (k: string) => k === key } as IConfigurationChangeEvent);
 	}
 
-	test('compact menu leaves the titlebar when the custom title bar is hidden and returns when it is shown', function () {
-		const configurationService = createHandoffConfiguration();
-		if (!isHandoffSupported(configurationService)) {
-			this.skip();
-		}
-		const { part, container } = createTitlebar(configurationService);
+	for (const location of [ActivityBarPosition.TOP, ActivityBarPosition.HIDDEN]) {
+		test(`compact menu leaves the titlebar when the custom title bar is hidden and returns when it is shown, with the activity bar ${location}`, function () {
+			const configurationService = createHandoffConfiguration(location);
+			if (!isHandoffSupported(configurationService)) {
+				this.skip();
+			}
+			const { part, container } = createTitlebar(configurationService);
 
-		const states: Record<string, { owner: boolean; count: number; compact: boolean }> = {};
-		const record = (name: string) => states[name] = { owner: isCompactMenuInTitlebar(configurationService), ...menubarState(container) };
-		try {
-			record('initial');
-			setSetting(configurationService, 'window.customTitleBarVisibility', 'never');
-			record('hidden');
-			setSetting(configurationService, 'window.customTitleBarVisibility', 'auto');
-			record('shown');
-			setSetting(configurationService, 'window.customTitleBarVisibility', 'never');
-			record('hiddenAgain');
-			setSetting(configurationService, 'window.customTitleBarVisibility', 'auto');
-			record('shownAgain');
+			const states: Record<string, { owner: boolean; count: number; compact: boolean }> = {};
+			const record = (name: string) => states[name] = { owner: isCompactMenuInTitlebar(configurationService), ...menubarState(container) };
+			try {
+				record('initial');
+				setSetting(configurationService, 'window.customTitleBarVisibility', 'never');
+				record('hidden');
+				setSetting(configurationService, 'window.customTitleBarVisibility', 'auto');
+				record('shown');
+				setSetting(configurationService, 'window.customTitleBarVisibility', 'never');
+				record('hiddenAgain');
+				setSetting(configurationService, 'window.customTitleBarVisibility', 'auto');
+				record('shownAgain');
 
-			// 'windowed' hides the custom title bar only while the window is fullscreen.
-			setSetting(configurationService, 'window.customTitleBarVisibility', 'windowed');
-			record('windowed');
-			setFullscreen(true, mainWindow);
-			record('fullscreen');
-			setFullscreen(false, mainWindow);
-			record('exitFullscreen');
-			setFullscreen(true, mainWindow);
-			record('fullscreenAgain');
-			setFullscreen(false, mainWindow);
-			record('exitFullscreenAgain');
-		} finally {
-			setFullscreen(false, mainWindow);
-			part.dispose();
-		}
+				// 'windowed' hides the custom title bar only while the window is fullscreen.
+				setSetting(configurationService, 'window.customTitleBarVisibility', 'windowed');
+				record('windowed');
+				setFullscreen(true, mainWindow);
+				record('fullscreen');
+				setFullscreen(false, mainWindow);
+				record('exitFullscreen');
+				setFullscreen(true, mainWindow);
+				record('fullscreenAgain');
+				setFullscreen(false, mainWindow);
+				record('exitFullscreenAgain');
+			} finally {
+				setFullscreen(false, mainWindow);
+				part.dispose();
+			}
 
-		const owned = { owner: true, count: 1, compact: true };
-		const released = { owner: false, count: 0, compact: false };
-		assert.deepStrictEqual(states, {
-			initial: owned,
-			hidden: released,
-			shown: owned,
-			hiddenAgain: released,
-			shownAgain: owned,
-			windowed: owned,
-			fullscreen: released,
-			exitFullscreen: owned,
-			fullscreenAgain: released,
-			exitFullscreenAgain: owned,
+			const owned = { owner: true, count: 1, compact: true };
+			const released = { owner: false, count: 0, compact: false };
+			assert.deepStrictEqual(states, {
+				initial: owned,
+				hidden: released,
+				shown: owned,
+				hiddenAgain: released,
+				shownAgain: owned,
+				windowed: owned,
+				fullscreen: released,
+				exitFullscreen: owned,
+				fullscreenAgain: released,
+				exitFullscreenAgain: owned,
+			});
 		});
-	});
+	}
 
-	function createTitlebar(configurationService: TestConfigurationService, partCtor: typeof BrowserTitlebarPart = BrowserTitlebarPart) {
+	function createTitlebar(configurationService: TestConfigurationService, partCtor: typeof BrowserTitlebarPart = BrowserTitlebarPart, configure?: (instantiationService: TestInstantiationService) => void) {
 		const root = document.createElement('div');
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(IConfigurationService, configurationService);
@@ -389,6 +485,7 @@ suite('Workbench - Titlebar Part', () => {
 			}
 		}());
 		instantiationService.stubInstance(WindowTitle, { dispose() { } });
+		configure?.(instantiationService);
 		const groups = new class extends mock<IEditorGroupsContainer>() {
 			override onDidChangeEditorPartOptions = Event.None;
 			override partOptions = { editorActionsLocation: EditorActionsLocation.DEFAULT, showTabs: EditorTabsMode.MULTIPLE } as IEditorPartOptions;
@@ -434,6 +531,8 @@ suite('Workbench - Titlebar Part', () => {
 		states.compactTopThird = menubarState(container);
 		setConfiguration(configurationService, 'compact', ActivityBarPosition.BOTTOM);
 		states.compactBottom = menubarState(container);
+		setConfiguration(configurationService, 'compact', ActivityBarPosition.HIDDEN);
+		states.compactHidden = menubarState(container);
 		setConfiguration(configurationService, 'compact', ActivityBarPosition.DEFAULT);
 		states.compactDefaultAgain = menubarState(container);
 		part.dispose();
@@ -449,9 +548,45 @@ suite('Workbench - Titlebar Part', () => {
 			classicAgain: classic,
 			compactTopThird: titlebarCompact,
 			compactBottom: titlebarCompact,
+			compactHidden: titlebarCompact,
 			compactDefaultAgain: compactSupported ? none : classic,
 		});
 	});
+
+	test('updates the layout control as its submenus change, so that their dropdowns do not show entries that are gone', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const layoutsMenu = new MenuId('TestLayoutControlSubmenu');
+		store.add(MenuRegistry.appendMenuItem(MenuId.LayoutControlMenu, { submenu: layoutsMenu, title: 'Layouts', group: 'navigation' }));
+		store.add(MenuRegistry.appendMenuItem(layoutsMenu, { command: { id: 'test.layout.default', title: 'Default' }, order: 1 }));
+		const debugEntry = store.add(MenuRegistry.appendMenuItem(layoutsMenu, { command: { id: 'test.layout.debug', title: 'Debug' }, order: 2 }));
+		const { part } = createTitlebar(new TestConfigurationService({ window: { menuBarVisibility: 'hidden' } }), BrowserTitlebarPart, instantiationService => {
+			// The layout control comes from the menu registry, the other menus of the title bar stay as stubbed
+			instantiationService.stub(IContextKeyService, store.add(new ContextKeyService(instantiationService.get(IConfigurationService))));
+			const menuService = store.add(instantiationService.createInstance(MenuService));
+			const otherMenus = instantiationService.get(IMenuService);
+			instantiationService.stub(IMenuService, new class extends TestMenuService {
+				override createMenu(id: MenuId, contextKeyService: IContextKeyService, options?: IMenuCreateOptions): IMenu {
+					return id === MenuId.LayoutControlMenu ? menuService.createMenu(id, contextKeyService, options) : otherMenus.createMenu(id, contextKeyService, options);
+				}
+			}());
+		});
+		const layouts = () => {
+			const toolBar = Reflect.get(part, 'actionToolBar') as WorkbenchToolBar;
+			const actions = Array.from({ length: toolBar.getItemsLength() }, (_, index) => toolBar.getItemAction(index));
+			const layoutControl = actions.find((action): action is SubmenuItemAction => action instanceof SubmenuItemAction && action.item.submenu === layoutsMenu);
+			return layoutControl?.actions.map(action => action.label);
+		};
+		const initial = layouts();
+
+		// Another window deletes the layout Debug and creates the layout Review, while the title bar keeps its menu, which rebuilds and
+		// reports the change, each after a delay
+		debugEntry.dispose();
+		store.add(MenuRegistry.appendMenuItem(layoutsMenu, { command: { id: 'test.layout.review', title: 'Review' }, order: 3 }));
+		await timeout(200);
+		const changed = layouts();
+		part.dispose();
+
+		assert.deepStrictEqual({ initial, changed }, { initial: ['Default', 'Debug'], changed: ['Default', 'Review'] });
+	}));
 
 	test('does not install a custom menu bar when the platform does not support one', () => {
 		class UnsupportedTitlebarPart extends BrowserTitlebarPart {
@@ -474,8 +609,8 @@ suite('Workbench - Titlebar Part', () => {
 		});
 	});
 
-	for (const location of [ActivityBarPosition.TOP, ActivityBarPosition.BOTTOM]) {
-		test(`titlebar-owned compact menu opens rightward and downward with the activity bar at the ${location} and the sidebar on the right`, function () {
+	for (const location of [ActivityBarPosition.TOP, ActivityBarPosition.BOTTOM, ActivityBarPosition.HIDDEN]) {
+		test(`titlebar-owned compact menu opens rightward and downward with the activity bar location ${location} and the sidebar on the right`, function () {
 			const compactSupported = getMenuBarVisibility(new TestConfigurationService({ window: { menuBarVisibility: 'compact' } })) === 'compact';
 			const customSupported = !hasNativeMenu(new TestConfigurationService({ window: { menuBarVisibility: 'classic' } })) && (!isMacintosh || isWeb);
 			if (!compactSupported || !customSupported) {
@@ -506,6 +641,63 @@ suite('Workbench - Titlebar Part', () => {
 			}
 		});
 	}
+
+	test('counter-zooms titlebar menus once without shrinking dropdown buttons or nested submenus', () => {
+		const workbench = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		store.add(toDisposable(() => workbench.remove()));
+		workbench.className = 'monaco-workbench';
+		const titlebar = workbench.appendChild(mainWindow.document.createElement('div'));
+		titlebar.className = 'part titlebar';
+		titlebar.style.setProperty('--zoom-factor', '0.8');
+		const titlebarContainer = titlebar.appendChild(mainWindow.document.createElement('div'));
+		titlebarContainer.className = 'titlebar-container counter-zoom';
+		const toolbar = titlebarContainer.appendChild(mainWindow.document.createElement('div'));
+		toolbar.className = 'monaco-toolbar';
+		const splitItem = toolbar.appendChild(mainWindow.document.createElement('div'));
+		splitItem.className = 'monaco-dropdown-with-primary';
+		const primary = splitItem.appendChild(mainWindow.document.createElement('div'));
+		primary.className = 'action-container';
+		primary.style.cssText = 'width: 20px; height: 24px;';
+		const dropdown = splitItem.appendChild(mainWindow.document.createElement('div'));
+		dropdown.className = 'dropdown-action-container';
+		dropdown.style.cssText = 'width: 16px; height: 24px;';
+		const shadowHost = dropdown.appendChild(mainWindow.document.createElement('div'));
+		shadowHost.className = 'shadow-root-host';
+		const contextView = titlebarContainer.appendChild(mainWindow.document.createElement('div'));
+		contextView.className = 'context-view';
+		const appendSubmenu = (parent: HTMLElement) => {
+			const submenu = parent.appendChild(mainWindow.document.createElement('div'));
+			submenu.className = 'monaco-submenu menubar-menu-items-holder context-view';
+			return submenu;
+		};
+		const contextViewSubmenu = appendSubmenu(appendSubmenu(contextView));
+		const menubarButton = titlebarContainer.appendChild(mainWindow.document.createElement('div'));
+		menubarButton.className = 'menubar';
+		const menubarButtonInner = menubarButton.appendChild(mainWindow.document.createElement('div'));
+		menubarButtonInner.className = 'menubar-menu-button';
+		const menubarHolder = menubarButtonInner.appendChild(mainWindow.document.createElement('div'));
+		menubarHolder.className = 'menubar-menu-items-holder monaco-menu-container';
+		const menubarSubmenu = appendSubmenu(appendSubmenu(menubarHolder));
+		const zoomOf = (element: HTMLElement) => mainWindow.getComputedStyle(element).getPropertyValue('zoom');
+
+		assert.deepStrictEqual({
+			primaryWidth: Math.round(primary.getBoundingClientRect().width),
+			dropdownWidth: Math.round(dropdown.getBoundingClientRect().width),
+			shadowHostZoom: zoomOf(shadowHost),
+			contextViewZoom: zoomOf(contextView),
+			nestedContextViewSubmenuZooms: [zoomOf(contextViewSubmenu.parentElement!), zoomOf(contextViewSubmenu)],
+			menubarHolderZoom: zoomOf(menubarHolder),
+			nestedMenubarSubmenuZooms: [zoomOf(menubarSubmenu.parentElement!), zoomOf(menubarSubmenu)],
+		}, {
+			primaryWidth: 25,
+			dropdownWidth: 20,
+			shadowHostZoom: '0.8',
+			contextViewZoom: '0.8',
+			nestedContextViewSubmenuZooms: ['1', '1'],
+			menubarHolderZoom: '0.8',
+			nestedMenubarSubmenuZooms: ['1', '1'],
+		});
+	});
 });
 
 function createMeasuredElement(clientWidth: () => number, scrollWidth: () => number): HTMLElement {
