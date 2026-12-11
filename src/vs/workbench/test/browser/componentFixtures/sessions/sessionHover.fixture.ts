@@ -220,7 +220,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 			kind: 'counts',
 			heading: '8 nested sessions',
 			rows: [
-				{ status: SessionStatus.NeedsInput, isRead: true, label: '2 input needed' },
+				{ status: SessionStatus.NeedsInput, isRead: true, label: '2 inputs needed' },
 				{ status: SessionStatus.Error, isRead: true, label: '1 failed' },
 				{ status: SessionStatus.Completed, isRead: false, label: '3 ready to review' },
 				{ status: SessionStatus.InProgress, isRead: true, label: '2 working' },
@@ -237,7 +237,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 				preview('Fix the redirect test', SessionStatus.NeedsInput, 'Needs input'),
 				preview('Investigate a failing build', SessionStatus.Error, 'Failed'),
 				preview('Update documentation', SessionStatus.Completed, 'Unread', false),
-				preview('Check browser compatibility', SessionStatus.Completed, 'Unread', false),
+				preview('Check browser compatibility across all supported environments before publishing the authentication changes', SessionStatus.Completed, 'Unread', false),
 			],
 			more: { label: '3 more', run: () => { } },
 		}),
@@ -260,7 +260,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 			kind: 'counts',
 			heading: '3 sessions',
 			rows: [
-				{ status: SessionStatus.Completed, isRead: true, label: '1 PR needs attention' },
+				{ status: SessionStatus.Completed, isRead: true, label: '1 PRs need attention' },
 				{ status: SessionStatus.Completed, isRead: false, label: '1 ready to review' },
 				{ status: SessionStatus.InProgress, isRead: true, label: '1 working' },
 			],

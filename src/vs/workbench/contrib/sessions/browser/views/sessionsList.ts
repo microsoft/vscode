@@ -964,9 +964,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	showFocusedItemHover(): void {
-		if (!this.nestedStatus?.enabled.get()) {
-			return;
-		}
 		const element = this.tree.getFocus()[0];
 		const entries = element && this._rowHoverFactories.get(element);
 		const entry = entries?.[entries.length - 1];
