@@ -94,7 +94,7 @@ export class GlobalPointerMoveMonitor implements IDisposable {
 			(e) => {
 				if (e.buttons !== initialButtons) {
 					// Buttons state has changed in the meantime
-					this.stopMonitoring(true);
+					this.stopMonitoring(true, e);
 					return;
 				}
 

@@ -520,7 +520,7 @@ class MouseDownOperation extends Disposable {
 				(e) => this._onMouseDownThenMove(e),
 				release => {
 					this._stop();
-					if (e.leftButton && dom.isPointerEvent(release) && release.pointerId === pointerId && release.button === 0) {
+					if (e.leftButton && dom.isPointerEvent(release) && release.pointerId === pointerId && (release.buttons & 1) === 0) {
 						this._viewController.emitMouseSelectionEnd();
 					}
 				}

@@ -52,7 +52,8 @@ suite('SelectionClipboard', () => {
 			target.dispatchEvent(new PointerEvent('pointerup', up));
 			target.dispatchEvent(new MouseEvent('mouseup', up));
 		};
-		return { editor, line, writeText, release };
+		const moveOutside = (buttons: number) => sibling.dispatchEvent(new PointerEvent('pointermove', { ...at(11), clientX: 410, button: -1, buttons }));
+		return { editor, line, writeText, release, moveOutside };
 	}
 
 	for (const outside of [false, true]) {
@@ -64,6 +65,20 @@ suite('SelectionClipboard', () => {
 			assert.deepStrictEqual(writeText.args, [['beta', 'selection']]);
 		});
 	}
+
+	(isLinux ? test : test.skip)('publishes when a move outside the editor reports that the left button was released', () => {
+		const { moveOutside, release, writeText } = startSelection();
+		moveOutside(0);
+		assert.deepStrictEqual(writeText.args, [['beta', 'selection']]);
+		release(true);
+		assert.strictEqual(writeText.callCount, 1);
+	});
+
+	(isLinux ? test : test.skip)('does not flush when a move reports another button pressed with the left button', () => {
+		const { moveOutside, writeText } = startSelection();
+		moveOutside(3);
+		assert.strictEqual(writeText.callCount, 0);
+	});
 
 	for (const cancellation of ['Escape', 'layout change']) {
 		(isLinux ? test : test.skip)(`does not flush after ${cancellation} cancels the drag`, () => {
