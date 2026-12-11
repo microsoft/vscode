@@ -455,82 +455,72 @@ suite('AcpAgent', () => {
 		assert.strictEqual(agentProcess.received.length, created);
 	});
 
-	test('provisional creation applies the submitted mode even when the next choice changes during session/new', async () => {
+	/**
+	 * A provider whose chat workspace is pending until `ready()` is called, with the real configuration service over a
+	 * root config that declares one stdio MCP server.
+	 */
+	function createLazyProvider(options: { readonly configuration?: Partial<IAgentConfigurationService> } = {}) {
+		const log = new NullLogService();
+		const state = disposables.add(new AgentHostStateManager(log));
+		const configuration = disposables.add(new AgentConfigurationService(state, log));
+		configuration.updateRootConfig({ mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
 		let pending = true;
+		const provider = disposables.add(new AcpAgent({ id: 'lazy', command: 'fixture' }, () => agentProcess.transport, log,
+			options.configuration ? upcastPartial<IAgentConfigurationService>({ getRootValue: configuration.getRootValue.bind(configuration), ...options.configuration }) : configuration,
+			upcastPartial<IAgentHostCustomizationEnablementService>({
+				initializeSession: async () => { },
+				resolve: () => pending ? { kind: 'pending', reason: 'workingDirectory' } : { kind: 'resolved', enabled: false, enablement: [], workingDirectory: { kind: 'workspaceless' } },
+			})));
+		return { provider, ready: () => { pending = false; } };
+	}
+
+	test('provisional creation applies the submitted mode even when the next choice changes during session/new', async () => {
 		const gate = new DeferredPromise<void>();
 		const modes = { currentModeId: 'review', availableModes: ['plan', 'build', 'review'].map(id => ({ id, name: id })) };
 		agentProcess.handlers.set('session/new', async () => { await gate.p; return { sessionId: 'lazy', modes }; });
 		agentProcess.handlers.set('session/set_mode', () => ({}));
 		agentProcess.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
-		const log = new NullLogService();
-		const state = new AgentHostStateManager(log);
-		const configuration = new AgentConfigurationService(state, log);
-		configuration.updateRootConfig({ mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
-		const provider = new AcpAgent({ id: 'lazy', command: 'fixture' }, () => agentProcess.transport, log, upcastPartial<IAgentConfigurationService>({
-			getRootValue: configuration.getRootValue.bind(configuration),
+		const { provider, ready } = createLazyProvider({ configuration: {
 			getChatConfigValues: () => configValues,
 			refreshChatConfig: (_target, resolve) => { configValues = resolve({ schema: { type: 'object', properties: {} }, values: configValues }).values; },
-		}), upcastPartial<IAgentHostCustomizationEnablementService>({
-			initializeSession: async () => { },
-			resolve: () => pending ? { kind: 'pending', reason: 'workingDirectory' } : { kind: 'resolved', enabled: false, enablement: [], workingDirectory: { kind: 'workspaceless' } },
-		}));
-		try {
-			assert.ok((await provider.chats.createChat(chat, session))?.provisional);
-			pending = false;
-			configValues.acpMode = 'plan';
-			const sending = provider.chats.sendMessage(chat, 'first', undefined, undefined, 'one');
-			await agentProcess.nextMessage('session/new');
-			configValues.acpMode = 'build';
-			await assert.rejects(provider.chats.sendMessage(chat, 'overlap', undefined, undefined, 'other'), /previous turn/);
-			await gate.complete();
-			await sending;
-			await agentProcess.nextMessage('session/prompt');
-			await timeout(0);
-			assert.strictEqual(configValues.acpMode, 'build');
-			await provider.chats.sendMessage(chat, 'second', undefined, undefined, 'two');
-			await agentProcess.nextMessage('session/prompt');
-			assert.deepStrictEqual(agentProcess.received.filter(c => c.method === 'session/set_mode').map(c => c.params), [
-				{ sessionId: 'lazy', modeId: 'plan' }, { sessionId: 'lazy', modeId: 'build' },
-			]);
-		} finally {
-			provider.dispose();
-			configuration.dispose();
-			state.dispose();
-		}
+		} });
+		assert.ok((await provider.chats.createChat(chat, session))?.provisional);
+		ready();
+		configValues.acpMode = 'plan';
+		const sending = provider.chats.sendMessage(chat, 'first', undefined, undefined, 'one');
+		await agentProcess.nextMessage('session/new');
+		configValues.acpMode = 'build';
+		await assert.rejects(provider.chats.sendMessage(chat, 'overlap', undefined, undefined, 'other'), /previous turn/);
+		await gate.complete();
+		await sending;
+		await agentProcess.nextMessage('session/prompt');
+		await timeout(0);
+		assert.strictEqual(configValues.acpMode, 'build');
+		await provider.chats.sendMessage(chat, 'second', undefined, undefined, 'two');
+		await agentProcess.nextMessage('session/prompt');
+		assert.deepStrictEqual(agentProcess.received.filter(c => c.method === 'session/set_mode').map(c => c.params), [
+			{ sessionId: 'lazy', modeId: 'plan' }, { sessionId: 'lazy', modeId: 'build' },
+		]);
 	});
 
 	test('disposing a provisional chat during native creation cannot close its replacement', async () => {
 		const gate = new DeferredPromise<void>();
-		const log = new NullLogService();
-		const state = new AgentHostStateManager(log);
-		const configuration = new AgentConfigurationService(state, log);
-		configuration.updateRootConfig({ mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
-		let pending = true;
-		const provider = new AcpAgent({ id: 'lazy', command: 'fixture' }, () => agentProcess.transport, log, configuration, upcastPartial<IAgentHostCustomizationEnablementService>({
-			initializeSession: async () => { },
-			resolve: () => pending ? { kind: 'pending', reason: 'workingDirectory' } : { kind: 'resolved', enabled: false, enablement: [], workingDirectory: { kind: 'workspaceless' } },
-		}));
-		try {
-			await provider.chats.createChat(chat, session);
-			pending = false;
-			agentProcess.handlers.set('session/new', async () => { await gate.p; return { sessionId: 'old' }; });
-			agentProcess.handlers.set('session/close', () => ({}));
-			const first = provider.chats.sendMessage(chat, 'disposed', undefined, undefined, 'one');
-			await agentProcess.nextMessage('session/new');
-			await provider.chats.disposeChat(chat, session);
-			agentProcess.handlers.set('session/new', () => ({ sessionId: 'replacement' }));
-			await provider.chats.createChat(chat, session);
-			await gate.complete();
-			await first;
-			agentProcess.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
-			await provider.chats.sendMessage(chat, 'live', undefined, undefined, 'two');
-			assert.deepStrictEqual(await agentProcess.nextMessage('session/close'), { sessionId: 'old' });
-			assert.deepStrictEqual(await agentProcess.nextMessage('session/prompt'), { sessionId: 'replacement', prompt: [{ type: 'text', text: 'live' }] });
-		} finally {
-			provider.dispose();
-			configuration.dispose();
-			state.dispose();
-		}
+		const { provider, ready } = createLazyProvider();
+		await provider.chats.createChat(chat, session);
+		ready();
+		agentProcess.handlers.set('session/new', async () => { await gate.p; return { sessionId: 'old' }; });
+		agentProcess.handlers.set('session/close', () => ({}));
+		const first = provider.chats.sendMessage(chat, 'disposed', undefined, undefined, 'one');
+		await agentProcess.nextMessage('session/new');
+		await provider.chats.disposeChat(chat, session);
+		agentProcess.handlers.set('session/new', () => ({ sessionId: 'replacement' }));
+		await provider.chats.createChat(chat, session);
+		await gate.complete();
+		await first;
+		agentProcess.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
+		await provider.chats.sendMessage(chat, 'live', undefined, undefined, 'two');
+		assert.deepStrictEqual(await agentProcess.nextMessage('session/close'), { sessionId: 'old' });
+		assert.deepStrictEqual(await agentProcess.nextMessage('session/prompt'), { sessionId: 'replacement', prompt: [{ type: 'text', text: 'live' }] });
 	});
 
 	test('disabling an MCP server resumes the same session on a peer never given that server', async () => {
