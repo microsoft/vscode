@@ -5,15 +5,23 @@
 
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { AMBIENT_AGENT_HOST_AUTHORITY } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { findRemoteAgentHostSessionTypeAuthority, isRemoteAgentHostSessionType } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
 import { ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
-import { buildHostLocalEventsPath } from '../../../chat/browser/copilotCliEventsUri.js';
-import { isLocalAgentHostTarget } from '../../../chat/common/chatSessionsService.js';
+import { buildHostLocalEventsPath, COPILOT_CLI_EH_SCHEME } from '../../../chat/browser/copilotCliEventsUri.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+
+/**
+ * The agent host a chat or session runs on, or `undefined` when it does not run
+ * on an agent host the window knows, such as a Copilot Cloud chat.
+ */
+function getAgentHost(resource: URI, connectionsService: IAgentHostConnectionsService): string | undefined {
+	// Legacy extension-host Copilot CLI sessions are not agent host sessions, but keep their event logs on this machine.
+	return connectionsService.resolveSessionResourceIdentity(resource)?.connectionAuthority
+		?? (resource.scheme === COPILOT_CLI_EH_SCHEME ? AMBIENT_AGENT_HOST_AUTHORITY : undefined);
+}
 
 /**
  * Whether a chat in `currentSession` can reference other sessions. Only Agent Host
@@ -21,8 +29,8 @@ import { ISessionsManagementService } from '../../common/sessionsManagement.js';
  * event log the agent can read; other chats, such as Copilot Cloud chats, cannot
  * read logs on this machine or on a remote agent host.
  */
-export function canReferenceSessions(currentSession: URI | undefined): currentSession is URI {
-	return !!currentSession && (isLocalAgentHostTarget(currentSession.scheme) || isRemoteAgentHostSessionType(currentSession.scheme));
+export function canReferenceSessions(currentSession: URI | undefined, connectionsService: IAgentHostConnectionsService): currentSession is URI {
+	return !!currentSession && !!connectionsService.resolveSessionResourceIdentity(currentSession);
 }
 
 /**
@@ -37,29 +45,23 @@ export function canReferenceSessions(currentSession: URI | undefined): currentSe
 export function getReferenceableSessions(
 	currentSession: URI | undefined,
 	sessionsManagementService: ISessionsManagementService,
+	connectionsService: IAgentHostConnectionsService,
 	copilotHomeService: ICopilotHomeService,
 	remoteAgentHostService: IRemoteAgentHostService,
 ): ISession[] {
-	if (!canReferenceSessions(currentSession)) {
+	if (!canReferenceSessions(currentSession, connectionsService)) {
 		return [];
 	}
+	const currentHost = connectionsService.resolveSessionResourceIdentity(currentSession)?.connectionAuthority;
 	const connections = remoteAgentHostService.connections;
-	// Only Copilot CLI sessions pass the event log check below, and the local ones keep their logs on this machine.
-	const getHost = (resource: URI) => isRemoteAgentHostSessionType(resource.scheme)
-		? findRemoteAgentHostSessionTypeAuthority(resource.scheme, connections.map(connection => agentHostAuthority(connection.address)))
-		: AMBIENT_AGENT_HOST_AUTHORITY;
-	const currentHost = getHost(currentSession);
-	if (!currentHost) {
-		// A remote chat whose host is not connected cannot read any event log.
-		return [];
-	}
 	const inFlight = sessionsManagementService.getInFlightNewSessionRequests();
 	return sessionsManagementService.getSessions()
 		.filter(session =>
 			// A session still sending its first message has no event log yet.
 			session.status.get() !== SessionStatus.Untitled
 			&& !inFlight.some(pending => isEqual(pending.resource, session.resource))
-			&& getHost(session.resource) === currentHost
+			&& getAgentHost(session.resource, connectionsService) === currentHost
+			// A remote host's event logs can only be read while it is connected.
 			&& !!buildHostLocalEventsPath(
 				session.resource,
 				copilotHomeService.home,

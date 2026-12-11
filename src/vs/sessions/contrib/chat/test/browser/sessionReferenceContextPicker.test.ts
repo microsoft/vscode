@@ -10,7 +10,8 @@ import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { remoteAgentHostSessionTypeId } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService, IAgentHostSessionIdentity } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { findRemoteAgentHostSessionTypeAuthority, remoteAgentHostSessionTypeId } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { isChatContextPickerPickItem } from '../../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
@@ -59,6 +60,13 @@ suite('SessionReferenceContextPicker', () => {
 			getSessionForChatResource: resource => {
 				const owner = sessions.find(candidate => isEqual(candidate.resource, resource.with({ fragment: '' })));
 				return owner && { session: owner, chat: upcastPartial<IChat>({ resource }) };
+			},
+		}),
+		upcastPartial<IAgentHostConnectionsService>({
+			// The host knows its local sessions, and remote sessions on hosts it has a connection or resolution policy for.
+			resolveSessionResourceIdentity: resource => {
+				const authority = resource.scheme.startsWith('agent-host-') ? AMBIENT_AGENT_HOST_AUTHORITY : findRemoteAgentHostSessionTypeAuthority(resource.scheme, [remoteAuthority, 'disconnected']);
+				return authority ? upcastPartial<IAgentHostSessionIdentity>({ connectionAuthority: authority }) : undefined;
 			},
 		}),
 		upcastPartial<ICopilotHomeService>({ home: URI.file('/copilot') }),

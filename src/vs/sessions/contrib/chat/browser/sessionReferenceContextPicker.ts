@@ -7,6 +7,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { localize } from '../../../../nls.js';
+import { IAgentHostConnectionsService } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IRemoteAgentHostService } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
@@ -34,6 +35,7 @@ export class SessionReferenceContextPickerPick implements IChatContextPickerItem
 
 	constructor(
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
+		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
 		@ICopilotHomeService private readonly _copilotHomeService: ICopilotHomeService,
 		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
 	) { }
@@ -46,7 +48,7 @@ export class SessionReferenceContextPickerPick implements IChatContextPickerItem
 		const chatResource = widget.viewModel?.sessionResource;
 		// A peer chat's resource names the chat; the catalog lists the session that owns it.
 		const currentSession = chatResource && (this._sessionsManagementService.getSessionForChatResource(chatResource)?.session.resource ?? chatResource);
-		const picks = getReferenceableSessions(currentSession, this._sessionsManagementService, this._copilotHomeService, this._remoteAgentHostService)
+		const picks = getReferenceableSessions(currentSession, this._sessionsManagementService, this._connectionsService, this._copilotHomeService, this._remoteAgentHostService)
 			.filter(session => !isEqual(session.resource, currentSession))
 			.map(session => this._toPick(session));
 

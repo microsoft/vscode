@@ -13,6 +13,7 @@ import { CompletionItem, CompletionItemKind, CompletionList } from '../../../../
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { localize } from '../../../../../nls.js';
+import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IChatWidget } from '../../../chat/browser/chat.js';
 import { ChatDynamicVariableModel } from '../../../chat/browser/attachments/chatDynamicVariables.js';
@@ -55,6 +56,7 @@ export class SessionReferenceCompletions extends Disposable {
 		private readonly _getSession: () => ISession | undefined,
 		@ILanguageFeaturesService languageFeaturesService: ILanguageFeaturesService,
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
+		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
 		@ICopilotHomeService private readonly _copilotHomeService: ICopilotHomeService,
 		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
 	) {
@@ -68,7 +70,7 @@ export class SessionReferenceCompletions extends Disposable {
 			triggerCharacters: [VARIABLE_LEADER],
 			provideCompletionItems: (model: ITextModel, position: Position): CompletionList | null => {
 				const sessionResource = this._getSession()?.resource;
-				if (model !== this._widget.inputEditor.getModel() || !canReferenceSessions(sessionResource)) {
+				if (model !== this._widget.inputEditor.getModel() || !canReferenceSessions(sessionResource, this._connectionsService)) {
 					return null;
 				}
 				const varWord = getWordAtText(position.column, VARIABLE_WORD_PATTERN, model.getLineContent(position.lineNumber), 0);
@@ -91,7 +93,7 @@ export class SessionReferenceCompletions extends Disposable {
 	}
 
 	private _getSessionItems(currentResource: URI, range: { readonly insert: Range; readonly replace: Range }): CompletionItem[] {
-		const sessions = getReferenceableSessions(currentResource, this._sessionsManagementService, this._copilotHomeService, this._remoteAgentHostService);
+		const sessions = getReferenceableSessions(currentResource, this._sessionsManagementService, this._connectionsService, this._copilotHomeService, this._remoteAgentHostService);
 
 		return sessions.map((session, index): CompletionItem => {
 			// One line, so the inline reference stays on one line.

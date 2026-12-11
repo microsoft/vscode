@@ -20,6 +20,7 @@ import { ILanguageFeaturesService } from '../../../../../../editor/common/servic
 import { IChatWidget } from '../../../../chat/browser/chat.js';
 import { IDynamicVariable } from '../../../../chat/common/attachments/chatVariables.js';
 import { ChatRequestDynamicVariablePart } from '../../../../chat/common/requestParser/chatParserTypes.js';
+import { IAgentHostConnectionsService, IAgentHostSessionIdentity } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IRemoteAgentHostService } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ICopilotHomeService } from '../../../../../services/environment/common/copilotHomeService.js';
 import { ISession, SessionStatus } from '../../../../../services/sessions/common/session.js';
@@ -68,6 +69,10 @@ suite('SessionReferenceCompletions', () => {
 			getSession,
 			languageFeaturesService,
 			sessionsManagementService,
+			upcastPartial<IAgentHostConnectionsService>({
+				resolveSessionResourceIdentity: resource => resource.scheme.startsWith('agent-host-') ? upcastPartial<IAgentHostSessionIdentity>({ connectionAuthority: 'local' })
+					: resource.scheme.startsWith('remote-host-') ? upcastPartial<IAgentHostSessionIdentity>({ connectionAuthority: 'host' }) : undefined,
+			}),
 			upcastPartial<ICopilotHomeService>({ home: URI.file('/copilot') }),
 			upcastPartial<IRemoteAgentHostService>({ connections: [] }),
 		));
