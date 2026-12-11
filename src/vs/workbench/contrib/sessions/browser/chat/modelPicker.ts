@@ -23,6 +23,7 @@ import { ChatPetAchievementIds, didExplicitlySwitchChatPetModel } from '../../..
 import { IChatPetService } from '../../../chat/browser/chatPetService.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { getAgentHostProviderForTelemetry, IChatSessionsService } from '../../../chat/common/chatSessionsService.js';
+import { isAcpAgentHostSessionType } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
 import { Menus } from '../menus.js';
@@ -105,7 +106,8 @@ export class ModelPicker extends Disposable {
 						optionIdAfter: model.identifier,
 						optionLabelBefore: previousModel?.metadata.name,
 						optionLabelAfter: model.metadata.name,
-						isPII: false,
+						// A configured peer supplies its own model ids and names, which can identify a private deployment.
+						isPII: isAcpAgentHostSessionType(this._sessionHost.session.get()?.sessionType ?? ''),
 					});
 				}
 			},

@@ -35,6 +35,7 @@ import { getModePickerState } from '../agentHostModePickerState.js';
 import { getAgentHostModeIcon } from '../agentHostModeIcon.js';
 import { INewChatModelPickerService } from '../../../../browser/chat/newChatModelPicker.js';
 import { ISessionModelSelection } from '../../../../browser/chat/sessionModelSelection.js';
+import { isAcpAgentHostSessionType } from '../../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { reportNewChatPickerClosed } from '../../../../browser/newChatPickerTelemetry.js';
 import { createChatPhoneInputSessionContext, createChatPhoneInputTarget, matchesChatPhoneInputTarget } from '../../../../browser/chatPhoneInputContext.js';
 
@@ -338,7 +339,8 @@ class MobileChatInputConfigPicker extends Disposable {
 						optionIdAfter: afterModelId,
 						optionLabelBefore: beforeModel?.metadata.name,
 						optionLabelAfter: afterModel?.metadata.name,
-						isPII: false,
+						// A configured peer supplies its own model ids and names, which can identify a private deployment.
+						isPII: isAcpAgentHostSessionType(afterCtx.session.sessionType),
 					});
 				}
 			}
