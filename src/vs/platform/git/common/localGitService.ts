@@ -69,3 +69,55 @@ export interface ILocalGitService {
 	commitFiles(operationId: string, repoPath: string, filePaths: readonly string[], message: string, options?: IGitCommitOptions): Promise<void>;
 	cancel(operationId: string): Promise<void>;
 }
+
+/**
+ * Null implementation of {@link ILocalGitService} for browser contexts
+ * where local git execution is not available.
+ */
+export class NullLocalGitService implements ILocalGitService {
+	declare readonly _serviceBrand: undefined;
+
+	async clone(): Promise<void> {
+		throw new Error('Local git is not available in this environment.');
+	}
+
+	async pull(): Promise<boolean> {
+		throw new Error('Local git is not available in this environment.');
+	}
+
+	async checkout(): Promise<void> {
+		throw new Error('Local git is not available in this environment.');
+	}
+
+	async checkoutCommit(): Promise<void> {
+		throw new Error('Local git is not available in this environment.');
+	}
+
+	async revParse(): Promise<string> {
+		throw new Error('Local git is not available in this environment.');
+	}
+
+	async getRemoteUrl(): Promise<string> {
+		throw new Error('Local git is not available in this environment.');
+	}
+
+	async fetch(): Promise<void> {
+		throw new Error('Local git is not available in this environment.');
+	}
+
+	async revListCount(): Promise<number> {
+		return 0;
+	}
+
+	async getRepositoryRoot(): Promise<string | undefined> {
+		return undefined;
+	}
+
+	async getFetchRemotes(): Promise<readonly ILocalGitRemote[]> {
+		return [];
+	}
+
+	async commitFiles(): Promise<void> { }
+
+	async cancel(): Promise<void> { }
+}

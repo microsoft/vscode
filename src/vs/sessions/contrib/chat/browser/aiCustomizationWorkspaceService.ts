@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { derived, IObservable, observableSignalFromEvent, observableValue, ISettableObservable } from '../../../../base/common/observable.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { relativePath, basename } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IAICustomizationWorkspaceService, AICustomizationManagementSection, IAICustomizationTargetLabels } from '../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 import { IChatPromptSlashCommand, IPromptsService } from '../../../../workbench/contrib/chat/common/promptSyntax/service/promptsService.js';
@@ -13,7 +15,7 @@ import { IChatSessionContext, IActiveChatSessionService } from '../../../../work
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CustomizationCreatorService } from '../../../../workbench/contrib/chat/browser/aiCustomization/customizationCreatorService.js';
 import { PromptsType } from '../../../../workbench/contrib/chat/common/promptSyntax/promptTypes.js';
-import { IGitService } from '../../../../workbench/contrib/git/common/gitService.js';
+import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
@@ -52,7 +54,7 @@ export class SessionsAICustomizationWorkspaceService implements IAICustomization
 		@IActiveChatSessionService private readonly activeChatSessionService: IActiveChatSessionService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IPromptsService private readonly promptsService: IPromptsService,
-		@IGitService private readonly gitService: IGitService,
+		@ILocalGitService private readonly localGitService: ILocalGitService,
 		@ILogService private readonly logService: ILogService,
 		@IFileService private readonly fileService: IFileService,
 		@INotificationService private readonly notificationService: INotificationService,
@@ -321,18 +323,20 @@ export class SessionsAICustomizationWorkspaceService implements IAICustomization
 
 	/**
 	 * Stages and commits a single customization file (or its deletion) in the
-	 * git repository rooted at `repositoryRoot`. Does nothing when the folder
-	 * is not a git repository or the file has no changes to commit.
+	 * git repository rooted at `repositoryRoot`. Does nothing when the URI is
+	 * not a local file, the folder is not a git repository, or the file has no
+	 * changes to commit.
 	 */
 	private async commitToGit(repositoryRoot: URI, fileUri: URI): Promise<void> {
-		const repository = await this.gitService.openRepository(repositoryRoot);
-		if (!repository) {
-			this.logService.debug(`[SessionsAICustomizationWorkspaceService] Not a git repository, skipping commit: ${repositoryRoot.toString()}`);
+		if (repositoryRoot.scheme !== Schemas.file || fileUri.scheme !== Schemas.file) {
+			this.logService.debug(`[SessionsAICustomizationWorkspaceService] Non-file URI, skipping commit: ${repositoryRoot.toString()}`);
 			return;
 		}
 
-		await repository.commitFiles(
-			[fileUri],
+		await this.localGitService.commitFiles(
+			generateUuid(),
+			repositoryRoot.fsPath,
+			[fileUri.fsPath],
 			localize('commitCustomizationMessage', "Update customization: {0}", basename(fileUri)),
 			{ noVerify: true, signCommit: false }
 		);
