@@ -2648,7 +2648,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}
 			const session = this._findChatByUri(chatKey);
 			if (!session) {
-				await stop(chatKey, scoped);
+				// No registered session: the chat may be creating or resuming one on this client right now. The chat's next
+				// operation replaces the stale client at its credential boundary instead.
 				return;
 			}
 			if (session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents) {
