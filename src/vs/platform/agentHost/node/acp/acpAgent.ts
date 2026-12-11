@@ -652,8 +652,7 @@ export class AcpAgent extends Disposable implements IAgent {
 	private async _setModel(state: IAcpChatState, connection: IAcpConnection, model: ModelSelection): Promise<void> {
 		const option = state.configOptions.find(o => o.category === 'model');
 		const offered = new Set(option ? peerModelValues([option]) : []);
-		const selection = decodeAcpModelId(model.id, offered);
-		const id = selection.kind === 'startingModel' ? state.defaultModelId : selection.id;
+		const id = decodeAcpModelId(model.id, offered) ?? state.defaultModelId;
 		if (!id || option?.currentValue === id) {
 			return;
 		}

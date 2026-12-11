@@ -32,19 +32,14 @@ export function encodeAcpModelId(peerModelId: string): string {
 	return isReservedPeerModelId(peerModelId) ? NATIVE_PREFIX + peerModelId : peerModelId;
 }
 
-export type AcpModelSelection =
-	/** The host's "Agent Default" entry: the model the session started on. */
-	| { readonly kind: 'startingModel' }
-	/** A model the peer offers, by the exact value to send to it. */
-	| { readonly kind: 'peer'; readonly id: string };
-
 /**
- * Reads a selected catalog id. The inverse of {@link encodeAcpModelId}, plus the earlier spelling of Agent
- * Default (`default`), which means Agent Default only while the peer does not offer a model of that name.
+ * Reads a selected catalog id: the exact value to send to the peer, or `undefined` for the host's "Agent Default"
+ * entry. The inverse of {@link encodeAcpModelId}, plus the earlier spelling of Agent Default (`default`), which
+ * means Agent Default only while the peer does not offer a model of that name.
  */
-export function decodeAcpModelId(id: string, peerOffers: ReadonlySet<string>): AcpModelSelection {
+export function decodeAcpModelId(id: string, peerOffers: ReadonlySet<string>): string | undefined {
 	if (id === ACP_AGENT_DEFAULT_MODEL_ID || (id === LEGACY_AGENT_DEFAULT_MODEL_ID && !peerOffers.has(id))) {
-		return { kind: 'startingModel' };
+		return undefined;
 	}
-	return { kind: 'peer', id: id.startsWith(NATIVE_PREFIX) ? id.slice(NATIVE_PREFIX.length) : id };
+	return id.startsWith(NATIVE_PREFIX) ? id.slice(NATIVE_PREFIX.length) : id;
 }

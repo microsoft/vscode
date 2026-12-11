@@ -19,20 +19,6 @@ suite('acpModelIds', () => {
 		]);
 	});
 
-	test('decodes what it encodes, for every id the peer offers', () => {
-		for (const offers of [new Set(peerIds), new Set(peerIds.slice(0, 3))]) {
-			for (const id of peerIds) {
-				assert.deepStrictEqual(decodeAcpModelId(encodeAcpModelId(id), new Set([...offers, id])), { kind: 'peer', id }, id);
-			}
-		}
-	});
-
-	test('gives no two ids the same catalog id, and none the id of Agent Default', () => {
-		const encoded = peerIds.map(encodeAcpModelId);
-		assert.strictEqual(new Set(encoded).size, peerIds.length);
-		assert.ok(!encoded.includes(ACP_AGENT_DEFAULT_MODEL_ID));
-	});
-
 	test('holds for arbitrary ids, including ones built from the reserved prefixes', () => {
 		const parts = ['', 'acp:', 'native:', 'default', 'auto', 'model-router:', 'x', ':'];
 		const ids = new Set<string>();
@@ -48,7 +34,7 @@ suite('acpModelIds', () => {
 			const encoded = encodeAcpModelId(id);
 			assert.ok(!seen.has(encoded), `${id} and ${seen.get(encoded)} share ${encoded}`);
 			seen.set(encoded, id);
-			assert.deepStrictEqual(decodeAcpModelId(encoded, ids), { kind: 'peer', id });
+			assert.strictEqual(decodeAcpModelId(encoded, ids), id);
 			assert.notStrictEqual(encoded, ACP_AGENT_DEFAULT_MODEL_ID);
 		}
 	});
@@ -65,6 +51,6 @@ suite('acpModelIds', () => {
 			decodeAcpModelId(ACP_AGENT_DEFAULT_MODEL_ID, new Set(['default'])),
 			decodeAcpModelId('default', new Set(['model-a'])),
 			decodeAcpModelId('default', new Set(['default'])),
-		], [{ kind: 'startingModel' }, { kind: 'startingModel' }, { kind: 'peer', id: 'default' }]);
+		], [undefined, undefined, 'default']);
 	});
 });
