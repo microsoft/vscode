@@ -143,6 +143,12 @@ export class SegmentedThisComputerSection extends Disposable {
 		}
 	}
 
+	/** Whether a switch turns sharing on and off in place of the options. Logs the experiment trigger, as callers describe the section by it. */
+	usesSharingSwitch(): boolean {
+		this.sharing.logOfferDevTunnelExperimentTrigger();
+		return this.usesSwitch;
+	}
+
 	getAccessibilityContent(): string {
 		const name = this.sharing.name;
 		return [

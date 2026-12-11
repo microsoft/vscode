@@ -207,7 +207,7 @@ suite('RemoteConnectionsActionViewItem', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	teardown(() => restore());
 
-	function fixture(backend: AgentHostRemoteConnectionsBackend = 'devTunnel', options: { quality?: IProductService['quality']; isChatInput?: boolean; precedingAction?: boolean; managementAction?: Action; compactMenu?: boolean; showConnectedDevices?: boolean; offerDevTunnel?: boolean; userSettings?: Record<string, unknown> } = { quality: 'insider' }) {
+	function fixture(backend: AgentHostRemoteConnectionsBackend = 'devTunnel', options: { quality?: IProductService['quality']; isChatInput?: boolean; precedingAction?: boolean; managementAction?: Action; compactMenu?: boolean; showConnectedDevices?: boolean; offerDevTunnel?: boolean; userSettings?: Record<string, unknown>; deferTunnelState?: boolean } = { quality: 'insider' }) {
 		const instantiation = store.add(new TestInstantiationService());
 		const availability = observableValue('availability', true);
 		instantiation.stub(IMissionControlAvailabilityService, { available: availability });
@@ -217,6 +217,9 @@ suite('RemoteConnectionsActionViewItem', () => {
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const update = stub(configuration, 'updateValue').callThrough();
 		const remoteTunnel = store.add(new TestRemoteTunnelService());
+		if (options.deferTunnelState) {
+			remoteTunnel.deferInitialState();
+		}
 		const sharing = new TestMissionControlSharingService();
 		store.add(configuration.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId)) {
@@ -698,6 +701,24 @@ suite('RemoteConnectionsActionViewItem', () => {
 			});
 		});
 	}
+
+	test('checks a running Dev Tunnel that finishes loading while the method menu is open', async () => {
+		const { openMenu, menuActions, menuUpdates, isMenuOpen, remoteTunnel } = fixture('devTunnel', { quality: 'insider', deferTunnelState: true });
+		const checked = () => menuActions().filter(action => action.checked).map(action => action.id);
+		openMenu();
+		const loading = checked();
+		remoteTunnel.completeInitialState(
+			{ active: true, asService: false, session: { providerId: 'github', sessionId: 'session', accountLabel: 'Account' } },
+			{ type: 'connected', info: { tunnelName: 'tunnel', isAttached: false }, serviceInstallFailed: false },
+		);
+		await timeout(0);
+		assert.deepStrictEqual({ loading, loaded: checked(), open: isMenuOpen(), updates: menuUpdates() }, {
+			loading: ['remoteConnections.off'],
+			loaded: ['remoteConnections.devTunnel'],
+			open: true,
+			updates: 1,
+		});
+	});
 
 	test('closes the menu without logging the experiment trigger when GitHub Environments availability changes while it is open', async () => {
 		const { openMenu, isMenuOpen, availability, experimentTriggers } = fixture('devTunnel', { quality: 'insider', offerDevTunnel: false });
