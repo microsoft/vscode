@@ -6313,7 +6313,7 @@
     "lru-cache": "^11.1.0",
     "markdown-it": "^14.3.3",
     "minimatch": "^10.2.6",
-    "undici": "^7.30.2",
+    "undici": "^7.30.5",
     "vscode-tas-client": "^0.3.3",
     "web-tree-sitter": "^0.23.0"
   },
