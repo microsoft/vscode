@@ -81,6 +81,7 @@ interface IChatPhoneSheet {
 
 /** Rows stay a comfortable thumb-list; above this the model sheet gets a search field. */
 const MODEL_SHEET_SEARCH_THRESHOLD = 8;
+const SETTINGS_LOADING_ITEM_ID = 'chat-phone-picker-settings-loading';
 
 type RegisterChatPhonePickerAction = (action: ChatPhonePickerAction) => string;
 
@@ -225,6 +226,15 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 				const sheet = this._buildSheet(request, this._getSessionContext(request), registerAction);
 				if (sheet && permissionPicker && permissionDelegate) {
 					this._pushPermissionItems(sheet.items, permissionPicker, isCurrent, registerAction, !permissionDelegate.isApplicable.get() || permissionDelegate.isResolving.get());
+				}
+				// Explains why the session's settings are unavailable; the sheet refreshes when they load.
+				if (sheet?.items.length && sessionContext && configProvider?.isSessionConfigResolving(sessionContext.sessionId, sessionContext.chatResource).get()) {
+					sheet.items.unshift({
+						id: SETTINGS_LOADING_ITEM_ID,
+						label: localize('chatPhoneInput.settingsLoading', "Loading session settings…"),
+						icon: ThemeIcon.modify(Codicon.loading, 'spin'),
+						disabled: true,
+					});
 				}
 				return sheet;
 			};
