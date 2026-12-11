@@ -3842,6 +3842,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		return this._sendRequest('createResourceWatch', params);
 	}
 
+	async createSearch(params: CommandMap['createSearch']['params']): Promise<CommandMap['createSearch']['result']> {
+		return this._sendRequest('createSearch', params);
+	}
+
 	/**
 	 * Convenience wrapper used by {@link AHPFileSystemProvider.watch}:
 	 * runs `createResourceWatch` + `subscribe` and returns a handle that

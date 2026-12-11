@@ -37,6 +37,7 @@ import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } f
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from '../../../../platform/agentHost/common/state/protocol/channels-automation/commands.js';
 import type { ActionEnvelope, ChatAction, ClientAnnotationsAction, ClientAutomationAction, ClientAutomationRunAction, ClientChangesetAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../platform/agentHost/common/state/sessionActions.js';
 import type { IRemoteWatchHandle } from '../../../../platform/agentHost/common/agentHostFileSystemProvider.js';
+import type { CreateSearchParams, CreateSearchResult } from '../../../../platform/agentHost/common/state/protocol/channels-search/commands.js';
 import type { CreateResourceWatchParams, CreateResourceWatchResult, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWriteParams, ResourceWriteResult } from '../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { ComponentToState, RootState, StateComponents, type ModelResponseState } from '../../../../platform/agentHost/common/state/sessionState.js';
 import type { OtlpExportLogsParams } from '../../../../platform/agentHost/common/state/protocol/channels-otlp/notifications.js';
@@ -334,6 +335,10 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 
 	subscribeCustomChannel(channel: string) {
 		return this._requireClient().subscribeCustomChannel(channel);
+	}
+
+	createSearch(params: CreateSearchParams): Promise<CreateSearchResult> {
+		return this._requireClient().createSearch(params);
 	}
 
 	get onMcpNotification(): Event<IMcpNotification> {

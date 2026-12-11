@@ -42,6 +42,7 @@ import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSa
 import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { AutomationCapabilities, InitializeResult } from './state/protocol/common/commands.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from './state/protocol/channels-changeset/commands.js';
+import type { CreateSearchParams, CreateSearchResult } from './state/protocol/channels-search/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from './state/protocol/channels-automation/commands.js';
 import type { ActionEnvelope, ClientAutomationAction, ClientAutomationRunAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, ProtocolActionEnvelope, SessionAction, ChatAction, TerminalAction, ClientAnnotationsAction, ClientChangesetAction } from './state/sessionActions.js';
 import type { ContentEncoding, CreateModelResponseParams, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWatchState, ResourceWriteParams, ResourceWriteResult, CreateResourceWatchParams, CreateResourceWatchResult } from './state/sessionProtocol.js';
@@ -1537,6 +1538,12 @@ export interface IAgentService {
 	createResourceWatch(params: CreateResourceWatchParams): Promise<CreateResourceWatchResult>;
 
 	/**
+	 * Starts a search on the `ahp-search:` channel of `params`, which only `clientId` can then open by subscribing
+	 * to it. Throws a `ProtocolError` when the query is not valid or the channel is in use.
+	 */
+	createSearch(params: CreateSearchParams, clientId: string): void;
+
+	/**
 	 * Notify the agent service that a client subscribed to the given
 	 * `ahp-resource-watch:` channel so the per-watch refcount is bumped
 	 * (and the underlying {@link IFileService} watcher attached on the
@@ -1591,6 +1598,11 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	unsubscribe?(resource: URI): void;
 	/** Subscribes to a channel the host serves with a scheme of its own, listed in `InitializeResult._meta['vscode.customChannels']`. */
 	subscribeCustomChannel?(channel: string): IAgentHostCustomChannelSubscription;
+	/**
+	 * Starts a search on the host's `channel` (an `ahp-search:` URI), which the caller then serves through
+	 * {@link subscribeCustomChannel}. Only call it when `InitializeResult.search` lists the query's target kinds.
+	 */
+	createSearch?(params: CreateSearchParams): Promise<CreateSearchResult>;
 
 	/** Optional provider-owned management APIs; unsupported hosts remain read-only. */
 	setPluginEnabled?(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;

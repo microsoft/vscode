@@ -589,6 +589,9 @@ class MockAgentService extends Disposable implements IAgentService {
 	async createResourceWatch(_params: import('../../common/state/sessionProtocol.js').CreateResourceWatchParams): Promise<import('../../common/state/sessionProtocol.js').CreateResourceWatchResult> {
 		throw new Error('Not implemented');
 	}
+	createSearch(): void {
+		throw new Error('Not implemented');
+	}
 	onResourceWatchSubscribed(channel: string): import('../../common/state/sessionProtocol.js').ResourceWatchState | undefined {
 		this.watchSubscribeCalls.push(channel);
 		return this.liveWatchDescriptors.get(channel);

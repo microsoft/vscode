@@ -9,10 +9,11 @@ import { SessionContextKeyProvider, DEFAULT_APPROVAL_ROW_MAX_LINES, ISessionRowC
 import * as DOM from '../../../../../base/browser/dom.js';
 import { $ } from '../../../../../base/browser/dom.js';
 import { IListStyles } from '../../../../../base/browser/ui/list/listWidget.js';
-import { ITreeContextMenuEvent } from '../../../../../base/browser/ui/tree/tree.js';
+import { ITreeContextMenuEvent, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
 import { RenderIndentGuides } from '../../../../../base/browser/ui/tree/abstractTree.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { FuzzyScore } from '../../../../../base/common/filters.js';
+import { FuzzyScore, IMatch } from '../../../../../base/common/filters.js';
+import { ISessionSearchHint, toSearchFilterData } from './sessionsListSearch.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { IObservable, IReader, autorun } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -38,6 +39,14 @@ import { ISessionsListModelService } from '../sessionsListModelService.js';
 import { Menus } from '../menus.js';
 
 //#region Flat List
+
+/** What a search matched in a session that a {@link SessionsFlatList} shows. */
+export interface ISessionsFlatListSearchMatch {
+	/** The matched characters of the session's title. */
+	readonly titleMatches: readonly IMatch[];
+	/** What else matched, shown in the row's details. */
+	readonly hint?: ISessionSearchHint;
+}
 
 export interface ISessionsFlatListOptions {
 	readonly overrideStyles?: IStyleOverride<IListStyles>;
@@ -124,6 +133,7 @@ export class SessionsFlatList extends Disposable {
 	private readonly _delegate: SessionsTreeDelegate;
 	private readonly renderedSessions = new Map<ISession, HTMLElement>();
 	private _sessions: readonly ISession[] = [];
+	private _searchMatches: ReadonlyMap<string, ISessionsFlatListSearchMatch> | undefined;
 
 	constructor(
 		container: HTMLElement,
@@ -165,6 +175,7 @@ export class SessionsFlatList extends Disposable {
 			reportExternalApplicationBadgeShowFromExperimentTrigger: () => logDefaultSettingExperimentTrigger(configurationService, telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING),
 			showMetadataWhileActive: this.options.showMetadataWhileActive,
 			getCompletedStatusMessage: this.options.getCompletedStatusMessage,
+			getSearchHint: element => isSessionItem(element) ? this._searchMatches?.get(element.sessionId)?.hint : undefined,
 		};
 
 		const sessionRenderer = instantiationService.createInstance(SessionItemRenderer, rowConfig, {
@@ -204,6 +215,12 @@ export class SessionsFlatList extends Disposable {
 				overrideStyles: this.options.overrideStyles,
 				renderIndentGuides: RenderIndentGuides.None,
 				twistieAdditionalCssClass: () => 'force-no-twistie',
+				filter: {
+					filter: element => {
+						const titleMatches = isSessionItem(element) ? this._searchMatches?.get(element.sessionId)?.titleMatches : undefined;
+						return titleMatches?.length ? { data: toSearchFilterData(titleMatches), visibility: TreeVisibility.Visible } : TreeVisibility.Visible;
+					},
+				},
 			}
 		));
 		if (this.options.activeSession) {
@@ -279,9 +296,16 @@ export class SessionsFlatList extends Disposable {
 		});
 	}
 
-	setSessions(sessions: readonly ISession[]): void {
+	/** Shows `sessions` in the given order, highlighting what a search matched in them when `searchMatches` is given. */
+	setSessions(sessions: readonly ISession[], searchMatches?: ReadonlyMap<string, ISessionsFlatListSearchMatch>): void {
+		const searchMatchesChanged = !!this._searchMatches || !!searchMatches;
 		this._sessions = sessions;
+		this._searchMatches = searchMatches;
 		this.tree.setChildren(null, sessions.map(session => ({ element: session })));
+		if (searchMatchesChanged) {
+			// Kept rows render their new matches only when filtered again.
+			this.tree.refilter();
+		}
 		this._syncActiveSessionSelection();
 	}
 

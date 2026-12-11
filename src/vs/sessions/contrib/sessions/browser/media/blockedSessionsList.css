@@ -80,6 +80,17 @@
 	overflow: hidden;
 }
 
+/* Search input above the sessions, which matching sessions replace while searching. */
+.agent-sessions-command-center-list .agent-sessions-command-center-search {
+	padding: var(--vscode-spacing-size40);
+	border-bottom: 1px solid var(--vscode-editorWidget-border);
+}
+
+.agent-sessions-command-center-list .agent-sessions-command-center-search-empty {
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+	color: var(--vscode-descriptionForeground);
+}
+
 .agent-sessions-command-center-list .agent-sessions-blocked-list-rows .sessions-list-control .monaco-list-row:has(.session-item) {
 	border-radius: 0;
 	margin: 0;

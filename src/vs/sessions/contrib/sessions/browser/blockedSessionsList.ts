@@ -4,12 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/blockedSessionsList.css';
-import { $, append } from '../../../../base/browser/dom.js';
+import { $, addStandardDisposableListener, append, EventType } from '../../../../base/browser/dom.js';
+import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { combinedDisposable, Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
-import { IObservable } from '../../../../base/common/observable.js';
+import { autorun, IObservable } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
 import { URI } from '../../../../base/common/uri.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
@@ -18,10 +19,14 @@ import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextke
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { Menus } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
-import { ISessionsFlatListOptions, SessionsFlatList } from '../../../../workbench/contrib/sessions/browser/views/sessionsFlatList.js';
+import { ISessionsFlatListOptions, ISessionsFlatListSearchMatch, SessionsFlatList } from '../../../../workbench/contrib/sessions/browser/views/sessionsFlatList.js';
 import { IApprovedSession, ISessionCIFixModel } from '../../../../workbench/contrib/sessions/browser/views/sessionsListRenderers.js';
 import { SessionItemStatusContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { AgentSessionApprovalModel } from '../../../../workbench/contrib/chat/browser/agentSessions/agentSessionApprovalModel.js';
+import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionSearchResult, ISessionsProviderSearch } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { isDefined } from '../../../../base/common/types.js';
+import { CommandCenterSessionSearch } from './sessionsCommandCenterSearch.js';
 
 export interface ICommandCenterSessionsHeaderActionContext {
 	readonly showAllSessions: () => void;
@@ -76,6 +81,8 @@ interface ICommandCenterSessionsListOptions {
 	/** Width of the list, in pixels. Defaults to a fixed width when omitted. */
 	readonly width?: number;
 	readonly blocked: boolean;
+	/** Searches whose input and results show above the sessions; none hides the search input. */
+	readonly searches?: readonly ISessionsProviderSearch[];
 }
 
 export interface ISessionsCommandCenterListOptions {
@@ -126,6 +133,9 @@ class CommandCenterSessionsList extends Disposable {
 
 	private readonly _rowsContainer: HTMLElement;
 	private readonly _list: SessionsFlatList;
+	private readonly _search: CommandCenterSessionSearch | undefined;
+	private _sessions: readonly ISession[] = [];
+	private _shownSessions: readonly ISession[] = [];
 	private _width: number;
 
 	constructor(
@@ -154,10 +164,44 @@ class CommandCenterSessionsList extends Disposable {
 			telemetrySource: options.blocked ? 'blockedSessionsList.header' : 'sessionsCommandCenterList.header',
 		}));
 
+		const searchInputContainer = options.searches?.length ? append(this.element, $('.agent-sessions-command-center-search')) : undefined;
 		this._rowsContainer = append(this.element, $('.agent-sessions-blocked-list-rows'));
 
 		this._list = this._register(instantiationService.createInstance(SessionsFlatList, this._rowsContainer, options.listOptions));
 
+		if (searchInputContainer && options.searches) {
+			const search = this._search = this._register(new CommandCenterSessionSearch(searchInputContainer, options.searches, {
+				focusSessions: () => {
+					const first = this._shownSessions[0];
+					if (search.isSearching && first) {
+						this._list.focusSession(first);
+					} else {
+						this._list.focus();
+					}
+				},
+				openFirstResult: () => {
+					const first = this._shownSessions[0];
+					if (first) {
+						options.listOptions.onSessionOpen(first.resource, false, false);
+					}
+				},
+			}));
+			const emptyMessage = append(this.element, $('.agent-sessions-command-center-search-empty'));
+			emptyMessage.textContent = localize('noMatchingSessions', "No matching sessions");
+			this._register(autorun(reader => {
+				const results = search.results.read(reader);
+				emptyMessage.hidden = !results || results.length > 0 || !search.complete.read(reader);
+				this._showSessions(results);
+				this._onDidChangeContentHeight.fire();
+			}));
+			this._register(addStandardDisposableListener(this._rowsContainer, EventType.KEY_DOWN, event => {
+				if (event.keyCode === KeyCode.UpArrow && this._shownSessions.length && this._list.getFocusedSession() === this._shownSessions[0]) {
+					event.preventDefault();
+					event.stopPropagation();
+					search.focus();
+				}
+			}));
+		}
 		this._register(this._list.onDidChangeContentHeight(() => {
 			this._layout();
 			this._onDidChangeContentHeight.fire();
@@ -168,13 +212,26 @@ class CommandCenterSessionsList extends Disposable {
 
 	/** Replace the sessions shown in the list and resize to fit their content. */
 	setSessions(sessions: readonly ISession[]): void {
-		this._list.setSessions(sessions);
+		this._sessions = sessions;
+		this._showSessions(this._search?.results.get());
+	}
+
+	/** Shows the search results, best first, or the sessions given to {@link setSessions} without a query. */
+	private _showSessions(results: readonly ISessionSearchResult[] | undefined): void {
+		this._shownSessions = results?.map(result => result.session) ?? this._sessions;
+		this._list.setSessions(this._shownSessions, results && new Map<string, ISessionsFlatListSearchMatch>(results.map(result => [result.session.sessionId, result.matchInTitle
+			? { titleMatches: result.highlights }
+			: { titleMatches: [], hint: { kind: 'message', text: result.match, matches: result.highlights } }])));
 		this._layout();
 	}
 
-	/** Move keyboard focus into the list. */
+	/** Move keyboard focus into the search input, or into the list when there is none. */
 	focus(): void {
-		this._list.focus();
+		if (this._search) {
+			this._search.focus();
+		} else {
+			this._list.focus();
+		}
 	}
 
 	/**
@@ -205,9 +262,11 @@ export class SessionsCommandCenterList extends CommandCenterSessionsList {
 		container: HTMLElement,
 		options: ISessionsCommandCenterListOptions,
 		@IInstantiationService instantiationService: IInstantiationService,
+		@ISessionsProvidersService sessionsProvidersService: ISessionsProvidersService,
 	) {
 		super(container, {
 			title: localize('sessions', "Sessions"),
+			searches: sessionsProvidersService.getProviders().map(provider => provider.createSessionSearch?.()).filter(isDefined),
 			headerMenuId: Menus.CommandCenterSessionsHeader,
 			headerActionContext: {
 				showAllSessions: options.onShowAllSessions,

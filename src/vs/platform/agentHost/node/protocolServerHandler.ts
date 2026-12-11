@@ -83,7 +83,7 @@ import { IS_CLIENT_DISPATCHABLE } from '../common/state/protocol/action-origin.g
 import { ChatMoveDestinationKind, ChatSourceKind } from '../common/state/protocol/channels-chat/commands.js';
 import { AgentChatMoveRefusedError, type AgentChatMoveDestination } from '../common/agentHostChatMove.js';
 import type { ChatConfigChangedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
-import { MessageAttachmentKind, type AutomationEntry, type ChatState, type RootConfigState } from '../common/state/protocol/state.js';
+import { MessageAttachmentKind, SearchTargetKind, type AutomationEntry, type ChatState, type RootConfigState } from '../common/state/protocol/state.js';
 import { ActionEnvelope, ActionType, INotification, ProtocolActionEnvelope, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isChangesetAction, isChatAction, isClientModelSourceAction, isSessionAction, isTerminalAction, type ClientAutomationAction } from '../common/state/sessionActions.js';
 import { AutomationTargetKind, type AutomationDefinition, type AutomationSessionTemplate } from '../common/state/protocol/channels-automation/state.js';
 import { compareProtocolVersions, isActionKnownToVersion, PROTOCOL_VERSION } from '../common/state/protocol/version/registry.js';
@@ -1218,6 +1218,11 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			&& transport.relayClientId === undefined && !transport.relayPassive;
 	}
 
+	/** Session search answers with every listed session, so it is served only where a client may list them all. */
+	private _supportsSearch(transport: IProtocolTransport): boolean {
+		return this._supportsTcpConnections(transport) && !this._config.sessionSummaryFilter && !this._config.sessionListAdapter;
+	}
+
 	private _handleInitialize(
 		params: InitializeParams,
 		transport: IProtocolTransport,
@@ -1397,7 +1402,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 							&& transport.relayClientId === undefined && !transport.relayPassive
 							? { [agentHostRestartCapability]: true } : {}),
 						...this._getSharingMeta(transport),
-						...(this._agentService.customChannels?.size && !this._config.relayRoots ? { [AgentHostCustomChannelsMetaKey]: [...this._agentService.customChannels.keys()] } : {}),
+						...(this._agentService.customChannels?.size && !this._config.relayRoots ? { [AgentHostCustomChannelsMetaKey]: [...this._agentService.customChannels.keys()].filter(scheme => scheme.startsWith('x-')) } : {}),
 						// Relay clients can't request an upgrade, see the request handler.
 						...(getAgentHostManagementSocketPath() && transport.relayClientId === undefined && !transport.relayPassive
 							? this._getUpgradeMeta() : {}),
@@ -1416,6 +1421,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				automations: this._supportsAutomations(transport.relayPassive) ? this._relayAutomationCapabilities() : undefined,
 				...(this._supportsMultipleChatProviders(negotiated) ? { multipleChatProviders: {} } : {}),
 				tcpConnections: this._supportsTcpConnections(transport) ? {} : undefined,
+				search: this._supportsSearch(transport) ? { targets: [SearchTargetKind.Sessions] } : undefined,
 			};
 			return {
 				client,
@@ -3071,6 +3077,13 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		},
 		createResourceWatch: async (_client, params) => {
 			return this._agentService.createResourceWatch(params);
+		},
+		createSearch: async (client, params) => {
+			if (!this._supportsSearch(client.transport)) {
+				throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'This connection cannot search the host');
+			}
+			this._agentService.createSearch(params, client.clientId);
+			return {};
 		},
 		resourceRequest: async (_client, _params) => {
 			// The local agent host does not yet enforce per-resource grants

@@ -25,8 +25,11 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
  */
 export type SessionSearchFieldKind = 'folder' | 'repository' | 'group' | 'branch' | 'pullRequest' | 'host';
 
-/** The fields a search hint can name: group headers always show the names of the groups a row is in. */
-export type SessionSearchHintKind = Exclude<SessionSearchFieldKind, 'group'>;
+/**
+ * The fields a search hint can name: group headers always show the names of the groups a row is in. A `message` hint
+ * shows an excerpt of a chat message that a host's session search matched.
+ */
+export type SessionSearchHintKind = Exclude<SessionSearchFieldKind, 'group'> | 'message';
 
 export interface ISessionSearchField {
 	readonly kind: SessionSearchFieldKind;
@@ -163,7 +166,7 @@ export function findSearchWords(words: readonly string[], text: string): IMatch[
 	return merged;
 }
 
-function isHintField(kind: SessionSearchFieldKind): kind is SessionSearchHintKind {
+function isHintField(kind: SessionSearchFieldKind): kind is Exclude<SessionSearchFieldKind, 'group'> {
 	return kind !== 'group';
 }
 
