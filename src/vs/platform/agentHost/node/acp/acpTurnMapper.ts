@@ -229,16 +229,13 @@ export class AcpTurnMapper {
 export function contentBlockToMarkdown(block: AcpContentBlock): string {
 	switch (block.type) {
 		case 'text':
-			return (block as { text: string }).text;
-		case 'resource_link': {
-			const link = block as { uri: string; name: string; title?: string | null };
-			return `[${link.title || link.name}](${link.uri})`;
-		}
-		case 'resource': {
-			const resource = (block as { resource: { uri: string; text?: string } }).resource;
-			return resource.text ?? resource.uri;
-		}
+			return block.text;
+		case 'resource_link':
+			return `[${block.title || block.name}](${block.uri})`;
+		case 'resource':
+			return block.resource.text ?? block.resource.uri;
 		default:
+			// Peers can send block kinds the host does not render, such as audio.
 			return '';
 	}
 }

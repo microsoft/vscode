@@ -31,7 +31,6 @@ export interface IAcpClientCapabilities {
 }
 
 export interface IAcpSessionCapabilities {
-	readonly fork?: object | null;
 	/** Presence (`{}`) means `session/list` is supported. */
 	readonly list?: object | null;
 	/** Presence (`{}`) means `session/resume` is supported. */
@@ -43,11 +42,6 @@ export interface IAcpSessionCapabilities {
 export interface IAcpAgentCapabilities {
 	readonly mcpCapabilities?: { readonly http?: boolean; readonly sse?: boolean };
 	readonly loadSession?: boolean;
-	readonly promptCapabilities?: {
-		readonly image?: boolean;
-		readonly audio?: boolean;
-		readonly embeddedContext?: boolean;
-	};
 	readonly sessionCapabilities?: IAcpSessionCapabilities;
 }
 
@@ -124,7 +118,6 @@ export interface IAcpSessionSetup {
 
 export interface IAcpNewSessionParams {
 	readonly cwd: string;
-	readonly additionalDirectories?: readonly string[];
 	readonly mcpServers: readonly AcpMcpServer[];
 }
 
@@ -135,7 +128,6 @@ export interface IAcpNewSessionResult extends IAcpSessionSetup {
 export interface IAcpLoadSessionParams {
 	readonly sessionId: AcpSessionId;
 	readonly cwd: string;
-	readonly additionalDirectories?: readonly string[];
 	readonly mcpServers: readonly AcpMcpServer[];
 }
 
@@ -149,7 +141,6 @@ export interface IAcpListSessionsParams {
 export interface IAcpSessionInfo {
 	readonly sessionId: AcpSessionId;
 	readonly cwd: string;
-	readonly additionalDirectories?: readonly string[];
 	readonly title?: string | null;
 	/** ISO 8601 timestamp. */
 	readonly updatedAt?: string | null;
@@ -188,13 +179,6 @@ export interface IAcpTextContent {
 	readonly text: string;
 }
 
-export interface IAcpImageContent {
-	readonly type: 'image';
-	readonly data: string;
-	readonly mimeType: string;
-	readonly uri?: string | null;
-}
-
 export interface IAcpResourceLink {
 	readonly type: 'resource_link';
 	readonly uri: string;
@@ -208,11 +192,7 @@ export interface IAcpEmbeddedResource {
 	readonly resource: { readonly uri: string; readonly text?: string; readonly blob?: string; readonly mimeType?: string | null };
 }
 
-export interface IAcpOtherContent {
-	readonly type: 'audio' | string;
-}
-
-export type AcpContentBlock = IAcpTextContent | IAcpImageContent | IAcpResourceLink | IAcpEmbeddedResource | IAcpOtherContent;
+export type AcpContentBlock = IAcpTextContent | IAcpResourceLink | IAcpEmbeddedResource;
 
 export interface IAcpPromptParams {
 	readonly sessionId: AcpSessionId;
@@ -232,15 +212,9 @@ export interface IAcpPromptResult {
 export type AcpToolKind = 'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'switch_mode' | 'other';
 export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
 
-export interface IAcpToolCallLocation {
-	readonly path: string;
-	readonly line?: number | null;
-}
-
 export type AcpToolCallContent =
 	| { readonly type: 'content'; readonly content: AcpContentBlock }
-	| { readonly type: 'diff'; readonly path: string; readonly oldText?: string | null; readonly newText: string }
-	| { readonly type: 'terminal'; readonly terminalId: string };
+	| { readonly type: 'diff'; readonly path: string; readonly oldText?: string | null; readonly newText: string };
 
 export interface IAcpToolCallFields {
 	readonly toolCallId: string;
@@ -248,32 +222,16 @@ export interface IAcpToolCallFields {
 	readonly kind?: AcpToolKind | null;
 	readonly status?: AcpToolCallStatus | null;
 	readonly content?: readonly AcpToolCallContent[] | null;
-	readonly locations?: readonly IAcpToolCallLocation[] | null;
 	readonly rawInput?: unknown;
-	readonly rawOutput?: unknown;
-}
-
-export interface IAcpPlanEntry {
-	readonly content: string;
-	readonly priority: 'high' | 'medium' | 'low';
-	readonly status: 'pending' | 'in_progress' | 'completed';
-}
-
-export interface IAcpAvailableCommand {
-	readonly name: string;
-	readonly description: string;
 }
 
 export type AcpSessionUpdate =
 	| { readonly sessionUpdate: 'user_message_chunk' | 'agent_message_chunk' | 'agent_thought_chunk'; readonly content: AcpContentBlock; readonly messageId?: string | null }
 	| ({ readonly sessionUpdate: 'tool_call'; readonly title: string } & IAcpToolCallFields)
 	| ({ readonly sessionUpdate: 'tool_call_update' } & IAcpToolCallFields)
-	| { readonly sessionUpdate: 'plan'; readonly entries: readonly IAcpPlanEntry[] }
-	| { readonly sessionUpdate: 'available_commands_update'; readonly availableCommands: readonly IAcpAvailableCommand[] }
 	| { readonly sessionUpdate: 'current_mode_update'; readonly currentModeId: string }
-	| { readonly sessionUpdate: 'config_option_update'; readonly configOptions: readonly IAcpSessionConfigOption[] }
-	| { readonly sessionUpdate: 'session_info_update'; readonly title?: string | null; readonly updatedAt?: string | null }
-	| { readonly sessionUpdate: 'usage_update'; readonly used: number; readonly size: number };
+	| { readonly sessionUpdate: 'config_option_update'; readonly configOptions: readonly IAcpSessionConfigOption[] };
+
 
 export interface IAcpSessionNotification {
 	readonly sessionId: AcpSessionId;

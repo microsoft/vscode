@@ -122,8 +122,6 @@ suite('AcpTurnMapper', () => {
 		const mapper = new AcpTurnMapper(chat, 't1');
 		assert.deepStrictEqual([
 			...mapper.map({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'hi' } }),
-			...mapper.map({ sessionUpdate: 'plan', entries: [] }),
-			...mapper.map({ sessionUpdate: 'usage_update', used: 1, size: 2 }),
 			...mapper.map({ sessionUpdate: 'some_future_update' }),
 		], []);
 	});
