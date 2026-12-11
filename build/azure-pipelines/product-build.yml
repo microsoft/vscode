@@ -54,10 +54,6 @@ parameters:
     displayName: "🎯 Linux arm64"
     type: boolean
     default: true
-  - name: VSCODE_BUILD_LINUX_ARMHF
-    displayName: "🎯 Linux armhf"
-    type: boolean
-    default: true
   - name: VSCODE_BUILD_ALPINE
     displayName: "🎯 Alpine x64"
     type: boolean
@@ -116,7 +112,7 @@ variables:
   - name: VSCODE_PRIVILEGED_CONNECTIONS
     value: ${{ or(eq(variables['Build.SourceBranch'], 'refs/heads/main'), startsWith(variables['Build.SourceBranch'], 'refs/heads/release/')) }}
   - name: VSCODE_BUILD_STAGE_LINUX
-    value: ${{ or(eq(parameters.VSCODE_BUILD_LINUX, true), eq(parameters.VSCODE_BUILD_LINUX_SNAP, true), eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true), eq(parameters.VSCODE_BUILD_LINUX_ARM64, true)) }}
+    value: ${{ or(eq(parameters.VSCODE_BUILD_LINUX, true), eq(parameters.VSCODE_BUILD_LINUX_SNAP, true), eq(parameters.VSCODE_BUILD_LINUX_ARM64, true)) }}
   - name: VSCODE_BUILD_STAGE_ALPINE
     value: ${{ or(eq(parameters.VSCODE_BUILD_ALPINE, true), eq(parameters.VSCODE_BUILD_ALPINE_ARM64, true)) }}
   - name: VSCODE_BUILD_STAGE_MACOS
@@ -132,8 +128,6 @@ variables:
     value: ${{ or(eq(parameters.VSCODE_BUILD_LINUX, true), eq(parameters.VSCODE_BUILD_LINUX_SNAP, true)) }}
   - name: VSCODE_BUILD_STAGE_LINUX_ARM64
     value: ${{ eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}
-  - name: VSCODE_BUILD_STAGE_LINUX_ARMHF
-    value: ${{ eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true) }}
   # The Windows stage holds the x64 jobs, the WindowsARM64 stage the arm64 jobs,
   # so that each stage lists its jobs in build order.
   - name: VSCODE_BUILD_STAGE_WINDOWS
@@ -509,28 +503,6 @@ extends:
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
                 VSCODE_PACKAGE_UNSIGNED: true
 
-      - ${{ if eq(variables['VSCODE_BUILD_STAGE_LINUX_ARMHF'], true) }}:
-        - stage: LinuxARMHF
-          displayName: Linux ARMHF
-          dependsOn: []
-          pool:
-            name: ${{ variables.VSCODE_UBUNTU_POOL }}
-            os: linux
-          jobs:
-            - template: build/azure-pipelines/linux/product-build-linux-cli.yml@self
-              parameters:
-                VSCODE_ARCH: armhf
-                VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-                VSCODE_POOL_NAME: ${{ variables.VSCODE_UBUNTU_POOL }}
-
-            - template: build/azure-pipelines/linux/product-build-linux.yml@self
-              parameters:
-                NPM_ARCH: arm
-                VSCODE_ARCH: armhf
-                VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-                VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
-                VSCODE_PACKAGE_UNSIGNED: true
-
       - ${{ if eq(variables['VSCODE_BUILD_STAGE_ALPINE'], true) }}:
         - stage: Alpine
           dependsOn: []
@@ -742,7 +714,7 @@ extends:
                     VSCODE_RELEASE: ${{ parameters.VSCODE_RELEASE }}
 
       # Azure rejects empty stages; Web and Mobile have no jobs in this native test matrix.
-      - ${{ if and(eq(variables['VSCODE_PUBLISH'], 'true'), or(parameters.VSCODE_BUILD_MACOS, parameters.VSCODE_BUILD_MACOS_ARM64, parameters.VSCODE_BUILD_WIN32, parameters.VSCODE_BUILD_WIN32_ARM64, parameters.VSCODE_BUILD_ALPINE, parameters.VSCODE_BUILD_ALPINE_ARM64, parameters.VSCODE_BUILD_LINUX, parameters.VSCODE_BUILD_LINUX_ARM64, parameters.VSCODE_BUILD_LINUX_ARMHF)) }}:
+      - ${{ if and(eq(variables['VSCODE_PUBLISH'], 'true'), or(parameters.VSCODE_BUILD_MACOS, parameters.VSCODE_BUILD_MACOS_ARM64, parameters.VSCODE_BUILD_WIN32, parameters.VSCODE_BUILD_WIN32_ARM64, parameters.VSCODE_BUILD_ALPINE, parameters.VSCODE_BUILD_ALPINE_ARM64, parameters.VSCODE_BUILD_LINUX, parameters.VSCODE_BUILD_LINUX_ARM64)) }}:
         - stage: SanityTests
           displayName: Sanity Tests
           dependsOn:
@@ -789,167 +761,6 @@ extends:
                   os: windows
                   arch: arm64
 
-            # Alpine 3.22
-            - ${{ if eq(parameters.VSCODE_BUILD_ALPINE, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: alpine_amd64
-                  displayName: Alpine 3.22 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: alpine
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_ALPINE_ARM64, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: alpine_arm64
-                  displayName: Alpine 3.22 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: alpine
-                  arch: arm64
-
-            # CentOS Stream 9
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: centos_stream9_amd64
-                  displayName: CentOS Stream 9 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: centos
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: centos_stream9_arm64
-                  displayName: CentOS Stream 9 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: centos
-                  arch: arm64
-
-            # Debian 13
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: debian_13_amd64
-                  displayName: Debian 13 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: debian-13
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: debian_13_arm64
-                  displayName: Debian 13 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: debian-13
-                  arch: arm64
-
-            # Debian 12
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: debian_12_amd64
-                  displayName: Debian 12 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: debian-12
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: debian_12_arm32
-                  displayName: Debian 12 arm32
-                  poolName: 1es-azure-linux-3-arm64
-                  container: debian-12
-                  arch: arm
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: debian_12_arm64
-                  displayName: Debian 12 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: debian-12
-                  arch: arm64
-
-            # Fedora 42
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: fedora_42_amd64
-                  displayName: Fedora 42 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: fedora-42
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: fedora_42_arm64
-                  displayName: Fedora 42 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: fedora-42
-                  arch: arm64
-
-            # Fedora 43
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: fedora_43_amd64
-                  displayName: Fedora 43 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: fedora-43
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: fedora_43_arm64
-                  displayName: Fedora 43 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: fedora-43
-                  arch: arm64
-
-            # openSUSE Leap 16.0
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: opensuse_leap_amd64
-                  displayName: openSUSE Leap 16.0 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: opensuse
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: opensuse_leap_arm64
-                  displayName: openSUSE Leap 16.0 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: opensuse
-                  arch: arm64
-
-            # Red Hat UBI 9
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: redhat_ubi9_amd64
-                  displayName: Red Hat UBI 9 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: redhat
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: redhat_ubi9_arm64
-                  displayName: Red Hat UBI 9 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: redhat
-                  arch: arm64
-
             # Ubuntu 22.04 Native (Snap coverage)
             - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
               - template: build/azure-pipelines/common/sanity-tests.yml@self
@@ -961,61 +772,109 @@ extends:
                   ${{ if eq(parameters.VSCODE_BUILD_LINUX_SNAP, false) }}:
                     args: --grep "^(?!desktop-linux-snap-x64$)"
 
-            # Ubuntu 22.04
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
+            # Linux containers on amd64 hosts, one matrix job for all of them (see the containers parameter of sanity-tests.yml)
+            - ${{ if or(eq(parameters.VSCODE_BUILD_ALPINE, true), eq(parameters.VSCODE_BUILD_LINUX, true)) }}:
               - template: build/azure-pipelines/common/sanity-tests.yml@self
                 parameters:
-                  name: ubuntu_22_04_amd64
-                  displayName: Ubuntu 22.04 amd64
+                  name: linux_amd64_containers
+                  displayName: Linux
                   poolName: 1es-ubuntu-22.04-x64
-                  container: ubuntu-22
                   arch: amd64
+                  containers:
+                    - ${{ if eq(parameters.VSCODE_BUILD_ALPINE, true) }}:
+                      - name: alpine_amd64
+                        displayName: Alpine 3.22 amd64
+                        container: alpine
+                        arch: amd64
+                    - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
+                      - name: centos_stream9_amd64
+                        displayName: CentOS Stream 9 amd64
+                        container: centos
+                        arch: amd64
+                      - name: debian_13_amd64
+                        displayName: Debian 13 amd64
+                        container: debian-13
+                        arch: amd64
+                      - name: debian_12_amd64
+                        displayName: Debian 12 amd64
+                        container: debian-12
+                        arch: amd64
+                      - name: fedora_42_amd64
+                        displayName: Fedora 42 amd64
+                        container: fedora-42
+                        arch: amd64
+                      - name: fedora_43_amd64
+                        displayName: Fedora 43 amd64
+                        container: fedora-43
+                        arch: amd64
+                      - name: opensuse_leap_amd64
+                        displayName: openSUSE Leap 16.0 amd64
+                        container: opensuse
+                        arch: amd64
+                      - name: redhat_ubi9_amd64
+                        displayName: Red Hat UBI 9 amd64
+                        container: redhat
+                        arch: amd64
+                      - name: ubuntu_22_04_amd64
+                        displayName: Ubuntu 22.04 amd64
+                        container: ubuntu-22
+                        arch: amd64
+                      - name: ubuntu_24_04_amd64
+                        displayName: Ubuntu 24.04 amd64
+                        container: ubuntu-24
+                        arch: amd64
 
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true) }}:
+            # Linux containers on arm64 hosts, one matrix job for all of them (see the containers parameter of sanity-tests.yml)
+            - ${{ if or(eq(parameters.VSCODE_BUILD_ALPINE_ARM64, true), eq(parameters.VSCODE_BUILD_LINUX_ARM64, true)) }}:
               - template: build/azure-pipelines/common/sanity-tests.yml@self
                 parameters:
-                  name: ubuntu_22_04_arm32
-                  displayName: Ubuntu 22.04 arm32
+                  name: linux_arm64_containers
+                  displayName: Linux
                   poolName: 1es-azure-linux-3-arm64
-                  container: ubuntu-22
-                  arch: arm
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: ubuntu_22_04_arm64
-                  displayName: Ubuntu 22.04 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: ubuntu-22
                   arch: arm64
-
-            # Ubuntu 24.04
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: ubuntu_24_04_amd64
-                  displayName: Ubuntu 24.04 amd64
-                  poolName: 1es-ubuntu-22.04-x64
-                  container: ubuntu-24
-                  arch: amd64
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARMHF, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: ubuntu_24_04_arm32
-                  displayName: Ubuntu 24.04 arm32
-                  poolName: 1es-azure-linux-3-arm64
-                  container: ubuntu-24
-                  arch: arm
-
-            - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
-              - template: build/azure-pipelines/common/sanity-tests.yml@self
-                parameters:
-                  name: ubuntu_24_04_arm64
-                  displayName: Ubuntu 24.04 arm64
-                  poolName: 1es-azure-linux-3-arm64
-                  container: ubuntu-24
-                  arch: arm64
+                  containers:
+                    - ${{ if eq(parameters.VSCODE_BUILD_ALPINE_ARM64, true) }}:
+                      - name: alpine_arm64
+                        displayName: Alpine 3.22 arm64
+                        container: alpine
+                        arch: arm64
+                    - ${{ if eq(parameters.VSCODE_BUILD_LINUX_ARM64, true) }}:
+                      - name: centos_stream9_arm64
+                        displayName: CentOS Stream 9 arm64
+                        container: centos
+                        arch: arm64
+                      - name: debian_13_arm64
+                        displayName: Debian 13 arm64
+                        container: debian-13
+                        arch: arm64
+                      - name: debian_12_arm64
+                        displayName: Debian 12 arm64
+                        container: debian-12
+                        arch: arm64
+                      - name: fedora_42_arm64
+                        displayName: Fedora 42 arm64
+                        container: fedora-42
+                        arch: arm64
+                      - name: fedora_43_arm64
+                        displayName: Fedora 43 arm64
+                        container: fedora-43
+                        arch: arm64
+                      - name: opensuse_leap_arm64
+                        displayName: openSUSE Leap 16.0 arm64
+                        container: opensuse
+                        arch: arm64
+                      - name: redhat_ubi9_arm64
+                        displayName: Red Hat UBI 9 arm64
+                        container: redhat
+                        arch: arm64
+                      - name: ubuntu_22_04_arm64
+                        displayName: Ubuntu 22.04 arm64
+                        container: ubuntu-22
+                        arch: arm64
+                      - name: ubuntu_24_04_arm64
+                        displayName: Ubuntu 24.04 arm64
+                        container: ubuntu-24
+                        arch: arm64
 
       # APIScan authenticates through the vscode-apiscan connection, so builds without the privileged connections skip it.
       - ${{ if eq(variables.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:

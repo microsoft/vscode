@@ -16,7 +16,7 @@ import { CopilotCliVSCodeAssignmentContextKey } from '../common/copilotCliConfig
 import { logSettingExperimentTrigger } from '../../telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { getSessionRelatedPullRequestUrls, isAhpChatChannel, ISessionGitHubState, ISessionWithDefaultChat, parseSubagentSessionUri, readFolderGitHubState, readFolderScopeGitState, readSessionGitData, readSessionGitHubData, readSessionGitState, readSessionSourceControlState, SessionLifecycle, SessionSourceControlOutcome, withInitialSessionPullRequest, withMostRecentRelatedSessionPullRequest, withMostRecentSessionPullRequest, withFolderGitHubState, withFolderScopeGitState, withSessionGitState, withSessionSourceControlState, type ISessionGitState, type ISessionSourceControlState, type SessionSummaryMeta } from '../common/state/sessionState.js';
-import { IAgentHostGitService } from '../common/agentHostGitService.js';
+import { BaseBranch, IAgentHostGitService } from '../common/agentHostGitService.js';
 import { ActionType } from '../common/state/sessionActions.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../common/agentHostSessionStateStore.js';
@@ -633,7 +633,7 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	/**
 	 * Reads the Git state of the directory a key resolves to when the read starts, and publishes what changed.
 	 * @returns Whether the key cools down before its next read; it does not when it resolved to no directory, or when
-	 * the result was dropped because the key moved to another directory during the read.
+	 * the result was dropped because the key moved to another directory or base branch during the read.
 	 */
 	private async _readAndPublishGitState(sessionKey: string, refresh: IPendingGitStateRefresh): Promise<boolean> {
 		const { credentials, force } = refresh;
@@ -651,9 +651,11 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 
 			const baseBranchRef = await this.resolveSessionBaseBranchRef(sessionKey);
 			const gitState = await this._readGitState(workingDirectoryUri, baseBranchRef, force);
+			// A base branch recorded during the read is published right away, which this read against the previous base must not undo.
+			const currentBaseBranchRef = await this.resolveSessionBaseBranchRef(sessionKey);
 			const currentWorkingDirectory = this._resolveGitStateWorkingDirectory(sessionKey);
-			if (currentWorkingDirectory === undefined || !isEqual(workingDirectoryUri, URI.parse(currentWorkingDirectory))) {
-				// Not cooling down lets a refresh of the key's new working directory start right away.
+			if (currentWorkingDirectory === undefined || !isEqual(workingDirectoryUri, URI.parse(currentWorkingDirectory)) || currentBaseBranchRef !== baseBranchRef) {
+				// Not cooling down lets a refresh of the key's new working directory or base start right away.
 				return false;
 			}
 			// An `undefined` result is inconclusive: it is returned both when
@@ -1036,7 +1038,7 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	 * Waits for no state save of a folder other than a session's first: each updates the session's metadata at once, and
 	 * the saves, which a session state store may coalesce for a long time, must not hold its refresh or its discovery.
 	 */
-	private _persistInBackground(save: Promise<void>): void {
+	private _persistInBackground(save: Promise<unknown>): void {
 		save.catch(error => this._logService.warn('[AgentHostGitStateService] Failed to persist the Git state of a folder', error));
 	}
 
@@ -1108,10 +1110,10 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 			if (ownRoot || remaining <= 0) {
 				continue;
 			}
-			const found = await this._gitService.findRepositories?.(URI.parse(folder), remaining).catch(error => {
+			const found = await this._gitService.findRepositories(URI.parse(folder), remaining).catch(error => {
 				this._logService.warn(`[AgentHostGitStateService] Failed to find the repositories of ${folder}`, error);
 				return [];
-			}) ?? [];
+			});
 			for (const root of found) {
 				const scope = getWorkingDirectoryScopeId([root.toString()]);
 				if (remaining > 0 && !seen.has(scope)) {
@@ -1485,15 +1487,21 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 		});
 	}
 
-	async setSessionGitHubState(key: string, state: ISessionGitHubState): Promise<void> {
+	async setSessionGitHubState(key: string, state: ISessionGitHubState, options?: { readonly requirePersisted?: boolean }): Promise<void> {
 		const folder = resolveGitHubStateFolder(this._stateManager, key);
 		if (this._isUnresolvedFolder(folder, key)) {
+			if (options?.requirePersisted) {
+				throw new Error(`The GitHub state of ${key} was not recorded: it has no folder`);
+			}
 			return;
 		}
 		const currentMeta = this._stateManager.getSessionState(folder.sessionUri)?._meta;
 		const currentState = readFolderGitHubState(currentMeta, folder.folderKey);
 		const nextState = { ...(currentState ?? {}), ...state } satisfies ISessionGitHubState;
-		await this._applySessionGitHubState(folder, currentMeta, currentState, nextState);
+		const persisted = await this._applySessionGitHubState(folder, currentMeta, currentState, nextState);
+		if (options?.requirePersisted && !persisted) {
+			throw new Error(`The GitHub state of ${key} was not persisted`);
+		}
 	}
 
 	private async _replaceSessionGitHubState(sessionKey: string, state: ISessionGitHubState): Promise<void> {
@@ -1526,8 +1534,9 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	 * @param passive whether the state was found without the user's source control action, as for a folder other than the
 	 * session's first or a repository found in one: it is recorded for the folder only, and never becomes the session's
 	 * latest outcome (which a session merge recorded, for example).
+	 * @returns whether the state was persisted.
 	 */
-	private async _applySessionGitHubState(folder: IGitHubStateFolder, currentMeta: SessionSummaryMeta | undefined, currentState: ISessionGitHubState | undefined, state: ISessionGitHubState, passive = false): Promise<void> {
+	private async _applySessionGitHubState(folder: IGitHubStateFolder, currentMeta: SessionSummaryMeta | undefined, currentState: ISessionGitHubState | undefined, state: ISessionGitHubState, passive = false): Promise<boolean> {
 		const sessionKey = folder.sessionUri;
 		let nextState = state;
 		const currentPullRequest = getSessionRelatedPullRequestUrls(currentState)[0];
@@ -1547,8 +1556,7 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 		const sourceControlStateChanged = !objectEquals(currentSourceControlState, nextSourceControlState);
 
 		if (objectEquals(currentState, nextState) && !sourceControlStateChanged) {
-			await this._saveGitHubState(folder);
-			return;
+			return this._saveGitHubState(folder);
 		}
 
 		// Update session state manager
@@ -1557,10 +1565,11 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 		this._onDidChangeSessionGitHubState.fire(sessionKey);
 
 		// Update session database
-		await this._saveGitHubState(folder);
+		const persisted = await this._saveGitHubState(folder);
 		if (sourceControlStateChanged && nextSourceControlState) {
 			await this._saveSessionState(sessionKey, META_SOURCE_CONTROL_STATE, JSON.stringify(nextSourceControlState));
 		}
+		return persisted;
 	}
 
 	/**
@@ -1568,10 +1577,10 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	 * serialized per session and read the live state, so concurrent updates to
 	 * different folders are never lost.
 	 */
-	private _saveGitHubState(folder: IGitHubStateFolder): Promise<void> {
+	private _saveGitHubState(folder: IGitHubStateFolder): Promise<boolean> {
 		return this._gitHubStateSaves.queue(folder.sessionUri, async () => {
 			const meta = this._stateManager.getSessionState(folder.sessionUri)?._meta;
-			await this._saveSessionState(folder.sessionUri, META_GITHUB_DATA_STATE, JSON.stringify(Object.fromEntries(readSessionGitHubData(meta))));
+			return this._saveSessionState(folder.sessionUri, META_GITHUB_DATA_STATE, JSON.stringify(Object.fromEntries(readSessionGitHubData(meta))));
 		});
 	}
 
@@ -1664,18 +1673,34 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 		});
 	}
 
-	private async _saveSessionState(sessionKey: string, key: string, value: string): Promise<void> {
+	async setSessionBaseBranch(sessionKey: string, baseBranch: BaseBranch): Promise<void> {
+		const gitState = this.getSessionGitState(sessionKey);
+		if (!gitState) {
+			return;
+		}
+		const nextGitState: ISessionGitState = { ...gitState, baseBranchRef: baseBranch.ref, baseBranchName: baseBranch.branch };
+		if (isAhpChatChannel(sessionKey)) {
+			await this._setChatGitState(sessionKey, nextGitState);
+		} else {
+			await this._setSessionGitState(sessionKey, nextGitState);
+		}
+	}
+
+	/** @returns whether the value was written; a session that is not materialized yet is skipped. */
+	private async _saveSessionState(sessionKey: string, key: string, value: string): Promise<boolean> {
 		// Skip saving session state if the session is not materialized
 		const state = this._stateManager.getSessionState(sessionKey);
 		if (state?.lifecycle === SessionLifecycle.Creating) {
-			return;
+			return false;
 		}
 
 		try {
 			const resource = URI.parse(sessionKey);
 			await this._sessionStateStore.writeMetadata(resource, resource, { [key]: value }, SessionStateMirrorFlush.Coalesced);
+			return true;
 		} catch (error) {
 			this._logService.warn(`[AgentHostGitStateService][_saveSessionState] Failed to persist ${key}`, error);
+			return false;
 		}
 	}
 

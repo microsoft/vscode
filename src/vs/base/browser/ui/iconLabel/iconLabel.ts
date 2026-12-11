@@ -104,6 +104,7 @@ export class IconLabel extends Disposable {
 
 	private descriptionNode: FastLabelNode | HighlightedLabel | undefined;
 	private suffixNode: FastLabelNode | undefined;
+	private fileIconNode: HTMLElement | undefined;
 
 	private readonly labelContainer: HTMLElement;
 
@@ -174,7 +175,7 @@ export class IconLabel extends Disposable {
 		}
 
 		// eslint-disable-next-line eslint-js/no-restricted-syntax
-		const existingIconNode = this.domNode.element.querySelector('.monaco-icon-label-iconpath');
+		const existingIconNode = this.domNode.element.querySelector('.monaco-icon-label-iconpath:not(.monaco-file-icon)');
 		const showsPixelSpinner = ThemeIcon.isThemeIcon(options?.iconPath) && options.iconPath.id === pixelSpinnerIcon.id;
 		if (!showsPixelSpinner) {
 			this.iconSpinner.clear();
@@ -208,6 +209,15 @@ export class IconLabel extends Disposable {
 
 		} else if (existingIconNode) {
 			existingIconNode.remove();
+		}
+
+		const hasFileIcon = !options?.iconPath && options?.extraClasses?.some(name => name === 'file-icon' || name === 'folder-icon' || name === 'rootfolder-icon');
+		if (hasFileIcon && !this.fileIconNode) {
+			this.fileIconNode = dom.$('span.monaco-icon-label-iconpath.monaco-file-icon', { 'aria-hidden': 'true' });
+			this.domNode.element.prepend(this.fileIconNode);
+		} else if (!hasFileIcon && this.fileIconNode) {
+			this.fileIconNode.remove();
+			this.fileIconNode = undefined;
 		}
 
 		this.domNode.classNames = labelClasses;

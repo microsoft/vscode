@@ -15,6 +15,7 @@ import { ICommandService } from '../../../platform/commands/common/commands.js';
 import { ILocalExtension } from '../../../platform/extensionManagement/common/extensionManagement.js';
 import { areSameExtensions } from '../../../platform/extensionManagement/common/extensionManagementUtil.js';
 import { ExtensionIdentifier, IExtensionDescription } from '../../../platform/extensions/common/extensions.js';
+import { IExtensionLockService } from '../../../platform/extensions/common/extensionLock.js';
 import { INotificationService } from '../../../platform/notification/common/notification.js';
 import { IRemoteConnectionData, ManagedRemoteConnection, RemoteConnection, RemoteConnectionType, ResolvedAuthority, WebSocketRemoteConnection } from '../../../platform/remote/common/remoteAuthorityResolver.js';
 import { ExtHostContext, ExtHostExtensionServiceShape, MainContext, MainThreadExtensionServiceShape } from '../common/extHost.protocol.js';
@@ -29,12 +30,14 @@ import { extHostNamedCustomer, IExtHostContext, IInternalExtHostContext } from '
 import { Dto } from '../../services/extensions/common/proxyIdentifier.js';
 import { IHostService } from '../../services/host/browser/host.js';
 import { ITimerService } from '../../services/timer/browser/timerService.js';
+import { MainThreadExtensionLocks } from './mainThreadExtensionLocks.js';
 
 @extHostNamedCustomer(MainContext.MainThreadExtensionService)
 export class MainThreadExtensionService implements MainThreadExtensionServiceShape {
 
 	private readonly _extensionHostKind: ExtensionHostKind;
 	private readonly _internalExtensionService: IInternalExtensionService;
+	private readonly _extensionLocks: MainThreadExtensionLocks;
 
 	constructor(
 		extHostContext: IExtHostContext,
@@ -46,19 +49,21 @@ export class MainThreadExtensionService implements MainThreadExtensionServiceSha
 		@ITimerService private readonly _timerService: ITimerService,
 		@ICommandService private readonly _commandService: ICommandService,
 		@IWorkbenchEnvironmentService protected readonly _environmentService: IWorkbenchEnvironmentService,
+		@IExtensionLockService extensionLockService: IExtensionLockService,
 	) {
 		this._extensionHostKind = extHostContext.extensionHostKind;
 
 		const internalExtHostContext = (<IInternalExtHostContext>extHostContext);
 		this._internalExtensionService = internalExtHostContext.internalExtensionService;
-		internalExtHostContext._setExtensionHostProxy(
-			new ExtensionHostProxy(extHostContext.getProxy(ExtHostContext.ExtHostExtensionService))
-		);
+		const extHostExtensionService = extHostContext.getProxy(ExtHostContext.ExtHostExtensionService);
+		this._extensionLocks = new MainThreadExtensionLocks(internalExtHostContext.isConnected, extHostExtensionService, extensionLockService);
+		internalExtHostContext._setExtensionHostProxy(new ExtensionHostProxy(extHostExtensionService, this._extensionLocks));
 		// eslint-disable-next-line local/code-no-any-casts, @typescript-eslint/no-explicit-any
 		internalExtHostContext._setAllMainProxyIdentifiers(Object.keys(MainContext).map((key) => (<any>MainContext)[key]));
 	}
 
 	public dispose(): void {
+		this._extensionLocks.dispose();
 	}
 
 	$getExtension(extensionId: string) {
@@ -192,11 +197,20 @@ export class MainThreadExtensionService implements MainThreadExtensionServiceSha
 	async $asBrowserUri(uri: UriComponents): Promise<UriComponents> {
 		return FileAccess.uriToBrowserUri(URI.revive(uri));
 	}
+
+	$acquireExtensionLock(callId: string, extensionId: string): Promise<void> {
+		return this._extensionLocks.acquire(callId, extensionId);
+	}
+
+	async $releaseExtensionLock(callId: string): Promise<void> {
+		this._extensionLocks.release(callId);
+	}
 }
 
 class ExtensionHostProxy implements IExtensionHostProxy {
 	constructor(
-		private readonly _actual: ExtHostExtensionServiceShape
+		private readonly _actual: ExtHostExtensionServiceShape,
+		private readonly _extensionLocks: MainThreadExtensionLocks,
 	) { }
 
 	async resolveAuthority(remoteAuthority: string, resolveAttempt: number): Promise<IResolveAuthorityResult> {
@@ -227,6 +241,9 @@ class ExtensionHostProxy implements IExtensionHostProxy {
 	}
 	deltaExtensions(extensionsDelta: IExtensionDescriptionDelta): Promise<void> {
 		return this._actual.$deltaExtensions(extensionsDelta);
+	}
+	drainExtensionLocks(): Promise<void> {
+		return this._extensionLocks.drain();
 	}
 	test_latency(n: number): Promise<number> {
 		return this._actual.$test_latency(n);

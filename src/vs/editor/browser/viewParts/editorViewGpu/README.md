@@ -7,9 +7,11 @@ installed by the distro.
 
 Bracket-pair guides and view zones require a renderer exposing
 `setBracketGuides` and `setVerticalLayout`; these APIs are not in the initial
-npm `0.0.1` release. Pin `0.0.6` in the distro: it has them and every other API
+npm `0.0.1` release. Pin `0.0.8` in the distro: it has them and every other API
 this integration uses, such as the lines of their own height and the tokens in
-their own font that 0.0.5 added.
+their own font that 0.0.5 added, the surface drawn at the size the canvas is
+given and `highlightWrappedLines` that 0.0.7 added, and the fixed-height inline
+boxes (`supportsInlineBlocks`) that color swatches need, which 0.0.8 added.
 
 ## Distro setup
 
@@ -17,7 +19,7 @@ In `microsoft/vscode-distro` (checked out as `.build/distro` during product
 builds), add the pinned runtime dependency to `npm/package.json`:
 
 ```json
-"@vscode/editor-view": "0.0.6"
+"@vscode/editor-view": "0.0.8"
 ```
 
 Then refresh that folder's `pnpm-lock.yaml` by running `pnpm install` in `npm/`.
@@ -48,7 +50,8 @@ optional node modules, through `resolveAmdNodeModulePath`: from
   cannot be recovered: make `editorView` validate to `off` in that renderer
   window (`disableEditorView()`), so its editors switch to the DOM renderer in
   place, keeping their view zones, folded regions and widgets, and report the
-  window's first failure; its editors often fail together. User settings are
+  window's first failure; its editors often fail together. That report goes to
+  the logs and error telemetry; no notification is shown. User settings are
   not rewritten; reloading the window tries the renderer again.
 - Older renderer without `setBracketGuides`: ordinary GPU rendering still works
   with bracket guides disabled. Enabling bracket guides reports an unsupported
@@ -68,8 +71,8 @@ removing it. To use a published release:
 
 ```sh
 mkdir -p node_modules/@vscode/editor-view
-npm pack @vscode/editor-view@0.0.6 --pack-destination /tmp
-tar -xzf /tmp/vscode-editor-view-0.0.6.tgz -C node_modules/@vscode/editor-view --strip-components=1
+npm pack @vscode/editor-view@0.0.8 --pack-destination /tmp
+tar -xzf /tmp/vscode-editor-view-0.0.8.tgz -C node_modules/@vscode/editor-view --strip-components=1
 ```
 
 To use a local renderer build, run `npm run build` in the package, then link it:
@@ -110,6 +113,21 @@ pixels between frames and redraw only the horizontal bands whose content
 changed: typing redraws a line or two, scrolling what scrolls into view, and
 the minimap paints only the lines that changed. Turning it off redraws every
 frame in full, which tells whether a wrong picture comes from it.
+
+## Canvas size
+
+The canvas's backing store is the device pixels the browser shows it in, as
+`ResizeObserver`'s `device-pixel-content-box` reports them, so each of its
+pixels lands on one of the display's. At a fractional scale those can be a
+pixel more or less than the canvas's CSS size times the scale, depending on
+where the editor sits, and a canvas of that size would be stretched to fit:
+text would blur, and subpixel (ClearType) text's color stripes would no longer
+fall on the display's. The observer reports after layout and before paint, so
+a frame drawn at the rounded size is drawn again at the observed one before it
+shows. It reports only changes of that box, and zoomed out (a ratio below 1) a
+CSS resize can keep the box while the new size rounds to another, so the box is
+also read when the canvas's CSS size changes. Where the browser can't observe
+device pixels, the size is rounded.
 
 ## Scrolling by compositor
 
@@ -212,6 +230,12 @@ document leaves the cursor at 1:1 and the focus unchanged. The one stacking
 difference from DOM mode is that DOM layers drawn below text there (rulers,
 fallback decorations) draw above the GPU text here.
 
+## Mouse cursor
+
+The DOM view lines hold no text in this mode, so over text the mouse is over the empty `.view-lines` element, whose `cursor: text` would show everywhere. Inline decorations that set another cursor, such as `pointer` on a link that the trigger modifier (Cmd or Ctrl) activates (`goto-definition-link`, `detected-link-active`) or `default` on an inlay hint with text edits, show it on `.view-lines` while the mouse is over their text, as their DOM spans would. The adapter notes which lines have such a decoration in its decoration query, reading each class's computed `cursor` with the inline decoration probe. For the line under the mouse, it combines all of the line's inline decorations, including injected text, as `ViewLine` does, so rules for a combination of classes apply too. It finds the character under the mouse with the renderer's hit testing. It does this as the mouse moves and after every frame, because such decorations usually appear under a still mouse once a definition or link provider answers. A rule that sets a cursor only for a combination of classes, none of which sets one alone, is not followed.
+
+It records the mouse position relative to the editor as the mouse moves, when `MouseHandler` reads the editor's position too, so frames read no layout. The editor can move under a still mouse, for example when the sidebar toggles, and no mouse move reports it: on a layout change it forgets the position, so `.view-lines` shows its own cursor until the mouse moves.
+
 ## Line-dependent state
 
 Some of a line's payload depends on more than its own content: gutter labels
@@ -256,6 +280,15 @@ class's opacity. The renderer sizes a box by the font of its text, so ghost
 text in `editor.inlineSuggest.fontFamily` keeps its font in a box. It aligns
 `vertical-align: middle` by the editor's x-height, so text in such a box
 (inlay hints in their own font or size) keeps the editor's font.
+
+With a renderer that also draws inline blocks (`supportsInlineBlocks`), a class
+that is a fixed-size `inline-block` on the baseline (`width`, `height` and
+`line-height` in px), such as the color decorator's swatch, draws as one around
+the white space it covers, like the swatch's non-breaking space: the space
+collapses, the class's content width becomes the box's right padding, the box
+takes its border box's height on a line of its `line-height`, and its side
+margins become empty space. Around other text, and with older renderers, the
+class is an inline box like the others.
 
 Text that a class collapses with `display: none` or `font-size: 0`, such as
 `ghost-text-hidden` on the rest of the line a multi-line suggestion moves,
@@ -352,8 +385,10 @@ and notebook cell scrolled into view acquired a device and filled an atlas of
 its own. After a device loss every editor of the window reports it, and they
 recover onto one new device. A group needs WebGPU: if it fails to give an
 editor a renderer, the window's later editors create devices of their own,
-which can fall back to WebGL2. Packages without `EditorViewGroup` (npm 0.0.1)
-give every editor its own device.
+which can fall back to WebGL2. From 0.0.8 they also do where `navigator.gpu`
+exists but finds no adapter, as in Chromium on Linux; earlier packages fail
+there. Packages without `EditorViewGroup` (npm 0.0.1) give every editor its
+own device.
 
 ## Decorations that follow focus
 

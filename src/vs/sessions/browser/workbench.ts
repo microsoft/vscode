@@ -97,7 +97,8 @@ import { ITelemetryService } from '../../platform/telemetry/common/telemetry.js'
 import { createMainWindowInstantiationService } from '../../workbench/services/sessions/browser/sessionHost.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService, ISessionsHostSidePane } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 
-const PHONE_NOTIFICATION_ROW_HEIGHT = 44;
+// Two virtual rows share the item padding and button focus margins around 44px touch targets.
+const PHONE_NOTIFICATION_ROW_HEIGHT = 56;
 const SESSIONS_SIDE_PANE_DIVIDER_CLASS = 'sessions-side-pane-divider';
 /** On the main container while the Session Activity Bar column shows. */
 const SESSION_ACTIVITY_BAR_COLUMN_VISIBLE_CLASS = 'session-activity-bar-column-visible';
@@ -119,6 +120,9 @@ export interface IWorkbenchOptions {
 	 * Extra classes to be added to the workbench container.
 	 */
 	extraClasses?: string[];
+
+	/** Wires the docked notification entry without importing it into the phone bundle. */
+	connectNotificationsActivityBar?: (instantiationService: IInstantiationService, center: NotificationsCenter, status: NotificationsStatus) => IDisposable;
 }
 
 //#endregion
@@ -541,7 +545,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	private paneCompositeService!: IPaneCompositePartService;
 	private viewDescriptorService!: IViewDescriptorService;
 	private sessionsService!: ISessionsService;
-	private sessionsPartService!: ISessionsPartService;
+	protected sessionsPartService!: ISessionsPartService;
 	private customViewService!: ICustomViewService;
 	private customViewGridPartService!: ICustomViewGridPartService;
 	private instantiationService!: IInstantiationService;
@@ -1146,6 +1150,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		const notificationsToasts = this._register(instantiationService.createInstance(NotificationsToasts, this.mainContainer, notificationService.model));
 		this._register(instantiationService.createInstance(NotificationsAlerts, notificationService.model));
 		const notificationsStatus = this._register(instantiationService.createInstance(NotificationsStatus, notificationService.model));
+		if (this.options?.connectNotificationsActivityBar) {
+			this._register(this.options.connectNotificationsActivityBar(instantiationService, notificationsCenter, notificationsStatus));
+		}
 
 		// Visibility
 		this._register(notificationsCenter.onDidChangeVisibility(() => {
@@ -1711,6 +1718,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 		if (this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop) {
 			const column = this.sessionActivityBarColumn = this._register(this._createSessionActivityBarColumn());
+			const updateColumnWidth = () => this.mainContainer.style.setProperty('--session-activity-bar-column-width', `${column.minimumWidth}px`);
+			this._register(column.onDidChange(updateColumnWidth));
+			updateColumnWidth();
 			const size = this.sessionActivityBarSize = observeSessionActivityBarSize(this, this.storageService, this._register(new DisposableStore()));
 			this._register(autorun(reader => {
 				const value = size.read(reader);
@@ -2114,7 +2124,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 	//#region Layout Methods
 
-	private _previousViewportClass: string | undefined;
+	protected _previousViewportClass: string | undefined;
 
 	layout(): void {
 		const layoutViewportDimension = getClientArea(

@@ -10,6 +10,7 @@
 // connection (and AHP handshake) happens asynchronously in the background.
 
 import type { CancellationToken } from '../../../../base/common/cancellation.js';
+import type { IAgentDecisionsRequest, IAgentDecisionsResult } from '../../../../platform/agentHost/common/agentDecisions.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IReference, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, IObservable, ISettableObservable, observableValue, constObservable } from '../../../../base/common/observable.js';
@@ -49,6 +50,7 @@ import { IAgentHostFileSystemService } from '../common/agentHostFileSystemServic
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IRequestService } from '../../../../platform/request/common/request.js';
 import { getRemoteName } from '../../../../platform/remote/common/remoteHosts.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 
 const REMOTE_NOT_SUPPORTED = (op: string) => new Error(`${op} is not supported when the agent host runs on a remote.`);
 const LOG_PREFIX = '[AgentHost:remote]';
@@ -109,6 +111,7 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		@IConfigurationService configurationService: IConfigurationService,
 		@IRequestService requestService: IRequestService,
 		@IRemoteAgentHostLocationPreferenceService locationPreferenceService: IRemoteAgentHostLocationPreferenceService,
+		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
 	) {
 		super();
 
@@ -165,6 +168,10 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 				loadCertificates: () => requestService.loadCertificates(),
 			},
 			clientProxy: instantiationService.createInstance(AgentHostClientProxy, sharesClientNetwork, env),
+			workspaceTrustCandidates: {
+				getUris: () => workspaceContextService.getWorkspace().folders.map(folder => folder.uri),
+				onDidChange: workspaceContextService.onDidChangeWorkspaceFolders,
+			},
 		}));
 		// Resources this client hands out (e.g. debug-log artifacts) are stamped with the
 		// address-derived authority, so register it for reads. The ambient `local` authority
@@ -212,6 +219,23 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		}
 		return this._protocolClient;
 	}
+
+	get installPlugin() { return this._protocolClient?.installPlugin; }
+	get listPluginInstallations() { return this._protocolClient?.listPluginInstallations; }
+	get uninstallPlugin() { return this._protocolClient?.uninstallPlugin; }
+	get setPluginEnabled() { return this._protocolClient?.setPluginEnabled; }
+	get setSessionMcpServerEnabled() { return this._protocolClient?.setSessionMcpServerEnabled; }
+	get listPluginMarketplaces() { return this._protocolClient?.listPluginMarketplaces; }
+	get addPluginMarketplace() { return this._protocolClient?.addPluginMarketplace; }
+	get browsePluginMarketplace() { return this._protocolClient?.browsePluginMarketplace; }
+	get removePluginMarketplace() { return this._protocolClient?.removePluginMarketplace; }
+	get refreshPluginMarketplaces() { return this._protocolClient?.refreshPluginMarketplaces; }
+	get searchCustomizationMarketplace() { return this._protocolClient?.searchCustomizationMarketplace; }
+	get listCustomizationInstallations() { return this._protocolClient?.listCustomizationInstallations; }
+	get prepareCustomizationInstallation() { return this._protocolClient?.prepareCustomizationInstallation; }
+	get applyCustomizationInstallation() { return this._protocolClient?.applyCustomizationInstallation; }
+	get recoverCustomizationInstallations() { return this._protocolClient?.recoverCustomizationInstallations; }
+	get addMcpServerConfiguration() { return this._protocolClient?.addMcpServerConfiguration; }
 
 	// ---- IAgentHostService local-only surface (stubs) -----------------------
 
@@ -302,6 +326,10 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 
 	unsubscribe(resource: URI): void {
 		this._protocolClient?.unsubscribe(resource);
+	}
+
+	subscribeCustomChannel(channel: string) {
+		return this._requireClient().subscribeCustomChannel(channel);
 	}
 
 	get onMcpNotification(): Event<IMcpNotification> {
@@ -427,8 +455,8 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		return this._requireClient().sessionConfigCompletions(params);
 	}
 
-	completions(params: CompletionsParams): Promise<CompletionsResult> {
-		return this._requireClient().completions(params);
+	completions(chat: URI, params: Omit<CompletionsParams, 'channel'>): Promise<CompletionsResult> {
+		return this._requireClient().completions(chat, params);
 	}
 
 	listAutomationTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult> {
@@ -469,6 +497,10 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 
 	answerShellAuthentication(chat: URI, requestId: string, answer: string | undefined): Promise<boolean> {
 		return this._requireClient().answerShellAuthentication(chat, requestId, answer);
+	}
+
+	askDecisions(request: IAgentDecisionsRequest, token: CancellationToken): Promise<IAgentDecisionsResult> {
+		return this._requireClient().askDecisions(request, token);
 	}
 
 	createTerminal(params: CreateTerminalParams): Promise<void> {

@@ -8,6 +8,7 @@ import { createDecorator } from '../../instantiation/common/instantiation.js';
 import type { RequestErrorKind } from '../../github/common/types.js';
 import { ISessionGitHubState, ISessionGitState, SessionSummaryMeta } from './state/sessionState.js';
 import type { IAgentHostCredentialSource } from './agentHostCredentials.js';
+import type { BaseBranch } from './agentHostGitService.js';
 
 export const META_GIT_STATE = 'agentHost.git';
 /** Git state of each normalized working-directory scope in the containing session. */
@@ -94,6 +95,12 @@ export interface IAgentHostGitStateService {
 	setFolderGitState(sessionKey: string, workingDirectories: readonly string[], gitState: ISessionGitState | undefined): Promise<void>;
 
 	/**
+	 * Publishes and persists a base branch just recorded for a session or chat in its Git state, so it shows before the
+	 * next read of the checkout updates what the base determines, such as the commits ahead of it.
+	 */
+	setSessionBaseBranch?(sessionKey: string, baseBranch: BaseBranch): Promise<void>;
+
+	/**
 	 * Resolves the base branch of a session exactly as recorded (e.g. `refs/remotes/origin/main`), preferring the
 	 * persisted `META_DIFF_BASE_BRANCH` for both isolation modes. Branch Changes compares against it;
 	 * `IAgentHostGitService.resolveBaseBranch` parses it into the branch Create PR and Merge target.
@@ -121,8 +128,10 @@ export interface IAgentHostGitStateService {
 	 * folder changeset owner URI resolves to.
 	 * @param sessionKey The session, chat channel or folder changeset owner URI whose folder's GitHub state to set.
 	 * @param state The GitHub state to set.
+	 * @param options.requirePersisted Rejects unless the state was written to the session's persisted state, which
+	 * otherwise only logs a failed write.
 	 */
-	setSessionGitHubState(sessionKey: string, state: ISessionGitHubState): Promise<void>;
+	setSessionGitHubState(sessionKey: string, state: ISessionGitHubState, options?: { readonly requirePersisted?: boolean }): Promise<void>;
 
 	/** Records a successful direct merge and its resulting target-branch HEAD. */
 	recordSessionMerge(sessionKey: string, commit: string): Promise<void>;

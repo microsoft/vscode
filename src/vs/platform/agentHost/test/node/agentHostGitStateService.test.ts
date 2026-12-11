@@ -724,6 +724,20 @@ suite('AgentHostGitStateService', () => {
 		});
 	});
 
+	test('rejects a GitHub state that must be persisted when its write fails, and only logs the failure otherwise', async () => {
+		const h = createHarness();
+		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY });
+		const writeMetadata = h.stateStore.writeMetadata;
+		h.stateStore.writeMetadata = async () => { throw new Error('disk full'); };
+		try {
+			const required = await h.service.setSessionGitHubState(SESSION, { pullRequestState: 'merged' }, { requirePersisted: true }).then(() => 'resolved', (error: Error) => error.message);
+			const optional = await h.service.setSessionGitHubState(SESSION, { pullRequestState: 'closed' }).then(() => 'resolved', (error: Error) => error.message);
+			assert.deepStrictEqual({ required, optional }, { required: `The GitHub state of ${SESSION} was not persisted`, optional: 'resolved' });
+		} finally {
+			h.stateStore.writeMetadata = writeMetadata;
+		}
+	});
+
 	test('preserves merge provenance when a later pull request becomes the latest outcome', async () => {
 		const h = createHarness();
 		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY });
@@ -1204,6 +1218,71 @@ suite('AgentHostGitStateService', () => {
 			session: sessionGitState,
 		});
 	});
+
+	test('publishes and persists a recorded base branch in the Git state a chat reads, and in none it does not have yet', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const h = createHarness();
+		const defaultChat = buildDefaultChatUri(SESSION);
+		const peer = buildChatUri(SESSION, 'peer');
+		const unread = buildChatUri(SESSION, 'unread');
+		const sessionGitState: ISessionGitState = { branchName: 'feature', baseBranchName: 'main', baseBranchRef: 'refs/remotes/origin/main', outgoingChanges: 2 };
+		const peerGitState: ISessionGitState = { branchName: 'peer-feature', baseBranchName: 'main', baseBranchRef: 'refs/heads/main' };
+		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY, gitState: sessionGitState });
+		h.stateManager.addChat(SESSION, peer, creationTimeChatStorageResource(SESSION, peer, defaultChat), { workingDirectories: ['file:///chat'] });
+		h.stateManager.setSessionMeta(SESSION, withFolderScopeGitState(h.stateManager.getSessionState(SESSION)?._meta, getWorkingDirectoryScopeId(['file:///chat']), peerGitState));
+		h.stateManager.addChat(SESSION, unread, creationTimeChatStorageResource(SESSION, unread, defaultChat), { workingDirectories: ['file:///unread'] });
+
+		await h.service.setSessionBaseBranch(defaultChat, { kind: 'remote', ref: 'refs/remotes/upstream/release/2', remote: 'upstream', branch: 'release/2' });
+		await h.service.setSessionBaseBranch(peer, { kind: 'local', ref: 'refs/heads/fix', branch: 'fix' });
+		await h.service.setSessionBaseBranch(unread, { kind: 'local', ref: 'refs/heads/fix', branch: 'fix' });
+		await h.whenStateStoreIdle();
+
+		// What the base determines, such as the commits ahead of it, waits for the next read of the checkout.
+		const publishedSession = { ...sessionGitState, baseBranchRef: 'refs/remotes/upstream/release/2', baseBranchName: 'release/2' };
+		assert.deepStrictEqual({
+			session: h.service.getSessionGitState(SESSION),
+			peer: h.service.getSessionGitState(peer),
+			unread: h.service.getSessionGitState(unread),
+			persistedSession: JSON.parse((await h.db.getMetadata(META_GIT_STATE))!),
+			runEvents: h.runEvents,
+		}, {
+			session: publishedSession,
+			peer: { ...peerGitState, baseBranchRef: 'refs/heads/fix', baseBranchName: 'fix' },
+			unread: undefined,
+			persistedSession: publishedSession,
+			runEvents: [],
+		});
+	}));
+
+	test('drops a read that ran against the base branch recorded before it ended, so the newly published base does not flip back', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const h = createHarness();
+		const oldBase: ISessionGitState = { branchName: 'feature', baseBranchName: 'main', baseBranchRef: 'refs/remotes/origin/main' };
+		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY, gitState: oldBase });
+		const session = URI.parse(SESSION);
+		await h.stateStore.load(session);
+		const publishedBases: (string | undefined)[] = [];
+		disposables.add(h.service.onDidRefreshSessionGitState(() => publishedBases.push(h.service.getSessionGitState(SESSION)?.baseBranchName)));
+		const backgroundRead = new DeferredPromise<ISessionGitState | undefined>();
+		h.setGitResultPromise(backgroundRead.p);
+		const background = h.service.refreshSessionGitState(SESSION);
+		await timeout(0);
+
+		// As the base branch operation does while the background read runs.
+		await h.stateStore.writeMetadata(session, session, { [META_DIFF_BASE_BRANCH]: 'refs/remotes/origin/other' }, SessionStateMirrorFlush.Immediate);
+		await h.service.setSessionBaseBranch(SESSION, { kind: 'remote', ref: 'refs/remotes/origin/other', remote: 'origin', branch: 'other' });
+		const labelAfterPick = h.service.getSessionGitState(SESSION)?.baseBranchName;
+		h.setGitResultPromise(undefined);
+		h.setGitResult({ branchName: 'feature', baseBranchName: 'other', baseBranchRef: 'refs/remotes/origin/other', outgoingChanges: 5 });
+		const operation = h.service.refreshSessionGitState(SESSION, undefined, { force: true, immediate: true });
+		backgroundRead.complete(oldBase);
+		await Promise.all([background, operation]);
+
+		assert.deepStrictEqual({ labelAfterPick, readBases: h.gitBaseBranches, publishedBases, gitState: h.service.getSessionGitState(SESSION) }, {
+			labelAfterPick: 'other',
+			readBases: ['refs/remotes/origin/main', 'refs/remotes/origin/other'],
+			publishedBases: ['other'],
+			gitState: { branchName: 'feature', baseBranchName: 'other', baseBranchRef: 'refs/remotes/origin/other', outgoingChanges: 5 },
+		});
+	}));
 
 	test('keeps separate GitHub state and pull requests for a chat in another folder', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const h = createHarness();

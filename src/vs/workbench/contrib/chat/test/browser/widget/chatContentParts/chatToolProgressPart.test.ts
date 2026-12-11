@@ -468,6 +468,7 @@ suite('ChatToolProgressSubPart', () => {
 	});
 
 	test('renders codicon syntax in an automation name as literal text', () => {
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
 		const render = (automationName: string) => {
 			const part = disposables.add(instantiationService.createInstance(
 				ChatAutomationConfiguredResultSubPart,
@@ -507,6 +508,22 @@ suite('ChatToolProgressSubPart', () => {
 				injectedIcons: ['codicon-calendar'],
 			},
 		]);
+	});
+
+	test('renders configured automations as literal text without navigation in the editor window', () => {
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: false });
+		const part = disposables.add(instantiationService.createInstance(
+			ChatAutomationConfiguredResultSubPart,
+			createSerializedToolInvocation({ isComplete: true }),
+			{ kind: 'automationConfigured', automationId: 'automation-1', automationName: '$(error)', operation: 'updated' } satisfies IChatAutomationConfiguredData,
+			createRenderContext(),
+			mockMarkdownRenderer,
+		));
+		assert.deepStrictEqual({
+			text: part.domNode.textContent,
+			button: part.domNode.querySelector('.chat-open-session-button'),
+			icon: part.domNode.querySelector('.codicon'),
+		}, { text: 'Edited an automation: $(error)', button: null, icon: null });
 	});
 
 	test('rerenders when terminal metadata changes without changing data kind', () => {

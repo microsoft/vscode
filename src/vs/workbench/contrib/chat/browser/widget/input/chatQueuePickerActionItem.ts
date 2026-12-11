@@ -78,27 +78,20 @@ export class ChatQueuePickerActionItem extends BaseActionViewItem {
 			}));
 		}
 
-		const secondaryActions = this._getDropdownActions();
-		if (options.primaryAction && secondaryActions.length === 1) {
-			const secondaryAction = secondaryActions[0];
-			const directAction = this._register(new Action(secondaryAction.id, secondaryAction.label, ThemeIcon.asClassName(Codicon.chevronDown), secondaryAction.enabled, () => secondaryAction.run()));
-			this._dropdown = this._register(new ActionViewItem(undefined, directAction, { icon: true, label: false }));
-		} else {
-			const dropdownAction = this._register(new Action('chat.queuePickerDropdown', options.primaryAction
-				? localize('chat.sendOptions', "More Send Options")
-				: localize('chat.queuePicker.moreActions', "More Actions...")));
-			this._dropdown = this._register(new ChevronActionWidgetDropdown(
-				dropdownAction,
-				{
-					actionProvider: { getActions: () => this._getDropdownActions() },
-					showItemKeybindings: true,
-				},
-				actionWidgetService,
-				this.keybindingService,
-				this.contextKeyService,
-				telemetryService,
-			));
-		}
+		const dropdownAction = this._register(new Action('chat.queuePickerDropdown', options.primaryAction
+			? localize('chat.sendOptions', "More Send Options")
+			: localize('chat.queuePicker.moreActions', "More Actions...")));
+		this._dropdown = this._register(new ChevronActionWidgetDropdown(
+			dropdownAction,
+			{
+				actionProvider: { getActions: () => this._getDropdownActions() },
+				showItemKeybindings: true,
+			},
+			actionWidgetService,
+			this.keybindingService,
+			this.contextKeyService,
+			telemetryService,
+		));
 
 		// React to config changes
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
@@ -146,6 +139,8 @@ export class ChatQueuePickerActionItem extends BaseActionViewItem {
 	override render(container: HTMLElement): void {
 		super.render(container);
 		container.classList.add('monaco-dropdown-with-default');
+		container.classList.toggle('chat-send-button', !this._primaryActionAction);
+		this.updateEnabled();
 
 		// Primary action button
 		const primaryContainer = $('.action-container');
@@ -168,8 +163,6 @@ export class ChatQueuePickerActionItem extends BaseActionViewItem {
 				this._dropdown.setFocusable(false);
 				this._primaryAction.focus();
 				event.stopPropagation();
-			} else if (this._dropdown instanceof ActionViewItem && (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space))) {
-				this._dropdown.onClick(e);
 			}
 		}));
 	}
@@ -179,6 +172,13 @@ export class ChatQueuePickerActionItem extends BaseActionViewItem {
 			this._dropdown.focus();
 		} else {
 			this._primaryAction.focus();
+		}
+	}
+
+	protected override updateEnabled(): void {
+		this.element?.classList.toggle('disabled', !this.action.enabled);
+		if (!this._primaryActionAction) {
+			this._dropdown.action.enabled = this.action.enabled;
 		}
 	}
 
@@ -316,6 +316,11 @@ class ChevronActionWidgetDropdown extends ActionWidgetDropdownActionViewItem {
 	protected override renderLabel(element: HTMLElement): IDisposable | null {
 		element.classList.add('codicon', 'codicon-chevron-down');
 		return null;
+	}
+
+	protected override updateEnabled(): void {
+		super.updateEnabled();
+		this.element?.setAttribute('aria-disabled', String(!this.action.enabled));
 	}
 }
 

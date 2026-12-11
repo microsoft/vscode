@@ -9,6 +9,8 @@ import { AccessibleViewType } from '../../../../platform/accessibility/browser/a
 import { ChatHtmlPreviewAccessibleView } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatHtmlPreviewEditorInput.js';
 import { registerChatNativeComponentsRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatNativeComponents.js';
 import { chatNativeComponentsRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatNativeComponentsPart.js';
+import { registerChatWorkPresentationRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatWorkPresentation.js';
+import { chatWorkPresentationRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/workPresentation/chatWorkPresentationPart.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { DefaultChatViewFactory } from '../../../../workbench/contrib/sessions/browser/chat/defaultChatViewFactory.js';
 import { IChatViewFactory } from '../../../../workbench/contrib/sessions/browser/chatViewFactory.js';
@@ -37,3 +39,5 @@ AccessibleViewRegistry.register(new ChatHtmlPreviewAccessibleView(AccessibleView
 // Native components are left out of the phone bundle, whose stylesheet budget has no room for
 // them. Without a renderer, vscode-ui blocks are shown as source and their skill is not offered.
 registerChatNativeComponentsRenderer(chatNativeComponentsRenderer);
+// Work presentations show local recordings and screenshots, so they are desktop-only as well.
+registerChatWorkPresentationRenderer(chatWorkPresentationRenderer);

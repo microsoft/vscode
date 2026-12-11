@@ -5,15 +5,17 @@
 
 import { localize } from '../../../../nls.js';
 import { ILogService } from '../../../log/common/log.js';
-import type { IAgentModelInfo, IAgentTurnModelResolution } from '../../common/agent.js';
+import { AgentModelSourceUnavailableError, type IAgentModelInfo, type IAgentTurnModelResolution } from '../../common/agent.js';
 import { ContextSizeConfigKey } from '../../common/agentModelConfiguration.js';
+import type { AgentModelRouterDecisionInstruction, ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
 import { isPresentationOnlyToolCall } from '../../common/meta/agentToolCallMeta.js';
 import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import { modelContextSizes, modelContextSizeTokens, modelDefaultContextSize, modelRouterLabel, modelRouterNameFromModelId, resolveModelRouter, routeListsModel, type IModelRouter, type IResolvedModelRoute, type ModelRouterContextSize, type ModelRouterEffortLevel } from '../../common/modelRouter.js';
-import { describeModelRouterModel, describeModelRouterSituation, modelRouterSituationFor, type IModelRouterSituation } from '../../common/modelRouterSituation.js';
+import { describeModelRouterModel, describeModelRouterSituation, modelRouterPriceRank, modelRouterSituationFor, type IModelRouterSituation } from '../../common/modelRouterSituation.js';
 import { isReasoningEffortLevel, ReasoningEffortConfigKey, reasoningEffortLevels } from '../../common/reasoningEffort.js';
 import { ResponsePartKind, ToolCallStatus, type IModelRoutedInfo, type ModelSelection, type Turn } from '../../common/state/sessionState.js';
-import { firstModelRouterError, type IModelRouterFile } from './copilotModelRouterCatalog.js';
+import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
+import { firstModelRouterError } from './copilotModelRouterCatalog.js';
 import { describeModelRouterDecision } from './copilotModelRouterDecision.js';
 
 // ---- The decision picker -------------------------------------------------------
@@ -22,7 +24,6 @@ export interface IModelRouterCandidate {
 	readonly id: string;
 	readonly name: string;
 	readonly when: string;
-	readonly examples: readonly string[];
 	readonly facts?: string;
 }
 
@@ -69,17 +70,34 @@ export interface IModelRouterPick {
 	readonly call?: IModelRouterPickCall;
 }
 
+/** A question of a call to the decision model, as it was sent. */
+export interface IModelRouterPickCallQuestion {
+	readonly name: string;
+	/** A `choice` picks one of the options, and a `score` rates on them as levels. */
+	readonly kind: 'choice' | 'score';
+	/** The instructions in the pieces they were put together from: text, and the router's guidance or its routes where they are in them. */
+	readonly instructions: readonly AgentModelRouterDecisionInstruction[];
+	/** The answers offered, in the order they were sent. Those of the question that picks a route are the call's routes. */
+	readonly options: readonly { readonly value: string; readonly description: string }[];
+	readonly routesAreOptions?: boolean;
+}
+
 /** A call to the decision model: what was sent, which can be cut to fit, and how long the answer took. */
 export interface IModelRouterPickCall {
 	readonly decisionModel: string;
 	readonly durationMs: number;
+	/** The user's message, as much of it as was sent. */
 	readonly text: string;
-	readonly facts: readonly string[];
-	readonly recentTurns: IModelRouterFollowUp['recentTurns'];
+	/** What the decision model reads beside the questions, as it was sent: text, or JSON written out. */
+	readonly input: string;
+	readonly inputKind: 'text' | 'json';
 	/** The routes offered, in the order and the words they were sent. */
 	readonly routes: readonly { readonly id: string; readonly description: string }[];
 	/** The questions asked, in order. */
-	readonly questions: readonly { readonly name: string; readonly instructions: string }[];
+	readonly questions: readonly IModelRouterPickCallQuestion[];
+	/** The router's guidance and its routes as the instructions of the questions have them, word for word, when any has them. */
+	readonly guidance?: string;
+	readonly routesText?: string;
 }
 
 export const enum ModelRouterPickerFailure {
@@ -104,8 +122,14 @@ export interface IModelRouterPicker {
 
 /** Below this a first-turn pick is treated as "no route fits", and the chat starts on the router's first model. */
 const MIN_PICK_CONFIDENCE = 0.4;
-/** Follow-ups that only tell the agent to carry on; they keep the chat's model without a routing call. */
-const CONTINUATION = /^\s*(ok(ay)?|yes|yep|sure|continue|proceed|next|go ahead|do it|go on|thanks?( you)?)[.!]?\s*$/i;
+const ACKNOWLEDGEMENT = 'ok(?:ay)?|yes|yep|sure|cool|thanks?(?: you)?';
+const NUDGE = 'continue|proceed|next|go ahead|go on|keep going|carry on|do it|do that|try now|try again|retry|confirm(?:ed)?';
+/**
+ * Follow-ups that only tell the agent to carry on, such as "ok", "try again" or "ok, keep going";
+ * they keep the chat's model without a routing call. They say nothing about the work, so a
+ * decision on them can only guess, and a guess moved chats to a route for small chores.
+ */
+const CONTINUATION = new RegExp(`^\\s*(?:(?:${ACKNOWLEDGEMENT})(?:[\\s,.!]+(?:${NUDGE}))?|${NUDGE})(?:[\\s,]+please)?[.!]?\\s*$`, 'i');
 /** How many earlier turns a follow-up decision sees. */
 const RECENT_TURNS = 4;
 
@@ -115,7 +139,19 @@ export const modelRouterSwitchPolicy = {
 	minCarriesOn: 0.5,
 	/** How sure the picker must be about the route for new work: the same bar as for a first message. */
 	minPickProbability: MIN_PICK_CONFIDENCE,
+	/**
+	 * How sure the picker must be about a route on a costlier model for a chat on a low-cost model to move up to
+	 * it with a message that carries on with its work. Such a chat started on a question that read as small.
+	 */
+	minMoveUpProbability: 0.8,
 } as const;
+
+/**
+ * The most of a model's context window a chat may already fill for a follow-up to move to it. Past about this
+ * share the runtime compacts the conversation, and the router does not move a chat to a model that would have
+ * to compact it.
+ */
+const MAX_SWITCH_CONTEXT_SHARE = 0.8;
 
 /** How far a follow-up's score must move from the current effort, so a borderline score does not change it. */
 const EFFORT_CHANGE_MARGIN = 0.75;
@@ -151,22 +187,30 @@ export function decideModelRouterEffort({ current, score, supported }: IModelRou
 }
 
 /** Whether a follow-up moves the chat, or the rule that kept it where it is. */
-export type ModelRouterSwitchDecision = 'switch' | 'returns' | 'carriesOn' | 'samePick' | 'lowScore';
+export type ModelRouterSwitchDecision = 'switch' | 'returns' | 'movesUp' | 'carriesOn' | 'samePick' | 'lowScore';
 
 export interface IModelRouterSwitchInput {
 	readonly currentModel: string;
 	readonly pick: IModelRouterPick;
+	/** The routes whose model costs more than the chat's, when the chat is on a low-cost model. None when the costs aren't known. */
+	readonly costlierRoutes?: ReadonlySet<string>;
 }
 
 /**
  * Decides whether a follow-up moves the chat. A message that carries on with an earlier turn runs on
  * that turn's route, which is where the chat is unless it left that work for a question on the side.
  * Any other message is new work, and goes to the route it fits as a first message does.
+ *
+ * A chat on a low-cost model is the exception: a message that carries on with its work and clearly fits
+ * a route on a costlier model moves up to that route. The work has outgrown the model it started on.
  */
-export function decideModelRouterSwitch({ currentModel, pick }: IModelRouterSwitchInput): ModelRouterSwitchDecision {
+export function decideModelRouterSwitch({ currentModel, pick, costlierRoutes }: IModelRouterSwitchInput): ModelRouterSwitchDecision {
 	const policy = modelRouterSwitchPolicy;
 	if (pick.carriesOn?.route && pick.carriesOn.probability >= policy.minCarriesOn) {
-		return pick.carriesOn.route === currentModel ? 'carriesOn' : 'returns';
+		if (pick.carriesOn.route !== currentModel) {
+			return 'returns';
+		}
+		return pick.model && costlierRoutes?.has(pick.model) && (pick.probabilities[pick.model] ?? pick.confidence) >= policy.minMoveUpProbability ? 'movesUp' : 'carriesOn';
 	}
 	if (!pick.model || pick.model === currentModel) {
 		return 'samePick';
@@ -181,7 +225,7 @@ export function decideModelRouterSwitch({ currentModel, pick }: IModelRouterSwit
 
 export interface IModelRouterRouteRequest {
 	readonly chat: string;
-	/** The model id the turn selected, `model-router:<name>`. */
+	/** The model id the turn selected, `model-router:<key>`. */
 	readonly modelId: string;
 	/** The router file it selects, if one was found. */
 	readonly file: IModelRouterFile | undefined;
@@ -198,15 +242,23 @@ const keepCurrent: IAgentTurnModelResolution = { selection: undefined, notices: 
 interface IRouteContext {
 	readonly request: IModelRouterRouteRequest;
 	readonly router: IModelRouter;
+	/**
+	 * What turns record the router by: the key in its model id. Two routers can have the same
+	 * name, one in the host's folders and one a client registered, and a pick by one of them is
+	 * not the other's to keep.
+	 */
+	readonly routerKey: string;
 	readonly routes: readonly IResolvedModelRoute[];
 	readonly candidates: readonly IModelRouterCandidate[];
 	readonly situation: readonly string[] | undefined;
 	/** The chat already runs on a long context window, which a later turn must not take away. */
 	readonly keepLongContext: boolean;
+	/** The model the chat's last turn ran on, which a route the chat stays on can have left since. */
+	readonly lastModel: string | undefined;
 }
 
 /**
- * Resolves a `model-router:<name>` selection to one of the router's models for a main-agent turn.
+ * Resolves a `model-router:<key>` selection to one of the router's models for a main-agent turn.
  *
  * The chat's current model comes from its own turns rather than router state, so a pick
  * survives a host restart and a forked chat inherits it.
@@ -216,8 +268,9 @@ export class CopilotModelRouter {
 	constructor(@ILogService private readonly _logService: ILogService) { }
 
 	async resolve(request: IModelRouterRouteRequest): Promise<IAgentTurnModelResolution> {
-		const name = modelRouterNameFromModelId(request.modelId) ?? request.modelId;
+		const routerKey = modelRouterNameFromModelId(request.modelId) ?? request.modelId;
 		const file = request.file;
+		const name = file?.name ?? routerKey;
 		if (!file?.router) {
 			return {
 				...keepCurrent,
@@ -229,21 +282,26 @@ export class CopilotModelRouter {
 		const router = file.router;
 		const { routes } = resolveModelRouter(router, request.models);
 		if (routes.length === 0) {
+			// A turn that selected a registered model source's model never runs on another model, and a registered router is one.
+			if (file.modelSourceId !== undefined) {
+				throw new AgentModelSourceUnavailableError(localize('modelRouter.sourceNoModels', "None of the models in the model router {0} are available on this agent host. Choose another model.", modelRouterLabel(router)));
+			}
 			return { ...keepCurrent, notices: [localize('modelRouter.noModels', "None of the models in the model router {0} are available, so this chat kept its current model.", modelRouterLabel(router))] };
 		}
 		const last = lastSelectionOf(request.previousTurns);
 		const situation = describeModelRouterSituation(modelRouterSituationFor(router, request.situation));
 		const context: IRouteContext = {
-			request, router, routes,
+			request, router, routerKey, routes,
 			candidates: routes.map(route => {
 				const facts = describeModelRouterModel(route.model);
-				return { id: routeKey(route), name: route.model.name, when: route.route.when, examples: route.route.examples, ...(facts ? { facts } : {}) };
+				return { id: routeKey(route), name: route.model.name, when: route.route.when, ...(facts ? { facts } : {}) };
 			}),
 			situation: situation.length ? situation : undefined,
 			keepLongContext: isOnLongContext(request.previousTurns),
+			lastModel: last?.model,
 		};
 		// Only this router's own pick is a model to keep: picking a router, or another one, asks for a fresh route.
-		const current = last?.router === router.name ? currentRouteOf(routes, last) : undefined;
+		const current = last?.router === routerKey ? currentRouteOf(routes, last) : undefined;
 		return current
 			? this._routeFollowUp(context, current, keptEffort(current, last?.effort))
 			: this._routeFresh(context, last?.model);
@@ -282,22 +340,22 @@ export class CopilotModelRouter {
 			pick = await request.picker.pick(pickRequest);
 		} catch (error) {
 			this._logService.warn(`[ModelRouter] ${request.chat}: pick failed; using ${fallback.model.id}`, error);
-			return decision(context, fallback, { ...switchedFrom(fallback), defaulted: true }, [describeFailure(router, error, fallback.model.name)], this._effortFor(context, fallback, undefined), { request: pickRequest, error });
+			return decision(context, fallback, { ...switchedFrom(fallback), defaulted: true }, [describeFailure(router, error, fallback.model.name)], this._effortFor(context, fallback, undefined), { request: pickRequest, error, reason: 'noAnswer' });
 		}
 		const picked = routes.find(route => routeKey(route) === pick.model);
 		if (!picked || pick.confidence < MIN_PICK_CONFIDENCE) {
 			this._logService.info(`[ModelRouter] ${request.chat}: no confident pick (${pick.model}, ${pick.confidence}); using ${fallback.model.id}${describeDecision(pick)}`);
-			const note = localize('modelRouter.decision.notConfident', "No route scored {0} or more without a tie, so the router used its first route.", MIN_PICK_CONFIDENCE);
-			return decision(context, fallback, { ...switchedFrom(fallback), defaulted: true }, [], this._effortFor(context, fallback, pick.effortScore), { request: pickRequest, pick, note });
+			// A tie names no route, so none came closest.
+			return decision(context, fallback, { ...switchedFrom(fallback), defaulted: true }, [], this._effortFor(context, fallback, pick.effortScore), { request: pickRequest, pick, reason: pick.model ? 'noClearFit' : 'noRouteWon' });
 		}
 		const effort = this._effortFor(context, picked, pick.effortScore);
 		this._logService.info(`[ModelRouter] ${request.chat}: picked ${picked.model.id} (${pick.confidence}) effort=${effort}${describeDecision(pick)}`);
-		return decision(context, picked, { ...switchedFrom(picked), ...preferenceOf(picked) }, [], effort, { request: pickRequest, pick });
+		return decision(context, picked, { ...switchedFrom(picked), ...preferenceOf(picked) }, [], effort, { request: pickRequest, pick, reason: 'freshPick' });
 	}
 
 	/** Moves the chat when its message clearly fits another route, and otherwise keeps its model. */
 	private async _routeFollowUp(context: IRouteContext, current: IResolvedModelRoute, currentEffort: string | undefined): Promise<IAgentTurnModelResolution> {
-		const { request, router, routes } = context;
+		const { request, router, routerKey, routes } = context;
 		const stay = decision(context, current, { kept: true }, [], router.effort === 'off' ? undefined : current.effort ?? currentEffort);
 		// "Continue" alone keeps the model, but not when it brings a new attachment a route can go by.
 		const continues = CONTINUATION.test(request.text) && !request.situation?.attachments?.length;
@@ -319,7 +377,7 @@ export class CopilotModelRouter {
 				currentModel: routeKey(current),
 				currentEffort,
 				recentTurns: previousTurns.slice(-RECENT_TURNS).map(turn => {
-					const route = routeOfTurn(turn, router, routes);
+					const route = routeOfTurn(turn, routerKey, routes);
 					return { prompt: turn.message.text, response: finalResponseText(turn), ...(route ? { route } : {}) };
 				}),
 				turns: previousTurns.length,
@@ -334,32 +392,52 @@ export class CopilotModelRouter {
 		} catch (error) {
 			// A follow-up already has a good model, so a routing outage is not worth interrupting it for.
 			this._logService.warn(`[ModelRouter] ${request.chat}: follow-up pick failed; staying on ${current.model.id}`, error);
-			return { ...stay, ...decisionsOf(context, current, stay.routed, { request: pickRequest, error }) };
+			return { ...stay, ...decisionsOf(context, current, stay.routed, { request: pickRequest, error, reason: 'noAnswer' }) };
 		}
-		const outcome = decideModelRouterSwitch({ currentModel: routeKey(current), pick });
+		const outcome = decideModelRouterSwitch({ currentModel: routeKey(current), pick, costlierRoutes: costlierRoutesOf(routes, current) });
 		this._logService.info(`[ModelRouter] ${request.chat}: follow-up ${outcome}; current=${current.model.id} pick=${pick.model}${pick.carriesOn ? ` carriesOn=${pick.carriesOn.route ?? 'new work'} (${pick.carriesOn.probability})` : ''}${describeDecision(pick)}`);
 		const effort = router.effort === 'auto' && !current.effort
 			? decideModelRouterEffort({ current: currentEffort, score: pick.effortScore, supported: current.supportedEfforts })
 			: this._effortFor(context, current, undefined);
 		const target = routes.find(route => routeKey(route) === (outcome === 'returns' ? pick.carriesOn?.route : pick.model));
-		if ((outcome !== 'switch' && outcome !== 'returns') || !target) {
-			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, note: describeStay(outcome, routeKey(current)) });
+		if ((outcome !== 'switch' && outcome !== 'returns' && outcome !== 'movesUp') || !target) {
+			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, reason: reasonToStay(outcome, pick) });
 		}
-		const note = outcome === 'returns' ? localize('modelRouter.decision.returns', "The chat went back to {0}: the message carries on with earlier work there, so the routes' scores were not used.", routeKey(target)) : undefined;
-		return decision(context, target, { switchedFrom: current.model.id, ...preferenceOf(target) }, [], this._effortFor(context, target, pick.effortScore), { request: pickRequest, pick, note });
+		const fitted = fitConversation(context, current, target, conversationTokensOf(previousTurns));
+		if (!fitted) {
+			this._logService.info(`[ModelRouter] ${request.chat}: follow-up stays on ${current.model.id}; the chat is too long for ${target.model.id}`);
+			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, reason: 'chatTooLong' });
+		}
+		return decision(context, fitted, { switchedFrom: current.model.id, ...preferenceOf(fitted) }, [], this._effortFor(context, fitted, pick.effortScore), { request: pickRequest, pick, reason: outcome === 'returns' ? 'wentBack' : outcome === 'movesUp' ? 'movedUp' : 'newWork' });
 	}
 }
 
-/** The rule that kept a chat on `route` when the decision named another one. */
-function describeStay(outcome: ModelRouterSwitchDecision, route: string): string | undefined {
+/** Why a follow-up kept its route. A message that fits a route the router can't run, or carries on with one, stays where it is. */
+function reasonToStay(outcome: ModelRouterSwitchDecision, pick: IModelRouterPick): ModelRouterDecisionReason {
 	switch (outcome) {
-		case 'carriesOn':
-			return localize('modelRouter.decision.carriesOn', "The chat stayed on {0}: the message carries on with earlier work there, so the routes' scores were not used.", route);
-		case 'lowScore':
-			return localize('modelRouter.decision.lowScore', "The chat stayed on {0}: a route must score {1} or more to move it.", route, modelRouterSwitchPolicy.minPickProbability);
-		default:
-			return undefined;
+		case 'carriesOn': return 'carriedOn';
+		case 'lowScore': return 'noClearFit';
+		case 'samePick':
+			if (!pick.model) {
+				return 'noRouteWon';
+			}
+			// The route the chat is on scored highest, which is not to say the message fits it.
+			return (pick.probabilities[pick.model] ?? pick.confidence) < modelRouterSwitchPolicy.minPickProbability ? 'noClearFit' : 'sameRouteWon';
+		case 'switch':
+		case 'movesUp':
+		case 'returns': return 'routeUnavailable';
 	}
+}
+
+/**
+ * The routes a chat on `current` can move up to: those whose model is in a higher price category, when
+ * `current` runs on a low-cost model. A model whose price category the host does not report is neither.
+ */
+function costlierRoutesOf(routes: readonly IResolvedModelRoute[], current: IResolvedModelRoute): ReadonlySet<string> {
+	if (modelRouterPriceRank(current.model) !== 0) {
+		return new Set();
+	}
+	return new Set(routes.filter(route => (modelRouterPriceRank(route.model) ?? 0) > 0).map(routeKey));
 }
 
 /** A message with only an attachment still has something a route can go by. */
@@ -372,37 +450,87 @@ interface IAskedDecision {
 	readonly request: IModelRouterPickRequest;
 	readonly pick?: IModelRouterPick;
 	readonly error?: unknown;
-	/** Why the router did not follow the answer. */
-	readonly note?: string;
+	readonly reason: ModelRouterDecisionReason;
 }
 
 /** The asked decision for the chat to show, when the picker reported the call it made. */
-function decisionsOf({ router }: IRouteContext, route: IResolvedModelRoute, routed: IModelRoutedInfo | undefined, asked: IAskedDecision): Pick<IAgentTurnModelResolution, 'decisions'> {
+function decisionsOf({ router, routerKey, request, routes, lastModel }: IRouteContext, route: IResolvedModelRoute, routed: IModelRoutedInfo | undefined, asked: IAskedDecision): Pick<IAgentTurnModelResolution, 'decisions'> {
 	const call = asked.pick?.call ?? (asked.error instanceof ModelRouterPickerError ? asked.error.call : undefined);
 	if (!call || !routed) {
 		return {};
 	}
-	return { decisions: [describeModelRouterDecision({ router: router.name, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), routed, routeEffort: route.effort, note: asked.note })] };
+	const carriesOn = asked.pick?.carriesOn;
+	const continuesEarlierWork = !!carriesOn?.route && carriesOn.probability >= modelRouterSwitchPolicy.minCarriesOn;
+	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), model: route.model.name, lastModel, when: route.route.when, routeModels: new Map(routes.map(offered => [routeKey(offered), offered.model.name])), routed, continuesEarlierWork, reason: asked.reason })] };
+}
+
+/** The largest of a model's context windows, when it offers more than one. */
+function largestContextSize(model: IAgentModelInfo): number | undefined {
+	const sizes = modelContextSizes(model);
+	return sizes.length > 1 ? sizes[sizes.length - 1] : undefined;
+}
+
+/** The tokens a context size selects on a model. With no size the model runs on its own default, which for some models is the larger window. */
+function contextSizeTokens(model: IAgentModelInfo, size: ModelRouterContextSize | undefined): number | undefined {
+	return size === undefined ? modelDefaultContextSize(model) : modelContextSizeTokens(model, size);
+}
+
+/** The context size a route runs on. A chat on a long window keeps it, so a route that would run on a smaller one is moved up. */
+function contextSizeOf({ keepLongContext }: IRouteContext, route: IResolvedModelRoute): ModelRouterContextSize | undefined {
+	const largest = largestContextSize(route.model);
+	return keepLongContext && largest !== undefined && contextSizeTokens(route.model, route.contextSize) !== largest ? 'long' : route.contextSize;
+}
+
+/**
+ * How much of a context window the chat fills: the prompt and reply of the last model call its turns
+ * reported, which is before this turn's message. Undefined when no turn reported one.
+ */
+function conversationTokensOf(turns: readonly Turn[]): number | undefined {
+	for (let i = turns.length - 1; i >= 0; i--) {
+		const usage = turns[i].usage;
+		if (usage?.inputTokens !== undefined) {
+			return usage.inputTokens + (usage.outputTokens ?? 0);
+		}
+	}
+	return undefined;
+}
+
+/**
+ * The route to move a follow-up to from `current`, on a context window its conversation fits: the route's
+ * own window, else the model's long one. Undefined when neither fits. A conversation or a window whose size
+ * isn't known is taken to fit, so the route is moved to as it is.
+ */
+function fitConversation(context: IRouteContext, current: IResolvedModelRoute, route: IResolvedModelRoute, conversationTokens: number | undefined): IResolvedModelRoute | undefined {
+	const windowOf = (of: IResolvedModelRoute, size: ModelRouterContextSize | undefined) => contextSizeTokens(of.model, size) ?? of.model.maxPromptTokens ?? of.model.maxContextWindow;
+	const window = windowOf(route, contextSizeOf(context, route));
+	// A route on the model the chat would stay on, with as much room, changes the route's guidance and effort
+	// and moves no conversation: staying would not fit the chat any better.
+	const staying = windowOf(current, contextSizeOf(context, current));
+	if (route.model.id === current.model.id && (window === undefined || staying === undefined || window >= staying)) {
+		return route;
+	}
+	const fits = (tokens: number | undefined) => conversationTokens === undefined || tokens === undefined || conversationTokens <= tokens * MAX_SWITCH_CONTEXT_SHARE;
+	if (fits(window)) {
+		return route;
+	}
+	return largestContextSize(route.model) !== undefined && fits(windowOf(route, 'long')) ? { ...route, contextSize: 'long' } : undefined;
 }
 
 function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Partial<IModelRoutedInfo>, notices: readonly string[], effort?: string, asked?: IAskedDecision): IAgentTurnModelResolution {
-	const { router, keepLongContext } = context;
-	const contextSizes = modelContextSizes(route.model);
-	const largest = contextSizes.length > 1 ? contextSizes[contextSizes.length - 1] : undefined;
-	// With no size from the router the model runs on its own default, which for some models is the larger window.
-	const tokensFor = (size: ModelRouterContextSize | undefined) => size === undefined ? modelDefaultContextSize(route.model) : modelContextSizeTokens(route.model, size);
-	// A chat on a long window keeps it, so a route that would run on a smaller one is moved up.
-	const contextSize = keepLongContext && largest !== undefined && tokensFor(route.contextSize) !== largest ? 'long' : route.contextSize;
-	const contextTokens = contextSize ? tokensFor(contextSize) : undefined;
-	const longContext = largest !== undefined && tokensFor(contextSize) === largest;
+	const { router, routerKey } = context;
+	const largest = largestContextSize(route.model);
+	const contextSize = contextSizeOf(context, route);
+	const contextTokens = contextSize ? contextSizeTokens(route.model, contextSize) : undefined;
+	const longContext = largest !== undefined && contextSizeTokens(route.model, contextSize) === largest;
 	const config = {
 		...(effort ? { [ReasoningEffortConfigKey]: effort } : {}),
 		...(contextTokens ? { [ContextSizeConfigKey]: contextTokens } : {}),
 	};
 	const selection: ModelSelection = Object.keys(config).length ? { id: route.model.id, config } : { id: route.model.id };
 	const routedInfo: IModelRoutedInfo = {
-		router: router.name,
-		...(router.displayName ? { routerLabel: router.displayName } : {}),
+		router: routerKey,
+		// A registered router's key is not its name, so its name is the label when it has no display name.
+		...(modelRouterLabel(router) !== routerKey ? { routerLabel: modelRouterLabel(router) } : {}),
 		chosenModel: route.model.id,
 		...(route.route.name ? { routeName: route.route.name } : {}),
 		...(!route.route.name && route.reference !== route.model.id ? { routeReference: route.reference } : {}),
@@ -474,9 +602,9 @@ function finalResponseText(turn: Turn): string {
 }
 
 /** The route an earlier turn ran on, when this router picked it and still has that route. */
-function routeOfTurn(turn: Turn, router: IModelRouter, routes: readonly IResolvedModelRoute[]): string | undefined {
+function routeOfTurn(turn: Turn, routerKey: string, routes: readonly IResolvedModelRoute[]): string | undefined {
 	const routed = readUsageInfoMeta(turn.usage).modelRouted;
-	if (routed?.router !== router.name) {
+	if (routed?.router !== routerKey) {
 		return undefined;
 	}
 	const route = currentRouteOf(routes, { model: routed.chosenModel, effort: routed.effort, ...(routed.routeName ? { routeName: routed.routeName } : {}), ...(routed.routeReference ? { routeReference: routed.routeReference } : {}) });

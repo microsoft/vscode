@@ -15,6 +15,9 @@ import { localize } from '../../../../nls.js';
 /** Toggles the side pane (editor area and auxiliary bar). Registered in `baseSessionLayoutController.ts`. */
 export const TOGGLE_SIDE_PANEL_COMMAND_ID = 'workbench.action.agentToggleSidePanel';
 
+/** Opens the session's Desktop tab. Registered in `sessionDesktop.contribution.ts`. */
+export const OPEN_SESSION_DESKTOP_COMMAND_ID = 'workbench.action.agentSessions.openDesktop';
+
 /** Unarchives a session. Registered in `sessionsViewActions.ts`. */
 export const UNARCHIVE_SESSION_COMMAND_ID = 'sessionsViewPane.unarchiveSession';
 
@@ -73,6 +76,8 @@ export {
 
 /** Closes a chat tab. Registered in `sessionsActions.ts`. */
 export const CLOSE_CHAT_COMMAND_ID = 'sessions.chatCompositeBar.closeChat';
+/** Closes the other chat tabs of a tab's strip. Registered in `sessionsActions.ts`. */
+export const CLOSE_OTHER_CHATS_COMMAND_ID = 'sessions.chatCompositeBar.closeOtherChats';
 export const CLOSE_SESSION_COMMAND_ID = 'sessions.chatCompositeBar.close';
 /** Closes a chat of the chat part of an editor window. Registered in `agentsChatPartActions.ts`. */
 export const AGENTS_CHAT_PART_CLOSE_CHAT_COMMAND_ID = 'workbench.action.agentsView.closeChat';
@@ -120,8 +125,12 @@ export const OPEN_REMOTES_EDITOR_COMMAND_ID = 'sessions.openRemotes';
 export function getManageRemoteEnvironmentsDescription(): string {
 	return localize('manageRemoteEnvironmentsDescription', "Add, connect, and manage remote environments");
 }
+/** Connects the remote behind an agent host sessions provider, given the provider's id. Resolves to whether it found that remote. */
+export const CONNECT_REMOTE_COMMAND_ID = 'sessions.connectRemote';
 /** Turns this computer's remote connections on or off from the Agents window. */
 export const TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID = 'sessions.tunnelHost.toggleSharingFromAgents';
+/** Asks to share this computer as a GitHub environment and resolves to whether it is shared afterwards. */
+export const SHARE_THIS_COMPUTER_COMMAND_ID = 'sessions.shareThisComputerAsGitHubEnvironment';
 
 export const FOCUS_NEW_SESSION_ENVIRONMENT_PICKER_COMMAND_ID = 'sessions.focusNewSessionEnvironmentPicker';
 

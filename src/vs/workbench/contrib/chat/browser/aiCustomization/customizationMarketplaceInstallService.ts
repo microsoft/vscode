@@ -5,6 +5,7 @@
 
 import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { equals } from '../../../../../base/common/arrays.js';
+import { Throttler } from '../../../../../base/common/async.js';
 import { CancellationError, getErrorMessage } from '../../../../../base/common/errors.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
@@ -35,7 +36,7 @@ import { parseMarketplaceReference, parseProviderMarketplaceReference } from '..
 import { IMarketplacePlugin, IMarketplaceReference, IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
 import { getConnectorRowPresentation } from './connectorPresentation.js';
 import { copilotConnectorsSourcePageUri, CopilotConnectorsError, ICopilotConnectorAccount, ICopilotConnectorsService, toCopilotConnectorMarketplaceEntry } from './copilotConnectorsService.js';
-import { getGitHubMcpRegistryIdentity, getGitHubMcpRegistryResourceIdentity } from './githubMcpRegistryIcons.js';
+import { getGitHubMcpRegistryIdentity, getGitHubMcpRegistryResourceIdentity } from '../../common/githubMcpRegistryIcons.js';
 import { getPluginCustomizationMarketplaceSourceIdFromIdentifier, getPluginMarketplaceIdentifier } from './pluginCustomizationMarketplaceProvider.js';
 import { CustomizationMarketplaceInstallationAssociationCache as CustomizationMarketplaceInstallationRecordStore, CustomizationMarketplaceInstallationAssociationTarget as CustomizationMarketplaceInstallationRecordTarget, getInstallationAssociationResourceKey as getInstallationRecordResourceKey, ICustomizationMarketplaceInstallationAssociation as ICustomizationMarketplaceInstallationRecord, removeLegacyCustomizationMarketplaceInstallationRecords, toAssociatedMarketplaceResource as toRecordedMarketplaceResource } from './customizationMarketplaceInstallationAssociation.js';
 
@@ -52,6 +53,7 @@ interface IPendingOperation {
 interface IInstallProviderBinding {
 	readonly provider: ICustomizationMarketplaceInstallProvider;
 	readonly session: URI;
+	readonly refresh: Throttler;
 	refreshVersion: number;
 }
 
@@ -153,43 +155,44 @@ export class CustomizationMarketplaceInstallService extends Disposable implement
 			}
 			return;
 		}
+		const store = new DisposableStore();
+		this.providerRequest.value = store;
 		const binding: IInstallProviderBinding = {
 			provider,
 			session,
+			refresh: store.add(new Throttler()),
 			refreshVersion: 0,
 		};
 		this.providerBinding = binding;
 		if (hadInstallations || providerChanged) {
 			this.emitChange();
 		}
-		const store = new DisposableStore();
-		this.providerRequest.value = store;
 		store.add(provider.onDidChange(() => void this.refreshProviderInstallations(binding)));
 		void this.refreshProviderInstallations(binding);
 	}
 
 	private async refreshProviderInstallations(binding: IInstallProviderBinding): Promise<void> {
-		const refreshVersion = ++binding.refreshVersion;
-		const store = new DisposableStore();
-		const cancellation = store.add(new CancellationTokenSource(this.lifetimeToken));
-		try {
-			const installations = await binding.provider.getInstallations(binding.session, cancellation.token);
-			if (binding !== this.providerBinding || refreshVersion !== binding.refreshVersion || cancellation.token.isCancellationRequested || this._store.isDisposed) {
-				return;
-			}
-			// Providers refresh on every customization change, so most refreshes return the same installations.
-			if (JSON.stringify(installations) === JSON.stringify(this.providerInstallations)) {
-				return;
-			}
-			this.providerInstallations = installations;
-			this.emitChange();
-		} catch (error) {
-			if (!cancellation.token.isCancellationRequested) {
-				this.logService.error('[CustomizationMarketplace] Unable to load provider-owned installations', error);
-			}
-		} finally {
-			store.dispose();
+		if (binding !== this.providerBinding || this._store.isDisposed) {
+			return;
 		}
+		const refreshVersion = ++binding.refreshVersion;
+		await binding.refresh.queue(async token => {
+			try {
+				const installations = await binding.provider.getInstallations(binding.session, token);
+				if (binding !== this.providerBinding || refreshVersion !== binding.refreshVersion || token.isCancellationRequested) {
+					return;
+				}
+				if (JSON.stringify(installations) === JSON.stringify(this.providerInstallations)) {
+					return;
+				}
+				this.providerInstallations = installations;
+				this.emitChange();
+			} catch (error) {
+				if (!token.isCancellationRequested) {
+					this.logService.error('[CustomizationMarketplace] Unable to load provider-owned installations', error);
+				}
+			}
+		});
 	}
 
 	private rememberResource(resource: ICustomizationMarketplaceResource): void {

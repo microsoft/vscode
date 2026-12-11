@@ -4,12 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as DOM from '../../../../../base/browser/dom.js';
-import { localize } from '../../../../../nls.js';
+import { localize, localize2 } from '../../../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry, IAccessibleViewImplementation } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
+import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ICustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { CustomizationMarketplaceConfiguration } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IPlatformCustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/platformCustomizationMarketplaceService.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -19,9 +22,12 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
+import { CHAT_CATEGORY } from '../actions/chatActions.js';
 import { CONTEXT_AI_CUSTOMIZATION_MANAGEMENT_EDITOR, CONTEXT_AI_CUSTOMIZATION_MANAGEMENT_SECTION } from './aiCustomizationManagement.js';
 import { AICustomizationManagementEditor } from './aiCustomizationManagementEditor.js';
 import { CopilotConnectorsService, ICopilotConnectorsService } from './copilotConnectorsService.js';
+import { CopilotConnectorSuggestionService, ICopilotConnectorSuggestionService } from './copilotConnectorSuggestionService.js';
+import { CopilotConnectorToolsContribution } from './copilotConnectorTools.js';
 import { CustomizationMarketplaceInstallService } from './customizationMarketplaceInstallService.js';
 import { removeLegacyCustomizationMarketplaceInstallationRecords } from './customizationMarketplaceInstallationAssociation.js';
 import { CustomizationMarketplaceWorkbenchService, PlatformCustomizationMarketplaceWorkbenchService } from './customizationMarketplaceWorkbenchService.js';
@@ -31,7 +37,31 @@ if (isWeb) {
 }
 registerSingleton(ICustomizationMarketplaceService, CustomizationMarketplaceWorkbenchService, InstantiationType.Delayed);
 registerSingleton(ICopilotConnectorsService, CopilotConnectorsService, InstantiationType.Delayed);
+registerSingleton(ICopilotConnectorSuggestionService, CopilotConnectorSuggestionService, InstantiationType.Delayed);
 registerSingleton(ICustomizationMarketplaceInstallService, CustomizationMarketplaceInstallService, InstantiationType.Delayed);
+
+registerWorkbenchContribution2(CopilotConnectorToolsContribution.ID, CopilotConnectorToolsContribution, WorkbenchPhase.BlockRestore);
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: 'workbench.action.chat.resetConnectorSuggestions',
+			title: localize2('chat.resetConnectorSuggestions', "Reset Connector Suggestions"),
+			category: CHAT_CATEGORY,
+			f1: true,
+			precondition: ContextKeyExpr.and(
+				ChatContextKeys.enabled,
+				ContextKeyExpr.equals(`config.${CustomizationMarketplaceConfiguration.CopilotConnectorsEnabled}`, true),
+				ContextKeyExpr.equals(`config.${CustomizationMarketplaceConfiguration.CopilotConnectorSuggestionsEnabled}`, true),
+			),
+		});
+	}
+
+	run(accessor: ServicesAccessor): void {
+		accessor.get(ICopilotConnectorSuggestionService).resetDeclined();
+		accessor.get(INotificationService).info(localize('chat.resetConnectorSuggestions.done', "Copilot can suggest connectors you chose not to be offered again."));
+	}
+});
 
 class CustomizationMarketplaceInstallationMigrationContribution implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.customizationMarketplaceInstallationMigration';

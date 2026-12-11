@@ -140,6 +140,14 @@
 		padding-top: 0;
 	}
 
+	.chat-question-carousel-message + :is(.chat-question-message, .chat-question-description, .chat-question-detailed-message, .chat-question-note, .chat-question-answers) {
+		margin: var(--vscode-spacing-size120) var(--vscode-spacing-size160) 0;
+		padding-top: var(--vscode-spacing-size120);
+		padding-right: 0;
+		padding-left: 0;
+		border-top: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+	}
+
 	/* some hackiness to get the focus looking right */
 	.chat-question-list-item:focus,
 	.chat-question-list:focus {
@@ -749,4 +757,16 @@
 /* lets the primary button's text label take the swap animation's transform */
 .interactive-session .chat-question-carousel-container .chat-question-submit-button-content {
 	display: inline-block;
+}
+
+.interactive-session .chat-question-carousel-container .chat-question-list-item.chat-question-list-item-suggested {
+	outline: 1px dashed var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.interactive-session .chat-question-carousel-container .chat-question-list-item .chat-question-suggested-marker {
+	color: var(--vscode-focusBorder);
+	margin-left: 4px;
+	font-size: 12px;
+	flex-shrink: 0;
 }

@@ -333,11 +333,13 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 				">` : ''}
 				<style nonce="${this.nonce}">
 					::highlight(find-highlight) {
-						background-color: var(--vscode-editor-findMatchBackground, ${findMatchHighlight});
+						background-color: var(--vscode-editor-findMatchHighlightBackground, ${findMatchHighlight});
+						color: var(--vscode-editor-findMatchHighlightForeground);
 					}
 
 					::highlight(current-find-highlight) {
-						background-color: var(--vscode-editor-findMatchHighlightBackground, ${currentHighlight});
+						background-color: var(--vscode-editor-findMatchBackground, ${currentHighlight});
+						color: var(--vscode-editor-findMatchForeground);
 					}
 
 					#container .cell_container {
@@ -482,10 +484,12 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 
 					.find-match {
 						background-color: var(--vscode-editor-findMatchHighlightBackground);
+						color: var(--vscode-editor-findMatchHighlightForeground);
 					}
 
 					.current-find-match {
 						background-color: var(--vscode-editor-findMatchBackground);
+						color: var(--vscode-editor-findMatchForeground);
 					}
 
 					#_defaultColorPalatte {
@@ -736,6 +740,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 				case 'did-scroll-wheel': {
 					this.notebookEditor.triggerScroll({
 						...data.payload,
+						view: getWindow(this.element),
 						preventDefault: () => { },
 						stopPropagation: () => { }
 					});

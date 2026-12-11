@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import '../../../../workbench/contrib/sessions/browser/sessionPorts/sessionPorts.contribution.js';
+import './sessionDesktop.contribution.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { MenuRegistry } from '../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
@@ -18,7 +19,8 @@ import { portsViewIcon } from '../../../../workbench/contrib/remote/browser/remo
 import { Menus, SessionActivityBarGroup } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { MainWindowSessionPortsService } from '../../../../workbench/contrib/sessions/browser/sessionPorts/sessionPortsService.js';
 import { SessionPortsView } from '../../../../workbench/contrib/sessions/browser/sessionPorts/sessionPortsView.js';
-import { ISessionPortsService, SESSION_PORTS_VIEW_ID, SessionPortsAvailable } from '../../../../workbench/contrib/sessions/common/sessionPorts.js';
+import { SESSION_PORTS_VIEW_ID, SessionPortsAvailable } from '../../../../workbench/contrib/sessions/common/sessionPorts.js';
+import { ISessionPortsService } from '../../../../workbench/services/sessions/common/sessionPorts.js';
 import { agentsPanelBackground } from '../../../../workbench/contrib/sessions/common/theme.js';
 import { CustomViewVisibleContext } from '../../../common/agentsWindowContextKeys.js';
 

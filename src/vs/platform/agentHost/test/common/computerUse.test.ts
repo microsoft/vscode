@@ -5,9 +5,9 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { COMPUTER_USE_ACTIVATION_META_KEY, COMPUTER_USE_ACTIVATION_REASON_MAX_LENGTH, COMPUTER_USE_SETUP_META_KEY, COMPUTER_USE_STATUS_KEY, isComputerUseRequest } from '../../common/computerUse.js';
+import { COMPUTER_USE_ACTIVATION_META_KEY, COMPUTER_USE_ACTIVATION_REASON_MAX_LENGTH, COMPUTER_USE_AVAILABILITY_KEY, COMPUTER_USE_SETUP_META_KEY, COMPUTER_USE_STATUS_KEY, isComputerUseRequest, isComputerUseTurnOnRequest } from '../../common/computerUse.js';
 import { ChatInputRequestPurpose, readChatInputRequestPurpose, withChatInputRequestPurpose } from '../../common/meta/agentChatInputRequestMeta.js';
-import { getComputerUseActivationAnswers, isComputerUseActivationAccepted, readComputerUseActivationCard, readComputerUseSetupCard, readComputerUseStatus, readComputerUseStatusFromRootState, withComputerUseActivationCard, withComputerUseSetupCard } from '../../common/meta/computerUse.js';
+import { getComputerUseActivationAnswers, isComputerUseActivationAccepted, readComputerUseActivationCard, readComputerUseAvailability, readComputerUseAvailabilityFromRootState, readComputerUseSetupCard, readComputerUseStatus, readComputerUseStatusFromRootState, withComputerUseActivationCard, withComputerUseSetupCard } from '../../common/meta/computerUse.js';
 import { ChatInputResponseKind, type ChatInputRequest, type RootState } from '../../common/state/sessionState.js';
 
 suite('Computer Use setup contract', () => {
@@ -102,6 +102,45 @@ suite('Computer Use setup contract', () => {
 			absent: undefined,
 			error: undefined,
 		});
+	});
+
+	test('reads availability defensively, only from schema version 1, and only from hosts that publish it', () => {
+		const rootState = (values: Record<string, unknown>) => ({ config: { schema: { type: 'object', properties: {} }, values } }) as unknown as RootState;
+		assert.deepStrictEqual({
+			states: ['off', 'on', 'blocked', 'notInstalled', 'unknown', 'OFF', 1, undefined].map(state => readComputerUseAvailability({ schemaVersion: 1, state })),
+			otherVersion: readComputerUseAvailability({ schemaVersion: 2, state: 'off' }),
+			noVersion: readComputerUseAvailability({ state: 'off' }),
+			notAnObject: readComputerUseAvailability('off'),
+			array: readComputerUseAvailability([{ schemaVersion: 1, state: 'off' }]),
+			published: readComputerUseAvailabilityFromRootState(rootState({ [COMPUTER_USE_AVAILABILITY_KEY]: { schemaVersion: 1, state: 'off' } })),
+			absent: readComputerUseAvailabilityFromRootState(rootState({})),
+			unsubscribed: readComputerUseAvailabilityFromRootState(undefined),
+			error: readComputerUseAvailabilityFromRootState(new Error('disconnected')),
+		}, {
+			states: ['off', 'on', 'blocked', 'notInstalled', undefined, undefined, undefined, undefined],
+			otherVersion: undefined,
+			noVersion: undefined,
+			notAnObject: undefined,
+			array: undefined,
+			published: 'off',
+			absent: undefined,
+			unsubscribed: undefined,
+			error: undefined,
+		});
+	});
+
+	test('accepts only well-formed turn-on requests', () => {
+		assert.deepStrictEqual([
+			{ nonce: 'n' },
+			{ nonce: 'n', extra: true },
+			{ nonce: '' },
+			{ nonce: 'x'.repeat(257) },
+			{ nonce: 1 },
+			{},
+			['n'],
+			'n',
+			undefined,
+		].map(isComputerUseTurnOnRequest), [true, true, false, false, false, false, false, false, false]);
 	});
 
 	test('marks a chat input request as a setup card, preserving other metadata across the wire', () => {

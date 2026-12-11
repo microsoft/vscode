@@ -30,6 +30,7 @@ import { ModelRouterSwitching } from '../../../../../platform/agentHost/common/m
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../platform/agentHost/common/agent.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
@@ -41,6 +42,7 @@ import { startCopilotChatWithPrompt } from '../agentSessions/copilotChatPrompt.j
 import { IChatWidgetService } from '../chat.js';
 import { getRouteSettingsLabel } from '../widget/input/modelPicker/modelPickerRouterDetails.js';
 import { ModelRouterForm } from './modelRouterForm.js';
+import type { ModelRouterOpenResult } from './modelRoutersEditorInput.js';
 import { IOpenedModelRouter, IModelRouterItem, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 
 const $ = DOM.$;
@@ -322,6 +324,8 @@ export class ModelRoutersWidget extends Disposable {
 	private readonly formPage: HTMLElement;
 	private readonly form = this._register(new MutableDisposable<DisposableStore>());
 	private openForm: ModelRouterForm | undefined;
+	/** The file of the router the form is changing. */
+	private formFile: URI | undefined;
 	private size: { readonly height: number; readonly width: number } | undefined;
 	private readonly routerRenderer: ModelRouterRenderer;
 	/** Counts the forms asked for, so that a router read for one that is no longer wanted is dropped. */
@@ -339,6 +343,7 @@ export class ModelRoutersWidget extends Disposable {
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
+		@IDialogService private readonly dialogService: IDialogService,
 	) {
 		super();
 		this.viewModel = this._register(instantiationService.createInstance(ModelRoutersViewModel));
@@ -466,6 +471,8 @@ export class ModelRoutersWidget extends Disposable {
 		const query = this.searchInput.value.trim();
 		const routers = this.viewModel.search(query);
 		const isEmpty = routers.length === 0;
+		// A tree that is hidden can't keep the keyboard focus, as when the last router it lists is deleted.
+		const hidesFocus = isEmpty && DOM.isAncestorOfActiveElement(this.treeContainer);
 		this.emptyState.style.display = isEmpty ? '' : 'none';
 		this.treeContainer.style.display = isEmpty ? 'none' : '';
 		if (isEmpty) {
@@ -481,7 +488,9 @@ export class ModelRoutersWidget extends Disposable {
 			collapsed: query ? ObjectTreeElementCollapseState.Expanded : ObjectTreeElementCollapseState.PreserveOrExpanded,
 			children: item.routes.map((_route, index) => ({ element: { type: 'route', item, index } })),
 		})));
-		if (focusedControl && !this.routerRenderer.focusControl(focusedControl)) {
+		if (hidesFocus) {
+			this.searchInput.focus();
+		} else if (focusedControl && !this.routerRenderer.focusControl(focusedControl)) {
 			this.tree.domFocus();
 		}
 		if (this.size) {
@@ -501,6 +510,7 @@ export class ModelRoutersWidget extends Disposable {
 		// The viewport still scrolls natively, by touch, by the paging keys and to reveal the focus; the stylesheet hides its native scrollbar.
 		viewport.style.overflowY = 'auto';
 		const form = this.openForm = store.add(this.instantiationService.createInstance(ModelRouterForm, viewport, this.viewModel, existing));
+		this.formFile = existing?.file;
 		// The scrollbar follows where the browser scrolled to. Measuring the form first would put back an offset that a shorter form no longer has.
 		const sync = () => {
 			const scrollTop = viewport.scrollTop;
@@ -525,6 +535,7 @@ export class ModelRoutersWidget extends Disposable {
 	private hideForm(): void {
 		this.formRequest++;
 		this.openForm = undefined;
+		this.formFile = undefined;
 		this.form.clear();
 		DOM.clearNode(this.formPage);
 		this.formPage.style.display = 'none';
@@ -533,7 +544,7 @@ export class ModelRoutersWidget extends Disposable {
 		this.searchInput.focus();
 	}
 
-	/** A router's menu: changing it here or in its file, then what the model router skill can do with it. A router without a file has none. */
+	/** A router's menu: changing it here or in its file, what the model router skill can do with it, then deleting it. A router without a file has none. */
 	private async showRouterMenu(item: IModelRouterItem, anchor: ReturnType<IContextMenuDelegate['getAnchor']>): Promise<void> {
 		if (!item.file) {
 			return;
@@ -548,20 +559,45 @@ export class ModelRoutersWidget extends Disposable {
 		}
 		const fileName = basename(item.file);
 		const action = (id: string, label: string, run: () => Promise<void>): Action => new Action(id, label, undefined, true, run);
-		const withSkill = [action('modelRouter.editWithAI', localize('modelRouters.editWithAI', "Edit with AI..."), () => this.runModelRouterSkill(localize({ key: 'modelRouters.editRequest', comment: ['{0} is a file name. The user finishes the sentence, so it ends with a comma and a space.'] }, "In {0}, ", fileName)))];
+		const withSkill = [action('modelRouter.editWithAI', localize('modelRouters.editWithAI', "Edit with AI..."), () => this.runModelRouterSkill(localize({ key: 'modelRouters.editRequest', comment: ['{0} is a file name. The user finishes the sentence, so it ends with a comma and a space.'] }, "In {0}, ", fileName), item))];
 		if (item.hasWarning) {
-			withSkill.push(action('modelRouter.fix', localize('modelRouters.fix', "Fix with AI"), () => this.runModelRouterSkill(localize({ key: 'modelRouters.fixRequest', comment: ['{0} is a file name'] }, "Fix {0}", fileName))));
+			withSkill.push(action('modelRouter.fix', localize('modelRouters.fix', "Fix with AI"), () => this.runModelRouterSkill(localize({ key: 'modelRouters.fixRequest', comment: ['{0} is a file name'] }, "Fix {0}", fileName), item)));
 		}
 		const open = [action('modelRouter.openFile', localize('modelRouters.openFile', "Open File"), () => this.openRouterFile(item))];
 		if (canEdit) {
 			open.unshift(action('modelRouter.edit', localize('modelRouters.edit', "Edit..."), () => this.editRouter(item)));
 		}
-		const actions = Separator.join(open, withSkill);
+		// A router whose file has errors can be deleted too.
+		const remove = this.viewModel.canEdit(item) ? [action('modelRouter.delete', localize('modelRouters.delete', "Delete"), () => this.deleteRouter(item))] : [];
+		const actions = Separator.join(open, withSkill, remove);
 		this.contextMenuService.showContextMenu({
 			getAnchor: () => anchor,
 			getActions: () => actions,
 			onHide: () => disposeIfDisposable(actions),
 		});
+	}
+
+	/** Deletes a router's file once the user agrees. The row goes once the agent has read its folder again. */
+	private async deleteRouter(item: IModelRouterItem): Promise<void> {
+		if (!item.file) {
+			return;
+		}
+		const { confirmed } = await this.dialogService.confirm({
+			message: localize('modelRouters.deleteConfirm', "Are you sure you want to delete '{0}'?", item.name),
+			detail: localize('modelRouters.deleteDetail', "This action cannot be undone."),
+			primaryButton: localize('modelRouters.deleteButton', "Delete"),
+			type: 'warning',
+		});
+		if (!confirmed) {
+			return;
+		}
+		try {
+			await this.viewModel.deleteRouter(item);
+			// The row goes only once the agent has read its folder again.
+			status(localize('modelRouters.deleted', "Deleted {0}", item.name));
+		} catch (error) {
+			this.notificationService.error(localize('modelRouters.deleteFailed', "{0} could not be deleted. {1}", item.name, getErrorMessage(error)));
+		}
 	}
 
 	/** The row follows once the agent has read the file again. When the file cannot be written, the row goes back to what the file says. */
@@ -574,36 +610,52 @@ export class ModelRoutersWidget extends Disposable {
 		}
 	}
 
-	/** Starts a chat with the model router skill, followed by `request` when there is one. */
-	private async runModelRouterSkill(request: string): Promise<void> {
+	/**
+	 * Starts a chat with the model router skill, followed by `request` when there is one. A chat about a router
+	 * starts on the model that router falls back to, not on the router it is about.
+	 */
+	private async runModelRouterSkill(request: string, item?: IModelRouterItem): Promise<void> {
 		if (await this.host.beforeNavigate()) {
 			// The routers are this window's own Copilot agent's, whichever agent the session that is showing has.
-			await startCopilotChatWithPrompt(`/${ModelRouterSkillName} ${request}`, !!this.environmentService.isSessionsWindow, this.commandService, this.chatWidgetService, COPILOT_CLI_AGENT_PROVIDER_ID);
+			await startCopilotChatWithPrompt(`/${ModelRouterSkillName} ${request}`, !!this.environmentService.isSessionsWindow, this.commandService, this.chatWidgetService, COPILOT_CLI_AGENT_PROVIDER_ID, item && this.viewModel.getTuningModel(item));
 		}
 	}
 
 	/**
-	 * Opens the router that `file` defines, as Enter on its row does. A form that is showing stays, as it can hold what
-	 * the user typed, and so do the routers when none of them is that file's.
+	 * Opens the router that `file` defines, as Enter on its row does, and says what came of it. A form that is
+	 * showing stays, as it can hold what the user typed, and so do the routers when none of them is that file's.
 	 */
-	async openRouterOfFile(file: URI): Promise<void> {
-		const item = this.form.value ? undefined : this.viewModel.routers.find(router => isEqual(router.file, file));
-		if (item) {
-			await this.openRouter(item);
+	async openRouterOfFile(file: URI): Promise<ModelRouterOpenResult> {
+		if (this.form.value) {
+			return isEqual(this.formFile, file) ? { kind: 'form' } : this.blockedByForm();
 		}
+		const item = this.viewModel.routers.find(router => isEqual(router.file, file));
+		return item ? this.openRouter(item) : this.blocked(localize('modelRouters.notListed', "{0} is not one of the model routers listed here.", basename(file)));
+	}
+
+	private blockedByForm(): ModelRouterOpenResult {
+		return this.blocked(localize('modelRouters.formOpen', "Save or cancel the model router that is open first."));
+	}
+
+	private blocked(reason: string): ModelRouterOpenResult {
+		this.notificationService.info(reason);
+		return { kind: 'blocked', reason };
 	}
 
 	/** What Enter and a double click do: the router opens in the form, or as its file when the form cannot change it. */
-	private async openRouter(item: IModelRouterItem): Promise<void> {
+	private async openRouter(item: IModelRouterItem): Promise<ModelRouterOpenResult> {
 		if (!this.viewModel.canEdit(item)) {
-			return this.openRouterFile(item);
+			await this.openRouterFile(item);
+			return { kind: 'file' };
 		}
 		const error = await this.readForForm(item);
 		// A router the agent warns about can have a file that does not read as one, which is opened to be put right.
 		if (error !== undefined && item.hasWarning) {
-			return this.openRouterFile(item);
+			await this.openRouterFile(item);
+			return { kind: 'file' };
 		}
 		this.showEditError(item, error);
+		return error === undefined ? { kind: 'form' } : { kind: 'blocked', reason: error };
 	}
 
 	private async editRouter(item: IModelRouterItem): Promise<void> {

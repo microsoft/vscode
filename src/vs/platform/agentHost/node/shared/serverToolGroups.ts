@@ -9,8 +9,11 @@ import type { IServerToolDisplay, IServerToolDisplayResult, IServerToolDisplaySo
 import { createAgentMergeServerToolGroup, type IAgentMergeToolAccessor } from './agentMergeServerTools.js';
 import { createArtifactIntegrationServerToolGroup, type IArtifactIntegrationToolAccessor } from './artifactIntegrationServerTools.js';
 import { createArtifactServerToolGroup, type IArtifactServerToolAccessor } from './artifactServerTools.js';
+import { createHandoffServerToolGroup, type IHandoffToolAccessor } from './handoffServerTools.js';
 import { createSessionIsolationToolGroup, type ISessionIsolationToolAccessor } from './sessionIsolationTools.js';
 import { createSessionMoveToolGroup, moveSessionToolDisplay } from './sessionMoveTools.js';
+import { createPullRequestCheckoutToolGroup, type IPullRequestCheckoutToolAccessor } from './sessionPullRequestTools.js';
+import { createWorkPresentationServerToolGroup, type IWorkPresentationToolAccessor } from './workPresentationServerTools.js';
 
 /**
  * Builds the server-tool groups contributed to every agent host session, in
@@ -30,7 +33,7 @@ import { createSessionMoveToolGroup, moveSessionToolDisplay } from './sessionMov
  * runs only with both `sessionAccessor` and `areAgentOrchestrationLimitsEnabled`,
  * as the host provides them, and is otherwise left out.
  */
-export function buildServerToolGroups(sessionAccessor?: ISessionServerToolAccessor, agentMergeAccessor?: IAgentMergeToolAccessor, artifactAccessor?: IArtifactServerToolAccessor, areAgentOrchestrationLimitsEnabled?: () => boolean, isolationAccessor?: ISessionIsolationToolAccessor, artifactIntegrationAccessor?: IArtifactIntegrationToolAccessor): readonly IServerToolGroup[] {
+export function buildServerToolGroups(sessionAccessor?: ISessionServerToolAccessor, agentMergeAccessor?: IAgentMergeToolAccessor, artifactAccessor?: IArtifactServerToolAccessor, areAgentOrchestrationLimitsEnabled?: () => boolean, isolationAccessor?: ISessionIsolationToolAccessor, artifactIntegrationAccessor?: IArtifactIntegrationToolAccessor, workPresentationAccessor?: IWorkPresentationToolAccessor, pullRequestCheckoutAccessor?: IPullRequestCheckoutToolAccessor, handoffAccessor?: IHandoffToolAccessor): readonly IServerToolGroup[] {
 	return [
 		feedbackServerToolGroup,
 		createSessionServerToolGroup(sessionAccessor, areAgentOrchestrationLimitsEnabled),
@@ -38,6 +41,9 @@ export function buildServerToolGroups(sessionAccessor?: ISessionServerToolAccess
 		createArtifactServerToolGroup(artifactAccessor),
 		createArtifactIntegrationServerToolGroup(artifactIntegrationAccessor),
 		createSessionIsolationToolGroup(isolationAccessor),
+		createWorkPresentationServerToolGroup(workPresentationAccessor),
+		createPullRequestCheckoutToolGroup(pullRequestCheckoutAccessor),
+		createHandoffServerToolGroup(handoffAccessor),
 		// Only where it can run, which takes the host's limits too: the pure display path below displays it through `moveSessionToolDisplay`.
 		...(sessionAccessor && areAgentOrchestrationLimitsEnabled ? [createSessionMoveToolGroup(sessionAccessor, areAgentOrchestrationLimitsEnabled)] : []),
 	];
@@ -48,6 +54,12 @@ export function buildServerToolGroups(sessionAccessor?: ISessionServerToolAccess
  * session accessor since display never invokes `execute`.
  */
 const serverToolGroupsForDisplay: readonly IServerToolDisplaySource[] = [...buildServerToolGroups(), moveSessionToolDisplay];
+
+/** Every server tool name, current and legacy, whether or not its tool is currently enabled. */
+export const SERVER_TOOL_NAMES: readonly string[] = serverToolGroupsForDisplay.flatMap(group => [
+	...group.definitions.map(definition => definition.name),
+	...(group.legacyToolNames?.keys() ?? []),
+]);
 
 /**
  * Whether {@link toolName} (a tool name as seen on a tool call) refers to the
