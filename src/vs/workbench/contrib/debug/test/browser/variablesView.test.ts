@@ -17,6 +17,7 @@ import { workbenchInstantiationService } from '../../../../test/browser/workbenc
 import { DebugExpressionRenderer } from '../../browser/debugExpressionRenderer.js';
 import { VariablesRenderer } from '../../browser/variablesView.js';
 import { IDebugService, IViewModel } from '../../common/debug.js';
+import { canSetVariableValue } from '../../common/debugContext.js';
 import { Scope, StackFrame, Thread, Variable } from '../../common/debugModel.js';
 import { MockDebugService, MockSession } from '../common/mockDebug.js';
 
@@ -110,5 +111,21 @@ suite('Debug - Variable Debug View', () => {
 		instantiationService.stub(IConfigurationService, configurationService);
 		variablesRenderer = instantiationService.createInstance(VariablesRenderer, expressionRenderer);
 		assertVariable(disposables, variablesRenderer, false);
+	});
+
+	test('canSetVariableValue matches the Set Value menu enablement', () => {
+		const session = new MockSession();
+		const stackFrame = new StackFrame(new Thread(session, 'mockthread', 1), 1, null!, 'app.js', 'normal', { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, 0, true);
+		const scope = new Scope(stackFrame, 1, 'local', 1, false, 10, 10);
+		const variable = (evaluateName: string | undefined, presentationHint?: DebugProtocol.VariablePresentationHint) => new Variable(session, 1, scope, 0, 'foo', evaluateName, '1', 0, 0, undefined, presentationHint);
+		const evaluate = () => [variable('foo'), variable(undefined), variable('foo', { attributes: ['readOnly'] }), variable('foo', { lazy: true })].map(canSetVariableValue);
+
+		session.capabilities = { supportsSetExpression: true };
+		const setExpression = evaluate();
+		session.capabilities = { supportsSetVariable: true };
+		assert.deepStrictEqual({ setExpression, setVariable: evaluate() }, {
+			setExpression: [true, false, false, false],
+			setVariable: [true, true, false, false],
+		});
 	});
 });

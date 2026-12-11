@@ -36,7 +36,8 @@ import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { IExtensionsWorkbenchService } from '../../extensions/common/extensions.js';
 import { TEXT_FILE_EDITOR_ID } from '../../files/common/files.js';
-import { CONTEXT_BREAKPOINT_INPUT_FOCUSED, CONTEXT_BREAKPOINTS_FOCUSED, CONTEXT_DEBUG_STATE, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_DISASSEMBLY_VIEW_FOCUS, CONTEXT_EXPRESSION_SELECTED, CONTEXT_FOCUSED_SESSION_IS_ATTACH, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, CONTEXT_IN_DEBUG_MODE, CONTEXT_IN_DEBUG_REPL, CONTEXT_JUMP_TO_CURSOR_SUPPORTED, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, CONTEXT_VARIABLES_FOCUSED, CONTEXT_WATCH_EXPRESSIONS_FOCUSED, DataBreakpointSetType, EDITOR_CONTRIBUTION_ID, getStateLabel, IConfig, IDataBreakpointInfoResponse, IDebugConfiguration, IDebugEditorContribution, IDebugService, IDebugSession, IEnablement, IExceptionBreakpoint, isFrameDeemphasized, IStackFrame, IThread, REPL_VIEW_ID, State, VIEWLET_ID } from '../common/debug.js';
+import { CONTEXT_BREAKPOINT_INPUT_FOCUSED, CONTEXT_BREAKPOINTS_FOCUSED, CONTEXT_DEBUG_STATE, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_DISASSEMBLY_VIEW_FOCUS, CONTEXT_EXPRESSION_SELECTED, CONTEXT_FOCUSED_SESSION_IS_ATTACH, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, CONTEXT_IN_DEBUG_MODE, CONTEXT_IN_DEBUG_REPL, CONTEXT_JUMP_TO_CURSOR_SUPPORTED, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, CONTEXT_WATCH_EXPRESSIONS_FOCUSED, DataBreakpointSetType, EDITOR_CONTRIBUTION_ID, getStateLabel, IConfig, IDataBreakpointInfoResponse, IDebugConfiguration, IDebugEditorContribution, IDebugService, IDebugSession, IEnablement, IExceptionBreakpoint, isFrameDeemphasized, IStackFrame, IThread, REPL_VIEW_ID, State, VIEWLET_ID } from '../common/debug.js';
+import { canSetVariableValue } from '../common/debugContext.js';
 import { Breakpoint, DataBreakpoint, Expression, FunctionBreakpoint, Thread, Variable } from '../common/debugModel.js';
 import { saveAllBeforeDebugStart, resolveChildSession } from '../common/debugUtils.js';
 import { showLoadedScriptMenu } from '../common/loadedScriptsPicker.js';
@@ -843,7 +844,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 			const focused = listService.lastFocusedList;
 			if (focused) {
 				const elements = focused.getFocus();
-				if (Array.isArray(elements) && elements[0] instanceof Expression) {
+				if (Array.isArray(elements)) {
 					expression = elements[0];
 				}
 			}
@@ -851,6 +852,8 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 
 		if (expression instanceof Expression) {
 			debugService.getViewModel().setSelectedExpression(expression, false);
+		} else if (canSetVariableValue(expression)) {
+			debugService.getViewModel().setSelectedExpression(expression, true);
 		}
 	}
 });
@@ -861,26 +864,6 @@ CommandsRegistry.registerCommand({
 		const debugService = accessor.get(IDebugService);
 		if (expression instanceof Expression || expression instanceof Variable) {
 			debugService.getViewModel().setSelectedExpression(expression, true);
-		}
-	}
-});
-
-KeybindingsRegistry.registerCommandAndKeybindingRule({
-	id: 'debug.setVariable',
-	weight: KeybindingWeight.WorkbenchContrib + 5,
-	when: CONTEXT_VARIABLES_FOCUSED,
-	primary: KeyCode.F2,
-	mac: { primary: KeyCode.Enter },
-	handler: (accessor) => {
-		const listService = accessor.get(IListService);
-		const debugService = accessor.get(IDebugService);
-		const focused = listService.lastFocusedList;
-
-		if (focused) {
-			const elements = focused.getFocus();
-			if (Array.isArray(elements) && elements[0] instanceof Variable) {
-				debugService.getViewModel().setSelectedExpression(elements[0], false);
-			}
 		}
 	}
 });
