@@ -7,6 +7,7 @@ import { Schemas } from '../../../../base/common/network.js';
 import { EditorActivation } from '../../../../platform/editor/common/editor.js';
 import { EditorInputCapabilities, EditorsOrder, isEditorInputWithDiffResources, isResourceMergeEditorInput, isSideBySideEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
+import { IEditorGroupView, IInternalEditorOpenOptions } from '../../../browser/parts/editor/editor.js';
 import { GroupsOrder, IEditorGroup, IEditorPart } from '../../../services/editor/common/editorGroupsService.js';
 
 /**
@@ -57,18 +58,20 @@ export function captureEditorPlacement(part: IEditorPart): IEditorPlacement {
  * A sticky editor stays sticky. Resolves once each group shows its active editor, also one that a group shows as another editor
  * moved out of it, so that what changes as an editor shows, such as the editor area showing again, has happened.
  * @param canActivateGroup whether the group that was active can become the active group again once the editors show, which brings
- * the window of the part to the front.
+ * the window of the part to the front. Opening, moving and copying the editors does not bring it to the front, as the focus can move
+ * to another window or another application while they open.
  */
 export async function restoreEditorPlacement(part: IEditorPart, placement: IEditorPlacement, canActivateGroup: () => boolean = () => true): Promise<void> {
-	const groups = part.getGroups(GroupsOrder.GRID_APPEARANCE);
+	// The groups of an editor part are its group views, which take the options of the editor part, such as to keep the window order
+	const groups = part.getGroups(GroupsOrder.GRID_APPEARANCE) as IEditorGroupView[];
 	if (groups.length !== placement.groups.length) {
 		return;
 	}
 
-	const placedGroups = new Map<string, Set<IEditorGroup>>();
+	const placedGroups = new Map<string, Set<IEditorGroupView>>();
 	placement.groups.forEach(({ editors }, index) => {
 		for (const key of editors) {
-			const placed = placedGroups.get(key) ?? new Set<IEditorGroup>();
+			const placed = placedGroups.get(key) ?? new Set<IEditorGroupView>();
 			placed.add(groups[index]);
 			placedGroups.set(key, placed);
 		}
@@ -94,22 +97,25 @@ export async function restoreEditorPlacement(part: IEditorPart, placement: IEdit
 		const key = activeEditor !== undefined ? editors[activeEditor] : undefined;
 		const editor = (key !== undefined ? findEditor(group, key) : undefined) ?? group.activeEditor;
 		if (editor) {
-			await group.openEditor(editor, { preserveFocus: true, activation: EditorActivation.PRESERVE });
+			await group.openEditor(editor, { preserveFocus: true, activation: EditorActivation.PRESERVE }, KEEP_WINDOW_ORDER);
 		}
 	}));
 
 	// A group can close while the editors open
-	const activeGroup: IEditorGroup | undefined = groups[placement.activeGroup];
+	const activeGroup: IEditorGroupView | undefined = groups[placement.activeGroup];
 	if (activeGroup && part.getGroup(activeGroup.id) === activeGroup && activeGroup !== part.activeGroup && canActivateGroup()) {
 		part.activateGroup(activeGroup);
 	}
 }
 
+/** Opens an editor without bringing the window of its group to the front. */
+const KEEP_WINDOW_ORDER: IInternalEditorOpenOptions = { preserveWindowOrder: true };
+
 /**
  * Moves the editor with the given key into a group, from a group that it was not in, or else copies it, so that it stays in
  * the groups that it was in.
  */
-function placeEditor(key: string, target: IEditorGroup, insertIndex: number, groups: readonly IEditorGroup[], placedGroups: ReadonlySet<IEditorGroup>): void {
+function placeEditor(key: string, target: IEditorGroupView, insertIndex: number, groups: readonly IEditorGroupView[], placedGroups: ReadonlySet<IEditorGroupView>): void {
 	const sources = groups.filter(group => group !== target).flatMap(group => {
 		const editor = findEditor(group, key);
 		return editor ? [{ group, editor }] : [];
@@ -130,9 +136,9 @@ function placeEditor(key: string, target: IEditorGroup, insertIndex: number, gro
 		activation: EditorActivation.PRESERVE,
 	};
 	if (moveSource) {
-		moveSource.group.moveEditor(moveSource.editor, target, options);
+		moveSource.group.moveEditor(moveSource.editor, target, options, KEEP_WINDOW_ORDER);
 	} else {
-		source.group.copyEditor(source.editor, target, options);
+		source.group.copyEditor(source.editor, target, options, KEEP_WINDOW_ORDER);
 	}
 }
 

@@ -16,7 +16,8 @@ import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { EditorExtensions, EditorInputCapabilities, EditorsOrder, IEditorFactoryRegistry, IEditorInputWithDiffResources, IResourceMergeEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { EditorGroupLayout, GroupOrientation, GroupsOrder, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
-import { createEditorParts, registerTestEditor, TestFileEditorInput, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
+import { createEditorParts, registerTestEditor, TestFileEditorInput, TestHostService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { captureEditorPlacement, restoreEditorPlacement } from '../../browser/editorPlacement.js';
 
 suite('Named layouts: editor placement', () => {
@@ -64,18 +65,29 @@ suite('Named layouts: editor placement', () => {
 		override resolve(): Promise<null> { return this.opening?.p ?? Promise.resolve(null); }
 	}
 
-	/** Creates the main editor part of a window, which records the errors that it shows, such as when an editor refuses to move. */
-	async function createPart(disposables: DisposableStore): Promise<{ part: IEditorPart; errors: string[] }> {
+	/** A host that counts how often a window is brought to the front. */
+	class WindowOrderRecordingHostService extends TestHostService {
+		windowsBroughtToFront = 0;
+		override async moveTop(): Promise<void> { this.windowsBroughtToFront++; }
+	}
+
+	/**
+	 * Creates the main editor part of a window, which records the errors that it shows, such as when an editor refuses to move, and
+	 * how often it brings its window to the front.
+	 */
+	async function createPart(disposables: DisposableStore): Promise<{ part: IEditorPart; errors: string[]; hostService: WindowOrderRecordingHostService }> {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		const errors: string[] = [];
 		instantiationService.stub(IDialogService, new class extends mock<IDialogService>() {
 			override async error(message: string): Promise<void> { errors.push(message); }
 		}());
+		const hostService = new WindowOrderRecordingHostService();
+		instantiationService.stub(IHostService, hostService);
 		disposables.add(registerTestEditor('namedLayoutsEditorPlacementEditor', [new SyncDescriptor(TestFileEditorInput), new SyncDescriptor(PreviewEditorInput), new SyncDescriptor(ComparisonEditorInput), new SyncDescriptor(MergeEditorLikeInput)], TYPE_ID));
 		instantiationService.invokeFunction(accessor => Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).start(accessor));
 		const parts = await createEditorParts(instantiationService, disposables);
 		instantiationService.stub(IEditorGroupsService, parts);
-		return { part: parts.testMainPart, errors };
+		return { part: parts.testMainPart, errors, hostService };
 	}
 
 	/** Creates the editors, each on the resource of its name, as the window restores them: new instances that show the same. */
@@ -278,6 +290,35 @@ suite('Named layouts: editor placement', () => {
 			whenRestored: ['a', 'b'],
 			later: [],
 			groups: [['a'], ['b']],
+		});
+	});
+
+	test('restoring does not bring the window to the front, as the focus can be in another window or application: neither by moving or copying an editor into an empty group, nor by showing the editor that was active', async () => {
+		const disposables = store.add(new DisposableStore());
+		const { part, hostService } = await createPart(disposables);
+		part.applyLayout(threeGroups);
+		const [first, second, third] = part.getGroups(GroupsOrder.GRID_APPEARANCE);
+		const editors = createEditors(disposables, 'a', 'b', 'c', 'shared');
+		await first.openEditor(editors.a, { pinned: true });
+		await first.openEditor(editors.b, { pinned: true });
+		await first.openEditor(editors.shared, { pinned: true });
+		await first.openEditor(editors.a);
+		await second.openEditor(editors.c, { pinned: true });
+		await third.openEditor(editors.shared, { pinned: true });
+		const placement = captureEditorPlacement(part);
+
+		// Merging leaves the groups that the layout adds again empty, and the first group shows another editor than it did
+		part.applyLayout(singleGroup);
+		await part.activeGroup.openEditor(editors.b);
+		part.applyLayout(threeGroups);
+		hostService.windowsBroughtToFront = 0;
+		await restoreEditorPlacement(part, placement, () => false);
+
+		assert.deepStrictEqual({ ...getPlacement(part), windowsBroughtToFront: hostService.windowsBroughtToFront }, {
+			groups: [['a', 'b', 'shared'], ['c'], ['shared']],
+			activeEditors: ['a', 'c', 'shared'],
+			activeGroup: 0,
+			windowsBroughtToFront: 0,
 		});
 	});
 });
