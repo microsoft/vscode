@@ -122,8 +122,14 @@ export interface IModelRouterPicker {
 
 /** Below this a first-turn pick is treated as "no route fits", and the chat starts on the router's first model. */
 const MIN_PICK_CONFIDENCE = 0.4;
-/** Follow-ups that only tell the agent to carry on; they keep the chat's model without a routing call. */
-const CONTINUATION = /^\s*(ok(ay)?|yes|yep|sure|continue|proceed|next|go ahead|do it|go on|thanks?( you)?)[.!]?\s*$/i;
+const ACKNOWLEDGEMENT = 'ok(?:ay)?|yes|yep|sure|cool|thanks?(?: you)?';
+const NUDGE = 'continue|proceed|next|go ahead|go on|keep going|carry on|do it|do that|try now|try again|retry|confirm(?:ed)?';
+/**
+ * Follow-ups that only tell the agent to carry on, such as "ok", "try again" or "ok, keep going";
+ * they keep the chat's model without a routing call. They say nothing about the work, so a
+ * decision on them can only guess, and a guess moved chats to a route for small chores.
+ */
+const CONTINUATION = new RegExp(`^\\s*(?:(?:${ACKNOWLEDGEMENT})(?:[\\s,.!]+(?:${NUDGE}))?|${NUDGE})(?:[\\s,]+please)?[.!]?\\s*$`, 'i');
 /** How many earlier turns a follow-up decision sees. */
 const RECENT_TURNS = 4;
 
