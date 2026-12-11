@@ -218,7 +218,7 @@ import { ChatQuestionCarouselData } from '../../../common/model/chatProgressType
 import { ChatPlanReviewData } from '../../../common/model/chatProgressTypes/chatPlanReviewData.js';
 import { ChatElicitationRequestPart } from '../../../common/model/chatProgressTypes/chatElicitationRequestPart.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
-import { ChatModel, ChatResponseModel, IntendedModelSlot, Response, reviveSerializableInputState, type ChatRequestModel, type IChatModel, type IChatModelInputState, type IChatPendingRequest, type IChatRequestModeInfo, type IChatRequestModel, type IChatResponseModel, type IInputModel } from '../../../common/model/chatModel.js';
+import { ChatInputStateOrigin, ChatModel, ChatResponseModel, IntendedModelSlot, Response, reviveSerializableInputState, type ChatRequestModel, type IChatModel, type IChatModelInputState, type IChatPendingRequest, type IChatRequestModeInfo, type IChatRequestModel, type IChatResponseModel, type IInputModel } from '../../../common/model/chatModel.js';
 import { ModelSelectionReason } from '../../../common/modelSelection.js';
 import { convertBufferToScreenshotVariable } from '../../../browser/attachments/chatScreenshotContext.js';
 import { AgentHostCompletionReferenceKind, ChatPasteAttachmentMetadata, createChatReferenceVariableEntry, isChatReferenceVariableEntry, MAX_INLINE_TEST_RESULT_OUTPUT_CHARS, toAgentHostCompletionVariableEntry, type IDebugSessionVariableEntry, type IChatRequestVariableEntry, type ITestResultVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
@@ -5412,17 +5412,44 @@ suite('AgentHostChatContribution', () => {
 			disposables.add(await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None));
 			agentHostService.dispatchedActions.length = 0;
 
+			let availableModels = [peer, handoff];
+			const intent = new IntendedModelSlot();
+			intent.setIntendedModel({ modelId: original.identifier, model: original, reason: ModelSelectionReason.UserSelection });
+			const controller = disposables.add(new ChatInputModelSelectionController({
+				getCurrentSessionType: () => 'agent-host-copilot',
+				getModels: () => availableModels,
+				getAllModels: () => availableModels,
+				getConfiguredModelValue: () => undefined,
+				isEmpty: () => false,
+				isModelSupportedHere: () => true,
+				getDeclaredDefaultModel: () => peer,
+				getBoundConversationKey: () => sessionResource.toString(),
+				getIntentHolder: () => intent,
+				applyModel: () => { },
+			}));
+			controller.initialize(undefined);
+			disposables.add(autorun(reader => {
+				const state = inputState.read(reader);
+				if (state?.selectedModel && state.selectedModel.identifier !== original.identifier) {
+					const isRemoteModel = state.origin === ChatInputStateOrigin.Remote || state.origin === ChatInputStateOrigin.RemoteModel;
+					controller.syncFromConversationState(state.selectedModel, state.modelConfiguration, 'agent-host-copilot', sessionResource.toString(), isRemoteModel);
+				}
+			}));
 			const model = { id: handoff.metadata.id, config: { reasoningEffort: 'high' } };
 			inputModel.setState({ inputText: 'still typing' });
 			fireRemoteDraft(agentHostService, backendSession, { ...draft, model: { id: peer.metadata.id } });
 			fireRemoteDraft(agentHostService, backendSession, { ...draft, model });
 			await timeout(500);
+			availableModels = models;
+			controller.reconcileModelListChange(availableModels);
 
 			assert.deepStrictEqual({
 				input: { text: inputState.get()?.inputText, model: inputState.get()?.selectedModel?.identifier, config: inputState.get()?.modelConfiguration },
+				picker: controller.currentModel.get()?.identifier,
 				published: agentHostService.dispatchedActions.flatMap(entry => entry.action.type === ActionType.ChatDraftChanged ? [entry.action.draft] : []),
 			}, {
 				input: { text: 'still typing', model: handoff.identifier, config: model.config },
+				picker: handoff.identifier,
 				published: [{ text: 'still typing', origin: { kind: MessageKind.User }, model }],
 			});
 		}));

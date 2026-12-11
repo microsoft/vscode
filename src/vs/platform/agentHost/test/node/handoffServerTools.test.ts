@@ -13,7 +13,7 @@ import type { IAgentHostCredentialSource } from '../../common/agentHostCredentia
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { HandoffServerToolName } from '../../common/serverToolNames.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { buildDefaultChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, CustomizationType, MessageKind, PendingMessageKind, PolicyState, SessionStatus, type Message } from '../../common/state/sessionState.js';
+import { buildDefaultChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, CustomizationType, MessageKind, PendingMessageKind, PolicyState, SessionStatus, type AgentCustomization, type Message } from '../../common/state/sessionState.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { setChatDraftAgent } from '../../node/chatContributions/chatDraft/chatDraftAgent.js';
 import { AgentServerToolHost } from '../../node/shared/agentServerToolHost.js';
@@ -30,7 +30,7 @@ suite('Handoff tool', () => {
 	const plannerUri = 'file:///agents/planner.agent.md';
 	const implementerUri = 'file:///agents/implementer.agent.md';
 
-	function createStateManager() {
+	function createStateManager(implementer: Partial<AgentCustomization> = {}) {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		stateManager.createSession({
 			resource: session, provider: 'copilotcli', title: 'Plan', status: SessionStatus.Idle,
@@ -41,23 +41,26 @@ suite('Handoff tool', () => {
 		stateManager.dispatchServerAction(session, {
 			type: ActionType.SessionCustomizationsChanged, customizations: [{
 				type: CustomizationType.Plugin, id: 'file:///agents', uri: 'file:///agents', name: 'Agents',
-				children: [agent('Planner', plannerUri), agent('Implementer', implementerUri), agent('Hidden', 'file:///agents/hidden.agent.md', false)],
+				children: [agent('Planner', plannerUri), { ...agent('Implementer', implementerUri), ...implementer }, agent('Hidden', 'file:///agents/hidden.agent.md', false)],
 			}],
 		});
 		return stateManager;
 	}
 
-	function createHarness({ isEnabled = () => true, canAskUser = true, answer, cancelAfterAnswer = false, persistDraft, credentials, getModels = async () => [] }: {
+	function createHarness({ isEnabled = () => true, canAskUser = true, answer, cancelAfterAnswer = false, persistDraft, credentials, activeModel, implementer, getModels = async () => [] }: {
 		readonly isEnabled?: () => boolean;
 		readonly canAskUser?: boolean;
 		readonly answer?: string;
 		readonly cancelAfterAnswer?: boolean;
 		readonly persistDraft?: (draft: Message | undefined) => Promise<void>;
 		readonly credentials?: IAgentHostCredentialSource;
+		readonly activeModel?: Message['model'];
+		readonly implementer?: Partial<AgentCustomization>;
 		readonly getModels?: IHandoffToolAccessor['getModels'];
 	} = {}) {
-		const stateManager = createStateManager();
-		stateManager.dispatchServerAction(chat, chatTurnStarted('turn-1', 'Plan the feature'));
+		const stateManager = createStateManager(implementer);
+		const turn = chatTurnStarted('turn-1', 'Plan the feature');
+		stateManager.dispatchServerAction(chat, activeModel ? { ...turn, message: { ...turn.message, model: activeModel } } : turn);
 		const questions: { readonly title: string | undefined; readonly message: string | undefined; readonly options: readonly string[] }[] = [];
 		disposables.add(stateManager.onDidEmitEnvelope(({ channel, action }) => {
 			if (action.type !== ActionType.ChatInputRequested) {
@@ -217,12 +220,20 @@ suite('Handoff tool', () => {
 			let requestedCatalog = false;
 			const { stateManager, run } = createHarness({
 				answer: '0',
+				activeModel: { id: otherModel.id },
 				getModels: async () => {
 					requestedCatalog = true;
 					return [model];
 				},
 			});
 			stateManager.dispatchServerAction(chat, { type: ActionType.ChatDraftChanged, draft: { text: '', origin: { kind: MessageKind.User }, model: selection } });
+			const earlierModel = { id: 'queued-model' };
+			stateManager.dispatchServerAction(chat, {
+				type: ActionType.ChatPendingMessageSet,
+				kind: PendingMessageKind.Queued,
+				id: 'earlier',
+				message: { text: 'Already queued', origin: { kind: MessageKind.User }, model: earlierModel },
+			});
 			await run({ handoffs: [{ ...handoffs.handoffs[0], model: requestedModel }] });
 			const state = stateManager.getChatState(chat);
 			assert.deepStrictEqual({
@@ -232,9 +243,37 @@ suite('Handoff tool', () => {
 			}, {
 				requestedCatalog: requestedModel !== undefined,
 				draft: selection,
-				queued: [requestedModel === undefined ? undefined : selection],
+				queued: [earlierModel, selection],
 			});
 		}
+	});
+
+	test('uses the target agent\'s authored model unless the choice specifies one', async () => {
+		const selection = { id: model.id, config: { reasoningEffort: 'high' } };
+		const cases: { readonly name: string; readonly implementer: Partial<AgentCustomization>; readonly model?: string }[] = [
+			{ name: 'authored model', implementer: { model: otherModel.name } },
+			{ name: 'first available preference', implementer: { model: 'missing', _meta: { 'vscode.models': ['missing', `${otherModel.id} (copilot)`] } } },
+			{ name: 'choice model wins', implementer: { model: otherModel.name }, model: model.id },
+			{ name: 'unavailable preference', implementer: { model: 'missing' } },
+			{ name: 'unavailable requirement', implementer: { model: 'missing', _meta: { 'vscode.modelPolicy': 'required' } } },
+		];
+		const results: Record<string, unknown> = {};
+		for (const { name, implementer, model: requestedModel } of cases) {
+			const { stateManager, run, questions } = createHarness({ answer: '0', implementer, getModels: async () => [model, otherModel] });
+			stateManager.dispatchServerAction(chat, { type: ActionType.ChatDraftChanged, draft: { text: '', origin: { kind: MessageKind.User }, model: selection } });
+			const result = await run({ handoffs: [{ ...handoffs.handoffs[0], ...(requestedModel ? { model: requestedModel } : {}) }] });
+			const state = stateManager.getChatState(chat);
+			results[name] = result.startsWith('Error:')
+				? { result, questions: questions.length }
+				: { option: questions[0]?.options[0], draft: state?.draft?.model, queued: state?.queuedMessages?.map(entry => entry.message.model) };
+		}
+		assert.deepStrictEqual(results, {
+			'authored model': { option: 'Start Implementation (model: Model Two) (Implementer)', draft: { id: otherModel.id }, queued: [{ id: otherModel.id }] },
+			'first available preference': { option: 'Start Implementation (model: Model Two) (Implementer)', draft: { id: otherModel.id }, queued: [{ id: otherModel.id }] },
+			'choice model wins': { option: 'Start Implementation (model: Model One) (Implementer)', draft: selection, queued: [selection] },
+			'unavailable preference': { option: 'Start Implementation (Implementer)', draft: selection, queued: [selection] },
+			'unavailable requirement': { result: 'Error: Agent "Implementer" requires one of the models "missing", and none is available in this chat. Offer a different agent or specify a \'model\' for it. Nothing was offered.', questions: 0 },
+		});
 	});
 
 	test('rejects unavailable, policy-disabled, and ambiguous models before offering choices', async () => {
