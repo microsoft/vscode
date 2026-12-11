@@ -359,7 +359,7 @@ export class SessionTypePickerActionItem extends ChatInputPickerActionViewItem {
 		}
 	}
 
-	/** After a switch from Copilot to Local, asks why with the survey, or else tells that Local is deprecated. */
+	/** After a switch from Copilot to Local, asks why with the survey, then tells that the Local harness is deprecated. */
 	protected _promptForCopilotToLocalSwitch(previousTarget: AgentSessionTarget, target: AgentSessionTarget): void {
 		if (previousTarget === target
 			|| getCopilotHarnessTargetCategory(previousTarget, this.chatSessionsService) !== 'copilot'
@@ -369,14 +369,13 @@ export class SessionTypePickerActionItem extends ChatInputPickerActionViewItem {
 
 		const sessionResource = this.delegate.getSessionResource?.();
 		const session = sessionResource ? getChatSessionTelemetryContext(sessionResource) : { chatSessionId: undefined, sessionType: undefined, harness: undefined };
-		const surveyed = this.harnessSwitchFeedbackSurveyService.prompt(this.inputUri, {
+		this.harnessSwitchFeedbackSurveyService.prompt(this.inputUri, {
 			mode: getCopilotHarnessIntroductionMode(this.configurationService),
 			surface: this.chatSessionPosition,
 			...session,
 		});
-		if (!surveyed) {
-			this.localHarnessDeprecationNoticeService.showSwitchNotice(this.inputUri, previousTarget);
-		}
+		// The notice waits for the survey of its input.
+		this.localHarnessDeprecationNoticeService.showSwitchNotice(this.inputUri, previousTarget);
 	}
 
 	protected _getSelectedSessionType(): AgentSessionTarget | undefined {

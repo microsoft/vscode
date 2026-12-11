@@ -150,7 +150,7 @@ suite('DelegationSessionPickerActionItem', () => {
 		instantiationService.stub(ISCMService, new class extends mock<ISCMService>() {
 			override readonly repositories = [];
 		}());
-		instantiationService.stub(IChatHarnessSwitchFeedbackSurveyService, { prompt: () => false });
+		instantiationService.stub(IChatHarnessSwitchFeedbackSurveyService, { prompt: () => { } });
 		instantiationService.stub(ILocalHarnessDeprecationNoticeService, { showSwitchNotice: () => { } });
 
 		const action = instantiationService.createInstance(MenuItemAction, new OpenDelegationPickerAction().desc, undefined, undefined, undefined, undefined);

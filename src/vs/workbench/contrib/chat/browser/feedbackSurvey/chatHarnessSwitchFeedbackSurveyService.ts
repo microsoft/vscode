@@ -3,8 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
@@ -88,12 +90,17 @@ export const IChatHarnessSwitchFeedbackSurveyService = createDecorator<IChatHarn
 export interface IChatHarnessSwitchFeedbackSurveyService {
 	readonly _serviceBrand: undefined;
 
+	/** Fires when the survey starts or stops asking its question in an input. */
+	readonly onDidChange: Event<void>;
+
 	/**
 	 * Offers the survey to the input that initiated a Copilot-to-Local switch, as often as
 	 * {@link ChatConfiguration.HarnessSwitchFeedbackSurveyFrequency} allows.
-	 * @returns Whether that input shows the survey.
 	 */
-	prompt(inputUri: URI, context: IChatHarnessSwitchFeedbackSurveyContext): boolean;
+	prompt(inputUri: URI, context: IChatHarnessSwitchFeedbackSurveyContext): void;
+
+	/** Whether the input asks the question of the survey, which ends once it is answered or dismissed. */
+	isAsking(inputUri: URI): boolean;
 }
 
 export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implements IChatHarnessSwitchFeedbackSurveyService {
@@ -101,6 +108,9 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 	declare readonly _serviceBrand: undefined;
 
 	private state: IChatHarnessSwitchFeedbackSurveyState | undefined;
+
+	private readonly _onDidChange = this._register(new Emitter<void>());
+	readonly onDidChange = this._onDidChange.event;
 
 	constructor(
 		@IConfigurationService private readonly configurationService: IConfigurationService,
@@ -112,24 +122,23 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 		this._register(this.chatWidgetService.onDidRemoveWidget(widget => {
 			if (this.state?.input === widget.inputPart || this.state?.input === widget.input) {
 				this.state = undefined;
+				this._onDidChange.fire();
 			}
 		}));
 	}
 
-	prompt(inputUri: URI, context: IChatHarnessSwitchFeedbackSurveyContext): boolean {
+	isAsking(inputUri: URI): boolean {
+		return !!this.state && !this.state.submitted && isEqual(this.state.input.inputUri, inputUri);
+	}
+
+	prompt(inputUri: URI, context: IChatHarnessSwitchFeedbackSurveyContext): void {
 		if (!this.configurationService.getValue<boolean>(ChatConfiguration.HarnessSwitchFeedbackSurveyEnabled) || !this.isFeedbackUiEnabled()) {
-			return false;
+			return;
 		}
 
 		const widget = this.chatWidgetService.getWidgetByInputUri(inputUri);
-		if (!widget) {
-			return false;
-		}
-		if (this.state) {
-			return this.state.input === widget.input;
-		}
-		if (!this.isDue()) {
-			return false;
+		if (!widget || this.state || !this.isDue()) {
+			return;
 		}
 
 		const instanceId = generateUuid();
@@ -172,7 +181,7 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 		this.storageService.store(PROMPTED_STORAGE_KEY, true, StorageScope.APPLICATION, StorageTarget.USER);
 		this.storageService.store(LAST_PROMPTED_STORAGE_KEY, Date.now(), StorageScope.APPLICATION, StorageTarget.USER);
 		this.report(state, 'shown');
-		return true;
+		this._onDidChange.fire();
 	}
 
 	/** Whether the survey may be shown: always to users who have not seen it, then as often as the frequency setting allows. */
@@ -218,6 +227,7 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 		this.reportAnswers(state, answers);
 		this.report(state, 'submitted');
 		state.submitted = true;
+		this._onDidChange.fire();
 	}
 
 	private dismiss(instanceId: string): void {
@@ -252,6 +262,7 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 
 	private finish(state: IChatHarnessSwitchFeedbackSurveyState): void {
 		this.state = undefined;
+		this._onDidChange.fire();
 		queueMicrotask(() => {
 			state.input.clearQuestionCarousel(undefined, state.carouselKey);
 			state.input.focus();

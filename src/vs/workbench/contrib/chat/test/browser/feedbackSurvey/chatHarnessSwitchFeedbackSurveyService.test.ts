@@ -48,8 +48,9 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 		});
 		configurationService.setUserConfiguration('telemetry', { feedback: { enabled: options.feedbackEnabled ?? true } });
 
-		const createWidget = () => upcastPartial<IChatWidget>({
+		const createWidget = (uri: URI) => upcastPartial<IChatWidget>({
 			input: upcastPartial<ChatInputPart>({
+				inputUri: uri,
 				renderQuestionCarousel: (carousel: IChatQuestionCarousel, _context: undefined, carouselOptions: IChatQuestionCarouselOptions) => {
 					carousels.push({ carousel, options: carouselOptions });
 					return new class extends mock<ChatQuestionCarouselPart>() { }();
@@ -58,7 +59,7 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 				focus: () => focusRestores++,
 			}),
 		});
-		const widgets = new Map([[inputUri.toString(), createWidget()], [otherInputUri.toString(), createWidget()]]);
+		const widgets = new Map([inputUri, otherInputUri].map(uri => [uri.toString(), createWidget(uri)]));
 		const chatWidgetService = new class extends mock<IChatWidgetService>() {
 			override readonly onDidRemoveWidget = Event.None;
 			override getWidgetByInputUri(uri: URI): IChatWidget | undefined {
@@ -306,20 +307,31 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 		assert.strictEqual(carousels.length, 1);
 	});
 
-	test('reports the survey as shown only to the input that shows it', () => {
-		const { service, carousels } = createService();
+	test('asks in the one input that shows the survey, until it is answered or dismissed', () => {
+		const run = (close: (options: IChatQuestionCarouselOptions) => void) => {
+			const { service, carousels } = createService();
+			let changes = 0;
+			store.add(service.onDidChange(() => changes++));
+			const asking = () => ({ input: service.isAsking(inputUri), otherInput: service.isAsking(otherInputUri), changes });
+			const before = asking();
+			service.prompt(inputUri, context);
+			service.prompt(otherInputUri, context);
+			const open = asking();
+			close(carousels[0].options);
+			return { before, open, closed: asking(), carousels: carousels.length };
+		};
 
-		assert.deepStrictEqual({
-			shown: service.prompt(inputUri, context),
-			sameInputWhileOpen: service.prompt(inputUri, context),
-			otherInputWhileOpen: service.prompt(otherInputUri, context),
-			carousels: carousels.length,
-		}, {
-			shown: true,
-			sameInputWhileOpen: true,
-			otherInputWhileOpen: false,
+		const expected = {
+			before: { input: false, otherInput: false, changes: 0 },
+			open: { input: true, otherInput: false, changes: 1 },
+			closed: { input: false, otherInput: false, changes: 2 },
 			carousels: 1,
-		});
+		};
+		assert.deepStrictEqual({
+			// The acknowledgement of an answer is not a question anymore.
+			answered: run(options => options.onSubmit(new Map<string, IChatQuestionAnswerValue>([['reason', { selectedValue: 'other' }]]))),
+			dismissed: run(options => options.onSubmit(undefined)),
+		}, { answered: expected, dismissed: expected });
 	});
 
 	test('repeats the survey as often as the frequency setting allows', () => {
@@ -328,7 +340,11 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 		const run = (frequency: HarnessSwitchFeedbackSurveyFrequency | undefined) => {
 			const storageService = store.add(new InMemoryStorageService());
 			// A new service per switch, like a new window, so only stored state carries over.
-			const prompt = () => createService({ storageService, frequency }).service.prompt(inputUri, context);
+			const prompt = () => {
+				const { service, carousels } = createService({ storageService, frequency });
+				service.prompt(inputUri, context);
+				return carousels.length === 1;
+			};
 			const shown = [prompt(), prompt()];
 			clock.tick(6 * day);
 			shown.push(prompt());

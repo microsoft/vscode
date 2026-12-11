@@ -9,24 +9,32 @@ import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.j
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { localize } from '../../../../../nls.js';
+import { localize, localize2 } from '../../../../../nls.js';
+import { Categories } from '../../../../../platform/action/common/actionCommonCategories.js';
+import { Action2 } from '../../../../../platform/actions/common/actions.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IManagedSettingsService, isTemporaryDefaultToLocalHarnessEnabled, requiresCopilotAgentHost } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { IStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
 import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IChatViewTitleActionContext } from '../../common/actions/chatActions.js';
+import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { getAddModelsUnavailableReason, IChatSessionsService, localChatSessionType, SessionType } from '../../common/chatSessionsService.js';
 import { ChatConfiguration, CONTINUE_CHAT_IN_COPILOT_ACTION_ID } from '../../common/constants.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { IChatWidgetService } from '../chat.js';
-import { ChatInputNotificationSeverity, IChatInputNotificationContext, IChatInputNotificationService } from '../widget/input/chatInputNotificationService.js';
+import { IChatHarnessSwitchFeedbackSurveyService } from '../feedbackSurvey/chatHarnessSwitchFeedbackSurveyService.js';
+import { addDismissedNotificationId, ChatInputNotificationSeverity, IChatInputNotificationContext, IChatInputNotificationService, readDismissedNotificationIds } from '../widget/input/chatInputNotificationService.js';
 import { IAgentHostModelSourceStatusService } from './agentHost/agentHostModelSourceStatusService.js';
 import type { AgentSessionTarget } from './agentSessions.js';
 import { IAgentSessionsService } from './agentSessionsService.js';
@@ -35,6 +43,8 @@ import { getLocalHarnessDeprecationNoticeLinkUrl, getLocalHarnessMigrationNotice
 const SWITCH_NOTICE_ID = 'chat.localHarnessSwitchNotice';
 const MIGRATION_NOTICE_ID = 'chat.localHarnessMigrationNotice';
 const ORGANIZATION_NOTICE_ID = 'chat.localHarnessOrganizationNotice';
+/** The notices that the user dismissed, kept as the other dismissed banners are: for every window, and across restarts. */
+const DISMISSED_STORAGE_KEY = 'chat.dismissedLocalHarnessDeprecationNotices';
 
 type LocalHarnessDeprecationNoticeLinkOpenedEvent = {
 	noticeId: string;
@@ -52,12 +62,15 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 
 	declare readonly _serviceBrand: undefined;
 
+	private dismissed: ReadonlySet<string> = new Set();
+
 	constructor(
 		@IChatInputNotificationService private readonly inputNotificationService: IChatInputNotificationService,
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
 		@IChatSessionsService private readonly chatSessionsService: IChatSessionsService,
 		@IAgentSessionsService private readonly agentSessionsService: IAgentSessionsService,
 		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
+		@IChatHarnessSwitchFeedbackSurveyService private readonly surveyService: IChatHarnessSwitchFeedbackSurveyService,
 		@IAgentHostModelSourceStatusService private readonly modelSourceStatusService: IAgentHostModelSourceStatusService,
 		@IAgentHostService private readonly agentHostService: IAgentHostService,
 		@IManagedSettingsService private readonly managedSettingsService: IManagedSettingsService,
@@ -67,6 +80,7 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 		@ICommandService private readonly commandService: ICommandService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IOpenerService private readonly openerService: IOpenerService,
+		@IStorageService private readonly storageService: IStorageService,
 	) {
 		super();
 
@@ -94,8 +108,12 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 			agentSessionsService.model.onDidChangeSessions,
 			// Whether the host takes a conversation as history is known once it has started.
 			Event.fromObservableLight(agentHostService.initializeResult),
+			// The notices wait for the survey of their input.
+			surveyService.onDidChange,
 		)(() => this.inputNotificationService.refresh()));
+		this._register(storageService.onDidChangeValue(StorageScope.APPLICATION, DISMISSED_STORAGE_KEY, this._store)(() => this.updateDismissed()));
 
+		this.dismissed = readDismissedNotificationIds(storageService, DISMISSED_STORAGE_KEY);
 		this.setMigrationNotice();
 		this.setOrganizationNotice();
 	}
@@ -118,12 +136,15 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 			actions: [{ ...content.action, commandArgs: [inputUri, copilotTarget] }],
 			sessionTypes: [localChatSessionType],
 			when: context => !context.sessionStarted
+				// The input names the Local harness before it holds the chat that the switch opens.
+				&& isLocalChat(context.sessionResource)
 				&& (!session || isEqual(session, context.sessionResource))
 				&& this.isRelevant(context, copilotTarget)
 				// The organization notice covers every new Local harness chat there.
 				&& !this.organizationDefaultsToLocal()
-				&& this.isEnabled(ChatConfiguration.LocalHarnessSwitchNoticeEnabled),
+				&& this.isOffered(LocalHarnessDeprecationNotice.Switch, ChatConfiguration.LocalHarnessSwitchNoticeEnabled),
 			onDidShow: context => session ??= context.sessionResource,
+			onDismiss: () => this.dismiss(LocalHarnessDeprecationNotice.Switch),
 			dismissible: true,
 			autoDismissOnMessage: false,
 		});
@@ -142,11 +163,12 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 			when: context => context.sessionStarted
 				&& this.isLocalHarnessChat(context)
 				&& !this.organizationDefaultsToLocal()
-				&& this.isEnabled(ChatConfiguration.LocalHarnessMigrationNoticeEnabled),
+				&& this.isOffered(LocalHarnessDeprecationNotice.Migration, ChatConfiguration.LocalHarnessMigrationNoticeEnabled),
 			resolveBody: context => {
 				const { description, action } = getLocalHarnessMigrationNoticeContent(this.canImportConversation());
 				return { description, actions: [{ ...action, commandArgs: [context.inputUri, context.sessionResource] }] };
 			},
+			onDismiss: () => this.dismiss(LocalHarnessDeprecationNotice.Migration),
 			dismissible: true,
 			autoDismissOnMessage: false,
 		});
@@ -168,12 +190,13 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 			sessionTypes: [localChatSessionType],
 			when: context => this.organizationDefaultsToLocal()
 				&& this.isLocalHarnessChat(context)
-				&& this.isEnabled(context.sessionStarted ? ChatConfiguration.LocalHarnessMigrationNoticeEnabled : ChatConfiguration.LocalHarnessSwitchNoticeEnabled),
+				&& this.isOffered(LocalHarnessDeprecationNotice.Organization, context.sessionStarted ? ChatConfiguration.LocalHarnessMigrationNoticeEnabled : ChatConfiguration.LocalHarnessSwitchNoticeEnabled),
 			resolveBody: context => {
 				const { action } = getLocalHarnessOrganizationNoticeContent(context.sessionStarted, this.canImportConversation());
 				const commandArgs = context.sessionStarted ? [context.inputUri, context.sessionResource] : [context.inputUri, SessionType.AgentHostCopilot];
 				return { description, actions: [{ ...action, commandArgs }] };
 			},
+			onDismiss: () => this.dismiss(LocalHarnessDeprecationNotice.Organization),
 			dismissible: true,
 			autoDismissOnMessage: false,
 		});
@@ -192,8 +215,7 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 	/** Whether the input shows a Local harness chat, in a window that offers the Copilot harness in its place. */
 	private isLocalHarnessChat(context: IChatInputNotificationContext): boolean {
 		const copilot = this.chatSessionsService.getChatSessionContribution(SessionType.AgentHostCopilot);
-		return !!context.inputUri && !!context.sessionResource
-			&& getChatSessionType(context.sessionResource) === localChatSessionType
+		return !!context.inputUri && isLocalChat(context.sessionResource)
 			&& !!copilot && !copilot.hideFromSessionTypePicker
 			&& this.agentSessionsService.getSession(context.sessionResource)?.isArchived() !== true
 			&& this.isRelevant(context, SessionType.AgentHostCopilot);
@@ -202,6 +224,8 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 	/** Whether leaving the Local harness for the Copilot harness `copilotSessionType` is up to the user in this chat. */
 	private isRelevant(context: IChatInputNotificationContext, copilotSessionType: string): boolean {
 		return !context.isTransientChat
+			// The survey asks first why the user switched; the notice follows its answer.
+			&& !(context.inputUri && this.surveyService.isAsking(context.inputUri))
 			&& !this.chatEntitlementService.sentiment.hidden
 			// The organization already makes Local harness chats read-only, and offers to move them.
 			&& !requiresCopilotAgentHost(this.managedSettingsService, this.configurationService)
@@ -214,10 +238,32 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 			&& getAddModelsUnavailableReason(copilotSessionType, this.environmentService.remoteAuthority, authority => this.modelSourceStatusService.canServe(authority)) !== undefined;
 	}
 
-	/** Reads an experiment-controlled setting once every other condition of its notice holds, so every arm triggers alike. */
-	private isEnabled(setting: ChatConfiguration.LocalHarnessSwitchNoticeEnabled | ChatConfiguration.LocalHarnessMigrationNoticeEnabled): boolean {
+	/**
+	 * Reads the experiment-controlled setting of a notice once every other condition of it holds, so every arm triggers
+	 * alike. Only then counts whether the user dismissed the notice, which only an arm that shows it can do.
+	 */
+	private isOffered(notice: LocalHarnessDeprecationNotice, setting: ChatConfiguration.LocalHarnessSwitchNoticeEnabled | ChatConfiguration.LocalHarnessMigrationNoticeEnabled): boolean {
 		logSettingExperimentTrigger(this.telemetryService, setting);
-		return this.configurationService.getValue<boolean>(setting) === true;
+		return this.configurationService.getValue<boolean>(setting) === true && !this.dismissed.has(notice);
+	}
+
+	/** The X of a notice dismisses that notice for good, in every window, as it does for the other banners of the chat input. */
+	private dismiss(notice: LocalHarnessDeprecationNotice): void {
+		this.dismissed = new Set([...this.dismissed, notice]);
+		addDismissedNotificationId(this.storageService, DISMISSED_STORAGE_KEY, notice);
+	}
+
+	/** Follows the notices that are dismissed in another window, or offered again. */
+	private updateDismissed(): void {
+		const previous = this.dismissed;
+		this.dismissed = readDismissedNotificationIds(this.storageService, DISMISSED_STORAGE_KEY);
+		if ([...previous].every(notice => this.dismissed.has(notice))) {
+			this.inputNotificationService.refresh();
+		} else {
+			// A notice that is set again also leaves the dismissal that the inputs of this window keep.
+			this.setMigrationNotice();
+			this.setOrganizationNotice();
+		}
 	}
 
 	private async openLink(notice: unknown, link: unknown): Promise<void> {
@@ -257,6 +303,31 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 				this.notificationService.error(error);
 			}
 		}
+	}
+}
+
+/** Whether an input holds a Local harness chat, which it may name before it holds one. */
+function isLocalChat(sessionResource: URI | undefined): sessionResource is URI {
+	return !!sessionResource && getChatSessionType(sessionResource) === localChatSessionType;
+}
+
+/** Offers the notices again that the user dismissed, to try them out. */
+export class ResetLocalHarnessDeprecationNoticesAction extends Action2 {
+
+	static readonly ID = 'workbench.action.chat.resetLocalHarnessDeprecationNotices';
+
+	constructor() {
+		super({
+			id: ResetLocalHarnessDeprecationNoticesAction.ID,
+			title: localize2('chat.resetLocalHarnessDeprecationNotices', "Reset Local Harness Deprecation Notices"),
+			category: Categories.Developer,
+			f1: true,
+			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, IsSessionsWindowContext.negate()),
+		});
+	}
+
+	override run(accessor: ServicesAccessor): void {
+		accessor.get(IStorageService).remove(DISMISSED_STORAGE_KEY, StorageScope.APPLICATION);
 	}
 }
 

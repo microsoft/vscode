@@ -11,6 +11,7 @@ import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { isMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { MarshalledId } from '../../../../../../base/common/marshallingIds.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -24,6 +25,7 @@ import { INotification, INotificationHandle, INotificationService, Severity } fr
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, IManagedSettingsService, NullManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
@@ -33,8 +35,9 @@ import { AgentSessionProviders, AgentSessionTarget } from '../../../browser/agen
 import { IAgentSession, IAgentSessionsModel } from '../../../browser/agentSessions/agentSessionsModel.js';
 import { IAgentSessionsService } from '../../../browser/agentSessions/agentSessionsService.js';
 import { localHarnessMoveToCopilotCommandId, localHarnessOpenLinkCommandId, localHarnessSwitchToCopilotCommandId } from '../../../browser/agentSessions/localHarnessDeprecationNotice.js';
-import { LocalHarnessDeprecationNoticeService } from '../../../browser/agentSessions/localHarnessDeprecationNoticeService.js';
+import { LocalHarnessDeprecationNoticeService, ResetLocalHarnessDeprecationNoticesAction } from '../../../browser/agentSessions/localHarnessDeprecationNoticeService.js';
 import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
+import { IChatHarnessSwitchFeedbackSurveyService } from '../../../browser/feedbackSurvey/chatHarnessSwitchFeedbackSurveyService.js';
 import { ChatInputNotificationActionKind, IChatInputNotification, IChatInputNotificationContext, IChatInputNotificationModelState, IChatInputNotificationService, resolveChatInputNotificationBody } from '../../../browser/widget/input/chatInputNotificationService.js';
 import { ChatInputPart } from '../../../browser/widget/input/chatInputPart.js';
 import { IChatSessionsService, ResolvedChatSessionsExtensionPoint, SessionType } from '../../../common/chatSessionsService.js';
@@ -76,6 +79,10 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 		readonly archived?: boolean;
 		/** Whether the agent host takes a conversation as history, which makes Move to Copilot a move. */
 		readonly canImportConversation?: boolean;
+		/** The input that asks the survey about a switch. */
+		readonly surveyInput?: URI;
+		/** Shared by the services of several windows. */
+		readonly storageService?: IStorageService;
 	}
 
 	teardown(() => sinon.restore());
@@ -102,9 +109,10 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 		const requestInProgress = observableValue('requestInProgress', false);
 		const initializeResult = observableValue<InitializeResult | undefined>('initializeResult', undefined);
 		const onDidChangeAvailability = store.add(new Emitter<void>());
+		const onDidChangeSurvey = store.add(new Emitter<void>());
 		const opened: unknown[] = [];
 		const events: { readonly eventName: string | undefined; readonly data: object | undefined }[] = [];
-		const state = { refreshes: 0, pickerOpens: 0, harnessOffered: true, moveError: undefined as Error | undefined };
+		const state = { refreshes: 0, pickerOpens: 0, harnessOffered: true, moveError: undefined as Error | undefined, surveyInput: options.surveyInput };
 
 		const configurationService = new TestConfigurationService({
 			[ChatConfiguration.LocalHarnessSwitchNoticeEnabled]: options.switchNotice ?? false,
@@ -158,6 +166,11 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 			sentiment: { hidden: options.aiHidden },
 			onDidChangeSentiment: Event.None,
 		}));
+		instantiationService.stub(IChatHarnessSwitchFeedbackSurveyService, upcastPartial<IChatHarnessSwitchFeedbackSurveyService>({
+			onDidChange: onDidChangeSurvey.event,
+			isAsking: uri => isEqual(uri, state.surveyInput),
+		}));
+		instantiationService.stub(IStorageService, options.storageService ?? store.add(new InMemoryStorageService()));
 		instantiationService.stub(IAgentHostModelSourceStatusService, upcastPartial<IAgentHostModelSourceStatusService>({
 			onDidChange: Event.None,
 			canServe: () => options.canServeByok === true,
@@ -208,6 +221,21 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 			service, notifications, selections, commands, messages, opened, events, requestInProgress, initializeResult, state, configurationService, onDidChangeAvailability,
 			triggers: telemetryService.triggers,
 			shows: (id: string, input: IChatInputNotificationContext) => !!body(id, input),
+			/** Shows the notice where it applies, as an input does that renders it. */
+			render: (id: string, input: IChatInputNotificationContext) => {
+				const shown = !!body(id, input);
+				if (shown) {
+					notifications.get(id)?.onDidShow?.(input);
+				}
+				return shown;
+			},
+			/** Dismisses the notice with its X, which also hides it in the inputs of this window until it is set again. */
+			dismiss: (id: string) => notifications.get(id)?.onDismiss?.(),
+			closeSurvey: () => {
+				state.surveyInput = undefined;
+				onDidChangeSurvey.fire();
+			},
+			reset: () => instantiationService.invokeFunction(accessor => new ResetLocalHarnessDeprecationNoticesAction().run(accessor)),
 			actions: (id: string, input: IChatInputNotificationContext) => body(id, input)?.actions.map(action => action.label),
 			/** What the notice says and offers in `input`, as the user reads it. */
 			offer: (id: string, input: IChatInputNotificationContext) => {
@@ -241,11 +269,12 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 		h.service.showSwitchNotice(inputUri, AgentSessionProviders.AgentHostCopilot);
 		const newChat = context({ sessionStarted: false });
 		const beforeShown = {
-			copilotChatBeforeTheSwitchLands: h.shows(switchNotice, context({ sessionType: SessionType.AgentHostCopilot, sessionResource: copilotSession, sessionStarted: false })),
-			newLocalChat: h.shows(switchNotice, newChat),
-			otherInput: h.shows(switchNotice, { ...newChat, inputUri: otherInputUri }),
+			copilotChatBeforeTheSwitchLands: h.render(switchNotice, context({ sessionType: SessionType.AgentHostCopilot, sessionResource: copilotSession, sessionStarted: false })),
+			// The input names the Local harness before it holds the chat that the switch opens.
+			localHarnessNamedBeforeItsChat: h.render(switchNotice, context({ sessionResource: copilotSession, sessionStarted: false })),
+			otherInput: h.render(switchNotice, { ...newChat, inputUri: otherInputUri }),
+			newLocalChat: h.render(switchNotice, newChat),
 		};
-		h.notifications.get(switchNotice)?.onDidShow?.(newChat);
 		const afterShown = {
 			sameChat: h.shows(switchNotice, newChat),
 			laterLocalChat: h.shows(switchNotice, context({ sessionStarted: false, sessionResource: otherLocalSession })),
@@ -256,7 +285,7 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 		await h.runAction(switchNotice, newChat);
 
 		assert.deepStrictEqual({ beforeShown, afterShown, selections: h.selections, pickerOpens: h.state.pickerOpens }, {
-			beforeShown: { copilotChatBeforeTheSwitchLands: false, newLocalChat: true, otherInput: false },
+			beforeShown: { copilotChatBeforeTheSwitchLands: false, localHarnessNamedBeforeItsChat: false, otherInput: false, newLocalChat: true },
 			afterShown: { sameChat: true, laterLocalChat: false, afterFirstRequest: false },
 			selections: [AgentSessionProviders.AgentHostCopilot, AgentSessionProviders.AgentHostCopilot],
 			pickerOpens: 1,
@@ -365,6 +394,87 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 				onlyMigrationNotice: [undefined, ['Move to Copilot']],
 			},
 			elsewhere: { copilotNotOffered: [undefined, undefined], organizationRequiresCopilot: undefined, organizationHasNoDefault: undefined },
+		});
+	});
+
+	test('waits for the survey that asks about the switch in its input', () => {
+		const organization: IHarnessOptions = { organizationDefaultsToLocal: true };
+		const newChat = context({ sessionStarted: false });
+		const run = (id: string, input: IChatInputNotificationContext, options: IHarnessOptions = {}) => {
+			const create = (surveyInput: URI) => {
+				const h = createHarness({ switchNotice: true, migrationNotice: true, surveyInput, ...options });
+				h.service.showSwitchNotice(inputUri, AgentSessionProviders.AgentHostCopilot);
+				return h;
+			};
+			const h = create(inputUri);
+			const asking = { shown: h.shows(id, input), triggers: [...h.triggers], refreshes: h.state.refreshes };
+			h.closeSurvey();
+			return {
+				asking,
+				closed: { shown: h.shows(id, input), triggers: h.triggers, refreshes: h.state.refreshes },
+				surveyOfOtherInput: create(otherInputUri).shows(id, input),
+			};
+		};
+
+		const expected = (treatment: string) => ({
+			asking: { shown: false, triggers: [], refreshes: 0 },
+			closed: { shown: true, triggers: [treatment], refreshes: 1 },
+			surveyOfOtherInput: true,
+		});
+		assert.deepStrictEqual({
+			switchNotice: run(switchNotice, newChat),
+			migrationNotice: run(migrationNotice, context()),
+			organizationNoticeOfNewChat: run(organizationNotice, newChat, organization),
+			organizationNoticeOfChatWithRequests: run(organizationNotice, context(), organization),
+		}, {
+			switchNotice: expected(switchTreatment),
+			migrationNotice: expected(migrationTreatment),
+			organizationNoticeOfNewChat: expected(switchTreatment),
+			organizationNoticeOfChatWithRequests: expected(migrationTreatment),
+		});
+	});
+
+	test('a dismissed notice stays away in every window and after a restart, until it is reset', () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const options: IHarnessOptions = { switchNotice: true, migrationNotice: true, storageService };
+		const newChat = context({ sessionStarted: false });
+		const shown = (h: ReturnType<typeof createHarness>) => {
+			// A later switch offers its notice again.
+			h.service.showSwitchNotice(inputUri, AgentSessionProviders.AgentHostCopilot);
+			return { switchNotice: h.shows(switchNotice, newChat), migrationNotice: h.shows(migrationNotice, context()) };
+		};
+		const window = createHarness(options);
+		const otherWindow = createHarness(options);
+		const before = [shown(window), shown(otherWindow)];
+		window.dismiss(migrationNotice);
+		const restarted = createHarness(options);
+		const dismissed = [shown(window), shown(otherWindow), shown(restarted)];
+		const refreshesOfOtherWindow = otherWindow.state.refreshes;
+		otherWindow.dismiss(switchNotice);
+		const bothDismissed = [shown(window), shown(otherWindow)];
+		window.reset();
+
+		const all = { switchNotice: true, migrationNotice: true };
+		const onlySwitch = { switchNotice: true, migrationNotice: false };
+		const none = { switchNotice: false, migrationNotice: false };
+		assert.deepStrictEqual({
+			before, dismissed, refreshesOfOtherWindow, bothDismissed,
+			triggersAfterRestart: restarted.triggers,
+			reset: [shown(window), shown(otherWindow)],
+			organizationNotice: (() => {
+				const organization = createHarness({ ...options, organizationDefaultsToLocal: true, storageService: store.add(new InMemoryStorageService()) });
+				organization.dismiss(organizationNotice);
+				return [organization.shows(organizationNotice, newChat), organization.shows(organizationNotice, context())];
+			})(),
+		}, {
+			before: [all, all],
+			dismissed: [onlySwitch, onlySwitch, onlySwitch],
+			refreshesOfOtherWindow: 1,
+			bothDismissed: [none, none],
+			// Only an arm that shows a notice can dismiss it, so a dismissed notice still triggers its experiment.
+			triggersAfterRestart: [switchTreatment, migrationTreatment],
+			reset: [all, all],
+			organizationNotice: [false, false],
 		});
 	});
 

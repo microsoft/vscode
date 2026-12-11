@@ -207,7 +207,7 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 	reg.define(IMarkdownRendererService, MarkdownRendererService);
 	reg.define(IListService, ListService);
 	reg.defineInstance(IChatModelFeedbackSurveyService, new MockChatModelFeedbackSurveyService());
-	reg.defineInstance(IChatHarnessSwitchFeedbackSurveyService, { _serviceBrand: undefined, prompt: () => false });
+	reg.defineInstance(IChatHarnessSwitchFeedbackSurveyService, { _serviceBrand: undefined, onDidChange: Event.None, prompt: () => { }, isAsking: () => false });
 	reg.defineInstance(ILocalHarnessDeprecationNoticeService, { _serviceBrand: undefined, showSwitchNotice: () => { } });
 	reg.defineInstance(ILinkPresentationService, new class extends mock<ILinkPresentationService>() {
 		override getLinkPresentationRule() { return undefined; }

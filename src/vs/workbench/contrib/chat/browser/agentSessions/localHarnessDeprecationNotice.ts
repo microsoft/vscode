@@ -18,11 +18,17 @@ export const localHarnessOpenLinkCommandId = 'workbench.action.chat.localHarness
 
 export const ILocalHarnessDeprecationNoticeService = createDecorator<ILocalHarnessDeprecationNoticeService>('localHarnessDeprecationNoticeService');
 
-/** Tells users of the Local harness that it is deprecated, and offers them the way to the Copilot harness. */
+/**
+ * Tells users of the Local harness that it is deprecated, and offers them the way to the Copilot harness. A notice
+ * that the user dismisses stays away, in every window.
+ */
 export interface ILocalHarnessDeprecationNoticeService {
 	readonly _serviceBrand: undefined;
 
-	/** Shows the notice in the input that switched from the Copilot harness `copilotTarget` to the Local harness. */
+	/**
+	 * Shows the notice in the input that switched from the Copilot harness `copilotTarget` to the Local harness, once
+	 * that input no longer asks the survey about the switch.
+	 */
 	showSwitchNotice(inputUri: URI, copilotTarget: AgentSessionTarget): void;
 }
 
@@ -113,7 +119,7 @@ function getMoveToCopilotAction(canImportConversation: boolean): IChatInputNotif
 		telemetryActionId: canImportConversation ? 'moveToCopilot' : 'continueInCopilot',
 		commandId: localHarnessMoveToCopilotCommandId,
 		primary: true,
-		// Dismissing would hide the notice in every other Local harness chat of the window.
+		// Only the X dismisses a notice, which is for good. Its action leaves the chat that shows it.
 		keepOpen: true,
 	};
 }
@@ -130,6 +136,7 @@ export function getLocalHarnessSwitchNoticeContent(): ILocalHarnessDeprecationNo
 			telemetryActionId: 'switchToCopilot',
 			commandId: localHarnessSwitchToCopilotCommandId,
 			primary: true,
+			keepOpen: true,
 		},
 	};
 }

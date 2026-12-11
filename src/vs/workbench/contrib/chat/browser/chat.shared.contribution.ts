@@ -234,7 +234,7 @@ import { AgentHostImportConversationStore, IAgentHostImportConversationStore } f
 import { AgentHostPolicyContinuationService, ContinueAgentHostChatInCopilotAction, IAgentHostPolicyContinuationService } from './agentSessions/agentHost/agentHostPolicyContinuation.js';
 import { ISessionSummaryHoverService, SessionSummaryHoverService } from './agentSessions/sessionSummaryHoverService.js';
 import { ILocalHarnessDeprecationNoticeService } from './agentSessions/localHarnessDeprecationNotice.js';
-import { LocalHarnessDeprecationNoticeContribution, LocalHarnessDeprecationNoticeService } from './agentSessions/localHarnessDeprecationNoticeService.js';
+import { LocalHarnessDeprecationNoticeContribution, LocalHarnessDeprecationNoticeService, ResetLocalHarnessDeprecationNoticesAction } from './agentSessions/localHarnessDeprecationNoticeService.js';
 import { ChatDynamicVariableModel } from './attachments/chatDynamicVariables.js';
 import { ChatImplicitContextContribution } from './attachments/chatImplicitContext.js';
 import { ChatPasteTargetService } from './attachments/chatPasteTargetService.js';
@@ -3651,6 +3651,7 @@ registerSingleton(IChatImageCarouselService, ChatImageCarouselService, Instantia
 registerSingleton(IAgentHostImportConversationStore, AgentHostImportConversationStore, InstantiationType.Delayed);
 registerSingleton(IAgentHostPolicyContinuationService, AgentHostPolicyContinuationService, InstantiationType.Delayed);
 registerAction2(ContinueAgentHostChatInCopilotAction);
+registerAction2(ResetLocalHarnessDeprecationNoticesAction);
 registerSingleton(ISessionSummaryHoverService, SessionSummaryHoverService, InstantiationType.Delayed);
 registerSingleton(IChatMicrosoftSignInProbeService, ChatMicrosoftSignInProbeService, InstantiationType.Delayed);
 

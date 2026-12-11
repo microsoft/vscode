@@ -94,14 +94,14 @@ export const agentsWindowHandoffConfigurationProperties = {
 	},
 	[ChatConfiguration.LocalHarnessSwitchNoticeEnabled]: {
 		type: 'boolean',
-		description: nls.localize('chat.localHarnessSwitchNotice.enabled', "Show a notice that the Local harness is deprecated after switching from the Copilot harness to the Local harness, with an action to switch back. The notice is not shown when the switch shows a feedback survey. Where your organization keeps the Local harness as the default, every new Local harness chat shows the notice."),
+		description: nls.localize('chat.localHarnessSwitchNotice.enabled', "Show a notice that the Local harness is deprecated after switching from the Copilot harness to the Local harness, with an action to switch back. When the switch shows a feedback survey, the notice follows it. Where your organization keeps the Local harness as the default, every new Local harness chat shows the notice. A dismissed notice is not shown again."),
 		default: false,
 		tags: ['experimental'],
 		experiment: { mode: 'auto' },
 	},
 	[ChatConfiguration.LocalHarnessMigrationNoticeEnabled]: {
 		type: 'boolean',
-		description: nls.localize('chat.localHarnessMigrationNotice.enabled', "Show a notice in Local harness chats with requests that the Local harness is deprecated, with an action to move the chat to the Copilot harness."),
+		description: nls.localize('chat.localHarnessMigrationNotice.enabled', "Show a notice in Local harness chats with requests that the Local harness is deprecated, with an action to move the chat to the Copilot harness. A dismissed notice is not shown again."),
 		default: false,
 		tags: ['experimental'],
 		experiment: { mode: 'auto' },

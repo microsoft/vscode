@@ -240,7 +240,7 @@ suite('SessionTypePickerActionItem', () => {
 		instantiation.stub(ILanguageModelsService, { getLanguageModelIds: () => [] });
 		instantiation.stub(IAgentSdkSetupService, { setups: [] });
 		instantiation.stub(ICodexAccountService, { account: { status: 'unknown' } });
-		instantiation.stub(IChatHarnessSwitchFeedbackSurveyService, { prompt: () => false });
+		instantiation.stub(IChatHarnessSwitchFeedbackSurveyService, { prompt: () => { } });
 		instantiation.stub(ILocalHarnessDeprecationNoticeService, { showSwitchNotice: () => { } });
 		const action = instantiation.createInstance(MenuItemAction, { id: 'test.harnessPicker', title: 'Harness' }, undefined, undefined, undefined, undefined);
 		const picker = store.add(instantiation.createInstance(SessionTypePickerActionItem, action, position, {
@@ -523,30 +523,20 @@ suite('SessionTypePickerActionItem', () => {
 		});
 	});
 
-	test('after switching from Copilot to Local, shows the survey or else the deprecation notice', () => {
+	test('after switching from Copilot to Local, offers the survey and then the deprecation notice', () => {
 		const calls: unknown[] = [];
 		const inputUri = URI.parse('vscode-chat-input://input-1');
 		const prompt = Reflect.get(SessionTypePickerActionItem.prototype, '_promptForCopilotToLocalSwitch') as (this: {
 			readonly chatSessionsService: IChatSessionsService;
 			readonly configurationService: IConfigurationService;
-			readonly harnessSwitchFeedbackSurveyService: { prompt(inputUri: URI, context: unknown): boolean };
+			readonly harnessSwitchFeedbackSurveyService: { prompt(inputUri: URI, context: unknown): void };
 			readonly localHarnessDeprecationNoticeService: { showSwitchNotice(inputUri: URI, copilotTarget: AgentSessionTarget): void };
 			readonly inputUri: URI;
 			readonly chatSessionPosition: 'sidebar' | 'editor';
 			readonly delegate: { getSessionResource(): URI };
 		}, previousTarget: AgentSessionTarget, target: AgentSessionTarget) => void;
 
-		const survey = {
-			survey: inputUri.toString(),
-			context: {
-				mode: CopilotHarnessIntroductionMode.AfterRequest,
-				surface: 'editor',
-				chatSessionId: 'agent-host-copilotcli:/untitled-draft',
-				sessionType: SessionType.AgentHostCopilot,
-				harness: undefined,
-			},
-		};
-		for (const surveyed of [true, false]) {
+		for (const target of [AgentSessionProviders.Local, AgentSessionProviders.AgentHostClaude]) {
 			prompt.call({
 				chatSessionsService: new class extends mock<IChatSessionsService>() {
 					override getChatSessionContribution(): undefined {
@@ -557,10 +547,7 @@ suite('SessionTypePickerActionItem', () => {
 					'chat.copilotHarnessIntroduction.mode': CopilotHarnessIntroductionMode.AfterRequest,
 				}),
 				harnessSwitchFeedbackSurveyService: {
-					prompt: (surveyInputUri, context) => {
-						calls.push({ survey: surveyInputUri.toString(), context });
-						return surveyed;
-					},
+					prompt: (surveyInputUri, context) => calls.push({ survey: surveyInputUri.toString(), context }),
 				},
 				localHarnessDeprecationNoticeService: {
 					showSwitchNotice: (noticeInputUri, copilotTarget) => calls.push({ notice: noticeInputUri.toString(), copilotTarget }),
@@ -570,12 +557,20 @@ suite('SessionTypePickerActionItem', () => {
 				delegate: {
 					getSessionResource: () => URI.from({ scheme: SessionType.AgentHostCopilot, path: '/untitled-draft' }),
 				},
-			}, AgentSessionProviders.AgentHostCopilot, AgentSessionProviders.Local);
+			}, AgentSessionProviders.AgentHostCopilot, target);
 		}
 
 		assert.deepStrictEqual(calls, [
-			survey,
-			survey,
+			{
+				survey: inputUri.toString(),
+				context: {
+					mode: CopilotHarnessIntroductionMode.AfterRequest,
+					surface: 'editor',
+					chatSessionId: 'agent-host-copilotcli:/untitled-draft',
+					sessionType: SessionType.AgentHostCopilot,
+					harness: undefined,
+				},
+			},
 			{ notice: inputUri.toString(), copilotTarget: AgentSessionProviders.AgentHostCopilot },
 		]);
 	});
