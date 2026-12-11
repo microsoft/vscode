@@ -5310,6 +5310,37 @@ suite('CopilotAgent', () => {
 		});
 	});
 
+	test('resuming a session-backed chat of an AHP session launches with the client tools that session holds', async () => {
+		const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/copilot-owned-resume-`);
+		const sessionId = 'owned-resume';
+		const client = new TestCopilotClient([sdkSession(sessionId, workingDirectory)]);
+		const resumes: { readonly clientTool: boolean; readonly search: unknown }[] = [];
+		client.resumeSession = async (id, config) => {
+			resumes.push({ clientTool: (config?.tools?.definitions ?? []).some(tool => tool.name === 'window_tool'), search: config?.tools?.search });
+			return new MockCopilotSession(id) as unknown as CopilotSession;
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client, sessionDataService: disposables.add(new TestSessionDataService()), useRealResumePath: true });
+		afterTest(async () => {
+			await disposeAgent(agent);
+			await fs.rm(workingDirectory, { recursive: true, force: true });
+		});
+		await agent.authenticate('https://api.github.com', 'token');
+		// The SDK session shares the AHP session's id, so the chat resumes through the session-backed path.
+		const session = URI.parse(`ahp-session:/${sessionId}`);
+		const chat = defaultChatUri(session);
+		const context = exactChatContext(session, chat, session);
+		await agent.materializeChat(chat, context, JSON.stringify({ sdkSessionId: sessionId }));
+		const inputSchema = { type: 'object' as const, properties: {} };
+		agent.getOrCreateActiveClient(chat, context, { clientId: 'window' }).tools = [
+			{ name: 'toolSearch', description: 'Search tools', inputSchema },
+			{ name: 'window_tool', description: 'A client tool', inputSchema },
+		];
+
+		await agent.chats.sendMessage(chat, 'hello', [URI.file(workingDirectory)], undefined, undefined, undefined, context);
+
+		assert.deepStrictEqual(resumes, [{ clientTool: true, search: { enabled: true, deferThreshold: 1 } }]);
+	});
+
 	suite('discovered SDK customizations', () => {
 		for (const scope of [CustomizationEnablementKind.Global, CustomizationEnablementKind.Workspace, CustomizationEnablementKind.Session]) {
 			test(`runtime-first native MCP keeps real ${scope} disablement after ownership adoption`, async () => {
