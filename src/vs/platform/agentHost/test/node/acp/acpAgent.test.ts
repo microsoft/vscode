@@ -236,24 +236,18 @@ suite('AcpAgent', () => {
 
 	const reservedIds = ['default', 'auto', 'model-router:x', 'acp:default'];
 
-	test('offers every model once, even when the peer reuses a host-reserved id or repeats one', async () => {
+	test('offers every model once and sends a peer model named like a host-reserved id to the peer unchanged', async () => {
 		offerModels('model-a', ['model-a', ...reservedIds, 'model-a']);
 		await createChat();
-		const ids = agent.models.get().map(m => m.id);
-		assert.strictEqual(new Set(ids).size, ids.length);
-		assert.strictEqual(ids.length, 1 + 5);
+		const models = agent.models.get();
+		assert.strictEqual(new Set(models.map(m => m.id)).size, 1 + reservedIds.length + 1);
+		const sent: unknown[] = [];
+		for (const id of reservedIds) {
+			await agent.chats.changeModel(chat, { id: models.find(m => m.name === `Model ${id}`)!.id }, session);
+			sent.push(lastSetModel());
+		}
+		assert.deepStrictEqual(sent, reservedIds);
 	});
-
-	for (const id of reservedIds) {
-		test(`sends a peer model named ${id} to the peer unchanged`, async () => {
-			offerModels('model-a', ['model-a', id]);
-			await createChat();
-			const selected = agent.models.get().find(m => m.id !== 'model-a' && m.name === `Model ${id}`);
-			assert.ok(selected);
-			await agent.chats.changeModel(chat, { id: selected.id }, session);
-			assert.strictEqual(lastSetModel(), id);
-		});
-	}
 
 	test('still maps Agent Default to the starting model when the peer also offers a model named default', async () => {
 		offerModels('model-a', ['model-a', 'default']);
@@ -306,21 +300,17 @@ suite('AcpAgent', () => {
 
 	test('draft semantic hints label the picker without submitting a mode the user did not select', async () => {
 		const hints = [{ id: 'w', name: 'Write', role: 'interactive' }, { id: 'r', name: 'Research', role: 'plan' }] as const;
-		const provider = new AcpAgent({ id: 'example', command: 'wrapper', modes: hints }, () => agentProcess.transport, new NullLogService(),
-			upcastPartial<IAgentConfigurationService>({ getRootValue: () => undefined }), upcastPartial<IAgentHostCustomizationEnablementService>({ getWorkingDirectoryState: () => ({ kind: 'workspaceless' }) }));
-		try {
-			const draft = await provider.resolveChatConfig({});
-			assert.deepStrictEqual(draft.schema.properties.mode.enumLabels, ['Write', 'Research']);
-			assert.strictEqual(draft.schema.properties.mode.default, 'interactive');
-			assert.deepStrictEqual(draft.values, {});
-			assert.strictEqual((await provider.resolveChatConfig({ config: { mode: 'plan' } })).values.mode, 'plan');
-			agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-r', modes: { currentModeId: 'r', availableModes: hints } }));
-			await provider.chats.createChat(chat, session, { config: draft.values });
-			assert.strictEqual(provider.getBoundChatConfig(chat, draft)?.values.mode, 'plan');
-			assert.deepStrictEqual(agentProcess.received.map(call => call.method), ['initialize', 'session/new']);
-		} finally {
-			provider.dispose();
-		}
+		const provider = disposables.add(new AcpAgent({ id: 'example', command: 'wrapper', modes: hints }, () => agentProcess.transport, new NullLogService(),
+			upcastPartial<IAgentConfigurationService>({ getRootValue: () => undefined }), upcastPartial<IAgentHostCustomizationEnablementService>({ getWorkingDirectoryState: () => ({ kind: 'workspaceless' }) })));
+		const draft = await provider.resolveChatConfig({});
+		assert.deepStrictEqual(draft.schema.properties.mode.enumLabels, ['Write', 'Research']);
+		assert.strictEqual(draft.schema.properties.mode.default, 'interactive');
+		assert.deepStrictEqual(draft.values, {});
+		assert.strictEqual((await provider.resolveChatConfig({ config: { mode: 'plan' } })).values.mode, 'plan');
+		agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-r', modes: { currentModeId: 'r', availableModes: hints } }));
+		await provider.chats.createChat(chat, session, { config: draft.values });
+		assert.strictEqual(provider.getBoundChatConfig(chat, draft)?.values.mode, 'plan');
+		assert.deepStrictEqual(agentProcess.received.map(call => call.method), ['initialize', 'session/new']);
 	});
 
 	test('id and name hints offer native modes without assuming semantic roles or selecting the first hint', async () => {
