@@ -2349,7 +2349,23 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		if (!cells) {
 			cells = this.viewModel.viewCells;
 		}
-		return this.notebookExecutionService.executeNotebookCells(this.textModel, Array.from(cells).map(c => c.model), this.scopedContextKeyService);
+		const cellsToExecute = Array.from(cells);
+		const textModel = this.textModel;
+		await Promise.all(cellsToExecute
+			.filter((cell): cell is MarkupCellViewModel => cell.cellKind === CellKind.Markup)
+			.map(cell => {
+				// Keep the refresh pending if the cell is collapsed or folded out of view.
+				this._webview?.invalidateMarkupPreview(cell.id);
+				cell.updateEditState(CellEditState.Preview, 'executeNotebookCells');
+				if (cell.isInputCollapsed) {
+					return;
+				}
+				return this.createMarkupPreview(cell);
+			}));
+		if (this.textModel !== textModel) {
+			return;
+		}
+		return this.notebookExecutionService.executeNotebookCells(textModel, cellsToExecute.map(c => c.model), this.scopedContextKeyService);
 	}
 
 	//#endregion
