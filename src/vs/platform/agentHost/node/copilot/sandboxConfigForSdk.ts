@@ -127,6 +127,10 @@ export interface SandboxSeatbeltPolicy {
  *
  * `attachedPaths` grants read-only access to the exact files and folders the
  * user attached to the chat; see {@link resolveAttachedPathGrants}.
+ *
+ * `additionalWorkingDirectories` grants read/write access to non-primary local
+ * workspace roots when `addCurrentWorkingDirectory` is enabled and no managed
+ * read/write list is present, respecting existing denied and read-only paths.
  */
 export function buildSandboxConfigForSdk(
 	platform: NodeJS.Platform,
@@ -135,6 +139,7 @@ export function buildSandboxConfigForSdk(
 	managedPolicy?: ISessionSandboxPolicy,
 	attachedPaths?: ISandboxAttachedPaths,
 	extensionHome?: URI,
+	additionalWorkingDirectories?: readonly string[],
 ): SandboxConfig | undefined {
 	const enabledRaw = sandbox?.[AgentHostSandboxKey.Enabled];
 	if (enabledRaw !== AgentSandboxEnabledValue.On) {
@@ -142,7 +147,7 @@ export function buildSandboxConfigForSdk(
 	}
 
 	const os = toOperatingSystem(platform);
-	const { denied, readonly, readwrite } = resolveUserPaths(sandbox, os, getExtensionSandboxDefaults(platform, extensionHome), managedPolicy);
+	const { denied, readonly, readwrite } = resolveUserPaths(sandbox, os, getExtensionSandboxDefaults(platform, extensionHome), managedPolicy, additionalWorkingDirectories);
 	// User denies win over host-generated read grants; existing read/write grants are preserved.
 	for (const path of managedPolicy?.readonlyPaths !== undefined ? [] : extraReadonlyPaths ?? []) {
 		const p = normalizeSandboxFileSystemPath(path, os);
@@ -204,7 +209,7 @@ export interface ISandboxAttachedPaths {
 	readonly paths: readonly string[];
 	/** The working directory the runtime grants read/write when `addCurrentWorkingDirectory` is on. */
 	readonly workingDirectory?: string;
-	/** Further working directories the session was launched with; the runtime grants them read/write. */
+	/** Further working directories the session was launched with; granted read/write unless restricted by policy. */
 	readonly additionalWorkingDirectories?: readonly string[];
 }
 
@@ -271,7 +276,13 @@ function getExtensionSandboxDefaults(platform: NodeJS.Platform, extensionHome: U
 	return extensionHome ? [toSandboxFileSystemPath(getCopilotExtensionDataDirectory(extensionHome), platform)] : [];
 }
 
-function resolveUserPaths(sandbox: ISandboxConfigValue | undefined, os: OperatingSystem, extensionReadwritePaths: readonly string[], managedPolicy: ISessionSandboxPolicy | undefined): IResolvedUserPaths {
+function resolveUserPaths(
+	sandbox: ISandboxConfigValue | undefined,
+	os: OperatingSystem,
+	extensionReadwritePaths: readonly string[],
+	managedPolicy: ISessionSandboxPolicy | undefined,
+	additionalWorkingDirectories?: readonly string[],
+): IResolvedUserPaths {
 	const fs = sandbox?.[AgentHostSandboxKey.UserConfiguredPaths];
 	const denied = new Set((fs?.deniedPaths ?? []).map(path => normalizeSandboxFileSystemPath(path, os)));
 	const readonly = new Set<string>();
@@ -293,6 +304,18 @@ function resolveUserPaths(sandbox: ISandboxConfigValue | undefined, os: Operatin
 			const p = normalizeSandboxFileSystemPath(path, os);
 			if (![...denied, ...readonly].some(root => isEqualOrInside(p, root, os) || isEqualOrInside(root, p, os))) {
 				readwrite.add(p);
+			}
+		}
+		if ((sandbox?.[AgentHostSandboxKey.AddCurrentWorkingDirectory] ?? true) && managedPolicy?.addCurrentWorkingDirectory !== false) {
+			for (const path of additionalWorkingDirectories ?? []) {
+				if (!path) {
+					continue;
+				}
+				const p = normalizePathForPlatform(normalizeSandboxFileSystemPath(path, os), os);
+				if (![...denied, ...readonly].some(root => isEqualOrInside(p, root, os))
+					&& ![...readwrite].some(existing => normalizeComparablePath(p, os) === normalizeComparablePath(existing, os))) {
+					readwrite.add(p);
+				}
 			}
 		}
 	}
@@ -344,16 +367,19 @@ function normalizePathForPlatform(path: string, os: OperatingSystem): string {
 	return result;
 }
 
+/** Normalizes a path for comparison under `os`, expanding a leading `~` to the Agent Host user's home. */
+function normalizeComparablePath(value: string, os: OperatingSystem): string {
+	const separator = os === OperatingSystem.Windows ? '\\' : '/';
+	const expanded = value === '~' || value.startsWith(`~${separator}`) ? normalizeSandboxFileSystemPath(homedir(), os) + value.slice(1) : value;
+	const result = normalizePathForPlatform(expanded, os);
+	return os === OperatingSystem.Linux ? result : result.toLowerCase();
+}
+
 /** Whether `path` is `root` or inside it; `~` refers to the Agent Host user's home. */
 function isEqualOrInside(path: string, root: string, os: OperatingSystem): boolean {
 	const separator = os === OperatingSystem.Windows ? '\\' : '/';
-	const normalize = (value: string) => {
-		const expanded = value === '~' || value.startsWith(`~${separator}`) ? normalizeSandboxFileSystemPath(homedir(), os) + value.slice(1) : value;
-		const result = normalizePathForPlatform(expanded, os);
-		return os === OperatingSystem.Linux ? result : result.toLowerCase();
-	};
-	const p = normalize(path);
-	const r = normalize(root);
+	const p = normalizeComparablePath(path, os);
+	const r = normalizeComparablePath(root, os);
 	return p === r || p.startsWith(r.endsWith(separator) ? r : r + separator);
 }
 

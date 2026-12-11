@@ -2836,7 +2836,9 @@ export class CopilotAgentSession extends Disposable {
 			getShellInitDirectory: () => this._shellInitScriptMaterialized ? this._shellInitScriptDirectory() : undefined,
 			getAppliedPluginDirectories: () => this._appliedPluginDirectories,
 			getWorkingDirectory: () => this._workingDirectory?.scheme === Schemas.file ? this._workingDirectory : undefined,
-			getAdditionalWorkingDirectories: () => this._appliedAdditionalDirectories,
+			getAdditionalWorkingDirectories: () => this.workspaceless || this._launchPlan.workspace?.kind === 'virtual'
+				? []
+				: this._appliedAdditionalDirectories.filter(directory => directory.scheme === Schemas.file),
 			getWorkspaceWorkingDirectories: () => {
 				if (this.workspaceless || this._launchPlan.workspace?.kind === 'virtual' || this._workingDirectory?.scheme !== Schemas.file) {
 					return undefined;

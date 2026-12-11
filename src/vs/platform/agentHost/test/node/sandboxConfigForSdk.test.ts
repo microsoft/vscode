@@ -698,6 +698,60 @@ suite('buildSandboxConfigForSdk', () => {
 			}, { config: undefined, grants: { granted: [], blocked: [], containsWritable: [] } });
 		});
 	});
+
+	suite('additionalWorkingDirectories', () => {
+		test('grants normalized, deduplicated additional roots as readwritePaths across platforms', () => {
+			assert.deepStrictEqual({
+				linux: buildSandboxConfigForSdk('linux', sandbox('linux', AgentSandboxEnabledValue.On, { readwritePaths: ['/existing/'] }), undefined, undefined, undefined, undefined, ['/existing', '/repo-b/', '/repo-b/./', '/repo-c/sub/..', ''])?.userPolicy?.filesystem,
+				darwin: buildSandboxConfigForSdk('darwin', sandbox('darwin', AgentSandboxEnabledValue.On, { readwritePaths: ['/Users/u/RepoA'] }), undefined, undefined, undefined, undefined, ['/users/u/repoa', '/Users/u/RepoB/', '/users/u/repob'])?.userPolicy?.filesystem,
+				win32: buildSandboxConfigForSdk('win32', sandbox('win32', AgentSandboxEnabledValue.On, { readwritePaths: ['C:/Work/RepoA'] }), undefined, undefined, undefined, undefined, ['c:\\work\\repoa', 'C:/Work/RepoB/', 'c:/work/repob'])?.userPolicy?.filesystem,
+			}, {
+				linux: { readwritePaths: ['/existing/', '/repo-b', '/repo-c'] },
+				darwin: { readwritePaths: ['/Users/u/RepoA', '/Users/u/RepoB'] },
+				win32: { readwritePaths: ['C:\\Work\\RepoA', 'C:\\Work\\RepoB'] },
+			});
+		});
+
+		test('respects addCurrentWorkingDirectory and managed readwritePaths policy', () => {
+			const enabled = sandbox('linux', AgentSandboxEnabledValue.On);
+			const roots = ['/repo-b', '/repo-c'];
+			assert.deepStrictEqual({
+				off: buildSandboxConfigForSdk('linux', sandbox('linux', AgentSandboxEnabledValue.Off), undefined, undefined, undefined, undefined, roots),
+				localDisabled: buildSandboxConfigForSdk('linux', { ...enabled, addCurrentWorkingDirectory: false }, undefined, undefined, undefined, undefined, roots)?.userPolicy?.filesystem,
+				managedDisabled: buildSandboxConfigForSdk('linux', enabled, undefined, { enabled: true, addCurrentWorkingDirectory: false }, undefined, undefined, roots)?.userPolicy?.filesystem,
+				managedEmptyList: buildSandboxConfigForSdk('linux', enabled, undefined, { enabled: true, readwritePaths: [] }, undefined, undefined, roots)?.userPolicy?.filesystem,
+				managedAllowlist: buildSandboxConfigForSdk('linux', sandbox('linux', AgentSandboxEnabledValue.On, { readwritePaths: ['/managed'] }), undefined, { enabled: true, readwritePaths: ['/managed'] }, undefined, undefined, roots)?.userPolicy?.filesystem,
+			}, {
+				off: undefined,
+				localDisabled: undefined,
+				managedDisabled: undefined,
+				managedEmptyList: undefined,
+				managedAllowlist: { readwritePaths: ['/managed'] },
+			});
+		});
+
+		test('respects denied and readonly ancestors while still granting roots with restricted children', () => {
+			const config = sandbox('linux', AgentSandboxEnabledValue.On, {
+				deniedPaths: ['/blocked', '~/secret', '/repo-ok/.env'],
+				readonlyPaths: ['/readonly-parent', '/repo-ok/generated'],
+			});
+			assert.deepStrictEqual(
+				buildSandboxConfigForSdk('linux', config, ['/repo-ok'], undefined, undefined, undefined, [
+					'/blocked',
+					'/blocked/repo',
+					`${homedir()}/secret/repo`,
+					'/readonly-parent',
+					'/readonly-parent/repo',
+					'/repo-ok',
+				])?.userPolicy?.filesystem,
+				{
+					deniedPaths: ['/blocked', '~/secret', '/repo-ok/.env'],
+					readonlyPaths: ['/readonly-parent', '/repo-ok/generated'],
+					readwritePaths: ['/repo-ok'],
+				},
+			);
+		});
+	});
 });
 
 suite('getAttachedLocalPaths', () => {
