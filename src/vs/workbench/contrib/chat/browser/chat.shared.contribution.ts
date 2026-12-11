@@ -1736,6 +1736,7 @@ configurationRegistry.registerConfiguration({
 			type: 'boolean',
 			markdownDescription: nls.localize('chat.copilot.indexedSearch.enabled', "Controls whether local Copilot Agent Host sessions can use indexed search (tgrep) when the agent searches code in large local Git repositories. Indexed search builds an index for each repository clone, which uses disk space and runs background maintenance. When disabled, the agent's searches read files directly with ripgrep instead. Changing this setting restarts the Copilot SDK client after active turns finish."),
 			default: true,
+			experiment: { mode: 'auto' },
 			scope: ConfigurationScope.APPLICATION,
 		},
 		[CopilotSearchSubagentEnabledSettingId]: {
