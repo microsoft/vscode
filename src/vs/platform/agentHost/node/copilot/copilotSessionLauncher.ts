@@ -1713,13 +1713,14 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const programmaticToolCallingEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ProgrammaticToolCalling) === true;
 		const codeReviewAgentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CodeReviewAgent) === true;
 		const hydraFusionHistoryScoringEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.HydraFusionHistoryScoring) === true;
+		const indexedSearchEnabled = plan.workspace?.kind !== 'virtual' && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.IndexedSearch) !== false;
 		// The runtime defaults CONNECTORS on, so the VS Code rollout gate must explicitly disable it.
 		const featureFlags = {
 			AUTO_APPROVAL: true,
 			...catalogInstallationFeatureFlags,
 			CONNECTORS: copilotConnectorsEnabled,
 			MCP_SKILLS: this._configurationService.getRootValue(platformRootSchema, AgentHostMcpSkillsEnabledConfigKey) !== false,
-			TGREP: plan.workspace?.kind !== 'virtual',
+			TGREP: indexedSearchEnabled,
 			CONTENT_EXCLUSION: true,
 			// The runtime defaults this on, enrolling each session's repository in Blackbird's semantic index.
 			// Keep it off until Blackbird is ready for that load.
