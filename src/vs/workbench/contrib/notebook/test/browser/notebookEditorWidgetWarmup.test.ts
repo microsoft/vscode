@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
+import * as DOM from '../../../../../base/browser/dom.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
@@ -641,9 +642,16 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 		await setModelPromise;
 
 		// Webview resolves after timeout; background idle rendering should only create a preview for cell 2.
+		const waitForIdle = () => new Promise<void>(resolve => {
+			const idle = DOM.runWhenWindowIdle(mainWindow, () => {
+				idle.dispose();
+				resolve();
+			});
+		});
 		recorded.resolveWebview();
-		await new Promise<void>(resolve => mainWindow.requestIdleCallback(() => resolve()));
-		await new Promise<void>(resolve => mainWindow.requestIdleCallback(() => resolve()));
+		await clock.tickAsync(0);
+		await waitForIdle();
+		await waitForIdle();
 
 		const renderedCellIds = recorded.showMarkupPreviewCalls.map(c => c.cellId);
 		assert.deepStrictEqual(renderedCellIds, [widget.cellAt(2)!.id]);
