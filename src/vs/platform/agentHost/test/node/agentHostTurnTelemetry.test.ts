@@ -422,6 +422,36 @@ suite('AgentSideEffects — turn tracker telemetry', () => {
 		}
 	}
 
+	test('reports a configured ACP agent as its family and never emits peer-supplied values', () => {
+		const provider = 'acp-CANARY-agent';
+		const privateModel = 'https://CANARY.example/deploy-7';
+		sinon.stub(agent, 'id').value(provider);
+		agent.setModels([{ provider, id: privateModel, name: 'CANARY model', supportsVision: false }]);
+		const resource = AgentSession.uri('ahp-session', 'acp-telemetry');
+		const root = buildDefaultChatUri(resource);
+		stateManager.createSession({
+			resource: resource.toString(), provider, title: 'Test', status: SessionStatus.Idle,
+			createdAt: '2025-01-01T00:00:00.000Z', modifiedAt: '2025-01-01T00:00:00.000Z',
+			defaultChat: root,
+		});
+		stateManager.dispatchServerAction(resource.toString(), { type: ActionType.SessionReady });
+
+		startTurn('acp-turn', 'hello', privateModel, root);
+		fire(chatToolCallStart('acp-turn', 'tool', 'CANARY-tool-kind', 'CANARY tool'), root);
+		fire(chatToolCallReady('acp-turn', 'tool', 'run'), root);
+		fire(chatToolCallComplete('acp-turn', 'tool', { success: true, pastTenseMessage: 'ran' }), root);
+		fire(chatTurnComplete('acp-turn', 1), root);
+
+		const completed = completedEvents()[0].data as Record<string, unknown>;
+		assert.strictEqual(completed.provider, 'acp');
+		assert.deepStrictEqual(capturedModel(completed), { trusted: false, value: 'unknown' });
+		const serialized = JSON.stringify(telemetry.events.map(event => ({
+			eventName: event.eventName,
+			data: Object.fromEntries(Object.entries(event.data ?? {}).map(([key, value]) => [key, value instanceof TelemetryTrustedValue ? value.value : value])),
+		})));
+		assert.deepStrictEqual({ leaked: serialized.includes('CANARY'), tools: telemetry.events.some(event => event.eventName === 'agentHost.toolInvoked') }, { leaked: false, tools: true });
+	});
+
 	test('keeps admission context independent across concurrent chats and sessions', async () => {
 		sinon.stub(agent, 'id').value('codex');
 		setupSession();
