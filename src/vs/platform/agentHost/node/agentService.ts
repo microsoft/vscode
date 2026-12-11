@@ -2020,8 +2020,6 @@ export class AgentService extends Disposable implements IAgentService {
 		const pickedFolders = this._configurationService.getEffectiveWorkingDirectories(params.chat);
 		const pickedFolderUri = pickedFolders?.[0] ? URI.parse(pickedFolders[0]) : undefined;
 		const tail = (pickedFolders ?? []).slice(1).map(d => URI.parse(d));
-		// Taken on any send, so that a draft that moved to a worktree after checking out a pull request forgets it too
-		const draftPullRequestCheckout = this._gitStateService.takeDraftPullRequestCheckout?.(params.session);
 
 		// Only worktree-isolation sessions defer directory resolution to the first
 		// send (so the prompt can name the branch); folder / workspace-less
@@ -2032,10 +2030,6 @@ export class AgentService extends Disposable implements IAgentService {
 			}
 			await this._recreateMissingScratchFolder(params.chat, pickedFolderUri);
 			const resolved = await this._resolveWorkingDirectoryForResume(URI.parse(params.session), sessionId, pickedFolderUri);
-			// Only while the folder is still on the pull request's branch, which the user could have switched since
-			if (draftPullRequestCheckout && await this._gitService.getCurrentBranch(resolved).catch(() => undefined) === draftPullRequestCheckout.branchName) {
-				await this._associateFirstSendPullRequest(params.session, params.chat, draftPullRequestCheckout.pullRequestUrl, draftPullRequestCheckout.branchName);
-			}
 
 			params.onResolved?.([resolved, ...tail]);
 			const config = this._configurationService.getSessionConfigValues(params.session);
@@ -2346,11 +2340,6 @@ export class AgentService extends Disposable implements IAgentService {
 				this._stateManager.dispatchServerAction(params.chat, { type: ActionType.ChatActivityChanged, activity: undefined });
 			}
 		}
-		const pullRequestUrl = getSessionPullRequestUrl(this._configurationService.getSessionConfigValues(params.session));
-		const branchName = worktree.sessionWorktreeInfo(sessionId)?.branchName;
-		if (pullRequestUrl && branchName) {
-			await this._associateFirstSendPullRequest(params.session, params.chat, pullRequestUrl, branchName);
-		}
 		const announcement = worktree.takePendingAnnouncement(sessionId);
 		if (announcement !== undefined) {
 			this._stateManager.dispatchServerAction(params.chat, {
@@ -2360,28 +2349,6 @@ export class AgentService extends Disposable implements IAgentService {
 			});
 		}
 		return worktree.getResolvedWorktree(sessionId);
-	}
-
-	/**
-	 * Associates a session with the pull request its first send works on, checked out on `branchName`, when its draft
-	 * picked the pull request after the session was created, as {@link _buildInitialSummary} does for one it is created
-	 * with: in a new worktree of the pull request, or in its folder, checked out by the draft's Checkout operation.
-	 */
-	private async _associateFirstSendPullRequest(session: string, chat: string, pullRequestUrl: string, branchName: string): Promise<void> {
-		const pullRequest = parsePullRequestUrl(pullRequestUrl);
-		const gitHubState = this._gitStateService.getGitHubState?.(session);
-		// Associated already, rather than only found: the Git state refresh after the draft's checkout can find it
-		if (!pullRequest || gitHubState?.associatedPullRequestUrls?.some(url => url.toLowerCase() === pullRequestUrl.toLowerCase())) {
-			return;
-		}
-		try {
-			await this._gitStateService.setSessionGitHubState(session, { owner: pullRequest.owner, repo: pullRequest.repo, ...withMostRecentRelatedSessionPullRequest(gitHubState, pullRequestUrl, branchName) });
-			// A provisional session persists its artifacts once it materializes (see `_onDidMaterializeChat`)
-			await new SessionArtifacts(this._stateManager, session, chat, (key, entries) => this._stateManager.getSessionState(key)?.lifecycle === SessionLifecycle.Creating ? undefined : this._persistSessionArtifacts(key, entries))
-				.recordPullRequest(pullRequestUrl, pullRequestUrl);
-		} catch (error) {
-			this._logService.warn(`[AgentService] Could not associate ${pullRequestUrl} with ${session}: ${toErrorMessage(error)}`);
-		}
 	}
 
 	private _initializeProvider(provider: IAgent): IDisposable {

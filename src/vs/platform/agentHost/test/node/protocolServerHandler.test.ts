@@ -892,6 +892,7 @@ suite('ProtocolServerHandler', () => {
 				'vscode.createSessionImport': true,
 				'vscode.worktreeDiskUsage': true,
 				'vscode.autonomousAutomations': true,
+				'vscode.checkoutPullRequest': true,
 				'vscode.clientAssignmentContext': true,
 				'vscode.debugLogsCancellation': true,
 				'vscode.getAgentHostSessionStateFile.chat': true,

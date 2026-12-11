@@ -81,7 +81,7 @@ import { AgentHostPermissionPickerActionItem } from './agentHostPermissionPicker
 import { AgentHostPermissionPickerDelegate, isWellKnownModeSchema } from './agentHostPermissionPickerDelegate.js';
 import { getSessionPullRequestUrl, SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID } from '../../../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
-import { CheckoutOperationPreAction, checkoutOperationMeta, isCheckoutOperationDirtyWorkingTreeErrorData } from '../../../../../../platform/agentHost/common/meta/agentCheckoutOperationMeta.js';
+import { CheckoutOperationPreAction, checkoutOperationMeta, isCheckoutOperationBranchConflictErrorData, isCheckoutOperationDirtyWorkingTreeErrorData } from '../../../../../../platform/agentHost/common/meta/agentCheckoutOperationMeta.js';
 import { ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { AgentHostClaudePermissionModePicker } from './agentHostClaudePermissionModePicker.js';
 import { AgentHostCodexApprovalsPicker } from './agentHostCodexApprovalsPicker.js';
@@ -1161,20 +1161,21 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	/**
 	 * The GitHub repository whose pull requests the base branch picker of the new session `sessionId` lists, when its
 	 * host can start the session from one: in a new worktree of the pull request, or, when it works in its folder, by
-	 * checking the pull request's head branch out there. Not offered for a session of several Git repositories.
+	 * checking the pull request's head branch out there. Not offered for a session of several Git repositories, nor for
+	 * one in a Dev Container, whose worktree is prepared before its first request would bring the pull request.
 	 */
 	private _getPullRequestRepository(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema): { readonly owner: string; readonly repo: string } | undefined {
 		const config = this._getSessionConfig(provider, sessionId);
-		if (!this._isBranchPickerPullRequestsEnabled() || !config || !schema.enumDynamic || provider.getCreateSessionConfig(sessionId) === undefined || this._hasSeveralGitRepositories.get()) {
+		if (!this._isBranchPickerPullRequestsEnabled() || !config || !schema.enumDynamic || provider.getCreateSessionConfig(sessionId) === undefined || this._hasSeveralGitRepositories.get() || provider.isDevContainerEnabled?.(sessionId) === true) {
 			return undefined;
 		}
 		const workspace = getSessionWorkspaceProperties(config.schema);
-		// A host that lets a draft pick a pull request after it was created checks one out in its folder too
 		if (workspace.isolationKey !== SessionConfigKey.Isolation || property !== workspace.baseBranchKey || !isSessionConfigWritable(config.schema.properties[SessionConfigKey.PullRequestUrl], true)) {
 			return undefined;
 		}
 		const isolation = config.values[SessionConfigKey.Isolation] ?? workspace.isolation?.schema.default;
-		if (this._requiresBranchCheckout(provider, sessionId, property) ? !this._getCheckoutChangeset(sessionId) : isolation !== 'worktree') {
+		// A folder session checks a pull request out with its Checkout operation where its host can, else in a new worktree
+		if (this._requiresBranchCheckout(provider, sessionId, property) ? provider.supportsPullRequestCheckout === true && !this._getCheckoutChangeset(sessionId) : isolation !== 'worktree') {
 			return undefined;
 		}
 		const gitHubInfo = this._session.get()?.workspace.get()?.folders[0]?.gitRepository?.gitHubInfo.get();
@@ -1183,8 +1184,9 @@ export class AgentHostSessionConfigPicker extends Disposable {
 
 	/**
 	 * Starts the new session `sessionId` from `pullRequest` rather than a base branch: in a new worktree of the pull
-	 * request, or, when the session works in its folder, by checking the pull request's head branch out there. Which
-	 * one is decided once the repository writes queued before it are done, as they can change the isolation.
+	 * request, or, when the session works in its folder and its host can check the pull request out there, by checking
+	 * its head branch out in the folder. Which one is decided once the repository writes queued before it are done, as
+	 * they can change the isolation.
 	 */
 	private async _selectPullRequest(provider: IAgentHostSessionsProvider, sessionId: string, property: string, repository: { readonly owner: string; readonly repo: string }, pullRequest: IGitHubPullRequestSummary): Promise<void> {
 		if (!this._isCurrentSession(provider, sessionId) || this._isPickerDisabled(provider, sessionId, property)) {
@@ -1204,7 +1206,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		const chat = this._requireChat(provider, sessionId);
 		const startInWorktree = () => provider.setSessionConfigValue(sessionId, chat, SessionConfigKey.PullRequestUrl, pullRequestUrl);
 		const configOperation = repositoryConfigSequencer.queue(sessionId, async () => {
-			if (!this._requiresBranchCheckout(provider, sessionId, property)) {
+			if (!this._requiresBranchCheckout(provider, sessionId, property) || provider.supportsPullRequestCheckout !== true) {
 				return startInWorktree();
 			}
 			const changeset = this._getCheckoutChangeset(sessionId);
@@ -1214,14 +1216,19 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			try {
 				await changeset.invokeOperation(AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, undefined, checkoutOperationMeta(pullRequest.headRef, undefined, pullRequestUrl));
 			} catch (error) {
-				if (!(error instanceof ProtocolError) || !isCheckoutOperationDirtyWorkingTreeErrorData(error.data)) {
+				const dirty = error instanceof ProtocolError && isCheckoutOperationDirtyWorkingTreeErrorData(error.data);
+				if (!dirty && !(error instanceof ProtocolError && isCheckoutOperationBranchConflictErrorData(error.data))) {
 					throw error;
 				}
-				// The local changes stay in the folder: the pull request is checked out in a new worktree instead
+				// The local changes, or the local branch of the head branch's name, stay as they are: the pull request is checked out in a new worktree instead
 				const { result } = await this._dialogService.prompt({
 					type: 'warning',
-					message: localize('agentHostSessionConfigPicker.pullRequestCheckoutDirty', "Your local changes would be overwritten when checking out pull request #{0}.", pullRequest.number),
-					detail: localize('agentHostSessionConfigPicker.pullRequestCheckoutDirtyDetail', "Check out the pull request in a new worktree instead, leaving your local changes in this folder."),
+					message: dirty
+						? localize('agentHostSessionConfigPicker.pullRequestCheckoutDirty', "Your local changes would be overwritten when checking out pull request #{0}.", pullRequest.number)
+						: localize('agentHostSessionConfigPicker.pullRequestCheckoutBranchConflict', "The local branch '{0}' does not track the branch of pull request #{1}.", pullRequest.headRef, pullRequest.number),
+					detail: dirty
+						? localize('agentHostSessionConfigPicker.pullRequestCheckoutDirtyDetail', "Check out the pull request in a new worktree instead, leaving your local changes in this folder.")
+						: localize('agentHostSessionConfigPicker.pullRequestCheckoutBranchConflictDetail', "Check out the pull request in a new worktree instead, leaving your local branch as it is."),
 					buttons: [{ label: localize('agentHostSessionConfigPicker.pullRequestCheckoutWorktree', "Checkout in Worktree"), run: () => true }],
 					cancelButton: true,
 				});

@@ -410,6 +410,11 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	setWorktreeFolderBranch(sessionId: string, chat: URI, folder: URI, branch: string): Promise<void>;
 	/** Returns the resolved config that should be sent to createSession. */
 	getCreateSessionConfig(sessionId: string): Record<string, unknown> | undefined;
+	/**
+	 * Whether the host's Checkout changeset operation can check out the head branch of a pull request in a new session's
+	 * folder. Otherwise a pull request a new session starts from is checked out in a new worktree.
+	 */
+	readonly supportsPullRequestCheckout?: boolean;
 	/** Clears dynamic configuration state for an abandoned new session. */
 	clearSessionConfig(sessionId: string): void;
 	/**

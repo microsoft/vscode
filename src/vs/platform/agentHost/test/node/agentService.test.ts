@@ -47675,7 +47675,8 @@ suite('AgentService (node dispatcher)', () => {
 			const gitService = createNoopGitService();
 			gitService.getRepositoryRoot = async () => sourceDir;
 			gitService.revParse = async () => 'head';
-			gitService.getCurrentBranch = async () => 'main';
+			// The worktree of the pull request is on its session branch
+			gitService.getCurrentBranch = async directory => directory.path.endsWith('/pr-42-session') ? 'user/agents/pr-42-session' : 'main';
 			gitService.getDefaultBranch = async () => ({ name: 'main', startPoint: 'origin/main' });
 			gitService.getFetchRemotes = async () => [{ name: 'origin', url: 'https://github.com/microsoft/vscode.git' }];
 			gitService.addWorktree = async (_root, options) => { mkdirSync(options.path.fsPath, { recursive: true }); return { gitLfsPointerFiles: false }; };

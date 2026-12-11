@@ -40,7 +40,7 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { isCopilotAgentHostProvider } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import type { RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AgentHostTransportFailureReason } from '../../../../../../platform/agentHost/common/state/sessionTransport.js';
-import { supportsAgentHostArtifactRemoval, supportsAgentHostCreateChatWorkspace } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
+import { supportsAgentHostArtifactRemoval, supportsAgentHostCreateChatWorkspace, supportsAgentHostPullRequestCheckout } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
 import { supportsAgentHostSessionImport } from '../../../../../../platform/agentHost/common/meta/agentHostSessionImportMeta.js';
 import { supportsAgentHostSessionMove } from '../../../../../../platform/agentHost/common/meta/agentHostSessionMoveMeta.js';
 import { supportsAgentHostWorktreeDiskUsage } from '../../../../../../platform/agentHost/common/meta/agentHostWorktreeDiskUsageMeta.js';
@@ -4190,13 +4190,15 @@ class NewSession extends Disposable {
 	 * dropped with the isolation, so the folder draft uses its checked-out
 	 * branch until Send.
 	 *
-	 * A pull request the draft picked after it was created is only sent with
-	 * the first request too: the host merges that request's config into this
-	 * one, so it could not drop the pull request once another branch replaced it.
+	 * A pull request is only sent with the first request too, where the host
+	 * lets a draft change it: the host merges that request's config into this
+	 * one, so it could not drop the pull request once another branch or the
+	 * Folder isolation replaced it. A host that does not, an older one, links
+	 * the pull request to the session only when it is created with it.
 	 */
 	private _getEagerCreateConfigValues(): Record<string, unknown> | undefined {
 		let values = this.getConfigValues();
-		if (values && getSessionPullRequestUrl(values) !== undefined && values[SessionConfigKey.PullRequestUrl] !== this._initialPullRequestUrl) {
+		if (values && getSessionPullRequestUrl(values) !== undefined && isSessionConfigWritable(this._config?.schema.properties[SessionConfigKey.PullRequestUrl], true)) {
 			values = { ...values };
 			delete values[SessionConfigKey.PullRequestUrl];
 		}
@@ -9074,6 +9076,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 
 	get supportsForceWorktreeCleanup(): boolean {
 		return supportsForceWorktreeCleanup(this.connection?.initializeResult.get());
+	}
+
+	get supportsPullRequestCheckout(): boolean {
+		return supportsAgentHostPullRequestCheckout(this.connection?.initializeResult.get());
 	}
 
 	async prepareSessionWorktreeCleanup(sessionId: string): Promise<void> {

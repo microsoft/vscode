@@ -9,10 +9,10 @@ import { localize } from '../../../nls.js';
 import { parsePullRequestUrl } from '../../github/common/githubUrls.js';
 import { ILogService } from '../../log/common/log.js';
 import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, type IChangesetOperationHandler } from '../common/agentHostChangesetOperationService.js';
-import { CheckoutBlockedByLocalChangesError, IAgentHostGitService } from '../common/agentHostGitService.js';
+import { CheckoutBlockedByLocalChangesError, GitRefType, IAgentHostGitService } from '../common/agentHostGitService.js';
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { ChangesetKind, parseChangesetUri } from '../common/changesetUri.js';
-import { CheckoutOperationPreAction, checkoutOperationDirtyWorkingTreeErrorData, readCheckoutOperationPreAction, readCheckoutOperationPullRequestUrl, readCheckoutOperationTreeish } from '../common/meta/agentCheckoutOperationMeta.js';
+import { CheckoutOperationPreAction, checkoutOperationBranchConflictErrorData, checkoutOperationDirtyWorkingTreeErrorData, readCheckoutOperationPreAction, readCheckoutOperationPullRequestUrl, readCheckoutOperationTreeish } from '../common/meta/agentCheckoutOperationMeta.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../common/state/protocol/channels-changeset/commands.js';
 import { AHP_SESSION_NOT_FOUND, JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import type { SessionState } from '../common/state/sessionState.js';
@@ -98,6 +98,8 @@ export class AgentHostCheckoutOperationHandler implements IChangesetOperationHan
 	/**
 	 * Fetches `headRef`, the head branch of the pull request at `pullRequestUrl`, from the remote of the pull request's
 	 * repository, and creates a local branch of that name tracking it unless one exists, which is checked out as it is.
+	 * A local branch of that name that tracks anything else is not the pull request's: it fails the checkout rather than
+	 * being checked out, or overwritten, in its place.
 	 * @returns Whether it created the branch.
 	 */
 	private async _preparePullRequestBranch(workingDirectory: URI, headRef: string, pullRequestUrl: string, token: CancellationToken): Promise<boolean> {
@@ -111,13 +113,17 @@ export class AgentHostCheckoutOperationHandler implements IChangesetOperationHan
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, localize('agentHost.changeset.checkout.pullRequestNoRemote', "Pull request #{0} belongs to {1}/{2}, but the repository has no remote for it.", pullRequest.number, pullRequest.owner, pullRequest.repo));
 		}
 		const headBranch = toRemoteBranch(remote.name, headRef);
+		const localBranch = await this._gitService.getBranch(workingDirectory, `refs/heads/${headRef}`);
+		if (localBranch && (localBranch.kind !== GitRefType.Head || localBranch.upstream?.ref !== headBranch.ref)) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, localize('agentHost.changeset.checkout.pullRequestBranchConflict', "The local branch '{0}' does not track the branch of pull request #{1}.", headRef, pullRequest.number), checkoutOperationBranchConflictErrorData());
+		}
 		try {
 			await this._gitService.fetch(workingDirectory, headBranch, { timeout: 60_000 });
 		} catch (error) {
 			throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.checkout.pullRequestFetchFailed', "Couldn't fetch branch '{0}' of pull request #{1} from remote '{2}': {3}", headRef, pullRequest.number, remote.name, error instanceof Error ? error.message : String(error)));
 		}
 		this._throwIfCancelled(token);
-		if (await this._gitService.branchExists(workingDirectory, headRef)) {
+		if (localBranch) {
 			return false;
 		}
 		this._logService.info(`[AgentHostCheckoutOperationHandler] Creating ${headRef} tracking ${headBranch.name} for pull request #${pullRequest.number}`);

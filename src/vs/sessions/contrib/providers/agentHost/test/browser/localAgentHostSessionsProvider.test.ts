@@ -10358,37 +10358,43 @@ suite('LocalAgentHostSessionsProvider', () => {
 		]);
 	});
 
-	test('creates the backend session from a pull request without remembering it', async () => {
+	test('creates the backend session for a pull request without remembering it, with the pull request unless its host lets the draft change it, which gets it with the first request', async () => {
 		const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
+		// An older host, which links the pull request only to a session created with it
+		let schema = createVSCodeSessionConfigSchema();
 		agentHost.resolveSessionConfigHandler = request => ({
-			schema: createVSCodeSessionConfigSchema(),
+			schema,
 			values: { [SessionConfigKey.Isolation]: 'worktree', ...(request.config?.[SessionConfigKey.PullRequestUrl] ? { [SessionConfigKey.PullRequestUrl]: request.config[SessionConfigKey.PullRequestUrl] } : {}) },
 		});
 		const storageService = disposables.add(new InMemoryStorageService());
-		let sends = 0;
+		const sent: unknown[] = [];
 		const provider = createProvider(disposables, agentHost, undefined, {
 			storageService,
-			sendRequest: async resource => {
-				sends++;
+			sendRequest: async (resource, _message, options) => {
+				sent.push(options?.agentHostSessionConfig?.[SessionConfigKey.PullRequestUrl]);
 				agentHost.addSession(createSession(AgentSession.id(resource)));
 				return { kind: 'sent', data: upcastPartial<IChatSendRequestData>({}) };
 			},
 		});
 		const management = createManagementService(disposables, provider);
-
-		const session = await management.createAndSendNewChatRequest(URI.file('/home/user/project'), { query: 'Initialize', background: true }, {
+		const start = () => management.createAndSendNewChatRequest(URI.file('/home/user/project'), { query: 'Initialize', background: true }, {
 			providerId: provider.id, sessionTypeId: provider.sessionTypes[0].id, pullRequestUrl,
 		});
 
+		const readOnly = await start();
+		schema = createVSCodeSessionConfigSchema({ pullRequestUrl: { type: 'string', title: 'Pull request', sessionMutable: false } });
+		const writable = await start();
+
 		assert.deepStrictEqual({
-			launched: !!session,
-			sends,
+			launched: [!!readOnly, !!writable],
+			sent,
+			// A host keeps what the session was created with, so a draft that can change the pull request sends it only then
 			creation: agentHost.createSessionConfigs.map(created => created.config?.[SessionConfigKey.PullRequestUrl]),
 			remembered: storageService.getObject(STORAGE_KEY_REMEMBERED_SESSION_CONFIG_VALUES, StorageScope.PROFILE, {}),
 		}, {
-			launched: true,
-			sends: 1,
-			creation: [pullRequestUrl],
+			launched: [true, true],
+			sent: [pullRequestUrl, pullRequestUrl],
+			creation: [pullRequestUrl, undefined],
 			remembered: {},
 		});
 	});
