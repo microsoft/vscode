@@ -17,7 +17,7 @@ import { AgentSandboxEnabledValue } from '../../sandbox/common/settings.js';
 import { resolveAgentHostSession } from '../common/agentHostSubscriptionService.js';
 import { AgentHostConfigKey, agentHostCustomizationConfigSchema, defaultAgentHostCustomizationConfigValues } from '../common/agentHostCustomizationConfig.js';
 import { getAgentCustomizationSettingsEntries, getProviderBackedRootConfigKeys, withAgentCustomizationSettings, type IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
-import { CopilotCliConfigKey, copilotCliConfigSchema, migrateLegacyCopilotCliRootConfig } from '../common/copilotCliConfig.js';
+import { CopilotCliConfigKey, copilotCliConfigSchema } from '../common/copilotCliConfig.js';
 import { agentMergeRootConfigSchema, readAgentMergeInjectedConfiguration, withoutAgentMergeElevation } from '../common/agentMerge.js';
 import { chatMoveRootConfigSchema } from '../common/agentHostChatMove.js';
 import { ChatProvidersConfigKey, chatProvidersRootConfigSchema } from '../common/agentHostChatProviders.js';
@@ -1400,7 +1400,7 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 				...this._loadPersistedPlatformRootConfig(parsed),
 				...agentHostCustomizationConfigSchema.validateOrDefault(parsed, defaults),
 				...sandboxConfigSchema.validateOrDefault(parsed, {}),
-				...copilotCliConfigSchema.validateOrDefault(migrateLegacyCopilotCliRootConfig(parsed), {}),
+				...copilotCliConfigSchema.validateOrDefault(parsed, {}),
 				...agentMergeRootConfigSchema.validateOrDefault(parsed, {}),
 				...chatMoveRootConfigSchema.validateOrDefault(parsed, {}),
 				...chatProvidersRootConfigSchema.validateOrDefault(parsed, {}),

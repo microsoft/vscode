@@ -2891,19 +2891,6 @@ Registry.as<IConfigurationMigrationRegistry>(Extensions.ConfigurationMigration).
 		}
 	},
 	{
-		// The boolean assigned the keep-alive arm when on; keep an explicit opt-out as `off`
-		// so an experiment assignment cannot override it.
-		key: 'chat.copilot.adaptivePromptCache.enabled',
-		includeApplication: true,
-		migrateFn: (value: unknown, valueAccessor) => {
-			const result: ConfigurationKeyValuePairs = [['chat.copilot.adaptivePromptCache.enabled', { value: undefined }]];
-			if (typeof value === 'boolean' && valueAccessor(CopilotAdaptivePromptCacheVariantSettingId) === undefined) {
-				result.push([CopilotAdaptivePromptCacheVariantSettingId, { value: value ? 'ttl_select_refresh_keepalive' : 'off' }]);
-			}
-			return result;
-		}
-	},
-	{
 		key: 'chat.useClaudeSkills',
 		migrateFn: (value, _accessor) => ([
 			['chat.useClaudeSkills', { value: undefined }],

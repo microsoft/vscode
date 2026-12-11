@@ -562,30 +562,6 @@ suite('AgentConfigurationService', () => {
 		fs.rmSync(directory, { recursive: true, force: true });
 	});
 
-	test('translates a persisted adaptive prompt cache opt-in to the variant without overriding a stored variant', () => {
-		const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-config-'));
-		const load = (config: Record<string, unknown>) => {
-			const resource = URI.file(join(directory, 'agent-host-config.json'));
-			fs.writeFileSync(resource.fsPath, JSON.stringify(config));
-			const localManager = disposables.add(new AgentHostStateManager(new NullLogService()));
-			const localService = disposables.add(new AgentConfigurationService(localManager, new NullLogService(), resource));
-			return localService.getRootConfigValues?.()[CopilotCliConfigKey.AdaptivePromptCacheVariant];
-		};
-
-		assert.deepStrictEqual({
-			optIn: load({ adaptivePromptCache: true }),
-			optOut: load({ adaptivePromptCache: false }),
-			storedVariant: load({ adaptivePromptCache: true, [CopilotCliConfigKey.AdaptivePromptCacheVariant]: 'ttl_select' }),
-			none: load({}),
-		}, {
-			optIn: 'ttl_select_refresh_keepalive',
-			optOut: 'off',
-			storedVariant: 'ttl_select',
-			none: undefined,
-		});
-		fs.rmSync(directory, { recursive: true, force: true });
-	});
-
 	test('restores persisted platform root settings when the host restarts', async () => {
 		const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-config-'));
 		const resource = URI.file(join(directory, 'agent-host-config.json'));

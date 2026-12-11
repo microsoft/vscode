@@ -186,22 +186,6 @@ export const CopilotAdaptivePromptCacheVariantSettingId = 'chat.copilot.adaptive
 /** The runtime's adaptive Anthropic prompt-cache arms, in the order each phase adds to the previous one. */
 export const copilotAdaptivePromptCacheVariants = ['off', 'ttl_select', 'ttl_select_refresh', 'ttl_select_refresh_keepalive'] as const;
 
-/** The persisted root config key that `adaptivePromptCacheVariant` replaced. */
-const LEGACY_ADAPTIVE_PROMPT_CACHE_CONFIG_KEY = 'adaptivePromptCache';
-
-/**
- * Translates persisted Copilot root config written by an earlier version. A host's
- * `adaptivePromptCache` boolean assigned the keep-alive arm when true, so it becomes
- * the matching `adaptivePromptCacheVariant` unless a variant is already stored.
- */
-export function migrateLegacyCopilotCliRootConfig(values: Record<string, unknown>): Record<string, unknown> {
-	const legacy = values[LEGACY_ADAPTIVE_PROMPT_CACHE_CONFIG_KEY];
-	if (typeof legacy !== 'boolean' || values[CopilotCliConfigKey.AdaptivePromptCacheVariant] !== undefined) {
-		return values;
-	}
-	return { ...values, [CopilotCliConfigKey.AdaptivePromptCacheVariant]: legacy ? 'ttl_select_refresh_keepalive' : 'off' };
-}
-
 export const CopilotCompactionAtRunEndEnabledSettingId = 'chat.copilot.compactionAtRunEnd.enabled';
 
 export const CopilotContextManagementVariantSettingId = 'chat.copilot.contextManagement.variant';
