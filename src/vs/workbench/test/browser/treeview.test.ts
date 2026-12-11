@@ -208,6 +208,8 @@ suite('TreeView auto-collapse of checked folders', function () {
 		readonly container: HTMLElement;
 		readonly items: Map<string, ITreeItem>;
 		click(handle: string): Promise<void>;
+		/** Gives the data provider a new item for the handle, with the given checkbox state, as the extension host does. */
+		replace(handle: string, checked: boolean): void;
 		rows(): (string | null)[];
 	}
 
@@ -239,7 +241,8 @@ suite('TreeView auto-collapse of checked folders', function () {
 			return item;
 		});
 		const roots = toItems(spec);
-		treeView.dataProvider = { getChildren: async (element?: ITreeItem) => element ? childrenByHandle.get(element.handle) : roots };
+		childrenByHandle.set('', roots);
+		treeView.dataProvider = { getChildren: async (element?: ITreeItem) => childrenByHandle.get(element?.handle ?? '') };
 
 		const container = mainWindow.document.body.appendChild($('.monaco-workbench'));
 		disposables.add(toDisposable(() => container.remove()));
@@ -259,6 +262,14 @@ suite('TreeView auto-collapse of checked folders', function () {
 				checkbox.focus();
 				checkbox.click();
 				await timeout(0);
+			},
+			replace: (handle: string, checked: boolean) => {
+				const { collapsibleState, label } = items.get(handle)!;
+				const item: ITreeItem = { handle, collapsibleState, label, accessibilityInformation: { label: handle }, checkbox: { isChecked: checked } };
+				items.set(handle, item);
+				for (const [parent, children] of childrenByHandle) {
+					childrenByHandle.set(parent, children.map(child => child.handle === handle ? item : child));
+				}
 			},
 			rows: () => [...container.querySelectorAll('.monaco-list-row')].map(row => row.getAttribute('aria-label'))
 		};
@@ -310,6 +321,45 @@ suite('TreeView auto-collapse of checked folders', function () {
 		});
 	});
 
+	test('checking a folder whose items are all checked collapses it', async () => {
+		const tree = await createTree([
+			['A', false, [
+				['a1', true],
+				['B', undefined, [
+					['b1', false]
+				]]
+			]],
+			['C', false]
+		]);
+		await tree.click('b1');
+		await tree.click('A');
+
+		assert.deepStrictEqual({
+			rows: tree.rows(),
+			checked: tree.items.get('A')!.checkbox!.isChecked
+		}, {
+			rows: ['A', 'C'],
+			checked: true
+		});
+	});
+
+	test('the collapsed folder that takes keyboard focus is scrolled into view', async () => {
+		const items: [string, boolean][] = Array.from({ length: 20 }, (_, index) => [`a${index}`, index !== 19]);
+		const roots: [string, boolean][] = Array.from({ length: 20 }, (_, index) => [`C${index}`, false]);
+		const tree = await createTree([['A', false, items], ...roots]);
+		await tree.treeView.reveal(tree.items.get('a19')!);
+		await timeout(0);
+		await tree.click('a19');
+
+		assert.deepStrictEqual({
+			focus: [...tree.container.querySelectorAll('.monaco-list-row.focused')].map(row => row.getAttribute('aria-label')),
+			firstRow: tree.rows()[0]
+		}, {
+			focus: ['A'],
+			firstRow: 'A'
+		});
+	});
+
 	test('a folder without a checkbox that holds an unchecked item keeps its parent expanded', async () => {
 		const tree = await createTree([
 			['A', false, [
@@ -337,5 +387,23 @@ suite('TreeView auto-collapse of checked folders', function () {
 		await tree.treeView.refresh([a1], [a1]);
 
 		assert.deepStrictEqual(tree.rows(), ['A', 'C']);
+	});
+
+	test('checking items in a refresh of the whole tree collapses their folders, and loading checked items does not', async () => {
+		const tree = await createTree([
+			['A', false, [
+				['a1', false],
+				['a2', true]
+			]],
+			['B', true, [
+				['b1', true]
+			]]
+		]);
+		tree.replace('a1', true);
+		tree.replace('A', true);
+		await tree.treeView.refresh();
+		await timeout(0);
+
+		assert.deepStrictEqual(tree.rows(), ['A', 'B', 'b1']);
 	});
 });

@@ -1037,7 +1037,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 
 		const folders = new Set<ITreeItem>();
 		for (const item of items) {
-			for (let folder = item.parent; folder && folder !== this.root && !folders.has(folder); folder = folder.parent) {
+			for (let folder: ITreeItem | undefined = item; folder && folder !== this.root && !folders.has(folder); folder = folder.parent) {
 				folders.add(folder);
 			}
 		}
@@ -1075,6 +1075,9 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 			newFocus = items.map(outermostCollapsedAncestor).find(folder => !!folder);
 		}
 		if (newFocus) {
+			if (hadDomFocus && tree.hasNode(newFocus)) {
+				tree.reveal(newFocus);
+			}
 			tree.setFocus([newFocus]);
 		}
 		if (lostDomFocus) {
@@ -1092,14 +1095,17 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 				// remove all waiting elements to refresh if root is asked to refresh
 				this.elementsToRefresh = [];
 			}
+			// Checkbox states of the loaded items below the refreshed elements, to find the items the refresh checks
+			const checkedBefore = this.isVisible && this.configurationService.getValue<boolean>('workbench.tree.autoCollapseCheckedFolders') ? getCheckboxStates(elements) : undefined;
 			for (const element of elements) {
 				element.children = undefined; // reset children
 			}
 			if (this.isVisible) {
 				const affectedElements = this.updateCheckboxes(checkboxes ?? []);
 				await this.doRefresh(elements.concat(affectedElements));
-				if (checkboxes?.length) {
-					this.autoCollapseCheckedFolders(affectedElements);
+				if (checkedBefore) {
+					const newlyChecked = getNewlyCheckedItems(elements, checkedBefore);
+					this.autoCollapseCheckedFolders(checkboxes?.length ? [...new Set([...affectedElements, ...newlyChecked])] : newlyChecked);
 				}
 				return;
 			} else {
@@ -2204,6 +2210,41 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 	dispose(): void {
 		this.cancelDragOperation();
 	}
+}
+
+/**
+ * The checkbox states, by handle, of the loaded items below the given elements.
+ */
+function getCheckboxStates(elements: readonly ITreeItem[]): Map<string, boolean> {
+	const states = new Map<string, boolean>();
+	const visit = (item: ITreeItem) => {
+		for (const child of item.children ?? []) {
+			if (child.checkbox) {
+				states.set(child.handle, child.checkbox.isChecked);
+			}
+			visit(child);
+		}
+	};
+	elements.forEach(visit);
+	return states;
+}
+
+/**
+ * The loaded items below the given elements that are checked now and were unchecked before. Items that were not
+ * loaded before are left out, so that loading items that are already checked collapses nothing.
+ */
+function getNewlyCheckedItems(elements: readonly ITreeItem[], checkedBefore: ReadonlyMap<string, boolean>): ITreeItem[] {
+	const result: ITreeItem[] = [];
+	const visit = (item: ITreeItem) => {
+		for (const child of item.children ?? []) {
+			if (child.checkbox?.isChecked && checkedBefore.get(child.handle) === false) {
+				result.push(child);
+			}
+			visit(child);
+		}
+	};
+	elements.forEach(visit);
+	return result;
 }
 
 /**
