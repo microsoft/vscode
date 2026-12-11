@@ -231,7 +231,11 @@ export const ListAgentExtensionsExtensionMethod = 'vscode/listAgentExtensions';
 export const SetAgentExtensionEnabledExtensionMethod = 'vscode/setAgentExtensionEnabled';
 export const AgentHostChatStateFileCapabilityMetaKey = 'vscode.getAgentHostSessionStateFile.chat';
 const AgentHostDetachedWorktreeCapabilityMetaKey = 'vscode.detachedWorktrees';
-/** Declares that the Checkout changeset operation checks out the head branch of a pull request given in its request metadata. */
+/**
+ * Declares that the host starts a draft from a pull request picked after it was created: it takes the pull request's
+ * URL with the draft's first request, and its Checkout changeset operation checks out the head branch of a pull request
+ * given in its request metadata.
+ */
 const AgentHostPullRequestCheckoutCapabilityMetaKey = 'vscode.checkoutPullRequest';
 
 /** Namespaced VS Code implementation capabilities carried alongside standardized AHP initialize capabilities. */
@@ -340,7 +344,10 @@ export function supportsAgentHostDetachedWorktrees(result: IAgentHostExtensionIn
 	return meta?.[AgentHostDetachedWorktreeCapabilityMetaKey] === true;
 }
 
-/** Whether the host's Checkout changeset operation checks out the head branch of a pull request given in its request metadata. */
+/**
+ * Whether the host starts a draft from a pull request picked after it was created, taking the pull request with the
+ * draft's first request, and checks one out with its Checkout changeset operation.
+ */
 export function supportsAgentHostPullRequestCheckout(result: IAgentHostExtensionInitializeResult | undefined): boolean {
 	const meta = result?._meta;
 	return meta?.[AgentHostPullRequestCheckoutCapabilityMetaKey] === true;

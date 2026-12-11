@@ -11,7 +11,7 @@ interface IHasCheckoutOperationMeta {
 
 const TREEISH_META_KEY = 'treeish';
 const PRE_CHECKOUT_ACTION_META_KEY = 'preCheckoutAction';
-const PULL_REQUEST_URL_META_KEY = 'pullRequestUrl';
+const PULL_REQUEST_URL_META_KEY = 'vscode.pullRequestUrl';
 const DIRTY_WORKING_TREE_ERROR_REASON = 'dirtyWorkingTree';
 const BRANCH_CONFLICT_ERROR_REASON = 'branchConflict';
 const ERROR_REASON_KEY = 'reason';

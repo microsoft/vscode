@@ -10438,12 +10438,11 @@ suite('LocalAgentHostSessionsProvider', () => {
 		]);
 	});
 
-	test('creates the backend session for a pull request without remembering it, with the pull request unless its host lets the draft change it, which gets it with the first request', async () => {
+	test('creates the backend session for a pull request without remembering it, with the pull request unless its host takes a draft\'s pull request with the first request', async () => {
 		const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
-		// An older host, which links the pull request only to a session created with it
-		let schema = createVSCodeSessionConfigSchema();
+		// A host that may only accept the pull request when the session is created, although its schema lets the draft set it
 		agentHost.resolveSessionConfigHandler = request => ({
-			schema,
+			schema: createVSCodeSessionConfigSchema({ pullRequestUrl: { type: 'string', title: 'Pull request', sessionMutable: false } }),
 			values: { [SessionConfigKey.Isolation]: 'worktree', ...(request.config?.[SessionConfigKey.PullRequestUrl] ? { [SessionConfigKey.PullRequestUrl]: request.config[SessionConfigKey.PullRequestUrl] } : {}) },
 		});
 		const storageService = disposables.add(new InMemoryStorageService());
@@ -10461,12 +10460,12 @@ suite('LocalAgentHostSessionsProvider', () => {
 			providerId: provider.id, sessionTypeId: provider.sessionTypes[0].id, pullRequestUrl,
 		});
 
-		const readOnly = await start();
-		schema = createVSCodeSessionConfigSchema({ pullRequestUrl: { type: 'string', title: 'Pull request', sessionMutable: false } });
-		const writable = await start();
+		const atCreation = await start();
+		agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), _meta: { ...agentHost.initializeResult.get()._meta, 'vscode.checkoutPullRequest': true } }, undefined);
+		const withFirstRequest = await start();
 
 		assert.deepStrictEqual({
-			launched: [!!readOnly, !!writable],
+			launched: [!!atCreation, !!withFirstRequest],
 			sent,
 			// A host keeps what the session was created with, so a draft that can change the pull request sends it only then
 			creation: agentHost.createSessionConfigs.map(created => created.config?.[SessionConfigKey.PullRequestUrl]),

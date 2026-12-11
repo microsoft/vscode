@@ -444,8 +444,9 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	/** Returns the resolved config that should be sent to createSession. */
 	getCreateSessionConfig(sessionId: string): Record<string, unknown> | undefined;
 	/**
-	 * Whether the host's Checkout changeset operation can check out the head branch of a pull request in a new session's
-	 * folder. Otherwise a pull request a new session starts from is checked out in a new worktree.
+	 * Whether the host can start a new session from a pull request picked after the session's draft was created: in a
+	 * new worktree of it, taking the pull request with the first request, or by checking its head branch out in the
+	 * session's folder with its Checkout changeset operation.
 	 */
 	readonly supportsPullRequestCheckout?: boolean;
 	/** Clears dynamic configuration state for an abandoned new session. */

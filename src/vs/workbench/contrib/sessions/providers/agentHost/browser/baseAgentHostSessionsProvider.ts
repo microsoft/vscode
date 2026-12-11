@@ -4197,14 +4197,15 @@ class NewSession extends Disposable {
 	 * branch until Send.
 	 *
 	 * A pull request is only sent with the first request too, where the host
-	 * lets a draft change it: the host merges that request's config into this
-	 * one, so it could not drop the pull request once another branch or the
-	 * Folder isolation replaced it. A host that does not, an older one, links
-	 * the pull request to the session only when it is created with it.
+	 * advertises that it takes a draft's pull request then
+	 * (`supportsAgentHostPullRequestCheckout`): the host merges that request's
+	 * config into this one, so it could not drop the pull request once another
+	 * branch or the Folder isolation replaced it. Any other host gets the pull
+	 * request when the session is created, as it may only accept it then.
 	 */
-	private _getEagerCreateConfigValues(): Record<string, unknown> | undefined {
+	private _getEagerCreateConfigValues(connection: IAgentConnection): Record<string, unknown> | undefined {
 		let values = this.getConfigValues();
-		if (values && getSessionPullRequestUrl(values) !== undefined && isSessionConfigWritable(this._config?.schema.properties[SessionConfigKey.PullRequestUrl], true)) {
+		if (values && getSessionPullRequestUrl(values) !== undefined && supportsAgentHostPullRequestCheckout(connection.initializeResult.get())) {
 			values = { ...values };
 			delete values[SessionConfigKey.PullRequestUrl];
 		}
@@ -4575,7 +4576,7 @@ class NewSession extends Disposable {
 				if (this.cancellationToken.isCancellationRequested || this._eagerCreateSuspended || !isAllowed()) {
 					return;
 				}
-				let eagerConfig = this._getEagerCreateConfigValues();
+				let eagerConfig = this._getEagerCreateConfigValues(connection);
 				if (this._resolveSandboxSource && this._initialSessionTemplate?.config?.[SessionConfigKey.SandboxSource] === undefined) {
 					try {
 						const pendingSource = this._resolveSandboxSource(connection);

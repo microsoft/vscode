@@ -2591,9 +2591,9 @@ suite('Agent Host Session Config Picker', () => {
 			// The pull request whose head branch is checked out in the folder, also once checking out another was cancelled
 			chips: { checkedOut: '#7 Pull request 7', cancelled: '#7 Pull request 7', inWorktree: '#9 Pull request 9' },
 			checkouts: [
-				{ treeish: 'feature-7', pullRequestUrl: url(7) },
-				{ treeish: 'feature-8', pullRequestUrl: url(8) },
-				{ treeish: 'feature-9', pullRequestUrl: url(9) },
+				{ treeish: 'feature-7', 'vscode.pullRequestUrl': url(7) },
+				{ treeish: 'feature-8', 'vscode.pullRequestUrl': url(8) },
+				{ treeish: 'feature-9', 'vscode.pullRequestUrl': url(9) },
 			],
 			dialogs: [
 				{ message: 'Your local changes would be overwritten when checking out pull request #8.', buttons: ['Checkout in Worktree'], cancelButton: true },
@@ -2606,36 +2606,8 @@ suite('Agent Host Session Config Picker', () => {
 		});
 	});
 
-	test('starts a folder session from a picked pull request in a new worktree when its host cannot check one out in the folder', async () => {
-		const services = setupServices(store);
-		await services.configurationService.setUserConfiguration(BRANCH_PICKER_PULL_REQUESTS_SETTING, true);
-		const gitHubService = new FakePullRequestsGitHubService([[pullRequestSummary(7)]]);
-		gitHubService.pageGates[0].complete();
-		services.instantiationService.stub(IGitHubService, gitHubService);
-		services.workspaceObs.set(makeGitHubWorkspace(), undefined);
-		services.provider.config = makePullRequestBranchConfig('folder');
-		services.provider.supportsPullRequestCheckout = false;
-		services.provider.completions = [{ value: 'main', label: 'main' }];
-		const { container } = renderPicker(store, services);
-
-		branchSlot(container)!.querySelector<HTMLElement>('a.action-label')!.click();
-		await timeout(0);
-		services.actionWidget.delegate!.onSelect(services.actionWidget.items.find(item => item.label === '#7 Pull request 7')!.item!);
-		await timeout(0);
-
-		assert.deepStrictEqual({
-			checkouts: services.checkoutInvocations,
-			setConfigArguments: services.provider.setSessionConfigValueArguments.map(({ property, value }) => ({ property, value })),
-			chip: branchLabel(container),
-		}, {
-			checkouts: [],
-			setConfigArguments: [{ property: SessionConfigKey.PullRequestUrl, value: 'https://github.com/microsoft/vscode/pull/7' }],
-			chip: '#7 Pull request 7',
-		});
-	});
-
 	test('does not list pull requests while they are disabled, when the host cannot start a draft from one, when none are open, or in a Dev Container', async () => {
-		const open = async (enabled: boolean, config: ResolveSessionConfigResult, pullRequests = [pullRequestSummary(1)], devContainer = false) => {
+		const open = async (enabled: boolean, config: ResolveSessionConfigResult, { pullRequests = [pullRequestSummary(1)], devContainer = false, supportsPullRequestCheckout = true } = {}) => {
 			const services = setupServices(store);
 			await services.configurationService.setUserConfiguration(BRANCH_PICKER_PULL_REQUESTS_SETTING, enabled);
 			const gitHubService = new FakePullRequestsGitHubService([pullRequests]);
@@ -2644,6 +2616,7 @@ suite('Agent Host Session Config Picker', () => {
 			services.workspaceObs.set(makeGitHubWorkspace(), undefined);
 			services.provider.config = config;
 			services.provider.devContainerEnabled = devContainer;
+			services.provider.supportsPullRequestCheckout = supportsPullRequestCheckout;
 			services.provider.completions = ['main', 'dev', 'b1', 'b2', 'b3'].map(value => ({ value, label: value }));
 			const { container } = renderPicker(store, services);
 
@@ -2656,11 +2629,14 @@ suite('Agent Host Session Config Picker', () => {
 		assert.deepStrictEqual({
 			disabled: await open(false, makePullRequestBranchConfig('worktree')),
 			unsupported: await open(true, makeDynamicBranchConfig('main')),
-			noneOpen: await open(true, makePullRequestBranchConfig('worktree'), []),
-			devContainer: await open(true, makePullRequestBranchConfig('worktree'), undefined, true),
+			// A pull request it can take only when the session is created
+			noDraftPullRequests: await open(true, makePullRequestBranchConfig('worktree'), { supportsPullRequestCheckout: false }),
+			noneOpen: await open(true, makePullRequestBranchConfig('worktree'), { pullRequests: [] }),
+			devContainer: await open(true, makePullRequestBranchConfig('worktree'), { devContainer: true }),
 		}, {
 			disabled: { rows, pageRequests: 0 },
 			unsupported: { rows, pageRequests: 0 },
+			noDraftPullRequests: { rows, pageRequests: 0 },
 			// All branches, as usual
 			noneOpen: { rows, pageRequests: 1 },
 			devContainer: { rows, pageRequests: 0 },

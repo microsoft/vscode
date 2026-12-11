@@ -1161,13 +1161,14 @@ export class AgentHostSessionConfigPicker extends Disposable {
 
 	/**
 	 * The GitHub repository whose pull requests the base branch picker of the new session `sessionId` lists, when its
-	 * host can start the session from one: in a new worktree of the pull request, or, when it works in its folder, by
-	 * checking the pull request's head branch out there. Not offered for a session of several Git repositories, nor for
-	 * one in a Dev Container, whose worktree is prepared before its first request would bring the pull request.
+	 * host can start the session's draft from one: in a new worktree of the pull request, or, when it works in its
+	 * folder, by checking the pull request's head branch out there. Not offered for a session of several Git
+	 * repositories, nor for one in a Dev Container, whose worktree is prepared before its first request would bring the
+	 * pull request.
 	 */
 	private _getPullRequestRepository(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema): { readonly owner: string; readonly repo: string } | undefined {
 		const config = this._getSessionConfig(provider, sessionId);
-		if (!this._isBranchPickerPullRequestsEnabled() || !config || !schema.enumDynamic || provider.getCreateSessionConfig(sessionId) === undefined || this._hasSeveralGitRepositories.get() || provider.isDevContainerEnabled?.(sessionId) === true) {
+		if (!this._isBranchPickerPullRequestsEnabled() || provider.supportsPullRequestCheckout !== true || !config || !schema.enumDynamic || provider.getCreateSessionConfig(sessionId) === undefined || this._hasSeveralGitRepositories.get() || provider.isDevContainerEnabled?.(sessionId) === true) {
 			return undefined;
 		}
 		const workspace = getSessionWorkspaceProperties(config.schema);
@@ -1175,8 +1176,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			return undefined;
 		}
 		const isolation = config.values[SessionConfigKey.Isolation] ?? workspace.isolation?.schema.default;
-		// A folder session checks a pull request out with its Checkout operation where its host can, else in a new worktree
-		if (this._requiresBranchCheckout(provider, sessionId, property) ? provider.supportsPullRequestCheckout === true && !this._getCheckoutChangeset(sessionId) : isolation !== 'worktree') {
+		if (this._requiresBranchCheckout(provider, sessionId, property) ? !this._getCheckoutChangeset(sessionId) : isolation !== 'worktree') {
 			return undefined;
 		}
 		const gitHubInfo = this._session.get()?.workspace.get()?.folders[0]?.gitRepository?.gitHubInfo.get();
@@ -1185,9 +1185,8 @@ export class AgentHostSessionConfigPicker extends Disposable {
 
 	/**
 	 * Starts the new session `sessionId` from `pullRequest` rather than a base branch: in a new worktree of the pull
-	 * request, or, when the session works in its folder and its host can check the pull request out there, by checking
-	 * its head branch out in the folder. Which one is decided once the repository writes queued before it are done, as
-	 * they can change the isolation.
+	 * request, or, when the session works in its folder, by checking its head branch out in the folder. Which one is
+	 * decided once the repository writes queued before it are done, as they can change the isolation.
 	 */
 	private async _selectPullRequest(provider: IAgentHostSessionsProvider, sessionId: string, property: string, repository: { readonly owner: string; readonly repo: string }, pullRequest: IGitHubPullRequestSummary): Promise<void> {
 		if (!this._isCurrentSession(provider, sessionId) || this._isPickerDisabled(provider, sessionId, property)) {
@@ -1207,7 +1206,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		const chat = this._requireChat(provider, sessionId);
 		const startInWorktree = () => provider.setSessionConfigValue(sessionId, chat, SessionConfigKey.PullRequestUrl, pullRequestUrl);
 		const configOperation = repositoryConfigSequencer.queue(sessionId, async () => {
-			if (!this._requiresBranchCheckout(provider, sessionId, property) || provider.supportsPullRequestCheckout !== true) {
+			if (!this._requiresBranchCheckout(provider, sessionId, property)) {
 				return startInWorktree();
 			}
 			const changeset = this._getCheckoutChangeset(sessionId);
