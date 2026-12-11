@@ -17,7 +17,7 @@ import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '..
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { autorun, derived, IObservable, IReader, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { basename, dirname, isEqual } from '../../../../../base/common/resources.js';
-import { ResourceSet } from '../../../../../base/common/map.js';
+import { getOrSet, ResourceMap, ResourceSet } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
@@ -218,10 +218,11 @@ export interface INestedChatWorkspaceHost {
 	openLocalFolder(): Promise<URI | undefined>;
 }
 
+/** `id` keeps a row focused when the open picker's list is updated, e.g. after a missing folder was dropped. */
 type FolderPickerItem =
-	| { readonly kind: 'choice'; readonly choice: NestedChatFolderChoice; readonly checked: boolean }
-	| { readonly kind: 'browse'; readonly action: ISessionWorkspaceBrowseAction }
-	| { readonly kind: 'openFolder' };
+	| { readonly kind: 'choice'; readonly id: string; readonly choice: NestedChatFolderChoice; readonly checked: boolean }
+	| { readonly kind: 'browse'; readonly id: string; readonly action: ISessionWorkspaceBrowseAction }
+	| { readonly kind: 'openFolder'; readonly id: string };
 
 /**
  * Folder, isolation and branch pickers of the New Nested Session composer, rendered where the New
@@ -246,6 +247,8 @@ export class NestedChatWorkspaceControls extends Disposable {
 	private readonly _missingChatFolders = new ResourceSet();
 	/** Checks whether the folders of the session's nested chats offered by the open folder picker still exist. */
 	private readonly _chatFolderChecks = this._register(new MutableDisposable<DisposableStore>());
+	/** An index per folder offered by the folder picker, so its row keeps its id across updates without naming the folder. */
+	private readonly _folderItemIds = new ResourceMap<number>();
 	private readonly _folderRenderStore = this._register(new DisposableStore());
 	private _folderTrigger: HTMLElement | undefined;
 	private _folderSlot: HTMLElement | undefined;
@@ -607,26 +610,31 @@ export class NestedChatWorkspaceControls extends Disposable {
 			kind: ActionListItemKind.Action,
 			...this._describeChoice(support, choice),
 			group: { title: '', icon: this._getChoiceWorkspace(support, choice, undefined)?.icon ?? getNestedChatFolderMark(support, choice, this._host.describeNoWorkspace().icon).icon },
-			item: { kind: 'choice', choice, checked: isSameNestedChatFolder(choice, current) },
+			item: {
+				kind: 'choice',
+				id: choice.kind === 'scratch' ? 'nestedChatFolderPicker.noWorkspace' : `nestedChatFolderPicker.folder.${getOrSet(this._folderItemIds, choice.folder, this._folderItemIds.size)}`,
+				choice,
+				checked: isSameNestedChatFolder(choice, current),
+			},
 		}));
 		if (options.browseActions.length || options.openFolder) {
 			items.push({ kind: ActionListItemKind.Separator, label: '' });
 		}
-		for (const action of options.browseActions) {
+		options.browseActions.forEach((action, index) => {
 			items.push({
 				kind: ActionListItemKind.Action,
 				label: action.label,
 				description: action.description,
 				group: { title: '', icon: action.icon },
-				item: { kind: 'browse', action },
+				item: { kind: 'browse', id: `nestedChatFolderPicker.browse.${index}`, action },
 			});
-		}
+		});
 		if (options.openFolder) {
 			items.push({
 				kind: ActionListItemKind.Action,
 				label: localize('nestedChat.openFolder', "Open Folder..."),
 				group: { title: '', icon: Codicon.folderOpened },
-				item: { kind: 'openFolder' },
+				item: { kind: 'openFolder', id: 'nestedChatFolderPicker.openFolder' },
 			});
 		}
 		return items;
