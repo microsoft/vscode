@@ -19424,6 +19424,35 @@ suite('CopilotAgentSession', () => {
 			}));
 		});
 
+		test('per-request sandbox: grants local additional working directories as readwritePaths', async () => {
+			const results = [];
+			for (const options of [
+				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b'), URI.file('/repo-c'), URI.parse('vscode-vfs://host/virtual')] },
+				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b')], workspaceless: true },
+				{ workingDirectory: URI.parse('vscode-vfs://host/workspace'), additionalDirectories: [URI.file('/repo-b')] },
+				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b')], sandboxPolicy: { enabled: true, readwritePaths: ['/managed'] } },
+			]) {
+				let launchReadwrite: string[] | undefined;
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform: 'darwin',
+					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+					...options,
+					duringLaunch: runtime => { launchReadwrite = runtime.getLaunchSandboxConfig(false)?.userPolicy?.filesystem?.readwritePaths; },
+				});
+				await session.send('hello', undefined, 'turn-1');
+				results.push({
+					launch: launchReadwrite,
+					turn: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig | undefined)?.userPolicy?.filesystem?.readwritePaths,
+				});
+			}
+			assert.deepStrictEqual(results, [
+				{ launch: ['/repo-b', '/repo-c'], turn: ['/repo-b', '/repo-c'] },
+				{ launch: undefined, turn: undefined },
+				{ launch: undefined, turn: undefined },
+				{ launch: ['/managed'], turn: ['/managed'] },
+			]);
+		});
+
 		test('per-request sandbox: explicitly disabled when the sandbox setting is off', async () => {
 			const { session, mockSession } = await createAgentSession(disposables);
 
@@ -40496,6 +40525,36 @@ Use the attached image as context.
 					notifications: ['notifications/tools/list_changed'], removed: [],
 					calls: [{ accountId: 'session-account', refreshCatalog: true }, { accountId: 'session-account', refreshCatalog: true }],
 					disconnected: 0, restart: false, pending: false,
+				});
+			});
+
+			test('keeps Connectors that the inventory omits, settled as stopped unless they failed', async () => {
+				const { session, mockSession } = await createAgentSession(disposables, { rootValues });
+				const connectors = [['mail', 'Work Mail'], ['chat', 'Team Chat'], ['docs', 'Docs']];
+				mockSession.onConnectorReconcile = async () => {
+					mockSession.connectorStatus = {
+						...mockSession.connectorStatus,
+						catalog: { revision: 1, refreshedAtMs: 1, connectors: connectors.map(([name, displayName]) => ({ name, displayName, status: 'error' as const, runtimeServerIds: [`connector-${name}`] })) },
+						runtimeServers: connectors.map(([name]) => ({ connectorName: name, runtimeServerId: `connector-${name}`, status: 'not_configured' as const })),
+					};
+					mockSession.mcpListResult = { servers: [] };
+				};
+				session.markConnectorConfigurationChanged();
+				await session.refreshConnectors();
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-mail', status: 'not_configured' });
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-chat', status: 'failed', error: 'boom' });
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-docs', status: 'pending' });
+				const reported = session.topLevelMcpCustomizations().map(server => `${server.name} ${server.state.kind}`);
+
+				session.markConnectorConfigurationChanged();
+				await session.refreshConnectors();
+
+				assert.deepStrictEqual({
+					reported,
+					afterRefresh: session.topLevelMcpCustomizations().map(server => `${server.name} ${readMcpServerDisplayName(server)} ${server.state.kind}`),
+				}, {
+					reported: [`connector-mail ${McpServerStatus.Stopped}`, `connector-chat ${McpServerStatus.Error}`, `connector-docs ${McpServerStatus.Starting}`],
+					afterRefresh: [`connector-mail Work Mail ${McpServerStatus.Stopped}`, `connector-chat Team Chat ${McpServerStatus.Error}`, `connector-docs Docs ${McpServerStatus.Stopped}`],
 				});
 			});
 

@@ -2172,19 +2172,9 @@
 	width: calc(var(--session-indent-guides-indented, 0) * var(--session-group-indent, 0px));
 }
 
-/*
- * A custom group with a color draws its guide in that color, like its header's
- * icon (see `SessionsListIndentGuides`). The inactive guide is as translucent
- * as `tree.inactiveIndentGuidesStroke` is by default.
- */
-.sessions-list-control .monaco-list-row > .monaco-tl-row > .monaco-tl-indent > .indent-guide.session-indent-guide-colored {
-	&:not(.active) {
-		border-color: color-mix(in srgb, var(--session-indent-guide-color) 40%, transparent);
-	}
-
-	&.active {
-		border-color: var(--session-indent-guide-color);
-	}
+/* Only the active header's guide uses its color; inactive and session hierarchy guides stay neutral. */
+.sessions-list-control .monaco-list-row > .monaco-tl-row > .monaco-tl-indent > .indent-guide.session-indent-guide-colored.active {
+	border-color: var(--session-indent-guide-color);
 }
 
 /*

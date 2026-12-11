@@ -764,11 +764,14 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 	}
 
 	private toRecordedInstallation(sessionResource: URI, installation: IAgentCustomizationInstallation): IRecordedCustomizationMarketplaceResource {
-		const resource = this.catalogAssociations.get(installation.installationId) ?? this.toMarketplaceResource(installation);
+		const catalogResource = this.catalogAssociations.get(installation.installationId);
+		const resource = catalogResource ?? this.toMarketplaceResource(installation);
 		const state = installation.state === 'error'
 			? { kind: 'error' as const, message: installation.errorMessage ?? localize('agentHost.customizationInstall.inventoryError', "Could not verify this installation."), target: this.getTarget(sessionResource, installation) }
 			: { kind: installation.state, target: this.getTarget(sessionResource, installation) };
-		return { installationId: installation.installationId, resource, state };
+		return catalogResource || installation.catalogue
+			? { installationId: installation.installationId, resource, state }
+			: { installationId: installation.installationId, resource, state, uncatalogued: true };
 	}
 
 	private toMarketplaceResource(installation: IAgentCustomizationInstallation): ICustomizationMarketplaceResource {

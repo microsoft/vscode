@@ -10,7 +10,7 @@ import { WorkbenchList } from '../../../../platform/list/browser/listService.js'
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IListAccessibilityProvider, IListOptions } from '../../../../base/browser/ui/list/listWidget.js';
 import { NOTIFICATIONS_BACKGROUND } from '../../../common/theme.js';
-import { INotificationViewItem } from '../../../common/notifications.js';
+import { INotificationViewItem, NotificationsPosition } from '../../../common/notifications.js';
 import { NotificationsListDelegate, NotificationRenderer } from './notificationsViewer.js';
 import { CopyNotificationMessageAction } from './notificationsActions.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -28,6 +28,7 @@ import { logNotificationExpansion, logNotificationShown, NotificationTelemetrySu
 export interface INotificationsListOptions extends IListOptions<INotificationViewItem> {
 	readonly widgetAriaLabel?: string;
 	readonly telemetrySurface?: NotificationTelemetrySurface;
+	readonly getPosition?: () => NotificationsPosition;
 }
 
 export class NotificationsList extends Disposable {
@@ -88,7 +89,7 @@ export class NotificationsList extends Disposable {
 		const actionRunner = this._register(this.instantiationService.createInstance(NotificationActionRunner, this.options.telemetrySurface));
 
 		// Notification Renderer
-		const renderer = this.instantiationService.createInstance(NotificationRenderer, actionRunner);
+		const renderer = this.instantiationService.createInstance(NotificationRenderer, actionRunner, this.options.getPosition);
 
 		// List
 		const listDelegate = this.listDelegate = new NotificationsListDelegate(this.listContainer);
