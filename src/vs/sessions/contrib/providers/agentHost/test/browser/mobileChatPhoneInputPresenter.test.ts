@@ -636,6 +636,33 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		});
 	}
 
+	test('native mode choices stay disabled while resolving even with the unified phone presenter', () => {
+		const harness = createHarness();
+		const picker = store.add(harness.instantiationService.createInstance(MobileAgentHostModePicker, harness.inputSource));
+		harness.updateConfig({
+			schema: {
+				type: 'object', properties: {
+					[SessionConfigKey.AcpMode]: { type: 'string', title: 'Mode', enum: ['inspect', 'edit'], enumLabels: ['Inspect', 'Edit'], sessionMutable: true },
+				}
+			},
+			values: { [SessionConfigKey.AcpMode]: 'inspect' },
+		});
+		let openedNativePicker = false;
+		picker.setPickerPresenter(async () => { openedNativePicker = true; });
+		harness.resolving.set(true, undefined);
+		const trigger = picker.render(dom.append(harness.container, dom.$('div')));
+		assert.strictEqual(trigger.textContent, 'Inspect');
+		assert.strictEqual(trigger.ariaDisabled, 'true');
+		assert.strictEqual(picker.showPicker(trigger), false);
+		assert.strictEqual(openedNativePicker, false);
+
+		harness.resolving.set(false, undefined);
+		assert.strictEqual(trigger.ariaDisabled, 'false');
+		assert.strictEqual(picker.showPicker(trigger), true);
+		assert.strictEqual(openedNativePicker, true);
+		assert.ok(!harness.currentSheet());
+	});
+
 	for (const control of ['mode', 'permissions'] as const) {
 		function renderChip(harness: ReturnType<typeof createHarness>) {
 			const host = dom.append(harness.container, dom.$('div'));
