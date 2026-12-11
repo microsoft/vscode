@@ -15,6 +15,7 @@ import { InlineCompletionEndOfLifeReasonKind, InlineCompletionTriggerKind } from
 import { LanguageFeaturesService } from '../../../../../../editor/common/services/languageFeaturesService.js';
 import { createTextModel } from '../../../../../../editor/test/common/testTextModel.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { ChatInputSuggestionService } from '../../../browser/sessionObserver/chatInputSuggestionService.js';
 import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { ChatRequestQueueKind, IChatRequestAcceptedEvent, IChatService } from '../../../common/chatService/chatService.js';
@@ -198,7 +199,8 @@ suite('chatSessionObserver', () => {
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
 		const chatService = { onDidAcceptRequest: accepted.event } as unknown as IChatService;
 		const features = new LanguageFeaturesService();
-		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, new TestConfigurationService()));
+		const configuration = new TestConfigurationService();
+		const service = store.add(new ChatInputSuggestionService(features, widgets, chatService, configuration));
 		const states: IChatInputSuggestionEvent[] = [];
 		const submissions: IChatRequestSubmission[] = [];
 		store.add(service.onDidChangeSuggestionState(e => states.push(e)));
@@ -211,7 +213,7 @@ suite('chatSessionObserver', () => {
 			store.add(claim.bindAnswerBox(model, index, count));
 			return model;
 		};
-		return { service, states, submissions, provide, provider: features.inlineCompletionsProvider.all(input)[0], input, accepted, answerBox };
+		return { service, states, submissions, provide, provider: features.inlineCompletionsProvider.all(input)[0], input, accepted, answerBox, configuration };
 	}
 
 	test('answer surfaces: a shown carousel takes the answer from the input; the answer goes with the suggestion it showed', async () => {
@@ -276,6 +278,22 @@ suite('chatSessionObserver', () => {
 		provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Rejected }, undefined as never);
 		service.setSuggestion(session, undefined);
 		assert.deepStrictEqual([submissions.map(s => s.fromSuggestion?.id), unseen.answer, dismissed.answer], [['a1'], undefined, undefined]);
+	});
+
+	test('answer surfaces: turning Next Action Prediction off takes back the suggestion a question already showed', async () => {
+		const session = URI.parse('agent-host-copilot:/s11');
+		const { service, provide, answerBox: bindBox, configuration } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'a1', answer: { questionId: 'q1', selectedOptions: ['stderr'], freeform: 'always' } });
+		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'q1'));
+		let changes = 0;
+		store.add(claim.onDidChangeAnswer(() => changes++));
+		claim.reportInteraction('shown');
+		const answerBox = bindBox(claim);
+		await configuration.setUserConfiguration(NextActionPredictionEnabledSettingId, false);
+		configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: key => key === NextActionPredictionEnabledSettingId, affectedKeys: new Set([NextActionPredictionEnabledSettingId]), change: { keys: [NextActionPredictionEnabledSettingId], overrides: [] }, source: ConfigurationTarget.USER });
+		// The runtime withdraws it too, once the host hears of the setting.
+		service.setSuggestion(session, undefined);
+		assert.deepStrictEqual([claim.answer, changes, await provide(answerBox)], [undefined, 1, undefined]);
 	});
 
 	test('answer surfaces: each question\'s answer box gets its own words, and a multi-question answer goes with its suggestion', async () => {
