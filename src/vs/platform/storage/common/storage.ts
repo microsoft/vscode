@@ -238,12 +238,11 @@ export interface IStorageService {
 	 * written, and the other windows are told about it right away. For a
 	 * storage that only this window uses, this is the same as `store`.
 	 *
-	 * An earlier change of the same key that still waits to be written
-	 * is not written anymore.
-	 *
 	 * @returns a `Promise` that can be awaited on when the value has
 	 * reached the underlying storage and the other windows that share
-	 * the storage have been told about it.
+	 * the storage have been told about it. If the value cannot be written
+	 * on its own, the promise rejects and the value is written with the
+	 * other changes of this window, like a value stored with `store`.
 	 */
 	writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void>;
 }

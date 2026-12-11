@@ -140,35 +140,35 @@ export class RemoteStorageService extends AbstractStorageService {
 	}
 
 	override async writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
+
+		// This window reads the value right away, as with any value it stores
+		this.store(key, value, scope, target);
+
 		const request = this.getStorageRequest(scope);
 		if (!request) {
-			return super.writeThrough(key, value, scope, target);
+			return;
 		}
 
-		this.updateKeyTarget(key, scope, value === undefined ? undefined : target);
-
-		// The value is sent on its own. It is not added to the changes of this
-		// window that wait to be written: those are written once there was no
-		// new change for a while, and a value that is written a second time
-		// with them would replace what another window has stored meanwhile.
-		// For the same reason, an earlier change of the key that still waits
-		// to be written is not written anymore.
+		// The value is sent on its own, and not with the changes of this window
+		// that wait to be written: those are written once there was no new
+		// change for a while, and a value that is written a second time with
+		// them would replace what another window has stored meanwhile.
 		const storage = this.getStorage(scope);
-		const replacedChange = storage?.takePending(key);
+		const change = storage?.takePending(key);
 		const channel = this.remoteService.getChannel('storage');
 		const update: ISerializableUpdateRequest = value === undefined ? { ...request, delete: [key] } : { ...request, insert: [[key, value]] };
 		try {
 			await channel.call('updateItems', update);
 		} catch (error) {
-			if (replacedChange) {
-				void storage?.restorePending(replacedChange);
+			if (change) {
+				void storage?.restorePending(change); // written with the other changes then, like a value that was stored
 			}
 			throw error;
 		}
 
 		// The process that owns the storage collects changes for a while before
-		// it sends them to the windows. Asking for them now tells the other
-		// windows, and it is also how the storage of this window gets the value.
+		// it sends them to the windows. Other windows have to read the value as
+		// soon as this resolves, so ask for the changes to be sent now.
 		await channel.call('flushChangeEvents', request);
 	}
 

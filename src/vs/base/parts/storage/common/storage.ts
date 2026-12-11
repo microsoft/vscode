@@ -113,7 +113,7 @@ export interface IStorage extends IDisposable {
 	/**
 	 * Takes the change of the given key that waits to be written out of
 	 * the changes to write, for a caller that writes the key to the
-	 * database itself: written after that, the change would replace it.
+	 * database itself. The value this storage has for the key stays.
 	 *
 	 * @returns the change, to pass to `restorePending` if the caller
 	 * could not write the key, or `undefined` if no change was waiting.
