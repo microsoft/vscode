@@ -3428,11 +3428,12 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 		});
 	}
 
-	test('assigns the adaptive prompt cache arm on create and resume when the setting is on, with or without an assignment context', async () => {
-		const configs = [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh_keepalive' } }];
+	test('assigns the selected adaptive prompt cache arm on create and resume, with or without an assignment context', async () => {
+		const configs = [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select' } }];
 		assert.deepStrictEqual({
-			withoutContext: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCache]: true }),
-			withContext: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCache]: true, [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
+			withoutContext: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCacheVariant]: ' ttl_select ' }),
+			withContext: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCacheVariant]: 'ttl_select', [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
+			empty: await launchAssignments({ [CopilotCliConfigKey.AdaptivePromptCacheVariant]: '  ' }),
 		}, {
 			withoutContext: [
 				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: '' },
@@ -3442,13 +3443,14 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: 'vscode-flight-a:1;' },
 				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: 'vscode-flight-a:1;' },
 			],
+			empty: [undefined, undefined],
 		});
 	});
 
 	test('assigns the context management variant on create and resume, alongside other runtime parameters', async () => {
 		assert.deepStrictEqual({
 			variant: await launchAssignments({ [CopilotCliConfigKey.ContextManagementVariant]: ' 300k ', [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
-			combined: await launchAssignments({ [CopilotCliConfigKey.ContextManagementVariant]: 'control', [CopilotCliConfigKey.AdaptivePromptCache]: true }),
+			combined: await launchAssignments({ [CopilotCliConfigKey.ContextManagementVariant]: 'control', [CopilotCliConfigKey.AdaptivePromptCacheVariant]: 'ttl_select_refresh' }),
 			empty: await launchAssignments({ [CopilotCliConfigKey.ContextManagementVariant]: '  ' }),
 		}, {
 			variant: [
@@ -3456,10 +3458,24 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_mai_code_2_rollover_threshold: '300k' } }], AssignmentContext: 'vscode-flight-a:1;' },
 			],
 			combined: [
-				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh_keepalive', copilot_cli_mai_code_2_rollover_threshold: 'control' } }], AssignmentContext: '' },
-				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh_keepalive', copilot_cli_mai_code_2_rollover_threshold: 'control' } }], AssignmentContext: '' },
+				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh', copilot_cli_mai_code_2_rollover_threshold: 'control' } }], AssignmentContext: '' },
+				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh', copilot_cli_mai_code_2_rollover_threshold: 'control' } }], AssignmentContext: '' },
 			],
 			empty: [undefined, undefined],
+		});
+	});
+
+	test('assigns compaction at run end on create and resume only when the setting is on', async () => {
+		const configs = [{ Id: 'default', Parameters: { copilot_cli_compaction_at_run_end: true } }];
+		assert.deepStrictEqual({
+			on: await launchAssignments({ [CopilotCliConfigKey.CompactionAtRunEnd]: true }),
+			off: await launchAssignments({ [CopilotCliConfigKey.CompactionAtRunEnd]: false }),
+		}, {
+			on: [
+				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: '' },
+				{ Features: [], Flights: {}, Configs: configs, AssignmentContext: '' },
+			],
+			off: [undefined, undefined],
 		});
 	});
 
