@@ -6,22 +6,26 @@
 import './media/chatPlanAwareness.css';
 import * as dom from '../../../../../base/browser/dom.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
+import { cancelOnDispose } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, observableSignal } from '../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, IReaderWithStore, ISettableObservable, observableSignal, observableValue } from '../../../../../base/common/observable.js';
 import { language } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { IWorkbenchAssignmentService } from '../../../../services/assignment/common/assignmentService.js';
+import { IWorkbenchGitHubService } from '../../../../services/github/common/githubService.js';
 import { ChatAgentLocation } from '../../common/constants.js';
-import { CHAT_WELCOME_ACTIVE_REQUESTS, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, getPlanFacts, getPlanListParts, IPlanFact, IPlanSummary, PlanNudgeId, PlanNudgeSurface, shouldShowPlanInChatWelcome } from '../../common/planAwareness/chatPlanAwareness.js';
+import { CHAT_WELCOME_ACTIVE_REQUESTS, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, getChatWelcomePresentation, getPlanListParts, getPlanOrganizationKey, IChatWelcomeTextTreatments, IPlanFact, IPlanSummary, parsePlanOrganizationNames, PlanNudgeId, PlanNudgeSurface, shouldShowPlanInChatWelcome } from '../../common/planAwareness/chatPlanAwareness.js';
 import { AgentSessionProviders, AgentSessionTarget } from '../agentSessions/agentSessions.js';
 import { IChatWidget } from '../chat.js';
 import { SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID } from '../chatStatus/chatStatus.js';
@@ -40,6 +44,11 @@ const HARNESS_SESSION_TYPES: { readonly [name: string]: AgentSessionTarget } = {
 
 let welcomeCount = 0;
 
+/** The display names of organizations by host and login, which GitHub told an earlier window. */
+const ORGANIZATION_NAMES_STORAGE_KEY = 'chat.planAwareness.organizationNames';
+/** A longer display name does not fit a fact, so the login stands for the organization instead. */
+const MAX_ORGANIZATION_NAME_LENGTH = 40;
+
 /**
  * Tells Business and Enterprise users who hardly used Copilot for a while what
  * their plan includes, in the center of the empty Chat view, as part of the view
@@ -52,10 +61,13 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 	static readonly ID = 'workbench.contrib.chatPlanWelcome';
 
 	private inactiveDays: unknown;
+	private readonly textTreatments = observableValue<IChatWelcomeTextTreatments>(this, { title: undefined, credits: undefined, organizationCovered: undefined });
 	private treatmentRequest = 0;
 	private readonly treatmentChanged = observableSignal(this);
 	private shownRecorded = false;
 	private readonly dashboard = this._register(new MutableDisposable<DisposableStore>());
+	private readonly organizationNames = new Map<string, ISettableObservable<string | undefined>>();
+	private readonly disposed = cancelOnDispose(this._store);
 
 	constructor(
 		@IChatPlanAwarenessService private readonly planAwarenessService: IChatPlanAwarenessService,
@@ -65,6 +77,9 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 		@IHoverService private readonly hoverService: IHoverService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IWorkbenchGitHubService private readonly gitHubService: IWorkbenchGitHubService,
+		@IStorageService private readonly storageService: IStorageService,
+		@IDefaultAccountService private readonly defaultAccountService: IDefaultAccountService,
 	) {
 		super();
 
@@ -80,9 +95,18 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 
 	private async updateTreatment(): Promise<void> {
 		const request = ++this.treatmentRequest;
-		const inactiveDays = await this.assignmentService.getTreatment<number>(ChatWelcomeTreatment.InactiveDays);
+		const [inactiveDays, title, credits, organizationCovered] = await Promise.all([
+			this.assignmentService.getTreatment<number>(ChatWelcomeTreatment.InactiveDays),
+			this.assignmentService.getTreatment<string>(ChatWelcomeTreatment.Title),
+			this.assignmentService.getTreatment<string>(ChatWelcomeTreatment.CreditsText),
+			this.assignmentService.getTreatment<string>(ChatWelcomeTreatment.OrganizationCoveredText),
+		]);
 		if (request === this.treatmentRequest && !this._store.isDisposed) {
 			this.inactiveDays = inactiveDays;
+			const current = this.textTreatments.get();
+			if (title !== current.title || credits !== current.credits || organizationCovered !== current.organizationCovered) {
+				this.textTreatments.set({ title, credits, organizationCovered }, undefined);
+			}
 			this.treatmentChanged.trigger(undefined);
 		}
 	}
@@ -119,38 +143,127 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 			return show ? plan : undefined;
 		});
 
+		let choices: HTMLElement[] = [];
 		store.add(autorun(reader => {
+			// Rendering again, for example once the organization's name is known, removes the control
+			// that has focus, so the same control gets it back
+			const focused = dom.isAncestorOfActiveElement(container) ? choices.findIndex(choice => choice === dom.getActiveElement()) : -1;
 			dom.clearNode(container);
 			const summary = plan.read(reader);
-			if (summary) {
-				this.renderPlan(container, summary, context.widget, reader.store);
+			choices = summary ? this.renderPlan(container, summary, context.widget, reader) : [];
+			if (focused !== -1) {
+				choices[focused]?.focus();
 			}
 		}));
 		store.add(toDisposable(() => dom.clearNode(container)));
 		return store;
 	}
 
-	private renderPlan(container: HTMLElement, summary: IPlanSummary, widget: IChatWidget, store: DisposableStore): void {
+	/**
+	 * @returns The controls that the facts offer, in order.
+	 */
+	private renderPlan(container: HTMLElement, summary: IPlanSummary, widget: IChatWidget, reader: IReaderWithStore): HTMLElement[] {
+		const defaultTitle = localize('planAwareness.welcome.title', "Included in your {0} plan", summary.planName);
+		const treatments = this.textTreatments.read(reader);
+		// Developer mode shows it to anyone, so it does not log the experiment triggers
+		const telemetryService = this.planAwarenessService.developerMode.read(reader).has(PlanNudgeId.ChatWelcome) ? undefined : this.telemetryService;
+		const present = (organizationName: string | undefined) => getChatWelcomePresentation(summary, language, treatments, defaultTitle, organizationName, telemetryService);
+		let presentation = present(undefined);
+		if (presentation.namesOrganization && summary.organization) {
+			// Says `your organization` until the name is known, so the view never waits for it
+			const organizationName = this.getOrganizationName(summary.organization).read(reader);
+			if (organizationName) {
+				presentation = present(organizationName);
+			}
+		}
+
 		const titleId = `chat-plan-welcome-title-${++welcomeCount}`;
 		const element = dom.append(container, $('.chat-plan-welcome', { role: 'region', 'aria-labelledby': titleId }));
 		dom.append(element, $('.chat-plan-welcome-icon', { 'aria-hidden': 'true' })).classList.add(...ThemeIcon.asClassNameArray(Codicon.copilot));
-		dom.append(element, $('.chat-plan-welcome-title', { id: titleId }, localize('planAwareness.welcome.title', "Included in your {0} plan", summary.planName)));
+		dom.append(element, $('.chat-plan-welcome-title', { id: titleId }, presentation.title));
 
 		const list = dom.append(element, $('ul.chat-plan-welcome-facts'));
-		for (const fact of getPlanFacts(summary, language)) {
+		const choices: HTMLElement[] = [];
+		for (const fact of presentation.facts) {
 			const item = dom.append(list, $('li'));
 			// One line of text tall, so the check mark centers on the first line of a fact that wraps
 			dom.append(dom.append(item, $('span.chat-plan-welcome-check', { 'aria-hidden': 'true' })), $('span')).classList.add(...ThemeIcon.asClassNameArray(Codicon.check));
-			this.appendFact(dom.append(item, $('span')), fact, widget, store);
+			choices.push(...this.appendFact(dom.append(item, $('span')), fact, widget, reader.store));
 		}
 
 		if (!this.shownRecorded) {
 			this.shownRecorded = true;
 			this.planAwarenessService.recordAction(PlanNudgeId.ChatWelcome, PlanNudgeSurface.ChatWelcome, PlanNudgeAction.Shown);
 		}
+		return choices;
 	}
 
-	private appendFact(container: HTMLElement, fact: IPlanFact, widget: IChatWidget, store: DisposableStore): void {
+	/**
+	 * The display name of an organization, for example `Microsoft` for the login
+	 * `microsoft`: the one an earlier window remembered, else the one GitHub tells,
+	 * or the login when GitHub tells none. `undefined` until one is known.
+	 */
+	private getOrganizationName(login: string): IObservable<string | undefined> {
+		// A GitHub Enterprise login only names the organization on its own host
+		const enterprise = !!this.defaultAccountService.getDefaultAccountAuthenticationProvider().enterprise;
+		const enterpriseUrl = enterprise ? this.defaultAccountService.resolveGitHubUrl('') : undefined;
+		const key = getPlanOrganizationKey(enterprise ? (enterpriseUrl ? new URL(enterpriseUrl).host : '') : 'github.com', login);
+		let name = this.organizationNames.get(key);
+		if (!name) {
+			const remembered = this.readOrganizationNames()[key];
+			name = observableValue<string | undefined>(this, remembered);
+			this.organizationNames.set(key, name);
+			if (remembered === undefined) {
+				this.resolveOrganizationName(login, key, enterprise, name);
+			}
+		}
+		return name;
+	}
+
+	private async resolveOrganizationName(login: string, key: string, enterprise: boolean, name: ISettableObservable<string | undefined>): Promise<void> {
+		// Organizations that enforce single sign-on reject tokens that were not authorized for them,
+		// so the public profile on GitHub.com is read without one
+		const resolved = (enterprise ? undefined : await this.fetchOrganizationName(login, false))
+			?? await this.fetchOrganizationName(login, true);
+		if (this.disposed.isCancellationRequested) {
+			return;
+		}
+		if (resolved) {
+			this.storageService.store(ORGANIZATION_NAMES_STORAGE_KEY, JSON.stringify({ ...this.readOrganizationNames(), [key]: resolved }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		}
+		name.set(resolved ?? login, undefined);
+	}
+
+	/**
+	 * The display name that GitHub tells for an organization, the login when the
+	 * organization has none or a long one, or `undefined` when GitHub does not tell.
+	 */
+	private async fetchOrganizationName(login: string, authenticated: boolean): Promise<string | undefined> {
+		try {
+			const client = authenticated
+				? await this.gitHubService.acquireDefaultAccountApiClient(this.disposed)
+				: await this.gitHubService.acquireAnonymousApiClient(this.disposed);
+			try {
+				const displayName = (await client.organizations.get(login, this.disposed)).name?.trim();
+				return displayName && displayName.length <= MAX_ORGANIZATION_NAME_LENGTH ? displayName : login;
+			} finally {
+				client.dispose();
+			}
+		} catch {
+			// For example without a GitHub session that can read it, or when rate limited
+			return undefined;
+		}
+	}
+
+	private readOrganizationNames(): { readonly [key: string]: string } {
+		return parsePlanOrganizationNames(this.storageService.get(ORGANIZATION_NAMES_STORAGE_KEY, StorageScope.APPLICATION));
+	}
+
+	/**
+	 * @returns The controls that the fact offers, in order.
+	 */
+	private appendFact(container: HTMLElement, fact: IPlanFact, widget: IChatWidget, store: DisposableStore): HTMLElement[] {
+		const buttons: HTMLElement[] = [];
 		dom.append(container, document.createTextNode(fact.before));
 		const emphasis = dom.append(container, $('strong'));
 		const choices = fact.choices;
@@ -162,6 +275,7 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 					'aria-label': localize('planAwareness.welcome.usage', "{0}. Show Copilot Usage", fact.emphasis),
 				}, fact.emphasis));
 				store.add(dom.addDisposableListener(button, dom.EventType.CLICK, () => this.showCopilotDashboard(button)));
+				buttons.push(button);
 			}
 		} else {
 			// Each name opens its picker, and the separators between them stay text
@@ -178,9 +292,11 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 						: localize('planAwareness.welcome.harness', "Use the {0} harness", name),
 				}, name));
 				store.add(dom.addDisposableListener(button, dom.EventType.CLICK, () => choices.kind === 'model' ? this.useModel(widget, name) : this.useHarness(widget, name)));
+				buttons.push(button);
 			}
 		}
 		dom.append(container, document.createTextNode(fact.after));
+		return buttons;
 	}
 
 	/**
