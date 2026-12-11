@@ -13,6 +13,7 @@ import { AgentConfigurationService } from '../../node/agentConfigurationService.
 import { LoadClientCertificatesExtensionMethod } from '../../common/clientCertificatesProtocol.js';
 import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, LookupClientProxyKerberosAuthorizationExtensionMethod, ResolveClientProxyExtensionMethod } from '../../common/clientProxyProtocol.js';
 import { AgentHostClientProxyCapabilityMetaKey } from '../../common/meta/agentHostClientProxyMeta.js';
+import { withModelResponsesCapabilityMeta } from '../../common/meta/agentModelResponsesMeta.js';
 import sinon from 'sinon';
 import { generateKeyPairSync, sign, type JsonWebKey } from 'crypto';
 import { EventEmitter } from 'events';
@@ -79,7 +80,7 @@ import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.j
 import { AuthenticateTargetKind, isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, AhpErrorCodes, AHP_UNSUPPORTED_PROTOCOL_VERSION, AHP_SESSION_NOT_FOUND, AHP_AUTH_REQUIRED, type AhpNotification, type InitializeResult, type ProtocolMessage, type JsonRpcResponse, type ReconnectResult, type ResourceListResult, type ResourceWriteParams, type ResourceWriteResult, type IStateSnapshot, type SubscribeResult } from '../../common/state/sessionProtocol.js';
 import { getModelSourceRegistrationDigest } from '../../common/agentHostCredentialSealing.js';
 import { supportsAgentHostManagedWorktrees, supportsForceWorktreeCleanup } from '../../common/meta/agentHostWorktreeCleanupMeta.js';
-import { ROOT_STATE_URI, AUTOMATION_CATALOG_URI, ChatInteractivity, ChatOriginKind, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ChangesetStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, readSessionExternal, readSessionWorkspaceless, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChangesetState, type ChatState, type Message, type RootState, type SessionState, type SessionSummary, type Snapshot, type Turn, MessageAttachmentKind } from '../../common/state/sessionState.js';
+import { ROOT_STATE_URI, AUTOMATION_CATALOG_URI, AGENT_UTILITY_MODEL_META_KEY, ChatInteractivity, ChatOriginKind, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ChangesetStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, readSessionExternal, readSessionWorkspaceless, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChangesetState, type ChatState, type Message, type RootState, type SessionState, type SessionSummary, type Snapshot, type Turn, MessageAttachmentKind } from '../../common/state/sessionState.js';
 import { ChatInputResponseKind, ModelSourceStatus, SessionInputRequestKind, TerminalClaimKind, type AutomationEntry, type JsonPrimitive } from '../../common/state/protocol/state.js';
 import type { ChatInputRequestWithPlanReview } from '../../common/agentHostPlanReview.js';
 import type { SessionAddedParams, SessionSummaryChangedParams } from '../../common/state/protocol/notifications.js';
@@ -7005,6 +7006,30 @@ suite('ProtocolServerHandler', () => {
 				models: [],
 				errors: ['[ProtocolServer] Failed to discover connection-scoped models'],
 				hostToken: 'desktop-token',
+			});
+		});
+
+		test('a lane keeps the host\'s utility model recommendation only while its own catalog lists that model', async () => {
+			const f = await fixture(undefined, undefined, false);
+			stateManager.dispatchServerAction(ROOT_STATE_URI, {
+				type: ActionType.RootAgentsChanged,
+				agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], _meta: { [AGENT_UTILITY_MODEL_META_KEY]: { id: 'small' } } }],
+			});
+			agentService.getModelsForCredentials = async (provider, credentials) => credentials.getCredential({ resource })?.token === 'listed'
+				? [{ provider, id: 'small', name: 'Small', supportsVision: false, _meta: withModelResponsesCapabilityMeta(undefined) }]
+				: [{ provider, id: 'other', name: 'Other', supportsVision: false }];
+			const agentMeta = async (token: string) => {
+				const transport = f.connect(`${token}-client`);
+				await f.authenticate(transport, token);
+				transport.simulateMessage(request(4, 'subscribe', { channel: ROOT_STATE_URI }));
+				await f.scopedHandler.whenIdle();
+				const response = findResponse(transport.sent, 4);
+				assert.ok(response && hasKey(response, { result: true }));
+				return ((response.result as SubscribeResult).snapshot?.state as RootState).agents[0]._meta;
+			};
+			assert.deepStrictEqual({ listed: await agentMeta('listed'), unlisted: await agentMeta('unlisted') }, {
+				listed: { [AGENT_UTILITY_MODEL_META_KEY]: { id: 'small' } },
+				unlisted: undefined,
 			});
 		});
 

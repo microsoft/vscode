@@ -14,6 +14,7 @@ import { agentHostRestartCapability, CheckSandboxRequirementsExtensionMethod, Re
 import { LoadClientCertificatesExtensionMethod, loadClientCertificatesResultValidator } from '../common/clientCertificatesProtocol.js';
 import { supportsAgentHostClientCertificates } from '../common/meta/agentHostClientCertificatesMeta.js';
 import { supportsAgentHostClientRecentFolders } from '../common/meta/agentHostClientRecentFoldersMeta.js';
+import { withListedAgentUtilityModelMeta } from '../common/meta/agentModelResponsesMeta.js';
 import { isLocalFolderUri } from '../common/agentHostWorkingDirectories.js';
 import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, lookupClientProxyBasicAuthorizationResultValidator, LookupClientProxyKerberosAuthorizationExtensionMethod, lookupClientProxyKerberosAuthorizationResultValidator, ResolveClientProxyExtensionMethod, resolveClientProxyResultValidator } from '../common/clientProxyProtocol.js';
 import { AgentHostClientProxyCapabilityMetaKey, supportsAgentHostClientProxy } from '../common/meta/agentHostClientProxyMeta.js';
@@ -4198,7 +4199,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const sourced = models && this._config.relayModelSources
 				? agent.models.filter(model => model.modelSourceId !== undefined && !models.some(candidate => candidate.id === model.id))
 				: [];
-			return { ...agent, models: [...(models ?? []), ...sourced] };
+			const { _meta, ...rest } = agent;
+			const scopedModels = [...(models ?? []), ...sourced];
+			const scopedMeta = withListedAgentUtilityModelMeta(_meta, scopedModels);
+			return { ...rest, models: scopedModels, ...(scopedMeta ? { _meta: scopedMeta } : {}) };
 		});
 	}
 

@@ -18,7 +18,7 @@ import { combinedDisposable, Disposable, DisposableMap, DisposableResourceMap, D
 import { LinkedMap, LRUCache, ResourceMap, ResourceSet, Touch } from '../../../../base/common/map.js';
 import { FileAccess, Schemas } from '../../../../base/common/network.js';
 import { equals } from '../../../../base/common/objects.js';
-import { autorun, derived, derivedOpts, observableValue, observableValueOpts, runOnChange, type IObservable, type IReader, type ISettableObservable } from '../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, observableValue, observableValueOpts, runOnChange, transaction, type IObservable, type IReader, type ISettableObservable } from '../../../../base/common/observable.js';
 import { delimiter, dirname, isAbsolute, join } from '../../../../base/common/path.js';
 import { basename as resourceBasename, extUriBiasedIgnorePathCase, getComparisonKey, isEqual, isEqualOrParent, joinPath as resourceJoinPath, relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -5553,16 +5553,19 @@ export class CopilotAgent extends Disposable implements IAgent {
 			// TODO@TylerLeonhardt: the runtime cannot resolve managed settings for a Microsoft account yet, so none are applied to its catalog.
 			const modelPolicy = session ? undefined : await this._managedSettingsResolver.resolve(client.rpc.managedSettings, tokenAtRefreshStart);
 			if (isCurrent()) {
-				this._setAutoTierMetadata(autoTierMetadata);
-				this._capiModels = models;
-				this._utilityModel.set(utilityModel, undefined);
-				this._managedModelPolicy = modelPolicy;
-				this._freeLongContextModels.clear();
-				for (const model of freeLongContextModels) {
-					this._freeLongContextModels.add(model);
-				}
-				this._publishModels();
-				this._publishModelCatalogStatus('ready');
+				// One transaction, so the agent is never published recommending a model its catalog doesn't list yet.
+				transaction(tx => {
+					this._setAutoTierMetadata(autoTierMetadata);
+					this._capiModels = models;
+					this._utilityModel.set(utilityModel, tx);
+					this._managedModelPolicy = modelPolicy;
+					this._freeLongContextModels.clear();
+					for (const model of freeLongContextModels) {
+						this._freeLongContextModels.add(model);
+					}
+					this._publishModels();
+					this._publishModelCatalogStatus('ready');
+				});
 			}
 		} catch (err) {
 			// Token rotated mid-flight — a newer refresh owns the result — or

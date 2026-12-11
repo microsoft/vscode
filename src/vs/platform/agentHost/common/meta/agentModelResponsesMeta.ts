@@ -83,3 +83,19 @@ export function withAgentUtilityModelMeta(meta: Record<string, unknown> | undefi
 	}
 	return { ...(meta ?? {}), [AGENT_UTILITY_MODEL_META_KEY]: model };
 }
+
+/**
+ * Keeps `AgentInfo._meta['x-utilityModel']` only while it names one of `models` that serves model responses, for a
+ * view that replaces an agent's models. The extension requires the recommendation to name a listed model.
+ */
+export function withListedAgentUtilityModelMeta(meta: Record<string, unknown> | undefined, models: readonly (IHasMeta & { readonly id: string })[]): Record<string, unknown> | undefined {
+	if (meta?.[AGENT_UTILITY_MODEL_META_KEY] === undefined) {
+		return meta;
+	}
+	const selection = readAgentUtilityModel({ _meta: meta });
+	if (selection && models.some(model => model.id === selection.id && hasModelResponsesCapability(model))) {
+		return meta;
+	}
+	const { [AGENT_UTILITY_MODEL_META_KEY]: _utilityModel, ...rest } = meta;
+	return Object.keys(rest).length ? rest : undefined;
+}
