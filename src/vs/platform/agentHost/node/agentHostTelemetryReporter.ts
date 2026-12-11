@@ -2041,7 +2041,7 @@ export class AgentHostTelemetryReporter {
 		this._telemetryService.publicLog2<IAgentHostExecutionModeChangedEvent, IAgentHostExecutionModeChangedClassification>('agentHost.executionModeChanged', {
 			...toInitiatorTelemetry(clientContext),
 			...this._copilotTelemetryContext(provider),
-			provider: toAgentHostTelemetryProvider(provider),
+			provider: provider,
 			agentSessionId: AgentSession.id(session),
 			isSubagentSession: isSubagentSession(session),
 			previousMode,
@@ -2060,7 +2060,7 @@ export class AgentHostTelemetryReporter {
 			...toInitiatorTelemetry(clientContext),
 			...this._copilotTelemetryContext(provider),
 			schemaVersion: 1,
-			provider: toAgentHostTelemetryProvider(provider),
+			provider: provider,
 			agentSessionId: AgentSession.id(session),
 			extensionSource,
 		});
@@ -2081,7 +2081,7 @@ export class AgentHostTelemetryReporter {
 		const sessionUri = owner;
 		this._telemetryService.publicLog2<IAgentHostUserMessageSentEvent, IAgentHostUserMessageSentClassification>('agentHost.userMessageSent', {
 			...telemetryContext,
-			provider: toAgentHostTelemetryProvider(provider),
+			provider: provider,
 			isOtelEnabled: this._otelService.enabled,
 			hostLaunchKind: clientContext.hostLaunchKind,
 			initiatorClientId: clientId,
@@ -2119,7 +2119,7 @@ export class AgentHostTelemetryReporter {
 
 	sessionCreated(provider: string | undefined, clientContext: IAgentHostClientTelemetryContext): void {
 		this._telemetryService.publicLog2<AgentHostSessionCreatedEvent, AgentHostSessionCreatedClassification>('agentHost.sessionCreated', {
-			provider: toAgentHostTelemetryProvider(provider),
+			provider: provider,
 			...toInitiatorTelemetry(clientContext),
 		});
 	}
@@ -2264,7 +2264,7 @@ export class AgentHostTelemetryReporter {
 		this._telemetryService.publicLog2<IAgentHostToolCallDetailsEvent, IAgentHostToolCallDetailsClassification>('toolCallDetails', {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			agentSessionId: conversationId,
 			chatSessionId,
 			isSubagentSession: isSubagentSession(session),
@@ -2321,7 +2321,7 @@ export class AgentHostTelemetryReporter {
 		this._telemetryService.publicLog2<IAgentHostToolApprovalEvent, IAgentHostToolApprovalClassification>('chat.toolApproval', {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			agentSessionId,
 			isSubagentSession: isSubagentSession(session),
 			chatSessionId: agentSessionId,
@@ -2436,7 +2436,7 @@ export class AgentHostTelemetryReporter {
 		this._telemetryService.publicLog2<IAgentHostSkillInvokedEvent, IAgentHostSkillInvokedClassification>('agentHost.skillInvoked', {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			agentSessionId,
 			chatSessionId: getTelemetryChatSessionId(report.session),
 			turnId: report.turnId,
@@ -2499,7 +2499,7 @@ export class AgentHostTelemetryReporter {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
 			...summary,
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			agentSessionId: AgentSession.id(session),
 			chatSessionId: getTelemetryChatSessionId(report.session),
 			requestId: report.requestId,
@@ -2527,7 +2527,7 @@ export class AgentHostTelemetryReporter {
 		const providerStages = toProviderStageMeasurements(report.providerStageDurationsMs);
 		const providerTimings = report.providerTimings?.length ? report.providerTimings.map(sanitizeAgentHostProviderTiming).filter(timing => timing !== undefined) : undefined;
 		this._otelService?.emitTurnTiming({
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			agentSessionId: AgentSession.id(session),
 			chatId: getAgentHostChatId(report.session),
 			turnId: report.turnId,
@@ -2566,7 +2566,7 @@ export class AgentHostTelemetryReporter {
 			...(report.hostRootTurnOrdinal !== undefined ? { hostRootTurnOrdinal: report.hostRootTurnOrdinal } : {}),
 			...(report.hostProcessAgeMs !== undefined ? { hostProcessAgeMs: report.hostProcessAgeMs } : {}),
 			...(report.titleGenerationStrategy !== undefined ? { titleGenerationStrategy: report.titleGenerationStrategy } : {}),
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			agentSessionId: AgentSession.id(session),
 			chatSessionId,
 			isSubagentSession: isSubagent,
@@ -2613,7 +2613,7 @@ export class AgentHostTelemetryReporter {
 				...toInitiatorTelemetry(report.clientContext),
 				...toCopilotTelemetryData(report.telemetryContext),
 				schemaVersion: 2,
-				provider: toAgentHostTelemetryProvider(report.provider),
+				provider: report.provider,
 				agentSessionId: AgentSession.id(session),
 				chatSessionId,
 				turnId: report.turnId,
@@ -2631,7 +2631,7 @@ export class AgentHostTelemetryReporter {
 			this._telemetryService.publicLogError2<IAgentHostTurnFailedEvent, IAgentHostTurnFailedClassification>('agentHost.turnFailed', {
 				...toInitiatorTelemetry(report.clientContext),
 				...toCopilotTelemetryData(report.telemetryContext),
-				provider: toAgentHostTelemetryProvider(report.provider),
+				provider: report.provider,
 				agentSessionId: AgentSession.id(session),
 				chatSessionId,
 				isSubagentSession: isSubagent,
@@ -2665,7 +2665,7 @@ export class AgentHostTelemetryReporter {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
 			...(report.provider === 'codex' ? getCodexAccountTelemetryData(report.providerTelemetryContext?.codex) : undefined),
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			agentSessionId: AgentSession.id(session),
 			chatSessionId: getTelemetryChatSessionId(report.session),
 			isSubagentSession: isSubagent,
@@ -2704,7 +2704,7 @@ export class AgentHostTelemetryReporter {
 		this._telemetryService.publicLog2<IAgentHostHungTurnCompletedEvent, IAgentHostHungTurnCompletedClassification>('agentHost.hungTurnCompleted', {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			agentSessionId: AgentSession.id(session),
 			chatSessionId: getTelemetryChatSessionId(report.session),
 			isSubagentSession: isSubagent,
@@ -2726,7 +2726,7 @@ export class AgentHostTelemetryReporter {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
 			schemaVersion: 1,
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			agentSessionId: AgentSession.id(report.session),
 			summaryReason: report.summaryReason,
 			summaryIndex: report.summaryIndex,
@@ -2742,7 +2742,7 @@ export class AgentHostTelemetryReporter {
 		this._telemetryService.publicLog2<IAgentHostArtifactRecordedEvent, IAgentHostArtifactRecordedClassification>('agentHost.artifactRecorded', {
 			...toInitiatorTelemetry(report.clientContext),
 			...this._artifactCopilotTelemetry(report),
-			provider: toAgentHostTelemetryProvider(report.provider) ?? 'unknown',
+			provider: report.provider ?? 'unknown',
 			agentSessionId: AgentSession.id(report.session),
 			turnId: report.turnId,
 			toolCallId: report.toolCallId,
@@ -2759,7 +2759,7 @@ export class AgentHostTelemetryReporter {
 		this._telemetryService.publicLog2<IAgentHostArtifactRemovedEvent, IAgentHostArtifactRemovedClassification>('agentHost.artifactRemoved', {
 			...toInitiatorTelemetry(report.clientContext),
 			...this._artifactCopilotTelemetry(report),
-			provider: toAgentHostTelemetryProvider(report.provider) ?? 'unknown',
+			provider: report.provider ?? 'unknown',
 			agentSessionId: AgentSession.id(report.session),
 			turnId: report.turnId,
 			toolCallId: report.toolCallId,
@@ -2774,7 +2774,7 @@ export class AgentHostTelemetryReporter {
 	pullRequestStateChanged(report: IAgentHostPullRequestStateChangedReport): void {
 		this._telemetryService.publicLog2<IAgentHostPullRequestStateChangedEvent, IAgentHostPullRequestStateChangedClassification>('agentHost.pullRequestStateChanged', {
 			...this._artifactCopilotTelemetry(report),
-			provider: toAgentHostTelemetryProvider(report.provider) ?? 'unknown',
+			provider: report.provider ?? 'unknown',
 			agentSessionId: AgentSession.id(report.session),
 			state: report.state,
 			previousState: report.previousState,
@@ -2788,7 +2788,7 @@ export class AgentHostTelemetryReporter {
 	artifactRunSettled(report: IAgentHostArtifactRunSettledReport): void {
 		this._telemetryService.publicLog2<IAgentHostArtifactRunSettledEvent, IAgentHostArtifactRunSettledClassification>('agentHost.artifactRunSettled', {
 			...this._artifactCopilotTelemetry(report),
-			provider: toAgentHostTelemetryProvider(report.provider) ?? 'unknown',
+			provider: report.provider ?? 'unknown',
 			agentSessionId: AgentSession.id(report.session),
 			integration: report.integration,
 			action: report.action,
@@ -2806,7 +2806,7 @@ export class AgentHostTelemetryReporter {
 	artifactAutomationChanged(report: IAgentHostArtifactAutomationChangedReport): void {
 		this._telemetryService.publicLog2<IAgentHostArtifactAutomationChangedEvent, IAgentHostArtifactAutomationChangedClassification>('agentHost.artifactAutomationChanged', {
 			...this._artifactCopilotTelemetry(report),
-			provider: toAgentHostTelemetryProvider(report.provider) ?? 'unknown',
+			provider: report.provider ?? 'unknown',
 			agentSessionId: AgentSession.id(report.session),
 			integration: report.integration,
 			option: report.option,
@@ -2838,7 +2838,7 @@ export class AgentHostTelemetryReporter {
 			...(report.mcpSourceKind ? { mcpSourceKind: report.mcpSourceKind } : {}),
 			toolCallId: report.toolCallId,
 			invocationTimeMs: report.invocationTimeMs,
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			resultSizeInCharacters: report.resultSizeInCharacters,
 			turnId: report.turnId,
 			model: toTelemetryModel(report.model, report.modelTelemetryKind),
@@ -2857,7 +2857,7 @@ export class AgentHostTelemetryReporter {
 			...(report.mcpSourceKind ? { mcpSourceKind: report.mcpSourceKind } : {}),
 			toolCallId: report.toolCallId,
 			invocationTimeMs: report.invocationTimeMs,
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			resultSizeInCharacters: report.resultSizeInCharacters,
 			turnId: report.turnId,
 			model: toTelemetryModel(report.model, report.modelTelemetryKind),
@@ -2880,7 +2880,7 @@ export class AgentHostTelemetryReporter {
 			recommendedAvailableCount: report.recommendedAvailableCount,
 			recommendedSelectedCount: report.recommendedSelectedCount,
 			duration: report.duration,
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			agentSessionId: AgentSession.id(session),
 			isSubagentSession: isSubagent,
 			...toSubagentKindTelemetry(isSubagent, report.subagentKind),
@@ -2893,7 +2893,7 @@ export class AgentHostTelemetryReporter {
 		this._telemetryService.publicLog2<IAgentHostToolCallStalledEvent, IAgentHostToolCallStalledClassification>('agentHost.toolCallStalled', {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			agentSessionId: AgentSession.id(session),
 			isSubagentSession: isSubagent,
 			...toSubagentKindTelemetry(isSubagent, report.subagentKind),
@@ -2912,7 +2912,7 @@ export class AgentHostTelemetryReporter {
 		this._telemetryService.publicLog2<IAgentHostStalledToolCallCompletedEvent, IAgentHostStalledToolCallCompletedClassification>('agentHost.stalledToolCallCompleted', {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
-			provider: toAgentHostTelemetryProvider(report.provider),
+			provider: report.provider,
 			agentSessionId: AgentSession.id(session),
 			isSubagentSession: isSubagent,
 			...toSubagentKindTelemetry(isSubagent, report.subagentKind),

@@ -13,7 +13,6 @@ import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import type { AgentProvider } from '../common/agent.js';
 import type { IAgentHostSessionSubscribeTelemetryContext } from '../common/agentHostTelemetry.js';
-import { toAgentHostTelemetryProvider } from '../common/agentHostTelemetryProvider.js';
 import { getConnectionDiagnosticError } from '../common/connectionDiagnostics.js';
 import { getConnectionTelemetryError, type ConnectionTelemetryErrorClassification, type IConnectionTelemetryError } from '../common/connectionTelemetry.js';
 import { isAhpChatChannel } from '../common/state/sessionState.js';
@@ -310,7 +309,7 @@ export class AgentHostSessionOpenTelemetry extends Disposable implements IAgentH
 				isReconnect: attempt.context.isReconnect,
 			} : {}),
 			...error,
-			provider: toAgentHostTelemetryProvider(attempt.provider),
+			provider: attempt.provider,
 			channel: this._classifyChannel(attempt.resource, attempt.session),
 			outcome,
 			servedFromMemory,

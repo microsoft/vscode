@@ -17,7 +17,6 @@ import { IEditArcTelemetryClassification, IEditArcTelemetryEvent } from '../../.
 import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { AgentSession } from '../../common/agent.js';
 import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
-import { toAgentHostTelemetryProvider } from '../../common/agentHostTelemetryProvider.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { AgentHostEditTelemetryEnabledConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
 import { IDiffComputeService } from '../../common/diffComputeService.js';
@@ -344,7 +343,7 @@ class EditArcReporter extends Disposable {
 			languageId: undefined,
 			mode: this._params.mode,
 			uniqueEditId: this._uniqueEditId,
-			provider: toAgentHostTelemetryProvider(provider),
+			provider,
 			agentSessionId: AgentSession.id(sessionUri),
 			isSubagentSession: this._params.isSubagent || isSubagentSession(sessionUri) ? 'true' : 'false',
 			didBranchChange: await this._initialBranch === await this._getCurrentBranchName() ? 0 : 1,
