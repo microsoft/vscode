@@ -21,7 +21,9 @@ import { IChatModel, IChatRequestModel } from '../../../common/model/chatModel.j
 import { IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
 import { ChatModeKind } from '../../../common/constants.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
-import { registerChatTitleActions } from '../../../browser/actions/chatTitleActions.js';
+import { MenuId, MenuRegistry, isIMenuItem } from '../../../../../../platform/actions/common/actions.js';
+import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
+import { MarkHelpfulActionId, MarkUnhelpfulActionId, registerChatTitleActions } from '../../../browser/actions/chatTitleActions.js';
 import { MockChatWidgetService } from '../widget/mockChatWidget.js';
 import { MockChatService } from '../../common/chatService/mockChatService.js';
 
@@ -80,6 +82,26 @@ suite('RetryChatAction', () => {
 			getModeRequestOptions: () => ({}),
 		};
 	}
+
+	test('background responses hide retry and votes even before the provider registers', () => {
+		const keys = new Map<string, unknown>([
+			[ChatContextKeys.isResponse.key, true],
+			[ChatContextKeys.extensionParticipantRegistered.key, true],
+			[ChatContextKeys.itemId.key, 'response'],
+			[ChatContextKeys.lastItemId.key, ['response']],
+			['config.telemetry.feedback.enabled', true],
+		]);
+		const context = { getValue: <T>(key: string) => keys.get(key) as T | undefined };
+		const menuItems = MenuRegistry.getMenuItems(MenuId.ChatMessageFooter).filter(isIMenuItem);
+		for (const id of ['workbench.action.chat.retry', MarkHelpfulActionId, MarkUnhelpfulActionId]) {
+			const item = menuItems.find(item => item.command.id === id);
+			assert.ok(item?.when, id);
+			keys.set(ChatContextKeys.responseIsCopilotBackground.key, true);
+			assert.strictEqual(item.when.evaluate(context), false, id);
+			keys.set(ChatContextKeys.responseIsCopilotBackground.key, false);
+			assert.strictEqual(item.when.evaluate(context), true, id);
+		}
+	});
 
 	test('retry action should not throw when using accessor synchronously', async () => {
 		const sessionResource = URI.parse('test://session');
