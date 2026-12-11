@@ -142,6 +142,12 @@ export function getDefaultNotebookCreationOptions(): INotebookEditorCreationOpti
 	};
 }
 
+class CellStateListener extends DisposableStore {
+	constructor(readonly cell: ICellViewModel) {
+		super();
+	}
+}
+
 export class NotebookEditorWidget extends Disposable implements INotebookEditorDelegate, INotebookEditor {
 	//#region Eventing
 	private readonly _onDidChangeCellState = this._register(new Emitter<NotebookCellStateChangedEvent>());
@@ -217,7 +223,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	private _viewContext: ViewContext;
 	private _notebookViewModel: NotebookViewModel | undefined;
 	private readonly _localStore: DisposableStore = this._register(new DisposableStore());
-	private _localCellStateListeners: DisposableStore[] = [];
+	private _localCellStateListeners: CellStateListener[] = [];
 	private _fontInfo: FontInfo | undefined;
 	private _dimension?: DOM.Dimension;
 	private _shadowElement?: HTMLElement;
@@ -1379,7 +1385,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 
 	private _detachModel() {
 		this._localStore.clear();
-		dispose(this._localCellStateListeners);
+		this._localCellStateListeners = dispose(this._localCellStateListeners);
 		this._list.detachViewModel();
 		this.viewModel?.dispose();
 		// avoid event
@@ -1589,6 +1595,11 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 				const deletedCells = this._localCellStateListeners.splice(start, deleted, ...newCells.map(cell => this._bindCellListener(cell)));
 
 				dispose(deletedCells);
+				for (const { cell } of deletedCells) {
+					if (cell.cellKind === CellKind.Code && this.getCellByHandle(cell.handle) !== cell) {
+						this._webview?.removePendingInsets(cell.outputsViewModels);
+					}
+				}
 			});
 
 			if (e.splices.some(s => s[2].some(cell => cell.cellKind === CellKind.Markup))) {
@@ -1609,7 +1620,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	}
 
 	private _bindCellListener(cell: ICellViewModel) {
-		const store = new DisposableStore();
+		const store = new CellStateListener(cell);
 
 		store.add(cell.onDidChangeLayout(e => {
 			// e.totalHeight will be false it's not changed
@@ -2859,7 +2870,10 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	}
 
 	async createOutput(cell: CodeCellViewModel, output: IInsetRenderOutput, offset: number, createWhenIdle: boolean): Promise<void> {
-		this._insetModifyQueueByOutputId.queue(output.source.model.outputId, async () => {
+		const source = output.source;
+		const outputId = source.model.outputId;
+		const targetWebview = createWhenIdle ? this._webview : undefined;
+		this._insetModifyQueueByOutputId.queue(outputId, async () => {
 			if (this._isDisposed || !this._webview) {
 				return;
 			}
@@ -2869,6 +2883,16 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			}
 
 			if (!this._webview) {
+				return;
+			}
+
+			if (createWhenIdle && (
+				this._webview !== targetWebview
+				|| this.getCellByHandle(cell.handle) !== cell
+				|| output.source !== source
+				|| !cell.outputsViewModels.includes(source)
+				|| source.model.outputId !== outputId
+			)) {
 				return;
 			}
 
@@ -3227,7 +3251,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		this._contributions.clear();
 
 		this._localStore.clear();
-		dispose(this._localCellStateListeners);
+		this._localCellStateListeners = dispose(this._localCellStateListeners);
 		this._list.dispose();
 		this._cellLayoutManager?.dispose();
 		this._listTopCellToolbar?.dispose();

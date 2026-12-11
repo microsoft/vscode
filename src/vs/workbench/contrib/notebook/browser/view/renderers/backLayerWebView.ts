@@ -11,7 +11,7 @@ import { coalesce } from '../../../../../../base/common/arrays.js';
 import { DeferredPromise, runWhenGlobalIdle } from '../../../../../../base/common/async.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { IDisposable } from '../../../../../../base/common/lifecycle.js';
+import { DisposableMap, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { getExtensionForMimeType, isTextStreamMime } from '../../../../../../base/common/mime.js';
 import { FileAccess, Schemas, matchesScheme, matchesSomeScheme } from '../../../../../../base/common/network.js';
 import { equals } from '../../../../../../base/common/objects.js';
@@ -71,6 +71,14 @@ export interface ICachedInset<K extends ICommonCellInfo> {
 	renderer?: INotebookRendererInfo;
 	cachedCreation: ICreationRequestMessage;
 	initialized?: boolean;
+}
+
+class PendingOutput<T extends ICommonCellInfo> extends DisposableStore {
+	inset?: ICachedInset<T>;
+
+	constructor(readonly output: ICellOutputViewModel, readonly modelOutputId: string) {
+		super();
+	}
 }
 
 export interface IResolvedBackLayerWebview {
@@ -139,9 +147,8 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 	element: HTMLElement;
 	webview: IWebviewElement | undefined = undefined;
 	insetMapping: Map<IDisplayOutputViewModel, ICachedInset<T>> = new Map();
-	pendingWebviewIdleCreationRequest: Map<IDisplayOutputViewModel, IDisposable> = new Map();
-	pendingWebviewIdleInsetMapping: Map<IDisplayOutputViewModel, ICachedInset<T>> = new Map();
-	private reversedPendingWebviewIdleInsetMapping: Map<string, IDisplayOutputViewModel> = new Map();
+	private readonly pendingOutputs = this._register(new DisposableMap<ICellOutputViewModel, PendingOutput<T>>());
+	private readonly pendingOutputById = new Map<string, PendingOutput<T>>();
 
 	readonly markupPreviewMapping = new Map<string, IMarkupCellInitialization>();
 	private hiddenInsetMapping: Set<IDisplayOutputViewModel> = new Set();
@@ -549,6 +556,64 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 		return { cellInfo, output };
 	}
 
+	private resolveOutputIdForData(id: string): ICellOutputViewModel | undefined {
+		return this.resolveOutputId(id)?.output ?? this.resolvePendingOutputId(id)?.output;
+	}
+
+	private resolvePendingOutputId(id: string): PendingOutput<T> | undefined {
+		const pending = this.pendingOutputById.get(id);
+		if (!pending) {
+			return;
+		}
+
+		if (pending.output.model.outputId !== pending.modelOutputId) {
+			this._retirePendingOutput(pending);
+			return;
+		}
+
+		return pending;
+	}
+
+	private _takePendingOutput(pending: PendingOutput<T>): ICachedInset<T> | undefined {
+		if (this.pendingOutputs.get(pending.output) !== pending) {
+			return;
+		}
+
+		this.pendingOutputs.deleteAndLeak(pending.output);
+		pending.dispose();
+		const inset = pending.inset;
+		if (!inset || this.pendingOutputById.get(inset.outputId) !== pending) {
+			return;
+		}
+
+		this.pendingOutputById.delete(inset.outputId);
+		return inset;
+	}
+
+	private _retirePendingOutput(pending: PendingOutput<T>, replacementOutputId?: string): void {
+		const inset = this._takePendingOutput(pending);
+		if (inset && inset.outputId !== replacementOutputId && !this.reversedInsetMapping.has(inset.outputId)) {
+			this._clearOutput(inset);
+		}
+	}
+
+	private _supersedePendingOutput(id: string, output: ICellOutputViewModel): void {
+		const previous = this.pendingOutputById.get(id);
+		if (previous && previous.output !== output) {
+			this._takePendingOutput(previous);
+		}
+	}
+
+	private _clearOutput(inset: ICachedInset<T>): void {
+		this._sendMessageToWebview({
+			type: 'clearOutput',
+			rendererId: inset.cachedCreation.rendererId,
+			cellUri: inset.cellInfo.cellUri.toString(),
+			outputId: inset.outputId,
+			cellId: inset.cellInfo.cellId
+		});
+	}
+
 	isResolved(): this is IResolvedBackLayerWebview {
 		return !!this.webview;
 	}
@@ -642,23 +707,18 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 								this.notebookEditor.scheduleOutputHeightAck(cellInfo, update.id, height);
 							} else if (update.init) {
 								// might be idle render request's ack
-								const outputRequest = this.reversedPendingWebviewIdleInsetMapping.get(update.id);
-								if (outputRequest) {
-									const inset = this.pendingWebviewIdleInsetMapping.get(outputRequest)!;
-
-									// clear the pending mapping
-									this.pendingWebviewIdleCreationRequest.delete(outputRequest);
-									this.pendingWebviewIdleCreationRequest.delete(outputRequest);
-
-									const cellInfo = inset.cellInfo;
-									this.reversedInsetMapping.set(update.id, outputRequest);
-									this.insetMapping.set(outputRequest, inset);
-									this.notebookEditor.updateOutputHeight(cellInfo, outputRequest, height, !!update.init, 'webview#dimension');
-									this.notebookEditor.scheduleOutputHeightAck(cellInfo, update.id, height);
-
+								const pending = this.resolvePendingOutputId(update.id);
+								if (pending) {
+									const inset = this._takePendingOutput(pending);
+									if (inset) {
+										const cellInfo = inset.cellInfo;
+										const output = pending.output;
+										this.reversedInsetMapping.set(inset.outputId, output);
+										this.insetMapping.set(output, inset);
+										this.notebookEditor.updateOutputHeight(cellInfo, output, height, !!update.init, 'webview#dimension');
+										this.notebookEditor.scheduleOutputHeightAck(cellInfo, inset.outputId, height);
+									}
 								}
-
-								this.reversedPendingWebviewIdleInsetMapping.delete(update.id);
 							}
 
 							{
@@ -927,8 +987,8 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 					break;
 				}
 				case 'getOutputItem': {
-					const resolvedResult = this.resolveOutputId(data.outputId);
-					const output = resolvedResult?.output.model.outputs.find(output => output.mime === data.mime);
+					const resolvedOutput = this.resolveOutputIdForData(data.outputId);
+					const output = resolvedOutput?.model.outputs.find(output => output.mime === data.mime);
 
 					this._sendMessageToWebview({
 						type: 'returnOutputItem',
@@ -1522,25 +1582,41 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 			return;
 		}
 
-		if (this.insetMapping.has(content.source)) {
+		const output = content.source;
+		const modelOutputId = output.model.outputId;
+		const existing = this.pendingOutputs.get(output);
+		if (existing) {
+			if (existing.modelOutputId === modelOutputId) {
+				return;
+			}
+			this._retirePendingOutput(existing);
+		}
+
+		if (this._disposed || this.insetMapping.has(output) || this.pendingOutputs.has(output) || output.model.outputId !== modelOutputId) {
 			return;
 		}
 
-		if (this.pendingWebviewIdleCreationRequest.has(content.source)) {
-			return;
-		}
+		const pending = new PendingOutput<T>(output, modelOutputId);
+		this.pendingOutputs.set(output, pending);
+		pending.add(output.model.onDidChangeData(() => {
+			if (output.model.outputId !== pending.modelOutputId) {
+				this._retirePendingOutput(pending);
+			}
+		}));
+		pending.add(runWhenGlobalIdle(() => {
+			if (this._disposed || this.pendingOutputs.get(output) !== pending) {
+				return;
+			}
+			if (output.model.outputId !== pending.modelOutputId) {
+				this._retirePendingOutput(pending);
+				return;
+			}
 
-		if (this.pendingWebviewIdleInsetMapping.has(content.source)) {
-			// handled in renderer process, waiting for webview to process it when idle
-			return;
-		}
-
-		this.pendingWebviewIdleCreationRequest.set(content.source, runWhenGlobalIdle(() => {
 			const { message, renderer, transfer: transferable } = this._createOutputCreationMessage(cellInfo, content, cellTop, offset, true, true);
+			this._supersedePendingOutput(message.outputId, output);
+			pending.inset = { outputId: message.outputId, versionId: output.model.versionId, cellInfo: cellInfo, renderer, cachedCreation: message };
+			this.pendingOutputById.set(message.outputId, pending);
 			this._sendMessageToWebview(message, transferable);
-			this.pendingWebviewIdleInsetMapping.set(content.source, { outputId: message.outputId, versionId: content.source.model.versionId, cellInfo: cellInfo, renderer, cachedCreation: message });
-			this.reversedPendingWebviewIdleInsetMapping.set(message.outputId, content.source);
-			this.pendingWebviewIdleCreationRequest.delete(content.source);
 		}));
 	}
 
@@ -1550,19 +1626,12 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 		}
 
 		const cachedInset = this.insetMapping.get(content.source);
-
-		// we now request to render the output immediately, so we can remove the pending request
-		// dispose the pending request in renderer process if it exists
-		this.pendingWebviewIdleCreationRequest.get(content.source)?.dispose();
-		this.pendingWebviewIdleCreationRequest.delete(content.source);
-
-		// if request has already been sent out, we then remove it from the pending mapping
-		this.pendingWebviewIdleInsetMapping.delete(content.source);
-		if (cachedInset) {
-			this.reversedPendingWebviewIdleInsetMapping.delete(cachedInset.outputId);
-		}
+		const pending = this.pendingOutputs.get(content.source);
 
 		if (cachedInset && this._cachedInsetEqual(cachedInset, content)) {
+			if (pending) {
+				this._retirePendingOutput(pending, cachedInset.outputId);
+			}
 			this.hiddenInsetMapping.delete(content.source);
 			this._sendMessageToWebview({
 				type: 'showOutput',
@@ -1576,6 +1645,10 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 
 		// create new output
 		const { message, renderer, transfer: transferable } = this._createOutputCreationMessage(cellInfo, content, cellTop, offset, false, false);
+		if (pending) {
+			this._retirePendingOutput(pending, message.outputId);
+		}
+		this._supersedePendingOutput(message.outputId, content.source);
 		this._sendMessageToWebview(message, transferable);
 		this.insetMapping.set(content.source, { outputId: message.outputId, versionId: content.source.model.versionId, cellInfo: cellInfo, renderer, cachedCreation: message });
 		this.hiddenInsetMapping.delete(content.source);
@@ -1729,11 +1802,25 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 		});
 	}
 
+	removePendingInsets(outputs: readonly ICellOutputViewModel[]): void {
+		if (this._disposed) {
+			return;
+		}
+
+		for (const output of outputs) {
+			const pending = this.pendingOutputs.get(output);
+			if (pending) {
+				this._retirePendingOutput(pending);
+			}
+		}
+	}
+
 	removeInsets(outputs: readonly ICellOutputViewModel[]): void {
 		if (this._disposed) {
 			return;
 		}
 
+		this.removePendingInsets(outputs);
 		for (const output of outputs) {
 			const outputCache = this.insetMapping.get(output);
 			if (!outputCache) {
@@ -1742,18 +1829,8 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 
 			const id = outputCache.outputId;
 
-			this._sendMessageToWebview({
-				type: 'clearOutput',
-				rendererId: outputCache.cachedCreation.rendererId,
-				cellUri: outputCache.cellInfo.cellUri.toString(),
-				outputId: id,
-				cellId: outputCache.cellInfo.cellId
-			});
+			this._clearOutput(outputCache);
 			this.insetMapping.delete(output);
-			this.pendingWebviewIdleCreationRequest.get(output)?.dispose();
-			this.pendingWebviewIdleCreationRequest.delete(output);
-			this.pendingWebviewIdleInsetMapping.delete(output);
-			this.reversedPendingWebviewIdleInsetMapping.delete(id);
 			this.reversedInsetMapping.delete(id);
 		}
 	}
@@ -2000,11 +2077,12 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 
 	override dispose() {
 		this._disposed = true;
+		this.pendingOutputById.clear();
+		this.pendingOutputs.clearAndDisposeAll();
 		this.webview?.dispose();
 		this.webview = undefined;
 		this.notebookEditor = null!;
 		this.insetMapping.clear();
-		this.pendingWebviewIdleCreationRequest.clear();
 		super.dispose();
 	}
 }
