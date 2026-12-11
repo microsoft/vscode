@@ -3,11 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Event } from '../../../../../../../base/common/event.js';
 import { ThemeIcon } from '../../../../../../../base/common/themables.js';
 import { Disposable, IDisposable, MutableDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { derived, IObservable } from '../../../../../../../base/common/observable.js';
 import { localize } from '../../../../../../../nls.js';
 import { SessionConfigKey } from '../../../../../../../platform/agentHost/common/sessionConfigKeys.js';
+import { INotificationService } from '../../../../../../../platform/notification/common/notification.js';
 import { ICommandService } from '../../../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../../../platform/contextkey/common/contextkey.js';
 import { observableContextKey } from '../../../../../../../platform/observable/common/platformObservableUtils.js';
@@ -27,9 +29,10 @@ import { IWorkbenchLayoutService } from '../../../../../../services/layout/brows
 import { type IAgentHostSessionsProvider, isAgentHostProvider } from '../../../../common/agentHostSessionsProvider.js';
 import { IFocusedSessionHostService } from '../../../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsProvidersService } from '../../../../browser/sessionsProvidersService.js';
-import { showMobilePickerSheet, IMobilePickerSheetItem } from '../../../../browser/mobile/mobilePickerSheet.js';
+import { showMobilePickerSheet, IMobilePickerSheetItem, MOBILE_PICKER_SHEET_CONFIRM } from '../../../../browser/mobile/mobilePickerSheet.js';
 import { getAgentHostModeIcon } from '../agentHostModeIcon.js';
-import { isWellKnownModeSchema, isWellKnownModeValue } from '../agentHostPermissionPickerDelegate.js';
+import { getModePickerProperty, getModePickerState } from '../agentHostModePickerState.js';
+import { isSessionConfigWritable } from '../../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { normalizeModelPickerOptions } from '../../../../browser/chat/sessionModelPickerState.js';
 import { createChatPhoneInputSessionContext, createChatPhoneInputTarget, IChatPhoneInputTarget, matchesChatPhoneInputTarget } from '../../../../browser/chatPhoneInputContext.js';
 
@@ -41,7 +44,7 @@ import { createChatPhoneInputSessionContext, createChatPhoneInputTarget, IChatPh
 type ChatPhonePickerAction =
 	| { kind: 'mode'; mode: IChatMode }
 	| { kind: 'model'; model: ILanguageModelChatMetadataAndIdentifier }
-	| { kind: 'agentHostMode'; value: string }
+	| { kind: 'agentHostMode'; property: string; value: string }
 	| { kind: 'agentHostModel'; model: ILanguageModelChatMetadataAndIdentifier };
 
 type RegisterChatPhonePickerAction = (action: ChatPhonePickerAction) => string;
@@ -68,6 +71,7 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 		@IFocusedSessionHostService private readonly _focusedSessionHostService: IFocusedSessionHostService,
 		@ISessionsProvidersService private readonly _sessionsProvidersService: ISessionsProvidersService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
+		@INotificationService private readonly _notificationService: INotificationService,
 		@IChatPetService private readonly _chatPetService: IChatPetService,
 	) {
 		super();
@@ -91,8 +95,12 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 		// (e.g. model identifiers like `copilot:gpt-4o`) round-trip
 		// safely through the sheet's string id contract.
 		const idToAction = new Map<string, ChatPhonePickerAction>();
+		const actionIds = new Map<string, string>();
 		const registerAction = (action: ChatPhonePickerAction): string => {
-			const id = `chat-phone-picker-row-${idToAction.size}`;
+			const key = action.kind === 'agentHostMode' ? JSON.stringify([action.kind, action.property, action.value])
+				: JSON.stringify([action.kind, action.kind === 'mode' ? action.mode.id : action.model.identifier]);
+			const id = actionIds.get(key) ?? `chat-phone-picker-row-${actionIds.size}`;
+			actionIds.set(key, id);
 			idToAction.set(id, action);
 			return id;
 		};
@@ -101,9 +109,25 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 		const target = createChatPhoneInputTarget(sessionContext, this._uriIdentityService);
 		const rawProvider = sessionContext ? this._sessionsProvidersService.getProvider(sessionContext.providerId, sessionContext.sessionId) : undefined;
 		const agentHostProvider = rawProvider && isAgentHostProvider(rawProvider) ? rawProvider : undefined;
+		const getCurrentSession = () => {
+			const current = this._getSessionContext(request);
+			return current && matchesChatPhoneInputTarget(target, current, this._uriIdentityService)
+				&& this._sessionsProvidersService.getProvider(current.providerId, current.sessionId) === agentHostProvider ? current : undefined;
+		};
+		const itemProvider = sessionContext && agentHostProvider ? {
+			onDidChange: Event.any(
+				Event.map(Event.filter(agentHostProvider.onDidChangeSessionConfig, id => id === sessionContext.sessionId), () => undefined),
+				Event.fromObservableLight(agentHostProvider.isSessionConfigResolving(sessionContext.sessionId, sessionContext.chatResource)),
+			),
+			getItems: () => {
+				idToAction.clear();
+				const current = getCurrentSession();
+				return current ? this._buildAgentHostSheetItems(current, agentHostProvider, registerAction) : [];
+			},
+		} : undefined;
 		let sheetItems: IMobilePickerSheetItem[];
-		if (sessionContext && agentHostProvider) {
-			sheetItems = this._buildAgentHostSheetItems(sessionContext, agentHostProvider, registerAction);
+		if (itemProvider) {
+			sheetItems = itemProvider.getItems();
 		} else {
 			if (request.kind !== 'delegates') {
 				return;
@@ -126,11 +150,24 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 			sheetItems,
 			{
 				stayOpenOnSelect: true,
-				onDidSelect: id => {
-					const action = idToAction.get(id);
-					if (action) {
-						this._performAction(action, target, request);
+				itemProvider,
+				onDidSelect: async id => {
+					if (itemProvider && !getCurrentSession()) {
+						return MOBILE_PICKER_SHEET_CONFIRM;
 					}
+					const action = idToAction.get(id);
+					if (!action) {
+						return;
+					}
+					try {
+						await this._performAction(action, target, request);
+					} catch (error) {
+						this._notificationService.error(error);
+					}
+					if (action.kind === 'agentHostMode' && itemProvider) {
+						return getCurrentSession() ? { items: itemProvider.getItems() } : MOBILE_PICKER_SHEET_CONFIRM;
+					}
+					return;
 				},
 			},
 		);
@@ -143,25 +180,15 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 	): IMobilePickerSheetItem[] {
 		const items: IMobilePickerSheetItem[] = [];
 		const config = provider.getSessionConfig(session.sessionId, session.chatResource);
-		const modeSchema = config?.schema.properties[SessionConfigKey.Mode];
-		const modeItems = (modeSchema && isWellKnownModeSchema(modeSchema))
-			? (modeSchema.enum ?? []).map((value, index) => ({
-				value: String(value),
-				label: modeSchema.enumLabels?.[index] ?? String(value),
-				description: modeSchema.enumDescriptions?.[index],
-			}))
-			: [];
-		const rawCurrentMode = config?.values[SessionConfigKey.Mode] ?? modeSchema?.default;
-		const currentModeValue = typeof rawCurrentMode === 'string' && modeItems.some(item => item.value === rawCurrentMode)
-			? rawCurrentMode
-			: modeItems[0]?.value;
+		const mode = getModePickerState(config);
 
-		modeItems.forEach((item, index) => items.push({
-			id: registerAction({ kind: 'agentHostMode', value: item.value }),
+		mode?.items.forEach((item, index) => items.push({
+			id: registerAction({ kind: 'agentHostMode', property: mode.key, value: item.value }),
 			label: item.label,
 			description: item.description,
-			icon: getAgentHostModeIcon(item.value),
-			checked: item.value === currentModeValue,
+			icon: mode.key === SessionConfigKey.Mode ? getAgentHostModeIcon(item.value) : undefined,
+			checked: item.value === mode.current,
+			disabled: provider.isSessionConfigResolving(session.sessionId, session.chatResource).get() || !isSessionConfigWritable(mode.schema, provider.getCreateSessionConfig(session.sessionId) !== undefined),
 			sectionTitle: index === 0 ? localize('chatPhoneInput.modeSection', "Agent Mode") : undefined,
 		}));
 
@@ -217,11 +244,11 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 		return items;
 	}
 
-	private _performAction(
+	private async _performAction(
 		action: ChatPhonePickerAction,
 		target: IChatPhoneInputTarget | undefined,
 		request: ChatPhoneInputPresenterRequest,
-	): void {
+	): Promise<void> {
 		const session = this._getSessionContext(request);
 		if (!matchesChatPhoneInputTarget(target, session, this._uriIdentityService)) {
 			return;
@@ -244,18 +271,17 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 				}
 				break;
 			case 'agentHostMode':
-				if (session && agentHostProvider) {
+				if (session && agentHostProvider && !agentHostProvider.isSessionConfigResolving(session.sessionId, session.chatResource).get()) {
 					const config = agentHostProvider.getSessionConfig(session.sessionId, session.chatResource);
-					const schema = config?.schema.properties[SessionConfigKey.Mode];
-					if (schema && isWellKnownModeValue(schema, action.value)) {
-						const previousMode = String(config?.values[SessionConfigKey.Mode] ?? schema.default ?? '');
-						agentHostProvider.setSessionConfigValue(session.sessionId, session.chatResource, SessionConfigKey.Mode, action.value)
-							.then(() => {
-								if (didExplicitlyEnableChatPetAutopilot(previousMode, action.value)) {
-									this._chatPetService.unlockAchievement(ChatPetAchievementIds.AutopilotEnabled);
-								}
-							})
-							.catch(() => { });
+					const property = getModePickerProperty(config?.schema);
+					if (property?.key === action.property && property.schema.enum?.includes(action.value) && isSessionConfigWritable(property.schema, agentHostProvider.getCreateSessionConfig(session.sessionId) !== undefined)) {
+						const previousMode = String(config?.values[property.key] ?? property.schema.default ?? '');
+						const operation = agentHostProvider.setSessionConfigValue(session.sessionId, session.chatResource, property.key, action.value);
+						agentHostProvider.trackSessionConfigOperation?.(session.sessionId, operation);
+						await operation;
+						if (property.key === SessionConfigKey.Mode && didExplicitlyEnableChatPetAutopilot(previousMode, action.value)) {
+							this._chatPetService.unlockAchievement(ChatPetAchievementIds.AutopilotEnabled);
+						}
 					}
 				}
 				break;
