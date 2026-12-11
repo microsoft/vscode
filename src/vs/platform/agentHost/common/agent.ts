@@ -26,14 +26,11 @@ import type { IAgentChatUsage } from './meta/agentUsageMeta.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { AuthenticateTarget, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { CanvasState } from './state/protocol/channels-canvas/state.js';
-import type { ModelResponseDeltaAction, ModelResponsePartAction, ModelResponseReasoningAction } from './state/protocol/channels-model-response/actions.js';
-import type { CreateModelResponseParams } from './state/protocol/channels-model-response/commands.js';
-import type { ModelResponseCompletedLifecycleState } from './state/protocol/channels-model-response/state.js';
-import type { ModelResponsesCapability } from './state/protocol/channels-root/state.js';
+import type { CreateModelResponseParams } from './state/sessionProtocol.js';
 import { subagentChatUri, type ChatUriFormat } from './agentHostChatMinting.js';
 import { ProtectedResourceMetadata, type AnnotationsSummary, type BackgroundWork, type Changeset, type ChatInteractivity, type ChatOrigin, type ConfigSchema, type MessageAttachment, type ModelSelection, type AgentSelection, type SessionActiveClient, type SessionOrigin, type ToolCallPendingConfirmationState, type ToolDefinition, ChangesSummary } from './state/protocol/state.js';
-import type { ActionOrigin, AuthRequiredParams, SessionAction, ChatAction, ProgressParams } from './state/sessionActions.js';
-import { AHP_CHAT_SCHEME, ChatInputResponseKind, ChatOriginKind, SessionStatus, type AgentCapabilities, type ClientPluginCustomization, type Customization, type ErrorInfo, type ISessionFolderPickerDecision, type Message, type PendingMessage, type ChatInputAnswer, type SessionMeta, type ToolCallResult, type Turn, type PolicyState, type IModelRoutedInfo } from './state/sessionState.js';
+import type { ActionOrigin, AuthRequiredParams, SessionAction, ChatAction, ProgressParams, ModelResponseDeltaAction, ModelResponsePartAction, ModelResponseReasoningAction } from './state/sessionActions.js';
+import { AHP_CHAT_SCHEME, ChatInputResponseKind, ChatOriginKind, SessionStatus, type AgentCapabilities, type ClientPluginCustomization, type Customization, type ErrorInfo, type ISessionFolderPickerDecision, type Message, type ModelResponseCompletedLifecycleState, type PendingMessage, type ChatInputAnswer, type SessionMeta, type ToolCallResult, type Turn, type PolicyState, type IModelRoutedInfo } from './state/sessionState.js';
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 import type { IModelRouterSituation } from './modelRouterSituation.js';
 
@@ -1750,11 +1747,6 @@ export interface IAgentModelInfo {
 	readonly policyState?: PolicyState;
 	/** The registered model source this model comes from, as its `ModelSource.id`. */
 	readonly modelSourceId?: string;
-	/**
-	 * Present when the agent can run model responses on this model, with tools (AHP
-	 * `SessionModelInfo.modelResponses`). The agent then implements {@link IAgent.runModelResponse}.
-	 */
-	readonly modelResponses?: ModelResponsesCapability;
 	readonly _meta?: Record<string, unknown>;
 }
 
@@ -2419,9 +2411,15 @@ export interface IAgent {
 	whenModelSourceIdle?(id: string, token: CancellationToken): Promise<void>;
 
 	/**
+	 * Optional model selection this agent recommends for small, fast utility
+	 * requests (published via `AgentInfo._meta['x-utilityModel']`).
+	 */
+	readonly utilityModel?: IObservable<ModelSelection | undefined>;
+
+	/**
 	 * Checks what only the agent knows about a model response on one of its models with
-	 * {@link IAgentModelInfo.modelResponses}, before the host reserves its channel. The host has already checked the
-	 * protocol's message and tool rules.
+	 * `_meta['x-modelResponses']`, before the host reserves its channel. The host has already checked the
+	 * extension's message and tool rules.
 	 *
 	 * @throws {@link AgentModelResponseInvalidError} when the agent can't run the response as asked, for example a
 	 * `required` tool mode it can't enforce.
@@ -2429,8 +2427,8 @@ export interface IAgent {
 	validateModelResponse?(request: IAgentModelResponseRequest): void;
 
 	/**
-	 * Runs one model call outside any chat (AHP `createModelResponse`) on a model with
-	 * {@link IAgentModelInfo.modelResponses}, with `credentials` or else the host's account. Adds nothing of its own
+	 * Runs one model call outside any chat (`x-createModelResponse`) on a model with
+	 * `_meta['x-modelResponses']`, with `credentials` or else the host's account. Adds nothing of its own
 	 * to the call and runs no tools: tool calls come back as parts. Streams output through `onAction`, and resolves
 	 * with the completed lifecycle once the model stops. Cancelling `token` stops the call.
 	 *

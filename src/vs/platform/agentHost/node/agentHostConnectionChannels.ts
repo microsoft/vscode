@@ -14,8 +14,7 @@ import { AgentHostTcpBudget } from '../common/agentHostTcpConnection.js';
 import type { ChannelFlowControl } from '../common/state/protocol/common/state.js';
 import type { IStateSnapshot, JsonRpcNotification, JsonRpcResponse } from '../common/state/sessionProtocol.js';
 import type { IProtocolTransport } from '../common/state/sessionTransport.js';
-import type { ModelResponseAction } from '../common/state/protocol/action-origin.generated.js';
-import type { ActionEnvelope } from '../common/state/sessionActions.js';
+import type { ActionEnvelope, ModelResponseAction } from '../common/state/sessionActions.js';
 import { AgentHostModelResponses } from './agentHostModelResponses.js';
 import { AgentHostTcpConnections } from './agentHostTcpConnections.js';
 

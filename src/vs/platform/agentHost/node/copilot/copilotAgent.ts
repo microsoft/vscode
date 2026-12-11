@@ -32,9 +32,7 @@ import { readCopilotRepositoryPluginEnablement, setCopilotRepositoryPluginEnable
 import { readRuntimePluginEnablement, withRuntimePluginEnablement } from '../../common/meta/pluginEnablementMeta.js';
 import { withCustomizationTeamProvided } from '../../common/meta/customizationTeamMeta.js';
 import { toCopilotAccountModelCatalog } from './copilotAccountModelCatalog.js';
-import { withModelResponsesOnlyMeta } from '../../common/meta/agentModelResponsesOnlyMeta.js';
-import { withRecommendedUtilityModelMeta } from '../../common/meta/agentUtilityModelMeta.js';
-import type { ModelResponseCompletedLifecycleState } from '../../common/state/protocol/channels-model-response/state.js';
+import { hasModelResponsesCapability, withModelHiddenMeta, withModelResponsesCapabilityMeta } from '../../common/meta/agentModelResponsesMeta.js';
 import { validateCopilotModelResponse } from './copilotModelResponses.js';
 import { rgDiskPath } from '../../../../base/node/ripgrep.js';
 import { Promises as FsPromises } from '../../../../base/node/pfs.js';
@@ -114,7 +112,7 @@ import { ProtectedResourceMetadata, type AgentCustomization, type AgentSelection
 import { ActionType, AuthRequiredReason, type AuthRequiredParams, type SessionAction } from '../../common/state/sessionActions.js';
 import { areAdditionalWorkingDirectoriesEqual } from '../../common/state/sessionWorkingDirectories.js';
 import { getRepositoryRootFromWorktree } from '../../common/worktreePaths.js';
-import { CustomizationLoadStatus, CustomizationType, ChatInputResponseKind, customizationId, buildChatUri, hasReportedUsage, AH_META_WORKSPACELESS_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_EHCLI_LAST_TURN_DB_KEY, AH_META_IS_READ_DB_KEY, ResponsePartKind, SessionStatus, withSessionEhcliAdoptable, withSessionStatusFlag, withSessionWorkspaceless, type ChildCustomization, type ClientPluginCustomization, type Customization, type DirectoryCustomization, type ISessionFolderPickerDecision, type MessageAttachment, type PendingMessage, type PluginCustomization, type PolicyState, type ChatInputAnswer, type ToolCallResult, type Turn, type UsageInfo } from '../../common/state/sessionState.js';
+import { CustomizationLoadStatus, CustomizationType, ChatInputResponseKind, customizationId, buildChatUri, hasReportedUsage, AH_META_WORKSPACELESS_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_EHCLI_LAST_TURN_DB_KEY, AH_META_IS_READ_DB_KEY, ResponsePartKind, SessionStatus, withSessionEhcliAdoptable, withSessionStatusFlag, withSessionWorkspaceless, type ChildCustomization, type ClientPluginCustomization, type Customization, type DirectoryCustomization, type ISessionFolderPickerDecision, type MessageAttachment, type ModelResponseCompletedLifecycleState, type PendingMessage, type PluginCustomization, type PolicyState, type ChatInputAnswer, type ToolCallResult, type Turn, type UsageInfo } from '../../common/state/sessionState.js';
 import { CopilotChatDiscovery, ICopilotChatDiscoveryScan } from './copilotChatDiscovery.js';
 import { EXTENSION_HOST_CLI_PER_INSTALL_BULK_FILE, EXTENSION_HOST_CLI_SHARED_BULK_FILE, restoreMissingLegacyMarkers } from './copilotLegacyMarkerFallback.js';
 import { getByokLmAgentModelId, resolveByokLmEnablement } from '../../common/agentHostByokLm.js';
@@ -670,6 +668,7 @@ class ScopedCopilotClient extends Disposable {
 
 interface ICopilotModelCatalog {
 	readonly models: readonly IAgentModelInfo[];
+	readonly utilityModel: ModelSelection | undefined;
 	readonly autoTierMetadata: CopilotAutoTierMetadata | undefined;
 	readonly freeLongContextModels: ReadonlySet<string>;
 	readonly fallbackAuto: boolean;
@@ -1403,6 +1402,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private readonly _mcpServerLogSubscriptions = this._register(new DisposableMap<symbol, DisposableStore>());
 	private readonly _models = observableValue<readonly IAgentModelInfo[]>(this, []);
 	readonly models = this._models;
+	private readonly _utilityModel = observableValue<ModelSelection | undefined>(this, undefined);
+	readonly utilityModel = this._utilityModel;
 	private readonly _scopedModelCatalogs = new WeakMap<IAgentHostCredentialSource, IScopedCopilotModelCatalog>();
 	/** The user's model routers, while the setting is on. */
 	private readonly _modelRouterCatalog = this._register(new MutableDisposable<CopilotModelRouterCatalog>());
@@ -5117,6 +5118,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 		if (!tokenAtRefreshStart && accountContext.kind === 'legacy') {
 			this._capiModels = [];
+			this._utilityModel.set(undefined, undefined);
 			this._managedModelPolicy = undefined;
 			this._publishModels();
 			this._publishModelCatalogStatus('ready');
@@ -5129,7 +5131,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (tokenAtRefreshStart && !session) {
 				void this._resolveRestrictedTelemetry(tokenAtRefreshStart);
 			}
-			const { models, autoTierMetadata, freeLongContextModels } = await this._listModels(client, tokenAtRefreshStart, this._capiModels, session, true);
+			const { models, utilityModel, autoTierMetadata, freeLongContextModels } = await this._listModels(client, tokenAtRefreshStart, this._capiModels, session, true);
 			if (!isCurrent() || this._shutdownPromise) {
 				return;
 			}
@@ -5138,6 +5140,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (isCurrent()) {
 				this._setAutoTierMetadata(autoTierMetadata);
 				this._capiModels = models;
+				this._utilityModel.set(utilityModel, undefined);
 				this._managedModelPolicy = modelPolicy;
 				this._freeLongContextModels.clear();
 				for (const model of freeLongContextModels) {
@@ -5192,6 +5195,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	/** Another account's catalog and policy never carry over to the context that replaced it. */
 	private _onDidChangeAccountContext(context: CopilotAccountContext): void {
 		this._capiModels = [];
+		this._utilityModel.set(undefined, undefined);
 		this._managedModelPolicy = undefined;
 		this._setAutoTierMetadata(undefined);
 		this._freeLongContextModels.clear();
@@ -7132,6 +7136,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (hasLargerLongContext && !hasLongContextSurcharge(billing)) {
 				freeLongContextModels.add(m.id);
 			}
+			const pickerMeta = this._createModelPickerMeta(m, billing, auto, promotions);
 			return {
 				provider: this.id,
 				id: m.id,
@@ -7145,8 +7150,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				configSchema,
 				policyState: m.policy?.state as PolicyState | undefined,
 				// A model response names one model and passes tools, so Auto, which routes, never takes one.
-				...(m.capabilities?.supports?.toolCalls && !isAutoModel(m.id) ? { modelResponses: {} } : {}),
-				_meta: this._createModelPickerMeta(m, billing, auto, promotions),
+				_meta: m.capabilities?.supports?.toolCalls && !isAutoModel(m.id) ? withModelResponsesCapabilityMeta(pickerMeta) : pickerMeta,
 			};
 		});
 		this._logService.info(`[Copilot] Found ${result.length} models: ${result.map(m => m.name).join(', ')}`);
@@ -7166,11 +7170,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 				maxPromptTokens: m.capabilities?.limits?.max_prompt_tokens,
 				supportsVision: !!m.capabilities?.supports?.vision,
 				policyState: m.policy?.state as PolicyState | undefined,
-				modelResponses: {},
-				_meta: m.id === recommendedUtilityModel ? withRecommendedUtilityModelMeta(withModelResponsesOnlyMeta(undefined)) : withModelResponsesOnlyMeta(undefined),
+				_meta: withModelHiddenMeta(withModelResponsesCapabilityMeta(undefined)),
 			});
 		}
-		return { models: result, autoTierMetadata: auto, freeLongContextModels, fallbackAuto: result.some(model => this._fallbackAutoModels.has(model)) };
+		const utilityModel = recommendedUtilityModel && result.some(m => m.id === recommendedUtilityModel && hasModelResponsesCapability(m))
+			? { id: recommendedUtilityModel }
+			: undefined;
+		return { models: result, utilityModel, autoTierMetadata: auto, freeLongContextModels, fallbackAuto: result.some(model => this._fallbackAutoModels.has(model)) };
 	}
 
 	/** The Auto entry offered when the runtime lists no models, with its routing profiles. */

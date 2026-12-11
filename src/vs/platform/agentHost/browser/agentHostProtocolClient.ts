@@ -78,7 +78,7 @@ import { AgentSubscriptionManager, ChatStateSubscription, type IActiveSubscripti
 import { agentHostAuthority, createAgentHostResourceUriMapper, fromAgentHostUri, type IAgentHostResourceUriMapper, toAgentHostUri } from '../common/agentHostUri.js';
 import { AgentHostWorkspaceTrustForwarder, type IAgentHostWorkspaceTrustCandidates } from './agentHostWorkspaceTrustForwarder.js';
 import { AgentHostResourceIdentity, AgentHostResourcePermissionError, IAgentHostResourceService, LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../common/agentHostResourceService.js';
-import type { ClientNotificationMap, CommandMap, JsonRpcErrorResponse, JsonRpcRequest, JsonRpcResponse } from '../common/state/protocol/messages.js';
+import type { ClientNotificationMap, JsonRpcErrorResponse, JsonRpcRequest, JsonRpcResponse } from '../common/state/protocol/messages.js';
 import { ActionType, AuthRequiredReason, type ActionEnvelope, type ChatAction, type ClientAnnotationsAction, type ClientAutomationAction, type ClientAutomationRunAction, type ClientChangesetAction, type ClientModelSourceAction, type INotification, type IRootConfigChangedAction, type SessionAction, type TerminalAction } from '../common/state/sessionActions.js';
 import { getOlderHostDefaultChat, getOlderHostSkillCompletion } from './agentHostOlderHostCompatibility.js';
 import { MessageAttachmentKind, SessionSummary, ROOT_STATE_URI, StateComponents, isAhpRootChannel, isAhpChatChannel, isSessionChatArchived, isSessionStatusRead, AHP_MODEL_RESPONSE_SCHEME, isAhpModelResponseChannel, ModelResponseLifecycleStatus, type AgentInfo, type ClientPluginCustomization, type ModelResponseState, type SessionState, type Message, type RootState } from '../common/state/sessionState.js';
@@ -88,7 +88,7 @@ import { normalizeLegacyActionEnvelope } from '../common/state/legacyProtocolCom
 import { getAgentHostClientProtocolVersions } from '../common/agentHostProtocolCompatibility.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from '../common/agentHostChatProviders.js';
 import { compareProtocolVersions } from '../common/state/protocol/version/registry.js';
-import { ClientProtocolError, isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, ProtocolError, ReconnectResultType, JSON_RPC_INTERNAL_ERROR, type ProtocolMessage, type IStateSnapshot, type SubscribeResult, type JsonRpcNotification, type AhpNotification, getAuthenticateTargetIdentity, isModelSourceAuthenticateTarget } from '../common/state/sessionProtocol.js';
+import { ClientProtocolError, CREATE_MODEL_RESPONSE_METHOD, isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, ProtocolError, ReconnectResultType, JSON_RPC_INTERNAL_ERROR, type CommandMap, type ProtocolMessage, type IStateSnapshot, type SubscribeResult, type JsonRpcNotification, type AhpNotification, getAuthenticateTargetIdentity, isModelSourceAuthenticateTarget } from '../common/state/sessionProtocol.js';
 import { type IVscodeUpgradeResult } from '../common/state/protocolUpgrade.js';
 import { isClientTransport, NonReconnectableTransportError, AgentHostTransportFailureReason, type IProtocolTransport } from '../common/state/sessionTransport.js';
 import { AhpErrorCodes, JsonRpcErrorCodes } from '../common/state/protocol/errors.js';
@@ -4382,8 +4382,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			throw new Error('Agent host is not connected');
 		}
 		const channel = `${AHP_MODEL_RESPONSE_SCHEME}:/${generateUuid()}`;
-		// The host admits a subscribe that follows `createModelResponse` in order, so it's sent without waiting.
-		const created = this._sendRequest('createModelResponse', { ...params, channel });
+		// The host admits a subscribe that follows `x-createModelResponse` in order, so it's sent without waiting.
+		const created = this._sendRequest(CREATE_MODEL_RESPONSE_METHOD, { ...params, channel });
 		const reference = this._subscriptionManager.getSubscription(StateComponents.ModelResponse, URI.parse(channel), 'AgentHostProtocolClient.createModelResponse');
 		const store = new DisposableStore();
 		try {

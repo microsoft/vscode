@@ -14,8 +14,8 @@ import { join } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../log/common/log.js';
 import type { AgentModelResponseOutputAction, IAgentModelResponseRequest } from '../../../common/agent.js';
-import { ResponsePartKind, ToolResultContentType } from '../../../common/state/protocol/channels-chat/state.js';
-import { ModelInputPartKind, ModelMessageRole } from '../../../common/state/protocol/channels-model-response/state.js';
+import { ModelResponseActionType } from '../../../common/state/sessionActions.js';
+import { ModelInputPartKind, ModelMessageRole, ResponsePartKind, ToolResultContentType } from '../../../common/state/sessionState.js';
 import { CopilotCompletionSessions } from '../../../node/copilot/copilotCompletionSessions.js';
 import { getAncillaryStub } from '../e2e/harness/capiStubs.js';
 import { createIsolatedProviderEnvironment } from '../providerTestEnvironment.js';
@@ -190,7 +190,7 @@ suite('Agent Host Provider Integration - Copilot model responses', function () {
 		const { lifecycle, actions, sessions } = await run();
 		assert.deepStrictEqual({
 			lifecycle: (lifecycle as { reason?: unknown }).reason,
-			text: actions.map(action => action.type === 'modelResponse/delta' ? action.content : action.type === 'modelResponse/part' && action.part.kind === ResponsePartKind.Markdown ? action.part.content : '').join(''),
+			text: actions.map(action => action.type === ModelResponseActionType.Delta ? action.content : action.type === ModelResponseActionType.Part && action.part.kind === ResponsePartKind.Markdown ? action.part.content : '').join(''),
 			modelRequests,
 			sessions,
 			unexpectedRequests,
@@ -227,7 +227,7 @@ suite('Agent Host Provider Integration - Copilot model responses', function () {
 		const { lifecycle, actions, sessions } = await run();
 		assert.deepStrictEqual({
 			lifecycle: (lifecycle as { reason?: unknown }).reason,
-			toolCalls: actions.flatMap(action => action.type === 'modelResponse/part' && action.part.kind === ResponsePartKind.ToolCall ? [action.part.toolCall] : []),
+			toolCalls: actions.flatMap(action => action.type === ModelResponseActionType.Part && action.part.kind === ResponsePartKind.ToolCall ? [action.part.toolCall] : []),
 			modelCalls: modelRequests.length,
 			sessions,
 			unexpectedRequests,

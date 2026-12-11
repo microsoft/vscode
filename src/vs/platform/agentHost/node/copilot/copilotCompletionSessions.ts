@@ -15,7 +15,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { ILogService } from '../../../log/common/log.js';
 import { AgentCompletionRequestError, AgentModelSourceUnavailableError, AgentUtilityModelUnavailableError, type AgentModelResponseOutputAction, type IAgentCompletionRequest, type IAgentCompletionResult, type IAgentModelResponseRequest, type IAgentUtilityModelCompletionResult } from '../../common/agent.js';
-import type { ModelResponseCompletedLifecycleState } from '../../common/state/protocol/channels-model-response/state.js';
+import type { ModelResponseCompletedLifecycleState } from '../../common/state/sessionState.js';
 import type { ToolDefinition } from '../../common/state/protocol/channels-session/state.js';
 import type { ModelSelection } from '../../common/state/protocol/channels-root/state.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME } from './copilotManagedSettings.js';

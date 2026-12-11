@@ -9,15 +9,15 @@ import { Disposable, IReference } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { IObservable, observableFromEvent } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
-import { ActionEnvelope, ActionType, type AutomationAction, type AutomationRunAction, ChangesetAction, ChatAction, AnnotationsAction, ClientAnnotationsAction, type ClientAutomationAction, type ClientAutomationRunAction, ClientChangesetAction, type ClientModelSourceAction, IRootConfigChangedAction, SessionAction, StateAction, isChangesetAction, isChatAction, isAnnotationsAction, isSessionAction } from './sessionActions.js';
-import { automationReducer, automationRunReducer, changesetReducer, chatReducer, annotationsReducer, rootReducer, sessionReducer } from './sessionReducers.js';
-import { modelResponseReducer, terminalReducer } from './protocol/reducers.js';
+import { ActionEnvelope, ActionType, type AutomationAction, type AutomationRunAction, ChangesetAction, ChatAction, AnnotationsAction, ClientAnnotationsAction, type ClientAutomationAction, type ClientAutomationRunAction, ClientChangesetAction, type ClientModelSourceAction, IRootConfigChangedAction, type ModelResponseAction, SessionAction, StateAction, type WireStateAction, isChangesetAction, isChatAction, isAnnotationsAction, isSessionAction } from './sessionActions.js';
+import { automationReducer, automationRunReducer, changesetReducer, chatReducer, annotationsReducer, modelResponseReducer, rootReducer, sessionReducer } from './sessionReducers.js';
+import { terminalReducer } from './protocol/reducers.js';
 import { canvasReducer } from './protocol/channels-canvas/reducer.js';
 import type { CanvasState } from './protocol/channels-canvas/state.js';
-import type { RootAction, SessionAction as IProtocolSessionAction, ChatAction as IProtocolChatAction, ModelResponseAction, TerminalAction } from './protocol/action-origin.generated.js';
-import type { AnnotationsState, AutomationRunState, AutomationState, ChangesetState, ChatState, ModelResponseState, RootState, SessionState, TerminalState } from './protocol/state.js';
+import type { RootAction, SessionAction as IProtocolSessionAction, ChatAction as IProtocolChatAction, TerminalAction } from './protocol/action-origin.generated.js';
+import type { AnnotationsState, AutomationRunState, AutomationState, ChangesetState, ChatState, RootState, SessionState, TerminalState } from './protocol/state.js';
 import type { IStateSnapshot } from './sessionProtocol.js';
-import { isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, isAhpRootChannel, ROOT_STATE_URI, StateComponents } from './sessionState.js';
+import { isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, isAhpRootChannel, ROOT_STATE_URI, StateComponents, type ModelResponseState } from './sessionState.js';
 import { normalizeLegacyChatStateErrors } from './legacyProtocolCompatibility.js';
 
 // --- Public API --------------------------------------------------------------
@@ -243,7 +243,7 @@ abstract class BaseAgentSubscription<T> extends Disposable implements IAgentSubs
 	}
 
 	/** Apply the reducer to confirmed state. Subclasses must implement. */
-	protected abstract _applyReducer(state: T, action: StateAction): T;
+	protected abstract _applyReducer(state: T, action: WireStateAction): T;
 
 	/** Whether the given envelope targets this subscription. */
 	protected abstract _isRelevantEnvelope(envelope: ActionEnvelope): boolean;
@@ -368,7 +368,7 @@ export class SessionStateSubscription extends BaseAgentSubscription<SessionState
 		return this._optimisticState;
 	}
 
-	protected override _applyReducer(state: SessionState, action: StateAction): SessionState {
+	protected override _applyReducer(state: SessionState, action: WireStateAction): SessionState {
 		return sessionReducer(state, action as IProtocolSessionAction, this._log);
 	}
 
@@ -404,7 +404,7 @@ export class SessionStateSubscription extends BaseAgentSubscription<SessionState
 		this._recomputeOptimistic();
 	}
 
-	private _confirmedApply(action: StateAction): void {
+	private _confirmedApply(action: WireStateAction): void {
 		if (this._confirmedState) {
 			this._confirmedState = this._applyReducer(this._confirmedState, action);
 		}
@@ -530,7 +530,7 @@ export class ChatStateSubscription extends BaseAgentSubscription<ChatState> {
 		return this._optimisticState;
 	}
 
-	protected override _applyReducer(state: ChatState, action: StateAction): ChatState {
+	protected override _applyReducer(state: ChatState, action: WireStateAction): ChatState {
 		if (action.type === ActionType.SessionChatUpdated && action.chat === this._chatUri) {
 			const { resource: _resource, ...changes } = action.changes;
 			return { ...state, ...changes };
@@ -595,7 +595,7 @@ export class ChatStateSubscription extends BaseAgentSubscription<ChatState> {
 		this._recomputeOptimistic();
 	}
 
-	private _promotePendingTurnStartIfTerminal(action: StateAction): void {
+	private _promotePendingTurnStartIfTerminal(action: WireStateAction): void {
 		// A backend-originated terminal turn action may arrive without the clientSeq
 		// that would normally confirm our optimistic turn start. Promote that start
 		// first so the terminal action can close it instead of leaving it pending.
@@ -615,7 +615,7 @@ export class ChatStateSubscription extends BaseAgentSubscription<ChatState> {
 		}
 	}
 
-	private _confirmedApply(action: StateAction): void {
+	private _confirmedApply(action: WireStateAction): void {
 		if (this._confirmedState) {
 			this._confirmedState = this._applyReducer(this._confirmedState, action);
 		}
@@ -761,7 +761,7 @@ export class CanvasStateSubscription extends BaseAgentSubscription<CanvasState> 
 }
 
 /**
- * Subscription to a model response at its `ahp-model-response:` URI. The host dispatches every action on the channel,
+ * Subscription to a model response at its `x-model-response:` URI. The host dispatches every action on the channel,
  * so there's no write-ahead.
  */
 export class ModelResponseStateSubscription extends BaseAgentSubscription<ModelResponseState> {
@@ -774,12 +774,12 @@ export class ModelResponseStateSubscription extends BaseAgentSubscription<ModelR
 		super(clientId, log);
 	}
 
-	protected override _applyReducer(state: ModelResponseState, action: StateAction): ModelResponseState {
+	protected override _applyReducer(state: ModelResponseState, action: WireStateAction): ModelResponseState {
 		return modelResponseReducer(state, action as ModelResponseAction, this._log);
 	}
 
 	protected override _isRelevantEnvelope(envelope: ActionEnvelope): boolean {
-		return envelope.channel === this._resource && envelope.action.type.startsWith('modelResponse/');
+		return envelope.channel === this._resource && envelope.action.type.startsWith('x-modelResponse/');
 	}
 }
 
@@ -821,7 +821,7 @@ export class ChangesetStateSubscription extends BaseAgentSubscription<ChangesetS
 		return this._optimisticState;
 	}
 
-	protected override _applyReducer(state: ChangesetState, action: StateAction): ChangesetState {
+	protected override _applyReducer(state: ChangesetState, action: WireStateAction): ChangesetState {
 		return changesetReducer(state, action as ChangesetAction, this._log);
 	}
 
@@ -851,7 +851,7 @@ export class ChangesetStateSubscription extends BaseAgentSubscription<ChangesetS
 		this._recomputeOptimistic();
 	}
 
-	private _confirmedApply(action: StateAction): void {
+	private _confirmedApply(action: WireStateAction): void {
 		if (this._confirmedState) {
 			this._confirmedState = this._applyReducer(this._confirmedState, action);
 		}
@@ -931,7 +931,7 @@ export class AnnotationsStateSubscription extends BaseAgentSubscription<Annotati
 		return this._optimisticState;
 	}
 
-	protected override _applyReducer(state: AnnotationsState, action: StateAction): AnnotationsState {
+	protected override _applyReducer(state: AnnotationsState, action: WireStateAction): AnnotationsState {
 		return annotationsReducer(state, action as AnnotationsAction, this._log);
 	}
 
@@ -961,7 +961,7 @@ export class AnnotationsStateSubscription extends BaseAgentSubscription<Annotati
 		this._recomputeOptimistic();
 	}
 
-	private _confirmedApply(action: StateAction): void {
+	private _confirmedApply(action: WireStateAction): void {
 		if (this._confirmedState) {
 			this._confirmedState = this._applyReducer(this._confirmedState, action);
 		}

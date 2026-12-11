@@ -2687,7 +2687,7 @@ suite('AgentSideEffects', () => {
 				usage: undefined,
 			}]);
 
-			const error = Event.toPromise(Event.filter(stateManager.onDidEmitEnvelope, (envelope): envelope is ActionEnvelope =>
+			const error = Event.toPromise(Event.filter(stateManager.onDidEmitEnvelope, envelope =>
 				envelope.action.type === ActionType.ChatError && envelope.channel === defaultChatUri));
 			sideEffects.handleAction(defaultChatUri, {
 				type: ActionType.ChatTurnStarted,
@@ -2723,7 +2723,7 @@ suite('AgentSideEffects', () => {
 			stateManager.addChat(sessionUri.toString(), peerChatUri, creationTimeChatStorageResource(sessionUri.toString(), peerChatUri, buildDefaultChatUri(sessionUri.toString())), { title: 'Peer' });
 			stateManager.dispatchClientAction(peerChatUri, chatTurnStarted('active-turn', 'Remember X', '2025-01-01T00:00:00.000Z'), { clientId: 'test', clientSeq: 1 });
 
-			const error = Event.toPromise(Event.filter(stateManager.onDidEmitEnvelope, (envelope): envelope is ActionEnvelope =>
+			const error = Event.toPromise(Event.filter(stateManager.onDidEmitEnvelope, envelope =>
 				envelope.action.type === ActionType.ChatError && envelope.channel === defaultChatUri));
 			sideEffects.handleAction(defaultChatUri, {
 				type: ActionType.ChatTurnStarted,

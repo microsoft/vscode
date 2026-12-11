@@ -5,9 +5,9 @@
 
 import { generateUuid } from '../../../../base/common/uuid.js';
 import type { IAgentModelResponseParams } from '../../../../platform/agentHost/common/agentService.js';
-import { isRecommendedUtilityModel } from '../../../../platform/agentHost/common/meta/agentUtilityModelMeta.js';
-import { ModelRequesterKind } from '../../../../platform/agentHost/common/state/protocol/channels-model-response/commands.js';
-import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ResponsePartKind, type ModelMessage, type ModelResponseState, type RootState } from '../../../../platform/agentHost/common/state/sessionState.js';
+import { hasModelResponsesCapability, readAgentUtilityModel } from '../../../../platform/agentHost/common/meta/agentModelResponsesMeta.js';
+import { ModelRequesterKind } from '../../../../platform/agentHost/common/state/sessionProtocol.js';
+import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ResponsePartKind, type ModelMessage, type ModelResponseState, type ModelSelection, type RootState } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { ChatMessageRole, type IChatMessage } from './languageModels.js';
 
 /** A model of the connected agent host that serves utility requests as model responses. */
@@ -15,6 +15,7 @@ export interface IAgentHostUtilityModel {
 	/** The agent that lists the model. */
 	readonly provider: string;
 	readonly id: string;
+	readonly config?: ModelSelection['config'];
 }
 
 /** A model response failed on the agent host, with its `ErrorInfo.errorType`, such as `rateLimited`. */
@@ -26,14 +27,19 @@ export class AgentHostModelResponseError extends Error {
 }
 
 /**
- * The model an agent of a host with `rootState` recommends for utility requests, when it serves model responses and
- * policy allows it. A host that recommends none, such as a host that doesn't publish VS Code's marker, has none.
+ * The model an agent of a host with `rootState` recommends for utility requests via
+ * `AgentInfo._meta['x-utilityModel']`, when it exists in `agent.models`, advertises
+ * `_meta['x-modelResponses']`, and policy allows it.
  */
 export function findAgentHostUtilityModel(rootState: RootState | undefined): IAgentHostUtilityModel | undefined {
 	for (const agent of rootState?.agents ?? []) {
-		const model = agent.models.find(candidate => isRecommendedUtilityModel(candidate) && candidate.modelResponses && candidate.policyState !== 'disabled');
+		const selection = readAgentUtilityModel(agent);
+		if (!selection) {
+			continue;
+		}
+		const model = agent.models.find(candidate => candidate.id === selection.id && hasModelResponsesCapability(candidate) && candidate.policyState !== 'disabled');
 		if (model) {
-			return { provider: agent.provider, id: model.id };
+			return { provider: agent.provider, id: model.id, ...(selection.config ? { config: selection.config } : {}) };
 		}
 	}
 	return undefined;
@@ -82,7 +88,7 @@ export function toUtilityModelResponseParams(purpose: string, model: IAgentHostU
 	}
 	return {
 		provider: model.provider,
-		model: { id: model.id },
+		model: { id: model.id, ...(model.config ? { config: model.config } : {}) },
 		messages: modelMessages,
 		requester: { kind: ModelRequesterKind.Client, id: purpose },
 	};

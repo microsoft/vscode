@@ -54,7 +54,6 @@ import {
 	type AnnotationsState,
 	type AutomationState,
 	type AutomationRunState,
-	type ModelResponseState,
 	type URI as ProtocolURI,
 	type RootState,
 	type SessionState,
@@ -71,6 +70,11 @@ import {
 	type UsageInfo,
 	type Message,
 } from './protocol/state.js';
+
+import {
+	MODEL_RESPONSE_CHANNEL_SCHEME,
+	type ModelResponseState,
+} from './protocol/extensions/ext-model-responses/state.js';
 
 // Re-export everything from the protocol state module
 export {
@@ -89,11 +93,7 @@ export {
 	type ConfigSchema,
 	type ContentRef, type Customization, type CustomizationDegradedState,
 	type CustomizationErrorState, type CustomizationLoadedState, type CustomizationLoadingState, type CustomizationLoadState, type DirectoryCustomization, type ErrorInfo, type HookCustomization, type FileEdit as ISessionFileDiff, type ToolResultEmbeddedResourceContent as IToolResultBinaryContent, type MarkdownResponsePart, type McpServerCustomization, type MessageAttachment,
-	type MessageResourceAttachment, type MessageEmbeddedResourceAttachment, type MessageAnnotationsAttachment, type MessageChatAttachment, type ModelSelection, type PendingMessage,
-	ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason,
-	type ModelAssistantMessage, type ModelAssistantPart, type ModelDataPart, type ModelMessage, type ModelResponseLifecycleState, type ModelResponseState,
-	type ModelResponsesCapability, type ModelSystemMessage, type ModelTextPart, type ModelToolCall, type ModelToolCallResponsePart, type ModelToolResultContent,
-	type ModelToolResultPart, type ModelUserMessage, type ModelUserPart, type PluginCustomization, type ProjectInfo, type PromptCustomization, type ReasoningResponsePart,
+	type MessageResourceAttachment, type MessageEmbeddedResourceAttachment, type MessageAnnotationsAttachment, type MessageChatAttachment, type ModelSelection, type PendingMessage, type PluginCustomization, type ProjectInfo, type PromptCustomization, type ReasoningResponsePart,
 	type ErrorResponsePart, type ResponsePart,
 	type RootState, type RuleCustomization, type SessionActiveClient,
 	type AutomationState, type AutomationRunState,
@@ -490,8 +490,40 @@ export function isAhpResourceWatchChannel(uri: string): boolean {
 	}
 }
 
-/** Scheme of model response channels (`ahp-model-response:/<id>`), which a client creates with `createModelResponse`. */
-export const AHP_MODEL_RESPONSE_SCHEME = 'ahp-model-response';
+export {
+	AGENT_UTILITY_MODEL_META_KEY,
+	MODEL_IS_HIDDEN_META_KEY,
+	MODEL_RESPONSE_CHANNEL_SCHEME,
+	MODEL_RESPONSES_META_KEY,
+	ModelInputPartKind,
+	ModelMessageRole,
+	ModelResponseErrorType,
+	ModelResponseLifecycleStatus,
+	ModelStopReason,
+	type ModelAssistantMessage,
+	type ModelAssistantPart,
+	type ModelDataPart,
+	type ModelMessage,
+	type ModelResponseCompletedLifecycleState,
+	type ModelResponseFailedLifecycleState,
+	type ModelResponseLifecycleState,
+	type ModelResponseRunningLifecycleState,
+	type ModelResponseState,
+	type ModelResponsesAgentMeta,
+	type ModelResponsesCapability,
+	type ModelResponsesModelMeta,
+	type ModelSystemMessage,
+	type ModelTextPart,
+	type ModelToolCall,
+	type ModelToolCallResponsePart,
+	type ModelToolResultContent,
+	type ModelToolResultPart,
+	type ModelUserMessage,
+	type ModelUserPart,
+} from './protocol/extensions/ext-model-responses/state.js';
+
+/** Scheme of model response channels (`x-model-response:/<id>`), which a client creates with `x-createModelResponse`. */
+export const AHP_MODEL_RESPONSE_SCHEME = MODEL_RESPONSE_CHANNEL_SCHEME;
 
 /**
  * Returns `true` when `uri` identifies a model response channel. Such a channel is private to the connection that
