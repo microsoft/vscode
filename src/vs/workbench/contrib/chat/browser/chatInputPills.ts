@@ -25,7 +25,7 @@ import { ChatPillsRow, ChatPillsWidget, getChatPillEntries, getChatPillEntryHove
 import { ChatPillSingleEntry, createChatSectionPill, getChatPillInlineEntry, type IChatDropdownPillOptions } from '../../../browser/chatDropdownPill.js';
 import { getSessionChatPillLabel, getSessionChatPillMenu, isSessionChatPillHiddenByDefault, ISessionChatPillVisibilityService, type ISessionChatPillMenuEntry, SessionChatPillKind } from '../common/sessionChatPills.js';
 import { chatArtifactPillOptions } from './widget/chatTurnPills.js';
-import { sessionBackgroundShellsPillOptions, sessionBrowsersPillOptions, sessionCanvasesPillOptions, sessionCustomizationsPillOptions, sessionIssuesPillOptions, sessionPullRequestsPillOptions, sessionReferencesPillOptions, sessionSubagentsPillOptions } from './sessionChatPillOptions.js';
+import { sessionBackgroundShellsPillOptions, sessionBrowsersPillOptions, sessionCanvasesPillOptions, sessionCustomizationsPillOptions, sessionHostPillOptions, sessionIssuesPillOptions, sessionPullRequestsPillOptions, sessionReferencesPillOptions, sessionSubagentsPillOptions } from './sessionChatPillOptions.js';
 import { markOnboardingTarget } from '../../onboarding/browser/spotlight/onboardingTarget.js';
 
 export interface IChatInputPillSource {
@@ -78,6 +78,7 @@ export interface IStandardChatInputPillsData {
 	readonly browsers?: IStandardChatInputPillSections;
 	readonly subagents?: IStandardChatInputPillSections;
 	readonly backgroundShells?: IStandardChatInputPillSections;
+	readonly host?: IStandardChatInputPillSections;
 }
 
 /** Onboarding spotlight target of a chat input's changes pill, used by tours that teach reviewing changes. */
@@ -384,6 +385,7 @@ export class StandardChatInputPillSources extends Disposable {
 		addSections(SessionChatPillKind.Browsers, data.browsers, sessionBrowsersPillOptions);
 		addSections(SessionChatPillKind.Subagents, data.subagents, sessionSubagentsPillOptions);
 		addSections(SessionChatPillKind.BackgroundShells, data.backgroundShells, sessionBackgroundShellsPillOptions);
+		addSections(SessionChatPillKind.Host, data.host, sessionHostPillOptions);
 		this.sources = sources;
 	}
 

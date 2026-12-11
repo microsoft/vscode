@@ -100,6 +100,18 @@
 	color: var(--session-view-foreground);
 }
 
+/* Remote-host icon — names the machine the session's agent executes on. */
+.session-header-bar .chat-composite-bar-session-remote {
+	display: flex;
+	align-items: center;
+	flex-shrink: 0;
+	height: 100%;
+	margin-inline-start: 4px;
+	font-size: var(--vscode-codiconFontSize, 16px);
+	color: var(--session-view-foreground);
+	opacity: 0.85;
+}
+
 .chat-composite-bar-session-title {
 	flex: 0 1 auto;
 	min-width: 0;

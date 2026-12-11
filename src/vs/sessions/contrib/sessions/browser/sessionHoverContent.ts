@@ -312,8 +312,14 @@ function getProviderDetails(
 		return {};
 	}
 	const providerLabel = provider.sessionTypes.find(type => type.id === session.sessionType)?.label ?? provider.label;
+	// A non-local session always shows where its agent executes, not only while
+	// its host link is degraded; the environment label names the host itself.
+	const environmentLabel = provider.environment?.label;
+	const showRemoteName = session.environment !== 'local'
+		? !!environmentLabel && (session.environment !== 'cloud' || providerLabel !== environmentLabel)
+		: !!session.remoteConnectionStatus && providerLabel !== provider.label;
 	return {
 		providerLabel,
-		...(session.remoteConnectionStatus && providerLabel !== provider.label ? { remoteName: provider.label } : {}),
+		...(showRemoteName ? { remoteName: provider.environment?.label ?? provider.label } : {}),
 	};
 }

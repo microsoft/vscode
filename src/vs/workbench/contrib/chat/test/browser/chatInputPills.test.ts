@@ -124,6 +124,7 @@ suite('StandardChatInputPillSources', () => {
 			browsers: { sections },
 			subagents: { sections },
 			backgroundShells: { sections },
+			host: { sections },
 		};
 		const full = store.add(instantiationService.createInstance(StandardChatInputPillSources, data, SESSION_CHAT_PILL_KINDS, constObservable('chat:full')));
 		const supportedKinds = [

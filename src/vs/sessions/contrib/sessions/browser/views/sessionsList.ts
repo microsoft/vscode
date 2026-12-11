@@ -1550,6 +1550,7 @@ interface ISessionItemTemplate {
 	readonly titleContainer: HTMLElement;
 	readonly externalApplicationBadge: HTMLElement;
 	readonly externalApplicationBadgeLabel: HTMLElement;
+	readonly remoteIcon: HTMLElement;
 	/** While searching, the search hint of a row without a details row. */
 	readonly titleSearchHint: HTMLElement;
 	readonly titleInputContainer: HTMLElement;
@@ -1698,6 +1699,11 @@ class SessionItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, 
 		const externalApplicationBadge = DOM.append(titleRow, $('span.session-external-application-badge.session-external-application-badge-title'));
 		externalApplicationBadge.setAttribute('aria-hidden', 'true');
 		const externalApplicationBadgeLabel = DOM.append(externalApplicationBadge, $('span.session-external-application-badge-label'));
+		// Remote-host marker: a plain remote icon (the list's own remote glyph)
+		// shown when the session's agent executes on another machine. The row's
+		// hover names the environment; the icon is the scannable signal.
+		const remoteIcon = DOM.append(titleRow, $('span.session-remote-icon' + ` ${ThemeIcon.asClassName(Codicon.remote)}`));
+		remoteIcon.setAttribute('aria-hidden', 'true');
 		disposables.add(DOM.addDisposableListener(externalApplicationBadge, DOM.EventType.MOUSE_ENTER, () => {
 			externalApplicationBadge.closest('.monaco-list-row')?.classList.add(SESSION_EXTERNAL_APPLICATION_BADGE_HOVERED_CLASS);
 		}));
@@ -1787,7 +1793,7 @@ class SessionItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, 
 			}));
 		}
 
-		return { container, statusIcon, title, titleRow, titleContainer, externalApplicationBadge, externalApplicationBadgeLabel, titleSearchHint, titleInputContainer, compactHoverDescription, titleToolbar, renderedSession, pendingVoiceIndicator, comparisonAttemptStatus, comparisonAttemptStatusLabel, detailsRow, approvalRow, approvalLabel, approvalButtonContainer, inputNeededRow, inputNeededLabel, ciRow, ciLabel, ciButtonContainer, contextKeyService, statusContext, isReadContext, isArchivedContext, isQuickChatContext, supportsMultipleChatsContext, supportsDeleteContext, disposables, elementDisposables };
+		return { container, statusIcon, title, titleRow, titleContainer, externalApplicationBadge, externalApplicationBadgeLabel, remoteIcon, titleSearchHint, titleInputContainer, compactHoverDescription, titleToolbar, renderedSession, pendingVoiceIndicator, comparisonAttemptStatus, comparisonAttemptStatusLabel, detailsRow, approvalRow, approvalLabel, approvalButtonContainer, inputNeededRow, inputNeededLabel, ciRow, ciLabel, ciButtonContainer, contextKeyService, statusContext, isReadContext, isArchivedContext, isQuickChatContext, supportsMultipleChatsContext, supportsDeleteContext, disposables, elementDisposables };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionItemTemplate): void {
@@ -2022,6 +2028,16 @@ class SessionItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, 
 			const titleText = comparisonAttemptLabel ?? element.title.read(reader);
 			template.title.set(titleText, matches);
 		}));
+		// Remote-host marker — the environment is fixed for the session's life.
+		const remoteEnvironmentLabel = element.environment !== 'local'
+			? this.sessionsProvidersService.getProvider(element.providerId)?.environment.label
+			: undefined;
+		template.remoteIcon.style.display = remoteEnvironmentLabel ? '' : 'none';
+		if (remoteEnvironmentLabel) {
+			template.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(template.remoteIcon, {
+				content: localize('sessionRemoteIconHover', "This session's agent runs on {0}.", remoteEnvironmentLabel),
+			}));
+		}
 		template.elementDisposables.add(autorun(reader => {
 			const eligible = isExternalApplicationBadgeEligible(element, reader);
 			if (!eligible) {

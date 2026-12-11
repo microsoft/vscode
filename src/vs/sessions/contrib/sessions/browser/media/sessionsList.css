@@ -572,6 +572,16 @@
 		}
 	}
 
+	.session-remote-icon {
+		/* Same line height as the title so the marker never grows the row. */
+		display: flex;
+		align-items: center;
+		flex-shrink: 0;
+		height: 1lh;
+		margin-left: var(--vscode-spacing-size60);
+		color: var(--vscode-descriptionForeground);
+	}
+
 	.session-external-application-badge-details {
 		height: 15px;
 	}

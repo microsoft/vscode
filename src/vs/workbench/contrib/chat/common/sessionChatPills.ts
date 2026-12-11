@@ -23,6 +23,7 @@ export const enum SessionChatPillKind {
 	Browsers = 'browsers',
 	Subagents = 'subagents',
 	BackgroundShells = 'backgroundShells',
+	Host = 'host',
 }
 
 /** All pill kinds, in the order they are offered in the visibility menu. */
@@ -37,6 +38,7 @@ export const SESSION_CHAT_PILL_KINDS: readonly SessionChatPillKind[] = [
 	SessionChatPillKind.Browsers,
 	SessionChatPillKind.Subagents,
 	SessionChatPillKind.BackgroundShells,
+	SessionChatPillKind.Host,
 ];
 
 /** Provider-neutral metadata for an active background shell owned by a chat. */
@@ -75,6 +77,7 @@ export function getSessionChatPillLabel(kind: SessionChatPillKind): string {
 		case SessionChatPillKind.Browsers: return localize('sessionChatPills.browsers', "Browsers");
 		case SessionChatPillKind.Subagents: return localize('sessionChatPills.subagents', "Subagents");
 		case SessionChatPillKind.BackgroundShells: return localize('sessionChatPills.backgroundShells', "Background Shells");
+		case SessionChatPillKind.Host: return localize('sessionChatPills.host', "Host");
 	}
 }
 

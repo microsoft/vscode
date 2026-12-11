@@ -877,7 +877,9 @@ suite('AgentHostSessionInputPills', () => {
 			releasedSubscriptions: harness.connection.released.length === harness.connection.requested.length,
 		}, {
 			hiddenByDefault: [],
-			offeredKinds: SESSION_CHAT_PILL_KINDS.filter(kind => kind !== SessionChatPillKind.Changes && kind !== SessionChatPillKind.Canvases).sort(),
+			// This surface offers no host pill (its host context is the agent-host
+			// connection itself), so the Host kind never reaches its menu.
+			offeredKinds: SESSION_CHAT_PILL_KINDS.filter(kind => kind !== SessionChatPillKind.Changes && kind !== SessionChatPillKind.Canvases && kind !== SessionChatPillKind.Host).sort(),
 			labels: ['3 Subagents'],
 			dropdown: ['Subagents: In Progress', 'Waiting', 'Running', 'Subagents: Completed', 'Completed'],
 			commands: [{
