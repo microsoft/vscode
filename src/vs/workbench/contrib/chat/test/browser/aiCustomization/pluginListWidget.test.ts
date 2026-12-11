@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import '../../../../../../base/browser/ui/codicons/codiconStyles.js';
 import { $ } from '../../../../../../base/browser/dom.js';
 import { IContextMenuDelegate } from '../../../../../../base/browser/contextmenu.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
@@ -153,7 +154,7 @@ suite('pluginListWidget', () => {
 		});
 	});
 
-	test('renders one accessible bulk icon and disables it while updating in both windows', () => {
+	test('animates only the inner bulk update icon and disables the button in both windows', () => {
 		const provider = new class extends mock<NonNullable<IPluginUpdatesState['provider']>>() { }();
 		const snapshots = [false, true].map(isSessionsWindow => {
 			const updating = observableValue('updating', false);
@@ -164,22 +165,39 @@ suite('pluginListWidget', () => {
 				updateCommandRunning: commandRunning,
 				pluginUpdatesService: { updating, state: constObservable({ loading: false }) },
 			});
-			const container = $('div');
+			const container = mainWindow.document.body.appendChild($('div'));
+			store.add(toDisposable(() => container.remove()));
 			widget.renderPluginUpdateAction(container, store.add(new DisposableStore()));
 			const button = container.querySelector('.plugin-update-button')!;
-			const ready = { icons: container.querySelectorAll('.codicon').length, disabled: button.getAttribute('aria-disabled'), label: button.getAttribute('aria-label') };
+			const readButton = () => ({
+				label: button.getAttribute('aria-label'),
+				disabled: button.getAttribute('aria-disabled'),
+				animation: mainWindow.getComputedStyle(button).animationName,
+				icons: Array.from(container.querySelectorAll('.codicon'), icon => ({
+					insideButton: icon.parentElement === button,
+					refresh: icon.classList.contains('codicon-refresh'),
+					animation: mainWindow.getComputedStyle(icon).animationName,
+				})),
+			});
+			const ready = readButton();
 			commandRunning.set(true, undefined);
-			const commandBusy = { icons: container.querySelectorAll('.codicon').length, disabled: button.getAttribute('aria-disabled') };
-			commandRunning.set(false, undefined);
+			const commandBusy = readButton();
 			updating.set(true, undefined);
-			const busy = { icons: container.querySelectorAll('.codicon').length, disabled: button.getAttribute('aria-disabled') };
-			return { ready, commandBusy, busy };
+			commandRunning.set(false, undefined);
+			const updateBusy = readButton();
+			updating.set(false, undefined);
+			return { ready, commandBusy, updateBusy, completed: readButton() };
 		});
-		assert.deepStrictEqual(snapshots, [false, true].map(() => ({
-			ready: { icons: 1, disabled: 'false', label: 'Update Plugins' },
-			commandBusy: { icons: 1, disabled: 'true' },
-			busy: { icons: 1, disabled: 'true' },
-		})));
+		const ready = {
+			label: 'Update Plugins', disabled: 'false', animation: 'none',
+			icons: [{ insideButton: true, refresh: true, animation: 'none' }],
+		};
+		const busy = {
+			label: 'Update Plugins', disabled: 'true', animation: 'none',
+			icons: [{ insideButton: true, refresh: false, animation: 'codicon-spin' }],
+		};
+		const expected = { ready, commandBusy: busy, updateBusy: busy, completed: ready };
+		assert.deepStrictEqual(snapshots, [expected, expected]);
 	});
 
 	function createHarnessItem(name: string, options: { readonly enablement?: Partial<ICustomizationEnablement>; readonly contentUri?: URI; readonly scope?: AICustomizationScope; readonly removable?: boolean; readonly teamProvided?: boolean } = {}): IHarnessPluginItem {
