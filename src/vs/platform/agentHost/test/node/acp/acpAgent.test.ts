@@ -90,7 +90,7 @@ suite('AcpAgent', () => {
 	});
 
 	test('offers the agent default model before any session exists', () => {
-		assert.deepStrictEqual(agent.models.get().map(m => [m.provider, m.id]), [['acp-qwen', 'default']]);
+		assert.deepStrictEqual(agent.models.get().map(m => [m.provider, m.id]), [['acp-qwen', 'acp:default']]);
 		assert.strictEqual(launches, 0);
 	});
 
@@ -99,7 +99,7 @@ suite('AcpAgent', () => {
 		assert.deepStrictEqual(agentProcess.received.map(m => m.method), ['initialize', 'session/new']);
 		assert.deepStrictEqual(agentProcess.received[1].params, { cwd: workspace, mcpServers: [] });
 		assert.deepStrictEqual(JSON.parse(result!.providerData!), { sessionId: 'native-1', cwd: workspace, defaultModelId: 'qwen3-coder' });
-		assert.deepStrictEqual(agent.models.get().map(m => m.id), ['default', 'qwen3-coder', 'qwen3-max']);
+		assert.deepStrictEqual(agent.models.get().map(m => m.id), ['acp:default', 'qwen3-coder', 'qwen3-max']);
 		assert.strictEqual(launches, 1);
 	});
 
@@ -218,6 +218,58 @@ suite('AcpAgent', () => {
 		assert.deepStrictEqual(agentProcess.received.at(-1)?.params, { sessionId: 'native-1', configId: 'model', value: 'qwen3-coder' });
 		await assert.rejects(agent.chats.changeModel(chat, { id: 'unknown-model' }, session), /does not offer model/);
 		assert.strictEqual(agentProcess.received.length, sent + 1);
+	});
+
+	/** A catalog in which the peer reuses ids the host reserves, as Claude's ACP adapter does with `default`. */
+	function offerModels(current: string, values: readonly string[]): void {
+		const option = { ...modelOption, currentValue: current, options: values.map(value => ({ value, name: `Model ${value}` })) };
+		agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-1', configOptions: [option] }));
+		agentProcess.handlers.set('session/set_config_option', params => ({ configOptions: [{ ...option, currentValue: params.value }] }));
+	}
+
+	function lastSetModel(): unknown {
+		return (agentProcess.received.filter(m => m.method === 'session/set_config_option').at(-1)?.params as { value?: unknown } | undefined)?.value;
+	}
+
+	const reservedIds = ['default', 'auto', 'model-router:x', 'acp:default'];
+
+	test('offers every model once, even when the peer reuses a host-reserved id or repeats one', async () => {
+		offerModels('model-a', ['model-a', ...reservedIds, 'model-a']);
+		await createChat();
+		const ids = agent.models.get().map(m => m.id);
+		assert.strictEqual(new Set(ids).size, ids.length);
+		assert.strictEqual(ids.length, 1 + 5);
+	});
+
+	for (const id of reservedIds) {
+		test(`sends a peer model named ${id} to the peer unchanged`, async () => {
+			offerModels('model-a', ['model-a', id]);
+			await createChat();
+			const selected = agent.models.get().find(m => m.id !== 'model-a' && m.name === `Model ${id}`);
+			assert.ok(selected);
+			await agent.chats.changeModel(chat, { id: selected.id }, session);
+			assert.strictEqual(lastSetModel(), id);
+		});
+	}
+
+	test('still maps Agent Default to the starting model when the peer also offers a model named default', async () => {
+		offerModels('model-a', ['model-a', 'default']);
+		await createChat();
+		const peerDefault = agent.models.get().find(m => m.name === 'Model default');
+		assert.ok(peerDefault);
+		await agent.chats.changeModel(chat, { id: peerDefault.id }, session);
+		assert.strictEqual(lastSetModel(), 'default');
+		const agentDefault = agent.models.get().find(m => m.name === 'Agent Default');
+		assert.ok(agentDefault);
+		await agent.chats.changeModel(chat, { id: agentDefault.id }, session);
+		assert.strictEqual(lastSetModel(), 'model-a');
+	});
+
+	test('reports the restored model of a chat by an id the catalog offers', async () => {
+		offerModels('default', ['default', 'model-a']);
+		await createChat();
+		const metadata = await agent.getChatMetadata(chat, session);
+		assert.ok(agent.models.get().some(m => m.id === metadata?.model?.id && m.name === 'Model default'));
 	});
 
 	test('negotiates a grouped, opaque mode before each prompt without changing the model', async () => {

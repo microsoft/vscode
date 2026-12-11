@@ -17,6 +17,7 @@ import { withAgentModelAutoTierPromotionsMeta, withAgentModelAutoTiersMeta, with
 import { createLocalModelRowMeta } from '../../../../../../platform/agentHost/common/meta/localModelStatus.js';
 import { withAgentManagedModelDefaults, withAgentModelConfigurationDefaults } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
 import { ILanguageModelChatMetadata } from '../../../common/languageModels.js';
+import { encodeAcpModelId } from '../../../../../../platform/agentHost/common/acpModelIds.js';
 import { AgentHostLanguageModelProvider } from '../../../browser/agentSessions/agentHost/agentHostLanguageModelProvider.js';
 import { AgentHostModelRouterStatusService, getModelRouterModelSourceId } from '../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
 
@@ -399,6 +400,23 @@ suite('AgentHostLanguageModelProvider', () => {
 				{ id: 'numeric', labels: undefined, descriptions: undefined, default: undefined },
 			]
 		);
+	});
+
+	test('presents a configured ACP agent\'s model named auto as an ordinary model, not as Copilot Auto', async () => {
+		const provider = store.add(new AgentHostLanguageModelProvider('agent-host-acp-peer', 'acp-peer'));
+		const peerModels = ['auto', 'gpt-5'].map(id => ({ provider: 'acp-peer', id: encodeAcpModelId(id), name: `Peer ${id}`, supportsVision: false }));
+		provider.updateModels(peerModels.map(model => ({ ...model, _meta: { discountPercent: 10, multiplierNumeric: 0.9 } })));
+
+		const infos = await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None);
+		const peerAuto = infos.find(m => m.metadata.name === 'Peer auto');
+
+		assert.deepStrictEqual({
+			count: infos.length,
+			isAutoId: peerAuto?.metadata.id === 'auto',
+			autoDiscount: peerAuto?.metadata.autoModelDiscountPercent,
+			tooltip: peerAuto?.metadata.tooltip,
+			pricing: peerAuto?.metadata.pricing,
+		}, { count: 2, isAutoId: false, autoDiscount: undefined, tooltip: undefined, pricing: '0.9x' });
 	});
 
 	test('renders the auto-mode discount as the Auto model detail, leaving it out of the tooltip', async () => {

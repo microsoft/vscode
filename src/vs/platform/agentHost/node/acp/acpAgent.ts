@@ -31,6 +31,7 @@ import { transportFromChildProcess } from '../shared/stdioJsonRpc.js';
 import { AcpClient, type IAcpClient, type IAcpTransport } from './acpClient.js';
 import { ACP_AUTH_REQUIRED_ERROR_CODE, ACP_PROTOCOL_VERSION, type AcpContentBlock, type AcpMcpServer, type IAcpAuthMethod, type IAcpInitializeResult, type IAcpPermissionOption, type IAcpRequestPermissionParams, type IAcpRequestPermissionResult, type IAcpSessionConfigOption, type IAcpSessionInfo, type IAcpSessionNotification, type IAcpSessionSetup } from './acpProtocol.js';
 import { AcpMcpConfiguration } from './acpMcpConfiguration.js';
+import { ACP_AGENT_DEFAULT_MODEL_ID, decodeAcpModelId, encodeAcpModelId } from '../../common/acpModelIds.js';
 import { acpModeConfig, readAcpModes, selectedAcpMode, type IAcpModes } from './acpSessionModes.js';
 import { AcpTurnMapper } from './acpTurnMapper.js';
 
@@ -650,11 +651,13 @@ export class AcpAgent extends Disposable implements IAgent {
 
 	private async _setModel(state: IAcpChatState, connection: IAcpConnection, model: ModelSelection): Promise<void> {
 		const option = state.configOptions.find(o => o.category === 'model');
-		const id = model.id === ACP_DEFAULT_MODEL_ID ? state.defaultModelId : model.id;
+		const offered = new Set(option ? peerModelValues([option]) : []);
+		const selection = decodeAcpModelId(model.id, offered);
+		const id = selection.kind === 'startingModel' ? state.defaultModelId : selection.id;
 		if (!id || option?.currentValue === id) {
 			return;
 		}
-		if (!option || !modelsFromConfigOptions(this.id, [option]).some(m => m.id === id)) {
+		if (!option || !offered.has(id)) {
 			throw new Error(localize('acp.missingModel', "{0} does not offer model \"{1}\" for this session.", this._displayName, id));
 		}
 		const result = await connection.client.request('session/set_config_option', { sessionId: state.sessionId, configId: option.id, value: id });
@@ -833,7 +836,7 @@ export class AcpAgent extends Disposable implements IAgent {
 		const state = this._chats.get(chat.toString());
 		if (state) {
 			const current = state.configOptions.find(option => option.category === 'model')?.currentValue;
-			return { chat, startTime: state.createdAt, modifiedTime: state.modifiedAt, workingDirectories: [URI.file(state.cwd)], ...(typeof current === 'string' ? { model: { id: current } } : {}) };
+			return { chat, startTime: state.createdAt, modifiedTime: state.modifiedAt, workingDirectories: [URI.file(state.cwd)], ...(typeof current === 'string' ? { model: { id: encodeAcpModelId(current) } } : {}) };
 		}
 		const data = parseProviderData(providerData);
 		return data && options?.registryFallback ? { chat, ...options.registryFallback, workingDirectories: [URI.file(data.cwd)] } : undefined;
@@ -960,23 +963,33 @@ function attachmentsToContent(attachments: readonly MessageAttachment[] | undefi
 	return blocks;
 }
 
-/** Model id meaning "whatever the agent is configured to use". */
-export const ACP_DEFAULT_MODEL_ID = 'default';
-
 function defaultModel(provider: string): IAgentModelInfo {
-	return { provider, id: ACP_DEFAULT_MODEL_ID, name: localize('acp.defaultModel', "Agent Default"), supportsVision: false };
+	return { provider, id: ACP_AGENT_DEFAULT_MODEL_ID, name: localize('acp.defaultModel', "Agent Default"), supportsVision: false };
 }
 
-export function modelsFromConfigOptions(provider: string, options: readonly IAcpSessionConfigOption[]): IAgentModelInfo[] {
+/** The values a peer's model option offers, in order and without repeats, exactly as the peer sent them. */
+function peerModelValues(options: readonly IAcpSessionConfigOption[]): string[] {
+	return peerModelChoices(options).map(choice => choice.value);
+}
+
+function peerModelChoices(options: readonly IAcpSessionConfigOption[]): { readonly value: string; readonly name: string }[] {
 	const option = options.find(o => o.category === 'model' && o.type === 'select');
-	const models: IAgentModelInfo[] = [];
+	const choices: { value: string; name: string }[] = [];
+	const seen = new Set<string>();
 	for (const entry of option?.options ?? []) {
-		const choices = hasKey(entry, { options: true }) ? entry.options : [entry];
-		for (const choice of choices) {
-			models.push({ provider, id: choice.value, name: choice.name, supportsVision: false, _meta: createAgentModelGroupMeta(provider) });
+		for (const choice of hasKey(entry, { options: true }) ? entry.options : [entry]) {
+			if (!seen.has(choice.value)) {
+				seen.add(choice.value);
+				choices.push({ value: choice.value, name: choice.name });
+			}
 		}
 	}
-	return models;
+	return choices;
+}
+
+/** The catalog of a peer's models. Their ids are escaped where the host or workbench give an id a meaning. */
+export function modelsFromConfigOptions(provider: string, options: readonly IAcpSessionConfigOption[]): IAgentModelInfo[] {
+	return peerModelChoices(options).map(choice => ({ provider, id: encodeAcpModelId(choice.value), name: choice.name, supportsVision: false, _meta: createAgentModelGroupMeta(provider) }));
 }
 
 export function choosePermissionOption(options: readonly IAcpPermissionOption[], approved: boolean, selectedOptionId: string | undefined): string | undefined {

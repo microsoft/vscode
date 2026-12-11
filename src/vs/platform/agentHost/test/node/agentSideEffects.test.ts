@@ -40,6 +40,8 @@ import type { RootConfigChangedAction } from '../../common/state/protocol/action
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { ChatStateSubscription } from '../../common/state/agentSubscription.js';
 import { ChangesSummary, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, ConfirmationOptionKind, type CustomizationEnablement, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind } from '../../common/state/protocol/state.js';
+import { encodeAcpModelId } from '../../common/acpModelIds.js';
+import { isModelRouterModelId } from '../../common/modelRouter.js';
 import { ActionType, ActionEnvelope, AuthRequiredReason, type ChatAction, type ChatInputCompletedAction, type ChatToolCallReadyAction, type INotification, type ProgressParams, type SessionAction, type StateAction } from '../../common/state/sessionActions.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { buildSubagentChatUri, buildChatUri, buildDefaultChatUri, ChatInteractivity, createErrorResponsePart, CustomizationLoadStatus, MessageAttachmentKind, MessageKind, withSessionGitState, type MessageAttachment, PendingMessageKind, readUsageInfoMeta, ResponsePartKind, ROOT_STATE_URI, SessionLifecycle, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, customizationId, type ChatInputRequest, type ClientPluginCustomization, type Customization, type ISessionGitHubState, type McpServerCustomization, type PluginCustomization, type ToolCallResult, type Turn } from '../../common/state/sessionState.js';
@@ -4326,6 +4328,16 @@ suite('AgentSideEffects', () => {
 					named: [[true, 'modelRouterDecision:turn-1:0'], [true, 'modelRouterDecision:turn-2:0']],
 					toldAgent: [],
 				});
+			});
+
+			test('passes the escaped id of an ACP peer model that is named like a router to changeModel, so the peer model is selected', async () => {
+				setupSession();
+				const peerModel = encodeAcpModelId('model-router:daily');
+				const action: ChatAction = { type: ActionType.ChatTurnStarted, turnId: 'turn-1', startedAt: '2025-01-01T00:00:00.000Z', message: { text: 'hello', origin: { kind: MessageKind.User }, model: { id: peerModel } } };
+				stateManager.dispatchServerAction(defaultChatUri, action);
+				sideEffects.handleAction(defaultChatUri, action, 'client-1');
+				await new Promise(r => setTimeout(r, 10));
+				assert.deepStrictEqual({ routed: isModelRouterModelId(peerModel), models: agent.changeModelCalls.map(call => call.model.id) }, { routed: false, models: [peerModel] });
 			});
 
 			test('never passes a router id to changeModel', async () => {
