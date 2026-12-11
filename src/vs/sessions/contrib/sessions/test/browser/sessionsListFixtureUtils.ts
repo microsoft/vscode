@@ -879,6 +879,7 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 	instantiationService.stub(IContextMenuService, disposableStore.add(instantiationService.createInstance(FixtureContextMenuService, container, target => context.focus(target))));
 	instantiationService.stubInstance(BlockedSessions, new class extends mock<BlockedSessions>() {
 		override readonly blockedSessionsWithReasons = constObservable(failingCISessions.map(session => ({ session, reason: BlockedSessionReason.FailingCI, occurrenceId: 'failingCI:fixture' })));
+		override readonly failingCIIncludingWorking = constObservable(new Map(failingCISessions.map(session => [session, new Set([session.mainChat.get().resource])])));
 		override dispose = Disposable.None.dispose;
 	}());
 
