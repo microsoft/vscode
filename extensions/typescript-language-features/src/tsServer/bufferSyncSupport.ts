@@ -556,12 +556,12 @@ export default class BufferSyncSupport extends Disposable {
 						didClose = true;
 					}
 				}
-				if (didClose) {
-					// No later request may flush the closes, so send them now to let tsserver release the project.
-					this.synchronizer.flush();
-				}
 				for (const { document } of e) {
 					this.openTextDocument(document);
+				}
+				if (didClose) {
+					// Send the closes with the new opens in one request, so tsserver keeps a shared project loaded.
+					this.synchronizer.flush();
 				}
 			}
 
