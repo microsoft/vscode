@@ -54,8 +54,7 @@ export class MissionControlSharingService extends Disposable implements IMission
 	private readonly _enabledValue = observableValue<boolean>(this, false);
 	readonly enabled: IObservable<boolean> = derived(this, reader =>
 		this._enabledValue.read(reader)
-		&& this._availabilityService.available.read(reader) !== false
-		&& !isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy?.read(reader))
+		&& !isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy.read(reader))
 	);
 	/** The user's choice to share, as remembered across restarts. */
 	private get _enabled(): boolean { return this._enabledValue.get(); }
@@ -106,8 +105,7 @@ export class MissionControlSharingService extends Disposable implements IMission
 		this._nextToDevTunnelValue.set(this._readNextToDevTunnel(), undefined);
 		this._enabled = this._sharesThisComputer() && this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true && this._storage.getBoolean(sharingStorageKey, StorageScope.APPLICATION, false);
 		this._register(autorun(reader => {
-			this._availabilityService.available.read(reader);
-			this._availabilityService.hostPolicy?.read(reader);
+			this._availabilityService.hostPolicy.read(reader);
 			this._generation++;
 			this._update.schedule();
 		}));
@@ -283,8 +281,9 @@ export class MissionControlSharingService extends Disposable implements IMission
 	}
 
 	private _canShare(sharesThisComputer = this._sharesThisComputer()): boolean {
-		return !!this._availabilityService.available.get() && !!this._agentHost.configureMissionControl && sharesThisComputer
-			&& this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) && !this._entitlement.sentiment.hidden;
+		return !!this._agentHost.configureMissionControl && sharesThisComputer
+			&& this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) && !this._entitlement.sentiment.hidden
+			&& !isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy.get());
 	}
 
 	private _usesMissionControl(): boolean {
@@ -368,10 +367,8 @@ export class MissionControlSharingService extends Disposable implements IMission
 		let retryDelay = 0;
 		const token = enablement ? cancelOnDispose(enablement) : CancellationToken.None;
 		while (!this._store.isDisposed && !token.isCancellationRequested && enablement === this._enablement.value) {
-			const available = this._availabilityService.available.get();
-			if (available === false
-				|| isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy?.get())
-				|| available !== undefined && !this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId)) {
+			if (isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy.get())
+				|| !this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId)) {
 				await this._withdraw();
 				return;
 			}
@@ -419,8 +416,7 @@ export class MissionControlSharingService extends Disposable implements IMission
 
 	private async _configureOnce(interactive: boolean): Promise<void> {
 		const generation = this._generation;
-		const available = this._availabilityService.available.get();
-		if (!available || !this._enabled || !this._sharesThisComputer() || this._entitlement.sentiment.hidden) {
+		if (!this._enabled || !this._sharesThisComputer() || this._entitlement.sentiment.hidden) {
 			return;
 		}
 		if (!this._configured) {

@@ -86,7 +86,7 @@ suite('Remote Agent Host actions', () => {
 			store.add(configuration.onDidChangeConfigurationEmitter);
 			const context = store.add(new ContextKeyService(configuration));
 			ChatContextKeys.enabled.bindTo(context).set(true);
-			GitHubEnvironmentsAvailableContext.bindTo(context).set(environmentsEnabled);
+			GitHubEnvironmentsAvailableContext.bindTo(context);
 			SessionWorkspacePickerGroupContext.bindTo(context).set(SESSION_WORKSPACE_GROUP_REMOTE);
 			const menus = store.add(new MenuService(new class extends mock<ICommandService>() { }(), new MockKeybindingService(), store.add(new InMemoryStorageService())));
 			const kinds = new Map<string, RemoteKind>([
