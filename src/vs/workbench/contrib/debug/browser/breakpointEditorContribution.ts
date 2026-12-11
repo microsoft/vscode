@@ -39,7 +39,7 @@ import { GutterActionsRegistry } from '../../codeEditor/browser/editorLineNumber
 import { getBreakpointMessageAndIcon } from './breakpointsView.js';
 import { BreakpointWidget } from './breakpointWidget.js';
 import * as icons from './debugIcons.js';
-import { BREAKPOINT_EDITOR_CONTRIBUTION_ID, BreakpointWidgetContext, CONTEXT_BREAKPOINT_WIDGET_VISIBLE, DebuggerString, IBreakpoint, IBreakpointEditorContribution, IBreakpointUpdateData, IDebugConfiguration, IDebugService, IDebugSession, State } from '../common/debug.js';
+import { BREAKPOINT_EDITOR_CONTRIBUTION_ID, BreakpointWidgetContext, CONTEXT_BREAKPOINT_WIDGET_VISIBLE, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS, DebuggerString, IBreakpoint, IBreakpointEditorContribution, IBreakpointUpdateData, IDebugConfiguration, IDebugService, IDebugSession, State } from '../common/debug.js';
 
 const $ = dom.$;
 
@@ -213,6 +213,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 	private breakpointHintDecoration: string | null = null;
 	private breakpointWidget: BreakpointWidget | undefined;
 	private breakpointWidgetVisible!: IContextKey<boolean>;
+	private readonly editorSupportsBreakpoints: IContextKey<boolean>;
 	private toDispose: IDisposable[] = [];
 	private ignoreDecorationsChangedEvent = false;
 	private ignoreBreakpointsChangeEvent = false;
@@ -231,6 +232,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 		@ILabelService private readonly labelService: ILabelService
 	) {
 		this.breakpointWidgetVisible = CONTEXT_BREAKPOINT_WIDGET_VISIBLE.bindTo(contextKeyService);
+		this.editorSupportsBreakpoints = CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS.bindTo(contextKeyService);
 		this.setDecorationsScheduler = new RunOnceScheduler(() => this.setDecorations(), 30);
 		this.setDecorationsScheduler.schedule();
 		this.registerListeners();
@@ -391,6 +393,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 			this.closeBreakpointWidget();
 			await this.setDecorations();
 		}));
+		this.toDispose.push(this.editor.onDidChangeModelLanguage(() => this.setDecorationsScheduler.schedule()));
 		this.toDispose.push(this.debugService.getModel().onDidChangeBreakpoints(() => {
 			if (!this.ignoreBreakpointsChangeEvent && !this.setDecorationsScheduler.isScheduled()) {
 				this.setDecorationsScheduler.schedule();
@@ -404,7 +407,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 		}));
 		this.toDispose.push(this.editor.onDidChangeModelDecorations(() => this.onModelDecorationsChanged()));
 		this.toDispose.push(this.configurationService.onDidChangeConfiguration(async (e) => {
-			if (e.affectsConfiguration('debug.showBreakpointsInOverviewRuler') || e.affectsConfiguration('debug.showInlineBreakpointCandidates')) {
+			if (e.affectsConfiguration('debug.showBreakpointsInOverviewRuler') || e.affectsConfiguration('debug.showInlineBreakpointCandidates') || e.affectsConfiguration('debug.allowBreakpointsEverywhere')) {
 				await this.setDecorations();
 			}
 		}));
@@ -527,6 +530,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 	}
 
 	private async setDecorations(): Promise<void> {
+		this.editorSupportsBreakpoints.set(this.editor.hasModel() && this.debugService.canSetBreakpointsIn(this.editor.getModel()));
 		if (!this.editor.hasModel()) {
 			return;
 		}

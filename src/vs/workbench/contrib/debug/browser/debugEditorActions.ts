@@ -27,7 +27,7 @@ import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { openBreakpointSource } from './breakpointsView.js';
 import { DisassemblyView, IDisassembledInstructionEntry } from './disassemblyView.js';
 import { Repl } from './repl.js';
-import { BREAKPOINT_EDITOR_CONTRIBUTION_ID, BreakpointWidgetContext, CONTEXT_CALLSTACK_ITEM_TYPE, CONTEXT_DEBUG_STATE, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_DISASSEMBLE_REQUEST_SUPPORTED, CONTEXT_DISASSEMBLY_VIEW_FOCUS, CONTEXT_EXCEPTION_WIDGET_VISIBLE, CONTEXT_FOCUSED_STACK_FRAME_HAS_INSTRUCTION_POINTER_REFERENCE, CONTEXT_IN_DEBUG_MODE, CONTEXT_LANGUAGE_SUPPORTS_DISASSEMBLE_REQUEST, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, EDITOR_CONTRIBUTION_ID, IBreakpointEditorContribution, IDebugConfiguration, IDebugEditorContribution, IDebugService, REPL_VIEW_ID, WATCH_VIEW_ID } from '../common/debug.js';
+import { BREAKPOINT_EDITOR_CONTRIBUTION_ID, BreakpointWidgetContext, CONTEXT_CALLSTACK_ITEM_TYPE, CONTEXT_DEBUG_STATE, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_DISASSEMBLE_REQUEST_SUPPORTED, CONTEXT_DISASSEMBLY_VIEW_FOCUS, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS, CONTEXT_EXCEPTION_WIDGET_VISIBLE, CONTEXT_FOCUSED_STACK_FRAME_HAS_INSTRUCTION_POINTER_REFERENCE, CONTEXT_IN_DEBUG_MODE, CONTEXT_LANGUAGE_SUPPORTS_DISASSEMBLE_REQUEST, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, EDITOR_CONTRIBUTION_ID, IBreakpointEditorContribution, IDebugConfiguration, IDebugEditorContribution, IDebugService, REPL_VIEW_ID, WATCH_VIEW_ID } from '../common/debug.js';
 import { getEvaluatableExpressionAtPosition } from '../common/debugUtils.js';
 import { DisassemblyViewInput } from '../common/disassemblyViewInput.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
@@ -314,7 +314,7 @@ export class RunToCursorAction extends EditorAction {
 			contextMenuOpts: {
 				group: 'debug',
 				order: 2,
-				when: CONTEXT_IN_DEBUG_MODE
+				when: ContextKeyExpr.and(CONTEXT_IN_DEBUG_MODE, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS)
 			}
 		});
 	}
@@ -357,7 +357,8 @@ export class SelectionToReplAction extends EditorAction {
 				ChatContextKeys.inChatSession.negate()),
 			contextMenuOpts: {
 				group: 'debug',
-				order: 0
+				order: 0,
+				when: ContextKeyExpr.and(CONTEXT_IN_DEBUG_MODE, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS)
 			}
 		});
 	}
@@ -400,7 +401,8 @@ export class SelectionToWatchExpressionsAction extends EditorAction {
 				ChatContextKeys.inChatSession.negate()),
 			contextMenuOpts: {
 				group: 'debug',
-				order: 1
+				order: 1,
+				when: ContextKeyExpr.and(CONTEXT_IN_DEBUG_MODE, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS)
 			}
 		});
 	}
@@ -475,7 +477,7 @@ class StepIntoTargetsAction extends EditorAction {
 			id: StepIntoTargetsAction.ID,
 			label: StepIntoTargetsAction.LABEL,
 			alias: 'Debug: Step Into Target',
-			precondition: ContextKeyExpr.and(CONTEXT_STEP_INTO_TARGETS_SUPPORTED, CONTEXT_IN_DEBUG_MODE, CONTEXT_DEBUG_STATE.isEqualTo('stopped'), EditorContextKeys.editorTextFocus),
+			precondition: ContextKeyExpr.and(CONTEXT_STEP_INTO_TARGETS_SUPPORTED, CONTEXT_IN_DEBUG_MODE, CONTEXT_DEBUG_STATE.isEqualTo('stopped'), EditorContextKeys.editorTextFocus, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS),
 			contextMenuOpts: {
 				group: 'debug',
 				order: 1.5
