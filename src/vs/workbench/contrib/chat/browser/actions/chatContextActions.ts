@@ -73,8 +73,8 @@ async function withChatView(accessor: ServicesAccessor): Promise<IChatWidget | u
 	const chatWidgetService = accessor.get(IChatWidgetService);
 
 	const lastFocusedWidget = chatWidgetService.lastFocusedWidget;
-	if (!lastFocusedWidget || lastFocusedWidget.location === ChatAgentLocation.Chat) {
-		return chatWidgetService.revealWidget(); // only show chat view if we either have no chat view or its located in view container
+	if (!lastFocusedWidget || !lastFocusedWidget.visible || lastFocusedWidget.location === ChatAgentLocation.Chat) {
+		return chatWidgetService.revealWidget();
 	}
 	return lastFocusedWidget;
 }
@@ -344,6 +344,9 @@ class AttachSelectionToChatAction extends Action2 {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	override async run(accessor: ServicesAccessor, ...args: any[]): Promise<void> {
 		const editorService = accessor.get(IEditorService);
+		const activeEditor = editorService.activeTextEditorControl;
+		const activeUri = EditorResourceAccessor.getCanonicalUri(editorService.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
+		const selection = activeEditor?.getSelection();
 
 		const widget = await accessor.get(IInstantiationService).invokeFunction(withChatView);
 		if (!widget) {
@@ -375,10 +378,7 @@ class AttachSelectionToChatAction extends Action2 {
 				}
 			}
 		} else {
-			const activeEditor = editorService.activeTextEditorControl;
-			const activeUri = EditorResourceAccessor.getCanonicalUri(editorService.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
 			if (activeEditor && activeUri && [Schemas.file, Schemas.vscodeRemote, Schemas.untitled].includes(activeUri.scheme)) {
-				const selection = activeEditor.getSelection();
 				if (selection) {
 					widget.focusInput();
 					const range = selection.isEmpty() ? new Range(selection.startLineNumber, 1, selection.startLineNumber + 1, 1) : selection;
