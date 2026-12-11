@@ -11,7 +11,8 @@ import { pathToFileURL } from 'url';
 import { promisify } from 'util';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
-import { join } from '../../../../base/common/path.js';
+import { join, normalize } from '../../../../base/common/path.js';
+import { isLinux } from '../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { LocalGitService } from '../../node/localGitService.js';
@@ -634,4 +635,433 @@ suite('LocalGitService', () => {
 
 		assert.strictEqual(await runGit('rev-parse', 'HEAD'), initialCommit);
 	}).timeout(20_000);
+
+	suite('getRepositoryRoot', () => {
+		test('resolves root for repo root, subfolder, and worktree, and returns undefined for non-repo or missing path', async () => {
+			const parent = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-root-'));
+			temporaryDirectories.push(parent);
+			const nonRepoPath = join(parent, 'not-a-repo');
+			const repoPath = join(parent, 'repo');
+			const subPath = join(repoPath, 'nested', 'dir');
+			const worktreePath = join(parent, 'worktree');
+			await fs.mkdir(nonRepoPath);
+			await fs.mkdir(subPath, { recursive: true });
+
+			const runGit = async (cwd: string, ...args: string[]): Promise<string> => {
+				const { stdout } = await execFile('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+				return stdout.trim();
+			};
+			await runGit(repoPath, 'init', '--initial-branch=main');
+			await fs.writeFile(join(repoPath, 'a.txt'), 'init');
+			await runGit(repoPath, 'add', 'a.txt');
+			await runGit(repoPath, '-c', 'user.name=VS Code Test', '-c', 'user.email=vscode-test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-m', 'init');
+			await runGit(repoPath, 'worktree', 'add', '-b', 'wt-branch', worktreePath);
+
+			const loggedErrors: string[] = [];
+			const logService = new class extends NullLogService {
+				override error(message: string | Error, ...args: unknown[]): void {
+					loggedErrors.push([message, ...args].join(' '));
+				}
+			}();
+			const service = new LocalGitService(logService);
+
+			const canonicalRepo = await fs.realpath(repoPath);
+			const canonicalWorktree = await fs.realpath(worktreePath);
+			assert.deepStrictEqual({
+				fromRoot: await service.getRepositoryRoot('op-root', repoPath),
+				fromSubfolder: await service.getRepositoryRoot('op-sub', subPath),
+				fromWorktree: await service.getRepositoryRoot('op-wt', worktreePath),
+				fromNonRepo: await service.getRepositoryRoot('op-non-repo', nonRepoPath),
+				fromMissing: await service.getRepositoryRoot('op-missing', join(parent, 'does-not-exist')),
+				loggedErrors,
+			}, {
+				fromRoot: canonicalRepo,
+				fromSubfolder: canonicalRepo,
+				fromWorktree: canonicalWorktree,
+				fromNonRepo: undefined,
+				fromMissing: undefined,
+				loggedErrors: [],
+			});
+		}).timeout(20_000);
+
+		test('preserves trailing spaces in directory names while stripping trailing line breaks', async () => {
+			const expectations: IExecFileExpectation[] = [{
+				args: ['rev-parse', '--show-toplevel'],
+				stdout: '/tmp/repo with trailing space \r\n',
+			}];
+			const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
+
+			assert.strictEqual(await service.getRepositoryRoot('op-space', '/tmp/repo with trailing space '), normalize('/tmp/repo with trailing space '));
+			assert.strictEqual(expectations.length, 0);
+		});
+
+		test('forces C locale so error classification works regardless of inherited OS locale', async () => {
+			const inherited = {
+				LC_ALL: 'de_DE.UTF-8',
+				LANG: 'de_DE.UTF-8',
+				LANGUAGE: 'de',
+			};
+			const previous = Object.fromEntries(Object.keys(inherited).map(key => [key, process.env[key]]));
+			Object.assign(process.env, inherited);
+			store.add(toDisposable(() => {
+				for (const [key, value] of Object.entries(previous)) {
+					if (value === undefined) {
+						delete process.env[key];
+					} else {
+						process.env[key] = value;
+					}
+				}
+			}));
+
+			const expectations: IExecFileExpectation[] = [{
+				args: ['rev-parse', '--show-toplevel'],
+				environment: { LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' },
+				stdout: '/repo\n',
+			}];
+			const mockService = new LocalGitService(new NullLogService(), createExecFile(expectations));
+			assert.strictEqual(await mockService.getRepositoryRoot('op-locale-env', '/repo'), normalize('/repo'));
+			assert.strictEqual(expectations.length, 0);
+
+			const nonRepoDir = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-locale-'));
+			temporaryDirectories.push(nonRepoDir);
+			const realService = new LocalGitService(new NullLogService());
+			assert.strictEqual(await realService.getRepositoryRoot('op-locale-real', nonRepoDir), undefined);
+		}).timeout(20_000);
+
+		test('rethrows cancellation errors', async () => {
+			const expectations: IExecFileExpectation[] = [{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' }];
+			const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
+			const operation = service.getRepositoryRoot('cancelled-root', '/repo');
+			const rejected = assert.rejects(operation, isCancellationError);
+			await service.cancel('cancelled-root');
+			await rejected;
+			assert.strictEqual(expectations.length, 0);
+		});
+	});
+
+	suite('getFetchRemotes', () => {
+		test('parses multiple fetch remotes, ignores push entries, strips filter suffixes, and deduplicates by name', async () => {
+			const expectations: IExecFileExpectation[] = [{
+				args: ['remote', '-v'],
+				stdout: [
+					'origin\thttps://github.com/microsoft/vscode.git (fetch) [blob:none]',
+					'origin\thttps://github.com/microsoft/vscode.git (push)',
+					'origin\thttps://github.com/microsoft/vscode-mirror.git (fetch)',
+					'upstream\tgit@github.com:upstream/vscode.git (fetch)',
+					'upstream\tgit@github.com:upstream/vscode.git (push)',
+					'local\t/Users/dev/my project/repo (2).git (fetch)',
+					'tabbed\tfile:///path/with\ttab/repo.git (fetch)',
+				].join('\n') + '\n',
+			}];
+			const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
+
+			const remotes = await service.getFetchRemotes('remotes-op', '/repo');
+
+			assert.deepStrictEqual(remotes, [
+				{ name: 'origin', fetchUrl: 'https://github.com/microsoft/vscode.git' },
+				{ name: 'upstream', fetchUrl: 'git@github.com:upstream/vscode.git' },
+				{ name: 'local', fetchUrl: '/Users/dev/my project/repo (2).git' },
+				{ name: 'tabbed', fetchUrl: 'file:///path/with\ttab/repo.git' },
+			]);
+			assert.strictEqual(expectations.length, 0);
+		});
+
+		test('returns an empty list when no remotes are configured', async () => {
+			const expectations: IExecFileExpectation[] = [{ args: ['remote', '-v'], stdout: '' }];
+			const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
+
+			assert.deepStrictEqual(await service.getFetchRemotes('remotes-empty', '/repo'), []);
+			assert.strictEqual(expectations.length, 0);
+		});
+	});
+
+	suite('commitFiles', () => {
+		test('is a no-op when filePaths is empty', async () => {
+			const expectations: IExecFileExpectation[] = [];
+			const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
+
+			await service.commitFiles('empty-op', '/repo', [], 'Empty commit');
+
+			assert.strictEqual(expectations.length, 0);
+		});
+
+		test('honors noVerify and signCommit options (true, false, undefined)', async () => {
+			for (const { options, expectedCommitArgs } of [
+				{
+					options: { noVerify: true, signCommit: false },
+					expectedCommitArgs: ['commit', '--no-verify', '--no-gpg-sign', '-m', 'Update file'],
+				},
+				{
+					options: { noVerify: false, signCommit: true },
+					expectedCommitArgs: ['commit', '-S', '-m', 'Update file'],
+				},
+				{
+					options: undefined,
+					expectedCommitArgs: ['commit', '-m', 'Update file'],
+				},
+			]) {
+				const expectations: IExecFileExpectation[] = [
+					{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
+					{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: '' },
+					{ args: ['add', '--', '/repo/a.md'] },
+					{ args: expectedCommitArgs },
+				];
+				const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
+
+				await service.commitFiles('opts-op', '/repo', ['/repo/a.md'], 'Update file', options);
+
+				assert.strictEqual(expectations.length, 0);
+			}
+		});
+
+		test('refuses to commit when unrelated files or partial renames are staged in the index', async () => {
+			const expectations: IExecFileExpectation[] = [
+				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
+				{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: 'src/unrelated.ts\0.github/instructions/a.md\0' },
+			];
+			const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
+
+			await assert.rejects(
+				() => service.commitFiles('unrelated-op', '/repo', ['/repo/.github/instructions/a.md'], 'Update'),
+				/Cannot commit: 1 staged change\(s\) in the index are not part of the requested files\./
+			);
+			assert.strictEqual(expectations.length, 0);
+		});
+
+		test('allows already-staged files that match or are inside requested paths', async () => {
+			const stagedName = isLinux ? '.github/instructions/a.md' : '.github/Instructions/A.md';
+			const expectations: IExecFileExpectation[] = [
+				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
+				{
+					args: ['diff', '--cached', '--no-renames', '--name-only', '-z'],
+					stdout: `${stagedName}\0.github/skills/my-skill/SKILL.md\0`,
+				},
+				{ args: ['add', '--', '.github/instructions/a.md', '/repo/.github/skills/my-skill'] },
+				{ args: ['commit', '--no-verify', '--no-gpg-sign', '-m', 'Update'] },
+			];
+			const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
+
+			await service.commitFiles(
+				'allowed-staged-op',
+				'/repo',
+				['.github/instructions/a.md', '/repo/.github/skills/my-skill'],
+				'Update',
+				{ noVerify: true, signCommit: false },
+			);
+
+			assert.strictEqual(expectations.length, 0);
+		});
+
+		test('rethrows cancellation errors during commitFiles', async () => {
+			const expectations: IExecFileExpectation[] = [
+				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
+			];
+			const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
+			const operation = service.commitFiles('cancel-commit', '/repo', ['/repo/a.md'], 'Update');
+			const rejected = assert.rejects(operation, isCancellationError);
+			await service.cancel('cancel-commit');
+			await rejected;
+			assert.strictEqual(expectations.length, 0);
+		});
+
+		test('treats non-repo, missing untracked path, and nothing-to-commit as no-ops', async () => {
+			const notRepoExpectations: IExecFileExpectation[] = [{
+				args: ['rev-parse', '--show-toplevel'],
+				error: createPullError('fatal: not a git repository', 'fatal: not a git repository (or any of the parent directories): .git'),
+			}];
+			const missingPathExpectations: IExecFileExpectation[] = [
+				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
+				{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: '' },
+				{
+					args: ['add', '--', '/repo/missing.md'],
+					error: createPullError('add failed', 'fatal: pathspec \'/repo/missing.md\' did not match any files'),
+				},
+			];
+			const nothingToCommitExpectations: IExecFileExpectation[] = [
+				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
+				{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: '' },
+				{ args: ['add', '--', '/repo/a.md'] },
+				{
+					args: ['commit', '-m', 'No changes'],
+					stdout: 'On branch main\nnothing to commit, working tree clean\n',
+					error: createPullError('Command failed: git commit', '', 1),
+				},
+			];
+
+			await new LocalGitService(new NullLogService(), createExecFile(notRepoExpectations)).commitFiles('op-1', '/non-repo', ['/non-repo/a.md'], 'msg');
+			await new LocalGitService(new NullLogService(), createExecFile(missingPathExpectations)).commitFiles('op-2', '/repo', ['/repo/missing.md'], 'msg');
+			await new LocalGitService(new NullLogService(), createExecFile(nothingToCommitExpectations)).commitFiles('op-3', '/repo', ['/repo/a.md'], 'No changes');
+
+			assert.deepStrictEqual({
+				notRepoRemaining: notRepoExpectations.length,
+				missingPathRemaining: missingPathExpectations.length,
+				nothingToCommitRemaining: nothingToCommitExpectations.length,
+			}, {
+				notRepoRemaining: 0,
+				missingPathRemaining: 0,
+				nothingToCommitRemaining: 0,
+			});
+		});
+
+		test('rethrows real git failures such as index.lock', async () => {
+			const lockError = createPullError('Unable to create index.lock', 'fatal: Unable to create \'/repo/.git/index.lock\': File exists.');
+			const expectations: IExecFileExpectation[] = [
+				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
+				{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: '' },
+				{ args: ['add', '--', '/repo/a.md'] },
+				{ args: ['commit', '-m', 'Update'], error: lockError },
+			];
+			const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
+
+			await assert.rejects(() => service.commitFiles('lock-op', '/repo', ['/repo/a.md'], 'Update'), /index\.lock/);
+			assert.strictEqual(expectations.length, 0);
+		});
+
+		test('stages and commits new, modified, folder, and deleted files in a real repository', async () => {
+			const repoPath = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-commit-'));
+			temporaryDirectories.push(repoPath);
+			const runGit = async (...args: string[]): Promise<string> => {
+				const { stdout } = await execFile('git', ['-C', repoPath, ...args], { encoding: 'utf8' });
+				return stdout.trim();
+			};
+
+			await runGit('init', '--initial-branch=main');
+			await runGit('config', 'user.name', 'VS Code Test');
+			await runGit('config', 'user.email', 'vscode-test@example.com');
+			await runGit('config', 'commit.gpgsign', 'false');
+
+			await fs.writeFile(join(repoPath, 'keep.txt'), 'v1');
+			await fs.writeFile(join(repoPath, 'delete-me.txt'), 'bye');
+			await fs.writeFile(join(repoPath, 'unrelated.txt'), 'base');
+			await runGit('add', '.');
+			await runGit('commit', '-m', 'initial');
+
+			const service = new LocalGitService(new NullLogService());
+
+			// Stage unrelated change -> commitFiles must refuse without committing
+			await fs.writeFile(join(repoPath, 'unrelated.txt'), 'staged unrelated');
+			await runGit('add', 'unrelated.txt');
+			await fs.writeFile(join(repoPath, 'keep.txt'), 'v2');
+			await assert.rejects(
+				() => service.commitFiles('op-refuse', repoPath, [join(repoPath, 'keep.txt')], 'should fail', { noVerify: true, signCommit: false }),
+				/Cannot commit: 1 staged change\(s\)/
+			);
+
+			// Unstage unrelated file (leave it modified in working tree) -> commitFiles commits only requested files
+			await runGit('reset', 'HEAD', '--', 'unrelated.txt');
+			const skillDir = join(repoPath, '.github', 'skills', 's1');
+			await fs.mkdir(skillDir, { recursive: true });
+			await fs.writeFile(join(skillDir, 'SKILL.md'), 'skill content');
+			await fs.unlink(join(repoPath, 'delete-me.txt'));
+
+			await service.commitFiles(
+				'op-commit',
+				repoPath,
+				[join(repoPath, 'keep.txt'), skillDir, join(repoPath, 'delete-me.txt')],
+				'Update files',
+				{ noVerify: true, signCommit: false },
+			);
+
+			// Calling again with unchanged files while unrelated.txt still has unstaged changes is a no-op
+			const headAfterCommit = await runGit('rev-parse', 'HEAD');
+			await service.commitFiles('op-noop', repoPath, [join(repoPath, 'keep.txt')], 'No-op commit', { noVerify: true, signCommit: false });
+
+			// Staged rename where only destination is requested must be refused
+			await runGit('mv', 'keep.txt', 'renamed.txt');
+			await assert.rejects(
+				() => service.commitFiles('op-rename-refuse', repoPath, [join(repoPath, 'renamed.txt')], 'Partial rename', { noVerify: true, signCommit: false }),
+				/Cannot commit: 1 staged change\(s\)/
+			);
+
+			assert.deepStrictEqual({
+				headUnchangedOnNoOp: await runGit('rev-parse', 'HEAD') === headAfterCommit,
+				lastSubject: await runGit('log', '-1', '--pretty=%s'),
+				committedFiles: (await runGit('show', '--pretty=', '--name-status', headAfterCommit)).split(/\r?\n/).sort(),
+			}, {
+				headUnchangedOnNoOp: true,
+				lastSubject: 'Update files',
+				committedFiles: [
+					'A\t.github/skills/s1/SKILL.md',
+					'D\tdelete-me.txt',
+					'M\tkeep.txt',
+				],
+			});
+		}).timeout(20_000);
+
+		test('recognizes already-staged modified and deleted files passed via a symlinked prefix when repoPath is canonical', async () => {
+			const parent = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-symlink-'));
+			temporaryDirectories.push(parent);
+			const canonicalParent = await fs.realpath(parent);
+			const realRepo = join(canonicalParent, 'real-repo');
+			const symRepo = join(canonicalParent, 'sym-repo');
+			await fs.mkdir(realRepo);
+			try {
+				await fs.symlink(realRepo, symRepo, 'junction');
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+					return; // Symlink creation requires elevated privileges on some Windows setups
+				}
+				throw error;
+			}
+
+			const runGit = async (...args: string[]): Promise<string> => {
+				const { stdout } = await execFile('git', ['-C', realRepo, ...args], { encoding: 'utf8' });
+				return stdout.trim();
+			};
+			await runGit('init', '--initial-branch=main');
+			await runGit('config', 'user.name', 'VS Code Test');
+			await runGit('config', 'user.email', 'vscode-test@example.com');
+			await runGit('config', 'commit.gpgsign', 'false');
+
+			await fs.writeFile(join(realRepo, 'keep.txt'), 'v1');
+			await fs.mkdir(join(realRepo, 'nested'));
+			await fs.writeFile(join(realRepo, 'nested', 'delete-me.txt'), 'bye');
+			await runGit('add', '.');
+			await runGit('commit', '-m', 'initial');
+
+			// Pre-stage both a modified file and a deleted file (in a deleted nested folder)
+			await fs.writeFile(join(realRepo, 'keep.txt'), 'v2');
+			await fs.rm(join(realRepo, 'nested'), { recursive: true, force: true });
+			await runGit('add', '-A');
+
+			const service = new LocalGitService(new NullLogService());
+			await service.commitFiles(
+				'op-symlink-staged',
+				realRepo,
+				[join(symRepo, 'keep.txt'), join(symRepo, 'nested', 'delete-me.txt')],
+				'Commit via symlinked paths',
+				{ noVerify: true, signCommit: false },
+			);
+
+			assert.deepStrictEqual({
+				lastSubject: await runGit('log', '-1', '--pretty=%s'),
+				committedFiles: (await runGit('show', '--pretty=', '--name-status', 'HEAD')).split(/\r?\n/).sort(),
+			}, {
+				lastSubject: 'Commit via symlinked paths',
+				committedFiles: [
+					'D\tnested/delete-me.txt',
+					'M\tkeep.txt',
+				],
+			});
+		}).timeout(20_000);
+
+		test('cancelling a multi-step operation between steps aborts without launching the next git command', async () => {
+			let stepCount = 0;
+			const execFileStub = ((_command: string, args: readonly string[], _options: cp.ExecFileOptions, callback: (error: cp.ExecFileException | null, stdout: string, stderr: string) => void) => {
+				stepCount++;
+				assert.deepStrictEqual(args, ['rev-parse', '--show-toplevel']);
+				queueMicrotask(() => {
+					callback(null, '/repo\n', '');
+					// Cancel immediately after step 1 resolves, before step 2 spawns
+					void service.cancel('cancel-between-steps');
+				});
+				return { kill: () => true } as cp.ChildProcess;
+			}) as typeof cp.execFile;
+
+			const service = new LocalGitService(new NullLogService(), execFileStub);
+
+			await assert.rejects(() => service.commitFiles('cancel-between-steps', '/repo', ['/repo/a.md'], 'Update'), isCancellationError);
+			assert.strictEqual(stepCount, 1);
+		});
+	});
 });
