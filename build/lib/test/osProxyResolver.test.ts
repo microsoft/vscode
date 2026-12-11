@@ -8,7 +8,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { suite, test } from 'node:test';
-import { create } from 'tar';
+import { createSync } from 'tar';
 import { ensureOSProxyResolverPlatformPackage, getOSProxyResolverExcludeFilter, getOSProxyResolverPlatformFiles, osProxyResolverPlatforms } from '../osProxyResolver.ts';
 import { writePnpmLockfile } from './pnpmLockfileFixture.ts';
 import { parsePackageKey, readPnpmLockfile } from '../pnpmLock.ts';
@@ -89,7 +89,7 @@ suite('osProxyResolver', () => {
 					fs.mkdirSync(packageRoot, { recursive: true });
 					fs.writeFileSync(path.join(packageRoot, 'os_proxy_resolver.node'), '');
 					const tarball = path.join(tempDir, 'os-proxy-resolver-darwin-x64.tgz');
-					create({ file: tarball, cwd: tempDir, gzip: true, sync: true }, ['package']);
+					createSync({ file: tarball, cwd: tempDir, gzip: true }, ['package']);
 					return tarball;
 				}
 			});
