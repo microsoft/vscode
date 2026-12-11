@@ -111,9 +111,17 @@ if [ "@@NAME@@" != "code-oss" ]; then
 		fi
 	fi
 
-	if [ "$WRITE_SOURCE" = 'yes' ] && vscode_should_preserve_apt_source "$APT_SOURCE_PARTS" "$APT_SOURCES_LIST"; then
-		# Preserve the existing source entry without skipping signing key setup.
-		WRITE_SOURCE='no'
+	if [ "$WRITE_SOURCE" = 'yes' ]; then
+		source_action=$(vscode_apt_source_action "$APT_SOURCE_PARTS" "$APT_SOURCES_LIST") || exit $?
+		case "$source_action" in
+			deduplicate)
+				vscode_remove_duplicate_apt_source "$CODE_SOURCE_PART_DEB822" || exit $?
+				WRITE_SOURCE='no'
+				;;
+			keep) WRITE_SOURCE='no' ;;
+			write) ;;
+			*) echo "Unexpected APT source action: $source_action" >&2; exit 1 ;;
+		esac
 	fi
 
 	if [ "$WRITE_SOURCE" != 'no' ]; then
