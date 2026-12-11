@@ -9,7 +9,8 @@ The runtime owns the schema and rule grammar, restrictive composition across sou
 ## Permissions
 
 - Managed `deny`/`ask`/`allow` are runtime policy. AHP `{ allow, deny }` holds client tool-name preferences, not the managed DSL. VS Code transports managed rules opaquely and never parses or matches them.
-- `managedApprovalRequired` forbids reusable grants and host auto-approval shortcuts. In Assisted mode, only an approving judge verdict from the current permission callback, on a derived `commands`/`read`/`write`/`url`/`workflow` prompt with the human requirement cleared, approves a managed ask once. Never reuse verdicts cached per tool call.
+- `managedApprovalRequired` forbids reusable grants and host auto-approval shortcuts. Explicit managed `ask` rules require one-time human approval, including in Assisted mode. Default approval requests remain eligible for the judge; never reuse verdicts cached per tool call.
+- In Default mode, the Copilot runtime can delegate a shell request whose remaining work it classified as read-only. The Agent Host uses that classification as a fallback after its shell rules, not as permission to override asks, denials, sandbox escalation, or other confirmation requirements.
 - Authorization never widens sandbox access. Validate grammar through the real SDK boundary.
 
 ## Harness eligibility
@@ -27,6 +28,8 @@ Temporary managed-only controls (per-key MDM > server > file):
 
 - `vscode.temporaryAllowLocalHarness: false` prohibits Local and disables Claude/Codex, using the flow above. Only effective boolean `false` acts.
 - `vscode.temporaryDefaultToLocalHarness: true` projects to policy-only `chat.temporaryDefaultToLocalHarness`: keeps Local available and suppresses Copilot-default/preference rollout and managed-policy routing. Explicit choices and existing chats are unchanged; runtime rules still apply to Copilot sessions. `temporaryAllowLocalHarness: false` wins.
+
+`vscode.allowedHarnesses` (whole list, MDM > server > file) permits the named third-party harnesses (`claude`, `codex`) despite managed-settings presence; a present list denies the unnamed ones. It grants no enforcement: those harnesses still ignore runtime managed settings. `temporaryAllowLocalHarness: false` wins. See [github-managed-settings.md](./github-managed-settings.md#permitting-claude-and-codex-vscodeallowedharnesses).
 
 `ChatEditorPreferCopilotHarness` is a preference, not a lock: `false` does not prohibit Copilot.
 

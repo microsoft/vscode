@@ -42,9 +42,6 @@ export interface IExtHostMpcService extends ExtHostMcpShape {
 
 	/** Returns all MCP server definitions known to the editor. */
 	readonly mcpServerDefinitions: readonly vscode.McpServerDefinition[];
-
-	/** Starts an MCP gateway that exposes MCP servers via HTTP endpoints. */
-	startMcpGateway(chatSessionResource?: URI): Promise<vscode.McpGateway | undefined>;
 }
 
 const serverDataValidation = vObj({
@@ -81,12 +78,6 @@ export class ExtHostMcpService extends Disposable implements IExtHostMpcService 
 	private readonly _onDidChangeMcpServerDefinitions = this._register(new Emitter<void>());
 	readonly onDidChangeMcpServerDefinitions: Event<void> = this._onDidChangeMcpServerDefinitions.event;
 	private _mcpServerDefinitions: readonly vscode.McpServerDefinition[] = [];
-
-	// Active gateways with their server emitters for dynamic updates
-	private readonly _activeGateways = new Map<string, {
-		servers: vscode.McpGatewayServer[];
-		onDidChangeServers: Emitter<readonly vscode.McpGatewayServer[]>;
-	}>();
 
 	constructor(
 		@IExtHostRpcService extHostRpc: IExtHostRpcService,
@@ -275,49 +266,6 @@ export class ExtHostMcpService extends Disposable implements IExtHostMpcService 
 		this._initialProviderPromises.add(promise);
 
 		return store;
-	}
-
-	/** {@link vscode.lm.startMcpGateway} */
-	public async startMcpGateway(chatSessionResource?: URI): Promise<vscode.McpGateway | undefined> {
-		const result = await this._proxy.$startMcpGateway(chatSessionResource?.toJSON());
-		if (!result) {
-			return undefined;
-		}
-
-		const gatewayId = result.gatewayId;
-		const servers: vscode.McpGatewayServer[] = result.servers.map(s => ({
-			label: s.label,
-			address: URI.revive(s.address),
-		}));
-		const onDidChangeServers = new Emitter<readonly vscode.McpGatewayServer[]>();
-
-		this._activeGateways.set(gatewayId, { servers, onDidChangeServers });
-
-		return {
-			get servers() { return servers; },
-			onDidChangeServers: onDidChangeServers.event,
-			dispose: () => {
-				this._activeGateways.delete(gatewayId);
-				onDidChangeServers.dispose();
-				this._proxy.$disposeMcpGateway(gatewayId);
-			}
-		};
-	}
-
-	/** Called by main thread to notify that a gateway's server set has changed. */
-	$onDidChangeGatewayServers(gatewayId: string, newServers: { label: string; address: UriComponents }[]): void {
-		const gateway = this._activeGateways.get(gatewayId);
-		if (!gateway) {
-			return;
-		}
-
-		const servers: vscode.McpGatewayServer[] = newServers.map(s => ({
-			label: s.label,
-			address: URI.revive(s.address),
-		}));
-		gateway.servers.length = 0;
-		gateway.servers.push(...servers);
-		gateway.onDidChangeServers.fire(servers);
 	}
 }
 
@@ -704,7 +652,13 @@ export class McpHTTPHandle extends Disposable {
 			if (event.type === 'message') {
 				this._proxy.$onDidReceiveMessage(this._id, event.data);
 			} else if (event.type === 'endpoint') {
-				postEndpoint.complete(new URL(event.data, this._launch.uri.toString(true)).toString());
+				try {
+					const endpoint = new URL(event.data, this._launch.uri.toString(true)).toString();
+					this._validateDestinationAndGetIsSameOrigin(endpoint);
+					postEndpoint.complete(endpoint);
+				} catch (error) {
+					postEndpoint.error(error);
+				}
 			}
 		});
 
@@ -890,16 +844,7 @@ export class McpHTTPHandle extends Disposable {
 	}
 
 	private async _fetch(url: string, init: MinimalRequestInit, options: { isAuthMetadata?: boolean; transportHeaders?: Readonly<Record<string, string>> } = {}): Promise<CommonResponse> {
-		const destination = new URL(url);
-		const configuredUrl = this._launch.uri.toString(true);
-		const isHttp = HTTP_PROTOCOLS.has(destination.protocol);
-		const isSameOrigin = isHttp
-			? destination.origin === new URL(configuredUrl).origin
-			: isSameSocketEndpoint(url, configuredUrl);
-		if (!isHttp && !isSameOrigin) {
-			throw new Error(localize('mcpUnsupportedDestination', "MCP server selected a non-http(s) destination ({0}), which is not allowed", destination.protocol));
-		}
-
+		const isSameOrigin = this._validateDestinationAndGetIsSameOrigin(url);
 		const transportHeaders = { ...options.transportHeaders, 'user-agent': `${product.nameLong}/${product.version}` };
 		init = { ...init, headers: { ...init.headers } };
 		for (const [name, value] of Object.entries(transportHeaders)) {
@@ -988,6 +933,20 @@ export class McpHTTPHandle extends Disposable {
 		}
 
 		return response;
+	}
+
+	private _validateDestinationAndGetIsSameOrigin(url: string): boolean {
+		const destination = new URL(url);
+		const configuredUrl = this._launch.uri.toString(true);
+		const isHttp = HTTP_PROTOCOLS.has(destination.protocol);
+		const isSameOrigin = isHttp
+			? destination.origin === new URL(configuredUrl).origin
+			: isSameSocketEndpoint(url, configuredUrl);
+		if (!isHttp && !isSameOrigin) {
+			throw new Error(localize('mcpUnsupportedDestination', "MCP server selected a non-http(s) destination ({0}), which is not allowed", destination.protocol));
+		}
+
+		return isSameOrigin;
 	}
 
 	private _stripCrossOriginHeaders(headers: Record<string, string>, transportHeaders: Readonly<Record<string, string>>): Record<string, string> {

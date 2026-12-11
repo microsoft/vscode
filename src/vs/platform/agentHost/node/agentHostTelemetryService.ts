@@ -4,28 +4,32 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { hostname, release } from 'os';
+import { raceTimeout } from '../../../base/common/async.js';
+import type { CancellationToken } from '../../../base/common/cancellation.js';
 import { Disposable, isDisposable, toDisposable, type DisposableStore, type IDisposable } from '../../../base/common/lifecycle.js';
 import { Emitter, type Event } from '../../../base/common/event.js';
 import { joinPath } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import { getDevDeviceId, getMachineId, getSqmMachineId } from '../../../base/node/id.js';
+import type { IRequestContext, IRequestOptions } from '../../../base/parts/request/common/request.js';
 import { INativeEnvironmentService } from '../../environment/common/environment.js';
 import { IFileService } from '../../files/common/files.js';
 import { ILogService, ILoggerService } from '../../log/common/log.js';
 import { IProductService } from '../../product/common/productService.js';
-import { IRequestService } from '../../request/common/request.js';
+import { IRequestService, type AuthInfo, type Credentials, type IRequestCompleteEvent } from '../../request/common/request.js';
 import { OneDataSystemAppender } from '../../telemetry/node/1dsAppender.js';
 import { resolveCommonProperties, verifyMicrosoftInternalDomain } from '../../telemetry/common/commonProperties.js';
 import { ClassifiedEvent, IGDPRProperty, OmitMetadata, StrictPropertyCheck } from '../../telemetry/common/gdprTypings.js';
 import { ITelemetryData, ITelemetryService, TelemetryLevel } from '../../telemetry/common/telemetry.js';
 import { TelemetryLogAppender } from '../../telemetry/common/telemetryLogAppender.js';
 import { TelemetryService } from '../../telemetry/common/telemetryService.js';
-import { getPiiPathsFromEnvironment, getUserContentPathsFromEnvironment, isLoggingOnly, NullTelemetryService, supportsTelemetry, type ITelemetryAppender } from '../../telemetry/common/telemetryUtils.js';
+import { getPiiPathsFromEnvironment, getUserContentPathsFromEnvironment, isLoggingOnly, NullTelemetryService, supportsTelemetry, TelemetryTrustedValue, type ITelemetryAppender } from '../../telemetry/common/telemetryUtils.js';
 import { AgentHostTelemetryLevelConfigKey, agentHostConfigValueToTelemetryLevel } from '../common/agentHostSchema.js';
 import { AgentHostDevDeviceIdEnvKey, AgentHostMachineIdEnvKey, AgentHostSqmIdEnvKey, AgentHostTelemetryLevelEnvKey } from '../common/agentHostTelemetryEnv.js';
-import { AgentHostRestrictedTelemetrySender, IAgentHostRestrictedTelemetry, IAgentHostInternalTelemetryContext, IAgentHostRestrictedTelemetryContext, TelemetryMeasurements, TelemetryProps } from './agentHostRestrictedTelemetry.js';
+import { AgentHostRestrictedTelemetrySender, IAgentHostGitHubTelemetryContext, IAgentHostRestrictedTelemetry, IAgentHostInternalTelemetryContext, IAgentHostRestrictedTelemetryContext, TelemetryMeasurements, TelemetryProps } from './agentHostRestrictedTelemetry.js';
 import { AgentHostInternalTelemetrySender } from './agentHostMicrosoftTelemetry.js';
 import type { IAgentTelemetryContext } from '../common/agent.js';
+import { ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY, readAssignmentContextTelemetry } from '../../telemetry/common/assignmentContext.js';
 
 export interface IAgentHostTelemetryServiceOptions {
 	readonly environmentService: INativeEnvironmentService;
@@ -47,6 +51,15 @@ export interface IAgentHostTelemetryService extends ITelemetryService, IAgentHos
 	registerCopilotTelemetryProvider(provider: string, getContext: () => IAgentTelemetryContext): IDisposable;
 	/** Read the current account for point-in-time events. Delayed events must capture their own account context. */
 	getCopilotTelemetryContext(provider: string): IAgentTelemetryContext | undefined;
+	/**
+	 * Sends the events queued for the telemetry collector and resolves once
+	 * every collector request has completed. That can take seconds, for
+	 * example while the collector waits to retry a failed request, so bound
+	 * the wait, as {@link flushAgentHostTelemetry} does. It unloads the
+	 * collector, so events logged afterwards are not sent: call it only while
+	 * the host shuts down. Resolves immediately when no collector is configured.
+	 */
+	flush(): Promise<void>;
 }
 
 export class AgentHostTelemetryService extends Disposable implements IAgentHostTelemetryService {
@@ -66,6 +79,8 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 	/** Whether the machine itself is internal, captured before any account can override it. */
 	private readonly _internalMachine: boolean;
 	private readonly _copilotTelemetryProviders = new Map<string, () => IAgentTelemetryContext>();
+	/** Applied here rather than by the delegate, which would overwrite an initiating client's assignment context. */
+	private readonly _experimentProperties = new Map<string, string>();
 
 	constructor(
 		private readonly _delegate: ITelemetryService,
@@ -73,6 +88,7 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 		copilotSdkVersion?: string,
 		copilotRuntimeVersion?: string,
 		initialTelemetryLevel: TelemetryLevel = TelemetryLevel.USAGE,
+		private readonly _flushCollector?: () => Promise<void>,
 	) {
 		super();
 		this._telemetryLevel = initialTelemetryLevel;
@@ -127,28 +143,48 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 		if (this.telemetryLevel < TelemetryLevel.USAGE) {
 			return;
 		}
-		this._delegate.publicLog(eventName, data);
+		this._delegate.publicLog(eventName, this._withExperimentProperties(data));
 	}
 
 	publicLogError(eventName: string, data?: ITelemetryData): void {
 		if (this.telemetryLevel < TelemetryLevel.ERROR) {
 			return;
 		}
-		this._delegate.publicLogError(eventName, data);
+		this._delegate.publicLogError(eventName, this._withExperimentProperties(data));
 	}
 
 	publicLog2<E extends ClassifiedEvent<OmitMetadata<T>> = never, T extends IGDPRProperty = never>(eventName: string, data?: StrictPropertyCheck<T, E>): void {
 		if (this.telemetryLevel < TelemetryLevel.USAGE) {
 			return;
 		}
-		this._delegate.publicLog2(eventName, data);
+		this._delegate.publicLog2(eventName, this._withExperimentProperties(data));
 	}
 
 	publicLogError2<E extends ClassifiedEvent<OmitMetadata<T>> = never, T extends IGDPRProperty = never>(eventName: string, data?: StrictPropertyCheck<T, E>): void {
 		if (this.telemetryLevel < TelemetryLevel.ERROR) {
 			return;
 		}
-		this._delegate.publicLogError2(eventName, data);
+		this._delegate.publicLogError2(eventName, this._withExperimentProperties(data));
+	}
+
+	/**
+	 * Adds the experiment properties to a copy of the event data. An event that a client
+	 * initiated gets that client's assignment context instead of the host's.
+	 */
+	private _withExperimentProperties<D>(data: D): D {
+		const initiatorAssignmentContext = readAssignmentContextTelemetry(data);
+		if (this._experimentProperties.size === 0 && initiatorAssignmentContext === undefined) {
+			return data;
+		}
+		// Copies string keys only, leaving the symbol behind once its context is applied.
+		const result: ITelemetryData = Object.fromEntries(Object.entries(data ?? {}));
+		for (const [name, value] of this._experimentProperties) {
+			result[name] = new TelemetryTrustedValue(value);
+		}
+		if (initiatorAssignmentContext !== undefined) {
+			result[ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY] = new TelemetryTrustedValue(initiatorAssignmentContext);
+		}
+		return result as D;
 	}
 
 	sendGHTelemetryEvent(eventName: string, properties?: TelemetryProps, measurements?: TelemetryMeasurements): void {
@@ -156,6 +192,17 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 			return;
 		}
 		this._restricted?.sendGHTelemetryEvent(eventName, properties, measurements);
+	}
+
+	sendGHTelemetryEventForContext(context: IAgentHostGitHubTelemetryContext, eventName: string, properties?: TelemetryProps, measurements?: TelemetryMeasurements): void {
+		if (this.telemetryLevel < TelemetryLevel.USAGE) {
+			return;
+		}
+		this._restricted?.sendGHTelemetryEventForContext(context, eventName, properties, measurements);
+	}
+
+	get isRestrictedTelemetryActive(): boolean {
+		return this.telemetryLevel >= TelemetryLevel.USAGE && (this._restrictedTelemetryEnabled || this._internalTelemetryEnabled);
 	}
 
 	sendEnhancedGHTelemetryEvent(eventName: string, properties?: TelemetryProps, measurements?: TelemetryMeasurements): void {
@@ -211,7 +258,7 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 	}
 
 	setExperimentProperty(name: string, value: string): void {
-		this._delegate.setExperimentProperty(name, value);
+		this._experimentProperties.set(name, value);
 	}
 
 	setCommonProperty(name: string, value: string | boolean | undefined): void {
@@ -239,6 +286,79 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 		if (next !== previous) {
 			this._onDidChangeTelemetryLevel.fire(next);
 		}
+	}
+
+	flush(): Promise<void> {
+		return this._flushCollector?.() ?? Promise.resolve();
+	}
+}
+
+/** How long a graceful shutdown waits for {@link IAgentHostTelemetryService.flush}. */
+export const AGENT_HOST_TELEMETRY_FLUSH_TIMEOUT_MS = 1000;
+
+/**
+ * Delivers the telemetry queued before a graceful shutdown, waiting at most
+ * {@link AGENT_HOST_TELEMETRY_FLUSH_TIMEOUT_MS}. Never rejects. Run it after
+ * providers stop, so it also delivers what they report while stopping.
+ */
+export async function flushAgentHostTelemetry(telemetryService: ITelemetryService, logService: ILogService): Promise<void> {
+	if (!isAgentHostTelemetryService(telemetryService)) {
+		return;
+	}
+	try {
+		await raceTimeout(telemetryService.flush(), AGENT_HOST_TELEMETRY_FLUSH_TIMEOUT_MS, () => {
+			logService.warn(`Agent Host telemetry did not finish flushing within ${AGENT_HOST_TELEMETRY_FLUSH_TIMEOUT_MS}ms during shutdown.`);
+		});
+	} catch (error) {
+		logService.error('Agent Host telemetry flush failed during shutdown.', error);
+	}
+}
+
+/**
+ * Delegates to a request service and remembers each request until it settles.
+ * The collector starts the requests it sends while unloading without waiting
+ * for them, so a flush waits on these as well.
+ */
+class InFlightRequestService implements IRequestService {
+	declare readonly _serviceBrand: undefined;
+
+	private readonly _inFlight = new Set<Promise<IRequestContext>>();
+
+	constructor(private readonly _delegate: IRequestService) { }
+
+	get onDidCompleteRequest(): Event<IRequestCompleteEvent> {
+		return this._delegate.onDidCompleteRequest;
+	}
+
+	request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext> {
+		const request = this._delegate.request(options, token);
+		this._inFlight.add(request);
+		const forget = () => this._inFlight.delete(request);
+		request.then(forget, forget);
+		return request;
+	}
+
+	/** Resolves once no request is in flight, including requests started while waiting. */
+	async whenIdle(): Promise<void> {
+		while (this._inFlight.size > 0) {
+			await Promise.allSettled(this._inFlight);
+		}
+	}
+
+	resolveProxy(url: string): Promise<string | undefined> {
+		return this._delegate.resolveProxy(url);
+	}
+
+	lookupAuthorization(authInfo: AuthInfo): Promise<Credentials | undefined> {
+		return this._delegate.lookupAuthorization(authInfo);
+	}
+
+	lookupKerberosAuthorization(url: string): Promise<string | undefined> {
+		return this._delegate.lookupKerberosAuthorization(url);
+	}
+
+	loadCertificates(): Promise<string[]> {
+		return this._delegate.loadCertificates();
 	}
 }
 
@@ -284,9 +404,18 @@ export async function createAgentHostTelemetryService(options: IAgentHostTelemet
 		disposables.add(new TelemetryLogAppender({ prefix: '', loggerId: 'agentHostTelemetry' }, false, loggerService, environmentService, productService)),
 	];
 	const loggingOnly = isLoggingOnly(productService, environmentService);
+	let flushCollector: (() => Promise<void>) | undefined;
 	if (!loggingOnly && productService.aiConfig?.ariaKey) {
-		const collectorAppender = new OneDataSystemAppender(options.requestService, internalTelemetry, 'monacoworkbench', null, productService.aiConfig.ariaKey);
-		disposables.add(toDisposable(() => { void collectorAppender.flush(); }));
+		const collectorRequests = options.requestService && new InFlightRequestService(options.requestService);
+		const collectorAppender = new OneDataSystemAppender(collectorRequests ?? options.requestService, internalTelemetry, 'monacoworkbench', null, productService.aiConfig.ariaKey);
+		let flushed: Promise<void> | undefined;
+		// Shared by the shutdown flush and disposal, so the collector is only unloaded once.
+		const flush = () => flushed ??= (async () => {
+			await collectorAppender.flush();
+			await collectorRequests?.whenIdle();
+		})();
+		disposables.add(toDisposable(() => { void flush(); }));
+		flushCollector = flush;
 		appenders.push(collectorAppender);
 	}
 
@@ -315,7 +444,7 @@ export async function createAgentHostTelemetryService(options: IAgentHostTelemet
 	const internalSender = loggingOnly ? undefined : disposables.add(new AgentHostInternalTelemetrySender({ requestService: options.requestService, commonProperties, extensionVersion }));
 	const restricted = loggingOnly ? undefined : new AgentHostRestrictedTelemetrySender(commonProperties, logService, undefined, internalSender, options.fetchFn);
 
-	return disposables.add(new AgentHostTelemetryService(telemetryService, restricted, productService.copilotVersions?.sdk, productService.copilotVersions?.runtime, initialTelemetryLevel));
+	return disposables.add(new AgentHostTelemetryService(telemetryService, restricted, productService.copilotVersions?.sdk, productService.copilotVersions?.runtime, initialTelemetryLevel, flushCollector));
 }
 
 function parseLaunchTelemetryLevel(value: string | undefined): TelemetryLevel {

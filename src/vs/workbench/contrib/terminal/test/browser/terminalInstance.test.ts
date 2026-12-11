@@ -12,10 +12,11 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { isWindows, OperatingSystem, type IProcessEnvironment } from '../../../../../base/common/platform.js';
+import { isLinux, isWindows, OperatingSystem, type IProcessEnvironment } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IMenu } from '../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { CodeDataTransfers } from '../../../../../platform/dnd/browser/dnd.js';
@@ -222,6 +223,29 @@ suite('Workbench - TerminalInstance', () => {
 			container.dispatchEvent(new DragEvent('drop', { dataTransfer }));
 		}
 
+		(isLinux ? test : test.skip)('middle clicks focus xterm and its exposed host background, but not a sibling input', async () => {
+			const instance = await createTerminalInstance();
+			const container = document.body.appendChild(document.createElement('div'));
+			store.add(toDisposable(() => container.remove()));
+			instance.attachToElement(container);
+			instance.setVisible(true);
+			const editor = container.appendChild(document.createElement('textarea'));
+			const menu = upcastPartial<IMenu>({});
+			const middlePress = async (target: HTMLElement) => {
+				editor.focus();
+				const event = new MouseEvent('mousedown', { button: 1, cancelable: true });
+				target.dispatchEvent(event);
+				await instance.handleMouseEvent(event, menu);
+				return { editorKeepsFocus: document.activeElement === editor, defaultPrevented: event.defaultPrevented };
+			};
+			const xtermElement = instance.xterm!.raw.element!;
+			deepStrictEqual([await middlePress(editor), await middlePress(xtermElement), await middlePress(xtermElement.parentElement!)], [
+				{ editorKeepsFocus: true, defaultPrevented: false },
+				{ editorKeepsFocus: false, defaultPrevented: true },
+				{ editorKeepsFocus: false, defaultPrevented: true }
+			]);
+		});
+
 		test('icon reset restores the default without changing the terminal color', async () => {
 			const instance = await createTerminalInstance(undefined, undefined, { color: 'terminal.ansiRed' });
 			const defaultIcon = instance.icon;
@@ -242,6 +266,16 @@ suite('Workbench - TerminalInstance', () => {
 			await instance.changeIcon(Codicon.rocket);
 			const result = await instance.changeIcon();
 			deepStrictEqual({ result, icon: instance.icon }, { result: undefined, icon: Codicon.rocket });
+		});
+
+		test('reset color does not resurrect a restored terminal tint', async () => {
+			const instance = await createTerminalInstance();
+			instance.shellLaunchConfig.attachPersistentProcess = {
+				id: 1, pid: 1, title: 'Build', titleSource: TitleEventSource.Api, cwd: '/test',
+				shellIntegrationNonce: '', color: 'terminal.ansiRed',
+			};
+			await instance.changeColor(undefined, true);
+			deepStrictEqual(instance.color, undefined);
 		});
 
 		for (const reset of [true, false]) {
@@ -348,6 +382,23 @@ suite('Workbench - TerminalInstance', () => {
 			strictEqual(second.fixedCols, undefined);
 		});
 
+		test('keeps the prompt when shown before its view has a valid layout', async () => {
+			const instance = await createTerminalInstance();
+			// While a view is first laid out its container can have a temporary width but a valid height
+			const container = document.createElement('div');
+			container.style.width = '120px';
+			container.style.height = '300px';
+			document.body.appendChild(container);
+			store.add(toDisposable(() => container.remove()));
+			instance.attachToElement(container);
+			const prompt = 'PS /Users/user/Desktop/vscode> ';
+			await writeP(instance.xterm!.raw, prompt);
+			instance.layout(new Dimension(120, -22));
+			instance.setVisible(true);
+			instance.layout(new Dimension(800, 300));
+			strictEqual(instance.xterm!.raw.buffer.active.getLine(0)?.translateToString(true), prompt);
+		});
+
 		test('should create an instance of TerminalInstance with env from default profile', async () => {
 			terminalInstance = await createTerminalInstance();
 			// Wait for the terminal instance to resolve shell launch config env.
@@ -409,6 +460,18 @@ suite('Workbench - TerminalInstance', () => {
 				createProcessCount: 0
 			});
 			instance.dispose();
+		});
+
+		test('reusing a task terminal after a failed exit reports the next exit', async () => {
+			const instance = await createTerminalInstance(undefined, undefined, { type: 'Task' });
+			const exits: unknown[] = [];
+			store.add(instance.onExit(e => exits.push(e)));
+			const exitProcess = (code: number) => (instance as unknown as Record<string, (code: number) => Promise<void>>)['_onProcessExit'](code);
+			await exitProcess(1);
+			await instance.reuseTerminal({ type: 'Task' });
+			await exitProcess(2);
+
+			deepStrictEqual({ exits, isDisposed: instance.isDisposed }, { exits: [1, 2], isDisposed: false });
 		});
 
 		test('should not create a process when workspace trust is denied', async () => {
@@ -511,6 +574,34 @@ suite('Workbench - TerminalInstance', () => {
 				title: 'next-title',
 				titleSource: TitleEventSource.Sequence
 			});
+		});
+
+		test('shows a custom pty\'s process titles like local process names', async () => {
+			// Agent host terminals report their host's titles this way, see getProcessTitle in agentHostPty.ts.
+			const instance = await createTerminalInstance(undefined, undefined, { customPtyImplementation: () => store.add(new TestTerminalChildProcess(false)) });
+			const titles: string[] = [];
+			for (const title of ['npm run watch', '/usr/bin/zsh']) {
+				await instance.rename(title, TitleEventSource.Process);
+				titles.push(instance.title);
+			}
+			deepStrictEqual(titles, ['npm', 'zsh']);
+		});
+
+		test('the screen reader label of a terminal names the remote host it runs on', async () => {
+			const labels: string[] = [];
+			const expected: string[] = [];
+			for (const hostLabel of [undefined, 'devbox']) {
+				const instance = await createTerminalInstance(undefined, undefined, { hostLabel });
+				const container = document.createElement('div');
+				document.body.appendChild(container);
+				store.add(toDisposable(() => container.remove()));
+				instance.attachToElement(container);
+				instance.setVisible(true);
+				await instance.rename('zsh', TitleEventSource.Process);
+				labels.push(instance.xterm!.raw.textarea!.getAttribute('aria-label')!.split('\n')[0]);
+				expected.push(`Terminal ${instance.instanceId}, zsh${hostLabel ? ` on ${hostLabel}` : ''}`);
+			}
+			deepStrictEqual(labels, expected);
 		});
 
 		test('should preserve agent shell type detected from sequence until the parent shell returns', async () => {
@@ -948,6 +1039,12 @@ suite('Workbench - TerminalInstance', () => {
 			terminalLabelComputer.refreshLabel(createInstance({ capabilities, processName: 'zsh', shellLaunchConfig: { type: 'Local' } }));
 			strictEqual(terminalLabelComputer.title, 'Local');
 			strictEqual(terminalLabelComputer.description, 'Local');
+		});
+		test('should resolve host', () => {
+			const terminalLabelComputer = createLabelComputer({ terminal: { integrated: { tabs: { separator: ' - ', title: '${host}', description: '${host}' } } } });
+			terminalLabelComputer.refreshLabel(createInstance({ capabilities, processName: 'zsh', shellLaunchConfig: { hostLabel: 'devbox' } }));
+			strictEqual(terminalLabelComputer.title, 'devbox');
+			strictEqual(terminalLabelComputer.description, 'devbox');
 		});
 		test('should resolve process', () => {
 			const terminalLabelComputer = createLabelComputer({ terminal: { integrated: { tabs: { separator: ' - ', title: '${process}', description: '${process}' } } } });

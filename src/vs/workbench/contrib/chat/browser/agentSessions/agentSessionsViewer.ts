@@ -43,8 +43,9 @@ import { renderAsPlaintext } from '../../../../../base/browser/markdownRenderer.
 import { MarkdownString, IMarkdownString } from '../../../../../base/common/htmlContent.js';
 import { AgentSessionHoverWidget } from './agentSessionHoverWidget.js';
 import { AgentSessionChatToolbar, AgentSessionProviders, getAgentSessionProvider, getAgentSessionProviderIcon } from './agentSessions.js';
+import { agentSessionNeedsInputForeground } from '../../../../common/agentsColors.js';
 import { AgentSessionsGrouping, AgentSessionsSorting } from './agentSessionsFilter.js';
-import { autorun, IObservable } from '../../../../../base/common/observable.js';
+import { autorun, IObservable, observableFromEvent } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
@@ -54,10 +55,30 @@ import { compareIgnoreCase } from '../../../../../base/common/strings.js';
 import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { IChatSessionsService } from '../../common/chatSessionsService.js';
 import { IVoicePlaybackService } from '../../common/voicePlaybackService.js';
+import { IChatSessionAttentionService } from '../../common/sessionObserver/chatSessionObserver.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { createPixelSpinner, IPixelSpinner } from '../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 
 export type AgentSessionListItem = IAgentSession | IAgentSessionSection | IAgentSessionShowMore | IAgentSessionShowLess;
+
+function agentSessionAttentionResources(session: IAgentSession): URI[] {
+	return [session.resource, ...(session.children?.map(child => child.resource) ?? [])];
+}
+
+function renderAttention(attentionService: IChatSessionAttentionService, indicator: HTMLElement, resources: readonly URI[], store: DisposableStore): void {
+	const render = () => {
+		const attention = attentionService.getAttention(...resources);
+		indicator.className = 'agent-session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
+		indicator.title = attention?.tooltip ?? '';
+	};
+	render();
+	store.add(attentionService.onDidChangeAttention(resource => {
+		if (resources.some(candidate => isEqual(resource, candidate))) {
+			render();
+		}
+	}));
+}
 
 //#region Agent Session Renderer
 
@@ -72,6 +93,7 @@ interface IAgentSessionItemTemplate {
 	readonly title: IconLabel;
 	readonly pinnedIndicator: HTMLElement;
 	readonly pendingVoiceIndicator: HTMLElement;
+	readonly attentionIndicator: HTMLElement;
 	readonly statusContainer: HTMLElement;
 	readonly statusTime: HTMLElement;
 	readonly titleToolbar: MenuWorkbenchToolBar;
@@ -196,7 +218,7 @@ export function getAgentSessionStatusIcon(session: IAgentSession): ThemeIcon {
 	}
 
 	if (session.status === AgentSessionStatus.NeedsInput) {
-		return { ...Codicon.reportQuestion, color: themeColorFromId('list.warningForeground') };
+		return { ...Codicon.reportQuestion, color: themeColorFromId(agentSessionNeedsInputForeground) };
 	}
 
 	if (session.status === AgentSessionStatus.Failed) {
@@ -268,6 +290,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 		@IChatSessionsService private readonly chatSessionsService: IChatSessionsService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IVoicePlaybackService private readonly voicePlaybackService: IVoicePlaybackService,
+		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
 	) {
 		super();
 	}
@@ -280,6 +303,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 		const elements = h(
 			'div.agent-session-item@item',
 			[
+				h('span.agent-session-attention-indicator', { 'aria-hidden': 'true' }),
 				h('div.agent-session-icon-col', [
 					h('div.agent-session-icon@icon')
 				]),
@@ -288,6 +312,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 						h('div.agent-session-title@title'),
 						h('div.agent-session-pinned-indicator@pinnedIndicator'),
 						h('div.agent-session-pending-voice-indicator@pendingVoiceIndicator'),
+						h('div.agent-session-nap-attention@attentionIndicator'),
 						h('div.agent-session-title-toolbar@titleToolbar'),
 					]),
 					h('div.agent-session-details-row', [
@@ -331,6 +356,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 			title: disposables.add(new IconLabel(elements.title, { supportHighlights: true, supportIcons: true })),
 			pinnedIndicator: elements.pinnedIndicator,
 			pendingVoiceIndicator: elements.pendingVoiceIndicator,
+			attentionIndicator: elements.attentionIndicator,
 			titleToolbar,
 			harnessIcon: elements.harnessIcon,
 			harnessSeparator: elements.harnessSeparator,
@@ -418,6 +444,8 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 			this.voicePlaybackService.pendingResponseVersion.read(reader);
 			updatePendingVoice();
 		}));
+
+		renderAttention(this.attentionService, template.attentionIndicator, agentSessionAttentionResources(session.element), template.elementDisposable);
 
 		// Badge
 		const hasBadge = this.renderBadge(session, template);
@@ -786,6 +814,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 
 interface IAgentSessionChatItemTemplate extends IAgentSessionApprovalTemplate {
 	readonly element: HTMLElement;
+	readonly attentionIndicator: HTMLElement;
 	readonly statusIcon: AgentSessionStatusIcon;
 	readonly title: IconLabel;
 	readonly titleToolbar: MenuWorkbenchToolBar;
@@ -805,6 +834,7 @@ export class AgentSessionChatRenderer implements ICompressibleTreeRenderer<IAgen
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
+		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
 	) { }
 
 	renderTemplate(container: HTMLElement): IAgentSessionChatItemTemplate {
@@ -815,9 +845,11 @@ export class AgentSessionChatRenderer implements ICompressibleTreeRenderer<IAgen
 		const elements = h(
 			'div.agent-session-chat-item@item',
 			[
+				h('span.agent-session-attention-indicator', { 'aria-hidden': 'true' }),
 				h('div.agent-session-chat-title-row', [
 					h('div.agent-session-chat-icon@icon', { 'aria-hidden': 'true' }),
 					h('div.agent-session-chat-title@title'),
+					h('div.agent-session-nap-attention@attentionIndicator', { 'aria-hidden': 'true' }),
 					h('div.agent-session-title-toolbar@titleToolbar'),
 				]),
 				h('div.agent-session-approval-row@approvalRow', [
@@ -838,6 +870,7 @@ export class AgentSessionChatRenderer implements ICompressibleTreeRenderer<IAgen
 
 		return {
 			element: elements.item,
+			attentionIndicator: elements.attentionIndicator,
 			statusIcon: disposables.add(new AgentSessionStatusIcon(elements.icon, getAgentSessionStatusIcon, this.accessibilityService, 'agent-session-chat-icon')),
 			title: disposables.add(new IconLabel(elements.title, { supportHighlights: true, supportIcons: true })),
 			titleToolbar,
@@ -856,6 +889,7 @@ export class AgentSessionChatRenderer implements ICompressibleTreeRenderer<IAgen
 		}
 
 		template.elementDisposable.clear();
+		renderAttention(this.attentionService, template.attentionIndicator, [session.element.resource], template.elementDisposable);
 		ChatContextKeys.agentSessionChildCanArchive.bindTo(template.contextKeyService).set(session.element.canArchive === true);
 		ChatContextKeys.isArchivedAgentSession.bindTo(template.contextKeyService).set(session.element.isArchived());
 		template.titleToolbar.context = session.element;
@@ -1158,6 +1192,8 @@ export class AgentSessionsListDelegate implements IListVirtualDelegate<AgentSess
 
 export class AgentSessionsAccessibilityProvider implements IListAccessibilityProvider<AgentSessionListItem> {
 
+	constructor(@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService) { }
+
 	getWidgetRole(): AriaRole {
 		return 'tree';
 	}
@@ -1170,7 +1206,7 @@ export class AgentSessionsAccessibilityProvider implements IListAccessibilityPro
 		return localize('agentSessions', "Agent Sessions");
 	}
 
-	getAriaLabel(element: AgentSessionListItem): string | null {
+	getAriaLabel(element: AgentSessionListItem): string | IObservable<string> | null {
 		if (isAgentSessionSection(element)) {
 			const count = element.sessions.length;
 			if (count === 1) {
@@ -1187,28 +1223,37 @@ export class AgentSessionsAccessibilityProvider implements IListAccessibilityPro
 			return localize('agentSessionShowLessAriaLabel', "Show less sessions");
 		}
 
+		let label: string;
 		if (isAgentSessionChild(element)) {
-			return element.statusKnown === false
+			label = element.statusKnown === false
 				? localize('agentSessionChatItemAriaLabelWithoutStatus', "{0}, chat in session {1}", element.label, element.parentSession.label)
 				: localize('agentSessionChatItemAriaLabel', "{0}, chat in session {1} ({2})", element.label, element.parentSession.label, toStatusLabel(element.status));
-		}
-		if (element.children?.length) {
+		} else if (element.children?.length) {
 			if (element.children.length === 1) {
-				return localize('agentSessionParentItemAriaLabel.singular', "{0} session {1}, 1 peer chat ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+				label = localize('agentSessionParentItemAriaLabel.singular', "{0} session {1}, 1 peer chat ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+			} else {
+				label = localize('agentSessionParentItemAriaLabel', "{0} session {1}, {2} peer chats ({3}), created {4}", element.providerLabel, element.label, element.children.length, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
 			}
-			return localize('agentSessionParentItemAriaLabel', "{0} session {1}, {2} peer chats ({3}), created {4}", element.providerLabel, element.label, element.children.length, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+		} else {
+			label = localize('agentSessionItemAriaLabel', "{0} session {1} ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
 		}
-		return localize('agentSessionItemAriaLabel', "{0} session {1} ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+		const resources = agentSessionAttentionResources(element);
+		return observableFromEvent(this, Event.filter(this.attentionService.onDidChangeAttention, resource => resources.some(candidate => isEqual(candidate, resource))), () => {
+			const attention = this.attentionService.getAttention(...resources);
+			return attention ? localize('agentSessionAttentionAria', "{0}, suggested action: {1}", label, attention.tooltip) : label;
+		});
 	}
 }
 
 export interface IAgentSessionsFilterExcludes {
 	readonly providers: readonly string[];
 	readonly states: readonly AgentSessionStatus[];
-
 	readonly archived: boolean;
 	readonly read: boolean;
+	readonly automation: boolean;
 	readonly repositoryGroupCapped: boolean;
+	/** The worktree folder, by its Worktrees filter key, whose sessions alone are shown; those of all folders where unset. */
+	readonly worktree?: string;
 }
 
 export interface IAgentSessionsFilter {
@@ -1218,11 +1263,6 @@ export interface IAgentSessionsFilter {
 	 * should be re-evaluated.
 	 */
 	readonly onDidChange: Event<void>;
-
-	/**
-	 * Optional limit on the number of sessions to show.
-	 */
-	readonly limitResults?: () => number | undefined;
 
 	/**
 	 * Whether to show section headers to group sessions.
@@ -1266,7 +1306,6 @@ export interface IAgentSessionsFilter {
 export class AgentSessionsDataSource extends Disposable implements IAsyncDataSource<IAgentSessionsModel, AgentSessionListItem> {
 
 	private static readonly CAPPED_SESSIONS_LIMIT = 3;
-	static readonly REPOSITORY_GROUP_LIMIT = 5;
 
 	private readonly _onDidGetChildren = this._register(new Emitter<number>());
 	readonly onDidGetChildren: Event<number> = this._onDidGetChildren.event;
@@ -1286,6 +1325,7 @@ export class AgentSessionsDataSource extends Disposable implements IAsyncDataSou
 		private readonly filter: IAgentSessionsFilter | undefined,
 		private readonly sorter: ITreeSorter<IAgentSession>,
 		private readonly repositoryGroupLimit?: number,
+		private readonly archivesAvailable?: () => boolean,
 	) {
 		super();
 
@@ -1321,33 +1361,30 @@ export class AgentSessionsDataSource extends Disposable implements IAsyncDataSou
 
 		// Sessions	section
 		else if (isAgentSessionSection(element)) {
-			return element.sessions.length > 0;
+			return element.sessions.length > 0 || element.section === AgentSessionSection.Archived && this.hasLoadableArchiveSection;
 		}
 
 		return isAgentSession(element) && this.getSessionChildren(element).length > 0;
+	}
+
+	get hasLoadableArchiveSection(): boolean {
+		const grouping = this.filter?.groupResults?.();
+		return grouping !== undefined && grouping !== AgentSessionsGrouping.Capped && this.archivesAvailable?.() === true;
 	}
 
 	getChildren(element: IAgentSessionsModel | AgentSessionListItem): Iterable<AgentSessionListItem> {
 
 		// Sessions model
 		if (isAgentSessionsModel(element)) {
+			const sessions = element.sessionsIncludingAutomationRuns ?? element.sessions;
 
 			// Apply filter if configured
-			const revealed = element.sessions.find(session => session.resource.toString() === this.revealedSession?.toString());
-			let filteredSessions = element.sessions.filter(session => session === revealed || !this.filter?.exclude(session));
+			const revealed = sessions.find(session => session.resource.toString() === this.revealedSession?.toString());
+			const filteredSessions = sessions.filter(session => session === revealed || !this.filter?.exclude(session));
 
-			// Apply sorter unless we group into sections or we are to limit results
-			const limitResultsCount = this.filter?.limitResults?.();
-			if (!this.filter?.groupResults?.() || typeof limitResultsCount === 'number') {
+			// Apply sorter unless we group into sections
+			if (!this.filter?.groupResults?.()) {
 				filteredSessions.sort(this.sorter.compare.bind(this.sorter));
-			}
-
-			// Apply limiter if configured (requires sorting)
-			if (typeof limitResultsCount === 'number') {
-				filteredSessions = filteredSessions.slice(0, limitResultsCount);
-				if (revealed && !filteredSessions.includes(revealed)) {
-					filteredSessions.push(revealed);
-				}
 			}
 
 			// Callback results count
@@ -1356,7 +1393,21 @@ export class AgentSessionsDataSource extends Disposable implements IAsyncDataSou
 
 			// Group sessions into sections if enabled
 			if (this.filter?.groupResults?.()) {
-				return this.groupSessionsIntoSections(filteredSessions);
+				const sections = this.groupSessionsIntoSections(filteredSessions);
+				if (this.hasLoadableArchiveSection) {
+					const existing = sections.find((section): section is IAgentSessionSection => isAgentSessionSection(section) && section.section === AgentSessionSection.Archived);
+					const section: IAgentSessionSection = {
+						section: AgentSessionSection.Archived,
+						label: AgentSessionSectionLabels[AgentSessionSection.Archived],
+						sessions: existing?.sessions ?? [],
+					};
+					if (existing) {
+						sections[sections.indexOf(existing)] = section;
+					} else {
+						sections.push(section);
+					}
+				}
+				return sections;
 			}
 
 			// Otherwise return flat sorted list

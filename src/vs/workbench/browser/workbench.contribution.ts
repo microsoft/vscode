@@ -17,6 +17,8 @@ import { CustomEditorLabelService } from '../services/editor/common/customEditor
 import { MOUSE_BACK_FORWARD_NAVIGATION_SETTING } from '../services/history/common/history.js';
 import { ActivityBarPosition, EditorActionsLocation, EditorTabsMode, LayoutSettings, ModernUIDensity, ModernUIEditorTabStyle, ModernUIFrostedGlassOpacity } from '../services/layout/browser/layoutService.js';
 import { defaultWindowTitle, defaultWindowTitleSeparator } from './parts/titlebar/windowTitle.js';
+import { NEW_TAB_BUTTON_SETTING } from './parts/editor/newTabButton.js';
+import { AppearanceCustomizationSettings } from './appearanceCustomization/appearanceCustomizationModel.js';
 
 const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
 
@@ -69,7 +71,8 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 					localize('workbench.editor.showTabs.none', "The editor title area is not displayed."),
 				],
 				'description': localize('showEditorTabs', "Controls whether opened editors should show as individual tabs, one single large tab or if the title area should not be shown."),
-				'default': 'multiple'
+				'default': 'multiple',
+				layoutOverridable: true
 			},
 			[LayoutSettings.EDITOR_ACTIONS_LOCATION]: {
 				'type': 'string',
@@ -82,6 +85,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'markdownDescription': localize('editorActionsLocation', "Controls where the editor actions are shown."),
 				'default': 'default',
 				agentsWindow: { default: 'default', readOnly: true },
+				layoutOverridable: true
 			},
 			'workbench.editor.alwaysShowEditorActions': {
 				'type': 'boolean',
@@ -92,6 +96,14 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'type': 'boolean',
 				'markdownDescription': localize({ comment: ['{0}, {1} will be a setting name rendered as a link'], key: 'wrapTabs' }, "Controls whether tabs should be wrapped over multiple lines when exceeding available space or whether a scrollbar should appear instead. This value is ignored when {0} is not set to '{1}'.", '`#workbench.editor.showTabs#`', '`multiple`'),
 				'default': false
+			},
+			[NEW_TAB_BUTTON_SETTING]: {
+				'type': 'boolean',
+				tags: ['experimental', 'onExp'],
+				'markdownDescription': localize('newTabButton', "Controls whether the editor tab bar shows a button to open a new tab, such as a new untitled file or a chat."),
+				'default': false,
+				// The treatment keeps the name of the setting before its rename, so that existing assignments still apply
+				experiment: { mode: 'auto', name: 'config.workbench.editor.experimental.newTabButton' }
 			},
 			'workbench.editor.scrollToSwitchTabs': {
 				'type': 'boolean',
@@ -170,6 +182,20 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'default': 'text',
 				'markdownDescription': localize("workbench.editor.empty.hint", "Controls if the empty editor text hint should be visible in the editor.")
 			},
+			'workbench.editor.experimental.emptyEditorHintActions': {
+				'type': 'boolean',
+				'default': true,
+				'tags': ['experimental', 'onExp'],
+				'experiment': { mode: 'auto' },
+				'markdownDescription': localize("workbench.editor.experimental.emptyEditorHintActions", "Controls whether the empty editor hint of new untitled files shows a list of actions instead of a single line. Only applies when `#workbench.editor.empty.hint#` is `text`.")
+			},
+			'workbench.editor.experimental.emptyEditorHintOpenInMarkdownEditor': {
+				'type': 'boolean',
+				'default': false,
+				'tags': ['experimental', 'onExp'],
+				'experiment': { mode: 'auto' },
+				'markdownDescription': localize("workbench.editor.experimental.emptyEditorHintOpenInMarkdownEditor", "Controls whether the single line empty editor hint of new untitled files also offers to open the file in the Markdown Editor. Only applies when `#workbench.editor.empty.hint#` is `text`. The list of actions of `#workbench.editor.experimental.emptyEditorHintActions#` takes precedence.")
+			},
 			'workbench.editor.languageDetection': {
 				type: 'boolean',
 				default: true,
@@ -233,7 +259,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'enum': ['fit', 'shrink', 'fixed'],
 				'default': 'fit',
 				'enumDescriptions': [
-					localize('workbench.editor.tabSizing.fit', "Always keep tabs large enough to show the full editor label."),
+					localize('workbench.editor.tabSizing.fit', "Size tabs to fit their editor labels, up to a maximum width of 400 pixels."),
 					localize('workbench.editor.tabSizing.shrink', "Allow tabs to get smaller when the available space is not enough to show all tabs at once."),
 					localize('workbench.editor.tabSizing.fixed', "Make all tabs the same size, while allowing them to get smaller when the available space is not enough to show all tabs at once.")
 				],
@@ -266,6 +292,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				],
 				'default': ModernUIDensity.Default,
 				'markdownDescription': localize({ key: 'windowDensityLayout', comment: ['{0} is a placeholder for a setting identifier.'] }, "Controls the spacing density of the workbench layout. Applies in the Agents window and when {0} is enabled in the editor window.", '`#workbench.experimental.modernUI#`'),
+				layoutOverridable: true
 			},
 			'workbench.editor.pinnedTabSizing': {
 				'type': 'string',
@@ -316,7 +343,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 			'workbench.editor.dragToOpenWindow': {
 				'type': 'boolean',
 				'default': true,
-				'markdownDescription': localize('dragToOpenWindow', "Controls if editors can be dragged out of the window to open them in a new window. Press and hold the `Alt` key while dragging to toggle this dynamically.")
+				'markdownDescription': localize('dragToOpenWindowModifier', "Controls if editors can be dragged out of the window to open them in a new window. Press and hold the `{0}` key while dragging to toggle this dynamically.", isMacintosh ? 'Option' : 'Alt')
 			},
 			'workbench.editor.focusRecentEditorAfterClose': {
 				'type': 'boolean',
@@ -335,7 +362,9 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 			},
 			'workbench.editor.enablePreviewFromQuickOpen': {
 				'type': 'boolean',
-				'markdownDescription': localize({ comment: ['{0}, {1} will be a setting name rendered as a link'], key: 'enablePreviewFromQuickOpen' }, "Controls whether editors opened from Quick Open show as preview editors. Preview editors do not stay open, and are reused until explicitly set to be kept open (via double-click or editing). When enabled, hold Ctrl before selection to open an editor as a non-preview. This value is ignored when {0} is not set to {1}.", '`#workbench.editor.showTabs#`', '`multiple`'),
+				'markdownDescription': isMacintosh ?
+					localize({ comment: ['{0}, {1} will be a setting name rendered as a link'], key: 'enablePreviewFromQuickOpenMac' }, "Controls whether editors opened from Quick Open show as preview editors. Preview editors do not stay open, and are reused until explicitly set to be kept open (via double-click or editing). When enabled, hold Cmd before selection to open an editor as a non-preview. This value is ignored when {0} is not set to {1}.", '`#workbench.editor.showTabs#`', '`multiple`') :
+					localize({ comment: ['{0}, {1} will be a setting name rendered as a link'], key: 'enablePreviewFromQuickOpen' }, "Controls whether editors opened from Quick Open show as preview editors. Preview editors do not stay open, and are reused until explicitly set to be kept open (via double-click or editing). When enabled, hold Ctrl before selection to open an editor as a non-preview. This value is ignored when {0} is not set to {1}.", '`#workbench.editor.showTabs#`', '`multiple`'),
 				'default': false
 			},
 			'workbench.editor.enablePreviewFromCodeNavigation': {
@@ -375,7 +404,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'type': 'string',
 				'enum': ['off', 'some', 'all'],
 				'enumDescriptions': [
-					localize('useModal.off', "Editors never open in a modal overlay."),
+					localize('useModal.off', "Editors only open in a modal overlay when they cannot open anywhere else."),
 					localize('useModal.some', "Certain editors such as Settings and Keyboard Shortcuts may open in a centered modal overlay."),
 					localize('useModal.all', "All editors open in a centered modal overlay."),
 				],
@@ -384,6 +413,11 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				experiment: {
 					mode: 'startup'
 				}
+			},
+			'workbench.editor.openLinksInModalOnMiddleClick': {
+				'type': 'boolean',
+				'description': localize('openLinksInModalOnMiddleClick', "Controls whether middle-clicking a link in chat or the Markdown editor opens the target in a modal editor overlay."),
+				'default': false
 			},
 			'workbench.editor.swipeToNavigate': {
 				'type': 'boolean',
@@ -588,6 +622,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'default': 'left',
 				'description': localize('sideBarLocation', "Controls the location of the primary side bar and activity bar. They can either show on the left or right of the workbench. The secondary side bar will show on the opposite side of the workbench."),
 				agentsWindow: { default: 'left', readOnly: true },
+				layoutOverridable: true
 			},
 			'workbench.panel.showLabels': {
 				'type': 'boolean',
@@ -645,6 +680,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'default': true,
 				'description': localize('statusBarVisibility', "Controls the visibility of the status bar at the bottom of the workbench."),
 				agentsWindow: { default: false, readOnly: true },
+				layoutOverridable: true
 			},
 			[NotificationsSettings.NOTIFICATIONS_POSITION]: {
 				'type': 'string',
@@ -683,11 +719,12 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 					localize('workbench.activityBar.location.hide', "Hide the Activity Bar in the Primary and Secondary Side Bars.")
 				],
 				agentsWindow: { default: 'default', readOnly: true },
+				layoutOverridable: true
 			},
 			[LayoutSettings.ACTIVITY_BAR_AUTO_HIDE]: {
 				'type': 'boolean',
 				'default': false,
-				'markdownDescription': localize({ comment: ['This is the description for a setting'], key: 'activityBarAutoHide' }, "Controls whether the Activity Bar is automatically hidden when there is only one view container to show. This applies to the Primary and Secondary Side Bars when {0} is set to {1} or {2}.", '`#workbench.activityBar.location#`', '`top`', '`bottom`'),
+				'markdownDescription': localize({ comment: ['This is the description for a setting'], key: 'activityBarAutoHide' }, "Controls whether the Activity Bar is automatically hidden when there is only one view container to show. This applies to the Primary Side Bar when {0} is set to {1} or {2}, and to the Secondary Side Bar regardless of {0}.", '`#workbench.activityBar.location#`', '`top`', '`bottom`'),
 				agentsWindow: { default: false, readOnly: true },
 			},
 			[LayoutSettings.ACTIVITY_BAR_COMPACT]: {
@@ -826,6 +863,13 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'description': localize('tips.enabled', "When enabled, will show the watermark tips when no editor is open."),
 				agentsWindow: { default: false },
 			},
+			[AppearanceCustomizationSettings.ENABLED]: {
+				type: 'boolean',
+				default: false,
+				tags: ['experimental'],
+				experiment: { mode: 'auto' },
+				description: localize('appearanceCustomization.enabled', "Controls whether session groups and terminals use combined color and icon customization controls, in place of their separate color and icon pickers."),
+			},
 			[LayoutSettings.SHADOWS]: {
 				'type': 'boolean',
 				'default': true,
@@ -888,6 +932,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 		localize('folderPath', "`${folderPath}`: file path of the workspace folder the file is contained in (e.g. /Users/Development/myFolder)."),
 		localize('rootName', "`${rootName}`: name of the workspace with optional remote name and workspace indicator if applicable (e.g. myFolder, myRemoteFolder [SSH] or myWorkspace (Workspace))."),
 		localize('rootNameShort', "`${rootNameShort}`: shortened name of the workspace without suffixes (e.g. myFolder, myRemoteFolder or myWorkspace)."),
+		localize('folderLocation', "`${folderLocation}`: the label of the alternate location the workspace folder is currently at (e.g. my-location). Empty while the folder is at its primary location."),
 		localize('rootPath', "`${rootPath}`: file path of the opened workspace or folder (e.g. /Users/Development/myWorkspace)."),
 		localize('profileName', "`${profileName}`: name of the profile in which the workspace is opened (e.g. Data Science (Profile)). Ignored if default profile is used."),
 		localize('appName', "`${appName}`: e.g. VS Code."),
@@ -1032,20 +1077,30 @@ if (isNative) {
 		.registerConfigurationMigrations([
 			['workbench.experimental.modernUIFrostedGlass', LayoutSettings.MODERN_UI_FROSTED_GLASS],
 			['workbench.experimental.modernUIFrostedGlassOpacity', LayoutSettings.MODERN_UI_FROSTED_GLASS_OPACITY],
-		].map<ConfigurationMigration>(([key, newKey]) => ({
-			key,
-			includeApplication: true,
-			migrateFn: (value: unknown, valueAccessor) => {
-				const result: ConfigurationKeyValuePairs = [];
-				if (value !== undefined) {
-					result.push([key, { value: undefined }]);
-					if (valueAccessor(newKey) === undefined) {
-						result.push([newKey, { value }]);
-					}
+		].map(([key, newKey]) => renameSettingMigration(key, newKey)));
+}
+
+Registry.as<IConfigurationMigrationRegistry>(Extensions.ConfigurationMigration)
+	.registerConfigurationMigrations([renameSettingMigration('workbench.editor.experimental.newTabButton', NEW_TAB_BUTTON_SETTING)]);
+
+/**
+ * Moves the value of a renamed setting to its new key, unless the new key already has a value.
+ */
+function renameSettingMigration(key: string, newKey: string): ConfigurationMigration {
+	return {
+		key,
+		includeApplication: true,
+		migrateFn: (value: unknown, valueAccessor) => {
+			const result: ConfigurationKeyValuePairs = [];
+			if (value !== undefined) {
+				result.push([key, { value: undefined }]);
+				if (valueAccessor(newKey) === undefined) {
+					result.push([newKey, { value }]);
 				}
-				return result;
 			}
-		})));
+			return result;
+		}
+	};
 }
 
 Registry.as<IConfigurationMigrationRegistry>(Extensions.ConfigurationMigration)

@@ -1,0 +1,80 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Full-screen image viewer, paged with a native horizontal swipe. */
+
+.mobile-image-viewer-track {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	overflow-x: auto;
+	overflow-y: hidden;
+	scroll-snap-type: x mandatory;
+	overscroll-behavior-x: contain;
+	scrollbar-width: none;
+	touch-action: pan-x;
+}
+
+.mobile-image-viewer-track::-webkit-scrollbar {
+	display: none;
+}
+
+.mobile-image-viewer-track.video-arrow-key {
+	overflow-x: hidden;
+}
+
+.mobile-image-viewer-slide {
+	flex: 0 0 100%;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--vscode-spacing-size80);
+	box-sizing: border-box;
+	scroll-snap-align: center;
+	scroll-snap-stop: always;
+}
+
+.mobile-image-viewer-slide img,
+.mobile-image-viewer-slide video {
+	max-width: 100%;
+	max-height: 100%;
+	object-fit: contain;
+}
+
+.mobile-image-viewer-slide.loading img,
+.mobile-image-viewer-slide.loading video {
+	visibility: hidden;
+}
+
+.mobile-image-viewer-error {
+	padding: var(--vscode-spacing-size160);
+	text-align: center;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+	overflow-wrap: anywhere;
+}
+
+.mobile-image-viewer-caption {
+	flex-shrink: 0;
+	max-height: 30%;
+	overflow-y: auto;
+	padding: var(--vscode-spacing-size120) var(--vscode-spacing-size160);
+	padding-bottom: max(var(--vscode-spacing-size120), env(safe-area-inset-bottom));
+	border-top: 1px solid var(--vscode-panel-border, var(--vscode-editorWidget-border, transparent));
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+	overflow-wrap: anywhere;
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.mobile-image-viewer.no-caption .mobile-image-viewer-caption {
+	display: none;
+}
+
+.mobile-image-viewer.no-caption .mobile-image-viewer-track {
+	padding-bottom: env(safe-area-inset-bottom);
+}

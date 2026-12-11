@@ -7,6 +7,8 @@ import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ISerializedSingleFolderWorkspaceIdentifier, ISerializedWorkspaceIdentifier, reviveIdentifier, hasWorkspaceFileExtension, isWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, IEmptyWorkspaceIdentifier, toWorkspaceIdentifier, isEmptyWorkspaceIdentifier } from '../../../workspace/common/workspace.js';
+import { isStoredWorkspaceFolder } from '../../common/workspaces.js';
+import { testIWorkspace } from '../../../workspace/test/common/testWorkspace.js';
 
 suite('Workspaces', () => {
 
@@ -31,21 +33,43 @@ suite('Workspaces', () => {
 	});
 
 	test('toWorkspaceIdentifier', () => {
-		let identifier = toWorkspaceIdentifier({ id: 'id', folders: [] });
+		let identifier = toWorkspaceIdentifier(testIWorkspace({ id: 'id', folders: [] }));
 		assert.ok(identifier);
 		assert.ok(isEmptyWorkspaceIdentifier(identifier));
 		assert.ok(!isWorkspaceIdentifier(identifier));
 		assert.ok(!isWorkspaceIdentifier(identifier));
 
-		identifier = toWorkspaceIdentifier({ id: 'id', folders: [{ index: 0, name: 'test', toResource: () => URI.file('test'), uri: URI.file('test') }] });
+		identifier = toWorkspaceIdentifier(testIWorkspace({ id: 'id', folders: [{ index: 0, name: 'test', toResource: () => URI.file('test'), uri: URI.file('test') }] }));
 		assert.ok(identifier);
 		assert.ok(isSingleFolderWorkspaceIdentifier(identifier));
 		assert.ok(!isWorkspaceIdentifier(identifier));
 
-		identifier = toWorkspaceIdentifier({ id: 'id', configuration: URI.file('test.code-workspace'), folders: [] });
+		identifier = toWorkspaceIdentifier(testIWorkspace({ id: 'id', configuration: URI.file('test.code-workspace'), folders: [] }));
 		assert.ok(identifier);
 		assert.ok(!isSingleFolderWorkspaceIdentifier(identifier));
 		assert.ok(isWorkspaceIdentifier(identifier));
+	});
+
+	test('isStoredWorkspaceFolder requires optional name to be a string', () => {
+		const cases = [
+			{ path: 'a' },
+			{ path: 'a', name: '' },
+			{ path: 'a', name: 'A' },
+			{ path: 'a', name: false },
+			{ path: 'a', name: 0 },
+			{ path: 'a', name: null },
+			{ path: 'a', name: 42 },
+			{ uri: 'file:///a' },
+			{ uri: 'file:///a', name: 'A' },
+			{ uri: 'file:///a', name: false },
+			{ uri: 'file:///a', name: 0 },
+			{ uri: 'file:///a', name: null },
+		];
+
+		assert.deepStrictEqual(
+			cases.map(entry => isStoredWorkspaceFolder(entry)),
+			[true, true, true, false, false, false, false, true, true, false, false, false],
+		);
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();

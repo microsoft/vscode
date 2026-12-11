@@ -47,6 +47,10 @@ export default class FileConfigurationManager extends Disposable {
 			// as well.
 			this.formatOptions.delete(textDocument.uri);
 		}, undefined, this._disposables);
+		// The tsserver buffer can also close while the document stays open, e.g. when its editor is hidden in the Agents window.
+		client.bufferSyncSupport.onDelete(resource => {
+			this.formatOptions.delete(resource);
+		}, undefined, this._disposables);
 	}
 
 	public async ensureConfigurationForDocument(

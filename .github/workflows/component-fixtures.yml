@@ -9,12 +9,14 @@ on:
     branches:
       - main
       - 'release/*'
+  # Screenshots & Tests is a required check, which the merge queue of main waits for
+  merge_group:
+    types:
+      - checks_requested
+    branches:
+      - main
 
-permissions:
-  contents: read
-  statuses: write
-  pull-requests: write
-  id-token: write
+permissions: {}
 
 concurrency:
   group: component-fixtures-${{ github.event.pull_request.number || github.sha }}
@@ -23,14 +25,81 @@ concurrency:
 jobs:
   playwright:
     name: Playwright Fixture Tests
-    runs-on: vscode-large-runners-ubuntu-8-core
+    permissions:
+      contents: read
+      # Finds and downloads the workspace image (see .github/workflows/workspace_image/README.md)
+      actions: read
+    # The merge queue and the pull requests to release branches run on dedicated runners, like pr.yml (see the comment at the top of its jobs)
+    runs-on: &runner ${{ (github.event_name == 'merge_group' || startsWith(github.base_ref, 'release/')) && 'vscode-large-runners-ubuntu-8-core-merge-queue' || 'vscode-large-runners-ubuntu-8-core' }}
     steps:
+      # The jobs start from a workspace image of main, like the test jobs of pr.yml (see
+      # .github/workflows/workspace_image/README.md): its dependencies are installed, and its .git
+      # holds the commit it was built at, so the checkout writes and the install steps install only
+      # what changed since. Its scripts run before the checkout, so they come from the API, at the
+      # commit that the job tests, as in pr-workspace-images.yml. Without an image, or on any error,
+      # the install steps install everything, without the pnpm store cache. Screenshots reuses these
+      # steps.
+      - &image-scripts
+        name: Download the workspace image scripts
+        id: image-scripts
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/workspace-image"
+          mkdir -p "$dir"
+          echo '{ "type": "module" }' > "$dir/package.json"
+          # The scripts keep their folders below workspace_image, such as win32/vhd.ps1
+          files=(.nvmrc .github/workflows/workspace_image/{image.ts,win32/vhd.ps1,win32/Vhd.cs})
+          args=()
+          for file in "${files[@]}"; do
+            args+=(-o "$dir/${file#.github/workflows/workspace_image/}" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA")
+          done
+          curl -fsSL --fail-early --retry 3 --connect-timeout 10 --max-time 30 --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
+          for file in "${files[@]}"; do
+            [ -s "$dir/${file#.github/workflows/workspace_image/}" ]
+          done
+          echo "node-version=$(tr -d '[:space:]' < "$dir/.nvmrc")" >> "$GITHUB_OUTPUT"
+
+      - &image-node
+        name: Setup Node.js
+        if: steps.image-scripts.outcome == 'success'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.image-scripts.outputs.node-version }}
+
+      # An ext4 volume, which a loop device mounts at the parent of the workspace. image.ts gives up
+      # before the timeout of the step, and then unmounts the image, so that the job sets up as
+      # without an image. Pull requests and pushes use the images of their base branch or branch:
+      # pr-workspace-images.yml builds those of main, and pr-workspace-images-release.yml those of
+      # release branches.
+      - &image-restore
+        name: Restore the workspace image
+        id: image
+        if: steps.image-scripts.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        working-directory: ${{ runner.temp }}
+        run: node "$RUNNER_TEMP/workspace-image/image.ts" restore --name workspace-image-linux-x64.img --branch "$WORKSPACE_IMAGE_BRANCH" --timeout-seconds 240
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The merge queue, whose temporary branches have no images, uses the images of main
+          WORKSPACE_IMAGE_BRANCH: ${{ github.base_ref || github.event_name == 'merge_group' && 'main' || github.ref_name }}
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
+          # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
+          clean: ${{ steps.image.outputs.used != 'true' }}
 
-      - name: Setup Node.js
+      - &node-without-image
+        name: Setup Node.js
+        if: steps.image-scripts.outcome != 'success'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
@@ -38,26 +107,19 @@ jobs:
       - name: Setup pnpm
         uses: ./.github/actions/setup-pnpm
 
-      - name: Restore node_modules cache
-        id: cache-node-modules
-        uses: ./.github/actions/restore-node-modules
-        with:
-          key-prefix: node_modules-component-fixtures
-          key-args: "compile $(node -p process.arch)"
-
-      # Only the dependencies of the root project, without the root install scripts that install
-      # every other install root.
+      # Only the dependencies of the root project and the Playwright fixture tests, without the
+      # root install scripts that install every other install root.
       - name: Install dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: pnpm install --frozen-lockfile --ignore-scripts --filter .
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter . --filter ./test/componentFixtures/playwright
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # build/rspack is a member of the build workspace. pnpm also installs the build project's own
+      # dependencies, so skip their install scripts (native modules): rspack doesn't need them.
       - name: Install rspack dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter .
         working-directory: build/rspack
 
       - name: Copy codicons
@@ -69,17 +131,14 @@ jobs:
         env:
           COMPONENT_EXPLORER_STATIC_BUILD: 1
 
-      - name: Install Playwright test dependencies
-        run: pnpm install --frozen-lockfile
-        working-directory: test/componentFixtures/playwright
-
-      # Pushes to main save this cache, so pull requests don't download the browsers.
+      # Pushes to main save this cache, so pull requests don't download the browsers. Also with a
+      # workspace image, whose browsers are only Chromium's headless shell: the action points
+      # PLAYWRIGHT_BROWSERS_PATH at the cached browsers in the workspace instead.
       - name: Restore Playwright browsers
         uses: ./.github/actions/restore-playwright
         with:
           browsers: chromium
-          pnpm-lock: test/componentFixtures/playwright/pnpm-lock.yaml
-          save-cache: ${{ github.event_name != 'pull_request' }}
+          save-cache: ${{ github.event_name == 'push' }}
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install chromium
@@ -98,8 +157,15 @@ jobs:
 
   screenshots:
     name: Screenshots
-    runs-on: vscode-large-runners-ubuntu-8-core
+    permissions:
+      contents: read
+      actions: read
+    runs-on: *runner
     steps:
+      - *image-scripts
+      - *image-node
+      - *image-restore
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,46 +173,28 @@ jobs:
           # when the target branch has advanced since the PR was opened. Full
           # clone would be wasteful for this large repo, so cap at 150.
           fetch-depth: 150
+          persist-credentials: false
+          # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
+          clean: ${{ steps.image.outputs.used != 'true' }}
 
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
+      - *node-without-image
 
       - name: Setup pnpm
         uses: ./.github/actions/setup-pnpm
 
-      - name: Restore node_modules cache
-        id: cache-node-modules
-        uses: ./.github/actions/restore-node-modules
-        with:
-          key-prefix: node_modules-component-fixtures
-          key-args: "compile $(node -p process.arch)"
-
-      # Only the dependencies of the root project, without the root install scripts that install
-      # every other install root.
+      # Only the dependencies of the root project and the Playwright fixture tests, without the
+      # root install scripts that install every other install root.
       - name: Install dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: pnpm install --frozen-lockfile --ignore-scripts --filter .
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter . --filter ./test/componentFixtures/playwright
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Also installs build/rspack, a member of the build workspace.
       - name: Install build dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile
         working-directory: build
-
-      - name: Install rspack dependencies
-        if: steps.cache-node-modules.outputs.cache-hit != 'true'
-        run: pnpm install --frozen-lockfile
-        working-directory: build/rspack
-
-      - name: Save node_modules cache
-        # Only seed the cache on branch pushes — PR-scoped caches are not shared with other refs.
-        if: github.event_name != 'pull_request' && steps.cache-node-modules.outputs.cache-hit != 'true'
-        uses: ./.github/actions/save-node-modules
 
       - name: Copy codicons
         run: cp node_modules/@vscode/codicons/dist/codicon.ttf src/vs/base/browser/ui/codicons/codicon/codicon.ttf
@@ -163,12 +211,13 @@ jobs:
           name: component-explorer
           path: .build/rspack-serve-out/
 
-      # Pushes to main save this cache, so pull requests don't download the browsers.
+      # Pushes to main save this cache, so pull requests don't download the browsers. Also with a
+      # workspace image (see Playwright Fixture Tests).
       - name: Restore Playwright browsers
         uses: ./.github/actions/restore-playwright
         with:
           browsers: chromium
-          save-cache: ${{ github.event_name != 'pull_request' }}
+          save-cache: ${{ github.event_name == 'push' }}
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install chromium
@@ -249,7 +298,12 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           EVENT_SHA: ${{ github.sha }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "${{ github.event_name }}" = "merge_group" ]; then
+            # The diff is feedback for pull requests, which showed it before they entered the queue. The
+            # parent of a merge group can be the merge group ahead of it, which has no screenshots on the service.
+            echo "Merge group: skipping screenshot comparison."
+            exit 0
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
             # For PRs, diff against the merge-base with the target branch.
             TARGET_REF="origin/$BASE_REF"
             git fetch --no-tags --depth=150 origin "$BASE_REF"
@@ -263,40 +317,6 @@ jobs:
           fi
           echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
           echo "Using base SHA: $BASE_SHA (base for $EVENT_SHA)"
-
-      - name: Get OIDC token (non-fork only)
-        id: oidc
-        if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-        run: |
-          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hediet-screenshots.azurewebsites.net" \
-            | jq -r .value)
-          echo "::add-mask::$TOKEN"
-          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
-
-      - name: Upload screenshots to service
-        if: steps.oidc.outputs.token
-        run: |
-          cd test/componentFixtures/.screenshots/current
-          zip -qr "$GITHUB_WORKSPACE/screenshots.zip" .
-          set +e
-          STATUS=$(curl -sS -o /tmp/screenshot-upload.out -w '%{http_code}' \
-            -X POST "https://hediet-screenshots.azurewebsites.net/upload" \
-            -H "Content-Type: application/zip" \
-            -H "Authorization: Bearer $SCREENSHOT_SERVICE_TOKEN" \
-            --data-binary @"$GITHUB_WORKSPACE/screenshots.zip")
-          CURL_EXIT=$?
-          set -e
-          if [ "$CURL_EXIT" -ne 0 ]; then
-            echo "::warning::Screenshot service unreachable (curl exit $CURL_EXIT) -- skipping upload."
-          elif [ "${STATUS:0:1}" != "2" ]; then
-            echo "::warning::Screenshot service returned HTTP $STATUS -- skipping upload."
-            cat /tmp/screenshot-upload.out || true
-          else
-            echo "Uploaded screenshots (HTTP $STATUS)."
-          fi
-        env:
-          SCREENSHOT_SERVICE_TOKEN: ${{ steps.oidc.outputs.token }}
 
       - name: Fetch base commit manifest
         id: base_manifest
@@ -344,9 +364,9 @@ jobs:
 
       - name: Build comment body
         id: comment_body
-        if: always() && (steps.diff.outputs.has_changes == 'true' || steps.blocks-ci.outputs.match == 'false')
-        # Single source of truth for the markdown body shared by the job
-        # summary (the only surface fork PRs see) and the non-fork PR comment.
+        if: always()
+        # Single source of truth for the markdown body shared by the job summary
+        # (the only surface fork PRs see) and the trusted publication workflow.
         # Fixture rendering errors are already part of the screenshot diff via the
         # "Errored" section emitted by screenshotDiffReport.ts, so reporting
         # errors is not tied to blocks-ci here.
@@ -379,74 +399,20 @@ jobs:
         if: always() && steps.comment_body.outputs.path
         run: cat "${{ steps.comment_body.outputs.path }}" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Post PR comment (non-fork PR only)
-        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - name: Prepare publication metadata
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/screenshot-publication"
+          cp /tmp/comment-body.md "$RUNNER_TEMP/screenshot-publication/comment-body.md"
+          printf '%s' "${{ github.sha }}" > "$RUNNER_TEMP/screenshot-publication/tested-sha.txt"
+
+      - name: Upload publication metadata
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          script: |
-            const fs = require('fs');
-            const { pathToFileURL } = require('url');
-            const { COMMENT_MARKER: marker, formatScreenshotComment } = await import(
-              pathToFileURL(`${process.env.GITHUB_WORKSPACE}/build/lib/screenshotComment.ts`).href
-            );
-            const bodyPath = process.env.COMMENT_BODY_PATH;
-            let body = bodyPath && fs.existsSync(bodyPath)
-              ? fs.readFileSync(bodyPath, 'utf8').replace(/\s+$/, '')
-              : '';
-
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              per_page: 100,
-            });
-            const existing = comments.find(c => c.body?.startsWith(marker));
-
-            if (!body) {
-              // No changes to report — update existing comment if present, otherwise do nothing
-              if (existing) {
-                const baseSha = (process.env.BASE_SHA || '').slice(0, 8);
-                const currentSha = (process.env.CURRENT_SHA || '').slice(0, 8);
-                let noChangesBody = '~No screenshot changes.~';
-                if (baseSha && currentSha) {
-                  noChangesBody = `**Base:** \`${baseSha}\` **Current:** \`${currentSha}\`\n\n` + noChangesBody;
-                }
-                await github.rest.issues.updateComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  comment_id: existing.id,
-                  body: marker + '\n' + noChangesBody,
-                });
-              }
-              return;
-            }
-
-            body = formatScreenshotComment(body, {
-              runUrl: process.env.WORKFLOW_RUN_URL,
-              baseSha: process.env.BASE_SHA,
-              currentSha: process.env.CURRENT_SHA,
-            });
-
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: existing.id,
-                body,
-              });
-            } else {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.issue.number,
-                body,
-              });
-            }
-        env:
-          COMMENT_BODY_PATH: ${{ steps.comment_body.outputs.path }}
-          WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          BASE_SHA: ${{ steps.base.outputs.base_sha }}
-          CURRENT_SHA: ${{ github.sha }}
+          name: screenshot-publication
+          path: ${{ runner.temp }}/screenshot-publication/
+          retention-days: 1
 
       - name: Fail if blocks-ci hashes changed
         if: steps.blocks-ci.outputs.match == 'false'
@@ -496,13 +462,65 @@ jobs:
       #     {"state":"$STATE","target_url":"$DETAILS_URL","description":"$TITLE","context":"Component Screenshots"}
       #     EOF
 
+  publish-screenshots:
+    name: Publish Screenshots
+    if: always() && github.event_name == 'push'
+    needs:
+      - screenshots
+    permissions:
+      actions: read
+      id-token: write
+    runs-on: *runner
+    steps:
+      - name: Download screenshots
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screenshots
+          path: screenshots
+
+      - name: Get OIDC token
+        id: oidc
+        if: steps.download.outcome == 'success'
+        run: |
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hediet-screenshots.azurewebsites.net" \
+            | jq -r .value)
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Upload screenshots to service
+        if: steps.oidc.outputs.token
+        run: |
+          cd screenshots
+          zip -qr "$RUNNER_TEMP/screenshots.zip" .
+          set +e
+          STATUS=$(curl -sS -o /tmp/screenshot-upload.out -w '%{http_code}' \
+            -X POST "https://hediet-screenshots.azurewebsites.net/upload" \
+            -H "Content-Type: application/zip" \
+            -H "Authorization: Bearer $SCREENSHOT_SERVICE_TOKEN" \
+            --data-binary @"$RUNNER_TEMP/screenshots.zip")
+          CURL_EXIT=$?
+          set -e
+          if [ "$CURL_EXIT" -ne 0 ]; then
+            echo "::warning::Screenshot service unreachable (curl exit $CURL_EXIT) -- skipping upload."
+          elif [ "${STATUS:0:1}" != "2" ]; then
+            echo "::warning::Screenshot service returned HTTP $STATUS -- skipping upload."
+            cat /tmp/screenshot-upload.out || true
+          else
+            echo "Uploaded screenshots (HTTP $STATUS)."
+          fi
+        env:
+          SCREENSHOT_SERVICE_TOKEN: ${{ steps.oidc.outputs.token }}
+
   component-fixtures:
     name: Screenshots & Tests
     if: ${{ always() }}
     needs:
       - playwright
       - screenshots
-    runs-on: vscode-large-runners-ubuntu-8-core
+    runs-on: *runner
     steps:
       - name: Verify fixture test results
         run: |

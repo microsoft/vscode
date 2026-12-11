@@ -15,8 +15,8 @@ import { runWithFakedTimers } from '../../../../../base/test/common/virtualSched
 import { AGENTS_WINDOW_LAST_SESSION_CREATED_STORAGE_KEY } from '../../../../../platform/chat/common/agentsWindowInvitation.js';
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { SessionsWindowUsageService } from '../../../../services/sessions/browser/sessionsWindowUsageService.js';
-import { IChat, IGitHubInfo, IGitHubPullRequestRef, ISession, ISessionArtifact, ISessionChangesSummary, ISessionFileChange, ISessionFolder, ISessionWorkspace, SessionArtifactKind, SessionStatus } from '../../../../services/sessions/common/session.js';
-import { computePullRequestIcon, GitHubPullRequestState } from '../../../github/common/types.js';
+import { IChat, IGitHubInfo, IGitHubPullRequestRef, ISession, ISessionArtifact, ISessionChangesSummary, ISessionFileChange, ISessionFolder, ISessionWorkspace, SessionArtifactKind, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { computePullRequestIcon, GitHubPullRequestState } from '../../../../../workbench/contrib/sessions/common/github/types.js';
 import { MAX_TRACKED_SESSIONS, MAX_TYPED_FILES_PER_SESSION, SESSIONS_KEY, SessionsLifecycleTracker } from '../../browser/sessionsLifecycleTracker.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 
@@ -499,6 +499,35 @@ suite('SessionsLifecycleTracker', () => {
 			folderCount: 3,
 			gitFolderCount: 1,
 			nonGitFolderCount: 2,
+		});
+	});
+
+	test('summary says what the session worked in as last observed, and unknown for a session tracked before that was recorded', () => {
+		const quickChat = createSession('quickChat');
+		tracker.recordNewChatRequestSent(quickChat);
+		// The session's workspace and its file resolve after tracking started
+		const workspace = observableValue<ISessionWorkspace | undefined>('workspace', undefined);
+		const inWorkspace = { ...createSession('inWorkspace'), workspace };
+		tracker.recordNewChatRequestSent(inWorkspace);
+		const app = URI.parse('file:///repo/app');
+		const docs = URI.parse('file:///repo/docs');
+		workspace.set({ ...createWorkspace(app, [createFolder(app), createFolder(docs)]), workspaceConfig: { uri: URI.parse('file:///repo/app.code-workspace'), name: 'app', folders: [app, docs] } }, undefined);
+		const earlier = createSession('earlier');
+		tracker.bumpCounter(earlier, 'commit');
+		// Rewrite the stored row the way an earlier build wrote it.
+		const stored = JSON.parse(storage.get(SESSIONS_KEY, StorageScope.APPLICATION)!);
+		delete stored[earlier.sessionId].workspaceKind;
+		storage.store(SESSIONS_KEY, JSON.stringify(stored), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const reloaded = createTracker();
+
+		assert.deepStrictEqual({
+			quickChat: reloaded.finalize(quickChat.sessionId, 'archived', quickChat)?.workspaceKind,
+			inWorkspace: reloaded.finalize(inWorkspace.sessionId, 'archived', inWorkspace)?.workspaceKind,
+			earlier: reloaded.finalize(earlier.sessionId, 'archived', earlier)?.workspaceKind,
+		}, {
+			quickChat: 'none',
+			inWorkspace: 'workspaceFile',
+			earlier: 'unknown',
 		});
 	});
 

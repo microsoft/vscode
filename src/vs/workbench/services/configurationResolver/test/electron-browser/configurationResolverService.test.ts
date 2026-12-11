@@ -20,7 +20,7 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { IConfigurationOverrides, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IExtensionDescription } from '../../../../../platform/extensions/common/extensions.js';
-import { IFormatterChangeEvent, ILabelService, ResourceLabelFormatter, Verbosity } from '../../../../../platform/label/common/label.js';
+import { IFormatterChangeEvent, ILabelService, IWorkspaceLabelDecorator, ResourceLabelFormatter, Verbosity } from '../../../../../platform/label/common/label.js';
 import { IWorkspace, IWorkspaceFolder, IWorkspaceIdentifier, Workspace } from '../../../../../platform/workspace/common/workspace.js';
 import { testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { TestEditorService, TestQuickInputService } from '../../../../test/browser/workbenchTestServices.js';
@@ -767,6 +767,30 @@ suite('Configuration Resolver Service', () => {
 		});
 	});
 
+	test('pathListSeparator variable', async () => {
+		if (platform.isWindows) {
+			assert.strictEqual(await configurationResolverService!.resolveAsync(workspace, '${pathListSeparator}'), ';');
+		} else {
+			assert.strictEqual(await configurationResolverService!.resolveAsync(workspace, '${pathListSeparator}'), ':');
+		}
+	});
+
+	test('pathListSeparator alias (:)', async () => {
+		if (platform.isWindows) {
+			assert.strictEqual(await configurationResolverService!.resolveAsync(workspace, '${:}'), ';');
+		} else {
+			assert.strictEqual(await configurationResolverService!.resolveAsync(workspace, '${:}'), ':');
+		}
+	});
+
+	test('pathListSeparator in PATH-like string', async () => {
+		if (platform.isWindows) {
+			assert.strictEqual(await configurationResolverService!.resolveAsync(workspace, '/usr/bin${pathListSeparator}/usr/local/bin'), '/usr/bin;/usr/local/bin');
+		} else {
+			assert.strictEqual(await configurationResolverService!.resolveAsync(workspace, '/usr/bin${pathListSeparator}/usr/local/bin'), '/usr/bin:/usr/local/bin');
+		}
+	});
+
 	test('canceled input', async () => {
 		stub(quickInputService, 'input').resolves(undefined);
 
@@ -818,7 +842,13 @@ class MockLabelService implements ILabelService {
 	getUriBasenameLabel(resource: URI): string {
 		throw new Error('Method not implemented.');
 	}
-	getWorkspaceLabel(workspace: URI | IWorkspaceIdentifier | IWorkspace, options?: { verbose: Verbosity }): string {
+	getWorkspaceLabel(workspace: URI | IWorkspaceIdentifier | IWorkspace, options?: { verbose?: Verbosity; withLocation?: boolean }): string {
+		throw new Error('Method not implemented.');
+	}
+	getFolderLocationLabel(folder: URI): string | undefined {
+		throw new Error('Method not implemented.');
+	}
+	registerWorkspaceLabelDecorator(decorator: IWorkspaceLabelDecorator): IDisposable {
 		throw new Error('Method not implemented.');
 	}
 	getHostLabel(scheme: string, authority?: string): string {
@@ -1100,6 +1130,28 @@ suite('ConfigurationResolverExpression', () => {
 
 		assert.deepStrictEqual(expr.toObject(), {
 			'the-key': 'the-value'
+		});
+	});
+
+	test('inserts resolved values with `$` patterns literally', () => {
+		const expr = ConfigurationResolverExpression.parse({
+			'${env:KEY}': '--pid=${env:PID}',
+			selection: '${selectedText}',
+		});
+
+		for (const r of expr.unresolved()) {
+			if (r.arg === 'KEY') {
+				expr.resolve(r, 'a$&b');
+			} else if (r.arg === 'PID') {
+				expr.resolve(r, '$$');
+			} else {
+				expr.resolve(r, `echo $' $1`);
+			}
+		}
+
+		assert.deepStrictEqual(expr.toObject(), {
+			'a$&b': '--pid=$$',
+			selection: `echo $' $1`
 		});
 	});
 });

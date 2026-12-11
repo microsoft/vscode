@@ -38,6 +38,8 @@ import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser
 import { extensionDefaultIcon } from '../../../services/extensionManagement/common/extensionsIcons.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { GettingStartedInput } from './gettingStartedInput.js';
+import { resetAgentsWindowGraphicHidden } from '../../chat/browser/agentSessions/agentsWindowGraphic.js';
+import { resetWelcomeSignInCardHidden } from '../../chat/browser/agentSessions/welcomeSignInCard.js';
 
 export const HasMultipleNewFileEntries = new RawContextKey<boolean>('hasMultipleNewFileEntries', false);
 
@@ -60,6 +62,11 @@ export interface IWalkthrough {
 	next?: string;
 	when: ContextKeyExpression;
 	steps: IWalkthroughStep[];
+	/** Runs with the {@link commandArgs} instead of showing steps, for a walkthrough that is its own editor. It is new until it's first opened. */
+	command?: string;
+	commandArgs?: readonly unknown[];
+	/** Labels of the levels that a walkthrough with a {@link command} goes through, from first to last. */
+	levels?: readonly string[];
 	icon:
 	| { type: 'icon'; icon: ThemeIcon }
 	| { type: 'image'; path: string };
@@ -181,15 +188,25 @@ export class WalkthroughsService extends Disposable implements IWalkthroughsServ
 
 	private registerWalkthroughs() {
 
-		walkthroughs.forEach(async (category, index) => {
+		// The first walkthroughs rank highest. One that is its own editor ranks just above the next one, so it doesn't change the order of the others.
+		const orders = new Map<string, number>();
+		let order = 0;
+		for (const category of [...walkthroughs].reverse()) {
+			orders.set(category.id, category.content.type === 'command' ? order + 0.5 : ++order);
+		}
+
+		walkthroughs.forEach(async category => {
 
 			this._registerWalkthrough({
 				...category,
 				icon: { type: 'icon', icon: category.icon },
-				order: walkthroughs.length - index,
+				order: orders.get(category.id)!,
 				source: BUILT_IN_SOURCE,
 				when: ContextKeyExpr.deserialize(category.when) ?? ContextKeyExpr.true(),
-				steps:
+				command: category.content.type === 'command' ? category.content.command : undefined,
+				commandArgs: category.content.type === 'command' ? category.content.args : undefined,
+				levels: category.content.type === 'command' ? category.content.levels : undefined,
+				steps: category.content.type === 'command' ? [] :
 					category.content.steps.map((step, index) => {
 						return ({
 							...step,
@@ -282,8 +299,8 @@ export class WalkthroughsService extends Disposable implements IWalkthroughsServ
 	markWalkthroughOpened(id: string) {
 		const walkthrough = this.gettingStartedContributions.get(id);
 		const prior = this.metadata.get(id);
-		if (prior && walkthrough) {
-			this.metadata.set(id, { ...prior, manaullyOpened: true, stepIDs: walkthrough.steps.map(s => s.id) });
+		if (walkthrough && (prior || walkthrough.command)) {
+			this.metadata.set(id, { firstSeen: prior?.firstSeen ?? Date.now(), manaullyOpened: true, stepIDs: walkthrough.steps.map(s => s.id) });
 		}
 
 		this.storageService.store(walkthroughMetadataConfigurationKey, JSON.stringify([...this.metadata.entries()]), StorageScope.PROFILE, StorageTarget.USER);
@@ -437,8 +454,7 @@ export class WalkthroughsService extends Disposable implements IWalkthroughsServ
 		this.storageService.store(walkthroughMetadataConfigurationKey, JSON.stringify([...this.metadata.entries()]), StorageScope.PROFILE, StorageTarget.USER);
 
 		const hadLastFoucs = await this.hostService.hadLastFocus();
-		const startupEditor = this.configurationService.getValue<string>('workbench.startupEditor');
-		if (hadLastFoucs && sectionToOpen && this.configurationService.getValue<string>('workbench.welcomePage.walkthroughs.openOnInstall') && startupEditor !== 'agentSessionsWelcomePage') {
+		if (hadLastFoucs && sectionToOpen && this.configurationService.getValue<string>('workbench.welcomePage.walkthroughs.openOnInstall')) {
 			type GettingStartedAutoOpenClassification = {
 				owner: 'lramos15';
 				comment: 'When a walkthrough is opened upon extension installation';
@@ -498,7 +514,7 @@ export class WalkthroughsService extends Disposable implements IWalkthroughsServ
 					}
 				};
 			})
-			.filter(category => category.content.type !== 'steps' || category.content.steps.length)
+			.filter(category => category.command || category.content.type !== 'steps' || category.content.steps.length)
 			.filter(category => category.id !== 'NewWelcomeExperience')
 			.map(category => this.resolveWalkthrough(category));
 
@@ -533,7 +549,7 @@ export class WalkthroughsService extends Disposable implements IWalkthroughsServ
 			recencyBonus,
 			steps: stepsWithProgress,
 			newItems: !!hasNewSteps,
-			newEntry: !!(isNew && !hasOpened),
+			newEntry: category.command ? !hasOpened : !!(isNew && !hasOpened),
 		};
 	}
 
@@ -747,6 +763,8 @@ registerAction2(class extends Action2 {
 			JSON.stringify([]),
 			StorageScope.PROFILE,
 			StorageTarget.USER);
+		resetAgentsWindowGraphicHidden(storageService);
+		resetWelcomeSignInCardHidden(storageService);
 
 		storageService.store(
 			walkthroughMetadataConfigurationKey,

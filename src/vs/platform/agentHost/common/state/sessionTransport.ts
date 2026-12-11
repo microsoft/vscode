@@ -15,6 +15,7 @@ import { IDisposable } from '../../../../base/common/lifecycle.js';
 import type { AgentHostClientConnectionKind, AgentHostTransportKind } from '../agentHostTelemetry.js';
 import type { ProtocolMessage, AhpServerNotification, JsonRpcNotification, JsonRpcParseErrorResponse, JsonRpcResponse, JsonRpcRequest } from './sessionProtocol.js';
 import type { AuthenticateParams } from '../agent.js';
+import type { ConnectionCloseReason } from '../connectionDiagnostics.js';
 
 const receivedMessageSizes = new WeakMap<object, number>();
 
@@ -39,6 +40,8 @@ export function getProtocolMessageSize(message: object): number {
 export const enum AgentHostTransportFailureReason {
 	Unknown = 'unknown',
 	HostNotRunning = 'hostNotRunning',
+	AuthenticationFailed = 'authenticationFailed',
+	SSHAuthenticationFailed = 'sshAuthenticationFailed',
 }
 
 /** Signals that reconnecting the transport cannot recover the connection. */
@@ -54,11 +57,19 @@ export interface ITransportCloseDetails {
 	readonly wasClean?: boolean;
 }
 
+/** `authenticate` parameters a relay opened. */
+export interface IRelayAuthenticatedParams extends AuthenticateParams {
+	/** For a model source credential: the sealed registration digest, to check against the host's. */
+	readonly modelSourceRegistration?: string;
+}
+
 /**
  * A bidirectional transport for protocol messages. Implementations handle
  * serialization, framing, and connection management.
  */
 export interface IProtocolTransport extends IDisposable {
+	/** Source-owned cause available before onClose fires; absent on intentional disposal. */
+	readonly closeReason?: ConnectionCloseReason;
 	/** Bytes queued in the underlying transport, when available. */
 	readonly bufferedAmount?: number;
 	/** Trusted lane identity assigned by a relay server, never supplied by AHP. */
@@ -71,7 +82,7 @@ export interface IProtocolTransport extends IDisposable {
 	/** Captures the current credential lifetime for checks after awaited work. */
 	relayCaptureAuthorization?(): () => void;
 	readonly onDidRelayAuthenticationExpire?: Event<void>;
-	relayAuthenticate?(params: AuthenticateParams): Promise<AuthenticateParams>;
+	relayAuthenticate?(params: AuthenticateParams): Promise<IRelayAuthenticatedParams>;
 	/** Diagnostic metadata can arrive after onClose has already reported a transport failure. */
 	readonly onDidCloseDetails?: Event<ITransportCloseDetails>;
 	/** Physical transport accepted by the agent host. */

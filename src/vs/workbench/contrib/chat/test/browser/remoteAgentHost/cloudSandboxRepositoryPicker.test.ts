@@ -6,7 +6,8 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
-import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { IDefaultAccount } from '../../../../../../base/common/defaultAccount.js';
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { matchesFuzzy } from '../../../../../../base/common/filters.js';
@@ -14,6 +15,7 @@ import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import Severity from '../../../../../../base/common/severity.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IGitHubAccountClient } from '../../../../../../platform/github/common/account/account.js';
 import { ApiRequestOptions } from '../../../../../../platform/github/common/client/request.js';
 import { OrganizationSummary } from '../../../../../../platform/github/common/core/organizations.js';
@@ -73,6 +75,7 @@ class TestQuickPick extends mock<IQuickPick<IQuickPickItem>>() {
 
 suite('CloudSandboxRepositoryPicker', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const githubDefaultAccount = upcastPartial<IDefaultAccount>({ sessionId: 'github', authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false } });
 	let clock: sinon.SinonFakeTimers;
 
 	setup(() => { clock = sinon.useFakeTimers(); });
@@ -82,33 +85,33 @@ suite('CloudSandboxRepositoryPicker', () => {
 		return { items: [upcastPartial<RepositorySearchItem>({ full_name: fullName })], total_count: 1, incomplete_results: false };
 	}
 
-	function createPicker(options?: { readonly acquireClient?: (signal: AbortSignal) => Promise<IGitHubAccountClient> }) {
+	function createPicker(options?: { readonly acquireClient?: (cancellationToken: CancellationToken) => Promise<IGitHubAccountClient>; readonly defaultAccount?: IDefaultAccount | null; readonly resolvedDefaultAccount?: IDefaultAccount }) {
 		const quickPicks: TestQuickPick[] = [];
-		const requests: { readonly kind: string; readonly value: string; readonly options?: ApiRequestOptions; readonly signal: AbortSignal }[] = [];
-		const acquisitions: AbortSignal[] = [];
+		const requests: { readonly kind: string; readonly value: string; readonly options?: ApiRequestOptions; readonly cancellationToken: CancellationToken }[] = [];
+		const acquisitions: CancellationToken[] = [];
 		let disposeCount = 0;
 		const client = upcastPartial<IGitHubAccountClient>({
 			users: upcastPartial<IGitHubAccountClient['users']>({
-				getAuthenticated: async (signal, options) => {
-					requests.push({ kind: 'user', value: '', options, signal });
+				getAuthenticated: async (cancellationToken, options) => {
+					requests.push({ kind: 'user', value: '', options, cancellationToken });
 					return upcastPartial<User>({ login: 'octocat' });
 				},
 			}),
 			organizations: upcastPartial<IGitHubAccountClient['organizations']>({
-				listForAuthenticatedUser: async (signal, options) => {
-					requests.push({ kind: 'organizations', value: '', options, signal });
+				listForAuthenticatedUser: async (cancellationToken, options) => {
+					requests.push({ kind: 'organizations', value: '', options, cancellationToken });
 					return ['github', 'microsoft'].map(login => upcastPartial<OrganizationSummary>({ login }));
 				},
 			}),
 			repositories: upcastPartial<IGitHubAccountClient['repositories']>({
-				listForAuthenticatedUser: async (signal, options) => {
-					requests.push({ kind: 'list', value: '', options, signal });
+				listForAuthenticatedUser: async (cancellationToken, options) => {
+					requests.push({ kind: 'list', value: '', options, cancellationToken });
 					return [upcastPartial<Repository>({ full_name: 'octocat/recent' })];
 				},
 			}),
 			search: upcastPartial<IGitHubAccountClient['search']>({
-				repositories: async (query, signal, options) => {
-					requests.push({ kind: 'search', value: query, options, signal });
+				repositories: async (query, cancellationToken, options) => {
+					requests.push({ kind: 'search', value: query, options, cancellationToken });
 					return searchPage('microsoft/vscode');
 				},
 			}),
@@ -123,10 +126,14 @@ suite('CloudSandboxRepositoryPicker', () => {
 			return quickPick;
 		});
 		instantiationService.stub(IWorkbenchGitHubService, upcastPartial<IWorkbenchGitHubService>({
-			acquireDefaultAccountApiClient: async signal => {
-				acquisitions.push(signal);
-				return options?.acquireClient ? options.acquireClient(signal) : client;
+			acquireDefaultAccountApiClient: async cancellationToken => {
+				acquisitions.push(cancellationToken);
+				return options?.acquireClient ? options.acquireClient(cancellationToken) : client;
 			},
+		}));
+		instantiationService.stub(IDefaultAccountService, upcastPartial<IDefaultAccountService>({
+			currentDefaultAccount: options?.defaultAccount === undefined ? githubDefaultAccount : options.defaultAccount,
+			getDefaultAccount: async () => options?.resolvedDefaultAccount ?? null,
 		}));
 		const picker = store.add(instantiationService.createInstance(CloudSandboxRepositoryPicker));
 		return { picker, quickPicks, requests, acquisitions, client, logService, disposed: () => disposeCount };
@@ -145,7 +152,7 @@ suite('CloudSandboxRepositoryPicker', () => {
 		const selection = await result;
 		assert.deepStrictEqual({
 			initialItems, visibleAfterUrl,
-			requests: requests.map(({ signal, ...request }) => request),
+			requests: requests.map(({ cancellationToken, ...request }) => request),
 			result: selection, acquisitions: acquisitions.length, disposed: disposed(),
 		}, {
 			initialItems: ['octocat/recent'],
@@ -158,6 +165,27 @@ suite('CloudSandboxRepositoryPicker', () => {
 			],
 			result: 'microsoft/vscode', acquisitions: 1, disposed: 1,
 		});
+	});
+
+	test('rejects without calling the GitHub service when the default account is not a GitHub account', async () => {
+		const microsoft = upcastPartial<IDefaultAccount>({ sessionId: 'microsoft', authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false } });
+		const results: { message: string | undefined; quickPicks: number; acquisitions: number }[] = [];
+		for (const pickerOptions of [{ defaultAccount: microsoft }, { defaultAccount: null, resolvedDefaultAccount: microsoft }]) {
+			const { picker, quickPicks, acquisitions } = createPicker(pickerOptions);
+			const error = await picker.pick().then(() => undefined, (e: Error) => e);
+			results.push({ message: error?.message, quickPicks: quickPicks.length, acquisitions: acquisitions.length });
+		}
+		const expected = { message: 'Sign in to Copilot with a GitHub account to use Copilot cloud sessions.', quickPicks: 0, acquisitions: 0 };
+		assert.deepStrictEqual(results, [expected, expected]);
+	});
+
+	test('keeps the GitHub service lookup when there is no default account', async () => {
+		const { picker, quickPicks, acquisitions } = createPicker({ defaultAccount: null });
+		const result = picker.pick();
+		await clock.tickAsync(0);
+		quickPicks[0].hide();
+		await result;
+		assert.strictEqual(acquisitions.length, 1);
 	});
 
 	test('rejects before showing a picker when no repository-scoped GitHub session exists', async () => {
@@ -259,7 +287,7 @@ suite('CloudSandboxRepositoryPicker', () => {
 		await first.complete(searchPage('octocat/old'));
 		await clock.tickAsync(0);
 		const observed = {
-			aborted: search.getCalls().map(call => call.args[1].aborted),
+			aborted: search.getCalls().map(call => call.args[1].isCancellationRequested),
 			items: quickPick.items.map(item => item.label),
 		};
 		quickPick.acceptItem();
@@ -288,7 +316,7 @@ suite('CloudSandboxRepositoryPicker', () => {
 			await clock.tickAsync(0);
 			assert.deepStrictEqual({
 				result: selection,
-				aborted: search.firstCall.args[1].aborted,
+				aborted: search.firstCall.args[1].isCancellationRequested,
 				disposed: disposed(),
 			}, { result: undefined, aborted: true, disposed: 1 });
 		});
@@ -302,7 +330,7 @@ suite('CloudSandboxRepositoryPicker', () => {
 		picker.dispose();
 		await rejected;
 		await pending.error(new CancellationError());
-		assert.deepStrictEqual({ acquisitions: acquisitions.length, aborted: acquisitions[0].aborted, quickPicks: quickPicks.length }, {
+		assert.deepStrictEqual({ acquisitions: acquisitions.length, aborted: acquisitions[0].isCancellationRequested, quickPicks: quickPicks.length }, {
 			acquisitions: 1, aborted: true, quickPicks: 0,
 		});
 	});

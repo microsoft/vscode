@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ICopilotTokenInfo, IDefaultAccount, IDefaultAccountAuthenticationProvider, IPolicyData } from '../../../base/common/defaultAccount.js';
+import { CopilotServiceKind, ICopilotTokenInfo, IDefaultAccount, IDefaultAccountAuthenticationProvider, IPolicyData } from '../../../base/common/defaultAccount.js';
 import { Event } from '../../../base/common/event.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IManagedSettingsFreshness, MANAGED_SETTINGS_FRESHNESS_NOT_REQUIRED } from '../../policy/common/managedSettingsFreshness.js';
@@ -14,7 +14,7 @@ import { IManagedSettingsFreshness, MANAGED_SETTINGS_FRESHNESS_NOT_REQUIRED } fr
 export const GitHubPaths = {
 	copilotSettings: 'settings/copilot/features',
 	billingBudgets: 'settings/copilot/features?utm_source=vscode',
-	copilotUpgrade: 'github-copilot/upgrade?utm_source=vscode',
+	copilotUpgrade: 'github-copilot/pro/signup?utm_source=vscode',
 } as const;
 
 /**
@@ -70,7 +70,25 @@ export interface IDefaultAccountProvider {
 
 	refresh(options?: IDefaultAccountRefreshOptions): Promise<IDefaultAccount | null>;
 	signIn(options?: { additionalScopes?: readonly string[];[key: string]: unknown }): Promise<IDefaultAccount | null>;
+
+	/**
+	 * Signs out the default account: removes its sessions and clears its extension usage and access.
+	 * A Microsoft account's linked GitHub account is signed out first.
+	 */
 	signOut(): Promise<void>;
+
+	/**
+	 * Remembers a Microsoft account as the default account. The choice is stored for the application: this window's
+	 * default account is updated before the returned promise resolves, and other open windows update when they see
+	 * the stored choice change. Does nothing when the Microsoft default account is not enabled.
+	 */
+	rememberMicrosoftAccount(account: { readonly id: string; readonly label: string }, service: CopilotServiceKind): Promise<void>;
+
+	/**
+	 * Forgets the remembered Microsoft account. The choice is stored for the application: this window's default account
+	 * is updated before the returned promise resolves, and other open windows update when they see the stored choice change.
+	 */
+	forgetMicrosoftAccount(): Promise<void>;
 }
 
 export const IDefaultAccountService = createDecorator<IDefaultAccountService>('defaultAccountService');
@@ -97,7 +115,25 @@ export interface IDefaultAccountService {
 	setDefaultAccountProvider(provider: IDefaultAccountProvider): void;
 	refresh(options?: IDefaultAccountRefreshOptions): Promise<IDefaultAccount | null>;
 	signIn(options?: { additionalScopes?: readonly string[];[key: string]: unknown }): Promise<IDefaultAccount | null>;
+
+	/**
+	 * Signs out the default account: removes its sessions and clears its extension usage and access.
+	 * A Microsoft account's linked GitHub account is signed out first.
+	 */
 	signOut(): Promise<void>;
+
+	/**
+	 * Remembers a Microsoft account as the default account. The choice is stored for the application: this window's
+	 * default account is updated before the returned promise resolves, and other open windows update when they see
+	 * the stored choice change. Does nothing when the Microsoft default account is not enabled.
+	 */
+	rememberMicrosoftAccount(account: { readonly id: string; readonly label: string }, service: CopilotServiceKind): Promise<void>;
+
+	/**
+	 * Forgets the remembered Microsoft account. The choice is stored for the application: this window's default account
+	 * is updated before the returned promise resolves, and other open windows update when they see the stored choice change.
+	 */
+	forgetMicrosoftAccount(): Promise<void>;
 
 	/**
 	 * Resolves a GitHub path against the selected session's enterprise server, or `https://github.com` for a non-enterprise provider.

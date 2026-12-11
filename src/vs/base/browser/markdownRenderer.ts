@@ -25,7 +25,7 @@ import { StandardKeyboardEvent } from './keyboardEvent.js';
 import { StandardMouseEvent } from './mouseEvent.js';
 import { renderIcon, renderLabelWithIcons } from './ui/iconLabel/iconLabels.js';
 
-export type MarkdownActionHandler = (linkContent: string, mdStr: IMarkdownString) => void;
+export type MarkdownActionHandler = (linkContent: string, mdStr: IMarkdownString, event?: StandardMouseEvent | StandardKeyboardEvent) => void;
 
 /**
  * Options for the rendering of markdown with {@link renderMarkdown}.
@@ -279,7 +279,7 @@ export function renderMarkdown(markdown: IMarkdownString, options: MarkdownRende
 				return;
 			}
 			const renderedElements = new Map(tuples);
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			const placeholderElements = outElement.querySelectorAll<HTMLDivElement>(`div[data-code]`);
 			for (const placeholderElement of placeholderElements) {
 				const renderedElement = renderedElements.get(placeholderElement.dataset['code'] ?? '');
@@ -291,7 +291,7 @@ export function renderMarkdown(markdown: IMarkdownString, options: MarkdownRende
 		});
 	} else if (syncCodeBlocks.length > 0) {
 		const renderedElements = new Map(syncCodeBlocks);
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const placeholderElements = outElement.querySelectorAll<HTMLDivElement>(`div[data-code]`);
 		for (const placeholderElement of placeholderElements) {
 			const renderedElement = renderedElements.get(placeholderElement.dataset['code'] ?? '');
@@ -303,7 +303,7 @@ export function renderMarkdown(markdown: IMarkdownString, options: MarkdownRende
 
 	// Signal size changes for image tags
 	if (options.asyncRenderCallback) {
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		for (const img of outElement.getElementsByTagName('img')) {
 			const listener = disposables.add(DOM.addDisposableListener(img, 'load', () => {
 				listener.dispose();
@@ -321,6 +321,11 @@ export function renderMarkdown(markdown: IMarkdownString, options: MarkdownRende
 			}
 			activateLink(markdown, options, mouseEvent);
 		};
+		disposables.add(DOM.addDisposableListener(outElement, 'mousedown', (e) => {
+			if (e.button === 1 && e.target instanceof Element && e.target.closest('a[data-href]')) {
+				e.preventDefault();
+			}
+		}));
 		disposables.add(DOM.addDisposableListener(outElement, 'click', clickCb));
 		disposables.add(DOM.addDisposableListener(outElement, 'auxclick', clickCb));
 
@@ -335,7 +340,7 @@ export function renderMarkdown(markdown: IMarkdownString, options: MarkdownRende
 	}
 
 	// Remove/disable inputs
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	for (const input of [...outElement.getElementsByTagName('input')]) {
 		if (input.attributes.getNamedItem('type')?.value === 'checkbox') {
 			input.setAttribute('disabled', '');
@@ -369,7 +374,7 @@ function replaceChildrenPreservingCodeBlocks(target: HTMLElement, source: HTMLEl
 	const existingToNew = new Map<HTMLElement, HTMLElement>();
 	const preservedCodeBlocks = new Set<HTMLElement>();
 
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	for (const placeholder of source.querySelectorAll<HTMLElement>('div[data-code]')) {
 		const renderedElement = renderedElements.get(placeholder.dataset.code ?? '');
 		if (!renderedElement || !target.contains(renderedElement)) {
@@ -447,7 +452,7 @@ function replaceChildrenPreservingCodeBlocks(target: HTMLElement, source: HTMLEl
 }
 
 function rewriteRenderedLinks(markdown: IMarkdownString, options: MarkdownRenderOptions, root: HTMLElement, disposables: DisposableStore) {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	for (const el of root.querySelectorAll('img, audio, video, source')) {
 		const src = el.getAttribute('src'); // Get the raw 'src' attribute value as text, not the resolved 'src'
 		if (src) {
@@ -485,7 +490,7 @@ function rewriteRenderedLinks(markdown: IMarkdownString, options: MarkdownRender
 		}
 	}
 
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	for (const el of root.querySelectorAll('a')) {
 		const href = el.getAttribute('href'); // Get the raw 'href' attribute value as text, not the resolved 'href'
 		el.setAttribute('href', ''); // Clear out href. We use the `data-href` for handling clicks instead
@@ -590,7 +595,7 @@ function activateLink(mdStr: IMarkdownString, options: MarkdownRenderOptions, ev
 			if (mdStr.baseUri) {
 				href = resolveWithBaseUri(URI.from(mdStr.baseUri), href);
 			}
-			options.actionHandler?.(href, mdStr);
+			options.actionHandler?.(href, mdStr, event);
 		}
 	} catch (err) {
 		onUnexpectedError(err);
@@ -751,7 +756,7 @@ export const allowedMarkdownHtmlAttributes = Object.freeze<Array<string | domSan
 		}
 	},
 
-	// Only allow codicons for classes
+	// Only allow codicons for classes, and the class of code block placeholders
 	{
 		attributeName: 'class',
 		shouldKeep: (element, data) => {
@@ -759,6 +764,9 @@ export const allowedMarkdownHtmlAttributes = Object.freeze<Array<string | domSan
 				if (data.attrName === 'class') {
 					return /^codicon codicon-[a-z\-]+( codicon-modifier-[a-z\-]+)?$/.test(data.attrValue);
 				}
+			}
+			if (element.tagName === 'DIV' && element.hasAttribute('data-code')) {
+				return data.attrValue === 'code';
 			}
 			return false;
 		},
@@ -842,6 +850,14 @@ export function renderAsPlaintext(str: IMarkdownString | string, options?: {
 	 * default because it changes long-standing output for every caller.
 	 */
 	readonly omitMarkdownSyntax?: boolean;
+	/**
+	 * Provides the text of a code block that is displayed as something other than its source.
+	 * `raw` is the block's Markdown source, including its fences. Return `undefined` to keep the code.
+	 *
+	 * Code blocks inside list items and block quotes are offered too. Such a container is emitted
+	 * as its source, as it is without this option, apart from the blocks in it that get a text.
+	 */
+	readonly codeBlockText?: (languageId: string, text: string, raw: string) => string | undefined;
 }) {
 	if (typeof str === 'string') {
 		return str;
@@ -856,6 +872,19 @@ export function renderAsPlaintext(str: IMarkdownString | string, options?: {
 	const renderer = createPlainTextRenderer();
 	if (options?.includeCodeBlocksFences) {
 		renderer.code = codeBlockFences;
+	}
+	const codeBlockText = options?.codeBlockText;
+	if (codeBlockText) {
+		const renderCode = options?.includeCodeBlocksFences ? codeBlockFences : plainCodeBlock;
+		const describe = (token: marked.Tokens.Code) => {
+			const text = codeBlockText(postProcessCodeBlockLanguageId(token.lang), token.text, token.raw);
+			return text === undefined ? undefined : `\n${escape(text)}\n`;
+		};
+		renderer.code = token => describe(token) ?? renderCode(token);
+		// A list item and a block quote are emitted as their source, which would leave the blocks
+		// inside them undescribed. Where one is described, they are emitted piece by piece instead.
+		renderer.listitem = item => `${describedSource(item.tokens, describe) ?? item.text}\n`;
+		renderer.blockquote = quote => `${describedSource(quote.tokens, describe) ?? quote.text}\n`;
 	}
 	if (options?.useLinkFormatter) {
 		renderer.link = linkFormatter;
@@ -886,9 +915,7 @@ const unescapeInfo = new Map<string, string>([
 function createPlainTextRenderer(): marked.Renderer {
 	const renderer = new marked.Renderer();
 
-	renderer.code = ({ text }: marked.Tokens.Code): string => {
-		return escape(text);
-	};
+	renderer.code = plainCodeBlock;
 	renderer.blockquote = ({ text }: marked.Tokens.Blockquote): string => {
 		return text + '\n';
 	};
@@ -946,6 +973,10 @@ function createPlainTextRenderer(): marked.Renderer {
 	return renderer;
 }
 
+const plainCodeBlock = ({ text }: marked.Tokens.Code): string => {
+	return escape(text);
+};
+
 const codeBlockFences = ({ text }: marked.Tokens.Code): string => {
 	return `\n\`\`\`\n${escape(text)}\n\`\`\`\n`;
 };
@@ -961,6 +992,29 @@ const linkFormatter = ({ text, href }: marked.Tokens.Link): string => {
 	}
 	return text;
 };
+
+/**
+ * Returns the source of the given tokens in which the code blocks that `describe` has a text for
+ * are replaced by that text, including those in nested lists and block quotes. Returns `undefined`
+ * when no code block is described, so that the caller keeps the source it already emits.
+ */
+function describedSource(tokens: marked.Token[], describe: (token: marked.Tokens.Code) => string | undefined): string | undefined {
+	let isDescribed = false;
+	const source = tokens.map(token => {
+		let described: string | undefined;
+		if (token.type === 'code') {
+			described = describe(token as marked.Tokens.Code);
+		} else if (token.type === 'blockquote') {
+			described = describedSource((token as marked.Tokens.Blockquote).tokens, describe);
+		} else if (token.type === 'list') {
+			const items = (token as marked.Tokens.List).items.map(item => ({ text: item.text, described: describedSource(item.tokens, describe) }));
+			described = items.some(item => item.described !== undefined) ? items.map(item => `${item.described ?? item.text}\n`).join('') : undefined;
+		}
+		isDescribed ||= described !== undefined;
+		return described ?? token.raw;
+	}).join('');
+	return isDescribed ? source : undefined;
+}
 
 /**
  * Renders a list item from its parsed tokens rather than its raw source, so inline markdown is
