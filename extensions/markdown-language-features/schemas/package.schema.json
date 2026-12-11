@@ -203,7 +203,7 @@
 								},
 								"insertActions": {
 									"type": "array",
-									"description": "Entries contributed to the rich Markdown editor's + gutter insert menu under Blocks. Omit to use a default entry for the language, or pass an empty array to opt out.",
+									"description": "Entries contributed to the rich Markdown editor's + gutter insert menu under Blocks. Only providers that explicitly contribute insertActions appear in the insert menu.",
 									"items": {
 										"type": "object",
 										"additionalProperties": false,
