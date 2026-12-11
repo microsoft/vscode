@@ -1059,19 +1059,8 @@ export const platformRootSchema = createSchema({
 		type: 'array',
 		title: localize('agentHost.config.acpAgents.title', "ACP Agents"),
 		description: localize('agentHost.config.acpAgents.description', "Agent Client Protocol agents to register as providers."),
-		items: {
-			type: 'object',
-			title: localize('agentHost.config.acpAgents.item', "ACP Agent"),
-			properties: {
-				id: { type: 'string', title: localize('agentHost.config.acpAgents.id', "Identifier") },
-				displayName: { type: 'string', title: localize('agentHost.config.acpAgents.displayName', "Display Name") },
-				command: { type: 'string', title: localize('agentHost.config.acpAgents.command', "Command") },
-				args: { type: 'array', title: localize('agentHost.config.acpAgents.args', "Arguments"), items: { type: 'string', title: localize('agentHost.config.acpAgents.arg', "Argument") } },
-				env: { type: 'object', title: localize('agentHost.config.acpAgents.env', "Environment") },
-				modes: { type: 'array', title: localize('agentHost.config.acpAgents.modes', "Draft Modes"), items: { type: 'object', title: localize('agentHost.config.acpAgents.mode', "Mode") } },
-			},
-			required: ['id', 'command'],
-		},
+		// Entries are validated where the providers are registered (`validateAcpAgentConfigs`).
+		items: { type: 'object', title: localize('agentHost.config.acpAgents.item', "ACP Agent") },
 		default: [],
 	}),
 	[AgentHostTerminalAutoApproveEnabledConfigKey]: schemaProperty<boolean>({
