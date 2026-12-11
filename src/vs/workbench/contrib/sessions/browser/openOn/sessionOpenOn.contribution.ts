@@ -19,7 +19,7 @@ import { findRemoteAgentHostSessionTypeAuthority, isRemoteAgentHostSessionType, 
 import { agentHostAuthority, agentHostAuthorityPrefixPattern } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostOpenOnWebAndMobileSettingId, IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { CLOUD_SANDBOX_ADDRESS_PREFIX, CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxEnvironmentId, cloudSandboxTaskMobileUrl, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, environmentSessionTaskWebUrl, getCloudSandboxTaskId, ICloudSandboxApiService } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
-import { GitHubEnvironmentsAvailableContext, GitHubEnvironmentsEnabledSettingId, IMissionControlSharingService, IRemoteGitHubEnvironmentSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsEnabledSettingId, IMissionControlSharingService, IRemoteGitHubEnvironmentSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { TUNNEL_ADDRESS_PREFIX } from '../../../../../platform/agentHost/common/tunnelAgentHost.js';
 import { ICommandAction } from '../../../../../platform/action/common/action.js';
@@ -60,7 +60,6 @@ const LocalSessionsContext = ContextKeyExpr.and(
 	IsWebContext.negate(),
 	// A remote window's own agent host runs on the remote, not this computer.
 	RemoteNameContext.isEqualTo(''),
-	GitHubEnvironmentsAvailableContext,
 	ContextKeyExpr.equals(`config.${GitHubEnvironmentsEnabledSettingId}`, true),
 	ContextKeyExpr.equals(`config.${RemoteAgentHostsEnabledSettingId}`, true),
 );

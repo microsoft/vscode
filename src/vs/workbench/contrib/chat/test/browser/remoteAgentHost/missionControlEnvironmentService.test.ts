@@ -13,7 +13,7 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
-import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsEnabledSettingId, IMissionControlSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { ICloudSandboxAgentHostService, ICloudSandboxApiService, ICloudSandboxConnectOptions, ICloudSandboxEnvironment, IMissionControlEnvironment } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IRemoteAgentHostService, IRemoteAgentHostConnectionInfo, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -50,8 +50,6 @@ suite('Mission Control inventory', () => {
 
 	function fixture(storage = store.add(new InMemoryStorageService()), initialAccount: string | undefined = firstAccount, built = true, extensionDevelopment = false) {
 		const instantiation = store.add(new TestInstantiationService());
-		const availability = observableValue('availability', true);
-		instantiation.stub(IMissionControlAvailabilityService, { available: availability });
 		const accountChanged = store.add(new Emitter<string | undefined>());
 		const authenticationChanged = store.add(new Emitter<{ providerId: string; label: string; event: AuthenticationSessionsChangeEvent }>());
 		const sentimentChanged = store.add(new Emitter<void>());
@@ -129,7 +127,7 @@ suite('Mission Control inventory', () => {
 		}());
 		const service = store.add(instantiation.createInstance(MissionControlEnvironmentService));
 		return {
-			service, storage, calls, configuration, authenticationChanged, events, availability, deletions,
+			service, storage, calls, configuration, authenticationChanged, events, deletions,
 			get discoveryToken() { return discoveryToken; },
 			setList: (result: Promise<readonly IMissionControlEnvironment[]>) => { list = result; listed = new DeferredPromise<void>(); return listed.p; },
 			setEnvironment: (result: Promise<ICloudSandboxEnvironment>) => { environment = result; },
@@ -314,7 +312,7 @@ suite('Mission Control inventory', () => {
 		assert.deepStrictEqual({ hosts: context.service.hosts.get(), connects: context.calls.connects }, { hosts: [], connects: [] });
 	});
 
-	for (const gate of ['setting', 'experiment', 'disposal'] as const) {
+	for (const gate of ['setting', 'disposal'] as const) {
 		test(`${gate} disablement cancels discovery without waiting for the server`, async () => {
 			const context = fixture();
 			const response = new DeferredPromise<readonly IMissionControlEnvironment[]>();
@@ -322,9 +320,7 @@ suite('Mission Control inventory', () => {
 			const refresh = context.service.refresh(CancellationToken.None);
 			const rejected = assert.rejects(refresh, CancellationError);
 			await listed;
-			if (gate === 'experiment') {
-				context.availability.set(false, undefined);
-			} else if (gate === 'disposal') {
+			if (gate === 'disposal') {
 				context.service.dispose();
 			} else {
 				await context.configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, false);
@@ -454,8 +450,12 @@ suite('Mission Control inventory', () => {
 			if (change === 'account') {
 				context.changeAccount(secondAccount);
 			} else {
-				context.availability.set(false, undefined);
-				context.availability.set(true, undefined);
+				for (const enabled of [false, true]) {
+					await context.configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, enabled);
+					context.configuration.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+						override affectsConfiguration(section: string) { return section === GitHubEnvironmentsEnabledSettingId; }
+					}());
+				}
 			}
 			await newListed;
 			const pending = {

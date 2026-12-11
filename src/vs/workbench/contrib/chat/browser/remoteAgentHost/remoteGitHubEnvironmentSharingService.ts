@@ -13,7 +13,7 @@ import { autorun, derived, derivedOpts, IObservable, observableSignal, observabl
 import { localize } from '../../../../../nls.js';
 import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import type { IAgentHostGitHubEnvironmentStatus } from '../../../../../platform/agentHost/common/meta/agentHostGitHubEnvironmentMeta.js';
-import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsEnabledSettingId, IMissionControlEnvironmentService, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import type { InitializeResult } from '../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -115,7 +115,6 @@ export class RemoteGitHubEnvironmentSharingService extends Disposable implements
 	constructor(
 		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
 		@IMissionControlEnvironmentService private readonly _environmentService: IMissionControlEnvironmentService,
-		@IMissionControlAvailabilityService availabilityService: IMissionControlAvailabilityService,
 		@IConfigurationService configurationService: IConfigurationService,
 		@IChatEntitlementService entitlementService: IChatEntitlementService,
 		@IAuthenticationService private readonly _authenticationService: IAuthenticationService,
@@ -131,7 +130,6 @@ export class RemoteGitHubEnvironmentSharingService extends Disposable implements
 
 		this._enabled = derived(this, reader => {
 			this._gate.read(reader);
-			availabilityService.available.read(reader);
 			return this._environmentService.enabled;
 		});
 		const connectionsChanged = observableSignalFromEvent(this, this._remoteAgentHostService.onDidChangeConnections);

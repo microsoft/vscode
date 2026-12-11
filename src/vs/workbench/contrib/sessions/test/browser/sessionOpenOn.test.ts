@@ -103,7 +103,6 @@ suite('Continue on', () => {
 			'config.chat.agentHost.openOnWebAndMobile.enabled': true,
 			'config.chat.agentHost.githubEnvironments.enabled': true,
 			'config.chat.remoteAgentHostsEnabled': true,
-			githubEnvironmentsAvailable: true,
 			remoteName: '',
 			sessionIsCreated: true,
 			activeEditor: 'workbench.editor.chatSession',
@@ -142,7 +141,7 @@ suite('Continue on', () => {
 		assert.deepStrictEqual({
 			cloud: cloud(),
 			local: session('local-agent-host', 'agent-host-copilotcli'),
-			localNotShareable: session('local-agent-host', 'agent-host-copilotcli', { githubEnvironmentsAvailable: false }),
+			localNotShareable: session('local-agent-host', 'agent-host-copilotcli', { 'config.chat.agentHost.githubEnvironments.enabled': false }),
 			environment: session('agenthost-cloudsandbox__env-1', 'remote-cloudsandbox__env-1-copilotcli'),
 			tunnel: tunnel(),
 			continuableTunnel: tunnel(continuable('agenthost-tunnel__my-desktop', 'remote-tunnel__my-desktop-copilotcli')),

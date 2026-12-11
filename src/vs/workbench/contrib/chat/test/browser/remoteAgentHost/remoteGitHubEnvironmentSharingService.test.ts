@@ -11,7 +11,7 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import type { IAgentHostGitHubEnvironmentStatus } from '../../../../../../platform/agentHost/common/meta/agentHostGitHubEnvironmentMeta.js';
-import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsEnabledSettingId, IMissionControlEnvironmentService, IMissionControlHost } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import type { InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
@@ -79,7 +79,6 @@ suite('RemoteGitHubEnvironmentSharingService', () => {
 					await heldRefresh?.p;
 				}
 			}(),
-			new class extends mock<IMissionControlAvailabilityService>() { override readonly available = observableValue('available', true); }(),
 			configuration,
 			new class extends mock<IChatEntitlementService>() { override readonly onDidChangeSentiment = Event.None; }(),
 			new class extends mock<IAuthenticationService>() {

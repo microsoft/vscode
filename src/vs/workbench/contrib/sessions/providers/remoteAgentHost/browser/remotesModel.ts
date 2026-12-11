@@ -22,7 +22,7 @@ import { readAgentHostResources } from '../../../../../../platform/agentHost/com
 import { IAgentHostBuild, readAgentHostBuild, readAgentHostUpgradeMethod } from '../../../../../../platform/agentHost/common/meta/agentHostUpgradeMeta.js';
 import type { Implementation, InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { IExtensionRemoteAgentHost, IExtensionRemoteAgentHostsService } from '../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
-import { IGitHubEnvironmentDevTunnelService, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { addSSHRemoteAgentHostEntry, getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, IRemoteAgentHostSSHConnection, parseWebSocketRemoteAgentHostEntries, readSSHRemoteAgentHostEntries, removeSSHRemoteAgentHostEntry, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, setRemoteAgentHostDisconnected } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { computeSSHConnectionKey, ISSHRemoteAgentHostService, ISSHResolvedConfig } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { ISSHHostKeyTrustService } from '../../../../../../platform/agentHost/common/sshHostKeyTrust.js';
@@ -342,7 +342,6 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		@ILogService private readonly logService: ILogService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@IMissionControlEnvironmentService private readonly environmentService: IMissionControlEnvironmentService,
-		@IMissionControlAvailabilityService environmentAvailabilityService: IMissionControlAvailabilityService,
 		@IDialogService private readonly dialogService: IDialogService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@IRemoteAgentHostLocationPreferenceService private readonly locationPreferenceService: IRemoteAgentHostLocationPreferenceService,
@@ -373,7 +372,6 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		this._register(autorun(reader => {
 			providersChanged.read(reader);
 			sessionsChanged.read(reader);
-			environmentAvailabilityService.available.read(reader);
 			// Read unconditionally: `update` only reads them while GitHub environments are enabled.
 			remoteSharing.shareable.read(reader);
 			remoteSharing.shares.read(reader);

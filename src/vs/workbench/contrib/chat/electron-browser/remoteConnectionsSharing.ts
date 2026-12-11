@@ -12,7 +12,7 @@ import { localize } from '../../../../nls.js';
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
 import { getConnectionDiagnosticError } from '../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { ConnectionTelemetryErrorClassification, getConnectionTelemetryError, IConnectionTelemetryError, toConnectionTelemetryError } from '../../../../platform/agentHost/common/connectionTelemetry.js';
-import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentSharingFailureReason, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentSharingFailureReason, GitHubEnvironmentsEnabledSettingId, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { FileSystemProviderErrorCode } from '../../../../platform/files/common/files.js';
 import { INotificationService, NotificationMessage } from '../../../../platform/notification/common/notification.js';
@@ -122,7 +122,7 @@ function toRemoteConnectionsToggleFailure(result: unknown): IRemoteConnectionsTo
 	};
 }
 
-type RemoteConnectionsSelectionResult = 'applied' | 'unchanged' | 'unavailable' | 'disabled' | 'failed';
+type RemoteConnectionsSelectionResult = 'applied' | 'unchanged' | 'disabled' | 'failed';
 
 interface IRemoteConnectionsSelectionOutcome {
 	readonly result: RemoteConnectionsSelectionResult;
@@ -170,7 +170,7 @@ type RemoteConnectionsSelectMethodClassification = ConnectionTelemetryErrorClass
 	method: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The chosen connection method: off, devTunnel, or githubEnvironment.' };
 	previousMethod: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The connection method sharing or starting to share this computer before the choice, or off.' };
 	activeMethod: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The connection method sharing or starting to share this computer after the choice was applied, or off, e.g. when sign-in was canceled or failed.' };
-	result: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the choice was applied, already in effect, unavailable, disabled by settings or policy, or failed, including a start that completed without sharing.' };
+	result: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the choice was applied, already in effect, disabled by settings or policy, or failed, including a start that completed without sharing.' };
 	gitHubEnvironments: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether GitHub Environments could be chosen when the method was chosen: enabled, policyDisabled, or unavailable.' };
 	failureReason?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted reason when the choice failed, e.g. signInRequired, fileSystemRoot, connection, settingsUpdate, or unknown; canceled when sign-in was canceled. Never error text.' };
 	fileErrorCode?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted file system error code, e.g. NoPermissions or Unknown, when a file system root or project folder to share could not be read.' };
@@ -375,7 +375,6 @@ export class RemoteConnectionsSharing extends Disposable {
 		@IAgentHostService private readonly _agentHostService: IAgentHostService,
 		@IMissionControlSharingService private readonly _missionControlSharingService: IMissionControlSharingService,
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
-		@IMissionControlAvailabilityService private readonly _availabilityService: IMissionControlAvailabilityService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 	) {
 		super();
@@ -398,7 +397,6 @@ export class RemoteConnectionsSharing extends Disposable {
 			}
 		}));
 		this._register(autorun(reader => {
-			this._availabilityService.available.read(reader);
 			this._missionControlSharingService.nextToDevTunnel.read(reader);
 			this._missionControlSharingService.state.read(reader);
 			this._onDidChange.fire();
@@ -457,9 +455,6 @@ export class RemoteConnectionsSharing extends Disposable {
 	}
 
 	get gitHubEnvironmentsAvailability(): GitHubEnvironmentsAvailability {
-		if (!this._availabilityService.available.get()) {
-			return 'unavailable';
-		}
 		if (this._configurationService.inspect<boolean>(GitHubEnvironmentsEnabledSettingId).policyValue === false) {
 			return 'policyDisabled';
 		}
@@ -536,7 +531,7 @@ export class RemoteConnectionsSharing extends Disposable {
 		if (outcome.failure?.failureReason === 'canceled') {
 			return 'canceled';
 		}
-		const error = errorMessage ?? outcome.errorMessage ?? (outcome.result === 'failed' || outcome.result === 'disabled' || outcome.result === 'unavailable'
+		const error = errorMessage ?? outcome.errorMessage ?? (outcome.result === 'failed' || outcome.result === 'disabled'
 			? localize('remoteConnections.setupFailed', "Couldn't change sharing. Check your settings and try again.") : undefined);
 		return error ? { method, backend: outcome.backend ?? backend, message: error, activeMethod, notified: !notStarted } : undefined;
 	}
@@ -559,10 +554,6 @@ export class RemoteConnectionsSharing extends Disposable {
 	}
 
 	private async _applyMethod(method: RemoteConnectionsMethod, enabled: boolean): Promise<IRemoteConnectionsSelectionOutcome> {
-		if (method === 'githubEnvironment' && !this._availabilityService.available.get()) {
-			this._notificationService.error(new Error(localize('remoteConnections.githubEnvironment.unavailable', "GitHub Environments are currently unavailable.")));
-			return { result: 'unavailable' };
-		}
 		if (method === 'githubEnvironment' && this._configurationService.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) !== true) {
 			this._notificationService.error(new Error(localize('remoteConnections.githubEnvironment.disabled', "Sharing through GitHub Environments is disabled by your settings or your organization.")));
 			return { result: 'disabled' };

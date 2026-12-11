@@ -12,7 +12,7 @@ import { observableValue } from '../../../../../base/common/observable.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ActionWidgetService, IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
-import { AgentHostRemoteConnectionsSettingId, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostRemoteConnectionsSettingId, GitHubEnvironmentsEnabledSettingId, IMissionControlSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -78,7 +78,6 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 				override readonly environmentName = observableValue<string | undefined>(this, undefined);
 				override readonly nextToDevTunnel = observableValue<boolean>(this, false);
 			}());
-			reg.definePartialInstance(IMissionControlAvailabilityService, { available: observableValue('available', true) });
 			reg.defineInstance(IAgentHostService, new class extends mock<IAgentHostService>() {
 				override getMissionControlEnvironmentName(): Promise<string | undefined> { return environmentNameRequest; }
 			}());
