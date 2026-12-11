@@ -5102,9 +5102,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	readonly onDidMoveChat: Event<IChatMovedEvent> = this._chatMoveTracker.onDidMoveChat;
 	/** Cache of adapted sessions, keyed by exact backend resource. */
 	protected readonly _sessionCache = new ChatMoveTrackingSessionCache(this._chatMoveTracker);
-	private readonly _chatConfigHints = new ChatConfigHintRefresher(
+	private readonly _chatConfigHints = this._register(new ChatConfigHintRefresher(
 		resource => this.connection?.refreshSubscription?.(resource) ?? Promise.resolve(),
-		error => this._logService.trace('Failed to refresh chat configuration', error));
+		error => this._logService.trace('Failed to refresh chat configuration', error)));
 
 	protected _refreshSessionWorkspaces(): void {
 		const changed: ISession[] = [];

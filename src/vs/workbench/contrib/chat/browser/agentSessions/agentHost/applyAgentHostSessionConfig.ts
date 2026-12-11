@@ -3,6 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ThrottlerByKey } from '../../../../../../base/common/async.js';
+import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
@@ -270,15 +272,17 @@ export async function applyAgentHostSessionConfigChange(
  * the values update that follows carries none. A refresh already in flight can read a snapshot older than the change, so
  * a hint that arrives meanwhile is followed by one more refresh.
  */
-export class ChatConfigHintRefresher {
+export class ChatConfigHintRefresher extends Disposable {
 
 	private readonly _lastRevisions = new Map<string, string>();
-	private readonly _refreshes = new Map<string, boolean>();
+	private readonly _refreshes = this._register(new ThrottlerByKey<string>());
 
 	constructor(
 		private readonly _refresh: (resource: URI) => Promise<void>,
 		private readonly _onError: (error: unknown) => void,
-	) { }
+	) {
+		super();
+	}
 
 	/** Refreshes the session and the hinted chat when `meta` carries a revision this session has not seen. */
 	handleSessionMeta(session: string, meta: Record<string, unknown> | undefined): void {
@@ -288,23 +292,7 @@ export class ChatConfigHintRefresher {
 		}
 		this._lastRevisions.set(session, hint.revision);
 		for (const resource of [session, hint.chat]) {
-			void this._refreshSnapshot(resource);
+			this._refreshes.queue(resource, () => this._refresh(URI.parse(resource))).catch(this._onError);
 		}
-	}
-
-	private async _refreshSnapshot(resource: string): Promise<void> {
-		if (this._refreshes.has(resource)) {
-			this._refreshes.set(resource, true);
-			return;
-		}
-		do {
-			this._refreshes.set(resource, false);
-			try {
-				await this._refresh(URI.parse(resource));
-			} catch (error) {
-				this._onError(error);
-			}
-		} while (this._refreshes.get(resource));
-		this._refreshes.delete(resource);
 	}
 }

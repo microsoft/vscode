@@ -11,7 +11,7 @@ import { ChatConfigHintRefresher } from '../../../browser/agentSessions/agentHos
 
 suite('ChatConfigHintRefresher', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const session = 'copilot:/s';
 	const chat = 'ahp-chat:/c';
@@ -22,13 +22,13 @@ suite('ChatConfigHintRefresher', () => {
 		const errors: unknown[] = [];
 		let barrier: DeferredPromise<void> | undefined;
 		let failing = false;
-		const refresher = new ChatConfigHintRefresher(async resource => {
+		const refresher = store.add(new ChatConfigHintRefresher(async resource => {
 			refreshed.push(resource.toString());
 			await barrier?.p;
 			if (failing) {
 				throw new Error('offline');
 			}
-		}, error => errors.push((error as Error).message));
+		}, error => errors.push((error as Error).message)));
 
 		refresher.handleSessionMeta(session, { unrelated: true });
 		refresher.handleSessionMeta(session, hint('1'));

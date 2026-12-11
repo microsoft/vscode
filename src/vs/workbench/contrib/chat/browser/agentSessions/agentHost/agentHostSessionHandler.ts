@@ -1552,9 +1552,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	/** Active session subscriptions, keyed by backend session URI string. */
 	private readonly _sessionSubscriptions = new Map<string, IReference<IAgentSubscription<SessionState>>>();
-	private readonly _chatConfigHints = new ChatConfigHintRefresher(
+	private readonly _chatConfigHints = this._register(new ChatConfigHintRefresher(
 		resource => this._config.connection.refreshSubscription?.(resource) ?? Promise.resolve(),
-		error => this._logService.trace('[AgentHost] Failed to refresh chat configuration', error));
+		error => this._logService.trace('[AgentHost] Failed to refresh chat configuration', error)));
 	/** The sensitive-edit locations this client last asserted on each session, kept as long as its {@link _sessionSubscriptions} entry. */
 	private readonly _assertedSensitiveEditLocations = new Map<string, readonly IChatSensitiveEditLocation[]>();
 	/**
