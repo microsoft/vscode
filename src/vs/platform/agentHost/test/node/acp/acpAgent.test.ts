@@ -124,6 +124,8 @@ suite('AcpAgent', () => {
 	test('routes permission requests through the host and answers with the matching option', async () => {
 		const answered = new DeferredPromise<unknown>();
 		agentProcess.handlers.set('session/prompt', async (params, process) => {
+			// The input announced before the request is shown to the user without being repeated in it.
+			process.notify('session/update', { sessionId: params.sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'Write a.ts', kind: 'edit', rawInput: { path: 'a.ts', content: 'x' } } });
 			answered.complete(await process.request('session/request_permission', {
 				sessionId: params.sessionId,
 				toolCall: { toolCallId: 'call-1', title: 'Write a.ts', kind: 'edit' },
@@ -138,6 +140,7 @@ suite('AcpAgent', () => {
 		assert.ok(pending.kind === 'pending_confirmation');
 		assert.notStrictEqual(pending.state.toolCallId, 'call-1');
 		assert.strictEqual(pending.permissionKind, AgentPermissionKind.Write);
+		assert.strictEqual(pending.state.toolInput, JSON.stringify({ path: 'a.ts', content: 'x' }, undefined, 2));
 		agent.respondToPermissionRequest(pending.state.toolCallId, true);
 		assert.deepStrictEqual(await answered.p, { outcome: { outcome: 'selected', optionId: 'yes' } });
 	});

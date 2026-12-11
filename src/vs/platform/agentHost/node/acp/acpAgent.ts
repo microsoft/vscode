@@ -798,6 +798,7 @@ export class AcpAgent extends Disposable implements IAgent {
 					toolName: params.toolCall.kind || 'other',
 					displayName: title,
 					invocationMessage: title,
+					toolInput: turn.toolInput(toolCallId),
 					confirmationTitle: title,
 				},
 				permissionKind: permissionKindForTool(params.toolCall.kind ?? undefined),

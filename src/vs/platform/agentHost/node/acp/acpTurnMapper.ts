@@ -47,6 +47,11 @@ export class AcpTurnMapper {
 		return this._toolNamespace + ':' + nativeId;
 	}
 
+	/** The full input of a tool call, merged from everything the peer announced for it. */
+	toolInput(toolCallId: string): string | undefined {
+		return stringifyToolInput(this._tools.get(toolCallId)?.rawInput);
+	}
+
 	get ended(): boolean {
 		return this._ended;
 	}
