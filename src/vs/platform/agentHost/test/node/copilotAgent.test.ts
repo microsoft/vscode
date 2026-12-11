@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotClient, CopilotClientOptions, CopilotSession, GitHubTelemetryNotification, PermissionMode, PermissionRequest, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, SpawnedStdioRuntimeConnection, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
+import type { Account, CopilotClient, CopilotClientOptions, CopilotSession, GitHubTelemetryNotification, PermissionMode, PermissionRequest, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, SpawnedStdioRuntimeConnection, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
 import type { ResolvedProxyInfo } from '@vscode/proxy-agent';
 import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -769,6 +769,8 @@ interface ITestCopilotModelInfo {
 interface ITestCopilotClient extends Pick<CopilotClient, 'start' | 'stop' | 'listSessions' | 'createSession' | 'resumeSession' | 'getSessionMetadata' | 'deleteSession'> {
 	readonly rpc: {
 		readonly user: { readonly settings: Pick<CopilotClient['rpc']['user']['settings'], 'get' | 'set'> };
+		/** Set by a test that signs in with a Microsoft account. */
+		account?: Pick<CopilotClient['rpc']['account'], 'authenticate'>;
 		readonly agents: CopilotAgentDiscovery;
 		readonly instructions: CopilotInstructionDiscovery;
 		readonly skills: CopilotSkillDiscovery;
@@ -7307,21 +7309,29 @@ suite('CopilotAgent', () => {
 	async function useMicrosoftAccount(options: { githubToken?: string; microsoft?: boolean; deferMicrosoft?: boolean; failDiscovery?: boolean; service?: 'github' | 'm365' } = {}) {
 		const client = new TestCopilotClient([], []);
 		if (!options.failDiscovery) {
-			// The runtime's login completes with one service, so the account context reaches 'ready'.
-			const service = options.service === 'm365'
-				? { kind: 'microsoft365Copilot' as const, host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365' }
-				: { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' };
+			// The runtime can save one service for the Microsoft account, so the account context reaches 'ready'.
+			const identity: Account = { kind: 'entra', host: 'https://login.example', login: 'entra-login', accountId: 'runtime-base', supportsInference: false };
+			const service: Account = options.service === 'm365'
+				? { kind: 'microsoft365Copilot', host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365', supportsInference: true, derivedFrom: identity.accountId }
+				: { kind: 'entraEmu', host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu', supportsInference: true, derivedFrom: identity.accountId };
+			client.rpc.account = {
+				authenticate: {
+					// The flow is named after the kind of account it saves.
+					begin: async request => ({ flowId: request.kind }),
+					advance: async ({ flowId }) => {
+						const account = [identity, service].find(account => account.kind === flowId);
+						return account ? { kind: 'completed', account } : { kind: 'failed', reason: 'unavailable', message: `${flowId} is unavailable` };
+					},
+					cancel: async () => { },
+				},
+			};
+			let active: Account | null = null;
 			client.createSession = async () => upcastPartial<CopilotSession>({
 				sessionId: 'setup-session',
 				rpc: upcastPartial<CopilotSession['rpc']>({
-					accounts: upcastPartial<CopilotSession['rpc']['accounts']>({
-						login: upcastPartial<CopilotSession['rpc']['accounts']['login']>({
-							begin: async () => ({ flowId: 'opaque-flow', step: { kind: 'awaiting' } }),
-							advance: async () => ({ kind: 'completed', result: { status: 'completed', host: service.host, login: service.login } }),
-							cancel: async () => { },
-						}),
-						getActive: async () => ({ ...service, supportsInference: true, derivedFrom: 'runtime-base' }),
-						setActive: async () => { throw new Error('unexpected account switch'); },
+					account: upcastPartial<CopilotSession['rpc']['account']>({
+						getActive: async () => active,
+						setActive: async request => { active = request.accountId === service.accountId ? service : null; },
 					}),
 				}),
 				disconnect: async () => { },
