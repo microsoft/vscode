@@ -57,6 +57,7 @@ import { isAutoModel, isGpt56Model } from './modelIdentifiers.js';
 import { CopilotToolName, EPHEMERAL_DISABLED_COPILOT_TOOLS } from './copilotToolDisplay.js';
 import { COPILOT_DEFAULT_AVAILABLE_TOOLS } from './copilotBuiltinToolAllowlist.js';
 import './prompts/allPrompts.js';
+import { describeRemoteWindowContext } from './prompts/remoteWindowContext.js';
 import { agentHostPromptRegistry, type IAgentHostPromptContext } from './prompts/promptRegistry.js';
 import { applyPromptOverridesFromString, resolveConfiguredPromptOverride } from './prompts/promptOverride.js';
 import { describeSystemMessageConfig, fullSystemPrompt } from './prompts/systemMessage.js';
@@ -1595,6 +1596,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				hasClientTool: name => names.has(name) && !hostToolNames.has(name),
 				workspaceless: plan.workspaceless === true,
 				toolSearchActive: toolSearch.enabled === true,
+				remoteWindowContext: describeRemoteWindowContext(plan.workingDirectory),
 			};
 			return {
 				tools: promptOverrides.tools,

@@ -8,6 +8,8 @@ import type { SectionOverride, SystemMessageConfig, SystemMessageSection } from 
 import { CopilotCliConfigKey, copilotCliConfigSchema, normalizeModelFamilyAlias, resolveModelCapabilityOverrideField } from '../../common/copilotCliConfig.js';
 import type { SchemaValues } from '../../common/agentHostSchema.js';
 import type { ModelSelection } from '../../common/state/protocol/state.js';
+import { URI } from '../../../../base/common/uri.js';
+import { describeRemoteWindowContext } from '../../node/copilot/prompts/remoteWindowContext.js';
 import { AgentHostPromptRegistry, agentHostPromptRegistry, type IAgentHostPromptContext } from '../../node/copilot/prompts/promptRegistry.js';
 import { COPILOT_AGENT_HOST_SYSTEM_MESSAGE } from '../../node/copilot/prompts/systemMessage.js';
 import { AGENT_HOST_FILE_LINK_INSTRUCTIONS } from '../../node/shared/fileLinkInstructions.js';
@@ -358,6 +360,60 @@ suite('AgentHostPromptRegistry', () => {
 				registry.resolveSystemMessageConfig({ id: 'gpt-5-mini' }, context({}, [], true)),
 				{ mode: 'replace', content: `FULL PROMPT\n\n${UNCONDITIONAL_TOOL_INSTRUCTIONS}\n\n${AGENT_HOST_WORKSPACELESS_INSTRUCTIONS}\n\n${AGENT_HOST_FILE_LINK_INSTRUCTIONS}` }
 			);
+		});
+	});
+
+	suite('remote-window context wiring', () => {
+		test('appends the remote-window note to the default config for a remote-window session', () => {
+			const registry = new AgentHostPromptRegistry();
+			assert.deepStrictEqual(
+				registry.resolveSystemMessageConfig(undefined, { ...context(), remoteWindowContext: 'REMOTE NOTE' }),
+				{
+					mode: 'customize',
+					sections: {
+						...COPILOT_AGENT_HOST_SYSTEM_MESSAGE.sections,
+						tool_instructions: { action: 'append', content: `\n${UNCONDITIONAL_TOOL_INSTRUCTIONS}` },
+					},
+					content: `REMOTE NOTE\n\n${AGENT_HOST_FILE_LINK_INSTRUCTIONS}`,
+				}
+			);
+		});
+
+		test('is a no-op for a local session', () => {
+			const registry = new AgentHostPromptRegistry();
+			assert.deepStrictEqual(
+				registry.resolveSystemMessageConfig(undefined, context()),
+				withUniversalAgentHostInstructions(COPILOT_AGENT_HOST_SYSTEM_MESSAGE)
+			);
+		});
+
+		test('composes with the workspace-less scratch instructions and a replace prompt', () => {
+			const registry = new AgentHostPromptRegistry();
+			registry.registerPrompt(class {
+				static readonly familyPrefixes = ['gpt-5'];
+				resolveFullSystemPrompt(): string {
+					return 'FULL PROMPT';
+				}
+			});
+			assert.deepStrictEqual(
+				registry.resolveSystemMessageConfig({ id: 'gpt-5-mini' }, { ...context({}, [], true), remoteWindowContext: 'REMOTE NOTE' }),
+				{ mode: 'replace', content: `FULL PROMPT\n\n${UNCONDITIONAL_TOOL_INSTRUCTIONS}\n\n${AGENT_HOST_WORKSPACELESS_INSTRUCTIONS}\n\nREMOTE NOTE\n\n${AGENT_HOST_FILE_LINK_INSTRUCTIONS}` }
+			);
+		});
+
+		test('names the WSL distribution and warns about the path regime for a UNC working directory', () => {
+			const note = describeRemoteWindowContext(URI.parse('file://wsl.localhost/FedoraLinux-44/home/dev/repo'));
+			assert.ok(note?.includes('WSL: FedoraLinux-44'));
+			assert.ok(note?.includes('forward-slash paths'));
+		});
+
+		test('returns no note for local, remote-scheme, or distribution-less working directories', () => {
+			assert.strictEqual(describeRemoteWindowContext(URI.file('/home/dev/repo')), undefined);
+			assert.strictEqual(describeRemoteWindowContext(URI.parse('vscode-remote://ssh-remote+host/home/dev/repo')), undefined);
+			assert.strictEqual(describeRemoteWindowContext(URI.parse('file://wsl.localhost/')), undefined);
+			// A single percent-encoded segment (backslash-escaped path) names no distribution.
+			assert.strictEqual(describeRemoteWindowContext(URI.parse('file://wsl.localhost/%5C%5Chost%5Cshare')), undefined);
+			assert.strictEqual(describeRemoteWindowContext(undefined), undefined);
 		});
 	});
 
