@@ -19424,6 +19424,35 @@ suite('CopilotAgentSession', () => {
 			}));
 		});
 
+		test('per-request sandbox: grants local additional working directories as readwritePaths', async () => {
+			const results = [];
+			for (const options of [
+				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b'), URI.file('/repo-c'), URI.parse('vscode-vfs://host/virtual')] },
+				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b')], workspaceless: true },
+				{ workingDirectory: URI.parse('vscode-vfs://host/workspace'), additionalDirectories: [URI.file('/repo-b')] },
+				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b')], sandboxPolicy: { enabled: true, readwritePaths: ['/managed'] } },
+			]) {
+				let launchReadwrite: string[] | undefined;
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform: 'darwin',
+					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+					...options,
+					duringLaunch: runtime => { launchReadwrite = runtime.getLaunchSandboxConfig(false)?.userPolicy?.filesystem?.readwritePaths; },
+				});
+				await session.send('hello', undefined, 'turn-1');
+				results.push({
+					launch: launchReadwrite,
+					turn: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig | undefined)?.userPolicy?.filesystem?.readwritePaths,
+				});
+			}
+			assert.deepStrictEqual(results, [
+				{ launch: ['/repo-b', '/repo-c'], turn: ['/repo-b', '/repo-c'] },
+				{ launch: undefined, turn: undefined },
+				{ launch: undefined, turn: undefined },
+				{ launch: ['/managed'], turn: ['/managed'] },
+			]);
+		});
+
 		test('per-request sandbox: explicitly disabled when the sandbox setting is off', async () => {
 			const { session, mockSession } = await createAgentSession(disposables);
 
