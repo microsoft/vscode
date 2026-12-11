@@ -17,13 +17,14 @@ import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '..
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { autorun, derived, IObservable, IReader, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { basename, dirname, isEqual } from '../../../../../base/common/resources.js';
+import { ResourceSet } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
 import { ActionListItemKind, IActionListDelegate, IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { ISessionWorkspace, ISessionWorkspaceBrowseAction } from '../../../../services/sessions/common/session.js';
+import { ISession, ISessionWorkspace, ISessionWorkspaceBrowseAction, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { getSessionWorkspaceFileName, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { INestedChatFolderInfo, INestedChatWorkspace, INestedChatWorkspaceSupport } from '../../common/sessionsProvider.js';
@@ -50,8 +51,10 @@ export interface INestedChatFolderOptions {
 	readonly openFolder: boolean;
 }
 
-/** Where else a nested chat may find a folder, like New Session: recent folders and a local folder dialog. */
+/** Where else a nested chat may find a folder: the folders of the session's nested chats, and like New Session, recent folders and a local folder dialog. */
 export interface INestedChatFolderSources {
+	/** Folders the session's nested chats work in of their own, e.g. a worktree one was created in, see {@link getNestedChatFolders}. */
+	readonly chatFolders: readonly URI[];
 	/** Recently used folders of the session's provider, most recent first. */
 	readonly recentFolders: readonly URI[];
 	/** Whether the session's provider runs on this computer, so a local folder dialog applies. */
@@ -66,18 +69,39 @@ export function getDefaultNestedChatFolder(support: INestedChatWorkspaceSupport)
 }
 
 /**
- * The folders offered for a nested chat, like New Session: the session's own folder, recent folders and
- * "No workspace". An agent that supports only one folder gets only the session's own folder, or
- * "No workspace" in a session without one: any other choice would be refused. A session folder that no
- * longer exists is not offered to an agent that can give the chat another folder.
+ * The folders the session's nested chats work in of their own (e.g. a worktree one was created in), in the order of
+ * the chats. The main chat's folders are the session's; a chat that has not sent its first request has not used its
+ * folder yet, and an archived one may no longer have it.
+ */
+export function getNestedChatFolders(session: ISession): readonly URI[] {
+	const mainChat = session.mainChat.get().resource;
+	return session.chats.get()
+		.filter(chat => !isEqual(chat.resource, mainChat) && chat.status.get() !== SessionStatus.Untitled && !chat.isArchived.get())
+		.flatMap(chat => chat.ownWorkingDirectories?.get() ?? []);
+}
+
+/**
+ * The folders offered for a nested chat: the session's own folder, the folders of its nested chats, then like
+ * New Session, recent folders and "No workspace"; each folder once. An agent that supports only one folder gets
+ * only the session's own folder, or "No workspace" in a session without one: any other choice would be refused.
+ * A session folder that no longer exists is not offered to an agent that can give the chat another folder.
  */
 export function getNestedChatFolderOptions(support: INestedChatWorkspaceSupport, sources: INestedChatFolderSources, sessionFolderMissing = false): INestedChatFolderOptions {
 	if (!support.multipleFolders) {
 		return { choices: [getDefaultNestedChatFolder(support)], browseActions: [], openFolder: false };
 	}
 	const sessionFolder = support.sessionFolder;
-	const recent = sources.recentFolders.filter(folder => !sessionFolder || !isEqual(folder, sessionFolder)).slice(0, MAX_RECENT_FOLDERS);
-	const choices: NestedChatFolderChoice[] = [...(sessionFolder && !sessionFolderMissing ? [sessionFolder] : []), ...recent].map(folder => ({ kind: 'folder', folder }));
+	const offered = new ResourceSet(sessionFolder ? [sessionFolder] : []);
+	const notOffered = (folders: readonly URI[]): URI[] => folders.filter(folder => {
+		if (offered.has(folder)) {
+			return false;
+		}
+		offered.add(folder);
+		return true;
+	});
+	const chatFolders = notOffered(sources.chatFolders);
+	const recent = notOffered(sources.recentFolders).slice(0, MAX_RECENT_FOLDERS);
+	const choices: NestedChatFolderChoice[] = [...(sessionFolder && !sessionFolderMissing ? [sessionFolder] : []), ...chatFolders, ...recent].map(folder => ({ kind: 'folder', folder }));
 	choices.push({ kind: 'scratch' });
 	return { choices, browseActions: support.browseActions, openFolder: sources.canOpenLocalFolder };
 }
@@ -218,6 +242,10 @@ export class NestedChatWorkspaceControls extends Disposable {
 	private _refreshResolution: Promise<void> | undefined;
 	private readonly _branches = observableValue<readonly string[] | 'loading' | 'error'>(this, []);
 	private readonly _resolve = this._register(new MutableDisposable<DisposableStore>());
+	/** Folders of the session's nested chats found to no longer exist (e.g. a deleted worktree); not offered until a {@link reset}. */
+	private readonly _missingChatFolders = new ResourceSet();
+	/** Checks whether the folders of the session's nested chats offered by the open folder picker still exist. */
+	private readonly _chatFolderChecks = this._register(new MutableDisposable<DisposableStore>());
 	private readonly _folderRenderStore = this._register(new DisposableStore());
 	private _folderTrigger: HTMLElement | undefined;
 	private _folderSlot: HTMLElement | undefined;
@@ -272,6 +300,7 @@ export class NestedChatWorkspaceControls extends Disposable {
 	reset(): void {
 		const support = this._host.support.get();
 		this._sessionFolderMissing.set(false, undefined);
+		this._missingChatFolders.clear();
 		this._select(support ? getDefaultNestedChatFolder(support) : undefined);
 	}
 
@@ -532,7 +561,48 @@ export class NestedChatWorkspaceControls extends Disposable {
 		if (!support.multipleFolders) {
 			return;
 		}
-		const options = getNestedChatFolderOptions(support, this._host.getFolderSources(), this._sessionFolderMissing.get());
+		const sources = this._host.getFolderSources();
+		const getItems = () => this._getFolderPickerItems(support, current, sources);
+		const delegate: IActionListDelegate<FolderPickerItem> = {
+			onSelect: item => {
+				this._actionWidgetService.hide();
+				if (item.kind === 'choice') {
+					this._select(item.choice);
+					return;
+				}
+				const picked = item.kind === 'openFolder'
+					? this._host.openLocalFolder()
+					: item.action.run().then(workspace => workspace?.folders[0]?.workingDirectory);
+				picked.then(folder => {
+					if (folder && !this._store.isDisposed) {
+						this._select({ kind: 'folder', folder });
+					}
+				}, onUnexpectedError);
+			},
+			onHide: () => {
+				this._isOpen = false;
+				this._chatFolderChecks.clear();
+				anchor.setAttribute('aria-expanded', 'false');
+				if (anchor.isConnected) {
+					anchor.focus();
+				}
+			},
+		};
+		this._isOpen = true;
+		anchor.setAttribute('aria-expanded', 'true');
+		this._actionWidgetService.show('NestedChatFolderPicker', false, getItems(), delegate, anchor, undefined, [], {
+			getWidgetAriaLabel: () => localize('nestedChat.folderPicker.ariaLabel', "Nested Session Folder Picker"),
+		}, WORKSPACE_PICKER_LIST_OPTIONS);
+		this._checkChatFolders(support, sources.chatFolders, () => {
+			if (this._isOpen) {
+				this._actionWidgetService.updateItems(getItems(), undefined, { preserveHover: true, preserveScrollPosition: true });
+			}
+		});
+	}
+
+	private _getFolderPickerItems(support: INestedChatWorkspaceSupport, current: NestedChatFolderChoice, sources: INestedChatFolderSources): IActionListItem<FolderPickerItem>[] {
+		const exists = (folder: URI) => !this._missingChatFolders.has(folder);
+		const options = getNestedChatFolderOptions(support, { ...sources, chatFolders: sources.chatFolders.filter(exists), recentFolders: sources.recentFolders.filter(exists) }, this._sessionFolderMissing.get());
 		const items: IActionListItem<FolderPickerItem>[] = options.choices.map(choice => ({
 			kind: ActionListItemKind.Action,
 			...this._describeChoice(support, choice),
@@ -559,35 +629,35 @@ export class NestedChatWorkspaceControls extends Disposable {
 				item: { kind: 'openFolder' },
 			});
 		}
-		const delegate: IActionListDelegate<FolderPickerItem> = {
-			onSelect: item => {
-				this._actionWidgetService.hide();
-				if (item.kind === 'choice') {
-					this._select(item.choice);
-					return;
-				}
-				const picked = item.kind === 'openFolder'
-					? this._host.openLocalFolder()
-					: item.action.run().then(workspace => workspace?.folders[0]?.workingDirectory);
-				picked.then(folder => {
-					if (folder && !this._store.isDisposed) {
-						this._select({ kind: 'folder', folder });
-					}
-				}, onUnexpectedError);
-			},
-			onHide: () => {
-				this._isOpen = false;
-				anchor.setAttribute('aria-expanded', 'false');
-				if (anchor.isConnected) {
-					anchor.focus();
-				}
-			},
-		};
-		this._isOpen = true;
-		anchor.setAttribute('aria-expanded', 'true');
-		this._actionWidgetService.show('NestedChatFolderPicker', false, items, delegate, anchor, undefined, [], {
-			getWidgetAriaLabel: () => localize('nestedChat.folderPicker.ariaLabel', "Nested Session Folder Picker"),
-		}, WORKSPACE_PICKER_LIST_OPTIONS);
+		return items;
+	}
+
+	/**
+	 * Checks whether the folders of the session's nested chats still exist, like New Session checks its recent folders
+	 * once its picker shows: a nested session's worktree may have been deleted since. Only a definite "not found" counts;
+	 * `onDidFindMissing` runs once the checks found a folder gone, so the open picker can drop it.
+	 */
+	private _checkChatFolders(support: INestedChatWorkspaceSupport, folders: readonly URI[], onDidFindMissing: () => void): void {
+		const store = new DisposableStore();
+		this._chatFolderChecks.value = store;
+		const unchecked = new ResourceSet(folders.filter(folder => !this._missingChatFolders.has(folder) && !isEqual(folder, support.sessionFolder)));
+		if (unchecked.size === 0) {
+			return;
+		}
+		const cts = store.add(new CancellationTokenSource());
+		store.add(toDisposable(() => cts.dispose(true)));
+		Promise.all([...unchecked].map(async folder => {
+			const exists = await this._host.folderExists(folder, cts.token);
+			if (exists === false && !cts.token.isCancellationRequested) {
+				this._missingChatFolders.add(folder);
+				return true;
+			}
+			return false;
+		})).then(missing => {
+			if (missing.some(Boolean) && !cts.token.isCancellationRequested) {
+				onDidFindMissing();
+			}
+		}, onUnexpectedError);
 	}
 
 	private _describeChoice(support: INestedChatWorkspaceSupport, choice: NestedChatFolderChoice): INestedChatFolderLabel {
