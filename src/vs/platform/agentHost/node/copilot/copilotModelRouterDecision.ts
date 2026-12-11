@@ -225,6 +225,12 @@ function describeWhy(input: IModelRouterDecisionInput, action: ModelRouterDecisi
 				: localize('modelRouterDecision.why.continues', "This message continues the {0} work, so the chat stayed on that route.", name);
 		}
 		case 'wentBack': return localize('modelRouterDecision.why.returned', "This message continues earlier {0} work, so the chat went back to it.", name);
+		case 'movedUp': {
+			const earlier = pick?.carriesOn?.route;
+			return earlier
+				? localize('modelRouterDecision.why.movedUp', "This message continues the {0} work, but it clearly matches the {1} route, which runs on a costlier model, so the chat moved up to it.", `**${inline(earlier)}**`, name)
+				: localize('modelRouterDecision.why.movedUp.unnamed', "This message clearly matches the {0} route, which runs on a costlier model than the chat was on, so the chat moved up to it.", name);
+		}
 		case 'noRouteWon': return first
 			? localize('modelRouterDecision.why.noWinner.first', "No single route stood out for this message, so the router used the first route in your list, {0}.", name)
 			: localize('modelRouterDecision.why.noWinner.stayed', "No single route stood out for this message, so the chat stayed on {0}.", name);
