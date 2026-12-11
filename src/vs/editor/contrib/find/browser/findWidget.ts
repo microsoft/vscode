@@ -763,15 +763,6 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 		let reducedFindWidget = false;
 		let narrowFindWidget = false;
 
-		if (this._resized) {
-			const widgetWidth = dom.getTotalWidth(this._domNode);
-
-			if (widgetWidth > FIND_WIDGET_INITIAL_WIDTH) {
-				this._replaceInput.width = dom.getTotalWidth(this._findInput.domNode);
-				return;
-			}
-		}
-
 		if (FIND_WIDGET_INITIAL_WIDTH + 28 + minimapWidth >= editorWidth) {
 			reducedFindWidget = true;
 		}
@@ -786,6 +777,15 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 		this._domNode.classList.toggle('reduced-find-widget', reducedFindWidget);
 
 		this._findInput.layout({ collapsedFindWidget, narrowFindWidget, reducedFindWidget });
+		if (this._resized) {
+			const widgetWidth = dom.getTotalWidth(this._domNode);
+
+			if (widgetWidth > FIND_WIDGET_INITIAL_WIDTH) {
+				this._replaceInput.width = dom.getTotalWidth(this._findInput.domNode);
+				return;
+			}
+		}
+
 		if (this._resized) {
 			const findInputWidth = this._findInput.inputBox.element.clientWidth;
 			if (findInputWidth > 0) {
