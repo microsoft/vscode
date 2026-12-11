@@ -718,7 +718,10 @@ export async function mapSessionEvents(
 
 	/** Envelope timestamp of the event currently being processed. */
 	let currentEventTimestamp: string | undefined;
-	/** Whether the open root turn had a model call blocked on its static context and has not ended since. */
+	/**
+	 * Whether a root model call was blocked on its static context since the open turn's last root
+	 * answer text or task_complete summary, which are the only recoveries the live session accepts.
+	 */
 	let rootStaticContextBlocked = false;
 
 	/** Records the current event as belonging to `builder`, so it bounds that turn's duration. */
@@ -730,12 +733,13 @@ export async function mapSessionEvents(
 
 	/**
 	 * Ends an unanswered root turn whose model call was blocked on its static context
-	 * with that error. The runtime can end such a turn without a `session.error`.
+	 * with that error. The runtime can end such a turn without a `session.error`, and an
+	 * empty final message does not count as an answer.
 	 */
 	const failStaticContextBlockedTurn = (): void => {
 		const blocked = rootStaticContextBlocked;
 		rootStaticContextBlocked = false;
-		if (!blocked || !parentBuilder || parentTurnTerminated || parentTurnState === TurnState.Complete || parentTurnState === TurnState.Error) {
+		if (!blocked || !parentBuilder || parentTurnTerminated || parentTurnState === TurnState.Error) {
 			return;
 		}
 		rootAssistantTurnActive = false;
@@ -1221,6 +1225,11 @@ export async function mapSessionEvents(
 			case 'session.idle':
 				if (!e.agentId) {
 					rootRequestActive = false;
+					// The blocked execution ends here, as it does live; a later retry reopens the errored turn.
+					if (rootStaticContextBlocked) {
+						failStaticContextBlockedTurn();
+						touch(parentBuilder);
+					}
 				}
 				break;
 			default:
@@ -1308,6 +1317,9 @@ export async function mapSessionEvents(
 		const summary = getTaskCompleteMarkdown(parameters, toolOutput, review);
 		if (summary) {
 			builder.responseParts.push({ kind: ResponsePartKind.Markdown, id: generateUuid(), content: summary });
+			if (!subagentParentToolCallId && builder === parentBuilder) {
+				rootStaticContextBlocked = false;
+			}
 		}
 		if (!subagentParentToolCallId && review?.outcome !== 'continue' && builder === parentBuilder && !parentTurnTerminated) {
 			parentTurnState = TurnState.Complete;

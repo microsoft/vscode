@@ -1392,6 +1392,67 @@ suite('mapSessionEvents — history replay', () => {
 		})), [{ state: TurnState.Error, errors: ['executionInterrupted'] }]);
 	});
 
+	test('restores a static-context block as recovered only after root answer text or a task_complete summary', async () => {
+		const blocked = { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' };
+		const events: ISessionEvent[] = [
+			// An empty final message is not an answer.
+			{ type: 'user.message', id: 'turn-empty', data: { interactionId: 'm1', content: 'First' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.message', data: { messageId: 'm2', content: '' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-1' } },
+			// An accepted task_complete summary is an answer.
+			{ type: 'user.message', id: 'turn-task-complete', data: { interactionId: 'm3', content: 'Second' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'assistant.message', data: { messageId: 'm4', content: '', toolRequests: [{ toolCallId: 'tc-done', name: 'task_complete' }] } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'tc-done', toolName: 'task_complete', arguments: { summary: 'Done.' } } },
+			{ type: 'tool.execution_complete', data: { toolCallId: 'tc-done', success: true, result: { content: 'Done.' } } },
+			{ type: 'session.task_complete', data: { summary: 'Done.', success: true, outcome: 'completed' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-2' } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => ({
+			id: turn.id,
+			state: turn.state,
+			errors: turn.responseParts.flatMap(part => part.kind === ResponsePartKind.Error ? [part.error.message] : []),
+		})), [
+			{ id: 'turn-empty', state: TurnState.Error, errors: [createStaticContextBlockedError().message] },
+			{ id: 'turn-task-complete', state: TurnState.Complete, errors: [] },
+		]);
+	});
+
+	test('restores a static-context-blocked execution that a retry then answered as one turn keeping the error', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'turn-1', timestamp: '2026-08-11T00:00:00.000Z', data: { interactionId: 'm1', content: 'Keep working' } },
+			{ type: 'session.warning', timestamp: '2026-08-11T00:00:00.050Z', data: { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' } },
+			{ type: 'assistant.turn_start', timestamp: '2026-08-11T00:00:00.100Z', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.turn_end', timestamp: '2026-08-11T00:00:01.000Z', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'session.idle', timestamp: '2026-08-11T00:00:02.000Z', data: {} },
+			// Keep Going ten minutes later, on a model that fits.
+			{ type: 'assistant.turn_start', timestamp: '2026-08-11T00:10:00.000Z', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'assistant.message', timestamp: '2026-08-11T00:10:03.000Z', data: { messageId: 'm2', content: 'Answer' } },
+			{ type: 'assistant.turn_end', timestamp: '2026-08-11T00:10:03.000Z', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'session.idle', timestamp: '2026-08-11T00:10:03.000Z', data: {} },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => ({
+			id: turn.id,
+			state: turn.state,
+			duration: turn.duration,
+			parts: turn.responseParts.map(part => part.kind === ResponsePartKind.Error ? `error: ${part.error.message}` : part.kind === ResponsePartKind.Markdown ? `markdown: ${part.content}` : part.kind),
+		})), [{
+			id: 'turn-1',
+			state: TurnState.Complete,
+			duration: 5000,
+			parts: [`error: ${createStaticContextBlockedError().message}`, 'markdown: Answer'],
+		}]);
+	});
+
 	test('excludes host downtime when an interrupted execution resumes and is interrupted again', async () => {
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', id: 'turn-1', timestamp: '2026-08-11T00:00:00.000Z', data: { interactionId: 'm1', content: 'Keep working' } },
