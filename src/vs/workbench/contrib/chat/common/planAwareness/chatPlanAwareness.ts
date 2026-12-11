@@ -1081,6 +1081,36 @@ export function getPlanOrganization(organizations: readonly string[] | undefined
 	return organizations?.length === 1 ? organizations[0] : undefined;
 }
 
+/**
+ * Identifies an organization across GitHub hosts, because GitHub Enterprise can
+ * have an organization with the same login as one on GitHub.com.
+ */
+export function getPlanOrganizationKey(host: string, login: string): string {
+	return `${host}/${login}`;
+}
+
+/**
+ * Parses the stored display names of organizations by {@link getPlanOrganizationKey},
+ * skipping values that are not names. Only stored keys have a value, also for keys
+ * such as `constructor`.
+ */
+export function parsePlanOrganizationNames(raw: string | undefined): { readonly [key: string]: string } {
+	const names: { [key: string]: string } = Object.create(null);
+	try {
+		const stored: unknown = raw ? JSON.parse(raw) : undefined;
+		if (typeof stored === 'object' && stored !== null) {
+			for (const [key, name] of Object.entries(stored)) {
+				if (typeof name === 'string') {
+					names[key] = name;
+				}
+			}
+		}
+	} catch {
+		// Stored by an incompatible version
+	}
+	return names;
+}
+
 const MAX_CHAT_WELCOME_TITLE_LENGTH = 60;
 const MAX_CHAT_WELCOME_FACT_LENGTH = 120;
 

@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { URI } from '../../../../../../base/common/uri.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IQuotaSnapshot } from '../../../../../services/chat/common/chatEntitlementService.js';
-import { addRecentChatRequests, canShowPlanNudge, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, CUSTOMIZATION_HINT_SETTING_ID, CustomizationHintTreatment, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getAgentLimitState, getCustomizationFileKind, getChatWelcomePresentation, getCustomizationHintPresentation, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanCreditsAvailableFact, getPlanCreditsPhrase, getPlanCreditsSentence, getPlanFactMarkdown, getPlanFacts, getPlanFactText, getPlanListParts, getPlanOrganization, getSeenPlanNudges, ICustomizationHintContext, IChatWelcomeContext, IChatWelcomeTextTreatments, IPlanModelInfo, IPlanNudgeState, IPlanSuggestionsContext, IPlanSummary, parseAgentCommandLine, parseTerminalAgents, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parsePlanSuggestionKinds, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowCustomizationHint, shouldShowPlanInChatWelcome, shouldShowPlanSuggestions } from '../../../common/planAwareness/chatPlanAwareness.js';
+import { addRecentChatRequests, canShowPlanNudge, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, CUSTOMIZATION_HINT_SETTING_ID, CustomizationHintTreatment, DEFAULT_PLAN_NUDGE_LIMITS, findModelOfFamily, getAgentLimitState, getCustomizationFileKind, getChatWelcomePresentation, getCustomizationHintPresentation, getFlagshipModels, getModelFamilies, getPlanCredits, getPlanCreditsAvailableFact, getPlanCreditsPhrase, getPlanCreditsSentence, getPlanFactMarkdown, getPlanFacts, getPlanFactText, getPlanListParts, getPlanOrganization, getPlanOrganizationKey, getSeenPlanNudges, ICustomizationHintContext, IChatWelcomeContext, IChatWelcomeTextTreatments, IPlanModelInfo, IPlanNudgeState, IPlanSuggestionsContext, IPlanSummary, parseAgentCommandLine, parsePlanOrganizationNames, parseTerminalAgents, parsePlanNudgeDeveloperMode, parsePlanNudgeState, parsePlanSuggestionKinds, parseRecentChatRequests, PLAN_SUGGESTIONS_SETTING_ID, PlanNudgeId, PlanNudgeSurface, recordPlanNudgeDismissed, recordPlanNudgeShown, shouldShowCustomizationHint, shouldShowPlanInChatWelcome, shouldShowPlanSuggestions } from '../../../common/planAwareness/chatPlanAwareness.js';
 
 suite('ChatPlanAwareness', () => {
 
@@ -244,6 +244,9 @@ suite('ChatPlanAwareness', () => {
 		assert.deepStrictEqual({
 			// Only exactly one organization is named
 			organizations: [undefined, [], ['contoso'], ['contoso', 'fabrikam']].map(getPlanOrganization),
+			// Remembered names are per host, and only stored keys have one
+			rememberedNames: ['github.com/contoso', 'ghe.example.com/contoso', 'github.com/constructor', 'github.com/fabrikam'].map(key => parsePlanOrganizationNames(JSON.stringify({ [getPlanOrganizationKey('github.com', 'contoso')]: 'Contoso', 'github.com/fabrikam': 42 }))[key]),
+			invalidStoredNames: [undefined, '', 'not json', '"Contoso"'].map(raw => Object.keys(parsePlanOrganizationNames(raw)).length),
 			defaults: present(plan, {}, 'Contoso'),
 			defaultsCovered: present(covered, {}),
 			availableToYou: credits('{credits} available to you'),
@@ -258,6 +261,8 @@ suite('ChatPlanAwareness', () => {
 			individual: present(individual, { title: 'From {organization}', credits: '{credits} from {organization}' }),
 		}, {
 			organizations: [undefined, undefined, 'contoso', undefined],
+			rememberedNames: ['Contoso', undefined, undefined, undefined],
+			invalidStoredNames: [0, 0, 0, 0],
 			defaults: {
 				title: 'Included in your Copilot Enterprise plan',
 				facts: ['**10,000 AI credits** available, paid by your organization', '**Claude Opus 5.5** models'],
