@@ -47,11 +47,15 @@ export class SegmentedThisComputerSection extends Disposable {
 	private readonly nameHover: IManagedHover;
 	private readonly rename: Action;
 	private readonly radio: Radio;
+	private readonly methodLabel: HTMLElement;
+	private readonly switchPreview: HTMLElement;
 	private readonly sharingSwitch: Switch;
+	private readonly switchDescription: HTMLElement;
 	private readonly status: HTMLElement;
 	private readonly policy: HTMLElement;
 	private readonly policyMessage: HTMLElement;
-	private readonly methodLabel = localize('segmentedThisComputer.allowConnectionsHere', "Allow Connections Here");
+	private readonly allowLabel = localize('segmentedThisComputer.allowConnectionsHere', "Allow Connections Here");
+	private readonly shareLabel = localize('segmentedThisComputer.shareWithOtherDevices', "Share with other devices");
 	private readonly policyText = localize('segmentedThisComputer.policyDisabled', "GitHub Environments is disabled by your organization. Contact your administrator.");
 	private readonly requireSSOPolicyText = localize('segmentedThisComputer.requireSSOUnsatisfied', "GitHub Environments requires an account in an organization approved by your administrator.");
 	private readonly descriptionText = localize('segmentedThisComputer.description', "Local sessions run directly here. Sharing lets other devices use agents and folders on this computer. Files and tools stay here.");
@@ -92,17 +96,23 @@ export class SegmentedThisComputerSection extends Disposable {
 
 		const controls = dom.append(this.domNode, dom.$('.remotes-segmented-this-computer-controls'));
 		const methodLabelId = generateUuid();
-		dom.append(controls, dom.$('.remotes-segmented-this-computer-method-label', { id: methodLabelId }, this.methodLabel));
+		// Names the options, or the switch that takes their place, including its Preview tag while it shows.
+		const methodLabelElement = dom.append(controls, dom.$('.remotes-segmented-this-computer-method-label', { id: methodLabelId }));
+		this.methodLabel = dom.append(methodLabelElement, dom.$('span', undefined, this.allowLabel));
+		this.switchPreview = dom.append(methodLabelElement, dom.$('span.remotes-segmented-this-computer-preview', undefined, localize('segmentedThisComputer.preview', "Preview")));
 		// Choosing a method starts or stops sharing, so arrow keys only move focus.
 		this.radio = this._register(new Radio({ items: [], arrowKeyBehavior: 'focus' }));
 		this.radio.domNode.setAttribute('aria-labelledby', methodLabelId);
 		controls.appendChild(this.radio.domNode);
 		this._register(this.radio.onDidSelect(index => { void this.sharing.selectMethod(this.methods[index]); }));
-		// Takes the place of the options when only GitHub environments are offered; its hover and accessible name explain it.
-		this.sharingSwitch = this._register(new Switch({ ariaLabel: this.methodLabel }));
+		// Takes the place of the options when only GitHub environments are offered; the description below explains it, so it has no hover.
+		this.sharingSwitch = this._register(new Switch({ ariaLabel: this.shareLabel, title: false }));
+		this.sharingSwitch.domNode.setAttribute('aria-labelledby', methodLabelId);
 		controls.appendChild(this.sharingSwitch.domNode);
 		this._register(this.sharingSwitch.onChange(checked => { void this.sharing.selectMethod(checked ? 'githubEnvironment' : 'off'); }));
 		this.status = dom.append(controls, dom.$('p.remotes-segmented-this-computer-status', { role: 'status' }));
+		this.switchDescription = dom.append(this.domNode, dom.$('p.remotes-segmented-this-computer-switch-description', { id: generateUuid() }));
+		this.sharingSwitch.domNode.setAttribute('aria-describedby', this.switchDescription.id);
 
 		// A disabled option cannot be focused, so the policy reason and its next step stay outside the options.
 		this.policy = dom.append(this.domNode, dom.$('p.remotes-segmented-this-computer-policy', { id: generateUuid() }));
@@ -140,6 +150,7 @@ export class SegmentedThisComputerSection extends Disposable {
 			localize('segmentedThisComputer.title', "This computer"),
 			...(name ? [localize('segmentedThisComputer.accessibleName', "Sharing name: {0}", name)] : []),
 			this.status.textContent ?? '',
+			...(this.usesSwitch ? [this.switchDescription.textContent ?? ''] : []),
 			...(this.policy.hidden ? [] : [this.getPolicyText()]),
 			this.descriptionText,
 			localize('segmentedThisComputer.accessibleLearnMore', "Learn More: {0}", GITHUB_ENVIRONMENTS_DOCS_URL),
@@ -178,17 +189,19 @@ export class SegmentedThisComputerSection extends Disposable {
 			this.itemsKey = itemsKey;
 			this.methods = methods;
 			this.usesSwitch = usesSwitch;
+			this.methodLabel.textContent = usesSwitch ? this.shareLabel : this.allowLabel;
 			dom.setVisibility(!usesSwitch, this.radio.domNode);
 			dom.setVisibility(usesSwitch, this.sharingSwitch.domNode);
+			this.switchDescription.hidden = !usesSwitch;
 			if (!usesSwitch) {
 				this.radio.setItems(methods.map(method => this.getItem(method, availability)));
 			}
 		}
+		// The Preview tag is for GitHub Environments, which a Dev Tunnel that shares this computer turns the switch on in place of.
+		this.switchPreview.hidden = !usesSwitch || shown === 'devTunnel';
 		if (usesSwitch) {
 			this.sharingSwitch.checked = shown !== 'off';
-			const detail = getSharingSwitchDetail(shown);
-			// Like the options, the accessible name includes the detail that the hover shows.
-			this.sharingSwitch.setAriaLabel(localize('segmentedThisComputer.methodAriaLabel', "{0}: {1}", this.methodLabel, detail), detail);
+			this.switchDescription.textContent = getSharingSwitchDetail(shown);
 			if (focused) {
 				this.sharingSwitch.domNode.focus();
 			}
