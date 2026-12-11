@@ -170,7 +170,7 @@ export class AgentServiceNextActionPrediction extends Disposable {
 	}
 
 	async suggest(chat: URI): Promise<IAgentHostNextActionPredictionSuggestOutcome> {
-		return await this._forChat(chat)?.nap.suggest?.(chat) ?? { outcome: 'abstained', reason: 'ineligible' };
+		return await this._forChat(chat)?.nap.suggest?.(chat) ?? { reason: 'ineligible' };
 	}
 
 	/** Offers a chat's kept reply again after the host restarted, read only for an agent that keeps replies. */

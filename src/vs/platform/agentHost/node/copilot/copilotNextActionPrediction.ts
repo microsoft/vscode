@@ -357,7 +357,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			return await this._rpc.nextActionPrediction.suggest();
 		} catch (error) {
 			this._logService.warn('[NAP] suggest failed', error);
-			return { outcome: 'abstained', reason: 'failed' };
+			return { reason: 'failed' };
 		}
 	}
 
@@ -637,7 +637,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	}
 
 	async suggest(chat: URI): Promise<IAgentHostNextActionPredictionSuggestOutcome> {
-		return await this._bridges.get(chat)?.suggest() ?? { outcome: 'abstained', reason: 'ineligible' };
+		return await this._bridges.get(chat)?.suggest() ?? { reason: 'ineligible' };
 	}
 
 	takeFor(turnId: string): INextActionSuggestionTake | undefined {

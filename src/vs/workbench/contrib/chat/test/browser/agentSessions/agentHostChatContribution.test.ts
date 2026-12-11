@@ -4447,7 +4447,8 @@ suite('AgentHostChatContribution', () => {
 
 		test('a requested suggestion goes to the host after the text the user just typed', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 			const asked: (string | undefined)[][] = [];
-			const outcomes = [{ outcome: 'produced' as const, suggestionId: 's' }, { outcome: 'abstained' as const, reason: 'declined' }];
+			// A runtime from before it dropped `outcome` still sends it with the suggestion.
+			const outcomes = [{ outcome: 'produced' as const, suggestionId: 's' }, { reason: 'declined' }];
 			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables, {
 				nextActionPrediction: {
 					suggest: () => {

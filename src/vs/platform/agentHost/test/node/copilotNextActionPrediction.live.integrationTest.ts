@@ -567,7 +567,8 @@ class LiveHost {
 			const settled = await until('the outcome', () => host.channelActions.find(({ action }) => action.type === NextActionPredictionActionType.SuggestionRequestSettled)?.action, 120_000, () => host.agent.observer.summary());
 			assert.deepStrictEqual(host.agent.observer.callsOf('suggest', since).map(c => c.outcome), ['ok']);
 			// Idle, with the hand-back reply open and nothing typed, the open reply is the suggestion: no prediction runs.
-			assert.deepStrictEqual(settled, { type: NextActionPredictionActionType.SuggestionRequestSettled, id: 'ask-1', outcome: 'current', suggestionId: reply.id });
+			// A runtime from before it dropped `outcome` still sends it.
+			assert.deepStrictEqual({ ...settled, outcome: undefined }, { type: NextActionPredictionActionType.SuggestionRequestSettled, id: 'ask-1', outcome: undefined, suggestionId: reply.id });
 		});
 
 		test('sending the reply through VS Code\'s send path attributes it, and the reports land in NAP\'s outcomes', async () => {

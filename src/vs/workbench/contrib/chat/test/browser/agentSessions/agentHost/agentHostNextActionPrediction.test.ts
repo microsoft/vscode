@@ -500,12 +500,12 @@ suite('AgentHostNextActionPrediction', () => {
 			const { feeder, resource, push, requested, settleRequest, resubscribe } = setup();
 			push([]);
 			const produced = feeder.suggest(resource);
-			settleRequest({ outcome: 'produced', suggestionId: 'r' });
+			settleRequest({ suggestionId: 'r' });
 			// A reconnect loses a request the host hasn't settled.
 			const lost = feeder.suggest(resource);
 			resubscribe();
 			assert.deepStrictEqual({ requested: requested.length, produced: await produced, lost: await lost, elsewhere: feeder.suggest(URI.parse('agent-host-copilot:/other')) }, {
-				requested: 2, produced: { outcome: 'produced', suggestionId: 'r' }, lost: { outcome: 'abstained', reason: 'cancelled' }, elsewhere: undefined,
+				requested: 2, produced: { suggestionId: 'r' }, lost: { reason: 'cancelled' }, elsewhere: undefined,
 			});
 		});
 

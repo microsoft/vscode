@@ -144,11 +144,10 @@ export const enum NextActionPredictionActionType {
 export const nextActionPredictionPresenceChangedValidator = vObj({ type: vLiteral(NextActionPredictionActionType.PresenceChanged), presence: vOptionalProp(chatPresenceValidator) });
 export const nextActionPredictionInteractionReportedValidator = vObj({ type: vLiteral(NextActionPredictionActionType.InteractionReported), report: agentHostNextActionPredictionReportValidator });
 export const nextActionPredictionSuggestionRequestedValidator = vObj({ type: vLiteral(NextActionPredictionActionType.SuggestionRequested), id: vString() });
-/** `reason` says why it abstained: `disabled`, `ineligible`, `declined`, `failed` or `cancelled`, as the runtime documents them. */
+/** The suggestion's `suggestionId`, or the `reason` there is none: `disabled`, `ineligible`, `declined`, `failed` or `cancelled`, as the runtime documents them. An older runtime's `outcome` is dropped. */
 export const nextActionPredictionSuggestionRequestSettledValidator = vObj({
 	type: vLiteral(NextActionPredictionActionType.SuggestionRequestSettled),
 	id: vString(),
-	outcome: vEnum('produced', 'joined', 'current', 'abstained'),
 	suggestionId: vOptionalProp(vString()),
 	reason: vOptionalProp(vString()),
 });

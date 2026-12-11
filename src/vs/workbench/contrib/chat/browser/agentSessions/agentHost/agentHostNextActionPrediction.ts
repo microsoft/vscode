@@ -484,7 +484,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 			channel.requests.get(id)?.(outcome);
 			channel.requests.delete(id);
 		};
-		const cancelRequests = () => [...channel.requests.keys()].forEach(id => settle(id, { outcome: 'abstained', reason: 'cancelled' }));
+		const cancelRequests = () => [...channel.requests.keys()].forEach(id => settle(id, { reason: 'cancelled' }));
 		store.add(toDisposable(cancelRequests));
 		// Each snapshot starts afresh: the host forgot what the window sent before.
 		store.add(subscription.onDidSnapshot(state => {

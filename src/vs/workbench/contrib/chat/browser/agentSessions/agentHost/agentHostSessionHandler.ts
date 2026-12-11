@@ -1817,7 +1817,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// The runtime suggests from the input the host holds: what the user just typed goes there first.
 		await Promise.all([...this._inputFlushes.get(sessionResource) ?? []].map(flush => flush()));
 		const outcome = await this._nextActionPrediction.suggest(sessionResource);
-		return outcome && outcome.outcome !== 'abstained';
+		return outcome && outcome.suggestionId !== undefined;
 	}
 
 	private _flushOnRequest(sessionResource: URI, flush: () => unknown): IDisposable {
