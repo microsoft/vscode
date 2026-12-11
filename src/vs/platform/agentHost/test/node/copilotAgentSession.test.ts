@@ -19430,7 +19430,6 @@ suite('CopilotAgentSession', () => {
 				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b'), URI.file('/repo-c'), URI.parse('vscode-vfs://host/virtual')] },
 				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b')], workspaceless: true },
 				{ workingDirectory: URI.parse('vscode-vfs://host/workspace'), additionalDirectories: [URI.file('/repo-b')] },
-				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b')], rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On, [AgentHostSandboxKey.AddCurrentWorkingDirectory]: false } } },
 				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b')], sandboxPolicy: { enabled: true, readwritePaths: ['/managed'] } },
 			]) {
 				let launchReadwrite: string[] | undefined;
@@ -19448,7 +19447,6 @@ suite('CopilotAgentSession', () => {
 			}
 			assert.deepStrictEqual(results, [
 				{ launch: ['/repo-b', '/repo-c'], turn: ['/repo-b', '/repo-c'] },
-				{ launch: undefined, turn: undefined },
 				{ launch: undefined, turn: undefined },
 				{ launch: undefined, turn: undefined },
 				{ launch: ['/managed'], turn: ['/managed'] },

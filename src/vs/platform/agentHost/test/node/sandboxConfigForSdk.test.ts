@@ -712,21 +712,47 @@ suite('buildSandboxConfigForSdk', () => {
 			});
 		});
 
-		test('respects addCurrentWorkingDirectory and managed readwritePaths policy', () => {
+		test('respects sandbox enablement and managed readwritePaths policy', () => {
 			const enabled = sandbox('linux', AgentSandboxEnabledValue.On);
 			const roots = ['/repo-b', '/repo-c'];
 			assert.deepStrictEqual({
 				off: buildSandboxConfigForSdk('linux', sandbox('linux', AgentSandboxEnabledValue.Off), undefined, undefined, undefined, undefined, roots),
-				localDisabled: buildSandboxConfigForSdk('linux', { ...enabled, addCurrentWorkingDirectory: false }, undefined, undefined, undefined, undefined, roots)?.userPolicy?.filesystem,
-				managedDisabled: buildSandboxConfigForSdk('linux', enabled, undefined, { enabled: true, addCurrentWorkingDirectory: false }, undefined, undefined, roots)?.userPolicy?.filesystem,
 				managedEmptyList: buildSandboxConfigForSdk('linux', enabled, undefined, { enabled: true, readwritePaths: [] }, undefined, undefined, roots)?.userPolicy?.filesystem,
 				managedAllowlist: buildSandboxConfigForSdk('linux', sandbox('linux', AgentSandboxEnabledValue.On, { readwritePaths: ['/managed'] }), undefined, { enabled: true, readwritePaths: ['/managed'] }, undefined, undefined, roots)?.userPolicy?.filesystem,
 			}, {
 				off: undefined,
-				localDisabled: undefined,
-				managedDisabled: undefined,
 				managedEmptyList: undefined,
 				managedAllowlist: { readwritePaths: ['/managed'] },
+			});
+		});
+
+		test('escapes literal dollar signs before comparing and adding readwritePaths', () => {
+			const config = sandbox('linux', AgentSandboxEnabledValue.On, {
+				deniedPaths: ['/blocked/$$SECRET'],
+				readonlyPaths: ['/ro/$$TAG'],
+				readwritePaths: ['/work/$$EXISTING/'],
+			});
+			assert.deepStrictEqual({
+				linux: buildSandboxConfigForSdk('linux', config, undefined, undefined, undefined, undefined, [
+					'/blocked/$SECRET/repo',
+					'/ro/$TAG',
+					'/work/$EXISTING',
+					'/work/$HOME/repo',
+					'/work/$HOME/repo/',
+				])?.userPolicy?.filesystem,
+				win32: buildSandboxConfigForSdk('win32', sandbox('win32', AgentSandboxEnabledValue.On, { readwritePaths: ['C:\\Work\\$$Existing'] }), undefined, undefined, undefined, undefined, [
+					'c:/work/$existing',
+					'C:/Work/$TEMP/Repo/',
+				])?.userPolicy?.filesystem,
+			}, {
+				linux: {
+					deniedPaths: ['/blocked/$$SECRET'],
+					readonlyPaths: ['/ro/$$TAG'],
+					readwritePaths: ['/work/$$EXISTING/', '/work/$$HOME/repo'],
+				},
+				win32: {
+					readwritePaths: ['C:\\Work\\$$Existing', 'C:\\Work\\$$TEMP\\Repo'],
+				},
 			});
 		});
 

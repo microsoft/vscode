@@ -129,8 +129,8 @@ export interface SandboxSeatbeltPolicy {
  * user attached to the chat; see {@link resolveAttachedPathGrants}.
  *
  * `additionalWorkingDirectories` grants read/write access to non-primary local
- * workspace roots when `addCurrentWorkingDirectory` is enabled and no managed
- * read/write list is present, respecting existing denied and read-only paths.
+ * workspace roots unless a managed read/write list is present, respecting
+ * existing denied and read-only paths.
  */
 export function buildSandboxConfigForSdk(
 	platform: NodeJS.Platform,
@@ -306,16 +306,14 @@ function resolveUserPaths(
 				readwrite.add(p);
 			}
 		}
-		if ((sandbox?.[AgentHostSandboxKey.AddCurrentWorkingDirectory] ?? true) && managedPolicy?.addCurrentWorkingDirectory !== false) {
-			for (const path of additionalWorkingDirectories ?? []) {
-				if (!path) {
-					continue;
-				}
-				const p = normalizePathForPlatform(normalizeSandboxFileSystemPath(path, os), os);
-				if (![...denied, ...readonly].some(root => isEqualOrInside(p, root, os))
-					&& ![...readwrite].some(existing => normalizeComparablePath(p, os) === normalizeComparablePath(existing, os))) {
-					readwrite.add(p);
-				}
+		for (const path of additionalWorkingDirectories ?? []) {
+			if (!path) {
+				continue;
+			}
+			const p = escapeSandboxPolicyPath(normalizePathForPlatform(normalizeSandboxFileSystemPath(path, os), os));
+			if (![...denied, ...readonly].some(root => isEqualOrInside(p, root, os))
+				&& ![...readwrite].some(existing => normalizeComparablePath(p, os) === normalizeComparablePath(existing, os))) {
+				readwrite.add(p);
 			}
 		}
 	}
@@ -355,6 +353,11 @@ function partitionAttachedPaths(
 		}
 	}
 	return { granted, blocked, containsWritable };
+}
+
+/** Escapes literal `$` characters so concrete filesystem paths are not expanded as policy variables. */
+function escapeSandboxPolicyPath(path: string): string {
+	return path.replace(/\$/g, () => '$$');
 }
 
 /** Resolves `.` and `..` segments and drops a trailing separator, using `os`'s path rules. */
