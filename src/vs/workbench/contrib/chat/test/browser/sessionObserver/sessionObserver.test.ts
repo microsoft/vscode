@@ -17,6 +17,7 @@ import { createTextModel } from '../../../../../../editor/test/common/testTextMo
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { ChatInputSuggestionService } from '../../../browser/sessionObserver/chatInputSuggestionService.js';
+import { toInputSuggestion } from '../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { ChatRequestQueueKind, IChatRequestAcceptedEvent, IChatService } from '../../../common/chatService/chatService.js';
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
@@ -397,6 +398,21 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(states.map(s => s.state), ['shown', 'rejected']);
 		service.setSuggestion(session, { id: 'r2', text: 'Pick Helmsignal.' });
 		assert.strictEqual((await provide())?.insertText, 'Pick Helmsignal.');
+	});
+
+	test('input suggestions: a reply taken with Tab and then cleared is not offered again, nor once a reload brings it back taken', async () => {
+		const session = URI.parse('agent-host-copilotcli:/s12');
+		const { service, provide, provider, input } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'r1', text: 'Run the full suite.' });
+		const shown = (await provide())!;
+		input.setValue('Run the full suite.');
+		provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
+		input.setValue('');
+		const cleared = await provide();
+		// A reloaded window hears from its host that the user took it.
+		const reloaded = suggestionHarness(session);
+		reloaded.service.setSuggestion(session, toInputSuggestion({ id: 'r1', kind: 'reply', text: 'Run the full suite.', taken: true }));
+		assert.deepStrictEqual([cleared, await reloaded.provide()], [undefined, undefined]);
 	});
 
 	test('input suggestions: a new one always replaces the last; it shows only over input it continues', async () => {

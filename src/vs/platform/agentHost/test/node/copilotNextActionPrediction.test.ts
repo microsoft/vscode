@@ -436,6 +436,28 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual({ offered, resumedWith, sent: after.hub.snapshots().flatMap(c => c.suggestions), persisted: [...metadata.keys()] }, { offered: ['r'], resumedWith: ['r'], sent: [], persisted: [] });
 	});
 
+	test('the reply the user took is marked taken for the windows, also in the kept reply a restarted host offers, and once the runtime offers it again', () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const first = createBridge(new FakeSession());
+		first.bridge.start();
+		const registration = hub.register(first.bridge);
+		first.changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('r'), suggestion('s', { kind: 'steer' })] });
+		hub.report(CHAT, { suggestionId: 'r', action: 'accepted' });
+		const live = first.bridge.snapshot().suggestions.filter(s => s.taken).map(s => s.id);
+		registration.dispose();
+		const kept = hub.snapshots()[0];
+
+		const restarted = store.add(new CopilotNextActionPredictionHub());
+		restarted.restoreKept(kept);
+		const resumed = createBridge(new FakeSession());
+		store.add(restarted.register(resumed.bridge));
+		resumed.bridge.start();
+		resumed.changed.fire({ epoch: 2, revision: 0, suggestions: [suggestion('r')] });
+		const taken = { id: 'r', kind: 'reply', text: 'text r', taken: true };
+		assert.deepStrictEqual([live, kept.suggestions, resumed.bridge.snapshot().suggestions], [['r'], [taken], [taken]]);
+	});
+
 	test('a kept reply restored while Next Action Prediction is off waits until it is turned on, unless its chat resumes first', () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());

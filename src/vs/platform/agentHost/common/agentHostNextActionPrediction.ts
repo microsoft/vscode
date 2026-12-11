@@ -27,6 +27,8 @@ const suggestionValidator = vObj({
 	})),
 	continues: vOptionalProp(vObj({ inputId: vString(), version: vNumber() })),
 	applied: vOptionalProp(vBoolean()),
+	/** The user took it into an input: it isn't offered there again once they clear it. */
+	taken: vOptionalProp(vBoolean()),
 	externalInstruction: vOptionalProp(vBoolean()),
 });
 

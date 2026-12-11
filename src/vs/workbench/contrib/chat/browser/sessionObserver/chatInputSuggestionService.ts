@@ -256,7 +256,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 
 	setSuggestion(session: URI, suggestion: IChatInputSuggestion | undefined): void {
 		if (suggestion) {
-			this.entries.set(session, { suggestion, shown: false });
+			this.entries.set(session, { suggestion, shown: false, ...(suggestion.taken ? { accepted: true } : {}) });
 		} else {
 			this.entries.delete(session);
 		}
@@ -433,10 +433,11 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			entry = this.composerEntry(session);
 			text = entry && suggestionText(entry.suggestion);
 		}
-		if (!entry || entry.dismissed || !text) {
+		const current = model.getValue();
+		// A reply the user took and then cleared isn't offered again, as one they dismissed isn't.
+		if (!entry || entry.dismissed || !text || (!question && entry.accepted && !current.trim())) {
 			return undefined;
 		}
-		const current = model.getValue();
 		const end = model.getFullModelRange().getEndPosition();
 		if (!position.equals(end)) {
 			return undefined;

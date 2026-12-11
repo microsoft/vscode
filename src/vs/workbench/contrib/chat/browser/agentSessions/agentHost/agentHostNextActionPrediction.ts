@@ -45,7 +45,7 @@ export function shipsAgentHostNextActionPrediction(): boolean {
 
 export function toInputSuggestion(s: IAgentHostNextActionSuggestion): IChatInputSuggestion {
 	if (!s.answers) {
-		return { id: s.id, text: s.text };
+		return { id: s.id, text: s.text, ...(s.taken ? { taken: true } : {}) };
 	}
 	const { request, requestId, fields, questionIds } = s.answers;
 	const one = (f: typeof fields[number] | undefined): IChatInputSuggestionQuestionAnswer => ({

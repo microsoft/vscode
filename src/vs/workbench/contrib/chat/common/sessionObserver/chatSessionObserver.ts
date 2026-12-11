@@ -24,6 +24,8 @@ export interface IChatInputSuggestionQuestionAnswer {
 export interface IChatInputSuggestion {
 	readonly id: string;
 	readonly text?: string;
+	/** The user took it with Tab before, as in a window since reloaded: it isn't offered again over an empty input. */
+	readonly taken?: boolean;
 	readonly answer?: {
 		readonly questionId?: string;
 		readonly reviewId?: string;

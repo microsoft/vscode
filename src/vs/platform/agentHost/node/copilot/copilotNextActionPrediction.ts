@@ -244,7 +244,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._snapshot.epoch = released.epoch;
 		this._snapshot.revision = released.revision;
 		this._kept = released.suggestions;
-		this._taken = taken;
+		this._taken = taken ?? released.suggestions.filter(s => s.taken).map(s => ({ id: s.id, steer: false }))[0];
 	}
 
 	private _moveOn(): void {
@@ -289,7 +289,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			chat: this.chat.toString(),
 			epoch: Math.max(0, this._snapshot.epoch),
 			revision: Math.max(0, this._snapshot.revision),
-			suggestions: this._kept.length ? [...this._kept] : this._snapshot.suggestions.map(s => this._projectSuggestion(s)),
+			suggestions: (this._kept.length ? this._kept : this._snapshot.suggestions.map(s => this._projectSuggestion(s))).map(s => s.id === this._taken?.id ? { ...s, taken: true } : s),
 			served: this.served,
 			...(notifier ? { notifier } : {}),
 		};
