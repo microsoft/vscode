@@ -892,6 +892,9 @@ export interface IConnectionTrackerService {
 	/** Fires when a protocol client registers or unregisters this host as a GitHub environment. */
 	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
 
+	/** Fires with whether scheduled Automation work needs this host, starting with its current state. */
+	readonly onDidChangeScheduledWork: Event<boolean>;
+
 	/** Fires with the reason when enterprise policy withdraws this host's GitHub environment registration. */
 	readonly onDidWithdrawGitHubEnvironmentForPolicy: Event<string>;
 
@@ -903,6 +906,13 @@ export interface IConnectionTrackerService {
 
 	/** Resolves after the WebSocket listener configured at process startup is bound. */
 	waitForConfiguredWebSocketServer(): Promise<void>;
+
+	/**
+	 * Advertises in this host's registry entry whether scheduled Automations are
+	 * the only reason it stays alive. Resolves with whether the entry carries the
+	 * marker, which requires a published entry and no other live registered host.
+	 */
+	setAutomationOnly(automationOnly: boolean): Promise<boolean>;
 
 	/**
 	 * Request the agent host to start a WebSocket server on a local

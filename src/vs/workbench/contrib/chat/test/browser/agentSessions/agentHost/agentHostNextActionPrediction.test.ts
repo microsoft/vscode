@@ -741,11 +741,11 @@ suite('AgentHostNextActionPrediction', () => {
 suite('Next Action Prediction settings command', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('opens the settings with the enable switch, which is advanced, named by its id', async () => {
+	test('opens the settings with the enable switch and every sub-setting, all advanced', async () => {
 		const opened: unknown[] = [];
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({ executeCommand: async (...args: unknown[]) => { opened.push(args); return undefined; } }));
 		await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand('chat.nextActionPrediction.openSettings')!.handler(accessor));
-		assert.deepStrictEqual(opened, [['workbench.action.openSettings', `@id:${NextActionPredictionEnabledSettingId},chat.nextActionPrediction.*`]]);
+		assert.deepStrictEqual(opened, [['workbench.action.openSettings', `@tag:advanced @id:${NextActionPredictionEnabledSettingId},chat.nextActionPrediction.*`]]);
 	});
 });

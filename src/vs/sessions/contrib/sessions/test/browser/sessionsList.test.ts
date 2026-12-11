@@ -12,6 +12,8 @@ import { DeferredPromise, retry, timeout } from '../../../../../base/common/asyn
 import { IDelayedHoverOptions, isManagedHoverTooltipMarkdownString } from '../../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { IKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
+import { EventType as TouchEventType } from '../../../../../base/browser/touch.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Color } from '../../../../../base/common/color.js';
 import { IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
@@ -51,6 +53,7 @@ import { NullHoverService } from '../../../../../platform/hover/test/browser/nul
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
+import { NoMatchingKb, ResolutionResult, ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { createUSLayoutResolvedKeybinding } from '../../../../../platform/keybinding/test/common/keybindingsTestUtils.js';
 import { MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { INotificationService, NoOpNotification } from '../../../../../platform/notification/common/notification.js';
@@ -101,6 +104,7 @@ import { EDIT_INBOX_PRIORITIES_COMMAND_ID, HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID
 import { ISessionGroup, ISessionGroupsChangeEvent, ISessionGroupsService, SessionGroupsService, SessionGroupTree } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionSectionOrderService, SessionSectionOrderService } from '../../../../../workbench/services/sessions/browser/sessionSectionOrderService.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { ISessionsNavigationService } from '../../../../../workbench/contrib/sessions/browser/sessionsNavigationService.js';
 import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, GITHUB_REMOTE_FILE_SCHEME, ChatOriginKind, IChat, ISession, ISessionArtifact, ISessionChangeset, ISessionChangesSummary, ISessionFileChange, ISessionFolder, ISessionType, ISessionWorkspace, SessionArtifactKind, SessionStatus, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
 import { ICreateNewSessionOptions, ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionChangeEvent, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
@@ -1371,6 +1375,103 @@ suite('Sessions - SessionsList', () => {
 			{ local: true, cloud: false, count: '1', busy: false, loadingLabel: false },
 			{ local: true, cloud: true, count: '2', busy: false, loadingLabel: false },
 		]);
+	});
+
+	test('keeps selected sessions after clicking or tapping blank space and moving focus outside the tree', () => {
+		const sessions = ['A', 'B'].map(title => createTestSession(title).session);
+		const harness = createListHarness(disposables, sessions);
+		const container = harness.createContainer();
+		const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+			grouping: () => SessionsGrouping.Date,
+			sorting: () => SessionsSorting.Created,
+			onSessionOpen: () => { },
+		}));
+		list.layout(400, 400);
+		const external = append(container, $('input'));
+		const blank = container.querySelector('.monaco-list-rows')!;
+		const results = [];
+		const single = [{ session: sessions[0].resource }];
+		const multiple = sessions.map(session => ({ session: session.resource }));
+		for (const { selected, event } of [
+			{ selected: single, event: new MouseEvent('click', { bubbles: true }) },
+			{ selected: multiple, event: new MouseEvent('auxclick', { bubbles: true, button: 1 }) },
+			{ selected: multiple, event: Object.assign(new MouseEvent(TouchEventType.Tap, { bubbles: true }), { initialTarget: blank }) },
+		]) {
+			list.setSelectedItems(selected);
+			list.setFocusedItem({ session: sessions[0].resource });
+			list.focus();
+			blank.dispatchEvent(event);
+			external.focus();
+			results.push({
+				selected: list.getSelectedItems(),
+				focused: list.getItemRow({ session: sessions[0].resource })?.classList.contains('focused'),
+				rows: selected.map(item => list.getItemRow(item)?.getAttribute('aria-selected')),
+				externalFocused: mainWindow.document.activeElement === external,
+			});
+		}
+		assert.deepStrictEqual(results, [single, multiple, multiple].map(selected => ({
+			selected,
+			focused: true,
+			rows: selected.map(() => 'true'),
+			externalFocused: true,
+		})));
+	});
+
+	test('keeps normal row activation when clicking an SVG descendant', () => {
+		const [a, b] = ['A', 'B'].map(title => createTestSession(title).session);
+		const harness = createListHarness(disposables, [a, b]);
+		const container = harness.createContainer();
+		const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+			grouping: () => SessionsGrouping.Date,
+			sorting: () => SessionsSorting.Created,
+			onSessionOpen: () => { },
+		}));
+		list.layout(400, 400);
+		list.setSelectedItems([{ session: a.resource }]);
+		const icon = append(list.getItemRow({ session: b.resource })!, $.SVG('svg'));
+		icon.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+		assert.deepStrictEqual(list.getSelectedItems(), [{ session: b.resource }]);
+	});
+
+	test('Escape keeps a single or multiple session selection and returns focus to the chat', () => {
+		const sessions = ['A', 'B'].map(title => createTestSession(title).session);
+		const composer = $('input');
+		const harness = createListHarness(disposables, sessions, instantiationService => {
+			instantiationService.stub(ISessionsNavigationService, 'focusActiveSession', () => composer.focus());
+			instantiationService.stub(IKeybindingService, new class extends MockKeybindingService {
+				override softDispatch(keybinding: IKeyboardEvent): ResolutionResult {
+					return keybinding.keyCode === KeyCode.Escape ? { kind: ResultKind.KbFound, commandId: 'list.clear', commandArgs: undefined, isBubble: false } : NoMatchingKb;
+				}
+			});
+		});
+		const container = harness.createContainer();
+		append(container, composer);
+		const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+			grouping: () => SessionsGrouping.Date,
+			sorting: () => SessionsSorting.Created,
+			onSessionOpen: () => { },
+		}));
+		list.layout(400, 400);
+		const windowEscapes: KeyboardEvent[] = [];
+		disposables.add(addDisposableListener(mainWindow, 'keydown', e => windowEscapes.push(e)));
+		const results = [];
+		for (const selected of [sessions.slice(0, 1), sessions]) {
+			list.setSelectedItems(selected.map(session => ({ session: session.resource })));
+			list.setFocusedItem({ session: sessions[1].resource });
+			list.focus();
+			container.querySelector('.monaco-list')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+			results.push({ selected: list.getSelectedItems(), composerFocused: mainWindow.document.activeElement === composer });
+		}
+		list.focus();
+		container.querySelector('.monaco-list')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, altKey: true, bubbles: true, cancelable: true }));
+		assert.deepStrictEqual({ results, workbenchEscapes: windowEscapes.map(event => event.altKey), composerFocusedAfterModifiedEscape: mainWindow.document.activeElement === composer }, {
+			results: [
+				{ selected: [{ session: sessions[0].resource }], composerFocused: true },
+				{ selected: sessions.map(session => ({ session: session.resource })), composerFocused: true },
+			],
+			workbenchEscapes: [true],
+			composerFocusedAfterModifiedEscape: false,
+		});
 	});
 
 	test('keeps the keyboard position when the focused session leaves the list', () => {

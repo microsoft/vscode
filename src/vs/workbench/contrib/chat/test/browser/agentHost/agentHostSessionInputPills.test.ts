@@ -10,6 +10,7 @@ import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, ImmortalReference, combinedDisposable, toDisposable, type IReference } from '../../../../../../base/common/lifecycle.js';
 import { IObservable, ISettableObservable, autorun, constObservable, derived, observableValue, transaction } from '../../../../../../base/common/observable.js';
+import { isWeb } from '../../../../../../base/common/platform.js';
 import { basename, dirname, isEqual } from '../../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -59,6 +60,7 @@ import { IUntypedEditorInput, isResourceMultiDiffEditorInput } from '../../../..
 import { EditorInput } from '../../../../../common/editor/editorInput.js';
 import { IEditorService, SIDE_GROUP } from '../../../../../services/editor/common/editorService.js';
 import { ISessionChangesService } from '../../../../../services/sessions/common/sessionChangesService.js';
+import { ISessionPorts, ISessionPortsService, OPEN_SANDBOX_DESKTOP_COMMAND_ID, SESSION_DESKTOP_ENABLED_SETTING, SessionDesktopSupport, SessionPortsState } from '../../../../../services/sessions/common/sessionPorts.js';
 import { IWorkbenchGitHubService } from '../../../../../services/github/common/githubService.js';
 import { WorkingCopyService } from '../../../../../services/workingCopy/common/workingCopyService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
@@ -1255,6 +1257,49 @@ suite('AgentHostSessionInputPills', () => {
 			});
 		});
 	}
+
+	test('Desktop is native-only and leads the input pills for its sandbox without a close or hide action', async () => {
+		const configuration = new TestConfigurationService();
+		const main = 'vendor-chat:/main';
+		const child = 'vendor-chat:/child';
+		const session = upcastPartial<SessionState>({
+			defaultChat: main, chats: [],
+			_meta: withSessionArtifacts(undefined, [{ id: 'notes', type: SessionArtifactType.Resource, label: 'Notes', uri: 'file:///notes', isArtifact: true }]),
+		});
+		const harness = createActivityPills(session, undefined, undefined, 'remote', undefined, undefined, { configurationService: configuration });
+		const support = observableValue<SessionDesktopSupport | undefined>('support', 'loading');
+		const state = observableValue<SessionPortsState>('ports', { kind: 'loaded', ports: [] });
+		const ports = upcastPartial<ISessionPorts>({ id: 'sandbox-a', desktopSupport: support, state });
+		if (!isWeb) {
+			harness.instantiationService.stub(ISessionPortsService, upcastPartial<ISessionPortsService>({
+				getPorts: session => isEqual(session, harness.sessionResource) ? ports : undefined,
+			}));
+		}
+		await configuration.setUserConfiguration(SESSION_DESKTOP_ENABLED_SETTING, true);
+		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === SESSION_DESKTOP_ENABLED_SETTING }));
+		const before = harness.labels();
+		if (isWeb) {
+			assert.deepStrictEqual(before, ['1 Artifact']);
+			return;
+		}
+		support.set('preview', undefined);
+		const labels = harness.labels();
+		const button = harness.persistentContent.querySelector<HTMLElement>('[aria-label="Open Sandbox Desktop"]');
+		assert.ok(button);
+		const close = !!button.parentElement?.querySelector('.chat-pill-promoted-action');
+		const hide = harness.menu(button).some(action => action.label.includes('Hide Desktop'));
+		button.click();
+		harness.connection.setState(StateComponents.Session, { ...session, chats: [upcastPartial<ChatSummary>({ resource: child, title: 'Worker', status: SessionStatus.Idle, origin: { kind: ChatOriginKind.Tool, chat: main, toolCallId: 'worker' } })] });
+		harness.showChat(child);
+		const childDesktop = harness.labels()[0];
+		state.set({ kind: 'unavailable' }, undefined);
+		const unavailable = harness.labels().includes('Desktop');
+		state.set({ kind: 'loaded', ports: [] }, undefined);
+		harness.showSession(URI.parse('vendor-chat:/another'));
+		assert.deepStrictEqual({ before, labels, close, hide, commands: harness.commands, childDesktop, unavailable, switched: harness.labels().includes('Desktop') }, {
+			before: ['1 Artifact'], labels: ['Desktop', '1 Artifact'], close: false, hide: false, commands: [{ id: OPEN_SANDBOX_DESKTOP_COMMAND_ID, args: [harness.sessionResource, 'sandbox-a'] }], childDesktop: 'Desktop', unavailable: false, switched: false,
+		});
+	});
 
 	test('shows the chat\'s live canvases, reveals the selected canvas, and closes a canvas from its row', async () => {
 		const harness = createActivityPills(upcastPartial<SessionState>({ defaultChat: 'vendor-chat:/main', chats: [] }));

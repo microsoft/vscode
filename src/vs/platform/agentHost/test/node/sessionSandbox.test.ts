@@ -12,7 +12,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { platformSessionSchema } from '../../common/agentHostSchema.js';
-import { AgentHostSandboxConfigKey, AgentHostSandboxKey, ISandboxConfigValue, sandboxConfigSchema } from '../../common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, AgentHostSandboxKey, ISandboxConfigValue, isChatDefaultSandboxEnabled, mergeSandboxBySourceUpdate, sandboxConfigSchema } from '../../common/sandboxConfigSchema.js';
 import { readSessionSandboxPolicy } from '../../common/meta/agentSandboxPolicyMeta.js';
 import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, withChatSandboxState, withSessionSandboxState } from '../../common/meta/agentSandboxStateMeta.js';
 import { omitTransientSessionConfigValues, SessionConfigKey } from '../../common/sessionConfigKeys.js';
@@ -97,6 +97,105 @@ suite('Session sandbox configuration', () => {
 			property: platformSessionSchema.toProtocol().properties.sandboxEnabled.enum,
 			mutable: platformSessionSchema.toProtocol().properties.sandboxEnabled.sessionMutable,
 		}, { values: {}, property: ['default', 'on', 'off'], mutable: true });
+	});
+
+	test('per-source sandbox settings isolate profiles, respect host profile and policy precedence, and preserve workspace grants', () => {
+		const { configuration, create } = setupSession();
+		// Legacy root sandbox must not leak into chats carrying a sandboxSource.
+		configuration.updateRootConfig({
+			[AgentHostSandboxConfigKey.Sandbox]: { enabled: 'on', allowNetwork: false },
+			[AgentHostSandboxConfigKey.SandboxBySource]: {
+				'src-a': { rules: { enabled: 'off', allowLocalNetwork: true, allowNetwork: true } },
+				'src-b': { rules: { enabled: 'on', allowLocalNetwork: false, allowNetwork: false }, policy: { allowNetwork: true } },
+			},
+		});
+		const chatA = create('profile-a', { [SessionConfigKey.SandboxSource]: 'src-a' });
+		const chatB = create('profile-b', { [SessionConfigKey.SandboxSource]: 'src-b' });
+		const chatMissingSource = create('missing-source', { [SessionConfigKey.SandboxSource]: 'src-missing' });
+		const legacyChat = create('legacy-chat');
+		const target = (session: string) => ({ session, chat: buildDefaultChatUri(session) });
+		const summarize = (session: string) => {
+			const s = getSessionSandboxConfig(configuration, target(session), 'linux');
+			return { enabled: s.enabled, allowLocalNetwork: s.allowLocalNetwork, allowNetwork: s.allowNetwork };
+		};
+
+		const initial = { a: summarize(chatA), b: summarize(chatB), missing: summarize(chatMissingSource), legacy: summarize(legacyChat) };
+
+		// Assigning a host profile overrides personal rules, while VS Code policy still overrides the profile.
+		configuration.updateRootConfig({
+			[AgentHostSandboxConfigKey.SandboxProfile]: { id: 'strict', name: 'Strict', sandbox: { enabled: 'on', allowLocalNetwork: false, allowNetwork: false } },
+		});
+		const withProfile = { a: summarize(chatA), b: summarize(chatB) };
+
+		// Explicit chat picker 'off' overrides policy/profile unless runtime managed policy forbids it.
+		const chatPickerOff = create('picker-off', { [SessionConfigKey.SandboxSource]: 'src-b', [SessionConfigKey.SandboxEnabled]: 'off' });
+		const pickerOffEnabled = getSessionSandboxConfig(configuration, target(chatPickerOff), 'linux').enabled;
+
+		// Client UI helper mirrors the exact same resolution for source-backed and legacy chats.
+		const rootConfig = {
+			schema: sandboxConfigSchema.toProtocol(),
+			values: {
+				[AgentHostSandboxConfigKey.Sandbox]: { enabled: 'on' },
+				[AgentHostSandboxConfigKey.SandboxBySource]: {
+					'src-a': { rules: { enabled: 'off' } },
+					'src-p': { rules: { enabled: 'off' }, policy: { enabled: 'on' } },
+				},
+			},
+		};
+
+		assert.deepStrictEqual({
+			initial,
+			withProfile,
+			pickerOffEnabled,
+			uiLabels: [
+				isChatDefaultSandboxEnabled(rootConfig, { [SessionConfigKey.SandboxSource]: 'src-a' }),
+				isChatDefaultSandboxEnabled(rootConfig, { [SessionConfigKey.SandboxSource]: 'src-p' }),
+				isChatDefaultSandboxEnabled(rootConfig, {}),
+				isChatDefaultSandboxEnabled({ schema: sandboxConfigSchema.toProtocol(), values: {} }, {}),
+			],
+		}, {
+			initial: {
+				a: { enabled: 'off', allowLocalNetwork: true, allowNetwork: true },
+				b: { enabled: 'on', allowLocalNetwork: false, allowNetwork: true },
+				missing: { enabled: 'off', allowLocalNetwork: true, allowNetwork: true },
+				legacy: { enabled: 'on', allowLocalNetwork: undefined, allowNetwork: false },
+			},
+			withProfile: {
+				a: { enabled: 'on', allowLocalNetwork: false, allowNetwork: false },
+				b: { enabled: 'on', allowLocalNetwork: false, allowNetwork: true },
+			},
+			pickerOffEnabled: 'off',
+			uiLabels: [false, true, true, undefined],
+		});
+	});
+
+	test('mergeSandboxBySourceUpdate merges keys atomically, preserves unchanged timestamps, and rejects invalid entries', () => {
+		const current = {
+			[AgentHostSandboxConfigKey.SandboxBySource]: {
+				'src-a': { rules: { enabled: 'off' }, updatedAt: 100 },
+			},
+		};
+		const mergedB = mergeSandboxBySourceUpdate(current, {
+			type: ActionType.RootConfigChanged,
+			config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-b': { rules: { enabled: 'on' } } } },
+		}, () => 200);
+		const noOpA = mergeSandboxBySourceUpdate(mergedB.config, {
+			type: ActionType.RootConfigChanged,
+			config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-a': { rules: { enabled: 'off' } } } },
+		}, () => 300);
+
+		assert.deepStrictEqual(noOpA.config[AgentHostSandboxConfigKey.SandboxBySource], {
+			'src-a': { rules: { enabled: 'off' }, updatedAt: 100 },
+			'src-b': { rules: { enabled: 'on' }, updatedAt: 200 },
+		});
+		assert.throws(() => mergeSandboxBySourceUpdate(current, {
+			type: ActionType.RootConfigChanged,
+			config: { [AgentHostSandboxConfigKey.SandboxBySource]: { '': { rules: {} } } },
+		}));
+		assert.throws(() => mergeSandboxBySourceUpdate(current, {
+			type: ActionType.RootConfigChanged,
+			config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-x': { rules: { bogusKey: true } as unknown as ISandboxConfigValue } } },
+		}));
 	});
 
 	test('the assigned sandbox profile overrides host values for new sessions within the managed policy', () => {

@@ -631,6 +631,11 @@
 	margin-inline: 0 calc(var(--modern-ui-connected-tab-shoulder-radius) + var(--vscode-strokeThickness));
 }
 
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs > .tabs-and-actions-container:not(.wrapping) .tabs-container > .tab.sizing-fit:not(.sticky-compact):not(.connected-tab-upper-row) {
+	/* Reserve both shoulders so revealing an active tab also reveals its Close button. */
+	max-width: min(var(--tab-sizing-fit-max-width), max(0px, calc(var(--tab-sizing-fit-available-width, 100%) - 2 * (var(--modern-ui-connected-tab-shoulder-radius) + var(--vscode-strokeThickness)))));
+}
+
 .modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs .tabs-container > .tabs-bar-add-tab .action-label {
 	margin-inline: var(--vscode-spacing-size20);
 }
