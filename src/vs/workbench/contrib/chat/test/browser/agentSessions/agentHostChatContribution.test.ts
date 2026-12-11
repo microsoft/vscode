@@ -106,6 +106,7 @@ import { AgentHookOutcome, AgentSystemNotificationKind, AgentSystemNotificationS
 import { toAgentWorkspaceContinuationMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentWorkspaceContinuationMeta.js';
 import { toAgentMergeMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { toAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
+import { toAttachmentSourceUriMeta } from '../../../../../../platform/agentHost/common/meta/agentSnapshotAttachmentMeta.js';
 import { toRemoteSessionMessageMetadata } from '../../../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
 import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type SessionAction, type ChatAction as AgentHostChatAction, type TerminalAction, type INotification, type IToolCallConfirmedAction, type ITurnStartedAction, type ClientAnnotationsAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
@@ -19169,6 +19170,57 @@ suite('AgentHostChatContribution', () => {
 			}));
 		}
 
+		for (const kind of agentHostConnectionKinds) {
+			test(`stamps host sourceUri metadata on attached host image files and dirty saved files without tagging pasted, client-only, or untitled content (${kind.name}) (#353150)`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService, modelService, workingCopyService } = createContribution(disposables, { provider: 'copilotcli' });
+				agentHostService.resourceUris = kind.resourceUris;
+				const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+				const hostImage = URI.file('/home/u/Desktop/shot.png');
+				const clientHostImage = kind.toClient(hostImage);
+				const hostDirtyFile = URI.file('/home/u/Desktop/notes.txt');
+				const clientHostDirtyFile = kind.toClient(hostDirtyFile);
+				const untitledUri = URI.from({ scheme: Schemas.untitled, path: '/Untitled-1' });
+				const otherHostImage = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+other', path: '/other/shot.png' });
+
+				modelService.setModelContent(clientHostDirtyFile, 'dirty host text');
+				workingCopyService.setDirty(clientHostDirtyFile, true);
+				modelService.setModelContent(untitledUri, 'untitled text');
+
+				const variables: IChatRequestVariableEntry[] = [
+					upcastPartial({ kind: 'image', id: 'disk-img', name: 'shot.png', value: pngBytes, references: [{ reference: clientHostImage, kind: 'reference' }] }),
+					upcastPartial({ kind: 'image', id: 'pasted-img', name: 'Pasted Image', value: pngBytes, isPasted: true, references: [{ reference: clientHostImage, kind: 'reference' }] }),
+					upcastPartial({ kind: 'image', id: 'screenshot-img', name: 'Screenshot', value: pngBytes }),
+					upcastPartial({ kind: 'image', id: 'other-host-img', name: 'other.png', value: pngBytes, references: [{ reference: otherHostImage, kind: 'reference' }] }),
+					upcastPartial({ kind: 'file', id: 'dirty-file', name: 'notes.txt', value: clientHostDirtyFile }),
+					upcastPartial({ kind: 'file', id: 'untitled-file', name: 'Untitled-1', value: untitledUri }),
+				];
+				if (kind.name !== 'local') {
+					variables.push(upcastPartial({ kind: 'image', id: 'client-local-img', name: 'laptop.png', value: pngBytes, references: [{ reference: URI.file('/laptop/shot.png'), kind: 'reference' }] }));
+				}
+
+				const { turnPromise, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+					message: 'inspect all',
+					variables: { variables },
+				});
+				fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
+				await turnPromise;
+
+				const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
+				assert.deepStrictEqual(
+					turnAction.message.attachments?.map(attachment => ({ label: attachment.label, type: attachment.type, _meta: attachment._meta })),
+					[
+						{ label: 'shot.png', type: MessageAttachmentKind.EmbeddedResource, _meta: toAttachmentSourceUriMeta(hostImage) },
+						{ label: 'Pasted Image', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined },
+						{ label: 'Screenshot', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined },
+						{ label: 'other.png', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined },
+						{ label: 'notes.txt', type: MessageAttachmentKind.EmbeddedResource, _meta: toAttachmentSourceUriMeta(hostDirtyFile) },
+						{ label: 'Untitled-1', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined },
+						...(kind.name !== 'local' ? [{ label: 'laptop.png', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined }] : []),
+					],
+				);
+			}));
+		}
+
 		for (const implicit of [false, true]) {
 			for (const { name, uri, dirty, text, expected } of [
 				{ name: 'untitled editor', uri: URI.from({ scheme: Schemas.untitled, path: '/Untitled-1' }), dirty: false, text: 'draft', expected: 'embedded' },
@@ -19211,7 +19263,7 @@ suite('AgentHostChatContribution', () => {
 					assert.deepStrictEqual({ session, attachments: turnAction.message.attachments }, {
 						session: buildDefaultChatUri(AgentSession.uri('ahp-session', 'session-one').toString()),
 						attachments: expected === 'embedded'
-							? [{ type: MessageAttachmentKind.EmbeddedResource, label: 'test', displayKind: 'document', data: encodeBase64(VSBuffer.fromString(text)), contentType: 'text/plain' }]
+							? [{ type: MessageAttachmentKind.EmbeddedResource, label: 'test', displayKind: 'document', data: encodeBase64(VSBuffer.fromString(text)), contentType: 'text/plain', ...(uri.scheme === Schemas.file ? { _meta: toAttachmentSourceUriMeta(uri) } : {}) }]
 							: expected === 'resource'
 								? [{ type: MessageAttachmentKind.Resource, uri: uri.toString(), label: 'test', displayKind: 'document' }]
 								: undefined,
@@ -20314,7 +20366,7 @@ suite('AgentHostChatContribution', () => {
 			assert.strictEqual(agentHostService.turnActions.length, 1);
 			const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
 			assert.deepStrictEqual(turnAction.message.attachments, [
-				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'document', data: encodeBase64(VSBuffer.fromString('edited but not saved')), contentType: 'text/plain' },
+				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'document', data: encodeBase64(VSBuffer.fromString('edited but not saved')), contentType: 'text/plain', _meta: toAttachmentSourceUriMeta(fileUri) },
 			]);
 		}));
 
@@ -20338,7 +20390,7 @@ suite('AgentHostChatContribution', () => {
 			assert.strictEqual(agentHostService.turnActions.length, 1);
 			const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
 			assert.deepStrictEqual(turnAction.message.attachments, [
-				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'selection', data: encodeBase64(VSBuffer.fromString('second line\nthird line\nfourth li')), contentType: 'text/plain', selection: { range: { start: { line: 1, character: 0 }, end: { line: 3, character: 9 } } } },
+				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'selection', data: encodeBase64(VSBuffer.fromString('second line\nthird line\nfourth li')), contentType: 'text/plain', selection: { range: { start: { line: 1, character: 0 }, end: { line: 3, character: 9 } } }, _meta: toAttachmentSourceUriMeta(fileUri) },
 			]);
 		}));
 
@@ -20475,7 +20527,7 @@ suite('AgentHostChatContribution', () => {
 			assert.strictEqual(agentHostService.turnActions.length, 1);
 			const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
 			assert.deepStrictEqual(turnAction.message.attachments, [
-				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'document', data: encodeBase64(VSBuffer.fromString('edited but not saved')), contentType: 'text/plain' },
+				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'document', data: encodeBase64(VSBuffer.fromString('edited but not saved')), contentType: 'text/plain', _meta: toAttachmentSourceUriMeta(fileUri) },
 			]);
 		}));
 
@@ -20527,7 +20579,7 @@ suite('AgentHostChatContribution', () => {
 			assert.strictEqual(agentHostService.turnActions.length, 1);
 			const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
 			assert.deepStrictEqual(turnAction.message.attachments, [
-				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'document', data: encodeBase64(VSBuffer.fromString('edited but not saved')), contentType: 'text/plain' },
+				{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'document', data: encodeBase64(VSBuffer.fromString('edited but not saved')), contentType: 'text/plain', _meta: toAttachmentSourceUriMeta(fileUri) },
 			]);
 		}));
 
@@ -20551,7 +20603,7 @@ suite('AgentHostChatContribution', () => {
 
 				const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
 				assert.deepStrictEqual(turnAction.message.attachments, [
-					{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'selection', data: encodeBase64(VSBuffer.fromString('second line\nthird line\nfourth li')), contentType: 'text/plain', selection: { range: { start: { line: 1, character: 0 }, end: { line: 3, character: 9 } } }, _meta: { provider: 'fs', score: 0.42 } },
+					{ type: MessageAttachmentKind.EmbeddedResource, label: 'foo.ts', displayKind: 'selection', data: encodeBase64(VSBuffer.fromString('second line\nthird line\nfourth li')), contentType: 'text/plain', selection: { range: { start: { line: 1, character: 0 }, end: { line: 3, character: 9 } } }, _meta: { provider: 'fs', score: 0.42, ...toAttachmentSourceUriMeta(fileUri) } },
 				]);
 			}));
 
@@ -20587,7 +20639,7 @@ suite('AgentHostChatContribution', () => {
 						contentType: 'text/plain',
 						selection: { range: { start: { line: 1, character: 0 }, end: { line: 1, character: 17 } } },
 						range: { start: { line: 0, character: 8 }, end: { line: 0, character: 16 } },
-						_meta: { source: 'symbol' },
+						_meta: uri.scheme === Schemas.file ? { source: 'symbol', ...toAttachmentSourceUriMeta(uri) } : { source: 'symbol' },
 					}]);
 				});
 			}

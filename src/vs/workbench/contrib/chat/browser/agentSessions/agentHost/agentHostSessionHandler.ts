@@ -20,7 +20,7 @@ import { LRUCache, ResourceMap, ResourceSet } from '../../../../../../base/commo
 import { Schemas } from '../../../../../../base/common/network.js';
 import { equals } from '../../../../../../base/common/objects.js';
 import { autorun, autorunPerKeyedItem, constObservable, derived, derivedOpts, IObservable, IReader, ISettableObservable, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, transaction, waitForState } from '../../../../../../base/common/observable.js';
-import { extUriBiasedIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
+import { extUriBiasedIgnorePathCase, isEqual, isEqualAuthority } from '../../../../../../base/common/resources.js';
 import { StopWatch } from '../../../../../../base/common/stopwatch.js';
 import { AgentHostFirstResponseTiming, nextRendererRootInvocationOrdinal, type AgentHostFirstResponseClassification, type AgentHostFirstResponseOutcome, type IAgentHostFirstResponseEvent } from './agentHostFirstResponseTelemetry.js';
 import { AgentHostSteeringMessageHandoff } from './agentHostSteeringMessageHandoff.js';
@@ -54,6 +54,7 @@ import { isCopilotAgentHostProvider, isCopilotAgentHostSessionType } from '../..
 import { isCustomizationEnabled } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { findDeepestContainingWorkingDirectory } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
 import { AgentHostElementAttachmentDisplayKind, getElementAttachmentCorrelationId, toElementAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/agentElementAttachments.js';
+import { toAttachmentSourceUriMeta } from '../../../../../../platform/agentHost/common/meta/agentSnapshotAttachmentMeta.js';
 import { AgentFeedbackAttachmentDisplayKind, AgentFeedbackAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAttachments.js';
 import { BrowserViewAttachmentDisplayKind, BrowserViewAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/browserViewAttachments.js';
 import {
@@ -8825,7 +8826,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * selected text; whole-document entries inline the full buffer. Returns `undefined` when no loaded text model is
 	 * available or the inlined text exceeds {@link MAX_INLINED_UNSAVED_EDITOR_BYTES}.
 	 */
-	private _buildUnsavedEditorAttachment(uri: URI, v: IChatRequestVariableEntry, range: MessageAttachment['range']): MessageAttachment | undefined {
+	private _buildUnsavedEditorAttachment(uri: URI, v: IChatRequestVariableEntry, sessionResource: URI, range: MessageAttachment['range']): MessageAttachment | undefined {
 		const model = this._modelService.getModel(uri);
 		if (!model) {
 			return undefined;
@@ -8837,6 +8838,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return undefined;
 		}
 		const selection = this._entrySelection(v);
+		const sourceUri = this._toHostSourceFileUri(uri, sessionResource);
+		const meta = sourceUri ? { ...v._meta, ...toAttachmentSourceUriMeta(sourceUri) } : v._meta;
 		const attachment: MessageEmbeddedResourceAttachment = {
 			type: MessageAttachmentKind.EmbeddedResource,
 			label: v.name,
@@ -8850,8 +8853,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (range) {
 			attachment.range = range;
 		}
-		if (v._meta) {
-			attachment._meta = v._meta;
+		if (meta) {
+			attachment._meta = meta;
 		}
 		return attachment;
 	}
@@ -8908,7 +8911,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if ((v.kind === 'file' || v.kind === 'implicit') && this._backendInlinesUnsavedEditors()) {
 			const uri = isLocation(v.value) ? v.value.uri : (v.value instanceof URI ? v.value : undefined);
 			if (uri && this._isUnsavedResource(uri)) {
-				const embedded = this._buildUnsavedEditorAttachment(uri, v, referenceRange);
+				const embedded = this._buildUnsavedEditorAttachment(uri, v, sessionResource, referenceRange);
 				if (embedded) {
 					return embedded;
 				}
@@ -9321,11 +9324,29 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return attachment;
 	}
 
+	/**
+	 * Maps a client-space URI to the host-space `file:` URI it represents when the resource lives
+	 * on the Agent Host's own filesystem, or `undefined` for client-only, virtual, or other-host
+	 * resources. Used to preserve backing-file provenance on embedded attachments (attached disk
+	 * images and dirty saved editors) so the host enforces sandbox path policy on them (#353150).
+	 */
+	private _toHostSourceFileUri(uri: URI, sessionResource: URI): URI | undefined {
+		const hostFileRoot = this._config.connection.resourceUris.fromAgentHost(URI.file('/'));
+		if (uri.scheme !== hostFileRoot.scheme || !isEqualAuthority(uri.authority, hostFileRoot.authority)) {
+			return undefined;
+		}
+		const hostUri = this._config.connection.resourceUris.toAgentHost(this._rebaseAttachmentUri(uri, sessionResource));
+		return hostUri.scheme === Schemas.file && hostUri.path.length > 1 ? hostUri : undefined;
+	}
+
 	private _toImageAttachment(v: IImageVariableEntry, sessionResource: URI, range?: MessageAttachment['range']): MessageAttachment | undefined {
 		const buffer = coerceImageBuffer(v.value);
 		if (buffer) {
 			// The bytes are authoritative: attached images often omit `mimeType`, and unresized ones keep their original encoding.
 			const contentType = detectImageMimeType(buffer) ?? v.mimeType ?? 'image/png';
+			const refUri = !v.isPasted ? v.references?.find(r => URI.isUri(r.reference))?.reference : undefined;
+			const sourceUri = URI.isUri(refUri) ? this._toHostSourceFileUri(refUri, sessionResource) : undefined;
+			const meta = sourceUri ? { ...v._meta, ...toAttachmentSourceUriMeta(sourceUri) } : v._meta;
 			const attachment: MessageAttachment = {
 				type: MessageAttachmentKind.EmbeddedResource,
 				label: v.name,
@@ -9336,8 +9357,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			if (range) {
 				attachment.range = range;
 			}
-			if (v._meta) {
-				attachment._meta = v._meta;
+			if (meta) {
+				attachment._meta = meta;
 			}
 			return attachment;
 		}

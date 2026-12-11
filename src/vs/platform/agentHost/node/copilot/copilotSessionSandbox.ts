@@ -42,7 +42,7 @@ import { CopilotSandboxDiagnostics } from './copilotSandboxDiagnostics.js';
 import { CopilotSandboxCertificateDiagnostics } from './copilotSandboxCertificateDiagnostics.js';
 import { applySandboxConfig } from './copilotSessionLauncher.js';
 import type { ShellManager } from './copilotShellTools.js';
-import { buildSandboxConfigForSdk, resolveAttachedPathGrants, toSandboxFileSystemPath, type ISandboxAttachedPathGrants, type ISandboxAttachedPaths, type SandboxConfig } from './sandboxConfigForSdk.js';
+import { buildSandboxConfigForSdk, resolveAttachedPathGrants, resolveBlockedSourcePath, toSandboxFileSystemPath, type ISandboxAttachedPathGrants, type ISandboxAttachedPaths, type SandboxConfig } from './sandboxConfigForSdk.js';
 
 /** A config change of the chat this SDK session runs. */
 interface ISandboxConfigChange {
@@ -192,6 +192,8 @@ export class CopilotSessionSandbox extends Disposable {
 	private readonly _pendingWorkspaceRoots = new Map<string, readonly URI[] | undefined>();
 	/** Local files and folders the user attached to this chat, by URI; read-only for the life of the SDK session, never saved to settings. */
 	private readonly _attachedPaths = new Map<string, URI>();
+	/** Host snapshot copies whose backing source file is blocked by policy; denied in the sandbox when `attachments/` is otherwise readable. */
+	private readonly _deniedSnapshotPaths = new Map<string, URI>();
 	private readonly _configSequencer = new Sequencer();
 	private readonly _diagnostics: CopilotSandboxDiagnostics;
 	private readonly _certificateDiagnostics: CopilotSandboxCertificateDiagnostics;
@@ -483,6 +485,37 @@ export class CopilotSessionSandbox extends Disposable {
 		return blocked.length > 0;
 	}
 
+	/**
+	 * Checks whether the effective sandbox policy blocks reading an embedded/snapshotted
+	 * attachment's backing host file `sourceUri` (including canonical symlink target resolution).
+	 * Returns the normalized blocked path when unreadable, or `undefined` when allowed or when
+	 * sandboxing is inactive.
+	 */
+	getBlockedSourcePath(sourceUri: URI, resolveRealPath: (path: string) => Promise<string>): Promise<string | undefined> {
+		if (this._disabledForSession) {
+			return Promise.resolve(undefined);
+		}
+		const target = this._target();
+		const sandbox = getSessionSandboxConfig(this._configurationService, target, this._options.platform, this._getWorkspacePaths());
+		const policy = this._configurationService.getSessionSandboxPolicy(target.session);
+		return resolveBlockedSourcePath(this._options.platform, sandbox, policy, this._attachedPathsFor([]), sourceUri, resolveRealPath, this._extensionHome);
+	}
+
+	/**
+	 * Denies a snapshot file path inside the session attachments directory for the life of this
+	 * SDK session so sandboxed tools cannot read a copy of a blocked backing source file when
+	 * `attachments/` is otherwise readable. Returns whether the path was newly added.
+	 */
+	addDeniedSnapshotPath(uri: URI): boolean {
+		const normalized = normalizePath(uri);
+		const key = normalized.toString();
+		if (this._deniedSnapshotPaths.has(key)) {
+			return false;
+		}
+		this._deniedSnapshotPaths.set(key, normalized);
+		return true;
+	}
+
 	/** Local additional working directories in the session's target platform syntax. */
 	private _additionalWorkingDirectoryPaths(): readonly string[] {
 		return this._options.getAdditionalWorkingDirectories()
@@ -588,7 +621,10 @@ export class CopilotSessionSandbox extends Disposable {
 			sessionDataDirectories: this._getSessionDataDirectories(),
 			shellInitDirectory: this._options.getShellInitDirectory(),
 		}), ...this._options.getAppliedPluginDirectories()].map(root => root.fsPath);
-		return buildSandboxConfigForSdk(this._options.platform, sandbox, readonlyPaths, policy, this._attachedPathsFor([...this._attachedPaths.values()]), this._extensionHome, this._additionalWorkingDirectoryPaths());
+		const deniedSnapshotPaths = this._deniedSnapshotPaths.size > 0
+			? [...this._deniedSnapshotPaths.values()].map(uri => toSandboxFileSystemPath(uri, this._options.platform))
+			: undefined;
+		return buildSandboxConfigForSdk(this._options.platform, sandbox, readonlyPaths, policy, this._attachedPathsFor([...this._attachedPaths.values()]), this._extensionHome, this._additionalWorkingDirectoryPaths(), deniedSnapshotPaths);
 	}
 
 	updateDiagnostics(config?: SandboxConfig): Promise<void> {

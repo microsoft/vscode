@@ -12,6 +12,7 @@ import { OffsetRange } from '../../../../editor/common/core/ranges/offsetRange.j
 import { PositionOffsetTransformer } from '../../../../editor/common/core/text/positionToOffset.js';
 import { isLocation } from '../../../../editor/common/languages.js';
 import { localize } from '../../../../nls.js';
+import { toAttachmentSourceUriMeta } from '../../../../platform/agentHost/common/meta/agentSnapshotAttachmentMeta.js';
 import { Message, MessageAttachment, MessageAttachmentKind, MessageKind } from '../../../../platform/agentHost/common/state/protocol/state.js';
 import { IChatDraft } from '../../chat/common/attachments/chatDraft.js';
 import { coerceImageBuffer } from '../../chat/common/chatImageExtraction.js';
@@ -45,18 +46,26 @@ export async function captureScheduledChatRequest(
 			attachments.push({ ...common, type: MessageAttachmentKind.EmbeddedResource, displayKind: 'selection', contentType: 'text/plain', data: encodeBase64(VSBuffer.fromString(await readSelection(entry.value.uri, entry.value.range))) });
 		} else if ((entry.kind === 'file' || entry.kind === 'directory' || entry.kind === 'promptFile') && URI.isUri(entry.value)) {
 			if (entry.kind !== 'directory' && (entry.value.scheme === Schemas.untitled || isDirty(entry.value))) {
-				attachments.push({ ...common, type: MessageAttachmentKind.EmbeddedResource, displayKind: 'document', contentType: 'text/plain', data: encodeBase64(VSBuffer.fromString(await readSelection(entry.value))) });
+				const sourceMeta = entry.value.scheme === Schemas.file ? toAttachmentSourceUriMeta(entry.value) : undefined;
+				attachments.push({
+					...common,
+					...(sourceMeta ? { _meta: { ...entry._meta, ...sourceMeta } } : {}),
+					type: MessageAttachmentKind.EmbeddedResource,
+					displayKind: 'document',
+					contentType: 'text/plain',
+					data: encodeBase64(VSBuffer.fromString(await readSelection(entry.value))),
+				});
 			} else {
 				assertLocalResource(entry.value);
 				attachments.push({ ...common, type: MessageAttachmentKind.Resource, uri: entry.value.toString(), displayKind: entry.kind === 'directory' ? 'directory' : 'document' });
 			}
 		} else if (entry.kind === 'image') {
+			const refUri = entry.references?.find(reference => URI.isUri(reference.reference))?.reference;
 			let bytes = coerceImageBuffer(entry.value);
 			if (!bytes) {
-				const uri = entry.references?.find(reference => URI.isUri(reference.reference))?.reference;
-				if (URI.isUri(uri)) {
-					assertLocalResource(uri);
-					bytes = (await readFile(uri)).buffer;
+				if (URI.isUri(refUri)) {
+					assertLocalResource(refUri);
+					bytes = (await readFile(refUri)).buffer;
 				}
 			}
 			if (!bytes) {
@@ -66,7 +75,15 @@ export async function captureScheduledChatRequest(
 			if (!contentType) {
 				throw new Error(localize('sendLater.imageTypeUnavailable', "The type of image '{0}' could not be determined.", entry.name));
 			}
-			attachments.push({ ...common, type: MessageAttachmentKind.EmbeddedResource, data: encodeBase64(VSBuffer.wrap(bytes)), contentType, displayKind: 'image' });
+			const sourceMeta = !entry.isPasted && URI.isUri(refUri) && refUri.scheme === Schemas.file ? toAttachmentSourceUriMeta(refUri) : undefined;
+			attachments.push({
+				...common,
+				...(sourceMeta ? { _meta: { ...entry._meta, ...sourceMeta } } : {}),
+				type: MessageAttachmentKind.EmbeddedResource,
+				data: encodeBase64(VSBuffer.wrap(bytes)),
+				contentType,
+				displayKind: 'image',
+			});
 		} else if (entry.kind === 'paste') {
 			attachments.push({ ...common, type: MessageAttachmentKind.Simple, modelRepresentation: entry.code });
 		} else if ((entry.kind === 'promptText' || entry.kind === 'string' || entry.kind === 'workspace') && typeof entry.value === 'string') {
