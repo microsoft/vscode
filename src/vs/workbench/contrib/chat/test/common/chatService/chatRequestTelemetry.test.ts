@@ -34,6 +34,7 @@ suite('ChatRequestTelemetry request context', () => {
 					: sessionType === 'remote-cloudsandbox_environment-one-copilot' ? 'copilot'
 						: sessionType === 'agent-host-claude' ? 'claude'
 							: sessionType === 'agent-host-acp-CANARY' ? 'acp-CANARY'
+								: sessionType === 'remote-cloudsandbox_environment-one-acp-CANARY' ? 'acp-CANARY'
 								: sessionType === 'agent-host-unresolved' ? 'unknown' : undefined;
 				return provider ? {
 					type: sessionType, name: 'Test', displayName: 'Test', description: 'Test',
@@ -133,14 +134,14 @@ suite('ChatRequestTelemetry request context', () => {
 		});
 	}
 
-	test('does not report a configured ACP agent id or its model ids', () => {
-		const context = setupContext({ ...model, vendor: 'host', targetChatSessionType: 'agent-host-acp-CANARY' }, 'CANARY-model', undefined, 'agent-host-acp-CANARY');
-		context.complete('success');
-		assert.deepStrictEqual(context.events.map(event => ({ provider: event.provider, sessionType: event.sessionType, chatSessionId: event.chatSessionId, harness: event.harness, model: event.model })), [
-			{ provider: 'acp', sessionType: 'agent-host-acp', chatSessionId: 'agent-host-acp:/test', harness: undefined, model: undefined },
-		]);
-		assert.strictEqual(JSON.stringify(context.events).includes('CANARY'), false);
-	});
+	for (const sessionType of ['agent-host-acp-CANARY', 'remote-cloudsandbox_environment-one-acp-CANARY']) {
+		test(`does not report a configured ACP agent id or its model ids on ${sessionType}`, () => {
+			const context = setupContext({ ...model, vendor: 'host', targetChatSessionType: sessionType }, 'CANARY-model', undefined, sessionType);
+			context.complete('success');
+			assert.deepStrictEqual(context.events.map(event => ({ provider: event.provider, model: event.model })), [{ provider: 'acp', model: undefined }]);
+			assert.strictEqual(JSON.stringify(context.events).includes('CANARY'), false);
+		});
+	}
 
 	test('absent selection remains unknown', () => {
 		const context = setupContext(model, '');

@@ -18,6 +18,7 @@ import { COPILOT_VENDOR_ID, ILanguageModelsService } from '../languageModels.js'
 import { chatSessionResourceToId, getChatSessionType, isUntitledChatSession } from '../model/chatUri.js';
 import { getAgentHostProviderForTelemetry, IChatSessionsService, isAgentHostSessionResource } from '../chatSessionsService.js';
 import { getAgentHostHarnessForTelemetry, getAgentHostSessionTypeForTelemetry, isAcpAgentHostSessionType, isCopilotAgentHostProvider, isRemoteAgentHostSessionType } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { ACP_TELEMETRY_PROVIDER } from '../../../../../platform/agentHost/common/agentHostTelemetryProvider.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { isByokModel } from '../chatSelectedModel.js';
 
@@ -420,7 +421,8 @@ export class ChatRequestTelemetry {
 			citations: request.response?.codeCitations.length ?? 0,
 			numCodeBlocks: getCodeBlocks(request.response?.response.toString() ?? '').length,
 			attachmentKinds: this.attachmentKindsForTelemetry(request.variableData),
-			model: this.resolveModelId(this.opts.options?.userSelectedModelId),
+			// A configured peer supplies its own model ids, which can name a private deployment.
+			model: provider === ACP_TELEMETRY_PROVIDER ? undefined : this.resolveModelId(this.opts.options?.userSelectedModelId),
 			requestStartCopilotSku: this.requestStartCopilotSku,
 			selectedModelSource: this.selectedModelSource,
 			permissionLevel: this.opts.options?.modeInfo?.kind === ChatModeKind.Ask ? undefined : this.opts.options?.modeInfo?.permissionLevel,
