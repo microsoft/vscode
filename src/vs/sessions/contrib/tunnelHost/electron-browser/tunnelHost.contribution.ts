@@ -43,7 +43,7 @@ export class SessionsTunnelHostTitlebarContribution extends Disposable implement
 				title: localize('toggleSharing', "Allow Remote Connections"),
 				icon: Codicon.radioTower,
 				precondition: ChatContextKeys.enabled,
-				toggled: ContextKeyExpr.equals(TUNNEL_HOST_SHARING_KEY, true),
+				// Not toggled: the view item shows whether sharing is on, and a toggled change would recreate it, closing its menu.
 			},
 			group: 'navigation',
 			order: 90,
