@@ -2323,34 +2323,6 @@ suite('Sessions - View Menu', () => {
 		});
 	});
 
-	test('registers opaque commands for custom harnesses without changing their filters', async () => {
-		const first = { ...buildTestSession({ id: 'first', title: 'First' }).session, harness: 'private-team-agent' };
-		const second = { ...buildTestSession({ id: 'second', title: 'Second' }).session, harness: 'other.3' };
-		const { run, filters, setSessions, snapshot } = createMenu([first, second]);
-		const idFor = (name: string) => {
-			const action = MenuRegistry.getMenuItems(Menus.SessionsViewHarness).filter(isIMenuItem).find(item => item.command.title === name);
-			assert.ok(action);
-			return action.command.id;
-		};
-		const firstId = idFor(first.harness);
-		const secondId = idFor(second.harness);
-		assert.match(firstId, /^sessionsViewPane\.filter\.harness\.other\.\d+$/);
-		assert.match(secondId, /^sessionsViewPane\.filter\.harness\.other\.\d+$/);
-		assert.notStrictEqual(firstId, secondId);
-
-		await run(firstId);
-		assert.deepStrictEqual([filters.matches(first), filters.matches(second)], [false, true]);
-		setSessions([second]);
-		setSessions([second, first]);
-		assert.strictEqual(idFor(first.harness), firstId);
-		assert.strictEqual(idFor(second.harness), secondId);
-		assert.strictEqual(snapshot(Menus.SessionsViewHarness).find(item => item.title === first.harness)?.checked, false);
-
-		await run(secondId);
-		await run(firstId);
-		assert.deepStrictEqual([filters.matches(first), filters.matches(second)], [true, false]);
-	});
-
 	test('keeps creation choices when application, harness, and archive filters exclude every session', () => {
 		const session = buildTestSession({ id: 'archived', title: 'Archived', isArchived: true }).session;
 		const { snapshot, filters, sessionsControl } = createMenu([session]);

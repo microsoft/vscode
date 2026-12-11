@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { escapeCmdArg } from '../../node/extHostMcpNode.js';
+import { escapeCmdArg } from '../../../../base/node/processes.js';
 
 suite('extHostMcpNode - escapeCmdArg', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();

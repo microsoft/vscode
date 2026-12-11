@@ -15,7 +15,7 @@ import * as path from '../../../base/common/path.js';
 import { isWindows } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
 import { StreamSplitter } from '../../../base/node/nodeStreams.js';
-import { escapeCmdArg, formatSubprocessArguments } from '../../../base/node/processes.js';
+import { formatSubprocessArguments } from '../../../base/node/processes.js';
 import { LogLevel } from '../../../platform/log/common/log.js';
 import { McpServerPolicyValues } from '../../../platform/mcp/common/allowedMcpServers.js';
 import { createEnvVarResolver } from '../../../platform/mcp/common/envVarResolution.js';
@@ -203,6 +203,3 @@ class McpHTTPHandleNode extends McpHTTPHandle {
 		};
 	}
 }
-
-// Moved to base/node/processes so the agent host can launch Windows command shims the same way.
-export { escapeCmdArg, formatSubprocessArguments };

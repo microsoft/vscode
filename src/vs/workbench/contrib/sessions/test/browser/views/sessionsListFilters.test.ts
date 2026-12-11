@@ -53,10 +53,6 @@ suite('SessionsListFilters', () => {
 			{ kind: 'application', environment: 'local', id: 'my_team_bot' },
 			{ kind: 'application', environment: 'agenthost-ssh%3Aalice%40devbox', id: 'vscode' },
 			{ kind: 'worktree', id: '/home/alice/repo' },
-			{ kind: 'harness', id: 'claude' },
-			{ kind: 'harness', id: 'codex' },
-			{ kind: 'harness', id: 'other.10' },
-			{ kind: 'harness', id: 'private-team-agent' },
 		];
 
 		assert.deepStrictEqual(filters.map((filter, index) => getSessionFilterActionId(filter, index)), [
@@ -67,20 +63,7 @@ suite('SessionsListFilters', () => {
 			'sessionsViewPane.filter.application.local.other.4',
 			'sessionsViewPane.filter.application.remote-agent-host.vscode.5',
 			'sessionsViewPane.filter.worktree.6',
-			'sessionsViewPane.filter.harness.claude',
-			'sessionsViewPane.filter.harness.codex',
-			'sessionsViewPane.filter.harness.other.9',
-			'sessionsViewPane.filter.harness.other.10',
 		]);
-	});
-
-	test('restores exclusions by the real custom harness id, not the opaque action id', () => {
-		const storage = store.add(new InMemoryStorageService());
-		const filter = { kind: 'harness', id: 'private-team-agent' } as const;
-		createFilters(storage).setExcluded(filter, true);
-		const restored = createFilters(storage);
-		assert.strictEqual(restored.isExcluded(filter), true);
-		assert.strictEqual(restored.isExcluded({ kind: 'harness', id: 'other.9' }), false);
 	});
 
 	test('tells apart worktree folders whose paths differ only in case where their file system does, such as an agent host\'s', () => {
@@ -753,37 +736,6 @@ suite('SessionsListFilters', () => {
 			{ filter: { kind: 'environment', id: 'cloud' }, label: 'Cloud', group: '2_environments' },
 			{ filter: { kind: 'application', environment: 'local', id: 'vscode' }, label: 'VS Code (This Computer)', group: '3_applications_000000' },
 			{ filter: { kind: 'application', environment: 'cloud', id: 'vscode' }, label: 'VS Code (Cloud)', group: '3_applications_000001' },
-		]);
-	});
-
-	test('offers the harnesses of listed sessions beyond the known set', () => {
-		const sessions = [
-			buildTestSession({ id: 'acp-1', title: 'Acp One', harness: 'acp-qwen' }).session,
-			buildTestSession({ id: 'acp-2', title: 'Acp Two', harness: 'acp-qwen' }).session,
-			buildTestSession({ id: 'acp-3', title: 'Acp Three', harness: 'acp-opencode' }).session,
-		];
-		assert.deepStrictEqual(getSessionFilterOptions(sessions, [], listAll, extUriBiasedIgnorePathCase).filter(option => option.filter.kind === 'harness'), [
-			{ filter: { kind: 'harness', id: 'copilot' }, label: 'Copilot', group: '1_harnesses' },
-			{ filter: { kind: 'harness', id: 'claude' }, label: 'Claude', group: '1_harnesses' },
-			{ filter: { kind: 'harness', id: 'codex' }, label: 'Codex', group: '1_harnesses' },
-			{ filter: { kind: 'harness', id: 'acp-opencode' }, label: 'acp-opencode', group: '1_harnesses' },
-			{ filter: { kind: 'harness', id: 'acp-qwen' }, label: 'acp-qwen', group: '1_harnesses' },
-		]);
-	});
-
-	test('offers a harness only while the list includes its sessions', () => {
-		const session = buildTestSession({ id: 'acp-1', title: 'Acp One', harness: 'acp-qwen' }).session;
-		const shownIds = observableValue<ReadonlySet<string>>('shownIds', new Set());
-		const snapshots: string[][] = [];
-		store.add(autorun(reader => {
-			snapshots.push(getSessionFilterOptions([session], [], (s, reader) => shownIds.read(reader).has(s.sessionId), extUriBiasedIgnorePathCase, reader)
-				.filter(option => option.filter.kind === 'harness')
-				.map(option => option.filter.id));
-		}));
-		shownIds.set(new Set(['acp-1']), undefined);
-		assert.deepStrictEqual(snapshots, [
-			['copilot', 'claude', 'codex'],
-			['copilot', 'claude', 'codex', 'acp-qwen'],
 		]);
 	});
 
