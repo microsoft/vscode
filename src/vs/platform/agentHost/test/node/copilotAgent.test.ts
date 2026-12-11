@@ -1618,6 +1618,11 @@ class TestableCopilotAgent extends CopilotAgent {
 	protected override readonly _modelRefreshBaseDelayMs = 1;
 	protected override readonly _modelRefreshMaxDelayMs = 2;
 
+	// Never read the indexed-search state of the machine running the tests.
+	protected override _getCopilotCacheHome(): string {
+		return '/nonexistent-copilot-cache-home';
+	}
+
 	constructor(
 		private readonly _copilotClient: ITestCopilotClient,
 		now: () => number,
@@ -11593,6 +11598,28 @@ suite('CopilotAgent', () => {
 				});
 			});
 		}
+
+		test('stops an idle scoped runtime when indexed search is turned off, waiting for a busy turn to end', async () => {
+			const { agent, clients, options, launches, configurationService } = setup();
+			const session = AgentSession.uri('copilotcli', 'scoped-indexed-search');
+			const chat = defaultChatUri(session);
+			const directory = URI.file(process.cwd());
+			const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'sponsor', expiresAt: undefined, revision: 1 }) };
+			const context = { ...exactChatContext(session, chat, session), credentials };
+			afterTest(() => disposeAgent(agent));
+			await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
+			await agent.chats.prepareTurn!(chat, 'first', [directory], context);
+			await agent.chats.sendMessage(chat, 'first', [directory], undefined, 'first', undefined, context);
+			const scopedStops = () => clients.filter((_client, index) => options[index].github?.token !== undefined).map(client => client.stopCallCount);
+
+			configurationService.updateRootConfig({ [CopilotCliConfigKey.IndexedSearch]: false });
+			await timeout(0);
+			const whileBusy = scopedStops();
+			chatEntriesBySdkId(agent).get(launches[0].sessionId)!.chatSession.discardActiveTurn();
+			await timeout(0);
+
+			assert.deepStrictEqual({ whileBusy, afterTurn: scopedStops() }, { whileBusy: [0], afterTurn: [1] });
+		});
 
 		test('scoped startup does not overwrite the legacy applied proxy watermark', async () => {
 			const { agent, options, clients, configurationService } = setup(undefined, [], [], {
