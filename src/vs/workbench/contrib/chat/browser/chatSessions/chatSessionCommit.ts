@@ -81,11 +81,15 @@ export async function commitChatSession(accessor: ServicesAccessor, chatSessionT
 		// Prefetch the chat session content to make the subsequent editor swap quick
 		const newSession = await chatSessionsService.getOrCreateChatSession(modifiedResource, CancellationToken.None);
 
-		if (originalEditor) {
-			newSession.transferredState = originalEditor instanceof ChatEditorInput
-				? { editingSession: originalEditor.transferOutEditingSession(), inputState: originalModel?.object?.inputModel.toJSON() }
-				: undefined;
+		if (!originalEditor || originalEditor instanceof ChatEditorInput) {
+			const editingSession = originalEditor ? originalEditor.transferOutEditingSession() : originalModel?.object.editingSession;
+			const inputState = originalModel?.object.inputModel.toJSON();
+			if (editingSession || inputState) {
+				chatService.setSessionCommitState(newSession, { editingSession, inputState });
+			}
+		}
 
+		if (originalEditor) {
 			await editorService.replaceEditors([{
 				editor: originalEditor,
 				replacement: {
@@ -97,15 +101,6 @@ export async function commitChatSession(accessor: ServicesAccessor, chatSessionT
 			// Re-send queued requests from the original session on the committed session
 			chatService.migrateRequests(originalResource, modifiedResource);
 			return;
-		}
-
-		// If chat editor is in the side panel, then those are not listed as editors.
-		// In that case we need to transfer editing session using the original model.
-		if (originalModel) {
-			newSession.transferredState = {
-				editingSession: originalModel.object.editingSession,
-				inputState: originalModel.object.inputModel.toJSON()
-			};
 		}
 
 		const chatViewWidget = chatWidgetService.getWidgetBySessionResource(originalResource);
