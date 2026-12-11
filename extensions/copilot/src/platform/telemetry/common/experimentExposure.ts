@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IDisposable } from '../../../util/vs/base/common/lifecycle';
 import { LRUCache } from '../../../util/vs/base/common/map';
 import { packageJson } from '../../env/common/packagejson';
 import { ILogService } from '../../log/common/logService';
@@ -17,9 +18,17 @@ export interface IExposureValue {
 	readonly valueType: 'bool' | 'number' | 'string' | 'json' | 'null';
 }
 
-export const UnsetExposure: IExposureValue = { value: 'null', valueType: 'null' };
+const UnsetExposure: IExposureValue = { value: 'null', valueType: 'null' };
 
-export function toExposureValue(value: unknown): IExposureValue | undefined {
+/** The exposure of a value that was read; an unset value is null. Undefined when the value cannot be stringified. */
+export function resolveExposureValue(value: unknown): IExposureValue | undefined {
+	return value === undefined || value === null ? UnsetExposure : toExposureValue(value);
+}
+
+function toExposureValue(value: unknown): IExposureValue | undefined {
+	if (value === null) {
+		return undefined;
+	}
 	switch (typeof value) {
 		case 'boolean':
 			return { value: String(value), valueType: 'bool' };
@@ -51,13 +60,15 @@ interface IExperimentExposure {
 const MaxAssignmentContexts = 8;
 const MaxExposuresPerAssignmentContext = 4096;
 const MaxPendingExposures = 1024;
+const ExposureDestinations = ['github', 'microsoft'] as const;
+type ExposureDestination = typeof ExposureDestinations[number];
 
 /**
- * Sends `exp_exposure` once per tracking ID, assignment context, flag and value; an unset flag is sent as null.
- * A read made before the tracking ID and assignment context are known is kept by flag name, and sent with the flag's
- * value at the time they are.
+ * Sends `exp_exposure` to each destination once per tracking ID, assignment context, flag and value; an unset flag is
+ * sent as null. A read made before the tracking ID and assignment context are known is kept by flag name, and sent with
+ * the flag's value at the time they are.
  */
-export class ExperimentExposureLogger {
+export class ExperimentExposureLogger implements IDisposable {
 	private readonly _reported = new LRUCache<string, Set<string>>(MaxAssignmentContexts);
 	/** The flags read before the tracking ID or assignment context was known, with the tracking ID they were read with. */
 	private readonly _pending = new Map<string, string | undefined>();
@@ -65,7 +76,7 @@ export class ExperimentExposureLogger {
 
 	/**
 	 * @param _getTrackingId The signed-in account's tracking ID, once the telemetry senders attach it.
-	 * @param _getAssignmentContext The current TAS assignment context; empty until it loads.
+	 * @param _getAssignmentContext The current TAS assignment context; empty until exposures can be attributed to it.
 	 */
 	constructor(
 		private readonly _telemetryService: Pick<ITelemetryService, 'sendTelemetryEvent'>,
@@ -93,7 +104,7 @@ export class ExperimentExposureLogger {
 			if (this._getTrackingId() !== scope.trackingId) {
 				return;
 			}
-			const exposure = value === undefined || value === null ? UnsetExposure : toExposureValue(value);
+			const exposure = resolveExposureValue(value);
 			if (!exposure) {
 				this._logService.debug(`Skipped ${ExposureEventName} for "${flag}": its value cannot be stringified`);
 				return;
@@ -138,25 +149,32 @@ export class ExperimentExposureLogger {
 			reported = new Set();
 			this._reported.set(exposure.assignmentContext, reported);
 		}
-		const key = `${exposure.flag}\0${exposure.exposure.valueType}:${exposure.exposure.value}`;
-		if (reported.has(key)) {
-			return;
+		for (const destination of ExposureDestinations) {
+			const key = `${destination}\0${exposure.flag}\0${exposure.exposure.valueType}:${exposure.exposure.value}`;
+			if (reported.has(key)) {
+				continue;
+			}
+			if (reported.size >= MaxExposuresPerAssignmentContext) {
+				reported.clear();
+			}
+			// Marked before sending: sending can read flags, and must not report this one again.
+			reported.add(key);
+			try {
+				sendExperimentExposureTelemetry(this._telemetryService, destination, exposure);
+			} catch (error) {
+				reported.delete(key);
+				this._logService.error(error, `Failed to report ${ExposureEventName} for "${exposure.flag}"`);
+			}
 		}
-		if (reported.size >= MaxExposuresPerAssignmentContext) {
-			reported.clear();
-		}
-		// Marked before sending: sending can read flags, and must not report this one again.
-		reported.add(key);
-		try {
-			sendExperimentExposureTelemetry(this._telemetryService, exposure);
-		} catch (error) {
-			reported.delete(key);
-			throw error;
-		}
+	}
+
+	dispose(): void {
+		this._pending.clear();
+		this._reported.clear();
 	}
 }
 
-function sendExperimentExposureTelemetry(telemetryService: Pick<ITelemetryService, 'sendTelemetryEvent'>, exposure: IExperimentExposure): void {
+function sendExperimentExposureTelemetry(telemetryService: Pick<ITelemetryService, 'sendTelemetryEvent'>, destination: ExposureDestination, exposure: IExperimentExposure): void {
 	/* __GDPR__
 		"exp_exposure" : {
 			"owner": "siddharth-ramesh",
@@ -183,6 +201,9 @@ function sendExperimentExposureTelemetry(telemetryService: Pick<ITelemetryServic
 	const value = new TelemetryTrustedValue(exposure.exposure.value);
 	// The GitHub copy uses `value` from the cross-SDK exposure schema. 1DS collapses a property bag that has a
 	// `value` key into that one value, so the Microsoft copy names it `flag_value`.
-	telemetryService.sendTelemetryEvent(ExposureEventName, { github: true, microsoft: false }, { ...properties, value });
-	telemetryService.sendTelemetryEvent(ExposureEventName, { github: false, microsoft: true }, { ...properties, flag_value: value });
+	if (destination === 'github') {
+		telemetryService.sendTelemetryEvent(ExposureEventName, { github: true, microsoft: false }, { ...properties, value });
+	} else {
+		telemetryService.sendTelemetryEvent(ExposureEventName, { github: false, microsoft: true }, { ...properties, flag_value: value });
+	}
 }

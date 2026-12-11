@@ -115,7 +115,7 @@ import { IRequestLogger } from '../../platform/requestLogger/common/requestLogge
 import { NullRequestLogger } from '../../platform/requestLogger/node/nullRequestLogger';
 import { ISimulationTestContext, NulSimulationTestContext } from '../../platform/simulationTestContext/common/simulationTestContext';
 import { ISnippyService, NullSnippyService } from '../../platform/snippy/common/snippyService';
-import { ExposureEventName, ExposureGate, toExposureValue, UnsetExposure } from '../../platform/telemetry/common/experimentExposure';
+import { ExposureEventName, ExposureGate, resolveExposureValue } from '../../platform/telemetry/common/experimentExposure';
 import { IExperimentationService, IExposureReportingExperimentationService, TreatmentExposureReporter, TreatmentsChangeEvent } from '../../platform/telemetry/common/nullExperimentationService';
 import { ITelemetryService, TelemetryDestination, TelemetryEventMeasurements, TelemetryEventProperties, TelemetryTrustedValue } from '../../platform/telemetry/common/telemetry';
 import { eventPropertiesToSimpleObject } from '../../platform/telemetry/common/telemetryData';
@@ -128,7 +128,7 @@ import { raceCancellation, raceCancellationError, raceTimeout } from '../../util
 import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../util/vs/base/common/cancellation';
 import { Emitter, Event as VsEvent } from '../../util/vs/base/common/event';
 import { CancellationError } from '../../util/vs/base/common/errors';
-import { Disposable, IDisposable } from '../../util/vs/base/common/lifecycle';
+import { Disposable, IDisposable, toDisposable } from '../../util/vs/base/common/lifecycle';
 import { derivedOpts, IObservable } from '../../util/vs/base/common/observable';
 import { IObservableWithChange } from '../../util/vs/base/common/observableInternal';
 import { URI } from '../../util/vs/base/common/uri';
@@ -214,6 +214,11 @@ export interface INESProviderOptions {
 	 * INESProvider.updateTreatmentVariables() must be called to unblock.
 	 */
 	readonly waitForTreatmentVariables?: boolean;
+	/**
+	 * If true, reading a treatment variable sends `exp_exposure` through the telemetry sender while the
+	 * `copilotexpexposureevents` variable is `true`. The host must add the surface and assignment context.
+	 */
+	readonly reportExperimentExposures?: boolean;
 	readonly undesiredModelsManager?: IUndesiredModelsManager;
 	readonly configOverrides?: Map<ConfigKeyType, unknown>;
 	/**
@@ -334,7 +339,7 @@ export interface INESProvider<T extends INESResult = INESResult> {
 	handleAcceptance(suggestion: T): void;
 	handleRejection(suggestion: T): void;
 	handleIgnored(suggestion: T, supersededByRequestUuid: T | undefined): void;
-	updateTreatmentVariables(variables: Record<string, boolean | number | string>): void;
+	updateTreatmentVariables(variables: Record<string, boolean | number | string>, assignmentContext?: string): void;
 	setConfigs(overrides: Map<string, unknown>): Promise<void>;
 	dispose(): void;
 }
@@ -535,9 +540,9 @@ class NESProvider extends Disposable implements INESProvider<NESResult> {
 			&& resolveModelConfigValue(this._configurationService, this._expService, ConfigKey.TeamInternal.InlineEditsNesMimicGhostTextBehavior, this._modelService.selectedModelConfiguration().nesMimicGhostTextBehavior);
 	}
 
-	updateTreatmentVariables(variables: Record<string, boolean | number | string>) {
+	updateTreatmentVariables(variables: Record<string, boolean | number | string>, assignmentContext?: string) {
 		if (this._expService instanceof SimpleExperimentationService) {
-			this._expService.updateTreatmentVariables(variables);
+			this._expService.updateTreatmentVariables(variables, assignmentContext);
 		}
 	}
 
@@ -556,7 +561,7 @@ function setupServices(options: INESProviderOptions) {
 	const { fetcher, copilotTokenManager, telemetrySender, logTarget, editorInfo, editorPluginInfo } = options;
 	const builder = new InstantiationServiceBuilder();
 	builder.define(IConfigurationService, new SyncDescriptor(OverridableConfigurationService, [options.configOverrides ?? new Map()]));
-	builder.define(IExperimentationService, new SyncDescriptor(SimpleExperimentationService, [options.waitForTreatmentVariables]));
+	builder.define(IExperimentationService, new SyncDescriptor(SimpleExperimentationService, [options.waitForTreatmentVariables, options.reportExperimentExposures]));
 	builder.define(ISimulationTestContext, new SyncDescriptor(NulSimulationTestContext));
 	builder.define(IWorkspaceService, new SyncDescriptor(NullWorkspaceService));
 	builder.define(IDiffService, new SyncDescriptor(DiffServiceImpl, [false]));
@@ -740,16 +745,18 @@ export class SimpleExperimentationService extends Disposable implements IExposur
 	private readonly waitFor: Promise<void>;
 	private readonly resolveWaitFor: () => void;
 
-	/** The flags reported since the current update turned exposures on. */
 	private _exposures: Set<string> | undefined;
+	private _assignmentContext: string | undefined;
 
 	constructor(
 		waitForTreatmentVariables: boolean | undefined,
+		private readonly _reportExposures: boolean | undefined,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
+		this._register(toDisposable(() => { this._exposures = undefined; }));
 		if (waitForTreatmentVariables) {
 			let resolveWaitFor: () => void;
 			this.waitFor = new Promise<void>(resolve => {
@@ -787,7 +794,7 @@ export class SimpleExperimentationService extends Disposable implements IExposur
 		}
 		exposures.add(name);
 		try {
-			const exposure = value === undefined || value === null ? UnsetExposure : toExposureValue(value);
+			const exposure = resolveExposureValue(value);
 			if (!exposure) {
 				this._logService.debug(`Skipped ${ExposureEventName} for "${name}": its value cannot be stringified`);
 				return;
@@ -808,7 +815,10 @@ export class SimpleExperimentationService extends Disposable implements IExposur
 
 	async setCompletionsFilters(_filters: Map<string, string>): Promise<void> { }
 
-	updateTreatmentVariables(variables: Record<string, boolean | number | string>): void {
+	/**
+	 * @param assignmentContext The ExP assignment context of the variables. Exposures are reported again when it changes.
+	 */
+	updateTreatmentVariables(variables: Record<string, boolean | number | string>, assignmentContext?: string): void {
 		const changedVariables: string[] = [];
 		for (const [key, value] of Object.entries(variables)) {
 			const existing = this.variables[key];
@@ -823,7 +833,12 @@ export class SimpleExperimentationService extends Disposable implements IExposur
 				changedVariables.push(key);
 			}
 		}
-		this._exposures = variables[ExposureGate] === true ? new Set() : undefined;
+		if (!this._reportExposures || variables[ExposureGate] !== true) {
+			this._exposures = undefined;
+		} else if (!this._exposures || changedVariables.length > 0 || assignmentContext !== this._assignmentContext) {
+			this._exposures = new Set();
+		}
+		this._assignmentContext = assignmentContext;
 		if (changedVariables.length > 0) {
 			this._onDidTreatmentsChange.fire({ affectedTreatmentVariables: changedVariables });
 			this._configurationService.updateExperimentBasedConfiguration(changedVariables);
@@ -1020,6 +1035,7 @@ export interface IInlineCompletionsProviderOptions {
 	readonly notificationSender: INotificationSender;
 	readonly ignoreService?: IIgnoreService;
 	readonly waitForTreatmentVariables?: boolean;
+	readonly reportExperimentExposures?: boolean;
 	readonly endpointProvider: IEndpointProvider;
 	readonly capiClientService?: ICAPIClientService;
 	readonly citationHandler?: IInlineCompletionsCitationHandler;
@@ -1041,7 +1057,7 @@ export type IGetInlineCompletionsOptions = Exclude<Partial<GetGhostTextOptions>,
 };
 
 export interface IInlineCompletionsProvider {
-	updateTreatmentVariables(variables: Record<string, boolean | number | string>): void;
+	updateTreatmentVariables(variables: Record<string, boolean | number | string>, assignmentContext?: string): void;
 	setConfigs(overrides: Map<string, unknown>): Promise<void>;
 	getInlineCompletions(textDocument: ITextDocument, position: Position, token?: CancellationToken, options?: IGetInlineCompletionsOptions): Promise<CopilotCompletion[] | undefined>;
 	inlineCompletionShown(completionId: string): Promise<void>;
@@ -1075,9 +1091,9 @@ class InlineCompletionsProvider extends Disposable implements IInlineCompletions
 		this.ghostText = this._insta.createInstance(GhostText);
 	}
 
-	updateTreatmentVariables(variables: Record<string, boolean | number | string>) {
+	updateTreatmentVariables(variables: Record<string, boolean | number | string>, assignmentContext?: string) {
 		if (this._expService instanceof SimpleExperimentationService) {
-			this._expService.updateTreatmentVariables(variables);
+			this._expService.updateTreatmentVariables(variables, assignmentContext);
 		}
 	}
 
@@ -1152,7 +1168,7 @@ function setupCompletionServices(options: IInlineCompletionsProviderOptions): II
 	builder.define(IIgnoreService, options.ignoreService || new NullIgnoreService());
 	builder.define(ITelemetryService, new SyncDescriptor(SimpleTelemetryService, [new UnwrappingTelemetrySender(telemetrySender)]));
 	builder.define(IConfigurationService, new SyncDescriptor(OverridableConfigurationService, [options.configOverrides ?? new Map()]));
-	builder.define(IExperimentationService, new SyncDescriptor(SimpleExperimentationService, [options.waitForTreatmentVariables]));
+	builder.define(IExperimentationService, new SyncDescriptor(SimpleExperimentationService, [options.waitForTreatmentVariables, options.reportExperimentExposures]));
 	builder.define(IEndpointProvider, options.endpointProvider);
 	builder.define(ICAPIClientService, options.capiClientService || new SyncDescriptor(CAPIClientImpl));
 	builder.define(IFetcherService, new SyncDescriptor(SingleFetcherService, [fetcher]));

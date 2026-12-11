@@ -36,8 +36,8 @@ class RecordingLogService extends TestLogService {
 	}
 }
 
-function createService(waitForTreatmentVariables = false, telemetryService: ITelemetryService = new NullTelemetryService(), logService: ILogService = new TestLogService()) {
-	return new SimpleExperimentationService(waitForTreatmentVariables, new DefaultsOnlyConfigurationService(), telemetryService, logService);
+function createService(waitForTreatmentVariables = false, telemetryService: ITelemetryService = new NullTelemetryService(), logService: ILogService = new TestLogService(), reportExposures = true) {
+	return new SimpleExperimentationService(waitForTreatmentVariables, reportExposures, new DefaultsOnlyConfigurationService(), telemetryService, logService);
 }
 
 describe('SimpleExperimentationService', () => {
@@ -294,23 +294,46 @@ describe('SimpleExperimentationService', () => {
 			service.dispose();
 		});
 
-		it('should emit once per flag per update and re-arm on every update', () => {
+		it('should not emit unless the host opted in', () => {
+			const telemetry = new RecordingTelemetryService();
+			const service = createService(false, telemetry, new TestLogService(), false);
+
+			service.updateTreatmentVariables({ ...enabled, 'feature-a': true }, 'ctx;');
+			service.getTreatmentVariable('feature-a');
+			service.createExposureReporter()('feature-a', true);
+
+			expect(telemetry.events).toEqual([]);
+			service.dispose();
+		});
+
+		it('should emit once per flag until the variables or assignment context change', () => {
 			const { telemetry, service } = setup({ 'feature-a': true, 'feature-b': 5 });
+			const reportBeforeRefresh = service.createExposureReporter();
 
 			service.getTreatmentVariable('feature-a');
 			service.getTreatmentVariable('feature-a');
-			service.getTreatmentVariable('feature-b');
-			expect(telemetry.events.map(e => e.properties?.flag)).toEqual(['feature-a', 'feature-b']);
-
 			service.updateTreatmentVariables({ ...enabled, 'feature-a': true, 'feature-b': 5 });
 			service.getTreatmentVariable('feature-a');
-			service.getTreatmentVariable('feature-a');
-			expect(telemetry.events.map(e => e.properties?.flag)).toEqual(['feature-a', 'feature-b', 'feature-a']);
+			reportBeforeRefresh('feature-b', 5);
+			expect(telemetry.events.map(e => e.properties?.flag)).toEqual(['feature-a', 'feature-b']);
 
-			service.updateTreatmentVariables({ ...enabled, 'feature-a': false });
+			service.updateTreatmentVariables({ ...enabled, 'feature-a': true, 'feature-b': 5 }, 'ctx-b;');
+			service.getTreatmentVariable('feature-a');
+			service.updateTreatmentVariables({ ...enabled, 'feature-a': false }, 'ctx-b;');
 			service.getTreatmentVariable('feature-a');
 			expect(telemetry.events.map(e => e.properties?.value)).toEqual(['true', '5', 'true', 'false']);
 			service.dispose();
+		});
+
+		it('should not emit after it is disposed', () => {
+			const { telemetry, service } = setup({ 'feature-a': true });
+			const report = service.createExposureReporter();
+
+			service.dispose();
+			service.getTreatmentVariable('feature-a');
+			report('feature-a', true);
+
+			expect(telemetry.events).toEqual([]);
 		});
 
 		it('should stop emitting when a later update drops the gate', () => {

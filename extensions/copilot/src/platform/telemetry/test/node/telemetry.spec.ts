@@ -14,7 +14,9 @@ import { ICAPIClientService } from '../../../endpoint/common/capiClient';
 import { IDomainService } from '../../../endpoint/common/domainService';
 import { IEnvService } from '../../../env/common/envService';
 import { createPlatformServices, ITestingServicesAccessor } from '../../../test/node/services';
+import { TestLogService } from '../../../testing/common/testLogService';
 import { BaseTelemetryService } from '../../common/baseTelemetryService';
+import { ExperimentExposureLogger } from '../../common/experimentExposure';
 import { BaseGHTelemetrySender } from '../../common/ghTelemetrySender';
 import { BaseMsftTelemetrySender, ITelemetryReporter } from '../../common/msftTelemetrySender';
 import { ITelemetryUserConfig, multiplexProperties, TelemetryEventProperties, TelemetryTrustedValue } from '../../common/telemetry';
@@ -297,6 +299,25 @@ suite('GitHub Telemetry Sender', function () {
 
 		const properties = (mockLogger.logUsage as Mock).mock.lastCall![1].properties;
 		expect([properties.empty, properties['abexp.assignmentcontext']]).toEqual([new TelemetryTrustedValue(''), new TelemetryTrustedValue('ctx;')]);
+	});
+
+	test('should send exp_exposure through BaseTelemetryService with an empty value kept, and as flag_value to Microsoft', () => {
+		const msftReporter: ITelemetryReporter = { sendRawTelemetryEvent: vi.fn(), sendTelemetryEvent: vi.fn(), sendTelemetryErrorEvent: vi.fn(), dispose: vi.fn() };
+		const msft = new BaseMsftTelemetrySender(mockTokenStore, () => msftReporter);
+		const service = new BaseTelemetryService(mockTokenStore, new (mock<ICAPIClientService>())(), msft, sender);
+		service.setSharedProperty('abexp.assignmentcontext', 'current;');
+		const logger = new ExperimentExposureLogger(service, new TestLogService(), () => 'test', () => 'read;');
+
+		logger.report(logger.createScope(), 'flag', '');
+
+		const [githubEvent, github] = (mockLogger.logUsage as Mock).mock.lastCall!;
+		const [microsoftEvent, microsoft] = (msftReporter.sendTelemetryEvent as Mock).mock.lastCall!;
+		const pick = (properties: Record<string, unknown>) => [properties.flag, properties.value, properties.flag_value, properties['abexp.assignmentcontext']];
+		expect({ github: [githubEvent, ...pick(github.properties)], microsoft: [microsoftEvent, ...pick(microsoft), microsoft['common.tid']] }).toEqual({
+			github: ['exp_exposure', new TelemetryTrustedValue('flag'), new TelemetryTrustedValue(''), undefined, new TelemetryTrustedValue('read;')],
+			microsoft: ['exp_exposure', new TelemetryTrustedValue('flag'), undefined, new TelemetryTrustedValue(''), new TelemetryTrustedValue('read;'), 'test'],
+		});
+		msft.dispose();
 	});
 
 	test('should send telemetry error event', () => {

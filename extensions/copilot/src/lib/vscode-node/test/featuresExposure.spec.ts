@@ -37,7 +37,7 @@ class ReadRecordingExperimentationService extends NullExperimentationService {
 
 function setup(variables: Record<string, boolean | number | string>) {
 	const telemetry = new RecordingTelemetryService();
-	const experimentation = new SimpleExperimentationService(false, new DefaultsOnlyConfigurationService(), telemetry, new TestLogService());
+	const experimentation = new SimpleExperimentationService(false, true, new DefaultsOnlyConfigurationService(), telemetry, new TestLogService());
 	experimentation.updateTreatmentVariables({ copilotexpexposureevents: true, ...variables });
 	const features = new Features(new InstantiationService(), experimentation, new FakeCopilotTokenManager());
 	const exposures = () => telemetry.events.map(e => [e.eventName, e.properties?.flag, e.properties?.value, e.properties?.value_type]);
@@ -112,7 +112,7 @@ describe('Features exposure reporting', () => {
 
 	it('should not expose reads from a snapshot taken while the gate was off', async () => {
 		const telemetry = new RecordingTelemetryService();
-		const experimentation = new SimpleExperimentationService(false, new DefaultsOnlyConfigurationService(), telemetry, new TestLogService());
+		const experimentation = new SimpleExperimentationService(false, true, new DefaultsOnlyConfigurationService(), telemetry, new TestLogService());
 		experimentation.updateTreatmentVariables({ [ExpTreatmentVariables.SuffixPercent]: 30 });
 		const features = new Features(new InstantiationService(), experimentation, new FakeCopilotTokenManager());
 		const snapshot = await features.updateExPValuesAndAssignments();

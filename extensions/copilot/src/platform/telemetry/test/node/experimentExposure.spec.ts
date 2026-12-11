@@ -282,7 +282,7 @@ describe('BaseExperimentationService exp_exposure', () => {
 		]);
 	});
 
-	it('returns the value and logs when an exposure cannot be sent, and sends it on a later read', () => {
+	it('returns the value and logs when an exposure cannot be sent to a destination, and sends it there on a later read', () => {
 		let failures = 1;
 		const { service, sent, logService } = setup({ copilotexpexposureevents: true, 'a': 42, 'nan': NaN }, (eventName: string, destination: TelemetryDestination) => {
 			if (failures-- > 0) {
@@ -300,7 +300,54 @@ describe('BaseExperimentationService exp_exposure', () => {
 				'error: Failed to report exp_exposure for "a"',
 				'debug: Skipped exp_exposure for "nan": its value cannot be stringified',
 			],
-			sent: [{ github: true, microsoft: false }, { github: false, microsoft: true }],
+			sent: [{ github: false, microsoft: true }, { github: true, microsoft: false }],
 		});
+	});
+
+	it('sends each exposure once per destination when sending reads flags', () => {
+		const sends: string[] = [];
+		const holder: { reader?: ExposingExperimentationService } = {};
+		const { service } = setup({ copilotexpexposureevents: true, 'a': 1, 'b': 2 }, (_eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties) => {
+			const flag = properties?.flag;
+			sends.push(`${destination.github ? 'github' : 'microsoft'} ${flag instanceof TelemetryTrustedValue ? flag.value : flag}`);
+			holder.reader?.getTreatmentVariable('a');
+			holder.reader?.getTreatmentVariable('b');
+		});
+		holder.reader = service;
+
+		service.getTreatmentVariable('a');
+
+		expect(sends.sort()).toEqual(['github a', 'github b', 'microsoft a', 'microsoft b']);
+	});
+
+	it('sends a null value as unset', () => {
+		const { service, exposures } = setup({ copilotexpexposureevents: true, 'a': null as unknown as Treatment });
+
+		expect(service.getTreatmentVariable('a')).toBeNull();
+		service.createExposureReporter()('b', null as unknown as undefined);
+
+		expect(exposures()).toEqual([['a', 'null', 'null'], ['b', 'null', 'null']]);
+	});
+
+	it('does not send again after returning to a recent assignment context', () => {
+		const { service, state, sent } = setup({ copilotexpexposureevents: true, 'a': 1 });
+
+		for (const assignmentContext of [ContextA, ContextB, ContextA]) {
+			state.assignmentContext = assignmentContext;
+			service.getTreatmentVariable('a');
+		}
+
+		expect(sent.filter(e => e.destination.microsoft).map(e => e.properties['abexp.assignmentcontext'])).toEqual([ContextA, ContextB]);
+	});
+
+	it('forgets pending reads when disposed', () => {
+		const sent: string[] = [];
+		const logger = new ExperimentExposureLogger({ sendTelemetryEvent: (eventName: string) => { sent.push(eventName); } }, new TestLogService(), () => TrackingId, () => ContextA);
+
+		logger.report({ trackingId: undefined, assignmentContext: ContextA }, 'a', 1);
+		logger.dispose();
+		logger.flush(name => name === 'copilotexpexposureevents' ? true : 1);
+
+		expect(sent).toEqual([]);
 	});
 });

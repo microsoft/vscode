@@ -448,7 +448,6 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 	function exposingService(token: CopilotToken | undefined, state: ICopilotTokenStore['authenticationState'], context = new ExperimentationExtensionContext()) {
 		treatments.set('/vscode/copilotexpexposureevents', true);
 		const sent: { destination: TelemetryDestination; properties: Record<string, string>; senderTrackingId: string | undefined }[] = [];
-		// Created before the service, like the telemetry senders, so it refreshes its tracking ID first.
 		const telemetry = (tokens: ICopilotTokenStore) => {
 			const getSenderTrackingId = createTrackingIdGetter(tokens);
 			return new class extends mock<ITelemetryService>() {
@@ -579,6 +578,79 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 		await Promise.resolve();
 		expect(exposures()).toEqual([]);
 	});
+
+	it('takes the assignment context only from its shared property', async () => {
+		const { config, read, exposures } = exposingService(userToken('a'), 'signedIn');
+		config().telemetry.setSharedProperty('abexp.other', 'other;');
+		read('copilotchat.a', 'treatment');
+		await Promise.resolve();
+		const beforeContext = exposures();
+
+		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-a;');
+		config().telemetry.setSharedProperty('abexp.other', 'other;');
+		await Promise.resolve();
+		expect({ beforeContext, afterContext: exposures() }).toEqual({
+			beforeContext: [],
+			afterContext: [
+				['copilotchat.a', 'ctx-a;', 'github', 'a'],
+				['copilotchat.a', 'ctx-a;', 'microsoft', 'a'],
+			],
+		});
+	});
+
+	it('does not read a new delegate to send pending reads before anything else reads it', async () => {
+		const { tokens, config, read, exposures } = exposingService(userToken('a'), 'signedIn');
+		read('copilotchat.a', 'treatment');
+		let delegateReads = 0;
+		vi.mocked(getExperimentationServiceFromConfig).mockImplementationOnce(() => new class extends MockTASClient {
+			override readonly initialFetch = new Promise<void>(() => { });
+			override getTreatmentVariable<T extends boolean | number | string>(configId: string, name: string): T | undefined {
+				delegateReads++;
+				return super.getTreatmentVariable<T>(configId, name);
+			}
+		}());
+		tokens.copilotToken = new CopilotToken(createTestExtendedTokenInfo({ token: 'tid=a', endpoints: { exp: 'https://exp.business.githubcopilot.com' } }));
+
+		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-a;');
+		await Promise.resolve();
+		const beforeRead = { delegateReads, exposures: exposures() };
+		read('copilotchat.b', 'treatment');
+		expect({ beforeRead, afterRead: exposures() }).toEqual({
+			beforeRead: { delegateReads: 0, exposures: [] },
+			afterRead: [
+				['copilotchat.b', 'ctx-a;', 'github', 'a'],
+				['copilotchat.b', 'ctx-a;', 'microsoft', 'a'],
+				['copilotchat.a', 'ctx-a;', 'github', 'a'],
+				['copilotchat.a', 'ctx-a;', 'microsoft', 'a'],
+			],
+		});
+	});
+
+	for (const account of ['a', 'b']) {
+		it(`${account === 'a' ? 'sends reads under' : 'holds reads under'} assignments cached for ${account === 'a' ? 'the same account' : 'another account until fetched ones replace them'}`, async () => {
+			const { tokens, config, read, exposures } = exposingService(userToken('a'), 'signedIn');
+			const cached = { features: [], assignmentContext: 'ctx-a;', configs: [] };
+			await config().memento.update('VSCode.ABExp.FeatureData', cached);
+			tokens.copilotToken = account === 'a' ? new CopilotToken(createTestExtendedTokenInfo({ token: 'tid=a', endpoints: { exp: 'https://exp.business.githubcopilot.com' } })) : userToken('b');
+
+			// Loaded by the new delegate, as the TAS client does when it is created.
+			expect(config().memento.get('VSCode.ABExp.FeatureData')).toEqual(cached);
+			config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-a;');
+			read('copilotchat.a', 'treatment');
+			await Promise.resolve();
+			const cachedExposures = exposures();
+			config().telemetry.setSharedProperty('abexp.assignmentcontext', `ctx-${account};`);
+			await Promise.resolve();
+
+			expect({ cachedExposures, fetchedExposures: exposures() }).toEqual(account === 'a' ? {
+				cachedExposures: [['copilotchat.a', 'ctx-a;', 'github', 'a'], ['copilotchat.a', 'ctx-a;', 'microsoft', 'a']],
+				fetchedExposures: [['copilotchat.a', 'ctx-a;', 'github', 'a'], ['copilotchat.a', 'ctx-a;', 'microsoft', 'a']],
+			} : {
+				cachedExposures: [],
+				fetchedExposures: [['copilotchat.a', 'ctx-b;', 'github', 'b'], ['copilotchat.a', 'ctx-b;', 'microsoft', 'b']],
+			});
+		});
+	}
 
 	for (const [contextA, contextB] of [['ctx-a;', 'ctx-b;'], ['ctx;', 'ctx;']]) {
 		it(`does not report a snapshot taken for one account after switching to another when the assignment context ${contextA === contextB ? 'is the same' : 'changes'}`, () => {

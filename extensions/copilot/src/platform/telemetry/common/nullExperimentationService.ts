@@ -77,6 +77,20 @@ export function isExposureReportingExperimentationService(service: IExperimentat
 	return 'peekTreatmentVariable' in service && 'createExposureReporter' in service;
 }
 
+/** Returns a view of the service whose reads report no exposures, for reads that do not change behavior. */
+export function withoutExposureReporting(service: IExperimentationService): IExperimentationService {
+	if (!isExposureReportingExperimentationService(service)) {
+		return service;
+	}
+	return {
+		_serviceBrand: undefined,
+		onDidTreatmentsChange: service.onDidTreatmentsChange,
+		hasTreatments: () => service.hasTreatments(),
+		getTreatmentVariable: <T extends boolean | number | string>(name: string) => service.peekTreatmentVariable<T>(name),
+		setCompletionsFilters: filters => service.setCompletionsFilters(filters),
+	};
+}
+
 
 export class NullExperimentationService implements IExperimentationService {
 	declare readonly _serviceBrand: undefined;

@@ -148,7 +148,6 @@ export class CoreContextProviderRegistry implements ICompletionsContextProviderR
 		}
 		// Pass experiments here if needed.
 		const activeExperiments: ActiveExperiments = new Map();
-		this.instantiationService.invokeFunction(fillInCSharpActiveExperiments, activeExperiments, telemetryData);
 		const resolvedContextItems: ResolvedContextItem[] = [];
 
 		const _providers = this.providers;
@@ -181,6 +180,9 @@ export class CoreContextProviderRegistry implements ICompletionsContextProviderR
 		}
 
 		// Fill in the active experiments for the matched providers.
+		if (documentContext.languageId === 'csharp') {
+			this.instantiationService.invokeFunction(fillInCSharpActiveExperiments, activeExperiments, telemetryData);
+		}
 		this.instantiationService.invokeFunction(fillInCppVSCodeActiveExperiments,
 			matchedProviders.map(p => p[0].id),
 			activeExperiments,
