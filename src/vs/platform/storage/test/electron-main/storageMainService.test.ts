@@ -505,6 +505,48 @@ suite('StorageMainService', function () {
 		deepStrictEqual(result, { mainProcess: ['new', 'new', 'old'], window: ['new', 'new', 'old'], error: 'failed' });
 	}));
 
+	test('a window that has closed its storage still writes a value through', () => runWithFakedTimers({}, async () => {
+		const storageMainService = createStorageService();
+		const storageChannel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
+		const channel: IChannel = {
+			call: (command, arg) => storageChannel.call(undefined, command, arg),
+			listen: (event, arg) => storageChannel.listen(undefined, event, arg)
+		};
+		const remoteService: IRemoteService = { _serviceBrand: undefined, getChannel: () => channel, registerChannel: () => { } };
+		const environmentService = new NativeEnvironmentService(parseArgs(process.argv, OPTIONS), productService);
+		const defaultProfile: IUserDataProfile = { ...inMemoryProfile, isDefault: true };
+		const windows = disposables.add(new DisposableStore());
+		const openWindow = async () => {
+			const window = windows.add(new RemoteStorageService(undefined, { defaultProfile, currentProfile: defaultProfile }, remoteService, environmentService));
+			await window.initialize();
+			return window;
+		};
+		const closingWindow = await openWindow();
+		const otherWindow = await openWindow();
+
+		// A window closes its storage when it starts to shut down. A task of an extension that holds
+		// an extension lock gets time to finish after that, and what it stores last must not be lost.
+		await closingWindow.close();
+		closingWindow.store('stored', 'value', StorageScope.APPLICATION, StorageTarget.MACHINE);
+		await closingWindow.writeThrough('writtenThrough', 'value', StorageScope.APPLICATION, StorageTarget.MACHINE);
+		await timeout(1000);
+
+		const keys = ['stored', 'writtenThrough'];
+		const result = {
+			mainProcess: keys.map(key => storageMainService.applicationStorage.get(key)),
+			otherWindow: keys.map(key => otherWindow.get(key, StorageScope.APPLICATION)),
+			// The storage of the closed window itself does not change anymore
+			closingWindow: keys.map(key => closingWindow.get(key, StorageScope.APPLICATION)),
+		};
+		windows.dispose(); // an open window flushes its storage periodically, which would never end with faked timers
+
+		deepStrictEqual(result, {
+			mainProcess: [undefined, 'value'],
+			otherWindow: [undefined, 'value'],
+			closingWindow: [undefined, undefined],
+		});
+	}));
+
 	test('storage closed onWillShutdown', async function () {
 		const lifecycleMainService = new TestLifecycleMainService();
 		const storageMainService = createStorageService(lifecycleMainService);
