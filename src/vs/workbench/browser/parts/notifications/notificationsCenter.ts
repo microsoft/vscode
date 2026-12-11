@@ -335,6 +335,7 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 		// Notifications List
 		this.notificationsList = this._register(this.instantiationService.createInstance(NotificationsList, this.notificationsCenterContainer, {
 			telemetrySurface: 'center',
+			getPosition: () => this.getNotificationCenterPosition(),
 			widgetAriaLabel: localize('notificationsCenterWidgetAriaLabel', "Notifications Center")
 		}));
 		this._register(onDidChangeNotificationRowHeight(() => this.notificationsList?.updateNotificationHeights()));

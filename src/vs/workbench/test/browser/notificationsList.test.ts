@@ -23,6 +23,7 @@ import { mock } from '../../../base/test/common/mock.js';
 import { IOpenerService } from '../../../platform/opener/common/opener.js';
 import { URI } from '../../../base/common/uri.js';
 import { Dimension, getWindow } from '../../../base/browser/dom.js';
+import { ConfigureNotificationsPositionAction } from '../../browser/parts/notifications/notificationsActions.js';
 
 suite('NotificationsList row height', () => {
 	suiteSetup(() => {
@@ -114,7 +115,7 @@ suite('NotificationsList row height', () => {
 suite('Notification center transitions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createCenter(motion: boolean, sessions = true, focusOpener = false) {
+	function createCenter(motion: boolean, sessions = true, focusOpener = false, position = NotificationsPosition.BOTTOM_RIGHT) {
 		const container = document.createElement('div');
 		container.classList.add('monaco-workbench');
 		container.classList.toggle('agent-sessions-workbench', sessions);
@@ -129,7 +130,7 @@ suite('Notification center transitions', () => {
 			opener.focus();
 		}
 		const instantiationService = workbenchInstantiationService(undefined, store);
-		const configuration = new TestConfigurationService();
+		const configuration = new TestConfigurationService({ [NotificationsSettings.NOTIFICATIONS_POSITION]: position });
 		instantiationService.stub(IConfigurationService, configuration);
 		const model = store.add(new NotificationsModel());
 		store.add(toDisposable(() => {
@@ -141,7 +142,76 @@ suite('Notification center transitions', () => {
 		model.addNotification({ severity: Severity.Info, message: 'First notification' });
 		center.show();
 		const element = container.querySelector<HTMLElement>('.notifications-center')!;
-		return { container, model, center, element, opener, configuration };
+		return { container, model, center, element, opener, configuration, instantiationService };
+	}
+
+	async function setPosition(configuration: TestConfigurationService, position: NotificationsPosition): Promise<void> {
+		const key = NotificationsSettings.NOTIFICATIONS_POSITION;
+		await configuration.setUserConfiguration(key, position);
+		configuration.onDidChangeConfigurationEmitter.fire({
+			source: ConfigurationTarget.USER,
+			affectedKeys: new Set([key]),
+			change: { keys: [key], overrides: [] },
+			affectsConfiguration: candidate => candidate === key,
+		});
+	}
+
+	for (const sessions of [true, false]) {
+		for (const position of [NotificationsPosition.BOTTOM_RIGHT, NotificationsPosition.BOTTOM_LEFT, NotificationsPosition.TOP_RIGHT]) {
+			test(`uses the effective center position and toolbar controls (sessions: ${sessions}, position: ${position})`, () => {
+				const { element } = createCenter(false, sessions, false, position);
+				const effectivePosition = sessions ? NotificationsPosition.BOTTOM_RIGHT : position;
+				assert.deepStrictEqual({
+					position: ['bottom-right', 'bottom-left', 'top-right'].filter(value => element.classList.contains(value)),
+					hasTopOffset: !!element.style.top,
+					hasPositionControl: !!element.querySelector(`.notifications-center-header-toolbar [aria-label="${ConfigureNotificationsPositionAction.LABEL}"]`),
+					hideDown: !!element.querySelector('.notifications-center-header-toolbar .codicon-notifications-hide'),
+					hideUp: !!element.querySelector('.notifications-center-header-toolbar .codicon-notifications-hide-up'),
+				}, {
+					position: [effectivePosition],
+					hasTopOffset: effectivePosition === NotificationsPosition.TOP_RIGHT,
+					hasPositionControl: !sessions,
+					hideDown: effectivePosition !== NotificationsPosition.TOP_RIGHT,
+					hideUp: effectivePosition === NotificationsPosition.TOP_RIGHT,
+				});
+			});
+		}
+
+		test(`keeps center and toast row chevrons independent across position changes (sessions: ${sessions})`, async () => {
+			const { container, model, element, configuration, instantiationService } = createCenter(false, sessions, false, NotificationsPosition.TOP_RIGHT);
+			const toastContainer = document.createElement('div');
+			container.appendChild(toastContainer);
+			const toast = store.add(instantiationService.createInstance(NotificationsList, toastContainer, { telemetrySurface: 'toast' }));
+			toast.show();
+			toast.layout(450);
+			const notification = model.addNotification({ severity: Severity.Info, message: 'Expandable notification', source: 'Test source' });
+			const item = model.notifications[0];
+			const updateToast = () => toast.updateNotificationsList(0, toastContainer.querySelectorAll('.monaco-list-row').length, [item]);
+			updateToast();
+
+			const icons = (root: HTMLElement) => ['expand', 'expand-down', 'collapse', 'collapse-up'].filter(name => root.querySelector(`.codicon-notifications-${name}`));
+			const state = () => ({ center: icons(element), toast: icons(toastContainer) });
+			const initial = state();
+			item.expand();
+			updateToast();
+			const expanded = state();
+			await setPosition(configuration, NotificationsPosition.BOTTOM_LEFT);
+			const moved = state();
+			item.collapse();
+			updateToast();
+			const collapsed = state();
+			await setPosition(configuration, NotificationsPosition.TOP_RIGHT);
+			const restored = state();
+			notification.close();
+
+			assert.deepStrictEqual({ initial, expanded, moved, collapsed, restored }, {
+				initial: { center: [sessions ? 'expand' : 'expand-down'], toast: ['expand-down'] },
+				expanded: { center: [sessions ? 'collapse' : 'collapse-up'], toast: ['collapse-up'] },
+				moved: { center: ['collapse'], toast: ['collapse'] },
+				collapsed: { center: ['expand'], toast: ['expand'] },
+				restored: { center: [sessions ? 'expand' : 'expand-down'], toast: ['expand-down'] },
+			});
+		});
 	}
 
 	test('stays bottom-right as the Agents Window activity bar column and notification position change', async () => {
@@ -167,19 +237,9 @@ suite('Notification center transitions', () => {
 		container.style.setProperty('--session-activity-bar-column-width', '52px');
 		await Promise.resolve();
 		const largerDocked = geometry();
-		const setPosition = async (position: NotificationsPosition) => {
-			const key = NotificationsSettings.NOTIFICATIONS_POSITION;
-			await configuration.setUserConfiguration(key, position);
-			configuration.onDidChangeConfigurationEmitter.fire({
-				source: ConfigurationTarget.USER,
-				affectedKeys: new Set([key]),
-				change: { keys: [key], overrides: [] },
-				affectsConfiguration: candidate => candidate === key,
-			});
-		};
-		await setPosition(NotificationsPosition.BOTTOM_LEFT);
+		await setPosition(configuration, NotificationsPosition.BOTTOM_LEFT);
 		const left = geometry();
-		await setPosition(NotificationsPosition.TOP_RIGHT);
+		await setPosition(configuration, NotificationsPosition.TOP_RIGHT);
 		const top = geometry();
 		container.style.width = '800px';
 		center.layout(new Dimension(800, 500));
@@ -394,7 +454,7 @@ suite('NotificationRenderer', () => {
 		const container = document.createElement('div');
 		try {
 			const instantiationService = workbenchInstantiationService(undefined, warmupDisposables);
-			const renderer = instantiationService.createInstance(NotificationRenderer, warmupDisposables.add(new ActionRunner()));
+			const renderer = instantiationService.createInstance(NotificationRenderer, warmupDisposables.add(new ActionRunner()), undefined);
 			const templateData = renderer.renderTemplate(container);
 			renderer.disposeTemplate(templateData);
 		} finally {
@@ -407,7 +467,7 @@ suite('NotificationRenderer', () => {
 	test('primary buttons expose and track disabled actions without invoking or closing the notification', () => {
 		const container = document.createElement('div');
 		const instantiationService = workbenchInstantiationService(undefined, store);
-		const renderer = instantiationService.createInstance(NotificationRenderer, store.add(new ActionRunner()));
+		const renderer = instantiationService.createInstance(NotificationRenderer, store.add(new ActionRunner()), undefined);
 		const template = renderer.renderTemplate(container);
 		store.add(toDisposable(() => renderer.disposeTemplate(template)));
 		let invoked = 0;
@@ -456,7 +516,7 @@ suite('NotificationRenderer', () => {
 					return true;
 				}
 			});
-			const renderer = instantiationService.createInstance(NotificationRenderer, store.add(new ActionRunner()));
+			const renderer = instantiationService.createInstance(NotificationRenderer, store.add(new ActionRunner()), undefined);
 			const template = renderer.renderTemplate(container);
 			store.add(toDisposable(() => renderer.disposeTemplate(template)));
 			const notification = NotificationViewItem.create({ severity: Severity.Info, message, legacyExtensionLinkParsing: legacy ? legacyExtensionLinkParsing : undefined }, { global: NotificationsFilter.OFF, sources: new Map() })!;
@@ -488,7 +548,7 @@ suite('NotificationRenderer', () => {
 		store.add(toDisposable(() => container.remove()));
 
 		const instantiationService = workbenchInstantiationService(undefined, store);
-		const renderer = instantiationService.createInstance(NotificationRenderer, store.add(new ActionRunner()));
+		const renderer = instantiationService.createInstance(NotificationRenderer, store.add(new ActionRunner()), undefined);
 		const templateData = renderer.renderTemplate(container);
 		store.add(toDisposable(() => renderer.disposeTemplate(templateData)));
 		const templateDisposables = (templateData.toDispose as unknown as { _toDispose: Set<object> })._toDispose;
