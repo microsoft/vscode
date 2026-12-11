@@ -255,19 +255,87 @@ suite('StorageMainService', function () {
 		});
 	});
 
+	const sharedStorageRequests: ReadonlyArray<{ readonly name: string; readonly request: IBaseSerializableStorageRequest }> = [
+		{ name: 'application', request: { profile: undefined, workspace: undefined } },
+		{ name: 'applicationShared', request: { profile: undefined, workspace: undefined, applicationShared: true } },
+		{ name: 'profile', request: { profile: inMemoryProfile, workspace: undefined } },
+	];
+
+	test('storage channel announces the changes of a storage in one message, 100ms after the last change', () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
+		const storageMainService = createStorageService();
+		const channel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
+		const applicationSharedStorage = disposables.add(storageMainService.applicationSharedStorage);
+		const profileStorage = disposables.add(storageMainService.profileStorage(inMemoryProfile));
+		const steps: ReadonlyArray<{ readonly at: number } & Pick<ISerializableUpdateRequest, 'insert' | 'delete'>> = [
+			{ at: 0, insert: [['a', '1']] },
+			{ at: 60, insert: [['b', '1']] },
+			{ at: 120, insert: [['a', '2']] },
+			{ at: 1000, insert: [['c', '1']] },
+			{ at: 1050, delete: ['c'] },
+			{ at: 2000, delete: ['b'] },
+			{ at: 3000, insert: [['a', '2']] }, // the value it has already
+		];
+
+		const announced: Array<{ readonly name: string; readonly at: number } & ISerializableItemsChangeEvent> = [];
+		for (const { name, request } of sharedStorageRequests) {
+			const onDidChangeStorage: Event<ISerializableItemsChangeEvent> = channel.listen(undefined, 'onDidChangeStorage', request);
+			await channel.call(undefined, 'getItems', request);
+			await timeout(1000); // what initializing the storage changed is announced by then
+
+			const start = Date.now();
+			const listener = onDidChangeStorage(e => announced.push({ name, at: Date.now() - start, changed: e.changed, deleted: e.deleted }));
+			for (const { at, ...update } of steps) {
+				await timeout(start + at - Date.now());
+				await channel.call(undefined, 'updateItems', { ...request, ...update });
+			}
+			await timeout(1000);
+			listener.dispose();
+		}
+		await Promise.all([applicationSharedStorage.close(), profileStorage.close()]);
+
+		deepStrictEqual(announced, sharedStorageRequests.flatMap(({ name }) => [
+			{ name, at: 220, changed: [['a', '2'], ['b', '1']], deleted: [] },
+			{ name, at: 1150, changed: [], deleted: ['c'] },
+			{ name, at: 2100, changed: [], deleted: ['b'] },
+		]));
+	}));
+
+	test('storage channel announces a change to every listener of that storage, and to no other', () => runWithFakedTimers({}, async () => {
+		const storageMainService = createStorageService();
+		const channel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
+		const applicationSharedStorage = disposables.add(storageMainService.applicationSharedStorage);
+		const profileStorage = disposables.add(storageMainService.profileStorage(inMemoryProfile));
+		const [application, applicationShared, profile] = sharedStorageRequests.map(({ request }) => request);
+		for (const request of [application, applicationShared, profile]) {
+			await channel.call(undefined, 'getItems', request);
+		}
+
+		const received: Record<string, ISerializableItemsChangeEvent[]> = { firstWindow: [], secondWindow: [], applicationShared: [], profile: [] };
+		const listen = (name: string, request: IBaseSerializableStorageRequest) => {
+			const onDidChangeStorage: Event<ISerializableItemsChangeEvent> = channel.listen(undefined, 'onDidChangeStorage', request);
+			return onDidChangeStorage(e => received[name].push(e));
+		};
+		await timeout(1000); // what initializing the storages changed is announced by then
+		const listeners = [listen('firstWindow', application), listen('secondWindow', application), listen('applicationShared', applicationShared), listen('profile', profile)];
+
+		const update: ISerializableUpdateRequest = { ...application, insert: [['key', 'value']] };
+		await channel.call(undefined, 'updateItems', update);
+		await timeout(1000);
+
+		listeners.forEach(listener => listener.dispose());
+		await Promise.all([applicationSharedStorage.close(), profileStorage.close()]);
+
+		const message: ISerializableItemsChangeEvent = { changed: [['key', 'value']], deleted: [] };
+		deepStrictEqual(received, { firstWindow: [message], secondWindow: [message], applicationShared: [], profile: [] });
+	}));
+
 	test('storage channel sends changes after a delay, or at once when asked to', () => runWithFakedTimers({}, async () => {
 		const storageMainService = createStorageService();
 		const channel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
 		const applicationSharedStorage = disposables.add(storageMainService.applicationSharedStorage);
 		const profileStorage = disposables.add(storageMainService.profileStorage(inMemoryProfile));
-		const cases: Array<{ readonly name: string; readonly request: IBaseSerializableStorageRequest }> = [
-			{ name: 'application', request: { profile: undefined, workspace: undefined } },
-			{ name: 'applicationShared', request: { profile: undefined, workspace: undefined, applicationShared: true } },
-			{ name: 'profile', request: { profile: inMemoryProfile, workspace: undefined } },
-		];
-
 		const sent: Array<{ readonly name: string; readonly after: number; readonly changed: ISerializableItemsChangeEvent['changed'] }> = [];
-		for (const { name, request } of cases) {
+		for (const { name, request } of sharedStorageRequests) {
 			const onDidChangeStorage: Event<ISerializableItemsChangeEvent> = channel.listen(undefined, 'onDidChangeStorage', request);
 			await channel.call(undefined, 'getItems', request);
 			await channel.call(undefined, 'flushChangeEvents', request); // what initializing the storage changed is not of interest
@@ -291,7 +359,7 @@ suite('StorageMainService', function () {
 		}
 		await Promise.all([applicationSharedStorage.close(), profileStorage.close()]);
 
-		deepStrictEqual(sent, cases.flatMap(({ name }) => [
+		deepStrictEqual(sent, sharedStorageRequests.flatMap(({ name }) => [
 			{ name, after: 100, changed: [['delayed', 'value']] },
 			{ name, after: 0, changed: [['requested', 'value']] },
 		]));
