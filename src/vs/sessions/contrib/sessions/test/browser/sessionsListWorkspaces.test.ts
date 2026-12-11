@@ -21,6 +21,7 @@ import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../pl
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { AppearanceCustomizationSettings } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { WorkbenchModeContext, WorkbenchScopeContext } from '../../../../../workbench/common/contextkeys.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ISessionGroup } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
@@ -468,9 +469,11 @@ suite('Sessions - SessionsList workspaces', () => {
 		});
 
 		test('edits a known workspace on a double-click on its row, but not on one on the row\'s inline actions, nor where the window has no Workspace editor', () => {
-			const doubleClickAgents = (editorAvailable: boolean) => {
+			const doubleClickAgents = (editorAvailable: boolean, appearanceEnabled: boolean) => {
 				const { container, harness } = render(harness => {
-					const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
+					const configurationService = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+					configurationService.setUserConfiguration(AppearanceCustomizationSettings.ENABLED, appearanceEnabled);
+					const contextKeyService = disposables.add(new ContextKeyService(configurationService));
 					ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
 					SessionWorkspacesEnabledContext.bindTo(contextKeyService).set(true);
 					// The phone has no Workspace editor
@@ -486,9 +489,16 @@ suite('Sessions - SessionsList workspaces', () => {
 				return { onActions, onRow: harness.commandService.calls.slice(before).map(call => `${call.commandId} ${(call.args[0] as URI).toString()}`) };
 			};
 
-			assert.deepStrictEqual({ withEditor: doubleClickAgents(true), withoutEditor: doubleClickAgents(false) }, {
-				withEditor: { onActions: 0, onRow: [`sessions.workspaces.edit ${agents.uri.toString()}`] },
-				withoutEditor: { onActions: 0, onRow: [] },
+			assert.deepStrictEqual({
+				enabledWithEditor: doubleClickAgents(true, true),
+				enabledWithoutEditor: doubleClickAgents(false, true),
+				disabledWithEditor: doubleClickAgents(true, false),
+				disabledWithoutEditor: doubleClickAgents(false, false),
+			}, {
+				enabledWithEditor: { onActions: 0, onRow: [`sessions.workspaces.edit ${agents.uri.toString()}`] },
+				enabledWithoutEditor: { onActions: 0, onRow: [] },
+				disabledWithEditor: { onActions: 0, onRow: [`sessions.workspaces.edit ${agents.uri.toString()}`] },
+				disabledWithoutEditor: { onActions: 0, onRow: [] },
 			});
 		});
 

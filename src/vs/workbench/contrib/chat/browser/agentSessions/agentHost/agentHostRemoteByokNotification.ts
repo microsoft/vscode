@@ -78,7 +78,7 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 				const authority = getRemoteCopilotAgentHostAuthority(context.sessionType, this._environmentService.remoteAuthority);
 				return {
 					description: authority && this._modelSourceStatusService.canServe(authority)
-						? localize('agentHost.remoteByok.unreachableDescription', "This agent host only uses models it can call directly, such as models with public HTTPS endpoints. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.")
+						? localize('agentHost.remoteByok.unreachableDescription', "This agent host only uses models it can call directly, not models with settings it can't apply, such as model options or request headers that may carry credentials. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.")
 						: description,
 					actions: [],
 				};

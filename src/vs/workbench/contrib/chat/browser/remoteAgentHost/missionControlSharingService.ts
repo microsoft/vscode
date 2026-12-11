@@ -57,6 +57,7 @@ export class MissionControlSharingService extends Disposable implements IMission
 	private _configured = false;
 	private _generation = 0;
 	private _accountId: string | undefined;
+	get accountId(): string | undefined { return this._accountId; }
 	private _defaultAccount: IDefaultAccount | null | undefined;
 	private _accountSessionIds = new Set<string>();
 	private _projectFolders: readonly URI[] | undefined;

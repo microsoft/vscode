@@ -39,6 +39,7 @@ export const enum AgentSystemNotificationKind {
 	ModelRouterDecisionDetail = 'modelRouterDecisionDetail',
 	/** Something a user-configured hook did, or that happened to it; see {@link IAgentSystemNotificationHookMeta}. */
 	Hook = 'hook',
+	AutomaticAnswer = 'automaticAnswer',
 }
 
 /** What happened to a hook a {@link AgentSystemNotificationKind.Hook} notification reports. */
@@ -79,6 +80,104 @@ const modelRouterDecisionActions: ReadonlySet<string> = new Set<ModelRouterDecis
 export type ModelRouterDecisionReason = 'freshPick' | 'noClearFit' | 'noAnswer' | 'carriedOn' | 'wentBack' | 'newWork' | 'sameRouteWon' | 'noRouteWon' | 'routeUnavailable';
 const modelRouterDecisionReasons: ReadonlySet<string> = new Set<ModelRouterDecisionReason>(['freshPick', 'noClearFit', 'noAnswer', 'carriedOn', 'wentBack', 'newWork', 'sameRouteWon', 'noRouteWon', 'routeUnavailable']);
 
+/** How well a route matched a message on its own, whatever the router then did with the turn. */
+export interface IAgentModelRouterDecisionMatch {
+	/** The route, as the decision names it. */
+	readonly route: string;
+	/** Its share of the match, as a whole percentage. */
+	readonly percent: number;
+}
+
+/** The most routes a decision's marker names as matches. */
+export const MAX_MODEL_ROUTER_DECISION_MATCHES = 3;
+
+/** A route as a decision's card lists it. */
+export interface IAgentModelRouterDecisionCardRoute {
+	/** The route, as the decision names it. */
+	readonly route: string;
+	/** The name of the model the route runs on. */
+	readonly model?: string;
+	/** Its share of the match, as a whole percentage. */
+	readonly percent: number;
+}
+
+/** The most routes a decision's card lists, which is more than a router can have. */
+const MAX_MODEL_ROUTER_DECISION_CARD_ROUTES = 32;
+
+/** What a router's file says, which the instructions of a question can have in them. */
+export type AgentModelRouterDecisionInclude = 'guidance' | 'routes';
+
+/** A piece of a question's instructions: its own text, or what the router's file says there. */
+export type AgentModelRouterDecisionInstruction =
+	| { readonly kind: 'text'; readonly text: string }
+	| { readonly kind: AgentModelRouterDecisionInclude };
+
+/** An answer a question offers. */
+export interface IAgentModelRouterDecisionOption {
+	readonly value: string;
+	readonly description: string;
+}
+
+/** A question the decision model was asked. */
+export interface IAgentModelRouterDecisionQuestion {
+	/** The question's name in the request. */
+	readonly name: string;
+	/** What the question asks, in a few words, when the host knows the question. */
+	readonly title?: string;
+	/** A `choice` picks one of the options, and a `score` rates on them as levels. */
+	readonly kind: 'choice' | 'score';
+	/** The instructions in order. Put together, with each include as the request has it, they are the instructions as sent. */
+	readonly instructions: readonly AgentModelRouterDecisionInstruction[];
+	/** The answers offered. None when they are the request's routes. */
+	readonly options: readonly IAgentModelRouterDecisionOption[];
+	readonly routesAreOptions?: boolean;
+}
+
+/** The request to the decision model behind a decision, in its parts and as it was sent. */
+export interface IAgentModelRouterDecisionRequest {
+	/** The decision model that was asked. */
+	readonly model: string;
+	/** How long the answer took, or how long the router waited for none. */
+	readonly durationMs: number;
+	readonly answered: boolean;
+	/** What the decision model read beside the questions: text, or JSON written out. */
+	readonly input: string;
+	readonly inputKind: 'text' | 'json';
+	readonly questions: readonly IAgentModelRouterDecisionQuestion[];
+	/** The routes offered, in the order and the words they were sent. */
+	readonly routes: readonly { readonly id: string; readonly description: string }[];
+	/** The router's guidance and its routes, word for word as the instructions have them where a piece includes them. */
+	readonly guidance?: string;
+	readonly routesText?: string;
+}
+
+/** The most text a request on a decision's card has, all of it together. A request to a decision model is smaller than this. */
+const MAX_MODEL_ROUTER_DECISION_REQUEST_LENGTH = 256 * 1024;
+const MAX_MODEL_ROUTER_DECISION_QUESTIONS = 8;
+const MAX_MODEL_ROUTER_DECISION_INSTRUCTIONS = 16;
+const MAX_MODEL_ROUTER_DECISION_OPTIONS = 64;
+
+/**
+ * A decision as a client can draw it itself, in place of the text of the decision's turn, which says the same.
+ * A client that does not read it shows that text.
+ */
+export interface IAgentModelRouterDecisionCard {
+	/** What became of the chat's model, such as "Sent to Claude Haiku 5.5". */
+	readonly title: string;
+	/** The effort the turn runs on, when the router set one. */
+	readonly effort?: string;
+	/** Why the turn runs on that model, as markdown. */
+	readonly reason: string;
+	/** Every route with how well it matched the message on its own, best first. None when the decision model gave no answer. */
+	readonly routes: readonly IAgentModelRouterDecisionCardRoute[];
+	/** Whether how well the routes matched decided the turn. A message that carries on with an earlier turn runs on that turn's route whatever they are. */
+	readonly matchDecided: boolean;
+	/** The route the chat was on, when the turn moved it. */
+	readonly previousRoute?: string;
+	/** The request to the decision model, for a client to show in its parts. */
+	readonly request?: IAgentModelRouterDecisionRequest;
+}
+
 /** Marks a {@link AgentSystemNotificationKind.ModelRouterDecisionDetail} notification as a decision, so a client can act on it. */
 export interface IAgentModelRouterDecisionMeta {
 	/** The model id the turn selected, `model-router:<key>`, which a client finds the router by. */
@@ -91,6 +190,10 @@ export interface IAgentModelRouterDecisionMeta {
 	readonly routeName?: string;
 	/** The entry of the route's `model` that matched, when it is not the model's id. */
 	readonly routeReference?: string;
+	/** The routes that matched the message best on its own, best first, when any matched. The route the turn ran on can be among them, or not. */
+	readonly matches?: readonly IAgentModelRouterDecisionMatch[];
+	/** The decision for a client to draw itself. */
+	readonly card?: IAgentModelRouterDecisionCard;
 }
 
 export const enum AgentSystemNotificationWorkspaceKind {
@@ -129,6 +232,7 @@ const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.ModelRouterSuggestion,
 	AgentSystemNotificationKind.ModelRouterDecisionDetail,
 	AgentSystemNotificationKind.Hook,
+	AgentSystemNotificationKind.AutomaticAnswer,
 ]);
 
 interface IHasSystemNotificationMeta {
@@ -187,7 +291,7 @@ function readModelRouterDecisionMeta(value: unknown): IAgentModelRouterDecisionM
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
 		return undefined;
 	}
-	const { router, action, reason, route, routeName, routeReference } = value as Record<string, unknown>;
+	const { router, action, reason, route, routeName, routeReference, matches, card } = value as Record<string, unknown>;
 	if (typeof router !== 'string' || !router || typeof route !== 'string' || !route || typeof action !== 'string' || !modelRouterDecisionActions.has(action) || typeof reason !== 'string' || !modelRouterDecisionReasons.has(reason)) {
 		return undefined;
 	}
@@ -198,7 +302,129 @@ function readModelRouterDecisionMeta(value: unknown): IAgentModelRouterDecisionM
 		route,
 		...(typeof routeName === 'string' && routeName ? { routeName } : {}),
 		...(typeof routeReference === 'string' && routeReference ? { routeReference } : {}),
+		...readModelRouterDecisionMatches(matches),
+		...readModelRouterDecisionCard(card),
 	};
+}
+
+function readModelRouterDecisionCard(value: unknown): Pick<IAgentModelRouterDecisionMeta, 'card'> {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return {};
+	}
+	const { title, effort, reason, routes, matchDecided, previousRoute, request } = value as Record<string, unknown>;
+	if (typeof title !== 'string' || !title || typeof reason !== 'string' || !reason) {
+		return {};
+	}
+	const listed = (Array.isArray(routes) ? routes : []).flatMap((entry: unknown): IAgentModelRouterDecisionCardRoute[] => {
+		if (!entry || typeof entry !== 'object') {
+			return [];
+		}
+		const { route, model, percent } = entry as { route?: unknown; model?: unknown; percent?: unknown };
+		return typeof route === 'string' && route && typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100
+			? [{ route, ...(typeof model === 'string' && model ? { model } : {}), percent }]
+			: [];
+	}).slice(0, MAX_MODEL_ROUTER_DECISION_CARD_ROUTES);
+	return {
+		card: {
+			title,
+			...(typeof effort === 'string' && effort ? { effort } : {}),
+			reason,
+			routes: listed,
+			matchDecided: matchDecided !== false,
+			...(typeof previousRoute === 'string' && previousRoute ? { previousRoute } : {}),
+			...readModelRouterDecisionRequest(request),
+		},
+	};
+}
+
+/** A request is read whole or not at all, as a part of one would not be the request that was sent. */
+function readModelRouterDecisionRequest(value: unknown): Pick<IAgentModelRouterDecisionCard, 'request'> {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return {};
+	}
+	const { model, durationMs, answered, input, inputKind, questions, routes, guidance, routesText } = value as Record<string, unknown>;
+	// All the text of the request is counted together, as a client draws all of it.
+	let length = 0;
+	const isText = (text: unknown): text is string => {
+		if (typeof text !== 'string') {
+			return false;
+		}
+		length += text.length;
+		return length <= MAX_MODEL_ROUTER_DECISION_REQUEST_LENGTH;
+	};
+	const isOption = (option: unknown): option is IAgentModelRouterDecisionOption => !!option && typeof option === 'object' && isText((option as IAgentModelRouterDecisionOption).value) && isText((option as IAgentModelRouterDecisionOption).description);
+	if (!isText(model) || !model || typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0 || !isText(input) || (inputKind !== 'text' && inputKind !== 'json')
+		|| !Array.isArray(questions) || questions.length > MAX_MODEL_ROUTER_DECISION_QUESTIONS || !Array.isArray(routes) || routes.length > MAX_MODEL_ROUTER_DECISION_CARD_ROUTES
+		|| (guidance !== undefined && !isText(guidance)) || (routesText !== undefined && !isText(routesText))) {
+		return {};
+	}
+	const readQuestions: IAgentModelRouterDecisionQuestion[] = [];
+	for (const question of questions as unknown[]) {
+		if (!question || typeof question !== 'object') {
+			return {};
+		}
+		const { name, title, kind, instructions, options, routesAreOptions } = question as Record<string, unknown>;
+		if (!isText(name) || !name || (title !== undefined && !isText(title)) || (kind !== 'choice' && kind !== 'score')
+			|| !Array.isArray(instructions) || instructions.length > MAX_MODEL_ROUTER_DECISION_INSTRUCTIONS
+			|| !Array.isArray(options) || options.length > MAX_MODEL_ROUTER_DECISION_OPTIONS || !options.every(isOption)) {
+			return {};
+		}
+		const pieces: AgentModelRouterDecisionInstruction[] = [];
+		for (const piece of instructions as unknown[]) {
+			const { kind: pieceKind, text } = (piece && typeof piece === 'object' ? piece : {}) as { kind?: unknown; text?: unknown };
+			if (pieceKind === 'guidance' || pieceKind === 'routes') {
+				pieces.push({ kind: pieceKind });
+			} else if (pieceKind === 'text' && isText(text)) {
+				pieces.push({ kind: pieceKind, text });
+			} else {
+				return {};
+			}
+		}
+		readQuestions.push({
+			name,
+			...(title ? { title } : {}),
+			kind,
+			instructions: pieces,
+			options: options.map(option => ({ value: option.value, description: option.description })),
+			...(routesAreOptions === true ? { routesAreOptions } : {}),
+		});
+	}
+	const readRoutes: { id: string; description: string }[] = [];
+	for (const route of routes as unknown[]) {
+		const { id, description } = (route && typeof route === 'object' ? route : {}) as { id?: unknown; description?: unknown };
+		if (!isText(id) || !id || !isText(description)) {
+			return {};
+		}
+		readRoutes.push({ id, description });
+	}
+	// A question that has the router's guidance or its routes in it is no request without them.
+	const has = (include: AgentModelRouterDecisionInclude) => readQuestions.some(question => question.instructions.some(piece => piece.kind === include));
+	if ((has('guidance') && !guidance) || (has('routes') && !routesText) || (readQuestions.some(question => question.routesAreOptions) && !readRoutes.length)) {
+		return {};
+	}
+	return {
+		request: {
+			model, durationMs, answered: answered !== false, input, inputKind,
+			questions: readQuestions,
+			routes: readRoutes,
+			...(guidance ? { guidance } : {}),
+			...(routesText ? { routesText } : {}),
+		},
+	};
+}
+
+function readModelRouterDecisionMatches(value: unknown): Pick<IAgentModelRouterDecisionMeta, 'matches'> {
+	if (!Array.isArray(value)) {
+		return {};
+	}
+	const matches = value.flatMap((entry: unknown): IAgentModelRouterDecisionMatch[] => {
+		if (!entry || typeof entry !== 'object') {
+			return [];
+		}
+		const { route, percent } = entry as { route?: unknown; percent?: unknown };
+		return typeof route === 'string' && route && typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100 ? [{ route, percent }] : [];
+	}).slice(0, MAX_MODEL_ROUTER_DECISION_MATCHES);
+	return matches.length ? { matches } : {};
 }
 
 function readHookMeta(value: unknown): IAgentSystemNotificationHookMeta | undefined {

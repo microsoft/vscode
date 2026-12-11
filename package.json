@@ -2,7 +2,7 @@
   "name": "code-oss-dev",
   "version": "1.151.0",
   "packageManager": "pnpm@12.26.0",
-  "distro": "3fd8ada354c632084ccc60dec99c036edb781a90",
+  "distro": "746260ecf9cd951899886add40a0c7ecec90ef07",
   "nativeBuild": {
     "runtime": "electron",
     "target": "43.8.13",
@@ -117,7 +117,7 @@
     "@hpke/core": "^1.9.0",
     "@microsoft/1ds-core-js": "^3.2.13",
     "@microsoft/1ds-post-js": "^3.2.13",
-    "@microsoft/copilot-sdk": "2.0.10-preview.2",
+    "@microsoft/copilot-sdk": "2.0.12-preview.1",
     "@microsoft/dev-tunnels-connections": "^1.3.61",
     "@microsoft/dev-tunnels-contracts": "^1.3.61",
     "@microsoft/dev-tunnels-management": "^1.3.61",
@@ -133,7 +133,7 @@
     "@vscode/native-watchdog": "^1.4.6",
     "@vscode/os-proxy-resolver": "^0.4.0",
     "@vscode/policy-watcher": "^1.7.0",
-    "@vscode/proxy-agent": "^0.46.0",
+    "@vscode/proxy-agent": "^0.47.0",
     "@vscode/ripgrep-universal": "^1.18.0",
     "@vscode/sandbox-runtime": "0.0.1",
     "@vscode/spdlog": "^0.15.8",
@@ -278,5 +278,5 @@
   "optionalDependencies": {
     "windows-foreground-love": "0.6.1"
   },
-  "copilotRuntimeVersion": "1.0.123-2"
+  "copilotRuntimeVersion": "1.0.125-1"
 }

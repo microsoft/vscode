@@ -19,6 +19,7 @@ import { INotificationService, NotificationMessage } from '../../../../platform/
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { ActiveTunnelMode, CONFIGURATION_KEY_HOST_NAME, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 import { promptToRenameRemoteTunnel, validateRemoteTunnelName } from '../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 
 export const TUNNEL_ACCESS_DOCS_URL = 'https://aka.ms/vscode-agent-tunnel-access';
@@ -55,6 +56,9 @@ export const RemoteConnectionsCompactMenuSettingId = 'chat.remoteConnections.com
 
 /** Shows how many other devices are connected on the Remote Connections button while this computer is shared. */
 export const RemoteConnectionsShowConnectedDevicesSettingId = 'chat.remoteConnections.showConnectedDevices';
+
+/** Offers Dev Tunnel as a connection method next to GitHub Environment, see {@link RemoteConnectionsSharing.offersDevTunnel}. */
+export const RemoteConnectionsOfferDevTunnelSettingId = 'chat.remoteConnections.offerDevTunnel';
 
 /** Whether GitHub Environments can be chosen, is shown disabled by organization policy, or is not offered. */
 export type GitHubEnvironmentsAvailability = 'enabled' | 'policyDisabled' | 'unavailable';
@@ -191,6 +195,8 @@ export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvai
 export interface IRemoteConnectionsStateSource {
 	readonly onDidChangeState: Event<void>;
 	getState(): IRemoteTunnelAccessState;
+	/** Whether the Dev Tunnel state is known. Until then, sharing through a Dev Tunnel reads as off. */
+	readonly isDevTunnelStateLoaded: boolean;
 }
 
 /**
@@ -204,6 +210,7 @@ export class RemoteConnectionsState extends Disposable implements IRemoteConnect
 	private _status: TunnelStatus = { type: 'uninitialized' };
 	private _hasReceivedMode = false;
 	private _hasReceivedStatus = false;
+	private _hasLoaded = false;
 
 	constructor(
 		@IRemoteTunnelService private readonly _remoteTunnelService: IRemoteTunnelService,
@@ -238,6 +245,10 @@ export class RemoteConnectionsState extends Disposable implements IRemoteConnect
 		return isGitHubEnvironmentBackend(this._configurationService.getValue<AgentHostRemoteConnectionsBackend>(AgentHostRemoteConnectionsSettingId));
 	}
 
+	get isDevTunnelStateLoaded(): boolean {
+		return this._hasLoaded || this._hasReceivedStatus;
+	}
+
 	getState(): IRemoteTunnelAccessState {
 		if (this.usesGitHubEnvironment) {
 			const state = this._missionControlSharingService.state.get();
@@ -254,6 +265,7 @@ export class RemoteConnectionsState extends Disposable implements IRemoteConnect
 		if (this._store.isDisposed) {
 			return;
 		}
+		this._hasLoaded = true;
 		if (!this._hasReceivedMode) {
 			this._mode = mode;
 		}
@@ -381,7 +393,7 @@ export class RemoteConnectionsSharing extends Disposable {
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(CONFIGURATION_KEY_HOST_NAME)) {
 				void this._loadName('devTunnel');
-			} else if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId) || e.affectsConfiguration(GitHubEnvironmentsEnabledSettingId)) {
+			} else if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId) || e.affectsConfiguration(GitHubEnvironmentsEnabledSettingId) || e.affectsConfiguration(RemoteConnectionsOfferDevTunnelSettingId)) {
 				this._onDidChange.fire();
 			}
 		}));
@@ -420,13 +432,21 @@ export class RemoteConnectionsSharing extends Disposable {
 		return this._selections.failure.get();
 	}
 
-	/** The name other clients see for this computer with the configured connection method. */
+	/** The name other clients see for this computer with the {@link nameMethod}. */
 	get name(): string | undefined {
-		return this.usesGitHubEnvironment ? this._environmentName : this.getState().tunnelName ?? this._tunnelName;
+		return this.nameMethod === 'githubEnvironment' ? this._environmentName : this.getState().tunnelName ?? this._tunnelName;
 	}
 
 	get namesLoaded(): boolean {
-		return this._namesLoaded[this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel'];
+		return this._namesLoaded[this.nameMethod];
+	}
+
+	/**
+	 * The connection method this computer is shared or would be shared with: the configured one, or GitHub Environment when
+	 * Dev Tunnel isn't offered.
+	 */
+	get nameMethod(): Exclude<RemoteConnectionsMethod, 'off'> {
+		return this.usesGitHubEnvironment || !this.offersDevTunnel() ? 'githubEnvironment' : 'devTunnel';
 	}
 
 	get gitHubEnvironmentsAvailability(): GitHubEnvironmentsAvailability {
@@ -437,6 +457,30 @@ export class RemoteConnectionsSharing extends Disposable {
 			return 'policyDisabled';
 		}
 		return this._configurationService.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true ? 'enabled' : 'unavailable';
+	}
+
+	/**
+	 * Whether to offer Dev Tunnel as a connection method. Where GitHub Environments can be chosen,
+	 * {@link RemoteConnectionsOfferDevTunnelSettingId} can leave it out of the Agents window's Remote Connections menu and
+	 * the Remote Environments editor, since Open in Editor shares a Dev Tunnel next to the GitHub environment when one is
+	 * needed. It is still offered while it shares this computer or is being chosen. Surfaces that show the methods or the
+	 * sharing name call {@link logOfferDevTunnelExperimentTrigger} as they do.
+	 */
+	offersDevTunnel(): boolean {
+		return this._alwaysOffersDevTunnel() || this._configurationService.getValue<boolean>(RemoteConnectionsOfferDevTunnelSettingId) !== false;
+	}
+
+	/** Logs the experiment trigger if {@link offersDevTunnel} depends on the experiment, to call as the methods or the sharing name are shown. */
+	logOfferDevTunnelExperimentTrigger(): void {
+		if (!this._alwaysOffersDevTunnel()) {
+			logUnconfiguredSettingExperimentTrigger(this._telemetryService, this._configurationService, RemoteConnectionsOfferDevTunnelSettingId);
+		}
+	}
+
+	private _alwaysOffersDevTunnel(): boolean {
+		// Until the Dev Tunnel state is known, sharing through a Dev Tunnel reads as off.
+		return this._source === 'chatInput' || this.activeMethod === 'devTunnel' || this.pendingMethod === 'devTunnel' || this.gitHubEnvironmentsAvailability !== 'enabled'
+			|| !this.usesGitHubEnvironment && !this._state.isDevTunnelStateLoaded;
 	}
 
 	/**
@@ -625,7 +669,7 @@ export class RemoteConnectionsSharing extends Disposable {
 	}
 
 	async rename(): Promise<void> {
-		const method = this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
+		const method = this.nameMethod;
 		const currentName = this.name;
 		if (!currentName || this.getState().isConnecting) {
 			return;
@@ -638,11 +682,11 @@ export class RemoteConnectionsSharing extends Disposable {
 					value: currentName,
 					validateInput: async value => validateSharingName('githubEnvironment', value),
 				});
-				if (name !== undefined && name.trim() !== currentName && !this._store.isDisposed && this.usesGitHubEnvironment) {
+				if (name !== undefined && name.trim() !== currentName && !this._store.isDisposed && this.nameMethod === 'githubEnvironment') {
 					await this._missionControlSharingService.setEnvironmentName(name);
 				}
 			} else {
-				await promptToRenameRemoteTunnel(this._quickInputService, this._configurationService, currentName);
+				await promptToRenameRemoteTunnel(this._quickInputService, this._configurationService, currentName, () => !this._store.isDisposed && this.nameMethod === 'devTunnel');
 			}
 			await this._loadName(method);
 		} catch (error) {

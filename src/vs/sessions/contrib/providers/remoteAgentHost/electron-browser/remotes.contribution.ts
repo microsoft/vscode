@@ -9,13 +9,13 @@ import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry, IAccessibleViewImplementation } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
-import { RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { Action2, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { AgentSandboxSettingId } from '../../../../../platform/sandbox/common/settings.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
-import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
+import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
@@ -26,7 +26,12 @@ import { AccessibilityVerbositySettingId } from '../../../../../workbench/contri
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
-import { OPEN_REMOTES_EDITOR_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { CONNECT_REMOTE_COMMAND_ID, OPEN_REMOTES_EDITOR_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { RemotesModel } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remotesModel.js';
+import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { timeout } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { SessionsCategories } from '../../../../../workbench/contrib/sessions/common/categories.js';
 import { IsPhoneLayoutContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
@@ -84,6 +89,37 @@ registerAction2(class extends Action2 {
 
 	override async run(accessor: ServicesAccessor): Promise<void> {
 		await openRemotesEditor(accessor);
+	}
+});
+
+CommandsRegistry.registerCommand(CONNECT_REMOTE_COMMAND_ID, async (accessor: ServicesAccessor, providerId: string): Promise<boolean> => {
+	const model = accessor.get(IInstantiationService).createInstance(RemotesModel);
+	try {
+		const find = () => model.remotes.get().find(remote => `agenthost-${agentHostAuthority(remote.id)}` === providerId);
+		// The model lists remotes as their providers and tunnels report in.
+		let remote = find();
+		for (let attempt = 0; !remote && attempt < 20; attempt++) {
+			await timeout(150);
+			remote = find();
+		}
+		// Only discovery reports that Dev Tunnels need a sign-in, and this new model hasn't run it. Like the Remotes
+		// editor, discover again after signing in, so connecting reads the remote's state for the signed-in account.
+		if (remote?.kind === 'tunnel' && RemoteAgentHostConnectionStatus.isDisconnected(remote.connectionStatus)) {
+			await model.refresh(CancellationToken.None, undefined, ['tunnel']);
+			remote = find();
+			if (remote?.requiresTunnelSignIn) {
+				await model.signInToTunnels();
+				await model.refresh(CancellationToken.None, undefined, ['tunnel']);
+				remote = find();
+			}
+		}
+		if (!remote) {
+			return false;
+		}
+		await model.setConnected(remote.id, true);
+		return true;
+	} finally {
+		model.dispose();
 	}
 });
 

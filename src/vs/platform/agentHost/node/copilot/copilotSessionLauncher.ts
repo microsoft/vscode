@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { AttributedPermissionResult, ContextTier, CopilotClient, CopilotExpAssignmentResponse, CopilotSession, ElicitationContext, ElicitationHandlerResult, ExitPlanModeRequest, ExitPlanModeResult, ManagedSettingsPermissions, MCPServerConfig, MCPStdioServerConfig, ModelCapabilitiesOverride, NamedProviderConfig, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, ProviderModelConfig, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionHooks, Tool, Verbosity } from '@microsoft/copilot-sdk';
+import type { AttributedPermissionResult, ContextTier, CopilotClient, CopilotExpAssignmentResponse, CopilotSession, ElicitationContext, ElicitationHandlerResult, ExitPlanModeRequest, ExitPlanModeResult, ManagedSettingsPermissions, MCPServerConfig, MCPStdioServerConfig, ModelCapabilitiesOverride, NamedProviderConfig, NextActionPredictionOptions, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, ProviderModelConfig, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionHooks, Tool, Verbosity } from '@microsoft/copilot-sdk';
 import { mkdir } from 'fs/promises';
 import { homedir } from 'os';
 import { getEagerMcpDiagnosticLevel } from './copilotMcpServerLogs.js';
@@ -59,6 +59,7 @@ import { getSdkCustomAgentName, mapCopilotCustomAgentTools, toSdkClientToolName,
 import { buildCopilotBuiltinAgents, COPILOT_BUILTIN_AGENT_NAMES } from './copilotBuiltinAgents.js';
 import { createCopilotSkillProvider } from './copilotBuiltinSkills.js';
 import { CopilotSessionWrapper, type ICopilotByokSessionConfig } from './copilotSessionWrapper.js';
+import { nextActionPredictionOptions } from './copilotNextActionPrediction.js';
 import type { ILocalModelProvider, ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
 import { getModelSourceDefaultReasoningEffort, getModelSourcePlaceholder, isModelSourceModelId, isModelSourceProviderName, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
 import { ShellManager, createShellTools, type IUnsandboxedCommandConfirmationRequest } from './copilotShellTools.js';
@@ -168,25 +169,33 @@ export function toSdkReasoningEffort(effort: AgentHostReasoningEffort | undefine
 }
 
 /**
- * Builds the SDK `expAssignments` that carries only VS Code's ExP assignment context, since VS Code resolves its own treatments.
+ * Builds the SDK `expAssignments` for VS Code's assignment context and runtime experiment parameters, since VS Code resolves its own treatments.
  * `expAssignments` is `@internal` in the SDK, so it is absent from the published config types.
  */
 /** The runtime's ExP flag that selects its adaptive Anthropic prompt-cache policy. */
 const ADAPTIVE_PROMPT_CACHE_EXP_FLAG = 'copilot_cli_anthropic_adaptive_prompt_cache_ttl';
 /** The arm that picks a cache lifetime per request and keeps the cache warm while idle. */
 const ADAPTIVE_PROMPT_CACHE_ENABLED_ARM = 'ttl_select_refresh_keepalive';
+/** The runtime's ExP flag that selects its context management variant. */
+const CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG = 'copilot_cli_mai_code_2_rollover_threshold';
 
 /**
  * The ExP assignment VS Code supplies for a session. The runtime skips its own
  * ExP fetch when a host supplies one, so host-owned runtime experiments, such
- * as the adaptive prompt cache, must be carried here.
+ * as the adaptive prompt cache and context management variant, must be carried here.
  */
-function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCache: boolean): { assignments?: CopilotExpAssignmentResponse } {
+function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCache: boolean, contextManagementVariant: unknown): { assignments?: CopilotExpAssignmentResponse } {
 	const context = typeof assignmentContext === 'string' ? assignmentContext : '';
-	if (!context && !adaptivePromptCache) {
+	const variant = typeof contextManagementVariant === 'string' ? contextManagementVariant.trim() : '';
+	const parameters: Record<string, string> = {
+		...(adaptivePromptCache ? { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: ADAPTIVE_PROMPT_CACHE_ENABLED_ARM } : {}),
+		...(variant ? { [CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG]: variant } : {}),
+	};
+	const hasParameters = Object.keys(parameters).length > 0;
+	if (!context && !hasParameters) {
 		return {};
 	}
-	const configs = adaptivePromptCache ? [{ Id: 'default', Parameters: { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: ADAPTIVE_PROMPT_CACHE_ENABLED_ARM } }] : [];
+	const configs = hasParameters ? [{ Id: 'default', Parameters: parameters }] : [];
 	return { assignments: { Features: [], Flights: {}, Configs: configs, AssignmentContext: context } };
 }
 
@@ -576,13 +585,13 @@ function getNativeAgentSelection(plan: CopilotSessionLaunchPlan): AgentCustomiza
 export type CopilotChatSurface = Pick<ICopilotSessionLaunchBase, 'hasScopedEditSurface' | 'isInlineChatSurface'>;
 
 /**
- * The trust a created SDK session grants its working directory, forwarding
+ * The trust an SDK session grants its working directory, forwarding
  * VS Code's Workspace Trust to the Copilot runtime so it loads the folder's
  * repository configuration (such as `enabledPlugins`): `'session'` when the
  * folder is trusted, otherwise `undefined` (no grant). Never `'user'`, which
  * persists into the runtime's own configuration where VS Code cannot revoke
  * it. Workspace-less (scratch) and non-`file` working directories get no
- * grant. The SDK accepts the grant on create only, never on resume.
+ * grant.
  */
 export function getCopilotWorkingDirectoryTrust(plan: Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository'>, trust: IAgentHostWorkspaceTrust | undefined): 'session' | undefined {
 	const workingDirectory = plan.workingDirectory;
@@ -1477,6 +1486,22 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 	private async _finalizeSession(raw: CopilotSessionWrapper['session'], sandboxConfig: (session: CopilotSessionWrapper['session']) => Promise<void>, plan: CopilotSessionLaunchPlan, modelId: string | undefined, config: ICopilotSessionConfig, runtime: ICopilotSessionRuntime, customAgentHooksEnabled: boolean, hooksEnabled: boolean, trustWorkingDirectory?: NonNullable<CreateSessionOptions['filesystem']>['trustWorkingDirectory'], resumeAutoTier?: string | null): Promise<CopilotSessionWrapper> {
 		plan.stageRecorder?.mark('finalize');
 		try {
+			if (plan.kind === 'resume' && config.workingDirectory && !plan.virtualSessionFs) {
+				const workspaceTrust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey);
+				if (getCopilotWorkingDirectoryTrust(plan, workspaceTrust)) {
+					// Resume has no trust option; apply session trust before restoring canvases.
+					try {
+						const { success } = await raw.rpc.permissions.folderTrust.addSessionTrusted({ path: config.workingDirectory });
+						if (success) {
+							trustWorkingDirectory = 'session';
+						} else {
+							this._logService.warn(`[Copilot:${plan.sessionId}] Runtime declined session folder trust on resume`);
+						}
+					} catch (error) {
+						this._logService.warn(`[Copilot:${plan.sessionId}] Failed to apply session folder trust on resume`, error);
+					}
+				}
+			}
 			if (plan.kind === 'resume' && plan.accountContext) {
 				// TODO: Remove once the SDK takes the Microsoft account when opening a session: github/copilot-agent-runtime#40998. The runtime keeps the sign-in only with the open session, so a reopened one has none. Its history is kept if this fails.
 				await this._signIn(raw, plan.client, plan.accountContext, runtime, modelId, resumeAutoTier);
@@ -1505,6 +1530,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		if (resumeAutoTier === null) {
 			await this._resetAutoTier(raw, plan.sessionId);
 		}
+		const nextActionPrediction = await this._askForNextActionPrediction(raw, plan.sessionId);
 		if (this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true) {
 			// Reconciliation restarts the session's Connector MCP servers and resolves only after their remote handshake,
 			// which takes seconds. Opening a session must not wait for it; the session orders later work after it.
@@ -1513,10 +1539,12 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				return undefined;
 			}));
 		}
-		return new CopilotSessionWrapper(raw, config.canvases?.requestRenderer === true, {
+		const wrapper = new CopilotSessionWrapper(raw, config.canvases?.requestRenderer === true, {
 			providers: config.inference?.providers && [...config.inference.providers],
 			models: config.inference?.models && [...config.inference.models],
 		}, config.tools.imageGeneration.enabled, config.tools.imageGeneration.watermark, trustWorkingDirectory, customAgentHooksEnabled, hooksEnabled, config.github?.telemetryEnabled !== false, config.experiments?.flags?.MCP_SKILLS === true, config.experiments?.flags?.CONNECTORS === true, this._logService);
+		wrapper.launchNextActionPrediction = nextActionPrediction;
+		return wrapper;
 	}
 
 	private async _configureExecutionSubagentTool(session: CopilotSessionWrapper['session'], config: ResumeSessionOptions): Promise<boolean> {
@@ -1565,6 +1593,19 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		} catch (err) {
 			this._logService.warn(`[Copilot:${sessionId}] Failed to return Auto routing to the provider's default`, err);
 		}
+	}
+
+	private async _askForNextActionPrediction(session: CopilotSessionWrapper['session'], sessionId: string): Promise<NextActionPredictionOptions | undefined> {
+		const nextActionPrediction = nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key));
+		try {
+			if ((await session.rpc.options.update({ execution: { nextActionPrediction } })).success) {
+				return nextActionPrediction;
+			}
+			this._logService.warn(`[Copilot:${sessionId}] The runtime did not take Next Action Prediction's options`);
+		} catch (err) {
+			this._logService.warn(`[Copilot:${sessionId}] Failed to apply Next Action Prediction's options`, err);
+		}
+		return undefined;
 	}
 
 	/** Sets output verbosity after session creation. */
@@ -1666,6 +1707,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const securityReviewSecretDetectionEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SecurityReviewSecretDetection) === true;
 		const programmaticToolCallingEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ProgrammaticToolCalling) === true;
 		const codeReviewAgentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CodeReviewAgent) === true;
+		const hydraFusionHistoryScoringEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.HydraFusionHistoryScoring) === true;
 		// The runtime defaults CONNECTORS on, so the VS Code rollout gate must explicitly disable it.
 		const featureFlags = {
 			AUTO_APPROVAL: true,
@@ -1701,6 +1743,10 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			CODE_REVIEW_PLUGIN: codeReviewAgentEnabled,
 			HYDRAFUSION_PLAN_V2: true,
 			HYDRAFUSION_STICKY_ROOT: true,
+			// Sends recent user messages to CAPI so HydraFusion scores short follow-ups in context. The runtime
+			// skips its own ExP fetch when VS Code supplies assignments, so this is always explicit and only the
+			// VS Code setting (and its experiment) can turn it on.
+			HYDRAFUSION_HISTORY_SCORING: hydraFusionHistoryScoringEnabled,
 		};
 		const enableCustomTerminalTool = plan.workspace?.kind !== 'virtual' && process.platform !== 'win32' && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.EnableCustomTerminalTool) === true;
 		let shellToolsPromise: ReturnType<typeof createShellTools> | Promise<[]> = Promise.resolve([]);
@@ -1996,6 +2042,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				...toSdkExpAssignments(
 					this._configurationService.getRootConfigValues?.()[CopilotCliVSCodeAssignmentContextKey],
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCache) === true,
+					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ContextManagementVariant),
 				),
 			},
 			github: {

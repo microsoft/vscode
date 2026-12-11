@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { DeferredPromise, disposableTimeout } from '../../../base/common/async.js';
+import { DeferredPromise, disposableTimeout, timeout } from '../../../base/common/async.js';
 import type { CancellationToken } from '../../../base/common/cancellation.js';
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from '../common/agentDecisions.js';
 import { Emitter, Event, Relay } from '../../../base/common/event.js';
@@ -129,6 +129,13 @@ const LOCAL_RECONNECT_POLICY: IRemoteAgentHostReconnectPolicy = {
 	maxDelayMs: 1000,
 	maxAttempts: 75,
 };
+
+/**
+ * How long a window that doesn't ask its user to sign in to Dev Tunnels waits before it claims a request to ask, so
+ * that a window that already asks claims it, and the user isn't asked in two windows. The agent host gives windows
+ * ten seconds to claim a request.
+ */
+const DEV_TUNNEL_SIGN_IN_CLAIM_DELAY = 1000;
 
 function notifyOnFatalAgentHostStartError(notificationService: INotificationService): void {
 	notificationService.error(localize(
@@ -339,19 +346,30 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	/** Handles the request if this window claims it first, as each window receives it. */
 	private async _handleDevTunnelRequest(management: IAgentHostManagementService, handler: IAgentHostDevTunnelSharingHandler, request: IAgentHostDevTunnelRequest): Promise<void> {
 		try {
+			if (request.action === 'signIn' && !handler.isRequestingSignIn()) {
+				await timeout(DEV_TUNNEL_SIGN_IN_CLAIM_DELAY);
+				if (this._devTunnelSharingHandler.get() !== handler) {
+					return;
+				}
+			}
 			if (!await management.claimDevTunnelRequest(request.id)) {
 				return;
 			}
 			let response: AgentHostDevTunnelResponse;
 			try {
-				if (request.action === 'share') {
+				if (request.action === 'stop') {
+					await handler.stop();
+					response = {};
+				} else {
 					if (!request.accountId) {
 						throw new Error('The GitHub environment has no account.');
 					}
-					response = { tunnel: await handler.share(request.accountId) };
-				} else {
-					await handler.stop();
-					response = {};
+					if (request.action === 'share') {
+						response = { tunnel: await handler.share(request.accountId) };
+					} else {
+						await handler.requestSignIn(request.accountId);
+						response = {};
+					}
 				}
 			} catch (error) {
 				response = { error: toErrorMessage(error), ...(error instanceof AgentHostDevTunnelError ? { reason: error.reason } : {}) };
@@ -547,6 +565,10 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 
 	unsubscribe(resource: URI): void {
 		this._protocolClient?.unsubscribe(resource);
+	}
+
+	subscribeCustomChannel(channel: string) {
+		return this._requireClient().subscribeCustomChannel(channel);
 	}
 
 	getActiveSubscriptions(): readonly IActiveSubscriptionInfo[] {

@@ -40,7 +40,7 @@ import { ITelemetryService } from '../../../../../../platform/telemetry/common/t
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { defaultCheckboxStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
 import type { ResolveSessionConfigResult, SessionConfigPropertySchema, SessionConfigSchema, SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { getSessionApprovalProperty, getSessionConfigPresentationKey, getSessionWorkspaceProperties, isHiddenSessionConfigProperty, isSessionConfigWritable, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
+import { getSessionApprovalProperty, getSessionCheckoutBranchProperty, getSessionConfigPresentationKey, getSessionWorkspaceProperties, isSessionConfigWritable, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { IQuickInputService } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { ChatConfiguration, ChatPermissionLevel, isChatPermissionLevel } from '../../../../chat/common/constants.js';
 import { maybeConfirmElevatedPermissionLevel } from '../../../../chat/common/chatPermissionWarnings.js';
@@ -76,18 +76,16 @@ import { showMobilePickerSheet, IMobilePickerSheetItem, IMobilePickerSheetSearch
 import { AgentHostModePicker } from './agentHostModePicker.js';
 import { MobileAgentHostModePicker } from './mobile/mobileAgentHostModePicker.js';
 import { AgentHostPermissionPickerActionItem } from './agentHostPermissionPickerActionItem.js';
-import { AgentHostPermissionPickerDelegate, isWellKnownClaudePermissionModeSchema, isWellKnownCodexApprovalsSchema, isWellKnownModeSchema } from './agentHostPermissionPickerDelegate.js';
+import { AgentHostPermissionPickerDelegate, isWellKnownModeSchema } from './agentHostPermissionPickerDelegate.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID } from '../../../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
 import { CheckoutOperationPreAction, checkoutOperationMeta, isCheckoutOperationDirtyWorkingTreeErrorData } from '../../../../../../platform/agentHost/common/meta/agentCheckoutOperationMeta.js';
 import { ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { AgentHostClaudePermissionModePicker } from './agentHostClaudePermissionModePicker.js';
-import { ClaudeSessionConfigKey } from '../../../../../../platform/agentHost/common/claudeSessionConfigKeys.js';
 import { AgentHostCodexApprovalsPicker } from './agentHostCodexApprovalsPicker.js';
 import { getOrganizationDefaultApprovalLevel, isAutoApproveValuePolicyRestricted } from '../../../../chat/common/agentHostConfigPolicy.js';
 import { getPermissionLevelBadge } from '../../../../chat/browser/agentSessions/agentHost/agentHostModePickerPresentation.js';
 import { ensureSelectedBranchPickerItem, filterBranchPickerItems, getBranchPickerListOptions, IPinnedBranchGroup, takePinnedBranchItems } from '../../../../chat/browser/agentSessions/agentHost/agentHostBranchPicker.js';
-import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
 import { type IChat, type ISessionChangeset, type ISessionChangesetOperation, UNCOMMITTED_CHANGES_CHANGESET_ID, ISession, SessionRepositoryKind } from '../../../../../services/sessions/common/session.js';
 import { getSessionRepositoryName } from '../../../common/changesRepositories.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
@@ -348,43 +346,23 @@ function applyAutoApproveFiltering(
 }
 
 function isRenderableSessionConfigProperty(property: string, schema: SessionConfigPropertySchema, configSchema: SessionConfigSchema, isNewSession: boolean): boolean {
-	if (isHiddenSessionConfigProperty(property)) {
-		return false;
-	}
 	const presentation = getSessionConfigPresentationKey(property, configSchema);
-	if (schema.type !== 'boolean' && (schema.type !== 'string' || (!schema.enumDynamic && !schema.enum?.length && presentation !== 'newBranch'))) {
-		return false;
-	}
-	const approval = getSessionApprovalProperty(configSchema);
 	const workspace = getSessionWorkspaceProperties(configSchema);
-	if ((property === 'approvalMode' && Object.hasOwn(configSchema.properties, SessionConfigKey.AutoApprove))
-		|| ((property === 'target' || property === 'baseBranch') && workspace.isolationKey === SessionConfigKey.Isolation)
-		|| (schema.readOnly && ['effectiveApprovalMode', 'availableApprovalModes', 'effectiveAutoTier'].includes(property))) {
-		return false;
+	if (presentation === SessionConfigKey.Isolation) {
+		return schema.type === 'string' && !!schema.enum?.includes('worktree');
 	}
-	if (property === SessionConfigKey.SandboxEnabled) {
-		return false;
+	if (property === workspace.baseBranch?.key) {
+		return !!schema.enumDynamic || !!schema.enum?.length;
 	}
-	// TODO: Consolidate timeout configuration UI with other clients.
-	if (property === 'inputRequestTimeout') {
-		return false;
+	if (presentation === 'newBranch') {
+		return schema.type === 'string';
 	}
-	if (presentation === SessionConfigKey.Isolation && !schema.enum?.includes('worktree')) {
-		return false;
+	if (property === getSessionCheckoutBranchProperty(configSchema)?.key) {
+		return true;
 	}
-	if (property === approval?.key && isSessionConfigWritable(schema, isNewSession)) {
-		return false;
-	}
-	if (property === SessionConfigKey.Mode && isWellKnownModeSchema(schema) && isSessionConfigWritable(schema, isNewSession)) {
-		return false;
-	}
-	if (property === ClaudeSessionConfigKey.PermissionMode && isWellKnownClaudePermissionModeSchema(schema)) {
-		return false;
-	}
-	if (property === CodexSessionConfigKey.PermissionsPreset && isWellKnownCodexApprovalsSchema(schema)) {
-		return false;
-	}
-	return true;
+	// The dedicated mode and approval pickers handle the editable controls.
+	return !isSessionConfigWritable(schema, isNewSession) && (property === getSessionApprovalProperty(configSchema)?.key
+		|| (property === SessionConfigKey.Mode && isWellKnownModeSchema(schema)));
 }
 
 function orderSessionConfigProperties(
@@ -1927,9 +1905,7 @@ export class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPi
 	/**
 	 * On phone the chip lane has a fixed visual sequence — Default
 	 * Approvals (rendered by a separate left-side picker), then Branch,
-	 * then Worktree. Sort the known repo-config properties to that
-	 * order; unknown properties fall through to schema-declared order
-	 * after the known ones.
+	 * then Worktree. Other supported controls follow in schema order.
 	 *
 	 * On desktop viewports this subclass is also instantiated (see the
 	 * factory in `AgentHostSessionConfigPickersContribution` — it always
@@ -2455,8 +2431,8 @@ export class AgentHostSessionConfigPickerContribution extends Disposable impleme
 			properties.forEach(([property, schema], index) => {
 				const commandId = this._registerRepositoryProperty(property, actionViewItemService);
 				const order = index + 1;
-				// A quick chat has no workspace to isolate or branch, but takes the host's other options, such as where it runs.
-				const workspaceScoped = property === workspace.isolation?.key || property === workspace.baseBranch?.key || getSessionConfigPresentationKey(property, config.schema) === 'newBranch';
+				const workspaceScoped = property === workspace.isolation?.key || property === workspace.baseBranch?.key
+					|| property === getSessionCheckoutBranchProperty(config.schema)?.key || getSessionConfigPresentationKey(property, config.schema) === 'newBranch';
 				this._repositoryMenuItems.add(MenuRegistry.appendMenuItem(Menus.NewSessionRepositoryConfig, {
 					command: {
 						id: commandId,

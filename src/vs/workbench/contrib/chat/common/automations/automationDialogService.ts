@@ -16,9 +16,9 @@ export type IShowAutomationDialogOptions = (
 	/**
 	 * Persists the result while the dialog stays open and shows progress. A rejection
 	 * is shown in the dialog so the user can retry or cancel; the dialog resolves
-	 * only after `commit` succeeds.
+	 * only after `commit` succeeds. A create can resolve with the automation it added.
 	 */
-	readonly commit?: (result: IAutomationDialogResult) => Promise<void>;
+	readonly commit?: (result: IAutomationDialogResult) => Promise<IAutomationDescriptor | void>;
 };
 
 export type IAutomationDialogResult =
