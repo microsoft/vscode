@@ -273,7 +273,7 @@ export class QuickInputController extends Disposable {
 
 		// List
 		const listId = this.idPrefix + 'list';
-		const list = this._register(this.instantiationService.createInstance(QuickInputList, container, this.options.hoverDelegate, this.options.linkOpenerDelegate, listId, this.styles));
+		const list = this._register(this.instantiationService.createInstance(QuickInputList, container, this.options.hoverDelegate, this.options.linkOpenerDelegate, listId, this.styles, this.options.minimumItemHeight));
 		// The item hover is positioned relative to the viewport, which requires that the
 		// widget is not a containing block for it when it is measured
 		this._register(list.onWillShowItemHover(() => this.settleOpenAnimation(container)));
@@ -322,7 +322,8 @@ export class QuickInputController extends Disposable {
 			QuickInputTreeController,
 			container,
 			this.options.hoverDelegate,
-			this.styles
+			this.styles,
+			this.options.minimumItemHeight
 		));
 		this._register(tree.tree.onDidChangeFocus(() => {
 			if (inputBox.hasFocus()) {
@@ -722,8 +723,8 @@ export class QuickInputController extends Disposable {
 	}
 
 	setAlignment(alignment: 'top' | 'center' | { top: number; left: number }): void {
-		if (this.controller?.anchor) {
-			return; // anchored inputs own their own positioning
+		if (this.controller?.anchor || this.options.dockToBottom) {
+			return; // anchored and docked inputs own their own positioning
 		}
 		this.dndController?.setAlignment(alignment);
 	}
@@ -802,15 +803,16 @@ export class QuickInputController extends Disposable {
 		backButton.tooltip = backKeybindingLabel ? localize('quickInput.backWithKeybinding', "Back ({0})", backKeybindingLabel) : localize('quickInput.back', "Back");
 
 		this.overlayLayoutCorrection = undefined;
-		ui.container.classList.toggle(QUICK_INPUT_OVERLAY_CLASS, controller.anchorPosition === 'overlay');
+		const docked = !!this.options.dockToBottom;
+		ui.container.classList.toggle(QUICK_INPUT_OVERLAY_CLASS, !docked && controller.anchorPosition === 'overlay');
 		ui.container.style.display = '';
 		this.updateLayout();
 		this.observeAnchorResize(controller);
-		this.dndController?.setEnabled(!controller.anchor);
+		this.dndController?.setEnabled(!controller.anchor && !docked);
 		this.dndController?.layoutContainer();
-		if (controller.anchor) {
-			// Anchored quick inputs are positioned near a specific element, not
-			// at the default top location, so report them as custom-positioned.
+		if (controller.anchor || docked) {
+			// Anchored and docked quick inputs are not at the default top
+			// location, so report them as custom-positioned.
 			this._alignment.set('custom', undefined);
 		} else {
 			// Re-sync from DnD in case a previous anchored input left us stale.
@@ -1054,7 +1056,21 @@ export class QuickInputController extends Disposable {
 			let overlayAnchor: IRect | undefined;
 
 			// Position
-			if (this.controller?.anchor) {
+			if (this.options.dockToBottom) {
+				// The container already excludes an on-screen keyboard, so the bottom edge stays visible.
+				width = this.dimension!.width;
+				listHeight = this.dimension!.height * 0.6;
+				style.left = '0';
+				style.right = '0';
+				style.top = 'initial';
+				style.bottom = '0';
+				style.width = `${width}px`;
+				style.height = '';
+				if (this.controller?.type === QuickInputType.QuickWidget) {
+					this.ui.widget.style.maxHeight = `${listHeight}px`;
+					this.ui.widget.style.overflowY = 'auto';
+				}
+			} else if (this.controller?.anchor) {
 				const target = this.controller.anchor as HTMLElement | IAnchor;
 				const isElement = dom.isHTMLElement(target);
 				const anchorWindow = isElement ? dom.getWindow(target) : dom.getActiveWindow();
