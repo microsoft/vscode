@@ -174,22 +174,27 @@ export function toSdkReasoningEffort(effort: AgentHostReasoningEffort | undefine
  */
 /** The runtime's ExP flag that selects its adaptive Anthropic prompt-cache policy. */
 const ADAPTIVE_PROMPT_CACHE_EXP_FLAG = 'copilot_cli_anthropic_adaptive_prompt_cache_ttl';
-/** The arm that picks a cache lifetime per request and keeps the cache warm while idle. */
-const ADAPTIVE_PROMPT_CACHE_ENABLED_ARM = 'ttl_select_refresh_keepalive';
 /** The runtime's ExP flag that selects its context management variant. */
 const CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG = 'copilot_cli_mai_code_2_rollover_threshold';
+/**
+ * The runtime's ExP flag that starts a due compaction when a run ends. The runtime's catalog default for it
+ * takes precedence over a static feature flag, so it can only be turned on through the assignment.
+ */
+const COMPACTION_AT_RUN_END_EXP_FLAG = 'copilot_cli_compaction_at_run_end';
 
 /**
  * The ExP assignment VS Code supplies for a session. The runtime skips its own
  * ExP fetch when a host supplies one, so host-owned runtime experiments, such
  * as the adaptive prompt cache and context management variant, must be carried here.
  */
-function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCache: boolean, contextManagementVariant: unknown): { assignments?: CopilotExpAssignmentResponse } {
+function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCacheVariant: unknown, contextManagementVariant: unknown, compactionAtRunEnd: boolean): { assignments?: CopilotExpAssignmentResponse } {
 	const context = typeof assignmentContext === 'string' ? assignmentContext : '';
+	const promptCacheArm = typeof adaptivePromptCacheVariant === 'string' ? adaptivePromptCacheVariant.trim() : '';
 	const variant = typeof contextManagementVariant === 'string' ? contextManagementVariant.trim() : '';
-	const parameters: Record<string, string> = {
-		...(adaptivePromptCache ? { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: ADAPTIVE_PROMPT_CACHE_ENABLED_ARM } : {}),
+	const parameters: Record<string, string | boolean> = {
+		...(promptCacheArm ? { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: promptCacheArm } : {}),
 		...(variant ? { [CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG]: variant } : {}),
+		...(compactionAtRunEnd ? { [COMPACTION_AT_RUN_END_EXP_FLAG]: true } : {}),
 	};
 	const hasParameters = Object.keys(parameters).length > 0;
 	if (!context && !hasParameters) {
@@ -2042,8 +2047,9 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				flags: featureFlags,
 				...toSdkExpAssignments(
 					this._configurationService.getRootConfigValues?.()[CopilotCliVSCodeAssignmentContextKey],
-					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCache) === true,
+					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCacheVariant),
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ContextManagementVariant),
+					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CompactionAtRunEnd) === true,
 				),
 			},
 			github: {
