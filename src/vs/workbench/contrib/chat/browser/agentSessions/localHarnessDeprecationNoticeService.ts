@@ -1,0 +1,269 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { isCancellationError } from '../../../../../base/common/errors.js';
+import { Event } from '../../../../../base/common/event.js';
+import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
+import { isEqual } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { localize } from '../../../../../nls.js';
+import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
+import { IManagedSettingsService, isTemporaryDefaultToLocalHarnessEnabled, requiresCopilotAgentHost } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { IWorkbenchContribution } from '../../../../common/contributions.js';
+import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { IChatViewTitleActionContext } from '../../common/actions/chatActions.js';
+import { getAddModelsUnavailableReason, IChatSessionsService, localChatSessionType, SessionType } from '../../common/chatSessionsService.js';
+import { ChatConfiguration, CONTINUE_CHAT_IN_COPILOT_ACTION_ID } from '../../common/constants.js';
+import { getChatSessionType } from '../../common/model/chatUri.js';
+import { IChatWidgetService } from '../chat.js';
+import { ChatInputNotificationSeverity, IChatInputNotificationContext, IChatInputNotificationService } from '../widget/input/chatInputNotificationService.js';
+import { IAgentHostModelSourceStatusService } from './agentHost/agentHostModelSourceStatusService.js';
+import type { AgentSessionTarget } from './agentSessions.js';
+import { IAgentSessionsService } from './agentSessionsService.js';
+import { getLocalHarnessDeprecationNoticeLinkUrl, getLocalHarnessMigrationNoticeContent, getLocalHarnessOrganizationNoticeContent, getLocalHarnessSwitchNoticeContent, ILocalHarnessDeprecationNoticeService, LocalHarnessDeprecationNotice, localHarnessMoveToCopilotCommandId, localHarnessOpenLinkCommandId, localHarnessSwitchToCopilotCommandId } from './localHarnessDeprecationNotice.js';
+
+const SWITCH_NOTICE_ID = 'chat.localHarnessSwitchNotice';
+const MIGRATION_NOTICE_ID = 'chat.localHarnessMigrationNotice';
+const ORGANIZATION_NOTICE_ID = 'chat.localHarnessOrganizationNotice';
+
+type LocalHarnessDeprecationNoticeLinkOpenedEvent = {
+	noticeId: string;
+	link: string;
+};
+
+type LocalHarnessDeprecationNoticeLinkOpenedClassification = {
+	noticeId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The fixed identifier of the notice that contains the link, equal to the telemetryId of its chat input notification.' };
+	link: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The fixed identifier of the opened link: learnMore or reportIssue.' };
+	owner: 'justschen';
+	comment: 'Tracks which links users open from the notices that the Local harness is deprecated.';
+};
+
+export class LocalHarnessDeprecationNoticeService extends Disposable implements ILocalHarnessDeprecationNoticeService {
+
+	declare readonly _serviceBrand: undefined;
+
+	constructor(
+		@IChatInputNotificationService private readonly inputNotificationService: IChatInputNotificationService,
+		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
+		@IChatSessionsService private readonly chatSessionsService: IChatSessionsService,
+		@IAgentSessionsService private readonly agentSessionsService: IAgentSessionsService,
+		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
+		@IAgentHostModelSourceStatusService private readonly modelSourceStatusService: IAgentHostModelSourceStatusService,
+		@IAgentHostService private readonly agentHostService: IAgentHostService,
+		@IManagedSettingsService private readonly managedSettingsService: IManagedSettingsService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService,
+		@ICommandService private readonly commandService: ICommandService,
+		@INotificationService private readonly notificationService: INotificationService,
+		@IOpenerService private readonly openerService: IOpenerService,
+	) {
+		super();
+
+		// Switching back and Move to Copilot are flows of the editor window.
+		if (environmentService.isSessionsWindow) {
+			return;
+		}
+
+		this._register(toDisposable(() => {
+			this.inputNotificationService.deleteNotification(SWITCH_NOTICE_ID);
+			this.inputNotificationService.deleteNotification(MIGRATION_NOTICE_ID);
+			this.inputNotificationService.deleteNotification(ORGANIZATION_NOTICE_ID);
+		}));
+		this._register(CommandsRegistry.registerCommand(localHarnessSwitchToCopilotCommandId, (_accessor, inputUri: unknown, target: unknown) => this.switchToCopilot(inputUri, target)));
+		this._register(CommandsRegistry.registerCommand(localHarnessMoveToCopilotCommandId, (_accessor, inputUri: unknown, sessionResource: unknown) => this.moveToCopilot(inputUri, sessionResource)));
+		this._register(CommandsRegistry.registerCommand(localHarnessOpenLinkCommandId, (_accessor, notice: unknown, link: unknown) => this.openLink(notice, link)));
+		this._register(Event.any(
+			Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(ChatConfiguration.LocalHarnessSwitchNoticeEnabled)
+				|| e.affectsConfiguration(ChatConfiguration.LocalHarnessMigrationNoticeEnabled)
+				|| e.affectsConfiguration(ChatConfiguration.TemporaryDefaultToLocalHarness)),
+			chatEntitlementService.onDidChangeSentiment,
+			chatSessionsService.onDidChangeAvailability,
+			managedSettingsService.onDidChangeManagedSettings,
+			modelSourceStatusService.onDidChange,
+			agentSessionsService.model.onDidChangeSessions,
+			// Whether the host takes a conversation as history is known once it has started.
+			Event.fromObservableLight(agentHostService.initializeResult),
+		)(() => this.inputNotificationService.refresh()));
+
+		this.setMigrationNotice();
+		this.setOrganizationNotice();
+	}
+
+	showSwitchNotice(inputUri: URI, copilotTarget: AgentSessionTarget): void {
+		if (this.environmentService.isSessionsWindow) {
+			return;
+		}
+
+		const content = getLocalHarnessSwitchNoticeContent();
+		// The notice belongs to the chat that the switch opened, not to later Local harness chats of the input.
+		let session: URI | undefined;
+		this.inputNotificationService.setNotification({
+			id: SWITCH_NOTICE_ID,
+			inputUri,
+			telemetryId: LocalHarnessDeprecationNotice.Switch,
+			severity: ChatInputNotificationSeverity.Info,
+			message: content.title,
+			description: content.description,
+			actions: [{ ...content.action, commandArgs: [inputUri, copilotTarget] }],
+			sessionTypes: [localChatSessionType],
+			when: context => !context.sessionStarted
+				&& (!session || isEqual(session, context.sessionResource))
+				&& this.isRelevant(context, copilotTarget)
+				// The organization notice covers every new Local harness chat there.
+				&& !this.organizationDefaultsToLocal()
+				&& this.isEnabled(ChatConfiguration.LocalHarnessSwitchNoticeEnabled),
+			onDidShow: context => session ??= context.sessionResource,
+			dismissible: true,
+			autoDismissOnMessage: false,
+		});
+	}
+
+	private setMigrationNotice(): void {
+		const { title, description } = getLocalHarnessMigrationNoticeContent(true);
+		this.inputNotificationService.setNotification({
+			id: MIGRATION_NOTICE_ID,
+			telemetryId: LocalHarnessDeprecationNotice.Migration,
+			severity: ChatInputNotificationSeverity.Info,
+			message: title,
+			description,
+			actions: [],
+			sessionTypes: [localChatSessionType],
+			when: context => context.sessionStarted
+				&& this.isLocalHarnessChat(context)
+				&& !this.organizationDefaultsToLocal()
+				&& this.isEnabled(ChatConfiguration.LocalHarnessMigrationNoticeEnabled),
+			resolveBody: context => {
+				const { description, action } = getLocalHarnessMigrationNoticeContent(this.canImportConversation());
+				return { description, actions: [{ ...action, commandArgs: [context.inputUri, context.sessionResource] }] };
+			},
+			dismissible: true,
+			autoDismissOnMessage: false,
+		});
+	}
+
+	/**
+	 * Takes the place of both other notices where the organization keeps the Local harness as the default: new chats
+	 * start on the Local harness there without a switch. Each of its two moments follows the setting of the notice it replaces.
+	 */
+	private setOrganizationNotice(): void {
+		const { title, description } = getLocalHarnessOrganizationNoticeContent(false, true);
+		this.inputNotificationService.setNotification({
+			id: ORGANIZATION_NOTICE_ID,
+			telemetryId: LocalHarnessDeprecationNotice.Organization,
+			severity: ChatInputNotificationSeverity.Info,
+			message: title,
+			description,
+			actions: [],
+			sessionTypes: [localChatSessionType],
+			when: context => this.organizationDefaultsToLocal()
+				&& this.isLocalHarnessChat(context)
+				&& this.isEnabled(context.sessionStarted ? ChatConfiguration.LocalHarnessMigrationNoticeEnabled : ChatConfiguration.LocalHarnessSwitchNoticeEnabled),
+			resolveBody: context => {
+				const { action } = getLocalHarnessOrganizationNoticeContent(context.sessionStarted, this.canImportConversation());
+				const commandArgs = context.sessionStarted ? [context.inputUri, context.sessionResource] : [context.inputUri, SessionType.AgentHostCopilot];
+				return { description, actions: [{ ...action, commandArgs }] };
+			},
+			dismissible: true,
+			autoDismissOnMessage: false,
+		});
+	}
+
+	/** Whether Move to Copilot moves the conversation as history. A host that cannot take it gets it attached instead. */
+	private canImportConversation(): boolean {
+		return this.agentHostService.supportsConversationImport === true;
+	}
+
+	/** The only organization setting that keeps its members on the Local harness by default. */
+	private organizationDefaultsToLocal(): boolean {
+		return isTemporaryDefaultToLocalHarnessEnabled(this.configurationService);
+	}
+
+	/** Whether the input shows a Local harness chat, in a window that offers the Copilot harness in its place. */
+	private isLocalHarnessChat(context: IChatInputNotificationContext): boolean {
+		const copilot = this.chatSessionsService.getChatSessionContribution(SessionType.AgentHostCopilot);
+		return !!context.inputUri && !!context.sessionResource
+			&& getChatSessionType(context.sessionResource) === localChatSessionType
+			&& !!copilot && !copilot.hideFromSessionTypePicker
+			&& this.agentSessionsService.getSession(context.sessionResource)?.isArchived() !== true
+			&& this.isRelevant(context, SessionType.AgentHostCopilot);
+	}
+
+	/** Whether leaving the Local harness for the Copilot harness `copilotSessionType` is up to the user in this chat. */
+	private isRelevant(context: IChatInputNotificationContext, copilotSessionType: string): boolean {
+		return !context.isTransientChat
+			&& !this.chatEntitlementService.sentiment.hidden
+			// The organization already makes Local harness chats read-only, and offers to move them.
+			&& !requiresCopilotAgentHost(this.managedSettingsService, this.configurationService)
+			&& !this.usesUnsupportedByokModel(context, copilotSessionType);
+	}
+
+	/** Whether the chat uses a BYOK model that the Copilot harness can't use in this window, as in most remote windows. */
+	private usesUnsupportedByokModel(context: IChatInputNotificationContext, copilotSessionType: string): boolean {
+		return context.modelState.currentModel?.metadata.isBYOK === true
+			&& getAddModelsUnavailableReason(copilotSessionType, this.environmentService.remoteAuthority, authority => this.modelSourceStatusService.canServe(authority)) !== undefined;
+	}
+
+	/** Reads an experiment-controlled setting once every other condition of its notice holds, so every arm triggers alike. */
+	private isEnabled(setting: ChatConfiguration.LocalHarnessSwitchNoticeEnabled | ChatConfiguration.LocalHarnessMigrationNoticeEnabled): boolean {
+		logSettingExperimentTrigger(this.telemetryService, setting);
+		return this.configurationService.getValue<boolean>(setting) === true;
+	}
+
+	private async openLink(notice: unknown, link: unknown): Promise<void> {
+		const url = getLocalHarnessDeprecationNoticeLinkUrl(notice, link);
+		if (!url || typeof notice !== 'string' || typeof link !== 'string') {
+			return;
+		}
+		this.telemetryService.publicLog2<LocalHarnessDeprecationNoticeLinkOpenedEvent, LocalHarnessDeprecationNoticeLinkOpenedClassification>('localHarnessDeprecationNoticeLinkOpened', { noticeId: notice, link });
+		await this.openerService.open(url, { openExternal: true });
+	}
+
+	private switchToCopilot(inputUri: unknown, target: unknown): void {
+		const input = URI.isUri(inputUri) ? this.chatWidgetService.getWidgetByInputUri(inputUri)?.input : undefined;
+		if (input && typeof target === 'string' && !input.selectSessionTarget(target)) {
+			input.openSessionTargetPicker();
+		}
+	}
+
+	private async moveToCopilot(inputUri: unknown, sessionResource: unknown): Promise<void> {
+		if (!URI.isUri(inputUri) || !URI.isUri(sessionResource)) {
+			return;
+		}
+		const model = this.chatWidgetService.getWidgetByInputUri(inputUri)?.viewModel?.model;
+		if (!model || !isEqual(model.sessionResource, sessionResource)) {
+			return;
+		}
+		if (model.requestInProgress.get()) {
+			this.notificationService.info(localize('localHarnessMigrationNotice.requestInProgress', "Wait for the response to finish before moving this chat to Copilot."));
+			return;
+		}
+
+		const context: IChatViewTitleActionContext = { $mid: MarshalledId.ChatViewContext, sessionResource, inputUri };
+		try {
+			await this.commandService.executeCommand(CONTINUE_CHAT_IN_COPILOT_ACTION_ID, context);
+		} catch (error) {
+			if (!isCancellationError(error)) {
+				this.notificationService.error(error);
+			}
+		}
+	}
+}
+
+/** Creates the service with the window, so Local chats that already exist get their notice without a harness switch. */
+export class LocalHarnessDeprecationNoticeContribution implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.localHarnessDeprecationNotice';
+
+	constructor(@ILocalHarnessDeprecationNoticeService _service: ILocalHarnessDeprecationNoticeService) { }
+}

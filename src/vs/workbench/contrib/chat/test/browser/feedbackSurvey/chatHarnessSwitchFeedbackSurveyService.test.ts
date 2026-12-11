@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { Event } from '../../../../../../base/common/event.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -18,12 +19,13 @@ import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { IChatQuestionAnswerValue, IChatQuestionCarousel } from '../../../common/chatService/chatService.js';
 import { ChatQuestionCarouselPart, IChatQuestionCarouselOptions } from '../../../browser/widget/chatContentParts/chatQuestionCarouselPart.js';
 import { ChatInputPart } from '../../../browser/widget/input/chatInputPart.js';
-import { ChatConfiguration, CopilotHarnessIntroductionMode } from '../../../common/constants.js';
+import { ChatConfiguration, CopilotHarnessIntroductionMode, HarnessSwitchFeedbackSurveyFrequency } from '../../../common/constants.js';
 
 suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const inputUri = URI.parse('vscode-chat-input://input-1');
+	const otherInputUri = URI.parse('vscode-chat-input://input-2');
 	const eventName = 'chatHarnessSwitchFeedbackSurvey';
 	const context = {
 		mode: CopilotHarnessIntroductionMode.AfterRequest,
@@ -33,17 +35,20 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 		harness: 'copilotcli',
 	};
 
-	function createService(options: { surveyEnabled?: boolean; feedbackEnabled?: boolean; telemetryLevel?: TelemetryLevel; hasWidget?: boolean; storageService?: IStorageService } = {}) {
+	teardown(() => sinon.restore());
+
+	function createService(options: { surveyEnabled?: boolean; frequency?: HarnessSwitchFeedbackSurveyFrequency; feedbackEnabled?: boolean; telemetryLevel?: TelemetryLevel; hasWidget?: boolean; storageService?: IStorageService } = {}) {
 		const events: { readonly eventName: string; readonly data: object | undefined }[] = [];
 		const carousels: { readonly carousel: IChatQuestionCarousel; readonly options: IChatQuestionCarouselOptions }[] = [];
 		const cleared: (string | undefined)[] = [];
 		let focusRestores = 0;
 		const configurationService = new TestConfigurationService({
 			[ChatConfiguration.HarnessSwitchFeedbackSurveyEnabled]: options.surveyEnabled ?? true,
+			[ChatConfiguration.HarnessSwitchFeedbackSurveyFrequency]: options.frequency,
 		});
 		configurationService.setUserConfiguration('telemetry', { feedback: { enabled: options.feedbackEnabled ?? true } });
 
-		const widget = upcastPartial<IChatWidget>({
+		const createWidget = () => upcastPartial<IChatWidget>({
 			input: upcastPartial<ChatInputPart>({
 				renderQuestionCarousel: (carousel: IChatQuestionCarousel, _context: undefined, carouselOptions: IChatQuestionCarouselOptions) => {
 					carousels.push({ carousel, options: carouselOptions });
@@ -53,10 +58,11 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 				focus: () => focusRestores++,
 			}),
 		});
+		const widgets = new Map([[inputUri.toString(), createWidget()], [otherInputUri.toString(), createWidget()]]);
 		const chatWidgetService = new class extends mock<IChatWidgetService>() {
 			override readonly onDidRemoveWidget = Event.None;
 			override getWidgetByInputUri(uri: URI): IChatWidget | undefined {
-				return options.hasWidget === false || uri.toString() !== inputUri.toString() ? undefined : widget;
+				return options.hasWidget === false ? undefined : widgets.get(uri.toString());
 			}
 		}();
 		const telemetryService = new class extends mock<ITelemetryService>() {
@@ -300,7 +306,51 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 		assert.strictEqual(carousels.length, 1);
 	});
 
-	test('does not reprompt previously surveyed users after the service is recreated', () => {
+	test('reports the survey as shown only to the input that shows it', () => {
+		const { service, carousels } = createService();
+
+		assert.deepStrictEqual({
+			shown: service.prompt(inputUri, context),
+			sameInputWhileOpen: service.prompt(inputUri, context),
+			otherInputWhileOpen: service.prompt(otherInputUri, context),
+			carousels: carousels.length,
+		}, {
+			shown: true,
+			sameInputWhileOpen: true,
+			otherInputWhileOpen: false,
+			carousels: 1,
+		});
+	});
+
+	test('repeats the survey as often as the frequency setting allows', () => {
+		const clock = sinon.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z'), toFake: ['Date'] });
+		const day = 24 * 60 * 60 * 1000;
+		const run = (frequency: HarnessSwitchFeedbackSurveyFrequency | undefined) => {
+			const storageService = store.add(new InMemoryStorageService());
+			// A new service per switch, like a new window, so only stored state carries over.
+			const prompt = () => createService({ storageService, frequency }).service.prompt(inputUri, context);
+			const shown = [prompt(), prompt()];
+			clock.tick(6 * day);
+			shown.push(prompt());
+			clock.tick(day);
+			shown.push(prompt());
+			return shown;
+		};
+
+		assert.deepStrictEqual({
+			unset: run(undefined),
+			once: run(HarnessSwitchFeedbackSurveyFrequency.Once),
+			weekly: run(HarnessSwitchFeedbackSurveyFrequency.Weekly),
+			always: run(HarnessSwitchFeedbackSurveyFrequency.Always),
+		}, {
+			unset: [true, false, false, false],
+			once: [true, false, false, false],
+			weekly: [true, false, false, true],
+			always: [true, true, true, true],
+		});
+	});
+
+	test('does not reprompt previously surveyed users after the service is recreated, and triggers the frequency experiment', () => {
 		const storageService = store.add(new InMemoryStorageService());
 		const first = createService({ storageService });
 		first.service.prompt(inputUri, context);
@@ -315,7 +365,7 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 		}, {
 			firstPrompts: 1,
 			secondPrompts: 0,
-			secondEvents: [],
+			secondEvents: [{ eventName: 'experimentTrigger', data: { treatmentName: 'config.chat.harnessSwitchFeedbackSurvey.frequency' } }],
 		});
 	});
 });

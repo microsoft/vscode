@@ -12,15 +12,18 @@ import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService, TelemetryLevel, telemetryLevelEnabled } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IChatWidgetService } from '../chat.js';
 import type { ChatInputPart } from '../widget/input/chatInputPart.js';
 import { IChatQuestion, IChatQuestionAnswerValue, IChatQuestionCarousel, IChatSingleSelectAnswer } from '../../common/chatService/chatService.js';
-import { ChatConfiguration, CopilotHarnessIntroductionMode } from '../../common/constants.js';
+import { ChatConfiguration, CopilotHarnessIntroductionMode, HarnessSwitchFeedbackSurveyFrequency } from '../../common/constants.js';
 
 const FEEDBACK_ENABLED_CONFIG = 'telemetry.feedback.enabled';
 const SURVEY_ID = 'copilot-local-switch-v1';
 const PROMPTED_STORAGE_KEY = `chat.harnessSwitchFeedbackSurvey.${SURVEY_ID}.prompted`;
+const LAST_PROMPTED_STORAGE_KEY = `chat.harnessSwitchFeedbackSurvey.${SURVEY_ID}.lastPrompted`;
+const WEEK = 7 * 24 * 60 * 60 * 1000;
 const STEP_COUNT = 1;
 
 const REASON_IDS = new Set([
@@ -85,8 +88,12 @@ export const IChatHarnessSwitchFeedbackSurveyService = createDecorator<IChatHarn
 export interface IChatHarnessSwitchFeedbackSurveyService {
 	readonly _serviceBrand: undefined;
 
-	/** Offers the one-shot survey to the input that initiated a Copilot-to-Local switch. */
-	prompt(inputUri: URI, context: IChatHarnessSwitchFeedbackSurveyContext): void;
+	/**
+	 * Offers the survey to the input that initiated a Copilot-to-Local switch, as often as
+	 * {@link ChatConfiguration.HarnessSwitchFeedbackSurveyFrequency} allows.
+	 * @returns Whether that input shows the survey.
+	 */
+	prompt(inputUri: URI, context: IChatHarnessSwitchFeedbackSurveyContext): boolean;
 }
 
 export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implements IChatHarnessSwitchFeedbackSurveyService {
@@ -109,17 +116,20 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 		}));
 	}
 
-	prompt(inputUri: URI, context: IChatHarnessSwitchFeedbackSurveyContext): void {
-		if (!this.configurationService.getValue<boolean>(ChatConfiguration.HarnessSwitchFeedbackSurveyEnabled)
-			|| !this.isFeedbackUiEnabled()
-			|| this.state
-			|| this.storageService.getBoolean(PROMPTED_STORAGE_KEY, StorageScope.APPLICATION, false)) {
-			return;
+	prompt(inputUri: URI, context: IChatHarnessSwitchFeedbackSurveyContext): boolean {
+		if (!this.configurationService.getValue<boolean>(ChatConfiguration.HarnessSwitchFeedbackSurveyEnabled) || !this.isFeedbackUiEnabled()) {
+			return false;
 		}
 
 		const widget = this.chatWidgetService.getWidgetByInputUri(inputUri);
 		if (!widget) {
-			return;
+			return false;
+		}
+		if (this.state) {
+			return this.state.input === widget.input;
+		}
+		if (!this.isDue()) {
+			return false;
 		}
 
 		const instanceId = generateUuid();
@@ -160,7 +170,26 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 		});
 
 		this.storageService.store(PROMPTED_STORAGE_KEY, true, StorageScope.APPLICATION, StorageTarget.USER);
+		this.storageService.store(LAST_PROMPTED_STORAGE_KEY, Date.now(), StorageScope.APPLICATION, StorageTarget.USER);
 		this.report(state, 'shown');
+		return true;
+	}
+
+	/** Whether the survey may be shown: always to users who have not seen it, then as often as the frequency setting allows. */
+	private isDue(): boolean {
+		if (!this.storageService.getBoolean(PROMPTED_STORAGE_KEY, StorageScope.APPLICATION, false)) {
+			return true;
+		}
+
+		logSettingExperimentTrigger(this.telemetryService, ChatConfiguration.HarnessSwitchFeedbackSurveyFrequency);
+		switch (this.configurationService.getValue<HarnessSwitchFeedbackSurveyFrequency>(ChatConfiguration.HarnessSwitchFeedbackSurveyFrequency)) {
+			case HarnessSwitchFeedbackSurveyFrequency.Always:
+				return true;
+			case HarnessSwitchFeedbackSurveyFrequency.Weekly:
+				return Date.now() - this.storageService.getNumber(LAST_PROMPTED_STORAGE_KEY, StorageScope.APPLICATION, 0) >= WEEK;
+			default:
+				return false;
+		}
 	}
 
 	private getQuestions(): IChatQuestion[] {

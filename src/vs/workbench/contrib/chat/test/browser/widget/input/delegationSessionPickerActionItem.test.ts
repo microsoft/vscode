@@ -40,6 +40,7 @@ import { OpenDelegationPickerAction } from '../../../../browser/actions/chatExec
 import { AgentSessionProviders, AgentSessionTarget } from '../../../../browser/agentSessions/agentSessions.js';
 import { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { IChatHarnessSwitchFeedbackSurveyService } from '../../../../browser/feedbackSurvey/chatHarnessSwitchFeedbackSurveyService.js';
+import { ILocalHarnessDeprecationNoticeService } from '../../../../browser/agentSessions/localHarnessDeprecationNotice.js';
 import { ChatInputPart } from '../../../../browser/widget/input/chatInputPart.js';
 import { DelegationSessionPickerActionItem } from '../../../../browser/widget/input/delegationSessionPickerActionItem.js';
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
@@ -149,7 +150,8 @@ suite('DelegationSessionPickerActionItem', () => {
 		instantiationService.stub(ISCMService, new class extends mock<ISCMService>() {
 			override readonly repositories = [];
 		}());
-		instantiationService.stub(IChatHarnessSwitchFeedbackSurveyService, { prompt: () => { } });
+		instantiationService.stub(IChatHarnessSwitchFeedbackSurveyService, { prompt: () => false });
+		instantiationService.stub(ILocalHarnessDeprecationNoticeService, { showSwitchNotice: () => { } });
 
 		const action = instantiationService.createInstance(MenuItemAction, new OpenDelegationPickerAction().desc, undefined, undefined, undefined, undefined);
 		const compact = observableValue('compact', false);
