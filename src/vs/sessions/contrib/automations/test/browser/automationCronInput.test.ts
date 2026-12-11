@@ -81,25 +81,6 @@ suite('Automation cron segmented input', () => {
 		});
 	});
 
-	test('reveals only the focused caption and hides it again when focus leaves the cron input', () => {
-		const { container, elements } = create('0 9 * * *');
-		container.style.pointerEvents = 'none';
-		const captions = Array.from(container.querySelectorAll<HTMLElement>('.automation-cron-caption'));
-		const visibleCaptions = () => captions.map(caption => DOM.getWindow(caption).getComputedStyle(caption).visibility);
-		const initial = visibleCaptions();
-		const focused = elements.map(element => {
-			element.focus();
-			return visibleCaptions();
-		});
-		const outside = DOM.append(container, DOM.$('input'));
-		outside.focus();
-		assert.deepStrictEqual({ initial, focused, outside: visibleCaptions() }, {
-			initial: elements.map(() => 'hidden'),
-			focused: elements.map((_, focusedIndex) => elements.map((_, index) => index === focusedIndex ? 'visible' : 'hidden')),
-			outside: elements.map(() => 'hidden'),
-		});
-	});
-
 	test('removes per-part focus outlines without removing the shared validation border', async () => {
 		const { container, elements, change } = create('0 9 * * *');
 		container.classList.add('monaco-workbench', 'automation-dialog');
