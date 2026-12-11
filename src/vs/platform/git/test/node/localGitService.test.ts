@@ -803,7 +803,7 @@ suite('LocalGitService', () => {
 				const expectations: IExecFileExpectation[] = [
 					{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
 					{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: '' },
-					{ args: ['add', '--', '/repo/a.md'] },
+					{ args: ['--literal-pathspecs', 'add', '--', '/repo/a.md'] },
 					{ args: expectedCommitArgs },
 				];
 				const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
@@ -836,7 +836,7 @@ suite('LocalGitService', () => {
 					args: ['diff', '--cached', '--no-renames', '--name-only', '-z'],
 					stdout: `${stagedName}\0.github/skills/my-skill/SKILL.md\0`,
 				},
-				{ args: ['add', '--', '.github/instructions/a.md', '/repo/.github/skills/my-skill'] },
+				{ args: ['--literal-pathspecs', 'add', '--', '.github/instructions/a.md', '/repo/.github/skills/my-skill'] },
 				{ args: ['commit', '--no-verify', '--no-gpg-sign', '-m', 'Update'] },
 			];
 			const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
@@ -873,14 +873,14 @@ suite('LocalGitService', () => {
 				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
 				{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: '' },
 				{
-					args: ['add', '--', '/repo/missing.md'],
+					args: ['--literal-pathspecs', 'add', '--', '/repo/missing.md'],
 					error: createPullError('add failed', 'fatal: pathspec \'/repo/missing.md\' did not match any files'),
 				},
 			];
 			const nothingToCommitExpectations: IExecFileExpectation[] = [
 				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
 				{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: '' },
-				{ args: ['add', '--', '/repo/a.md'] },
+				{ args: ['--literal-pathspecs', 'add', '--', '/repo/a.md'] },
 				{
 					args: ['commit', '-m', 'No changes'],
 					stdout: 'On branch main\nnothing to commit, working tree clean\n',
@@ -908,12 +908,31 @@ suite('LocalGitService', () => {
 			const expectations: IExecFileExpectation[] = [
 				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
 				{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: '' },
-				{ args: ['add', '--', '/repo/a.md'] },
+				{ args: ['--literal-pathspecs', 'add', '--', '/repo/a.md'] },
 				{ args: ['commit', '-m', 'Update'], error: lockError },
 			];
 			const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
 
 			await assert.rejects(() => service.commitFiles('lock-op', '/repo', ['/repo/a.md'], 'Update'), /index\.lock/);
+			assert.strictEqual(expectations.length, 0);
+		});
+
+		test('does not swallow real commit failures when the commit message contains a no-op phrase', async () => {
+			const commitMessage = 'Fix nothing to commit handling';
+			const signingError = createPullError(
+				`Command failed: git commit -m ${commitMessage}`,
+				'error: gpg failed to sign the data\nfatal: failed to write commit object',
+				128,
+			);
+			const expectations: IExecFileExpectation[] = [
+				{ args: ['rev-parse', '--show-toplevel'], stdout: '/repo\n' },
+				{ args: ['diff', '--cached', '--no-renames', '--name-only', '-z'], stdout: '' },
+				{ args: ['--literal-pathspecs', 'add', '--', '/repo/a.md'] },
+				{ args: ['commit', '-m', commitMessage], error: signingError },
+			];
+			const service = new LocalGitService(new NullLogService(), createExecFile(expectations));
+
+			await assert.rejects(() => service.commitFiles('sign-fail-op', '/repo', ['/repo/a.md'], commitMessage), signingError);
 			assert.strictEqual(expectations.length, 0);
 		});
 
@@ -1042,6 +1061,124 @@ suite('LocalGitService', () => {
 					'D\tnested/delete-me.txt',
 					'M\tkeep.txt',
 				],
+			});
+		}).timeout(20_000);
+
+		test('preserves tracked symlink identity when checking staged files', async () => {
+			const parent = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-tracked-symlink-'));
+			temporaryDirectories.push(parent);
+			const canonicalParent = await fs.realpath(parent);
+			const realRepo = join(canonicalParent, 'real-repo');
+			const symRepo = join(canonicalParent, 'sym-repo');
+			await fs.mkdir(realRepo);
+			try {
+				await fs.symlink(realRepo, symRepo, 'junction');
+				await fs.writeFile(join(realRepo, 'target.txt'), 'v1');
+				await fs.writeFile(join(realRepo, 'other.txt'), 'other');
+				await fs.symlink('target.txt', join(realRepo, 'link.txt'));
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+					return; // Symlink creation requires elevated privileges on some Windows setups
+				}
+				throw error;
+			}
+
+			const runGit = async (...args: string[]): Promise<string> => {
+				const { stdout } = await execFile('git', ['-C', realRepo, ...args], { encoding: 'utf8' });
+				return stdout.trim();
+			};
+			await runGit('init', '--initial-branch=main');
+			await runGit('config', 'user.name', 'VS Code Test');
+			await runGit('config', 'user.email', 'vscode-test@example.com');
+			await runGit('config', 'commit.gpgsign', 'false');
+			await runGit('add', '.');
+			await runGit('commit', '-m', 'initial');
+
+			const service = new LocalGitService(new NullLogService());
+
+			// Only target.txt is staged -> requesting link.txt must refuse (both canonical and symlinked repo alias)
+			await fs.writeFile(join(realRepo, 'target.txt'), 'v2');
+			await runGit('add', 'target.txt');
+			await assert.rejects(
+				() => service.commitFiles('op-link-refuse-real', realRepo, [join(realRepo, 'link.txt')], 'should fail', { noVerify: true, signCommit: false }),
+				/Cannot commit: 1 staged change\(s\)/
+			);
+			await assert.rejects(
+				() => service.commitFiles('op-link-refuse-sym', realRepo, [join(symRepo, 'link.txt')], 'should fail', { noVerify: true, signCommit: false }),
+				/Cannot commit: 1 staged change\(s\)/
+			);
+
+			// Unstage target.txt and stage a change to link.txt itself -> requesting link.txt must succeed
+			await runGit('reset', 'HEAD', '--', 'target.txt');
+			await fs.unlink(join(realRepo, 'link.txt'));
+			await fs.symlink('other.txt', join(realRepo, 'link.txt'));
+			await runGit('add', 'link.txt');
+
+			await service.commitFiles(
+				'op-link-commit',
+				realRepo,
+				[join(symRepo, 'link.txt')],
+				'Update tracked symlink',
+				{ noVerify: true, signCommit: false },
+			);
+
+			assert.deepStrictEqual({
+				lastSubject: await runGit('log', '-1', '--pretty=%s'),
+				committedFiles: (await runGit('show', '--pretty=', '--name-status', 'HEAD')).split(/\r?\n/),
+			}, {
+				lastSubject: 'Update tracked symlink',
+				committedFiles: ['M\tlink.txt'],
+			});
+		}).timeout(20_000);
+
+		test('treats pathspec metacharacters literally when staging files', async () => {
+			const repoPath = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-literal-'));
+			temporaryDirectories.push(repoPath);
+			const runGit = async (...args: string[]): Promise<string> => {
+				const { stdout } = await execFile('git', ['-C', repoPath, ...args], { encoding: 'utf8' });
+				return stdout.trim();
+			};
+
+			await runGit('init', '--initial-branch=main');
+			await runGit('config', 'user.name', 'VS Code Test');
+			await runGit('config', 'user.email', 'vscode-test@example.com');
+			await runGit('config', 'commit.gpgsign', 'false');
+
+			await fs.writeFile(join(repoPath, 'a.md'), 'v1');
+			await runGit('add', 'a.md');
+			await runGit('commit', '-m', 'initial');
+			const initialHead = await runGit('rev-parse', 'HEAD');
+
+			// Modify a.md and request missing literal "[ab].md" -> must be a no-op and leave a.md unstaged
+			await fs.writeFile(join(repoPath, 'a.md'), 'v2');
+			const service = new LocalGitService(new NullLogService());
+			await service.commitFiles('op-missing-meta', repoPath, [join(repoPath, '[ab].md')], 'Should not commit a.md', { noVerify: true, signCommit: false });
+			const headAfterMissing = await runGit('rev-parse', 'HEAD');
+			const stagedAfterMissing = await runGit('diff', '--cached', '--name-only');
+
+			// Request missing literal "[ab].md" alongside a real file -> per-path retry must also stay literal and leave a.md unstaged
+			await fs.writeFile(join(repoPath, 'other.md'), 'other');
+			await service.commitFiles('op-retry-meta', repoPath, [join(repoPath, '[ab].md'), join(repoPath, 'other.md')], 'Add other without matching glob', { noVerify: true, signCommit: false });
+			const retryCommittedFiles = (await runGit('show', '--pretty=', '--name-status', 'HEAD')).split(/\r?\n/);
+
+			// Create literal "[ab].md" -> must stage and commit only "[ab].md", leaving a.md modified in working tree
+			await fs.writeFile(join(repoPath, '[ab].md'), 'literal file');
+			await service.commitFiles('op-literal-meta', repoPath, [join(repoPath, '[ab].md')], 'Add literal metacharacter file', { noVerify: true, signCommit: false });
+
+			assert.deepStrictEqual({
+				headUnchangedOnMissing: headAfterMissing === initialHead,
+				stagedAfterMissing,
+				retryCommittedFiles,
+				lastSubject: await runGit('log', '-1', '--pretty=%s'),
+				committedFiles: (await runGit('show', '--pretty=', '--name-status', 'HEAD')).split(/\r?\n/),
+				unstagedFiles: (await runGit('diff', '--name-only')).split(/\r?\n/),
+			}, {
+				headUnchangedOnMissing: true,
+				stagedAfterMissing: '',
+				retryCommittedFiles: ['A\tother.md'],
+				lastSubject: 'Add literal metacharacter file',
+				committedFiles: ['A\t[ab].md'],
+				unstagedFiles: ['a.md'],
 			});
 		}).timeout(20_000);
 

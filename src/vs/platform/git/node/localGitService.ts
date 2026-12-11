@@ -267,19 +267,19 @@ export class LocalGitService implements ILocalGitService {
 
 	private _isNotAGitRepositoryError(error: unknown): boolean {
 		const candidate = error as GitExecError | undefined;
-		const details = `${candidate?.stderr ?? ''}\n${candidate?.message ?? ''}`;
+		const details = candidate?.stderr ?? '';
 		return /not a git repository|must be run in a work tree/i.test(details);
 	}
 
 	private _isPathspecDidNotMatchError(error: unknown): boolean {
 		const candidate = error as GitExecError | undefined;
-		const details = `${candidate?.stdout ?? ''}\n${candidate?.stderr ?? ''}\n${candidate?.message ?? ''}`;
+		const details = candidate?.stderr ?? '';
 		return /did not match any files/i.test(details);
 	}
 
 	private _isExpectedCommitNoOpError(error: unknown): boolean {
 		const candidate = error as GitExecError | undefined;
-		const details = `${candidate?.stdout ?? ''}\n${candidate?.stderr ?? ''}\n${candidate?.message ?? ''}`;
+		const details = `${candidate?.stdout ?? ''}\n${candidate?.stderr ?? ''}`;
 		return /nothing to commit|no changes added to commit|nothing added to commit|did not match any files|not a git repository|must be run in a work tree/i.test(details);
 	}
 
@@ -416,6 +416,37 @@ export class LocalGitService implements ILocalGitService {
 		}
 	}
 
+	/**
+	 * Resolves ancestor symlink aliases (e.g. a symlinked repo root or `/var` -> `/private/var`)
+	 * without dereferencing tracked symlinks inside `canonicalRepoRoot`.
+	 */
+	private async _resolvePathInRepository(targetPath: string, canonicalRepoRoot: string, ignoreCase: boolean): Promise<string> {
+		let current = resolve(targetPath);
+		const trailingSegments: string[] = [];
+		let match: string | undefined;
+		while (true) {
+			if (isEqualOrParent(current, canonicalRepoRoot, ignoreCase)) {
+				match = trailingSegments.length > 0 ? join(current, ...[...trailingSegments].reverse()) : current;
+			} else {
+				try {
+					const canonical = await realpath(current);
+					if (isEqualOrParent(canonical, canonicalRepoRoot, ignoreCase)) {
+						match = trailingSegments.length > 0 ? join(canonical, ...[...trailingSegments].reverse()) : canonical;
+					}
+				} catch {
+					// Path does not exist on disk (e.g. deleted file or folder); keep walking up.
+				}
+			}
+			const parent = dirname(current);
+			if (parent === current) {
+				break;
+			}
+			trailingSegments.push(basename(current));
+			current = parent;
+		}
+		return match ?? this._canonicalizePath(targetPath);
+	}
+
 	async commitFiles(operationId: string, repoPath: string, filePaths: readonly string[], message: string, options?: IGitCommitOptions): Promise<void> {
 		if (filePaths.length === 0) {
 			return;
@@ -436,7 +467,9 @@ export class LocalGitService implements ILocalGitService {
 				const ignoreCase = !isLinux;
 				const canonicalRepoRoot = await this._canonicalizePath(repoRoot);
 				const normalizedRepoPath = resolve(repoPath);
-				const requestedPaths = await Promise.all(filePaths.map(filePath => this._canonicalizePath(resolve(normalizedRepoPath, filePath))));
+				const requestedPaths = await Promise.all(
+					filePaths.map(filePath => this._resolvePathInRepository(resolve(normalizedRepoPath, filePath), canonicalRepoRoot, ignoreCase))
+				);
 
 				const unrelatedPaths = stagedRelativePaths
 					.map(stagedPath => join(canonicalRepoRoot, stagedPath))
@@ -446,7 +479,7 @@ export class LocalGitService implements ILocalGitService {
 				}
 			}
 
-			const addArgs = ['add', '--', ...filePaths];
+			const addArgs = ['--literal-pathspecs', 'add', '--', ...filePaths];
 			try {
 				await this._exec(operationId, addArgs, repoPath, { logErrors: false });
 			} catch (error) {
@@ -467,7 +500,7 @@ export class LocalGitService implements ILocalGitService {
 				let stagedAny = stagedRelativePaths.length > 0;
 				if (filePaths.length > 1) {
 					for (const filePath of filePaths) {
-						const singleAddArgs = ['add', '--', filePath];
+						const singleAddArgs = ['--literal-pathspecs', 'add', '--', filePath];
 						try {
 							await this._exec(operationId, singleAddArgs, repoPath, { logErrors: false });
 							stagedAny = true;
