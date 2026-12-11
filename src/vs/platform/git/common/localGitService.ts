@@ -23,6 +23,18 @@ export interface IGitPullOptions extends IGitNetworkOptions {
 	readonly skipDetachedHead?: boolean;
 }
 
+export interface ILocalGitRemote {
+	readonly name: string;
+	readonly fetchUrl: string;
+}
+
+export interface IGitCommitOptions {
+	/** Skips the pre-commit and commit-msg hooks. */
+	readonly noVerify?: boolean;
+	/** Overrides whether the commit is signed. Leaves the user's signing configuration in effect when undefined. */
+	readonly signCommit?: boolean;
+}
+
 /**
  * Low-level service for executing git commands on the local machine.
  * Used in the shared process where Node.js APIs are available.
@@ -39,5 +51,21 @@ export interface ILocalGitService {
 	getRemoteUrl(operationId: string, repoPath: string, options?: IGitNetworkOptions): Promise<string>;
 	fetch(operationId: string, repoPath: string, options?: IGitNetworkOptions): Promise<void>;
 	revListCount(repoPath: string, fromRef: string, toRef: string): Promise<number>;
+	/**
+	 * Resolves the top-level repository root containing `dirPath`, or `undefined`
+	 * if `dirPath` does not exist or is not inside a Git work tree.
+	 */
+	getRepositoryRoot(operationId: string, dirPath: string): Promise<string | undefined>;
+	/**
+	 * Returns the configured fetch remotes for `repoPath` in the order reported by `git remote -v`.
+	 */
+	getFetchRemotes(operationId: string, repoPath: string): Promise<readonly ILocalGitRemote[]>;
+	/**
+	 * Stages the given files (including deleted files) and commits the index.
+	 * Refuses to commit if unrelated files are already staged in the index.
+	 * Resolves without committing when there is nothing to commit, `repoPath` is not a repository,
+	 * or the requested paths are untracked and missing on disk.
+	 */
+	commitFiles(operationId: string, repoPath: string, filePaths: readonly string[], message: string, options?: IGitCommitOptions): Promise<void>;
 	cancel(operationId: string): Promise<void>;
 }
