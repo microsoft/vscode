@@ -186,7 +186,9 @@ export class SegmentedThisComputerSection extends Disposable {
 				? localize('segmentedThisComputer.statusOff', "Remote connections are off.")
 				: state.isConnecting
 					? localize('segmentedThisComputer.starting', "Remote connections are starting via {0}...", getMethodLabel(active))
-					: localize('segmentedThisComputer.statusOn', "Remote connections are on via {0}.", getMethodLabel(active));
+					: this.sharing.sharesGitHubEnvironmentNextToDevTunnel
+						? localize('segmentedThisComputer.statusOnNextToDevTunnel', "Remote connections are on via {0}. This computer is also shared as a GitHub environment for GitHub Mobile.", getMethodLabel(active))
+						: localize('segmentedThisComputer.statusOn', "Remote connections are on via {0}.", getMethodLabel(active));
 	}
 
 	/** Focuses the option of a method, or the selected option if that method is no longer offered or is disabled. */

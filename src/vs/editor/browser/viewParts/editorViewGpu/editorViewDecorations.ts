@@ -8,6 +8,7 @@ import type { ITextDecorationLines } from './editorViewTextStyles.js';
 import { Color, RGBA } from '../../../../base/common/color.js';
 import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { MOUSE_CURSOR_TEXT_CSS_CLASS_NAME } from '../../../../base/browser/ui/mouseCursor/mouseCursor.js';
 import type { BareFontInfo } from '../../../common/config/fontInfo.js';
 import { applyFontInfo } from '../../config/domFontInfo.js';
 
@@ -172,6 +173,7 @@ export class EditorViewDecorationResolver {
 
 	private readonly _inlineCache = new Map<string, IInlineTextStyle | null>();
 	private readonly _inlineWidthCache = new Map<string, number | null>();
+	private readonly _mouseCursorCache = new Map<string, string | null>();
 	private readonly _inlineContainer: HTMLElement;
 	private readonly _inlineBaseline: HTMLElement;
 	private readonly _inlineProbe: HTMLElement;
@@ -211,10 +213,12 @@ export class EditorViewDecorationResolver {
 		this._container.append(line);
 
 		// Mirrors a rendered token span, `.view-lines > .view-line > span > span.mtkN`,
-		// so view-line-scoped decoration selectors match. Hidden with opacity, not
-		// visibility, because probes read their own `visibility`.
+		// so view-line-scoped decoration selectors match, and the view lines'
+		// cursor class, so the cursor a span inherits is theirs wherever the
+		// editor sits. Hidden with opacity, not visibility, because probes read
+		// their own `visibility`.
 		this._inlineContainer = document.createElement('div');
-		this._inlineContainer.className = 'view-lines';
+		this._inlineContainer.className = `view-lines ${MOUSE_CURSOR_TEXT_CSS_CLASS_NAME}`;
 		this._inlineContainer.style.position = 'absolute';
 		this._inlineContainer.style.opacity = '0';
 		this._inlineContainer.style.pointerEvents = 'none';
@@ -255,6 +259,7 @@ export class EditorViewDecorationResolver {
 		this._nextStyleId = 1;
 		this._inlineCache.clear();
 		this._inlineWidthCache.clear();
+		this._mouseCursorCache.clear();
 		this._nextInlineStyleId = 1;
 		this._labelCache.clear();
 		this._labelGeneration++;
@@ -629,6 +634,39 @@ export class EditorViewDecorationResolver {
 			};
 		} finally {
 			this._inlineProbe.style.display = '';
+		}
+	}
+
+	/**
+	 * The mouse cursor a token span carrying `className` (one or more inline
+	 * decoration classes) shows, such as `pointer` over a link the trigger
+	 * modifier activates (`goto-definition-link`, `detected-link-active`), or
+	 * `undefined` when it shows the view lines' own. The DOM view lines hold no
+	 * text in this mode, so no span under the mouse shows it.
+	 */
+	public resolveMouseCursor(className: string): string | undefined {
+		const cached = this._mouseCursorCache.get(className);
+		if (cached !== undefined) {
+			return cached ?? undefined;
+		}
+		const resolved = this._readMouseCursor(className);
+		this._mouseCursorCache.set(className, resolved ?? null);
+		return resolved;
+	}
+
+	private _readMouseCursor(className: string): string | undefined {
+		const window = this._editorRoot.ownerDocument.defaultView;
+		if (!window) {
+			return undefined;
+		}
+		this._inlineBaseline.className = 'mtk1';
+		this._inlineTokenProbe.className = `mtk1 ${className}`;
+		this._editorRoot.append(this._inlineContainer);
+		try {
+			const cursor = window.getComputedStyle(this._inlineTokenProbe).cursor;
+			return cursor !== window.getComputedStyle(this._inlineBaseline).cursor ? cursor : undefined;
+		} finally {
+			this._inlineContainer.remove();
 		}
 	}
 

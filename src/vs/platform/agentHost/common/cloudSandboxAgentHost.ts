@@ -353,6 +353,7 @@ export interface ICloudSandboxEnvironment {
 	readonly capabilities?: {
 		/** The copilotd **host** version (e.g. `0.6.3`), not the AHP wire protocol version. */
 		readonly ahp_version?: string;
+		readonly features?: readonly string[];
 	};
 	/** Public recipient keys obtained through authenticated MC HTTPS, not through the relay. */
 	readonly encryption_keys?: readonly IHostEncryptionKey[];
@@ -361,7 +362,7 @@ export interface ICloudSandboxEnvironment {
 /** A sandbox environment port forwarded to a private preview URL. */
 export interface ICloudSandboxForwardedPort {
 	readonly port: number;
-	/** Preview URL that requires the user's own GitHub sign-in; never attach credentials to it. */
+	/** Private preview address. Browser links must not include credentials. */
 	readonly url: string;
 }
 
@@ -497,6 +498,8 @@ export interface ICloudSandboxApiService {
 	forwardPort(environmentId: string, port: number, token: CancellationToken): Promise<ICloudSandboxForwardedPort>;
 	/** Stop forwarding an environment port without stopping the server listening on it. */
 	stopForwardingPort(environmentId: string, port: number, token: CancellationToken): Promise<void>;
+	/** Returns a credential only if this exact private forward is still listed for the environment and account. */
+	getForwardedPortAccessToken(environmentId: string, forwarded: ICloudSandboxForwardedPort, token: CancellationToken): Promise<string | undefined>;
 	/** Returns fresh credential-free inventory for the current account without issuing a request. */
 	getCachedEnvironments(): readonly IMissionControlEnvironment[] | undefined;
 

@@ -267,6 +267,9 @@ export class ThisComputerSection extends Disposable {
 				: name
 					? localize('thisComputer.sharingDevTunnel', "Sharing as {0}. On another device, sign in with the same account and choose {0}.", name)
 					: localize('thisComputer.sharingDevTunnelUnnamed', "Sharing this computer. On another device, sign in with the same account and choose this computer.");
+			if (this.sharing.sharesGitHubEnvironmentNextToDevTunnel) {
+				text = localize('thisComputer.sharingNextToDevTunnel', "{0} Also shared as a GitHub environment for GitHub Mobile.", text);
+			}
 		} else if (!failure && methods.length > 1) {
 			invitation = true;
 			text = localize('thisComputer.invitation', "Share this computer to use its agents and folders from your other devices.");

@@ -567,6 +567,10 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		this._protocolClient?.unsubscribe(resource);
 	}
 
+	subscribeCustomChannel(channel: string) {
+		return this._requireClient().subscribeCustomChannel(channel);
+	}
+
 	getActiveSubscriptions(): readonly IActiveSubscriptionInfo[] {
 		return this._protocolClient?.getActiveSubscriptions() ?? [];
 	}

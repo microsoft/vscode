@@ -395,6 +395,36 @@ suite('EditorViewDecorationResolver', () => {
 		});
 	});
 
+	test('resolves the mouse cursor inline decorations set on token spans', () => {
+		// As in a notebook cell, whose row sets `cursor: default` around the editor.
+		editorRoot.style.cursor = 'default';
+		const cursorResolver = resolver(`
+			.monaco-mouse-cursor-text { cursor: text; }
+			.monaco-editor .mtk1 { color: rgb(200, 200, 200); }
+			.monaco-editor .goto-definition-link { text-decoration: underline; cursor: pointer; }
+			.monaco-editor .detected-link-active { cursor: pointer; }
+			.monaco-editor .hint-with-edits { cursor: default; }
+			.monaco-editor .bracket { color: rgb(255, 0, 0); }
+			.monaco-editor .detected-link-active.plain-link { cursor: inherit; }
+		`);
+		assert.deepStrictEqual({
+			definition: cursorResolver.resolveMouseCursor('goto-definition-link'),
+			link: cursorResolver.resolveMouseCursor('detected-link detected-link-active'),
+			hintWithEdits: cursorResolver.resolveMouseCursor('hint-with-edits'),
+			bracket: cursorResolver.resolveMouseCursor('bracket'),
+			// Overlapping decorations combine their classes on one span, as in the DOM.
+			combined: cursorResolver.resolveMouseCursor('bracket goto-definition-link'),
+			cascade: cursorResolver.resolveMouseCursor('detected-link-active plain-link'),
+		}, {
+			definition: 'pointer',
+			link: 'pointer',
+			hintWithEdits: 'default',
+			bracket: undefined,
+			combined: 'pointer',
+			cascade: undefined,
+		});
+	});
+
 	test('resolves before and after content to labels in the editor font', () => {
 		const labelResolver = resolver(`
 			.monaco-editor .view-lines { white-space: nowrap; }

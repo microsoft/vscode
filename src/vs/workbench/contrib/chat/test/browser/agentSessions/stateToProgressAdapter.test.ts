@@ -332,6 +332,11 @@ suite('stateToProgressAdapter', () => {
 		]);
 	});
 
+	test('an answer the user\'s assistant gave stays out of the completed steps', () => {
+		const notice = systemNotificationToChatPart('Answered by your assistant: stderr', 'local', toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.AutomaticAnswer }));
+		assert.deepStrictEqual(notice?.kind === 'systemNotification' ? notice.alwaysVisible : notice, true);
+	});
+
 	test('a model router decision that says itself as a card is one card in place of its parts, and its parts otherwise', () => {
 		const lookup = makeLookup('agent-host:', {});
 		const decision = { router: 'model-router:daily', action: 'moved', reason: 'newWork', route: 'quick', matches: [{ route: 'quick', percent: 90 }] } as const;

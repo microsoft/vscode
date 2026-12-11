@@ -139,6 +139,7 @@ import { AgentHostExtensionApiServer, IAgentHostExtensionApiCaller, IAgentHostEx
 import { IByokLmProxyService } from './byokLmProxyService.js';
 import { detachedWorktreeRecordUri, IAgentHostWorktreeIsolation, type IAgentHostWorktreeResumeService, SessionWorkingDirectoryMissingError } from '../shared/worktreeIsolation.js';
 import { buildSessionEventLogFromTurns, IMPORTED_TOOL_CALLS_DB_KEY, IMPORTED_TURN_DURATIONS_DB_KEY, serializeImportedToolCalls, serializeImportedTurnDurations } from './buildSessionEvents.js';
+import { CopilotNextActionPredictionHub, nextActionPredictionOptions } from './copilotNextActionPrediction.js';
 import { CopilotAgentSession, CopilotProjectExtensionRevocationError, createCanvasConsentExpiredError, type ICopilotCanvasHandoff, type ICopilotWorkingDirectoryChangeTransaction } from './copilotAgentSession.js';
 import { CopilotSandboxCertificate } from './copilotSandboxCertificate.js';
 import { readCopilotSessionMetadataEvents, toCopilotSessionMetadataEvent } from './copilotSessionMetadataEvents.js';
@@ -1452,6 +1453,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 */
 	private readonly _onMcpNotification = this._register(new Emitter<IMcpNotification>());
 	readonly onMcpNotification = this._onMcpNotification.event;
+	readonly nextActionPrediction = this._register(new CopilotNextActionPredictionHub());
 	private readonly _mcpServerLogSubscriptions = this._register(new DisposableMap<symbol, DisposableStore>());
 	private readonly _models = observableValue<readonly IAgentModelInfo[]>(this, []);
 	readonly models = this._models;
@@ -1969,6 +1971,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}));
 		this._updateModelRouterCatalog();
 		this._register(this._configurationService.onDidRootConfigChange(() => this._updateModelRouterCatalog()));
+		// A released chat asks for Next Action Prediction as its resume will, from the user's settings of now. The setting
+		// starts off on each host start until a client mirrors it, so a kept reply restored meanwhile waits for it.
+		const syncNextActionPrediction = () => this.nextActionPrediction.setEnabled(nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key)).enabled === true);
+		syncNextActionPrediction();
+		this._register(this._configurationService.onDidRootConfigChange(syncNextActionPrediction));
 		// On-device model settings are read live at dispatch. The opt-in is pushed too,
 		// so the dispatch gate closes at once; the handler itself changes at the next client start.
 		this._register(this._configurationService.onDidRootConfigChange(() => {
@@ -9740,7 +9747,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	getInheritedChatConfig(config: Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {
 		const inherited: Record<string, unknown> = {};
-		for (const key of [SessionConfigKey.AutoApprove, SessionConfigKey.Permissions]) {
+		for (const key of [SessionConfigKey.AutoApprove, SessionConfigKey.Permissions, SessionConfigKey.SandboxSource]) {
 			if (config[key] !== undefined) {
 				inherited[key] = config[key];
 			}
@@ -11283,6 +11290,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (target && target !== early?.launch.session) {
 				await this._destroyLiveSession(target, true);
 			}
+			this.nextActionPrediction.forgetChat(chat);
 			const scoped = this._scopedClients.get(chatKey);
 			if (scoped) {
 				await scoped.stop();
@@ -12334,6 +12342,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				resource: identity.resource,
 				rawSessionId: launchPlan.sessionId,
 				onDidSessionProgress: this._onDidChatProgress,
+				nextActionPrediction: this.nextActionPrediction,
 				onSessionEvent: event => {
 					if (this._onDidChatSessionEvent.hasListeners()) {
 						const metadata = toCopilotSessionMetadataEvent(chatChannelUri, event);

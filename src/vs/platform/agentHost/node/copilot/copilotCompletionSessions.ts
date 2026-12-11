@@ -27,7 +27,10 @@ interface ICompletionSession extends Pick<CopilotSession, 'on' | 'abort' | 'disc
 interface ICompletionClient {
 	createSession(config: CreateSessionOptions): Promise<ICompletionSession>;
 	deleteSession(sessionId: string): Promise<void>;
-	readonly rpc: { readonly models: Pick<CopilotClient['rpc']['models'], 'list'> };
+	readonly rpc: {
+		readonly models: Pick<CopilotClient['rpc']['models'], 'list'>;
+		readonly mcp: Pick<CopilotClient['rpc']['mcp'], 'discover'>;
+	};
 }
 
 type UsageEventData = Extract<SessionEvent, { readonly type: 'assistant.usage' }>['data'];
@@ -115,7 +118,7 @@ export class CopilotCompletionSessions extends Disposable {
 		const response = await this._run({ sessionId: generateUuid(), modelSourceModel: modelId }, token, {
 			createSession: (client, sessionId) => {
 				model = this._currentModel(modelId);
-				return client.createSession(getModelSourceSessionConfig(sessionId, model, request, this._configDirectory));
+				return this._createSession(client, getModelSourceSessionConfig(sessionId, model, request, this._configDirectory));
 			},
 			// The source may have withdrawn the model or replaced its credential while the session was created.
 			didCreateSession: () => {
@@ -159,7 +162,7 @@ export class CopilotCompletionSessions extends Disposable {
 					if (!model) {
 						throw new AgentUtilityModelUnavailableError(localize('copilot.noUtilityModel', "The Copilot account has no utility model."));
 					}
-					return client.createSession(getUtilityModelSessionConfig(sessionId, model, githubToken, request, this._configDirectory));
+					return this._createSession(client, getUtilityModelSessionConfig(sessionId, model, githubToken, request, this._configDirectory));
 				},
 				prompt: request.prompt,
 				onEvent: event => {
@@ -196,6 +199,17 @@ export class CopilotCompletionSessions extends Disposable {
 			}
 			throw new AgentCompletionRequestError(error?.message ?? (err instanceof Error ? err.message : String(err)), model, error?.statusCode, error?.serviceRequestId, error?.providerCallId);
 		}
+	}
+
+	/**
+	 * Creates a completion's session without any of the MCP servers the Copilot home configures, its plugins'
+	 * included: a completion offers the model no tools, and the runtime holds back the first turn until every
+	 * server it starts has loaded, which takes seconds with stdio servers.
+	 */
+	private async _createSession(client: ICompletionClient, config: CreateSessionOptions): Promise<ICompletionSession> {
+		const { servers } = await client.rpc.mcp.discover({ includeEffectiveSource: false });
+		const disabledServers = [...new Set([...config.mcp?.disabledServers ?? [], ...servers.map(server => server.name)])];
+		return client.createSession({ ...config, mcp: { ...config.mcp, disabledServers } });
 	}
 
 	/** The first utility model the account lists, remembered until a completion on it fails. */
@@ -331,6 +345,12 @@ function getBaseSessionConfig(sessionId: string, request: IAgentCompletionReques
 		},
 		mcp: {
 			disabledServers: ['github-mcp-server'],
+		},
+		// Hooks run commands on every call and can add to the prompt. A completion has no repository of its own:
+		// any repository hooks would come from the runtime's working directory.
+		hooks: {
+			enableHostHooks: false,
+			enableRepositoryHooks: false,
 		},
 		extensions: {
 			enabled: false,

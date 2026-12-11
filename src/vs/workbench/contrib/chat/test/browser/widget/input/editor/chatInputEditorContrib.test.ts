@@ -9,7 +9,10 @@ import { DeferredPromise, ThrottledDelayer } from '../../../../../../../../base/
 import { Emitter, Event } from '../../../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore } from '../../../../../../../../base/common/lifecycle.js';
-import { constObservable, observableValue } from '../../../../../../../../base/common/observable.js';
+import { constObservable, derived, observableValue } from '../../../../../../../../base/common/observable.js';
+import { InlineCompletionsController } from '../../../../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
+import { InlineCompletionsModel } from '../../../../../../../../editor/contrib/inlineCompletions/browser/model/inlineCompletionsModel.js';
+import { EditorOption } from '../../../../../../../../editor/common/config/editorOptions.js';
 import { URI } from '../../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../../../base/test/common/timeTravelScheduler.js';
@@ -164,7 +167,7 @@ suite('InputEditorDecorations', () => {
 		return new ChatRequestTextPart(new OffsetRange(startColumn - 1, startColumn - 1 + text.length), new Range(1, startColumn, 1, startColumn + text.length), text);
 	}
 
-	function createDecorations(parts: readonly IParsedChatRequestPart[], prompt?: IResolvedChatPromptSlashCommand) {
+	function createDecorations(parts: readonly IParsedChatRequestPart[], prompt?: IResolvedChatPromptSlashCommand, ghostText = constObservable(false), editorPlaceholder?: string) {
 		const ctor = ChatWidget.CONTRIBS.find(contrib => contrib.name === 'InputEditorDecorations');
 		assert.ok(ctor, 'InputEditorDecorations should be registered as a chat widget contribution');
 		const activeEditorChanged = store.add(new Emitter<void>());
@@ -177,11 +180,16 @@ suite('InputEditorDecorations', () => {
 		});
 		const resolvePromptSlashCommand = sinon.stub().resolves(prompt);
 		let updated = new DeferredPromise<void>();
+		type GhostState = NonNullable<ReturnType<InlineCompletionsModel['state']['get']>>;
+		const inlineCompletions = upcastPartial<InlineCompletionsController>({
+			model: constObservable(upcastPartial<InlineCompletionsModel>({ state: derived(reader => ghostText.read(reader) ? upcastPartial<GhostState>({}) : undefined) })),
+		});
 		function createEditor(parts: readonly IParsedChatRequestPart[]) {
 			let parsedInput = { parts, text: parts.map(part => part.text).join('') };
 			let selection = new Selection(1, 1, 1, 1);
 			const mouseDown = store.add(new Emitter<IEditorMouseEvent>());
 			const mouseUp = store.add(new Emitter<IEditorMouseEvent>());
+			const domNode = document.createElement('div');
 			const inputEditor = upcastPartial<IChatWidget['inputEditor']>({
 				getValue: () => parsedInput.text,
 				getPosition: () => selection.getPosition(),
@@ -189,6 +197,9 @@ suite('InputEditorDecorations', () => {
 				hasTextFocus: () => false,
 				getModel: () => null,
 				getId: () => 'test-chat-input',
+				getContribution: <T>() => inlineCompletions as unknown as T,
+				getOption: ((id: EditorOption) => id === EditorOption.placeholder ? editorPlaceholder : undefined) as unknown as IChatWidget['inputEditor']['getOption'],
+				getDomNode: () => domNode,
 				onDidChangeModelContent: Event.None,
 				onDidChangeConfiguration: Event.None,
 				onMouseDown: mouseDown.event,
@@ -301,6 +312,27 @@ suite('InputEditorDecorations', () => {
 			setInput: (parts: readonly IParsedChatRequestPart[]) => activeEditor.setInput(parts),
 		};
 	}
+
+	test('hides the placeholder decoration while ghost text shows in the empty input', () => {
+		const ghostText = observableValue('ghostText', false);
+		const fixture = createDecorations([], undefined, ghostText);
+		assert.strictEqual(fixture.decorations.get('chat-session-detail')?.length, 1);
+		ghostText.set(true, undefined);
+		assert.deepStrictEqual(fixture.decorations.get('chat-session-detail'), []);
+		ghostText.set(false, undefined);
+		assert.strictEqual(fixture.decorations.get('chat-session-detail')?.length, 1);
+	});
+
+	test('hides the editor\'s own placeholder, which an agent host chat sets, while ghost text shows in the empty input', () => {
+		const ghostText = observableValue('ghostText', false);
+		const fixture = createDecorations([], undefined, ghostText, 'Chat with Copilot');
+		const hidden = () => fixture.inputEditor.getDomNode()!.classList.contains('chat-input-ghost-text');
+		const before = hidden();
+		ghostText.set(true, undefined);
+		const during = hidden();
+		ghostText.set(false, undefined);
+		assert.deepStrictEqual({ before, during, after: hidden(), decoration: fixture.decorations.get('chat-session-detail') }, { before: false, during: true, after: false, decoration: [] });
+	});
 
 	test('observes a pending decoration update only once during rapid input changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const fixture = createDecorations([textPart(1, 'initial draft')]);

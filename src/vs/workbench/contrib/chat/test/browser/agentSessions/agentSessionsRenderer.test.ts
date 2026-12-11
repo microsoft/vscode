@@ -24,6 +24,8 @@ import { AgentSessionStatus, IAgentSession } from '../../../browser/agentSession
 import { AgentSessionProviders } from '../../../browser/agentSessions/agentSessions.js';
 import { MarkAgentSessionDoneAction, RestoreAgentSessionAction } from '../../../browser/agentSessions/agentSessionsActions.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
+import { IChatSessionAttentionService } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { ChatSessionAttentionService } from '../../../browser/sessionObserver/chatSessionAttentionService.js';
 import { IMenuService, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../../platform/actions/common/menuService.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -113,6 +115,8 @@ suite('AgentSessionsRenderer', () => {
 		store.add(registerAction2(RestoreAgentSessionAction));
 		instantiationService.stub(IChatSessionsService, new class extends mock<IChatSessionsService>() { });
 		instantiationService.stub(IVoicePlaybackService, new class extends mock<IVoicePlaybackService>() { });
+		const attention = store.add(instantiationService.createInstance(ChatSessionAttentionService));
+		instantiationService.stub(IChatSessionAttentionService, attention);
 		const sessionRenderer = store.add(instantiationService.createInstance(
 			AgentSessionRenderer,
 			{ disableHover: true, getHoverPosition: () => HoverPosition.BELOW },
@@ -169,6 +173,11 @@ suite('AgentSessionsRenderer', () => {
 		const changed = Event.toPromise(template.titleToolbar.onDidChangeMenuItems, listeners);
 		renderer.renderElement(node, 0, template);
 		await changed;
+		attention.setAttention(chat.resource, { icon: Codicon.sparkle, tooltip: 'Review the steer' });
+		assert.strictEqual(template.attentionIndicator.classList.contains('visible'), true);
+		assert.strictEqual(template.attentionIndicator.title, 'Review the steer');
+		attention.setAttention(chat.resource, undefined);
+		assert.strictEqual(template.attentionIndicator.classList.contains('visible'), false);
 		const actionLabels = () => [...template.element.querySelectorAll('.agent-session-title-toolbar .action-label')].map(action => action.getAttribute('aria-label'));
 		const completion = actionLabels();
 		const restoreChanged = Event.toPromise(template.titleToolbar.onDidChangeMenuItems, listeners);

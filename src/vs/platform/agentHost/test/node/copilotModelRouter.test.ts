@@ -365,6 +365,43 @@ suite('CopilotModelRouter', () => {
 		assert.deepStrictEqual({ selection: resolution.selection?.id, switchedFrom: resolution.routed?.switchedFrom }, { selection: 'haiku', switchedFrom: 'opus' });
 	});
 
+	test('a follow-up moves to a model only on a context window its conversation fits, and otherwise stays', async () => {
+		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1, text: 'hi', input: 'hi', inputKind: 'text', routes: [], questions: [] };
+		const picker = new FakePicker({ model: 'haiku', confidence: 0.9, probabilities: { haiku: 0.9, opus: 0.1 }, call });
+		const tiered: IAgentModelInfo = { ...model('haiku'), configSchema: { type: 'object', properties: { [ContextSizeConfigKey]: createContextSizeConfigSchemaPropertyFromLimits(100_000, 936_000)! } } };
+		const untiered: IAgentModelInfo = { ...model('haiku'), maxPromptTokens: 100_000 };
+		// A message that carries on with earlier work on another route goes back to it by the same rule.
+		const goesBack = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 }, carriesOn: { route: 'haiku', probability: 0.9 }, call });
+		const route = async (haiku: IAgentModelInfo, conversationTokens: number, asked: IModelRouterPicker = picker) => {
+			const resolution = await resolve({ file: routerFile('switching: auto\neffort: off\n'), models: [haiku, model('opus')], previousTurns: [routedTurn({ router: 'daily', chosenModel: 'opus' }, conversationTokens)], picker: asked, text: 'rename this variable' });
+			const reply = resolution.decisions?.[0].turn.responseParts[0];
+			const marker = resolution.decisions?.[0].turn.responseParts.at(-1);
+			// Whether the routes' scores decided the turn, which a client's card says.
+			const decided = marker?.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(marker).modelRouterDecision?.card?.matchDecided : undefined;
+			return { selection: resolution.selection, kept: resolution.routed?.kept, decided, why: reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n')[2] : undefined };
+		};
+		assert.deepStrictEqual([
+			await route(tiered, 50_000),
+			await route(tiered, 150_000),
+			await route(untiered, 150_000),
+			await route(untiered, 150_000, goesBack),
+		], [
+			{ selection: { id: 'haiku' }, kept: undefined, decided: true, why: 'This message starts new work, and it matches the **haiku** route: "Small edits."' },
+			{ selection: { id: 'haiku', config: { [ContextSizeConfigKey]: 936_000 } }, kept: undefined, decided: true, why: 'This message starts new work, and it matches the **haiku** route: "Small edits."' },
+			{ selection: { id: 'opus' }, kept: true, decided: true, why: 'This message fits the **haiku** route, but this chat is too long for HAIKU, so it stayed on **opus** rather than compact the conversation.' },
+			// The earlier work named the route to go back to, not the routes' scores, which say opus.
+			{ selection: { id: 'opus' }, kept: true, decided: false, why: 'This message continues the **haiku** work, but this chat is too long for HAIKU, so it stayed on **opus** rather than compact the conversation.' },
+		]);
+	});
+
+	test('a follow-up moves between routes on one model however long the chat is, as that moves no conversation', async () => {
+		const content = 'version: 1\ndescription: Test.\neffort: off\nswitching: auto\nroutes:\n  - name: feature\n    model: opus\n    when: Building.\n  - name: bug-fix\n    model: opus\n    when: Fixing.\n';
+		const file: IModelRouterFile = { ...routerFile(), router: parseModelRouter(content, 'daily.model-router.yaml').router };
+		const picker = new FakePicker({ model: 'bug-fix', confidence: 0.9, probabilities: { 'bug-fix': 0.9, feature: 0.1 } });
+		const moved = await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models: [{ ...model('opus'), maxPromptTokens: 100_000 }, model('haiku')], previousTurns: [routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'feature' }, 150_000)], picker });
+		assert.deepStrictEqual(moved.routed, { router: 'daily', chosenModel: 'opus', routeName: 'bug-fix', switchedFrom: 'opus', preference: 'Fixing.' });
+	});
+
 	test('switching to this router, from another router or a hand-picked model, routes afresh', async () => {
 		const picker = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 } });
 		const handPicked = { ...routedTurn({ router: 'x', chosenModel: 'x' }), usage: { inputTokens: 10, outputTokens: 1 }, message: { text: 'earlier', origin: { kind: MessageKind.User }, model: { id: 'haiku' } } } as Turn;
