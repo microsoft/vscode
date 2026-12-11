@@ -30,6 +30,14 @@ function mode2ScriptKind(mode: string): ScriptKind | undefined {
 	return undefined;
 }
 
+export function shouldSyncDocument(
+	resource: vscode.Uri,
+	isAgentManaged: boolean,
+	visibleResources: readonly vscode.Uri[]
+): boolean {
+	return !isAgentManaged || visibleResources.some(visibleResource => visibleResource.toString() === resource.toString());
+}
+
 const enum BufferState { Initial, Open, Closed }
 
 const enum BufferOperationType { Close, Open, Change }
@@ -533,6 +541,18 @@ export default class BufferSyncSupport extends Disposable {
 		vscode.workspace.onDidCloseTextDocument(this.onDidCloseTextDocument, this, this._disposables);
 		vscode.workspace.onDidChangeTextDocument(this.onDidChangeTextDocument, this, this._disposables);
 		vscode.window.onDidChangeVisibleTextEditors(e => {
+			if (vscode.workspace.isAgentManaged) {
+				const visibleResources = e.map(editor => editor.document.uri);
+				for (const buffer of Array.from(this.syncedBuffers.allBuffers)) {
+					if (!shouldSyncDocument(buffer.resource, true, visibleResources)) {
+						this.closeResource(buffer.resource);
+					}
+				}
+				for (const { document } of e) {
+					this.openTextDocument(document);
+				}
+			}
+
 			for (const { document } of e) {
 				const syncedBuffer = this.syncedBuffers.get(document.uri);
 				if (syncedBuffer) {
@@ -540,7 +560,11 @@ export default class BufferSyncSupport extends Disposable {
 				}
 			}
 		}, this, this._disposables);
-		vscode.workspace.textDocuments.forEach(this.openTextDocument, this);
+		if (vscode.workspace.isAgentManaged) {
+			vscode.window.visibleTextEditors.forEach(editor => this.openTextDocument(editor.document));
+		} else {
+			vscode.workspace.textDocuments.forEach(this.openTextDocument, this);
+		}
 	}
 
 	public handles(resource: vscode.Uri): boolean {
@@ -548,6 +572,11 @@ export default class BufferSyncSupport extends Disposable {
 	}
 
 	public ensureHasBuffer(resource: vscode.Uri): boolean {
+		if (!this.shouldSyncResource(resource)) {
+			this.closeResource(resource);
+			return false;
+		}
+
 		if (this.syncedBuffers.has(resource)) {
 			return true;
 		}
@@ -586,8 +615,12 @@ export default class BufferSyncSupport extends Disposable {
 
 	public reinitialize(): void {
 		this.reset();
-		for (const buffer of this.syncedBuffers.allBuffers) {
-			buffer.open();
+		for (const buffer of Array.from(this.syncedBuffers.allBuffers)) {
+			if (this.shouldSyncResource(buffer.resource)) {
+				buffer.open();
+			} else {
+				this.closeResource(buffer.resource);
+			}
 		}
 	}
 
@@ -596,6 +629,9 @@ export default class BufferSyncSupport extends Disposable {
 			return false;
 		}
 		const resource = document.uri;
+		if (!this.shouldSyncResource(resource)) {
+			return false;
+		}
 		const filepath = this.client.toTsFilePath(resource);
 		if (!filepath) {
 			return false;
@@ -610,6 +646,14 @@ export default class BufferSyncSupport extends Disposable {
 		syncedBuffer.open();
 		this.requestDiagnostic(syncedBuffer);
 		return true;
+	}
+
+	private shouldSyncResource(resource: vscode.Uri): boolean {
+		if (!vscode.workspace.isAgentManaged) {
+			return true;
+		}
+
+		return shouldSyncDocument(resource, true, vscode.window.visibleTextEditors.map(editor => editor.document.uri));
 	}
 
 	public closeResource(resource: vscode.Uri): void {
