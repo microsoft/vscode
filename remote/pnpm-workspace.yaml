@@ -16,7 +16,19 @@ minimumReleaseAgeExclude:
   - node-pty
   - vscode-textmate
 strictDepBuilds: true
-sideEffectsCache: false
+# See sideEffectsCache in the root pnpm-workspace.yaml. remote builds for Node.js 24, not the
+# Node.js that runs pnpm, so that version stays out of the key.
+sideEffectsCache:
+  key:
+    env:
+      - npm_config_runtime
+      - npm_config_target
+      - npm_config_disturl
+      - npm_config_ms_build_id
+      - npm_config_build_from_source
+      - npm_config_force_process_config
+      - npm_config_arch
+    excludeNodeVersion: true
 verifyDepsBeforeRun: false
 # See pmOnFail in the root pnpm-workspace.yaml
 pmOnFail: download

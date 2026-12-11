@@ -224,6 +224,7 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 	get listPluginInstallations() { return this._protocolClient?.listPluginInstallations; }
 	get uninstallPlugin() { return this._protocolClient?.uninstallPlugin; }
 	get setPluginEnabled() { return this._protocolClient?.setPluginEnabled; }
+	get setSessionMcpServerEnabled() { return this._protocolClient?.setSessionMcpServerEnabled; }
 	get listPluginMarketplaces() { return this._protocolClient?.listPluginMarketplaces; }
 	get addPluginMarketplace() { return this._protocolClient?.addPluginMarketplace; }
 	get browsePluginMarketplace() { return this._protocolClient?.browsePluginMarketplace; }
@@ -325,6 +326,10 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 
 	unsubscribe(resource: URI): void {
 		this._protocolClient?.unsubscribe(resource);
+	}
+
+	subscribeCustomChannel(channel: string) {
+		return this._requireClient().subscribeCustomChannel(channel);
 	}
 
 	get onMcpNotification(): Event<IMcpNotification> {
@@ -450,8 +455,8 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		return this._requireClient().sessionConfigCompletions(params);
 	}
 
-	completions(params: CompletionsParams): Promise<CompletionsResult> {
-		return this._requireClient().completions(params);
+	completions(chat: URI, params: Omit<CompletionsParams, 'channel'>): Promise<CompletionsResult> {
+		return this._requireClient().completions(chat, params);
 	}
 
 	listAutomationTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult> {

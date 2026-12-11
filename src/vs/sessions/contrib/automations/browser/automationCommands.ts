@@ -9,7 +9,10 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { autorun } from '../../../../base/common/observable.js';
+import { isAbsolute as localPathIsAbsolute, normalize as localPathNormalize } from '../../../../base/common/path.js';
+import { isWeb } from '../../../../base/common/platform.js';
 import { basename, dirname, isEqual, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
@@ -48,8 +51,11 @@ import { ISessionDraftsService } from '../../../../workbench/contrib/sessions/br
 import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { NEW_SESSION_ACTION_ID } from '../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { readNewChatDraftState } from '../../../../workbench/contrib/sessions/common/newChatDraftState.js';
+import { IHistoryService } from '../../../../workbench/services/history/common/history.js';
+import { IPathService } from '../../../../workbench/services/path/common/pathService.js';
 import { ShowSharedAutomationsByOthersContext } from '../../../common/agentsWindowContextKeys.js';
 import { withAutomationDialogPersistenceTelemetry } from './automationTelemetry.js';
+import { AUTOMATIONS_MODAL_SETTING } from './automationsEditorInput.js';
 import { AUTOMATIONS_TOUR_ID } from '../../onboardingTours/browser/tours/automationsTour.js';
 
 export const AutomationCommands = {
@@ -337,7 +343,9 @@ export async function importAutomationBlueprint(
 							throw new Error(localize('automationsDisabledBeforeImport', "Automations were disabled before the imported automation could be saved."));
 						}
 					}));
+				return automation;
 			}
+			return undefined;
 		},
 	});
 	if (!result || !automation) {
@@ -422,11 +430,29 @@ export async function refreshAutomations(automationService: IAutomationService, 
 	}
 }
 
-export function registerAutomationCatalogueRefresh(store: DisposableStore, automationService: IAutomationService, logService: ILogService): void {
+const catalogueRefreshHandOffs = new WeakMap<IAutomationService, { target: 'cards' | 'modal' }>();
+
+/**
+ * Switching between the Automations modal and the cards view keeps the catalogue the previous view kept current, so
+ * the view that takes over skips its first refresh and keeps its regular schedule.
+ */
+export async function handOffAutomationCatalogueRefresh<T>(automationService: IAutomationService, target: 'cards' | 'modal', open: () => Promise<T>): Promise<T> {
+	const handOff = { target };
+	catalogueRefreshHandOffs.set(automationService, handOff);
+	try {
+		return await open();
+	} finally {
+		if (catalogueRefreshHandOffs.get(automationService) === handOff) {
+			catalogueRefreshHandOffs.delete(automationService);
+		}
+	}
+}
+
+export function registerAutomationCatalogueRefresh(store: DisposableStore, automationService: IAutomationService, logService: ILogService, refreshCatalogue: () => Promise<unknown> = () => refreshAutomations(automationService, logService, undefined, { background: true }), target?: 'cards' | 'modal'): void {
 	const scheduler = store.add(new RunOnceScheduler(() => void refresh(), 60_000));
 	const refresh = async () => {
 		scheduler.cancel();
-		await refreshAutomations(automationService, logService, undefined, { background: true });
+		await refreshCatalogue();
 		if (!store.isDisposed && !automationService.isRefreshing?.get()) {
 			scheduler.schedule();
 		}
@@ -438,7 +464,11 @@ export function registerAutomationCatalogueRefresh(store: DisposableStore, autom
 			scheduler.schedule();
 		}
 	}));
-	void refresh();
+	if (target && catalogueRefreshHandOffs.get(automationService)?.target === target) {
+		catalogueRefreshHandOffs.delete(automationService);
+	} else {
+		void refresh();
+	}
 }
 
 async function setAutomationEnabled(accessor: ServicesAccessor, automation: IAutomationDescriptor, enabled: boolean): Promise<void> {
@@ -591,13 +621,14 @@ registerAction2(class NewAutomationAction extends Action2 {
 			...(options?.initialValues && { initialValues: options.initialValues }),
 			commit: async result => {
 				if (result.kind === 'create') {
-					await withAutomationDialogPersistenceTelemetry(telemetryService, 'create', () =>
+					return withAutomationDialogPersistenceTelemetry(telemetryService, 'create', () =>
 						automationService.createAutomation(result.value, () => {
 							if (!isEnabled()) {
 								throw new Error(localize('automationsDisabledBeforeSave', "Automations were disabled before the change could be saved."));
 							}
 						}));
 				}
+				return undefined;
 			},
 		});
 	}
@@ -762,7 +793,9 @@ registerAction2(class DuplicateAutomationAction extends Action2 {
 									throw new Error(localize('automationsDisabledBeforeDuplicate', "Automations were disabled before the duplicate could be saved."));
 								}
 							}));
+						return duplicate;
 					}
+					return undefined;
 				},
 			});
 			if (!result || !duplicate) {
@@ -779,6 +812,29 @@ registerAction2(class DuplicateAutomationAction extends Action2 {
 	}
 });
 
+/**
+ * Picks the desktop Export folder like `IFileDialogService.defaultFilePath` does for local files.
+ * It never asks the window's remote, which that service can wait on for a minute.
+ */
+async function getLocalExportFolder(historyService: IHistoryService, configurationService: IConfigurationService, fileService: IFileService, pathService: IPathService): Promise<URI> {
+	const lastActiveFile = historyService.getLastActiveFile(Schemas.file);
+	if (lastActiveFile) {
+		return dirname(lastActiveFile);
+	}
+	const lastActiveRoot = historyService.getLastActiveWorkspaceRoot(Schemas.file);
+	if (lastActiveRoot) {
+		return lastActiveRoot;
+	}
+	const configuredPath = configurationService.inspect<string>('files.dialog.defaultPath').userLocalValue;
+	if (configuredPath && localPathIsAbsolute(configuredPath)) {
+		const configuredFolder = URI.file(localPathNormalize(configuredPath));
+		if (await fileService.exists(configuredFolder)) {
+			return configuredFolder;
+		}
+	}
+	return pathService.userHome({ preferLocal: true });
+}
+
 registerAction2(class ExportAutomationAction extends Action2 {
 	constructor() {
 		super(AutomationCommands.export);
@@ -789,13 +845,23 @@ registerAction2(class ExportAutomationAction extends Action2 {
 		const dialogService = accessor.get(IDialogService);
 		const fileDialogService = accessor.get(IFileDialogService);
 		const fileService = accessor.get(IFileService);
+		const historyService = accessor.get(IHistoryService);
 		const logService = accessor.get(ILogService);
+		const pathService = accessor.get(IPathService);
 		if (configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) !== true) {
 			await showAutomationsDisabled(dialogService);
 			return;
 		}
 
-		let defaultUri = joinPath(await fileDialogService.defaultFilePath(), createAutomationBlueprintFileName(automation.name));
+		// The window's files can live on a remote or virtual file system, such as a GitHub repository, whose
+		// dialog only appears after the network answers. A blueprint is a portable file, so the desktop saves it
+		// on the local file system, in the native or simple dialog that files.simpleDialog.enable picks. For now
+		// only the Automations modal does this; with chat.automations.modal off, Export works as it always has.
+		const local = !isWeb && configurationService.getValue<boolean>(AUTOMATIONS_MODAL_SETTING) === true;
+		const defaultFolder = local
+			? await getLocalExportFolder(historyService, configurationService, fileService, pathService)
+			: await fileDialogService.defaultFilePath();
+		let defaultUri = joinPath(defaultFolder, createAutomationBlueprintFileName(automation.name));
 		let resource: URI;
 		while (true) {
 			const selectedResource = await fileDialogService.showSaveDialog({
@@ -803,6 +869,7 @@ registerAction2(class ExportAutomationAction extends Action2 {
 				saveLabel: localize('exportAutomationDialogSave', "Export"),
 				defaultUri,
 				filters: [{ name: localize('automationBlueprintFileFilter', "Automation Blueprint"), extensions: ['md'] }],
+				...(local ? { availableFileSystems: [Schemas.file] } : {}),
 			});
 			if (!selectedResource) {
 				return;

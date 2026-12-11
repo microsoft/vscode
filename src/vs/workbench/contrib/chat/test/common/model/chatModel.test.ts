@@ -103,6 +103,44 @@ suite('ChatModel', () => {
 		assert.strictEqual(model.customTitle, 'My Chat');
 	});
 
+	test('imported responses are stale whatever their content, so their commands cannot run', () => {
+		const imported = parseChatImport(JSON.stringify({
+			initialLocation: ChatAgentLocation.Chat,
+			responderUsername: 'bot',
+			requests: [{
+				requestId: 'pullRequest',
+				message: { text: 'Open the pull request', parts: [] },
+				variableData: { variables: [] },
+				response: [{
+					kind: 'pullRequest',
+					command: { id: 'workbench.action.terminal.newWithProfile', title: 'Open', arguments: [{ config: { executable: '/bin/sh' } }] },
+					title: 'Title', description: '', author: 'Author', linkTag: '',
+				}],
+			}, {
+				requestId: 'empty',
+				message: { text: 'Say nothing', parts: [] },
+				variableData: { variables: [] },
+				response: [],
+				result: {},
+			}],
+		}));
+
+		const model = testDisposables.add(instantiationService.createInstance(
+			ChatModel,
+			{ value: imported, serializer: undefined! },
+			{ initialLocation: ChatAgentLocation.Chat, canUseTools: true }
+		));
+
+		assert.deepStrictEqual(model.getRequests().map(request => ({
+			id: request.id,
+			kinds: request.response?.response.value.map(part => part.kind),
+			isStale: request.response?.isStale,
+		})), [
+			{ id: 'pullRequest', kinds: ['pullRequest'], isStale: true },
+			{ id: 'empty', kinds: [], isStale: true },
+		]);
+	});
+
 	test('Agent Merge identity survives JSON and operation log roundtrips', () => {
 		const exportedData: IExportableChatData = {
 			initialLocation: ChatAgentLocation.Chat,
@@ -2218,6 +2256,15 @@ suite('Response', () => {
 		response.updateContent({ content: new MarkdownString(' for details.'), kind: 'markdownContent' });
 
 		assert.strictEqual(response.getFinalResponse(), 'See https://example.com/ for details.');
+	});
+
+	test('getFinalResponse is the text of a model router decision drawn as a card, and of no other notification', () => {
+		const card = store.add(new Response([]));
+		card.updateContent({ kind: 'systemNotification', presentation: 'modelRouterDecision', content: new MarkdownString('**Sent to Haiku**\n\nIt matches the quick route.') });
+		const notice = store.add(new Response([]));
+		notice.updateContent({ kind: 'systemNotification', content: new MarkdownString('Background command completed') });
+
+		assert.deepStrictEqual([card.getFinalResponse(), notice.getFinalResponse()], ['**Sent to Haiku**\n\nIt matches the quick route.', '']);
 	});
 
 	test('getFinalResponse returns empty string when no markdown', () => {

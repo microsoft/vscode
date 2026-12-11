@@ -153,6 +153,7 @@ suite('Sessions - Tunnel Host Contribution', () => {
 		instantiation.stub(INotificationService, new TestNotificationService());
 		instantiation.stub(IMissionControlSharingService, new class extends mock<IMissionControlSharingService>() {
 			override readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, 'disabled');
+			override readonly nextToDevTunnel = observableValue<boolean>(this, false);
 			override async setEnabled(enabled: boolean) { calls.push(enabled); }
 		}());
 		store.add(new SessionsTunnelHostTitlebarContribution(new NullActionViewItemService(), configuration, commandService));

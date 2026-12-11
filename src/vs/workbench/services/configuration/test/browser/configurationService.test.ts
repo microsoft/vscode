@@ -11,12 +11,11 @@ import { IEnvironmentService } from '../../../../../platform/environment/common/
 import { allSettings, IConfigurationDefaults, IConfigurationNode, IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope, keyFromOverrideIdentifiers } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { ConfigurationService } from '../../../../../platform/configuration/common/configurationService.js';
 import { getGlobalConfigurationValue } from '../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
-import { automationBackgroundConfigurationProperties, CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING } from '../../../../../platform/agentHost/common/automationConfig.js';
 import { ConfigurationDefaultOverridesContribution, WorkspaceService } from '../../browser/configurationService.js';
 import { ConfigurationEditingErrorCode } from '../../common/configurationEditing.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceContextService, WorkbenchState, IWorkspaceFoldersChangeEvent, ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier, IAnyWorkspaceIdentifier, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
-import { ConfigurationTarget, IConfigurationService, IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService, IConfigurationChangeEvent, IConfigurationUpdateOptions } from '../../../../../platform/configuration/common/configuration.js';
 import { workbenchInstantiationService, RemoteFileSystemProvider, TestEnvironmentService, TestTextFileService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ITextFileService } from '../../../textfile/common/textfiles.js';
@@ -221,23 +220,6 @@ suite('ConfigurationDefaultOverridesContribution', () => {
 			default: [], source: undefined, assigned: true, overrides: 0,
 			errors: [['ConfigurationService#processExperimentalSettings', arraySetting, 'Expected an array or a JSON-encoded array treatment.']],
 		})));
-	});
-
-	test('experiment treatments cannot opt into background Automations', async () => {
-		const configuration: IConfigurationNode = { properties: { ...automationBackgroundConfigurationProperties } };
-		const contribution = createTestContribution({ [`config.${CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING}`]: true });
-		configurationRegistry.registerConfiguration(configuration);
-		store.add(toDisposable(() => {
-			configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
-			configurationRegistry.deregisterConfigurations([configuration]);
-		}));
-		const configurationService = upcastPartial<IConfigurationService>({ inspect: () => ({}) });
-		const values = [];
-		for (const refetch of [false, true]) {
-			await contribution.processExperimentalSettings([CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING], refetch);
-			values.push(getGlobalConfigurationValue(configurationService, CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING));
-		}
-		assert.deepStrictEqual(values, [false, false]);
 	});
 
 	test('preserves scalar treatments including JSON-looking strings for non-array settings', async () => {
@@ -2261,6 +2243,15 @@ suite('WorkspaceConfigurationService - Folder', () => {
 						localization: { description: { key: '', value: '' } }
 					}
 				},
+				'configurationLayoutTest.layoutSetting': {
+					'type': 'string',
+					'default': 'isSet',
+					layoutOverridable: true
+				},
+				'configurationLayoutTest.otherSetting': {
+					'type': 'string',
+					'default': 'isSet'
+				},
 			}
 		});
 
@@ -3012,6 +3003,90 @@ suite('WorkspaceConfigurationService - Folder', () => {
 		return testObject.updateValue('configurationService.folder.testSetting', 'memoryValue', ConfigurationTarget.MEMORY)
 			.then(() => assert.ok(target.called));
 	});
+
+	test('the settings of the active named layout are read from its settings file and take precedence over user and workspace settings, settings that a layout cannot define are ignored', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const resource = joinPath(ROOT, 'layouts', 'debug', 'settings.json');
+		await fileService.writeFile(resource, VSBuffer.fromString(JSON.stringify({ 'configurationLayoutTest.layoutSetting': 'layoutValue', 'configurationLayoutTest.otherSetting': 'layoutValue' })));
+		await testObject.updateValue('configurationLayoutTest.layoutSetting', 'userValue', ConfigurationTarget.USER);
+		await testObject.updateValue('configurationLayoutTest.layoutSetting', 'workspaceValue', ConfigurationTarget.WORKSPACE);
+		const target = sinon.spy();
+		disposables.add(testObject.onDidChangeConfiguration(target));
+
+		testObject.setLayoutSettings({ name: 'Debug', resource }, { 'configurationLayoutTest.layoutSetting': 'lastKnownValue' });
+		const beforeRead = testObject.getValue('configurationLayoutTest.layoutSetting');
+		await testObject.reloadConfiguration(ConfigurationTarget.LAYOUT);
+
+		assert.deepStrictEqual({
+			beforeRead,
+			layoutConfiguration: testObject.getLayoutConfiguration(),
+			layoutSetting: testObject.getValue('configurationLayoutTest.layoutSetting'),
+			otherSetting: testObject.getValue('configurationLayoutTest.otherSetting'),
+			changeSource: target.lastCall.args[0].source
+		}, {
+			beforeRead: 'lastKnownValue',
+			layoutConfiguration: { 'configurationLayoutTest.layoutSetting': 'layoutValue' },
+			layoutSetting: 'layoutValue',
+			otherSetting: 'isSet',
+			changeSource: ConfigurationTarget.LAYOUT
+		});
+	}));
+
+	test('changes without a scope of a setting a layout can define are written to the settings file of the active layout, a value that equals the value without the layout removes it', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const key = 'configurationLayoutTest.layoutSetting';
+		const resource = joinPath(ROOT, 'layouts', 'debug', 'settings.json');
+		await testObject.updateValue(key, 'userValue', ConfigurationTarget.USER);
+		testObject.setLayoutSettings({ name: 'Debug', resource });
+
+		await testObject.updateValue(key, 'layoutValue');
+		const afterUpdate = { file: JSON.parse((await fileService.readFile(resource)).value.toString()), value: testObject.getValue(key) };
+		await testObject.updateValue(key, undefined);
+		const afterReset = testObject.getLayoutConfiguration();
+		await testObject.updateValue(key, 'userValue');
+		const afterUpdateToUserValue = testObject.getLayoutConfiguration();
+
+		assert.deepStrictEqual({ afterUpdate, afterReset, afterUpdateToUserValue, userValue: testObject.inspect(key).userValue }, {
+			afterUpdate: { file: { [key]: 'layoutValue' }, value: 'layoutValue' },
+			afterReset: { [key]: 'isSet' },
+			afterUpdateToUserValue: {},
+			userValue: 'userValue'
+		});
+	}));
+
+	test('layout settings cannot be changed while no named layout is active', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const key = 'configurationLayoutTest.layoutSetting';
+
+		const error = await testObject.updateValue(key, 'layoutValue', {}, ConfigurationTarget.LAYOUT, { donotNotifyError: true }).then(() => undefined, error => error.message);
+
+		assert.deepStrictEqual({ error, layoutConfiguration: testObject.getLayoutConfiguration() }, {
+			error: `Unable to write ${key} to Layout Settings because no named layout is active.`,
+			layoutConfiguration: {}
+		});
+	}));
+
+	test('a change of the settings of a layout is not written to another layout that became active before it was written, nor a change made while no named layout was active', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const key = 'configurationLayoutTest.layoutSetting';
+		const debugResource = joinPath(ROOT, 'layouts', 'debug', 'settings.json');
+		const focusResource = joinPath(ROOT, 'layouts', 'focus', 'settings.json');
+		const readFile = (resource: URI) => fileService.readFile(resource).then(content => content.value.toString(), () => undefined);
+		const write = (options?: IConfigurationUpdateOptions) => testObject.updateValue(key, 'value', {}, ConfigurationTarget.LAYOUT, { donotNotifyError: true, ...options }).then(() => undefined, error => error.message);
+
+		// The write waits for the configuration editing, meanwhile another layout becomes active
+		const onDefault = write();
+		testObject.setLayoutSettings({ name: 'Debug', resource: debugResource });
+		const fromDefault = await onDefault;
+
+		const untargeted = write();
+		const fromDebugSettingsFile = write({ layoutSettingsResource: debugResource });
+		testObject.setLayoutSettings({ name: 'Focus', resource: focusResource });
+
+		assert.deepStrictEqual({ fromDefault, untargeted: await untargeted, fromDebugSettingsFile: await fromDebugSettingsFile, debug: await readFile(debugResource), focus: await readFile(focusResource) }, {
+			fromDefault: `Unable to write ${key} to Layout Settings because no named layout is active.`,
+			untargeted: `Unable to write ${key} to Layout Settings because the layout it was changed in is no longer active.`,
+			fromDebugSettingsFile: `Unable to write ${key} to Layout Settings because the layout it was changed in is no longer active.`,
+			debug: undefined,
+			focus: undefined
+		});
+	}));
 
 	test('remove setting from all targets', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const key = 'configurationService.folder.testSetting';

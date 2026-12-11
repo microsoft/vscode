@@ -29,6 +29,32 @@ interface IWorkbenchIconSelectBoxOptions extends IIconSelectBoxOptions {
 	readonly showResetAction?: boolean;
 }
 
+/**
+ * The metadata search terms of {@link icon}'s codicon, such as its tags and category, following icon aliases to the
+ * codicon they render. Pickers pass it as their `getIconSearchTerms` so icons match by meaning, not only by name.
+ */
+export function getCodiconSearchTerms(icon: ThemeIcon): readonly string[] | undefined {
+	const characters = getCodiconFontCharacters();
+	let id = icon.id;
+	let codepoint = characters[id];
+	if (codepoint === undefined) {
+		const visited = new Set<string>();
+		while (!visited.has(id)) {
+			visited.add(id);
+			const defaults = getIconRegistry().getIcon(id)?.defaults;
+			if (!ThemeIcon.isThemeIcon(defaults)) {
+				break;
+			}
+			id = defaults.id;
+			codepoint = characters[id];
+			if (codepoint !== undefined) {
+				break;
+			}
+		}
+	}
+	return codepoint === undefined ? undefined : codiconSearchTerms[`\\${codepoint.toString(16)}`];
+}
+
 export class WorkbenchIconSelectBox extends IconSelectBox {
 	private static focusedWidget: WorkbenchIconSelectBox | undefined;
 	static getFocusedWidget(): WorkbenchIconSelectBox | undefined {
@@ -50,27 +76,7 @@ export class WorkbenchIconSelectBox extends IconSelectBox {
 	) {
 		super({
 			...options,
-			getIconSearchTerms: options.getIconSearchTerms ?? (icon => {
-				const characters = getCodiconFontCharacters();
-				let id = icon.id;
-				let codepoint = characters[id];
-				if (codepoint === undefined) {
-					const visited = new Set<string>();
-					while (!visited.has(id)) {
-						visited.add(id);
-						const defaults = getIconRegistry().getIcon(id)?.defaults;
-						if (!ThemeIcon.isThemeIcon(defaults)) {
-							break;
-						}
-						id = defaults.id;
-						codepoint = characters[id];
-						if (codepoint !== undefined) {
-							break;
-						}
-					}
-				}
-				return codepoint === undefined ? undefined : codiconSearchTerms[`\\${codepoint.toString(16)}`];
-			}),
+			getIconSearchTerms: options.getIconSearchTerms ?? getCodiconSearchTerms,
 		});
 		if (options.showResetAction && this.inputContainer) {
 			this.inputContainer.classList.add('has-actions');

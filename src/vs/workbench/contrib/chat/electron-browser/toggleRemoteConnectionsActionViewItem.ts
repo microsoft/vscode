@@ -13,6 +13,7 @@ import { Action, IAction, IActionRunner, toAction } from '../../../../base/commo
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
+import { MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
 import { ActionWidgetDropdownActionViewItem } from '../../../../platform/actions/browser/actionWidgetDropdownActionViewItem.js';
@@ -48,6 +49,8 @@ function getConnectedDevicesLabel(count: number): string {
 class RemoteConnectionsDropdownActionViewItem extends ActionWidgetDropdownActionViewItem {
 	private _badge: HTMLElement | undefined;
 	private _badgeCount = 0;
+	/** Fires as the menu opens and closes. */
+	readonly onDidChangeMenuVisibility = this.onDidChangeDropdownVisibility;
 
 	protected override renderLabel(element: HTMLElement) {
 		element.classList.add('tunnel-host-toggle');
@@ -128,6 +131,24 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 			if (this._policyFooterSupportUrl && getManagedSupportUrl(this._managedSettingsService) !== this._policyFooterSupportUrl.url) {
 				this._dropdown.hide();
 			}
+		}));
+		// The offered methods and the rename target are also resolved when the menu opens, e.g. while the Dev Tunnel state loads.
+		const openMenu = this._register(new MutableDisposable());
+		const getOffer = () => `${this._sharing.offersDevTunnel()}:${this._sharing.nameMethod}`;
+		this._register(this._dropdown.onDidChangeMenuVisibility(visible => {
+			const shown = visible ? { availability: this._sharing.gitHubEnvironmentsAvailability, offer: getOffer() } : undefined;
+			openMenu.value = shown ? this._sharing.onDidChange(() => {
+				if (this._sharing.gitHubEnvironmentsAvailability !== shown.availability) {
+					// Every experiment arm closes the menu, so the arms can only differ once it opens again.
+					this._dropdown.hide();
+					return;
+				}
+				// Logged in every experiment arm, as the arms keep or close the open menu.
+				this._sharing.logOfferDevTunnelExperimentTrigger();
+				if (getOffer() !== shown.offer) {
+					this._dropdown.hide();
+				}
+			}) : undefined;
 		}));
 	}
 
@@ -226,11 +247,14 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 		const supportUrl = getManagedSupportUrl(this._managedSettingsService);
 		this._policyFooterSupportUrl = { url: supportUrl };
 		const label = supportUrl ? getOrganizationSupportActionLabel() : localize('remoteConnections.viewSetting', "View Setting");
+		const requireSSOUnsatisfied = this._sharing.gitHubEnvironmentsHostPolicy === 'requireSSOUnsatisfied';
 		return {
 			...options,
-			footerText: supportUrl
-				? localize('remoteConnections.policyFooterWithSupport', "GitHub Environments is disabled by your organization. {0}", label)
-				: localize('remoteConnections.policyFooter', "GitHub Environments is disabled by your organization. Contact your administrator. {0}", label),
+			footerText: requireSSOUnsatisfied
+				? localize('remoteConnections.requireSSOFooter', "GitHub Environments requires an account in an organization approved by your administrator. {0}", label)
+				: supportUrl
+					? localize('remoteConnections.policyFooterWithSupport', "GitHub Environments is disabled by your organization. {0}", label)
+					: localize('remoteConnections.policyFooter', "GitHub Environments is disabled by your organization. Contact your administrator. {0}", label),
 			footerAction: supportUrl
 				? toAction({
 					id: 'remoteConnections.organizationSupport',
@@ -256,11 +280,11 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 	/** Shows the name this computer is shared under above the connection methods, linked to rename it. */
 	private _getNameHeader(): Pick<IActionListOptions, 'headerIcon' | 'headerText' | 'headerAction'> {
 		const state = this._sharing.getState();
-		const usesGitHubEnvironment = this._sharing.usesGitHubEnvironment;
+		const nameMethod = this._sharing.nameMethod;
 		const name = this._sharing.name;
 		const headerText = name
 			? state.isSharing
-				? usesGitHubEnvironment
+				? nameMethod === 'githubEnvironment'
 					? localize('remoteConnections.registeredEnvironment', "Registered as GitHub environment: {0}", name)
 					: localize('remoteConnections.sharedTunnel', "Shared as Dev Tunnel: {0}", name)
 				: state.isConnecting
@@ -277,13 +301,13 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 				label: name,
 				tooltip: localize('remoteConnections.rename', "Rename Remote Environment"),
 				enabled: this.isEnabled() && !state.isConnecting,
-				run: () => this._rename(usesGitHubEnvironment),
+				run: () => this._rename(nameMethod),
 			}) : undefined,
 		};
 	}
 
-	private async _rename(githubEnvironment: boolean): Promise<void> {
-		if (!this.isEnabled() || this._sharing.getState().isConnecting || githubEnvironment !== this._sharing.usesGitHubEnvironment) {
+	private async _rename(nameMethod: Exclude<RemoteConnectionsMethod, 'off'>): Promise<void> {
+		if (!this.isEnabled() || this._sharing.getState().isConnecting || nameMethod !== this._sharing.nameMethod) {
 			return;
 		}
 		this._dropdown.hide();
@@ -297,6 +321,7 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 	private _getConnectionMethods(): IActionWidgetDropdownAction[] {
 		// The menu is opening, in every experiment arm, before the arms render it differently.
 		logSettingExperimentTrigger(this._telemetryService, RemoteConnectionsCompactMenuSettingId);
+		this._sharing.logOfferDevTunnelExperimentTrigger();
 		const compact = this._isCompactMenu();
 		// The compact menu moves each method's explanation from a second line to a hover and the accessible description.
 		const explain = (explanation: string): Pick<IActionWidgetDropdownAction, 'detail' | 'hover' | 'ariaDescription'> => compact
@@ -329,23 +354,25 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 					run: () => this._selectConnectionMethod('githubEnvironment'),
 				}),
 				labelIcon: environments === 'policyDisabled' ? Codicon.briefcase : compact ? undefined : Codicon.github,
-				...explain(getGitHubEnvironmentsDetail(environments)),
+				...explain(getGitHubEnvironmentsDetail(environments, this._sharing.gitHubEnvironmentsHostPolicy)),
 				badge: localize('remoteConnections.preview', "Preview"),
 				className: 'remote-connections-preview',
 			});
 		}
-		methods.push({
-			...toAction({
-				id: 'remoteConnections.devTunnel',
-				label: compact
-					? localize('remoteConnections.devTunnelMethod', "Dev Tunnel")
-					: localize('remoteConnections.devTunnel', "Dev Tunnels"),
-				checked: active === 'devTunnel',
-				run: () => this._selectConnectionMethod('devTunnel'),
-			}),
-			labelIcon: compact ? undefined : Codicon.radioTower,
-			...explain(getDevTunnelsDetail()),
-		});
+		if (this._sharing.offersDevTunnel()) {
+			methods.push({
+				...toAction({
+					id: 'remoteConnections.devTunnel',
+					label: compact
+						? localize('remoteConnections.devTunnelMethod', "Dev Tunnel")
+						: localize('remoteConnections.devTunnel', "Dev Tunnels"),
+					checked: active === 'devTunnel',
+					run: () => this._selectConnectionMethod('devTunnel'),
+				}),
+				labelIcon: compact ? undefined : Codicon.radioTower,
+				...explain(getDevTunnelsDetail()),
+			});
+		}
 		const management = this._options.getManagementAction?.();
 		if (management) {
 			// Uncategorized entries sort last, so the connection methods need their own category to stay first.
@@ -444,6 +471,10 @@ export class ToggleRemoteConnectionsActionViewItem extends BaseActionViewItem {
 
 	getState(): IRemoteTunnelAccessState {
 		return this._state.getState();
+	}
+
+	get isDevTunnelStateLoaded(): boolean {
+		return this._state.isDevTunnelStateLoaded;
 	}
 
 	private _getHoverContent(): IManagedHoverContent {

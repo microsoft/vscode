@@ -13,12 +13,14 @@ import { IAgentHostService } from '../../../../platform/agentHost/common/agentSe
 import { getConnectionDiagnosticError } from '../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { ConnectionTelemetryErrorClassification, getConnectionTelemetryError, IConnectionTelemetryError, toConnectionTelemetryError } from '../../../../platform/agentHost/common/connectionTelemetry.js';
 import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentSharingFailureReason, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { isGitHubEnvironmentsHostPolicyDenied, type GitHubEnvironmentsHostPolicyState } from '../../../../platform/agentHost/common/missionControlRemoteControlPolicy.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { FileSystemProviderErrorCode } from '../../../../platform/files/common/files.js';
 import { INotificationService, NotificationMessage } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
-import { CONFIGURATION_KEY_HOST_NAME, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
+import { ActiveTunnelMode, CONFIGURATION_KEY_HOST_NAME, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 import { promptToRenameRemoteTunnel, validateRemoteTunnelName } from '../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 
 export const TUNNEL_ACCESS_DOCS_URL = 'https://aka.ms/vscode-agent-tunnel-access';
@@ -55,6 +57,9 @@ export const RemoteConnectionsCompactMenuSettingId = 'chat.remoteConnections.com
 
 /** Shows how many other devices are connected on the Remote Connections button while this computer is shared. */
 export const RemoteConnectionsShowConnectedDevicesSettingId = 'chat.remoteConnections.showConnectedDevices';
+
+/** Offers Dev Tunnel as a connection method next to GitHub Environment, see {@link RemoteConnectionsSharing.offersDevTunnel}. */
+export const RemoteConnectionsOfferDevTunnelSettingId = 'chat.remoteConnections.offerDevTunnel';
 
 /** Whether GitHub Environments can be chosen, is shown disabled by organization policy, or is not offered. */
 export type GitHubEnvironmentsAvailability = 'enabled' | 'policyDisabled' | 'unavailable';
@@ -182,15 +187,20 @@ export function getDevTunnelsDetail(): string {
 	return localize('remoteConnections.devTunnel.detail', "Connect from VS Code or the browser-based Agents window.");
 }
 
-export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvailability): string {
-	return availability === 'policyDisabled'
-		? localize('remoteConnections.githubEnvironment.policyDisabled', "Disabled by your organization. Contact your administrator to enable GitHub Environments.")
-		: localize('remoteConnections.githubEnvironment.detail', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.");
+export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvailability, hostPolicy?: GitHubEnvironmentsHostPolicyState): string {
+	if (availability === 'policyDisabled') {
+		return hostPolicy === 'requireSSOUnsatisfied'
+			? localize('remoteConnections.githubEnvironment.requireSSOUnsatisfied', "Requires an account in an organization approved by your administrator to enable GitHub Environments.")
+			: localize('remoteConnections.githubEnvironment.policyDisabled', "Disabled by your organization. Contact your administrator to enable GitHub Environments.");
+	}
+	return localize('remoteConnections.githubEnvironment.detail', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.");
 }
 
 export interface IRemoteConnectionsStateSource {
 	readonly onDidChangeState: Event<void>;
 	getState(): IRemoteTunnelAccessState;
+	/** Whether the Dev Tunnel state is known. Until then, sharing through a Dev Tunnel reads as off. */
+	readonly isDevTunnelStateLoaded: boolean;
 }
 
 /**
@@ -204,6 +214,7 @@ export class RemoteConnectionsState extends Disposable implements IRemoteConnect
 	private _status: TunnelStatus = { type: 'uninitialized' };
 	private _hasReceivedMode = false;
 	private _hasReceivedStatus = false;
+	private _hasLoaded = false;
 
 	constructor(
 		@IRemoteTunnelService private readonly _remoteTunnelService: IRemoteTunnelService,
@@ -238,6 +249,10 @@ export class RemoteConnectionsState extends Disposable implements IRemoteConnect
 		return isGitHubEnvironmentBackend(this._configurationService.getValue<AgentHostRemoteConnectionsBackend>(AgentHostRemoteConnectionsSettingId));
 	}
 
+	get isDevTunnelStateLoaded(): boolean {
+		return this._hasLoaded || this._hasReceivedStatus;
+	}
+
 	getState(): IRemoteTunnelAccessState {
 		if (this.usesGitHubEnvironment) {
 			const state = this._missionControlSharingService.state.get();
@@ -254,6 +269,7 @@ export class RemoteConnectionsState extends Disposable implements IRemoteConnect
 		if (this._store.isDisposed) {
 			return;
 		}
+		this._hasLoaded = true;
 		if (!this._hasReceivedMode) {
 			this._mode = mode;
 		}
@@ -381,12 +397,15 @@ export class RemoteConnectionsSharing extends Disposable {
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(CONFIGURATION_KEY_HOST_NAME)) {
 				void this._loadName('devTunnel');
-			} else if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId) || e.affectsConfiguration(GitHubEnvironmentsEnabledSettingId)) {
+			} else if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId) || e.affectsConfiguration(GitHubEnvironmentsEnabledSettingId) || e.affectsConfiguration(RemoteConnectionsOfferDevTunnelSettingId)) {
 				this._onDidChange.fire();
 			}
 		}));
 		this._register(autorun(reader => {
 			this._availabilityService.available.read(reader);
+			this._availabilityService.hostPolicy?.read(reader);
+			this._missionControlSharingService.nextToDevTunnel.read(reader);
+			this._missionControlSharingService.state.read(reader);
 			this._onDidChange.fire();
 		}));
 		this._register(autorun(reader => {
@@ -410,6 +429,11 @@ export class RemoteConnectionsSharing extends Disposable {
 		return !state.isSharing && !state.isConnecting ? 'off' : this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
 	}
 
+	/** Whether this computer is also shared as a GitHub environment next to the Dev Tunnel that shares it, e.g. for Continue on GitHub Mobile. */
+	get sharesGitHubEnvironmentNextToDevTunnel(): boolean {
+		return this.activeMethod === 'devTunnel' && this._missionControlSharingService.nextToDevTunnel.get() && this._missionControlSharingService.state.get() === 'enabled';
+	}
+
 	/** The method chosen last in this window while choices are being applied, so it can be shown instead of the transitional {@link activeMethod}. */
 	get pendingMethod(): RemoteConnectionsMethod | undefined {
 		return this._selections.pendingMethod.get();
@@ -420,23 +444,60 @@ export class RemoteConnectionsSharing extends Disposable {
 		return this._selections.failure.get();
 	}
 
-	/** The name other clients see for this computer with the configured connection method. */
+	/** The name other clients see for this computer with the {@link nameMethod}. */
 	get name(): string | undefined {
-		return this.usesGitHubEnvironment ? this._environmentName : this.getState().tunnelName ?? this._tunnelName;
+		return this.nameMethod === 'githubEnvironment' ? this._environmentName : this.getState().tunnelName ?? this._tunnelName;
 	}
 
 	get namesLoaded(): boolean {
-		return this._namesLoaded[this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel'];
+		return this._namesLoaded[this.nameMethod];
+	}
+
+	/**
+	 * The connection method this computer is shared or would be shared with: the configured one, or GitHub Environment when
+	 * Dev Tunnel isn't offered.
+	 */
+	get nameMethod(): Exclude<RemoteConnectionsMethod, 'off'> {
+		return this.usesGitHubEnvironment || !this.offersDevTunnel() ? 'githubEnvironment' : 'devTunnel';
+	}
+
+	get gitHubEnvironmentsHostPolicy(): GitHubEnvironmentsHostPolicyState | undefined {
+		return this._availabilityService.hostPolicy?.get();
 	}
 
 	get gitHubEnvironmentsAvailability(): GitHubEnvironmentsAvailability {
 		if (!this._availabilityService.available.get()) {
 			return 'unavailable';
 		}
-		if (this._configurationService.inspect<boolean>(GitHubEnvironmentsEnabledSettingId).policyValue === false) {
+		if (this._configurationService.inspect<boolean>(GitHubEnvironmentsEnabledSettingId).policyValue === false
+			|| isGitHubEnvironmentsHostPolicyDenied(this.gitHubEnvironmentsHostPolicy)) {
 			return 'policyDisabled';
 		}
 		return this._configurationService.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true ? 'enabled' : 'unavailable';
+	}
+
+	/**
+	 * Whether to offer Dev Tunnel as a connection method. Where GitHub Environments can be chosen,
+	 * {@link RemoteConnectionsOfferDevTunnelSettingId} can leave it out of the Agents window's Remote Connections menu and
+	 * the Remote Environments editor, since Open in Editor shares a Dev Tunnel next to the GitHub environment when one is
+	 * needed. It is still offered while it shares this computer or is being chosen. Surfaces that show the methods or the
+	 * sharing name call {@link logOfferDevTunnelExperimentTrigger} as they do.
+	 */
+	offersDevTunnel(): boolean {
+		return this._alwaysOffersDevTunnel() || this._configurationService.getValue<boolean>(RemoteConnectionsOfferDevTunnelSettingId) !== false;
+	}
+
+	/** Logs the experiment trigger if {@link offersDevTunnel} depends on the experiment, to call as the methods or the sharing name are shown. */
+	logOfferDevTunnelExperimentTrigger(): void {
+		if (!this._alwaysOffersDevTunnel()) {
+			logUnconfiguredSettingExperimentTrigger(this._telemetryService, this._configurationService, RemoteConnectionsOfferDevTunnelSettingId);
+		}
+	}
+
+	private _alwaysOffersDevTunnel(): boolean {
+		// Until the Dev Tunnel state is known, sharing through a Dev Tunnel reads as off.
+		return this._source === 'chatInput' || this.activeMethod === 'devTunnel' || this.pendingMethod === 'devTunnel' || this.gitHubEnvironmentsAvailability !== 'enabled'
+			|| !this.usesGitHubEnvironment && !this._state.isDevTunnelStateLoaded;
 	}
 
 	/**
@@ -518,24 +579,29 @@ export class RemoteConnectionsSharing extends Disposable {
 		}
 		if (method === 'off') {
 			// A GitHub Environment reads as off before it is withdrawn, so choosing Off retries a failed withdrawal until one succeeds.
-			const withdraw = this._selections.failedWithdrawal;
+			// One shared next to the Dev Tunnel turns off with it.
+			const withdraw = this._selections.failedWithdrawal || !this.usesGitHubEnvironment && this._missionControlSharingService.nextToDevTunnel.get();
 			if (enabled) {
 				const usesGitHubEnvironment = this.usesGitHubEnvironment;
 				const stop = await this._toggleSharing();
 				if (usesGitHubEnvironment) {
 					// Toggling a GitHub Environment off withdraws it.
 					this._selections.failedWithdrawal = stop.result === 'failed';
-					return stop;
+					return stop.result === 'failed' ? stop : await this._stopSecondaryTunnel() ?? stop;
 				}
 				if (stop.result === 'failed' || !withdraw) {
 					return stop;
 				}
 			} else if (!withdraw) {
-				return { result: 'unchanged' };
+				// A Dev Tunnel shared next to the GitHub environment can outlive it, e.g. when it was withdrawn for policy.
+				return await this._stopSecondaryTunnel() ?? { result: 'unchanged' };
 			}
-			return this._withdrawGitHubEnvironment();
+			const withdrawal = await this._withdrawGitHubEnvironment();
+			return withdrawal.result === 'failed' ? withdrawal : await this._stopSecondaryTunnel() ?? withdrawal;
 		}
 		const switching = this.usesGitHubEnvironment !== isGitHubEnvironmentBackend(method);
+		// A Dev Tunnel shared next to the GitHub environment keeps running and becomes the method, only the GitHub environment turns off.
+		const secondaryTunnel = switching && method === 'devTunnel' ? await this._getSecondaryTunnelMode() : undefined;
 		if (switching) {
 			try {
 				await this._configurationService.updateValue(AgentHostRemoteConnectionsSettingId, method, ConfigurationTarget.USER);
@@ -544,6 +610,24 @@ export class RemoteConnectionsSharing extends Disposable {
 			}
 		} else if (enabled) {
 			return { result: 'unchanged' };
+		}
+		if (secondaryTunnel) {
+			try {
+				// Changes only a tunnel still shared next to the GitHub environment, so it can't undo a later Off.
+				await this._remoteTunnelService.promoteSecondaryTunnel();
+			} catch (error) {
+				return this._fail(error, 'devTunnel', 'devTunnel');
+			}
+			return { result: 'applied', backend: 'devTunnel' };
+		}
+		if (switching && isGitHubEnvironmentBackend(method) && this._missionControlSharingService.enabled.get()) {
+			// A GitHub environment shared next to the Dev Tunnel stays shared as the method changes, only the tunnel stops.
+			try {
+				await this._remoteTunnelService.stopTunnel();
+			} catch (error) {
+				return this._fail(error, 'stopDevTunnel', 'devTunnel');
+			}
+			return { result: 'applied', backend: 'githubEnvironment' };
 		}
 		// Sharing a GitHub Environment also stops a Dev Tunnel that failed to stop before, e.g. when the choice is tried again.
 		if (switching || isGitHubEnvironmentBackend(method)) {
@@ -583,13 +667,36 @@ export class RemoteConnectionsSharing extends Disposable {
 		return { result: 'applied', backend: 'githubEnvironment' };
 	}
 
+	/** The mode of a Dev Tunnel shared next to this computer's GitHub environment, if there is one. */
+	private async _getSecondaryTunnelMode(): Promise<ActiveTunnelMode | undefined> {
+		try {
+			const mode = await this._remoteTunnelService.getMode();
+			return mode.active && mode.secondary ? mode : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** Stops a Dev Tunnel shared next to this computer's GitHub environment, or resolves to `undefined` if there is none. */
+	private async _stopSecondaryTunnel(): Promise<IRemoteConnectionsSelectionOutcome | undefined> {
+		if (!await this._getSecondaryTunnelMode()) {
+			return undefined;
+		}
+		try {
+			await this._remoteTunnelService.stopTunnel();
+		} catch (error) {
+			return this._fail(error, 'stopDevTunnel', 'devTunnel');
+		}
+		return { result: 'applied', backend: 'devTunnel' };
+	}
+
 	private _fail(error: NotificationMessage, reason: RemoteConnectionsFailureReason, backend?: Exclude<RemoteConnectionsMethod, 'off'>): IRemoteConnectionsSelectionOutcome {
 		this._notificationService.error(error);
 		return { result: 'failed', failure: getRemoteConnectionsToggleFailure(error, reason), errorMessage: toErrorMessage(error), backend };
 	}
 
 	async rename(): Promise<void> {
-		const method = this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
+		const method = this.nameMethod;
 		const currentName = this.name;
 		if (!currentName || this.getState().isConnecting) {
 			return;
@@ -602,11 +709,11 @@ export class RemoteConnectionsSharing extends Disposable {
 					value: currentName,
 					validateInput: async value => validateSharingName('githubEnvironment', value),
 				});
-				if (name !== undefined && name.trim() !== currentName && !this._store.isDisposed && this.usesGitHubEnvironment) {
+				if (name !== undefined && name.trim() !== currentName && !this._store.isDisposed && this.nameMethod === 'githubEnvironment') {
 					await this._missionControlSharingService.setEnvironmentName(name);
 				}
 			} else {
-				await promptToRenameRemoteTunnel(this._quickInputService, this._configurationService, currentName);
+				await promptToRenameRemoteTunnel(this._quickInputService, this._configurationService, currentName, () => !this._store.isDisposed && this.nameMethod === 'devTunnel');
 			}
 			await this._loadName(method);
 		} catch (error) {
