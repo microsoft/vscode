@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { observableValue } from '../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -17,7 +18,7 @@ import { IChatWidget } from '../../../../../workbench/contrib/chat/browser/chat.
 import { ChatAgentLocation } from '../../../../../workbench/contrib/chat/common/constants.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ICopilotHomeService } from '../../../../../workbench/services/environment/common/copilotHomeService.js';
-import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
+import { IChat, ISession, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { SessionReferenceContextPickerPick } from '../../browser/sessionReferenceContextPicker.js';
 
 suite('SessionReferenceContextPicker', () => {
@@ -25,30 +26,40 @@ suite('SessionReferenceContextPicker', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	const remoteAddress = 'vscode-remote://wsl+Ubuntu';
-	const remoteScheme = remoteAgentHostSessionTypeId(agentHostAuthority(remoteAddress), 'copilotcli');
+	const remoteAuthority = agentHostAuthority(remoteAddress);
 
-	function session(resource: string, title: string, updatedAt: number): ISession {
+	function session(resource: string, title: string, updatedAt: number, status = SessionStatus.Completed): ISession {
 		return upcastPartial<ISession>({
 			resource: URI.parse(resource),
 			title: observableValue('test', title),
 			updatedAt: observableValue('test', new Date(updatedAt)),
+			status: observableValue('test', status),
 			icon: Codicon.comment,
 		});
 	}
 
 	const localCurrent = session('agent-host-copilotcli:/local-current', 'Local Current', 3);
-	const remoteCurrent = session(`${remoteScheme}:/remote-current`, 'Remote Current', 3);
+	const inFlight = session('agent-host-copilotcli:/in-flight', 'Sending', 8, SessionStatus.InProgress);
+	const sessions = [
+		session('agent-host-copilotcli:/older', 'Local Older', 1),
+		localCurrent,
+		session('copilotcli:/newest', 'Local Newest', 4),
+		// No Copilot CLI event log.
+		session('agent-host-claude:/claude', 'Local Claude', 5),
+		// Not sent yet, or still sending its first message: no event log yet.
+		session('agent-host-copilotcli:/draft', '', 7, SessionStatus.Untitled),
+		inFlight,
+		session(`${remoteAgentHostSessionTypeId(remoteAuthority, 'copilotcli')}:/remote`, 'Remote Copilot', 2),
+	];
 	const picker = new SessionReferenceContextPickerPick(
 		upcastPartial<ISessionsManagementService>({
-			getSessions: () => [
-				session('agent-host-copilotcli:/older', 'Local Older', 1),
-				localCurrent,
-				session('copilotcli:/newest', 'Local Newest', 4),
-				session('agent-host-claude:/unsupported', 'Unsupported', 5),
-				session('remote-disconnected-copilotcli:/disconnected', 'Disconnected', 6),
-				remoteCurrent,
-				session(`${remoteScheme}:/remote-other`, 'Remote Other', 2),
-			],
+			getSessions: () => sessions,
+			getInFlightNewSessionRequests: () => [inFlight],
+			// A peer chat's resource is its owning session's resource with a chat id fragment.
+			getSessionForChatResource: resource => {
+				const owner = sessions.find(candidate => isEqual(candidate.resource, resource.with({ fragment: '' })));
+				return owner && { session: owner, chat: upcastPartial<IChat>({ resource }) };
+			},
 		}),
 		upcastPartial<ICopilotHomeService>({ home: URI.file('/copilot') }),
 		upcastPartial<IRemoteAgentHostService>({
@@ -56,27 +67,30 @@ suite('SessionReferenceContextPicker', () => {
 		}),
 	);
 
-	async function getPicks(current: ISession) {
+	async function getPicks(chatResource: URI) {
 		const widget = upcastPartial<IChatWidget>({
 			location: ChatAgentLocation.Chat,
-			viewModel: { sessionResource: current.resource } as IChatWidget['viewModel'],
+			viewModel: { sessionResource: chatResource } as IChatWidget['viewModel'],
 		});
 		const picks = (await picker.asPicker(widget).picks) as unknown[];
 		return picks.filter(isChatContextPickerPickItem);
 	}
 
-	test('lists attachable sessions on the current session\'s host, newest first, without the current session', async () => {
-		const localPicks = await getPicks(localCurrent);
-		const remotePicks = await getPicks(remoteCurrent);
-		const attachment = await localPicks[0].asAttachment();
+	test('lists the sessions on the chat\'s host that have an event log, newest first, without the current session', async () => {
+		const localPicks = await getPicks(localCurrent.resource);
+		const label = async (chatResource: URI) => (await getPicks(chatResource)).map(pick => pick.label);
 
 		assert.deepStrictEqual({
-			local: localPicks.map(pick => pick.label),
-			remote: remotePicks.map(pick => pick.label),
-			attachment: JSON.parse(JSON.stringify(attachment)),
+			localChat: localPicks.map(pick => pick.label),
+			peerChat: await label(localCurrent.resource.with({ fragment: 'peer-chat' })),
+			remoteClaudeChat: await label(URI.parse(`${remoteAgentHostSessionTypeId(remoteAuthority, 'claude')}:/claude`)),
+			disconnectedHostChat: await label(URI.parse(`${remoteAgentHostSessionTypeId('disconnected', 'copilotcli')}:/session`)),
+			attachment: JSON.parse(JSON.stringify(await localPicks[0].asAttachment())),
 		}, {
-			local: ['Local Newest', 'Local Older'],
-			remote: ['Remote Other'],
+			localChat: ['Local Newest', 'Local Older'],
+			peerChat: ['Local Newest', 'Local Older'],
+			remoteClaudeChat: ['Remote Copilot'],
+			disconnectedHostChat: [],
 			attachment: {
 				kind: 'sessionReference',
 				id: 'copilotcli:/newest',

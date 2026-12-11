@@ -20,7 +20,9 @@ import { ILanguageFeaturesService } from '../../../../../../editor/common/servic
 import { IChatWidget } from '../../../../chat/browser/chat.js';
 import { IDynamicVariable } from '../../../../chat/common/attachments/chatVariables.js';
 import { ChatRequestDynamicVariablePart } from '../../../../chat/common/requestParser/chatParserTypes.js';
-import { ISession } from '../../../../../services/sessions/common/session.js';
+import { IRemoteAgentHostService } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { ICopilotHomeService } from '../../../../../services/environment/common/copilotHomeService.js';
+import { ISession, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
 import { addSessionReference, IAddSessionReferenceArgs, SessionReferenceCompletions } from '../../../browser/chat/sessionReferenceCompletions.js';
 
@@ -30,7 +32,7 @@ suite('SessionReferenceCompletions', () => {
 	const inputUri = URI.parse('vscode-chat-input:/composer');
 
 	function session(resource: string, title: string, updated: number): ISession {
-		return upcastPartial<ISession>({ resource: URI.parse(resource), title: constObservable(title), updatedAt: constObservable(new Date(updated)) });
+		return upcastPartial<ISession>({ resource: URI.parse(resource), title: constObservable(title), updatedAt: constObservable(new Date(updated)), status: constObservable(SessionStatus.Completed) });
 	}
 
 	const current = session('agent-host-copilotcli:/current', 'Current', 3);
@@ -60,8 +62,15 @@ suite('SessionReferenceCompletions', () => {
 				},
 			}),
 		});
-		const sessionsManagementService = upcastPartial<ISessionsManagementService>({ getSessions: () => sessions });
-		store.add(new SessionReferenceCompletions(widget, getSession, languageFeaturesService, sessionsManagementService));
+		const sessionsManagementService = upcastPartial<ISessionsManagementService>({ getSessions: () => sessions, getInFlightNewSessionRequests: () => [] });
+		store.add(new SessionReferenceCompletions(
+			widget,
+			getSession,
+			languageFeaturesService,
+			sessionsManagementService,
+			upcastPartial<ICopilotHomeService>({ home: URI.file('/copilot') }),
+			upcastPartial<IRemoteAgentHostService>({ connections: [] }),
+		));
 		const complete = (text: string, model = inputModel) => {
 			line = text;
 			return provider?.provideCompletionItems(model, new Position(1, text.length + 1), { triggerKind: CompletionTriggerKind.Invoke }, CancellationToken.None) as CompletionList | null | undefined;

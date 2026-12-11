@@ -7,14 +7,13 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { localize } from '../../../../nls.js';
-import { agentHostAuthority } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { IRemoteAgentHostService } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
 import { IChatContextPicker, IChatContextPickerItem, IChatContextPickerPickItem, IChatContextPickService } from '../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
 import { IChatWidget } from '../../../../workbench/contrib/chat/browser/chat.js';
-import { buildHostLocalEventsPath, parseRemoteAuthorityFromScheme } from '../../../../workbench/contrib/chat/browser/copilotCliEventsUri.js';
 import { ChatAgentLocation } from '../../../../workbench/contrib/chat/common/constants.js';
+import { getReferenceableSessions } from '../../../../workbench/contrib/sessions/browser/chat/referenceableSessions.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ICopilotHomeService } from '../../../../workbench/services/environment/common/copilotHomeService.js';
 import { ISession } from '../../../../workbench/services/sessions/common/session.js';
@@ -44,29 +43,17 @@ export class SessionReferenceContextPickerPick implements IChatContextPickerItem
 	}
 
 	asPicker(widget: IChatWidget): IChatContextPicker {
-		const currentSession = widget.viewModel?.sessionResource;
-		// The agent can only read event logs on the host it runs on (undefined means local).
-		const currentHost = currentSession && parseRemoteAuthorityFromScheme(currentSession.scheme);
-		const picks = this._sessionsManagementService.getSessions()
-			.filter(session => !isEqual(session.resource, currentSession)
-				&& parseRemoteAuthorityFromScheme(session.resource.scheme) === currentHost
-				&& this._hasReadableEventLog(session))
-			.sort((a, b) => b.updatedAt.get().getTime() - a.updatedAt.get().getTime())
+		const chatResource = widget.viewModel?.sessionResource;
+		// A peer chat's resource names the chat; the catalog lists the session that owns it.
+		const currentSession = chatResource && (this._sessionsManagementService.getSessionForChatResource(chatResource)?.session.resource ?? chatResource);
+		const picks = getReferenceableSessions(currentSession, this._sessionsManagementService, this._copilotHomeService, this._remoteAgentHostService)
+			.filter(session => !isEqual(session.resource, currentSession))
 			.map(session => this._toPick(session));
 
 		return {
 			placeholder: localize('chatContext.sessions.placeholder', 'Select a session'),
 			picks: Promise.resolve(picks),
 		};
-	}
-
-	/** A session can only be attached when the agent can read its Copilot CLI event log. */
-	private _hasReadableEventLog(session: ISession): boolean {
-		return !!buildHostLocalEventsPath(
-			session.resource,
-			this._copilotHomeService.home,
-			authority => this._remoteAgentHostService.connections.find(connection => agentHostAuthority(connection.address) === authority),
-		);
 	}
 
 	private _toPick(session: ISession): IChatContextPickerPickItem {
