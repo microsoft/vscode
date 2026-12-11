@@ -157,9 +157,9 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 					this._dropdown.hide();
 					return;
 				}
-				// The sharing switch keeps the menu open, so it follows the state its choice leads to, e.g. when sign-in is canceled.
+				// The open menu follows the state a choice leads to, e.g. when sign-in is canceled or an active Dev Tunnel finishes loading.
 				const method = getShownMethod();
-				if (this._sharing.usesSharingSwitch() && method !== shownMethod) {
+				if (method !== shownMethod) {
 					shownMethod = method;
 					this._onDidChangeConnectionMethods.fire();
 				}
