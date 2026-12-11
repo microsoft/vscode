@@ -29,7 +29,7 @@ import type { IAgentHostAuthenticationScope, IAgentHostCredentialSource } from '
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 import type { AgentHostClientConnectionKind, IAgentHostClientTelemetryContext, IAgentHostSessionSubscribeTelemetryContext } from './agentHostTelemetry.js';
 import type { IAgentHostTcpConnection } from './agentHostTcpConnection.js';
-import type { IAgentHostCustomChannelProvider, IAgentHostCustomChannelSubscription } from './agentHostCustomChannel.js';
+import type { IAgentHostConnectionChannelProvider, IAgentHostConnectionChannelSubscription } from './agentHostConnectionChannel.js';
 import type { IAgentHostFirstResponseDiagnostic } from './otel/agentHostTiming.js';
 import type { IChatUserInteractionTiming } from '../../otel/common/chatUserInteraction.js';
 import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.js';
@@ -1211,8 +1211,8 @@ export interface IAgentService {
 	removeSessionArtifact?(session: URI, artifactId: string): Promise<ISessionArtifact | undefined>;
 	/** Stops a chat's background work entry. Resolves false when it had already finished or is not tracked. */
 	stopBackgroundWork?(chat: URI, id: string): Promise<boolean>;
-	/** Serves custom channels, by scheme, over `subscribe`, `dispatchAction` and `unsubscribe`. */
-	readonly customChannels?: ReadonlyMap<string, IAgentHostCustomChannelProvider>;
+	/** Serves connection channels, by scheme, over `subscribe`, `dispatchAction` and `unsubscribe`: each one to a single client connection, outside the replicated state. */
+	readonly connectionChannels?: ReadonlyMap<string, IAgentHostConnectionChannelProvider>;
 	/**
 	 * Removes the multi-root workspace record (`_meta.multiRoot`) from every session, loaded or stored, whose record is
 	 * one of `workspaceFiles` (host URI space), persists that and publishes it to every client. The sessions keep their
@@ -1596,11 +1596,14 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	readonly onDidReceiveOtlpLogs?: Event<OtlpExportLogsParams>;
 	subscribeStateless?(resource: URI): Promise<void>;
 	unsubscribe?(resource: URI): void;
-	/** Subscribes to a channel the host serves with a scheme of its own, listed in `InitializeResult._meta['vscode.customChannels']`. */
-	subscribeCustomChannel?(channel: string): IAgentHostCustomChannelSubscription;
+	/**
+	 * Subscribes to a connection channel: one the host serves to this connection alone, such as an `ahp-search:`
+	 * channel, or an implementation-defined `x-` scheme listed in `InitializeResult._meta['vscode.customChannels']`.
+	 */
+	subscribeConnectionChannel?(channel: string): IAgentHostConnectionChannelSubscription;
 	/**
 	 * Starts a search on the host's `channel` (an `ahp-search:` URI), which the caller then serves through
-	 * {@link subscribeCustomChannel}. Only call it when `InitializeResult.search` lists the query's target kinds.
+	 * {@link subscribeConnectionChannel}. Only call it when `InitializeResult.search` lists the query's target kinds.
 	 */
 	createSearch?(params: CreateSearchParams): Promise<CreateSearchResult>;
 

@@ -6190,6 +6190,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		const search = new AgentHostSessionSearch(connection);
 		const results = derived(reader => {
+			// Results can arrive before the sessions they name are listed.
+			this._backendSessionsChanged.read(reader);
 			const matches: ISessionSearchResult[] = [];
 			for (const result of search.state.read(reader)?.results ?? []) {
 				if (result.kind !== SearchResultKind.Session) {

@@ -13,7 +13,7 @@ import { Disposable, IDisposable } from '../../../base/common/lifecycle.js';
 import { dirname } from '../../../base/common/path.js';
 import { ILogService } from '../../log/common/log.js';
 import type { IAgentSessionMetadata } from '../common/agent.js';
-import type { IAgentHostCustomChannel, IAgentHostCustomChannelAction, IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
+import type { IAgentHostConnectionChannel, IAgentHostConnectionChannelAction, IAgentHostConnectionChannelProvider } from '../common/agentHostConnectionChannel.js';
 import type { SearchAction } from '../common/state/protocol/action-origin.generated.js';
 import { ActionType } from '../common/state/protocol/actions.js';
 import type { CreateSearchParams } from '../common/state/protocol/channels-search/commands.js';
@@ -49,14 +49,14 @@ const MATCH_END = '\uE001';
  * Serves `ahp-search:` channels that search the host's sessions: their titles in memory, and the user's messages
  * through a full-text index kept in a cache database.
  */
-export class AgentHostSessionSearch extends Disposable implements IAgentHostCustomChannelProvider {
+export class AgentHostSessionSearch extends Disposable implements IAgentHostConnectionChannelProvider {
 
 	private readonly _searches = new Map<string, { readonly clientId: string; readonly search: SessionSearchChannel; opened: boolean; readonly expiry: IDisposable }>();
 	private readonly _index: SessionMessageIndex;
 
 	constructor(
 		private readonly _source: ISessionSearchSource,
-		databasePath: () => string,
+		databasePath: string,
 		private readonly _logService: ILogService,
 	) {
 		super();
@@ -93,7 +93,7 @@ export class AgentHostSessionSearch extends Disposable implements IAgentHostCust
 		this._searches.set(channel, { clientId, search, opened: false, expiry });
 	}
 
-	open(channel: string, clientId: string): IAgentHostCustomChannel {
+	open(channel: string, clientId: string): IAgentHostConnectionChannel {
 		const entry = this._searches.get(channel);
 		// A search opens once, for the client that created it: closing the channel releases it.
 		if (!entry || entry.opened || entry.clientId !== clientId) {
@@ -121,9 +121,9 @@ export class AgentHostSessionSearch extends Disposable implements IAgentHostCust
 }
 
 /** One search: its state, and the query it runs. */
-class SessionSearchChannel extends Disposable implements IAgentHostCustomChannel {
+class SessionSearchChannel extends Disposable implements IAgentHostConnectionChannel {
 
-	private readonly _onDidAction = this._register(new Emitter<IAgentHostCustomChannelAction>());
+	private readonly _onDidAction = this._register(new Emitter<IAgentHostConnectionChannelAction>());
 	readonly onDidAction = this._onDidAction.event;
 
 	private _state: SearchState;
@@ -153,11 +153,11 @@ class SessionSearchChannel extends Disposable implements IAgentHostCustomChannel
 		this._restart();
 	}
 
-	dispatch(action: IAgentHostCustomChannelAction): void {
+	dispatch(action: IAgentHostConnectionChannelAction): void {
 		if (action.type !== ActionType.SearchQueryChanged) {
 			return;
 		}
-		// The client applied the action itself: the host does not echo it on a custom channel.
+		// The client applied the action itself: the host does not echo it on a connection channel.
 		const invalid = validateQuery(action.query);
 		if (invalid) {
 			this._run?.dispose(true);
@@ -225,7 +225,7 @@ class SessionSearchChannel extends Disposable implements IAgentHostCustomChannel
 
 	private _emit(action: SearchAction): void {
 		this._state = searchReducer(this._state, action);
-		this._onDidAction.fire(action as unknown as IAgentHostCustomChannelAction);
+		this._onDidAction.fire(action as unknown as IAgentHostConnectionChannelAction);
 	}
 }
 
@@ -306,6 +306,13 @@ function validateQuery(query: unknown): string | undefined {
 	if (query.maxResults !== undefined && (!Number.isInteger(query.maxResults) || (query.maxResults as number) < 1)) {
 		return 'maxResults is a positive integer';
 	}
+	if (query.matchCase === true) {
+		return 'Sessions are not searched case-sensitively';
+	}
+	// A fuzzy query may ignore these, as the protocol allows.
+	if (query.fuzzy !== true && (query.isRegex === true || query.wholeWord === true)) {
+		return 'Sessions are searched by word prefix, not by regular expression or whole word';
+	}
 	return undefined;
 }
 
@@ -321,7 +328,7 @@ class SessionMessageIndex extends Disposable {
 	private readonly _writes = new Sequencer();
 
 	constructor(
-		private readonly _path: () => string,
+		private readonly _path: string,
 		private readonly _source: ISessionSearchSource,
 		private readonly _logService: ILogService,
 	) {
@@ -361,7 +368,7 @@ class SessionMessageIndex extends Disposable {
 					messages = await this._source.getUserMessages(session, token);
 				} catch (error) {
 					// Not recorded, so the next search tries again.
-					this._logService.warn(`[SessionSearch] Failed to read the messages of ${session.session.toString()}`, error);
+					this._logService.trace(`[SessionSearch] Failed to read the messages of ${session.session.toString()}`, error);
 					continue;
 				}
 				const text = (messages ?? []).join('\n').replace(/[\uE000\uE001]/g, '').slice(0, MAX_INDEXED_TEXT);
@@ -400,7 +407,7 @@ class SessionMessageIndex extends Disposable {
 		}
 		try {
 			const rows = await all(database, `SELECT indexed.session AS session, bm25(messages) AS rank, snippet(messages, 0, ?, ?, ?, 12) AS snippet
-				FROM messages JOIN indexed ON indexed.rowid = messages.rowid WHERE messages MATCH ? ORDER BY rank LIMIT ?`, [MATCH_START, MATCH_END, '\u2026', match, limit]);
+				FROM messages JOIN indexed ON indexed.rowid = messages.rowid WHERE messages MATCH ? ORDER BY rank, indexed.modified DESC LIMIT ?`, [MATCH_START, MATCH_END, '\u2026', match, limit]);
 			return rows.map(row => ({ session: row.session as string, score: -(row.rank as number), match: parseSnippet(row.snippet as string) }));
 		} catch (error) {
 			this._logService.warn('[SessionSearch] Failed to search session messages', error);
@@ -412,7 +419,7 @@ class SessionMessageIndex extends Disposable {
 		return this._database ??= this._openDatabase().catch(async error => {
 			// A cache: when it can't be read, start over.
 			this._logService.warn('[SessionSearch] Failed to open the search index, recreating it', error);
-			await fs.promises.rm(this._path(), { force: true });
+			await fs.promises.rm(this._path, { force: true });
 			return this._openDatabase();
 		}).catch(error => {
 			this._logService.error('[SessionSearch] Search index unavailable, searching titles only', error);
@@ -421,7 +428,7 @@ class SessionMessageIndex extends Disposable {
 	}
 
 	private async _openDatabase(): Promise<Database> {
-		const path = this._path();
+		const path = this._path;
 		if (path !== ':memory:') {
 			await fs.promises.mkdir(dirname(path), { recursive: true });
 		}

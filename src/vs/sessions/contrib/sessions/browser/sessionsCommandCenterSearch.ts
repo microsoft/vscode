@@ -3,18 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { addStandardDisposableListener, EventType } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, addStandardDisposableListener, EventType, isActiveElement } from '../../../../base/browser/dom.js';
 import { status } from '../../../../base/browser/ui/aria/aria.js';
-import { InputBox } from '../../../../base/browser/ui/inputbox/inputBox.js';
-import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, observableValue } from '../../../../base/common/observable.js';
+import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { autorun, IObservable, observableValue } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
-import { defaultInputBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
-import { ISessionSearchResult, ISessionsProviderSearch } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
-
-const SEARCH_DEBOUNCE_DELAY = 100;
+import { SessionSearchModel } from '../../../../workbench/contrib/sessions/common/sessionSearch.js';
 
 export interface ICommandCenterSessionSearchOptions {
 	/** Moves focus from the search input to the sessions shown below it. */
@@ -23,81 +18,103 @@ export interface ICommandCenterSessionSearchOptions {
 	readonly openFirstResult: () => void;
 }
 
+/** Whether `event` types a character, which starts a search in a list that offers one. */
+export function isTypeToSearchKey(event: KeyboardEvent): boolean {
+	return !event.isComposing && event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey;
+}
+
 /**
- * The search input of the command-center sessions dropdown, which searches the given provider searches, owned by it,
- * and merges the sessions they find.
+ * The search field of the command-center sessions dropdown. Opened by typing in the dropdown or by its Search action, it
+ * takes the place of the dropdown's title, as the model picker's search takes the place of its tabs, and closes again
+ * when the user clears it or presses Escape.
  */
 export class CommandCenterSessionSearch extends Disposable {
 
-	private readonly _input: InputBox;
-	private readonly _query = observableValue(this, '');
-	/** Whether the searches have not received the latest query yet. */
-	private readonly _debouncing = observableValue(this, false);
-	private readonly _updateSearches = this._register(new RunOnceScheduler(() => {
-		this._searches.forEach(search => search.setQuery(this._query.get()));
-		this._debouncing.set(false, undefined);
-	}, SEARCH_DEBOUNCE_DELAY));
+	private readonly _input: HTMLInputElement;
+	private readonly _isOpen = observableValue(this, false);
+	/** Whether the field shows in place of the title. */
+	readonly isOpen: IObservable<boolean> = this._isOpen;
 	private _announcedCount: number | undefined;
 
-	/** The matching sessions, best first, or `undefined` while the query is empty. */
-	readonly results: IObservable<readonly ISessionSearchResult[] | undefined>;
-	/** Whether every search found all results of the current query. */
-	readonly complete: IObservable<boolean>;
-
 	constructor(
-		inputContainer: HTMLElement,
-		private readonly _searches: readonly ISessionsProviderSearch[],
-		options: ICommandCenterSessionSearchOptions,
+		private readonly _title: HTMLElement,
+		private readonly _model: SessionSearchModel,
+		private readonly _options: ICommandCenterSessionSearchOptions,
 	) {
 		super();
-		_searches.forEach(search => this._register(search));
 
-		this._input = this._register(new InputBox(inputContainer, undefined, {
+		this._input = $('input.agent-sessions-command-center-search-input', {
+			type: 'text',
 			placeholder: localize('searchSessionsPlaceholder', "Search sessions"),
-			ariaLabel: localize('searchSessionsAriaLabel', "Search sessions by title or message"),
-			inputBoxStyles: defaultInputBoxStyles,
-		}));
-		this._register(this._input.onDidChange(value => {
-			this._query.set(value.trim(), undefined);
-			this._debouncing.set(true, undefined);
-			this._announcedCount = undefined;
-			this._updateSearches.schedule();
-		}));
-		this._register(addStandardDisposableListener(this._input.inputElement, EventType.KEY_DOWN, event => {
-			if (event.keyCode === KeyCode.DownArrow) {
-				event.preventDefault();
-				event.stopPropagation();
-				options.focusSessions();
-			} else if (event.keyCode === KeyCode.Enter && this.isSearching) {
-				event.preventDefault();
-				options.openFirstResult();
-			}
-		}));
-
-		this.results = derived(reader => {
-			if (!this._query.read(reader)) {
-				return undefined;
-			}
-			const seen = new Set<string>();
-			return _searches
-				.flatMap(search => search.results.read(reader))
-				.sort((a, b) => b.score - a.score)
-				.filter(result => !seen.has(result.session.sessionId) && !!seen.add(result.session.sessionId));
+			'aria-label': localize('searchSessionsAriaLabel', "Search sessions by title or message"),
 		});
-		this.complete = derived(reader => !this._debouncing.read(reader) && _searches.every(search => search.complete.read(reader)));
+		this._input.hidden = true;
+		_title.after(this._input);
+		this._register(toDisposable(() => this._input.remove()));
+
+		this._register(addDisposableListener(this._input, EventType.INPUT, () => {
+			this._announcedCount = undefined;
+			if (this._input.value) {
+				this._model.setQuery(this._input.value);
+			} else {
+				this.close();
+			}
+		}));
+		this._register(addStandardDisposableListener(this._input, EventType.KEY_DOWN, event => {
+			if (event.keyCode === KeyCode.DownArrow) {
+				_options.focusSessions();
+			} else if (event.keyCode === KeyCode.Enter) {
+				_options.openFirstResult();
+			} else if (event.keyCode === KeyCode.Escape && this._input.value) {
+				// An empty field leaves Escape to close the dropdown.
+				this.close();
+			} else {
+				return;
+			}
+			event.preventDefault();
+			event.stopPropagation();
+		}));
 
 		this._register(autorun(reader => {
-			const results = this.results.read(reader);
-			if (results && this.complete.read(reader) && results.length !== this._announcedCount) {
+			const results = _model.results.read(reader);
+			if (results && _model.complete.read(reader) && results.length !== this._announcedCount) {
 				this._announcedCount = results.length;
 				status(results.length === 1 ? localize('oneMatchingSession', "1 matching session") : localize('matchingSessions', "{0} matching sessions", results.length));
 			}
 		}));
 	}
 
-	/** Whether the query is not empty, so matching sessions replace the sessions shown without one. */
-	get isSearching(): boolean {
-		return !!this._query.get();
+	/** Shows the field in place of the title, seeded with `text`, and focuses it. */
+	open(text = ''): void {
+		this._title.hidden = true;
+		this._input.hidden = false;
+		this._input.value = text;
+		this._announcedCount = undefined;
+		this._model.setQuery(text);
+		this._isOpen.set(true, undefined);
+		this._input.focus();
+	}
+
+	/** Clears the search and shows the title again, moving focus to the sessions when the field had it. */
+	close(): void {
+		const hadFocus = isActiveElement(this._input);
+		this._input.value = '';
+		this._model.setQuery('');
+		this._isOpen.set(false, undefined);
+		// Move focus before hiding the field, so that focus never leaves the dropdown.
+		if (hadFocus) {
+			this._options.focusSessions();
+		}
+		this._input.hidden = true;
+		this._title.hidden = false;
+	}
+
+	toggle(): void {
+		if (this._isOpen.get()) {
+			this.close();
+		} else {
+			this.open();
+		}
 	}
 
 	focus(): void {

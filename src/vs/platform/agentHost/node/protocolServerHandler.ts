@@ -133,8 +133,8 @@ import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsServ
 import { AgentHostStateManager } from './agentHostStateManager.js';
 import { AgentHostWorktreeDiskUsageCapabilityMetaKey } from '../common/meta/agentHostWorktreeDiskUsageMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
-import { type IAgentHostCustomChannel, type IAgentHostCustomChannelAction, type IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
-import { AgentHostCustomChannelsMetaKey } from '../common/meta/agentHostCustomChannelsMeta.js';
+import { type IAgentHostConnectionChannel, type IAgentHostConnectionChannelAction, type IAgentHostConnectionChannelProvider } from '../common/agentHostConnectionChannel.js';
+import { AgentHostConnectionChannelsMetaKey } from '../common/meta/agentHostConnectionChannelsMeta.js';
 import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
 import { parseMcpServerLogsChannel } from '../common/otlp/mcpServerLogsChannel.js';
 import {
@@ -545,10 +545,10 @@ interface IConnectedClient {
 	 */
 	readonly subscriptions: Map<string, ChannelSubscription>;
 	expiredChatViews?: Map<string, ChatHistoryView>;
-	/** The custom channels this connection subscribed to, by channel URI. */
-	customChannels?: DisposableMap<string, { readonly channel: IAgentHostCustomChannel; dispose(): void }>;
-	/** The last action sequence number of each custom channel, which its next subscription continues. */
-	customChannelSeqs?: Map<string, number>;
+	/** The connection channels this connection subscribed to, by channel URI. */
+	connectionChannels?: DisposableMap<string, { readonly channel: IAgentHostConnectionChannel; dispose(): void }>;
+	/** The last action sequence number of each connection channel, which its next subscription continues. */
+	connectionChannelSeqs?: Map<string, number>;
 	readonly channels: AgentHostConnectionChannels;
 	readonly knownSessionSummaries: Set<string>;
 	readonly pendingAuthenticationSubscriptions: Set<string>;
@@ -1402,7 +1402,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 							&& transport.relayClientId === undefined && !transport.relayPassive
 							? { [agentHostRestartCapability]: true } : {}),
 						...this._getSharingMeta(transport),
-						...(this._agentService.customChannels?.size && !this._config.relayRoots ? { [AgentHostCustomChannelsMetaKey]: [...this._agentService.customChannels.keys()].filter(scheme => scheme.startsWith('x-')) } : {}),
+						...(this._agentService.connectionChannels?.size && !this._config.relayRoots ? { [AgentHostConnectionChannelsMetaKey]: [...this._agentService.connectionChannels.keys()].filter(scheme => scheme.startsWith('x-')) } : {}),
 						// Relay clients can't request an upgrade, see the request handler.
 						...(getAgentHostManagementSocketPath() && transport.relayClientId === undefined && !transport.relayPassive
 							? this._getUpgradeMeta() : {}),
@@ -1459,7 +1459,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 * remain subscribed even when their snapshot has not materialized yet.
 	 */
 	private _addInitialSubscription(client: IConnectedClient, channel: string): Snapshot | undefined | Promise<Snapshot | undefined> {
-		if (this._customChannelProvider(channel)) {
+		if (this._connectionChannelProvider(channel)) {
 			return undefined;
 		}
 		if (!this._isChannelVisible(client, channel)) {
@@ -1907,7 +1907,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const missing = [...new Set([
 			...params.subscriptions,
 			...(params.windows?.items.map(item => item.channel) ?? []),
-		].filter(channel => channel.startsWith('ahp-tcp:') || isAhpModelResponseChannel(channel) || this._customChannelProvider(channel)))];
+		].filter(channel => channel.startsWith('ahp-tcp:') || isAhpModelResponseChannel(channel) || this._connectionChannelProvider(channel)))];
 		const negotiatedWindows = new Map<string, ChannelFlowControl>();
 		for (const item of params.windows?.items ?? []) {
 			if (!params.subscriptions.includes(item.channel) || negotiatedWindows.has(item.channel) || views?.has(item.channel)) {
@@ -1926,7 +1926,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const pendingSubscriptions: { readonly pending: ChannelSubscription; readonly active: ChannelSubscription }[] = [];
 		const snapshots = await Promise.all(params.subscriptions.map(async sub => {
 			const key = sub.toString();
-			if (key.startsWith('ahp-tcp:') || isAhpModelResponseChannel(key) || this._customChannelProvider(key)) {
+			if (key.startsWith('ahp-tcp:') || isAhpModelResponseChannel(key) || this._connectionChannelProvider(key)) {
 				return undefined;
 			}
 			const classified = classifyChannel(key);
@@ -2342,7 +2342,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 
 	private _releaseClientSubscriptions(client: IConnectedClient, record: IActiveClientRecord, retainRoot = false): void {
 		client.channels.clear();
-		client.customChannels?.clearAndDisposeAll();
+		client.connectionChannels?.clearAndDisposeAll();
 		for (const sub of client.subscriptions.values()) {
 			if (retainRoot && sub.kind === ChannelKind.State && isAhpRootChannel(sub.uri)) {
 				continue;
@@ -2687,9 +2687,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			if (isAhpModelResponseChannel(params.channel)) {
 				return client.channels.modelResponses.subscribe(params);
 			}
-			const customChannelProvider = this._customChannelProvider(params.channel);
-			if (customChannelProvider) {
-				return this._subscribeCustomChannel(client, customChannelProvider, params.channel);
+			const connectionChannelProvider = this._connectionChannelProvider(params.channel);
+			if (connectionChannelProvider) {
+				return this._subscribeConnectionChannel(client, connectionChannelProvider, params.channel);
 			}
 			const classified = classifyChannel(params.channel);
 			if (!classified) {
@@ -3446,14 +3446,14 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 
 	private async _dispatchClientActionNow(client: IConnectedClient, params: DispatchActionParams, checkAuthorization: () => void, telemetryContext: IAgentHostClientTelemetryContext): Promise<void> {
 		checkAuthorization();
-		const customChannel = client.customChannels?.get(params.channel);
-		if (customChannel || this._customChannelProvider(params.channel)) {
-			if (!customChannel) {
+		const connectionChannel = client.connectionChannels?.get(params.channel);
+		if (connectionChannel || this._connectionChannelProvider(params.channel)) {
+			if (!connectionChannel) {
 				this._logService.warn(`[ProtocolServer] Dropping ${params.action.type} on ${params.channel}, which is not open`);
 			} else if (client.transport.relayAuthentication?.authenticated === false || client.transport.relayPassive) {
 				this._logService.warn(`[ProtocolServer] Ignoring ${params.action.type} on ${params.channel} from a read-only or unauthenticated relay client`);
 			} else {
-				customChannel.channel.dispatch(params.action as IAgentHostCustomChannelAction);
+				connectionChannel.channel.dispatch(params.action as IAgentHostConnectionChannelAction);
 			}
 			return;
 		}
@@ -5918,15 +5918,15 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 	}
 
-	private _customChannelProvider(channel: string): IAgentHostCustomChannelProvider | undefined {
-		return this._agentService.customChannels?.get(channel.slice(0, channel.indexOf(':')));
+	private _connectionChannelProvider(channel: string): IAgentHostConnectionChannelProvider | undefined {
+		return this._agentService.connectionChannels?.get(channel.slice(0, channel.indexOf(':')));
 	}
 
 	/**
-	 * Opens a custom channel for this connection only. It shows only what the client may see, as a subscription to
+	 * Opens a connection channel for this connection only. It shows only what the client may see, as a subscription to
 	 * the chat or session it shows would, and closes when the client unsubscribes, subscribes again or disconnects.
 	 */
-	private _subscribeCustomChannel(client: IConnectedClient, provider: IAgentHostCustomChannelProvider, channel: string): SubscribeResult {
+	private _subscribeConnectionChannel(client: IConnectedClient, provider: IAgentHostConnectionChannelProvider, channel: string): SubscribeResult {
 		const opened = provider.open(channel, client.clientId);
 		const visible = () => opened.resource === undefined || this._isChannelVisible(client, opened.resource);
 		if (!visible()) {
@@ -5935,7 +5935,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 		// The channel's actions have a sequence of their own, apart from the host's state. It continues across the
 		// connection's subscriptions, so an earlier subscription's action never applies after a later one's snapshot.
-		const seqs = client.customChannelSeqs ??= new Map();
+		const seqs = client.connectionChannelSeqs ??= new Map();
 		const listener = opened.onDidAction(action => {
 			if (visible()) {
 				const serverSeq = (seqs.get(channel) ?? 0) + 1;
@@ -5944,7 +5944,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 		});
 		// Replaces an earlier subscription to the channel, which a failed one leaves in place.
-		(client.customChannels ??= client.disposables.add(new DisposableMap())).set(channel, { channel: opened, dispose: () => dispose([listener, opened]) });
+		(client.connectionChannels ??= client.disposables.add(new DisposableMap())).set(channel, { channel: opened, dispose: () => dispose([listener, opened]) });
 		return { snapshot: { resource: channel, state: opened.state as IStateSnapshot['state'], fromSeq: seqs.get(channel) ?? 0 } };
 	}
 
@@ -5957,8 +5957,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private _removeSubscription(client: IConnectedClient, channel: string): void {
 		client.expiredChatViews?.delete(channel);
 		client.channels.remove(channel);
-		if (client.customChannels?.has(channel)) {
-			client.customChannels.deleteAndDispose(channel);
+		if (client.connectionChannels?.has(channel)) {
+			client.connectionChannels.deleteAndDispose(channel);
 			return;
 		}
 		const classified = classifyChannel(channel);

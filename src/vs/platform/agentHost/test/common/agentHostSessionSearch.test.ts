@@ -7,7 +7,7 @@ import assert from 'assert';
 import { Emitter } from '../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import type { IAgentHostCustomChannelAction, IAgentHostCustomChannelSubscription } from '../../common/agentHostCustomChannel.js';
+import type { IAgentHostConnectionChannelAction, IAgentHostConnectionChannelSubscription } from '../../common/agentHostConnectionChannel.js';
 import { AgentHostSessionSearch, IAgentHostSessionSearchConnection } from '../../common/agentHostSessionSearch.js';
 import type { CreateSearchParams } from '../../common/state/protocol/commands.js';
 import { ActionType } from '../../common/state/protocol/actions.js';
@@ -20,7 +20,7 @@ suite('AgentHostSessionSearch', () => {
 	class FakeConnection implements IAgentHostSessionSearchConnection {
 		readonly log: string[] = [];
 		readonly onDidSnapshot = disposables.add(new Emitter<unknown>());
-		readonly onDidAction = disposables.add(new Emitter<IAgentHostCustomChannelAction>());
+		readonly onDidAction = disposables.add(new Emitter<IAgentHostConnectionChannelAction>());
 		failCreate = false;
 
 		async createSearch(params: CreateSearchParams): Promise<{}> {
@@ -31,7 +31,7 @@ suite('AgentHostSessionSearch', () => {
 			return {};
 		}
 
-		subscribeCustomChannel(channel: string): IAgentHostCustomChannelSubscription {
+		subscribeConnectionChannel(channel: string): IAgentHostConnectionChannelSubscription {
 			this.log.push(`subscribe ${channel.startsWith('ahp-search:/')}`);
 			const store = new DisposableStore();
 			store.add(toDisposable(() => this.log.push('unsubscribe')));

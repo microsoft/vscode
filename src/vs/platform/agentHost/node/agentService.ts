@@ -107,7 +107,7 @@ import { AgentServiceNextActionPrediction, NextActionPredictionChannelProvider }
 import { NextActionPredictionChannelScheme } from '../common/agentHostNextActionPrediction.js';
 import { AgentHostSessionSearch, SearchChannelScheme } from './agentHostSessionSearch.js';
 import type { CreateSearchParams } from '../common/state/protocol/channels-search/commands.js';
-import type { IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
+import type { IAgentHostConnectionChannelProvider } from '../common/agentHostConnectionChannel.js';
 import { AgentHostAttachmentMigration } from './agentHostAttachmentMigration.js';
 import { IAgentHostChatInputService } from './agentHostChatInputService.js';
 import { AgentHostModelSourceRegistry } from './agentHostModelSourceRegistry.js';
@@ -1067,7 +1067,7 @@ export class AgentService extends Disposable implements IAgentService {
 	/** Protocol: fires for MCP server-originated notifications routed over `mcp://` channels. */
 	readonly onMcpNotification: IAgentService['onMcpNotification'];
 	readonly nextActionPrediction: AgentServiceNextActionPrediction;
-	readonly customChannels: ReadonlyMap<string, IAgentHostCustomChannelProvider>;
+	readonly connectionChannels: ReadonlyMap<string, IAgentHostConnectionChannelProvider>;
 	private readonly _sessionSearch: AgentHostSessionSearch;
 	/** Authoritative state manager for the sessions process protocol. */
 	private readonly _stateManager: AgentHostStateManager;
@@ -1360,15 +1360,19 @@ export class AgentService extends Disposable implements IAgentService {
 			listSessions: () => this.listSessions(),
 			getUserMessages: async (session, token) => {
 				const provider = this._providerService.getProviderForSession(session.session);
-				if (!provider?.getUserMessages) {
+				if (!provider) {
+					// Not recorded as indexed, so a later search reads the session once its provider is available.
+					throw new Error(`No registered provider for session ${session.session.toString()}`);
+				}
+				if (!provider.getUserMessages) {
 					return undefined;
 				}
-				const chat = this._chatOwnership.getDefaultChat(session.session.toString());
-				const providerData = chat ? (await this._orchestratorDatabase.getChatV2ProviderDetail(chat))?.providerData : undefined;
+				const chat = await this._readDefaultChat(session.session);
+				const providerData = (await this._orchestratorDatabase.getChatV2ProviderDetail(chat))?.providerData;
 				return provider.getUserMessages(session.session, providerData, token);
 			},
-		}, () => joinPath(this._environmentService.appSettingsHome, 'globalStorage', 'session-search.db').fsPath, this._logService));
-		this.customChannels = new Map<string, IAgentHostCustomChannelProvider>([
+		}, options.rootConfigResource ? joinPath(resourcesDirname(options.rootConfigResource), 'session-search.db').fsPath : ':memory:', this._logService));
+		this.connectionChannels = new Map<string, IAgentHostConnectionChannelProvider>([
 			[NextActionPredictionChannelScheme, new NextActionPredictionChannelProvider(this.nextActionPrediction)],
 			[SearchChannelScheme, this._sessionSearch],
 		]);

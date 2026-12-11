@@ -6,7 +6,7 @@
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { IObservable, observableValue } from '../../../base/common/observable.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import type { IAgentHostCustomChannelAction, IAgentHostCustomChannelSubscription } from './agentHostCustomChannel.js';
+import type { IAgentHostConnectionChannelAction, IAgentHostConnectionChannelSubscription } from './agentHostConnectionChannel.js';
 import type { IAgentConnection } from './agentService.js';
 import type { SearchAction } from './state/protocol/action-origin.generated.js';
 import { ActionType, type SearchQueryChangedAction } from './state/protocol/actions.js';
@@ -16,11 +16,11 @@ import { SearchLifecycleStatus, SearchTargetKind, type SearchQuery, type SearchS
 const searchActionTypes: ReadonlySet<string> = new Set([ActionType.SearchQueryChanged, ActionType.SearchResultsChanged, ActionType.SearchLifecycleChanged]);
 
 /** The parts of a connection that a session search uses. */
-export type IAgentHostSessionSearchConnection = Required<Pick<IAgentConnection, 'createSearch' | 'subscribeCustomChannel'>>;
+export type IAgentHostSessionSearchConnection = Required<Pick<IAgentConnection, 'createSearch' | 'subscribeConnectionChannel'>>;
 
 /** Whether `connection`'s host can search its sessions. */
 export function supportsAgentHostSessionSearch(connection: IAgentConnection | undefined): connection is IAgentConnection & IAgentHostSessionSearchConnection {
-	return !!connection?.createSearch && !!connection.subscribeCustomChannel
+	return !!connection?.createSearch && !!connection.subscribeConnectionChannel
 		&& !!connection.initializeResult?.get()?.search?.targets.includes(SearchTargetKind.Sessions);
 }
 
@@ -35,7 +35,7 @@ export class AgentHostSessionSearch extends Disposable {
 	readonly state: IObservable<SearchState | undefined> = this._state;
 
 	private readonly _channel = `ahp-search:/${generateUuid()}`;
-	private _subscription: IAgentHostCustomChannelSubscription | undefined;
+	private _subscription: IAgentHostConnectionChannelSubscription | undefined;
 	private _started = false;
 	private _text = '';
 
@@ -75,7 +75,7 @@ export class AgentHostSessionSearch extends Disposable {
 			return;
 		}
 		const action: SearchQueryChangedAction = { type: ActionType.SearchQueryChanged, query: this._query(this._text) };
-		this._subscription.dispatch(action as unknown as IAgentHostCustomChannelAction);
+		this._subscription.dispatch(action as unknown as IAgentHostConnectionChannelAction);
 		// The host does not echo the client's own actions on the channel.
 		this._state.set(searchReducer(state, action), undefined);
 	}
@@ -93,7 +93,7 @@ export class AgentHostSessionSearch extends Disposable {
 		if (this._store.isDisposed) {
 			return;
 		}
-		const subscription = this._subscription = this._register(this._connection.subscribeCustomChannel(this._channel));
+		const subscription = this._subscription = this._register(this._connection.subscribeConnectionChannel(this._channel));
 		this._register(subscription.onDidSnapshot(snapshot => {
 			this._state.set(snapshot as SearchState, undefined);
 			this._changeQuery();

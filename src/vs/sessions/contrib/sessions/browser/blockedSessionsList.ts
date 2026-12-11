@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/blockedSessionsList.css';
-import { $, addStandardDisposableListener, append, EventType } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, addStandardDisposableListener, append, EventType, isHTMLInputElement } from '../../../../base/browser/dom.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -26,10 +26,13 @@ import { AgentSessionApprovalModel } from '../../../../workbench/contrib/chat/br
 import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionSearchResult, ISessionsProviderSearch } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { isDefined } from '../../../../base/common/types.js';
-import { CommandCenterSessionSearch } from './sessionsCommandCenterSearch.js';
+import { SessionSearchModel } from '../../../../workbench/contrib/sessions/common/sessionSearch.js';
+import { CommandCenterSessionSearch, isTypeToSearchKey } from './sessionsCommandCenterSearch.js';
 
 export interface ICommandCenterSessionsHeaderActionContext {
 	readonly showAllSessions: () => void;
+	/** Shows or hides the search field in place of the title. */
+	readonly search?: () => void;
 	readonly close: () => void;
 }
 
@@ -81,7 +84,7 @@ interface ICommandCenterSessionsListOptions {
 	/** Width of the list, in pixels. Defaults to a fixed width when omitted. */
 	readonly width?: number;
 	readonly blocked: boolean;
-	/** Searches whose input and results show above the sessions; none hides the search input. */
+	/** Searches that typing in the list or its Search action starts; none leaves the list without search. */
 	readonly searches?: readonly ISessionsProviderSearch[];
 }
 
@@ -133,6 +136,7 @@ class CommandCenterSessionsList extends Disposable {
 
 	private readonly _rowsContainer: HTMLElement;
 	private readonly _list: SessionsFlatList;
+	private readonly _searchModel: SessionSearchModel | undefined;
 	private readonly _search: CommandCenterSessionSearch | undefined;
 	private _sessions: readonly ISession[] = [];
 	private _shownSessions: readonly ISession[] = [];
@@ -158,44 +162,56 @@ class CommandCenterSessionsList extends Disposable {
 		this._register(instantiationService.createInstance(MenuWorkbenchToolBar, headerActions, options.headerMenuId, {
 			hiddenItemStrategy: HiddenItemStrategy.NoHide,
 			menuOptions: {
-				arg: options.headerActionContext,
+				arg: {
+					...options.headerActionContext,
+					// Without a provider that can search, the full picker searches sessions by name.
+					search: () => this._search ? this._search.toggle() : options.headerActionContext.showAllSessions(),
+				} satisfies ICommandCenterSessionsHeaderActionContext,
 			},
 			toolbarOptions: { primaryGroup: () => true },
 			telemetrySource: options.blocked ? 'blockedSessionsList.header' : 'sessionsCommandCenterList.header',
 		}));
 
-		const searchInputContainer = options.searches?.length ? append(this.element, $('.agent-sessions-command-center-search')) : undefined;
 		this._rowsContainer = append(this.element, $('.agent-sessions-blocked-list-rows'));
 
 		this._list = this._register(instantiationService.createInstance(SessionsFlatList, this._rowsContainer, options.listOptions));
 
-		if (searchInputContainer && options.searches) {
-			const search = this._search = this._register(new CommandCenterSessionSearch(searchInputContainer, options.searches, {
+		if (options.searches?.length) {
+			const model = this._searchModel = this._register(new SessionSearchModel(options.searches));
+			const search = this._search = this._register(new CommandCenterSessionSearch(title, model, {
 				focusSessions: () => {
 					const first = this._shownSessions[0];
-					if (search.isSearching && first) {
+					if (search.isOpen.get() && first) {
 						this._list.focusSession(first);
 					} else {
 						this._list.focus();
 					}
 				},
 				openFirstResult: () => {
-					const first = this._shownSessions[0];
+					const first = model.results.get()?.[0];
 					if (first) {
-						options.listOptions.onSessionOpen(first.resource, false, false);
+						options.listOptions.onSessionOpen(first.session.resource, false, false);
 					}
 				},
 			}));
 			const emptyMessage = append(this.element, $('.agent-sessions-command-center-search-empty'));
 			emptyMessage.textContent = localize('noMatchingSessions', "No matching sessions");
 			this._register(autorun(reader => {
-				const results = search.results.read(reader);
-				emptyMessage.hidden = !results || results.length > 0 || !search.complete.read(reader);
+				const results = model.results.read(reader);
+				emptyMessage.hidden = !results || results.length > 0 || !model.complete.read(reader);
 				this._showSessions(results);
 				this._onDidChangeContentHeight.fire();
 			}));
+			// Typing in the dropdown searches, as typing in the model picker does.
+			this._register(addDisposableListener(this.element, EventType.KEY_DOWN, (event: KeyboardEvent) => {
+				if (isTypeToSearchKey(event) && !isHTMLInputElement(event.target)) {
+					event.preventDefault();
+					event.stopPropagation();
+					search.open(event.key);
+				}
+			}, true));
 			this._register(addStandardDisposableListener(this._rowsContainer, EventType.KEY_DOWN, event => {
-				if (event.keyCode === KeyCode.UpArrow && this._shownSessions.length && this._list.getFocusedSession() === this._shownSessions[0]) {
+				if (event.keyCode === KeyCode.UpArrow && search.isOpen.get() && this._shownSessions.length && this._list.getFocusedSession() === this._shownSessions[0]) {
 					event.preventDefault();
 					event.stopPropagation();
 					search.focus();
@@ -213,7 +229,7 @@ class CommandCenterSessionsList extends Disposable {
 	/** Replace the sessions shown in the list and resize to fit their content. */
 	setSessions(sessions: readonly ISession[]): void {
 		this._sessions = sessions;
-		this._showSessions(this._search?.results.get());
+		this._showSessions(this._searchModel?.results.get());
 	}
 
 	/** Shows the search results, best first, or the sessions given to {@link setSessions} without a query. */
@@ -225,9 +241,9 @@ class CommandCenterSessionsList extends Disposable {
 		this._layout();
 	}
 
-	/** Move keyboard focus into the search input, or into the list when there is none. */
+	/** Move keyboard focus into the open search field, or into the list. */
 	focus(): void {
-		if (this._search) {
+		if (this._search?.isOpen.get()) {
 			this._search.focus();
 		} else {
 			this._list.focus();
