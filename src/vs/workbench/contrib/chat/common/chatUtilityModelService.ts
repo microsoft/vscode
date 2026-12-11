@@ -43,10 +43,10 @@ export interface IChatUtilityModelService {
 	readonly _serviceBrand: undefined;
 
 	/**
-	 * The model for small, fast utility requests, or `undefined` when none is available. With
-	 * `chat.agentHost.utilityRequests.enabled`, that's the model the connected agent host recommends for utility
-	 * requests, unless the user chose a model of their own with `chat.utilitySmallModel` or
-	 * `chat.byokUtilityModelDefault`. Otherwise it's Copilot's `copilot-utility-small`, which applies those settings.
+	 * The model for small, fast utility requests, or `undefined` when none is available. That's the model the
+	 * connected agent host recommends for utility requests, unless the user chose a model of their own with
+	 * `chat.utilitySmallModel` or `chat.byokUtilityModelDefault`. Otherwise it's Copilot's `copilot-utility-small`,
+	 * which applies those settings.
 	 */
 	selectSmallModel(): Promise<ChatUtilityModel | undefined>;
 
@@ -104,13 +104,13 @@ export class ChatUtilityModelService extends Disposable implements IChatUtilityM
 	 * leaves those settings to it.
 	 */
 	private _getAgentHostSmallModel(): IAgentHostUtilityModel | undefined {
-		if (this._configurationService.getValue<boolean>(ChatConfiguration.AgentHostUtilityRequestsEnabled) !== true
+		if (!this._agentHostService.createModelResponse
 			|| this._configurationService.getValue<string>(ChatConfiguration.UtilitySmallModel)
 			|| (this._configurationService.getValue<string>(ChatConfiguration.BYOKUtilityModelDefault) ?? BYOKUtilityModelDefault.Copilot) !== BYOKUtilityModelDefault.Copilot) {
 			return undefined;
 		}
 		const rootState = this._agentHostService.rootState.value;
-		return this._agentHostService.createModelResponse && !(rootState instanceof Error) ? findAgentHostUtilityModel(rootState) : undefined;
+		return rootState instanceof Error ? undefined : findAgentHostUtilityModel(rootState);
 	}
 
 	sendRequest(request: IChatUtilityModelRequest, token: CancellationToken): Promise<string | undefined> {

@@ -202,30 +202,30 @@ suite('ChatUtilityModelService', () => {
 	const recommended: SessionModelInfo = { id: 'small-utility', provider: 'copilotcli', name: 'Small Utility', supportsVision: false, _meta: withModelResponsesCapabilityMeta(undefined) };
 
 	test('selects the agent host\'s recommended utility model, unless the user chose a model of their own', async () => {
-		const enabled = { [ChatConfiguration.AgentHostUtilityRequestsEnabled]: true };
-		const select = (settings: Record<string, unknown>, models: SessionModelInfo[] = [recommended], utilityModel: unknown = { id: 'small-utility' }) =>
+		const select = (settings: Record<string, unknown> = {}, models: SessionModelInfo[] = [recommended], utilityModel: unknown = { id: 'small-utility' }) =>
 			createService(new TestConfigurationService(settings), createHost(models, undefined, utilityModel)).selectSmallModel();
 		const selections = {
-			recommended: await select(enabled),
+			recommended: await select(),
 			// A host that doesn't publish `x-utilityModel`, or doesn't serve the model, recommends none.
-			unmarked: await select(enabled, [recommended], null),
+			unmarked: await select({}, [recommended], null),
 			// The recommendation's options go with each request; a malformed recommendation is no recommendation.
-			withConfig: await select(enabled, [recommended], { id: 'small-utility', config: { thinkingLevel: 'off' } }),
-			malformedId: await select(enabled, [recommended], { id: 7 }),
-			malformedConfig: await select(enabled, [recommended], { id: 'small-utility', config: { thinkingLevel: { level: 'off' } } }),
-			notServed: await select(enabled, [{ ...recommended, _meta: undefined }]),
-			policyDisabled: await select(enabled, [{ ...recommended, policyState: PolicyState.Disabled }]),
+			withConfig: await select({}, [recommended], { id: 'small-utility', config: { thinkingLevel: 'off' } }),
+			malformedId: await select({}, [recommended], { id: 7 }),
+			malformedConfig: await select({}, [recommended], { id: 'small-utility', config: { thinkingLevel: { level: 'off' } } }),
+			notServed: await select({}, [{ ...recommended, _meta: undefined }]),
+			policyDisabled: await select({}, [{ ...recommended, policyState: PolicyState.Disabled }]),
 			// Copilot's `copilot-utility-small` applies the user's own model choices.
-			override: await select({ ...enabled, [ChatConfiguration.UtilitySmallModel]: 'openai/my-model' }),
-			byokMainAgent: await select({ ...enabled, [ChatConfiguration.BYOKUtilityModelDefault]: BYOKUtilityModelDefault.MainAgent }),
-			byokNone: await select({ ...enabled, [ChatConfiguration.BYOKUtilityModelDefault]: BYOKUtilityModelDefault.None }),
-			byokCopilot: await select({ ...enabled, [ChatConfiguration.BYOKUtilityModelDefault]: BYOKUtilityModelDefault.Copilot }),
-			settingOff: await select({}),
+			override: await select({ [ChatConfiguration.UtilitySmallModel]: 'openai/my-model' }),
+			byokMainAgent: await select({ [ChatConfiguration.BYOKUtilityModelDefault]: BYOKUtilityModelDefault.MainAgent }),
+			byokNone: await select({ [ChatConfiguration.BYOKUtilityModelDefault]: BYOKUtilityModelDefault.None }),
+			byokCopilot: await select({ [ChatConfiguration.BYOKUtilityModelDefault]: BYOKUtilityModelDefault.Copilot }),
+			// A connection that can't run model responses, such as no agent host at all.
+			noAgentHost: await createService(new TestConfigurationService()).selectSmallModel(),
 		};
 		localModels = [];
 		const withoutCopilot = {
-			recommended: await select(enabled),
-			settingOff: await select({}),
+			recommended: await select(),
+			unmarked: await select({}, [recommended], null),
 		};
 		assert.deepStrictEqual({ selections, withoutCopilot }, {
 			selections: {
@@ -240,10 +240,10 @@ suite('ChatUtilityModelService', () => {
 				byokMainAgent: 'copilot/utility-small',
 				byokNone: 'copilot/utility-small',
 				byokCopilot: { provider: 'copilotcli', id: 'small-utility' },
-				settingOff: 'copilot/utility-small',
+				noAgentHost: 'copilot/utility-small',
 			},
 			// The host serves windows where Copilot's utility model isn't available.
-			withoutCopilot: { recommended: { provider: 'copilotcli', id: 'small-utility' }, settingOff: undefined },
+			withoutCopilot: { recommended: { provider: 'copilotcli', id: 'small-utility' }, unmarked: undefined },
 		});
 	});
 
