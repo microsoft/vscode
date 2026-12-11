@@ -3,8 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Event } from '../../../../../base/common/event.js';
+import { FileAccess } from '../../../../../base/common/network.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { constObservable } from '../../../../../base/common/observable.js';
+import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
+import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -15,35 +19,54 @@ import { IChatPetWidgetService } from '../../../../../workbench/contrib/chat/bro
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, waitForFixtureDomCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { configureChatPetFixtureFileRoot } from '../../../../test/browser/componentFixtures/chat/chatPetFixtureUtils.js';
-import { IUnwrappedHistoryService } from '../../browser/unwrappedHistory.js';
+import { IUnwrappedHistory, IUnwrappedHistoryService } from '../../browser/unwrappedHistory.js';
 import { UnwrappedView } from '../../browser/unwrappedView.js';
-import { aggregateUnwrapped, IUnwrappedTurn } from '../../common/unwrapped.js';
+import { renderUnwrappedStoryImage } from '../../browser/unwrappedStoryImage.js';
+import { unwrappedFinaleStats } from '../../browser/unwrappedStory.js';
+import { aggregateUnwrapped } from '../../common/unwrapped.js';
+import { createUnwrappedFixtureHistory, unwrappedFixtureAsOf, unwrappedFixtureYear } from './unwrappedFixtureData.js';
 
-const start = new Date(2026, 3, 10, 12).getTime();
-const asOf = new Date(2026, 11, 3, 12).getTime();
-const turns: readonly IUnwrappedTurn[] = Array.from({ length: 42 }, (_, index) => ({
-	id: String(index), session: `fixture-session-${index % 4}`, harness: index % 2 ? 'Copilot' : 'Claude',
-	startedAt: start + index * 3_600_000, endedAt: start + index * 3_600_000 + 900_000, duration: 900_000, completed: true,
-	model: { id: 'fixture', attribution: 'reported', displayName: 'Fixture model with a deliberately long historical display label' },
-	tokens: [{ model: 'fixture', inputTokens: 123_456, outputTokens: 12_345, cachedTokens: 100_000 }],
-	skills: ['Fixture test skill'], mcpServers: [{ name: 'Fixture MCP server' }],
-}));
+interface IRenderOptions {
+	/** The page to open on, frozen at its settled moment. Leave out to play the story from the gift. */
+	readonly page?: string;
+	readonly history?: IUnwrappedHistory;
+	/** History never finishes loading. */
+	readonly loading?: boolean;
+	readonly width?: number;
+	readonly height?: number;
+	/** Plays with motion, following the explorer's animation toggle. Page fixtures stay on their reduced-motion stills. */
+	readonly motion?: boolean;
+}
 
-async function renderUnwrapped(context: ComponentFixtureContext, options: { empty?: boolean; partial?: boolean; summary?: boolean; model?: boolean; narrow?: boolean; focus?: boolean; focusRestored?: boolean }): Promise<void> {
+const emptyHistory = (): IUnwrappedHistory => ({
+	snapshot: aggregateUnwrapped([], unwrappedFixtureYear, unwrappedFixtureAsOf),
+	github: undefined, blobby: { enabled: false, unlocked: 0, total: 12 }, sources: [], failedRecords: 0, unavailableSources: [],
+});
+
+async function renderUnwrapped(context: ComponentFixtureContext, options: IRenderOptions): Promise<void> {
 	const { container, disposableStore, theme } = context;
 	configureChatPetFixtureFileRoot(disposableStore);
-	container.style.width = options.narrow ? '340px' : '1000px';
-	container.classList.add('monaco-workbench');
-	const snapshot = aggregateUnwrapped(options.empty ? [] : options.partial ? turns.slice(0, 1).map(turn => ({ ...turn, tokens: undefined, endedAt: undefined, duration: undefined, skills: undefined, mcpServers: undefined })) : turns, 2026, asOf);
+	const width = options.width ?? 1040;
+	const height = options.height ?? 760;
+	container.style.width = `${width}px`;
+	container.style.height = `${height}px`;
+	container.classList.add('monaco-workbench', 'monaco-enable-motion');
+	const history = options.history ?? createUnwrappedFixtureHistory();
 	const services = createEditorServices(disposableStore, {
 		colorTheme: theme,
 		additionalServices: reg => {
+			if (options.motion) {
+				reg.defineInstance(IAccessibilityService, new class extends TestAccessibilityService {
+					override onDidChangeReducedMotion = Event.signal(context.onDidChangeEnableAnimations);
+					override isMotionReduced() { return container.classList.contains('disable-animations') || container.classList.contains('monaco-reduce-motion'); }
+				});
+			}
 			reg.defineInstance(IUnwrappedHistoryService, {
 				_serviceBrand: undefined,
-				read: async () => ({ snapshot, github: undefined, blobby: { enabled: false, unlocked: 3, total: 12 }, sources: ['Fixture local history'], failedRecords: options.partial ? 1 : 0, unavailableSources: ['Fixture unavailable harness'] }),
+				read: () => options.loading ? new Promise<IUnwrappedHistory>(() => { }) : Promise.resolve(history),
 			});
 			reg.defineInstance(IChatPetService, new class extends mock<IChatPetService>() {
-				override enabled = constObservable(false);
+				override enabled = constObservable(history.blobby.enabled);
 				override color = constObservable<ChatPetColor>('stable');
 				override toggle() { return true; }
 			});
@@ -63,52 +86,75 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: { empt
 	services.stub(IContextKeyService, contextKeyService);
 	const view = disposableStore.add(services.createInstance(UnwrappedView));
 	view.render(container);
-	await waitForFixtureDomCondition(container, () => !!container.querySelector('h2'), disposableStore);
-	const chapters = container.querySelectorAll<HTMLElement>('.unwrapped-chapters .monaco-button');
-	if (options.summary || options.model) {
-		const target = options.summary ? chapters.item(chapters.length - 1) : [...chapters].find(button => button.textContent === 'Model Rotation');
-		if (!target) {
-			throw new Error('Expected recap chapter is missing');
-		}
-		target.click();
+	view.layout(width, height);
+	if (options.loading) {
+		await waitForFixtureDomCondition(container, () => container.querySelector('.unwrapped-card')?.getAttribute('data-page') === 'loading', disposableStore);
+		return;
 	}
-	if (options.summary) {
-		if (!container.querySelector('.unwrapped-export')) {
-			throw new Error('Expected summary dashboard is missing');
-		}
-	}
-	if (options.focus) {
-		const target = chapters.item(0);
-		context.focus({ focus: () => target.focus() });
-	}
-	if (options.focusRestored) {
-		const blobby = [...chapters].find(button => button.textContent?.startsWith('Blobby'));
-		if (!blobby) {
-			throw new Error('Expected Blobby chapter is missing');
-		}
-		blobby.click();
-		const action = container.querySelector<HTMLElement>('.unwrapped-chapter-action .monaco-button');
-		const heading = container.querySelector<HTMLElement>('.unwrapped-story-title');
-		if (!action || !heading) {
-			throw new Error('Expected Blobby action and chapter heading are missing');
-		}
-		context.focus({ focus: () => action.focus() });
-		action.click();
-		if (container.ownerDocument.activeElement !== heading) {
-			throw new Error('Enabling Blobby did not restore focus to the chapter heading');
-		}
+	await waitForFixtureDomCondition(container, () => {
+		const page = container.querySelector('.unwrapped-card')?.getAttribute('data-page');
+		return !!page && page !== 'loading';
+	}, disposableStore);
+	if (options.page && !view.showPage(options.page)) {
+		throw new Error(`Expected story page ${options.page} is missing`);
 	}
 }
 
+/** The image people share from the last page, drawn exactly as it is copied or saved. */
+async function renderShareImage(context: ComponentFixtureContext): Promise<void> {
+	const { container, disposableStore, theme } = context;
+	container.classList.add('monaco-workbench');
+	createEditorServices(disposableStore, { colorTheme: theme });
+	configureChatPetFixtureFileRoot(disposableStore);
+	const history = createUnwrappedFixtureHistory();
+	const canvas = container.appendChild(container.ownerDocument.createElement('canvas'));
+	canvas.style.cssText = 'display: block; width: 360px;';
+	const color = (id: string, fallback: string) => theme.getColor(id)?.toString() ?? fallback;
+	const logo = container.ownerDocument.createElement('img');
+	logo.src = FileAccess.asBrowserUri('vs/workbench/contrib/unwrapped/browser/media/vscode-icon.svg').toString(true);
+	await logo.decode();
+	renderUnwrappedStoryImage(canvas, {
+		brand: 'VS Code Unwrapped',
+		eyebrow: `${unwrappedFixtureYear} Unwrapped`,
+		title: 'Happy coding!',
+		caption: 'You\'re The Marathoner.',
+		stats: unwrappedFinaleStats(history),
+		palette: {
+			accent: color('charts.blue', '#57a3f8'), fg: color('foreground', '#bfbfbf'), muted: color('descriptionForeground', '#8c8c8c'),
+			add: color('charts.green', '#86cf86'), remove: color('charts.red', '#ef8773'), gold: color('charts.yellow', '#e0b97f'),
+			blue: color('charts.blue', '#57a3f8'), purple: color('charts.purple', '#ad80d7'), green: color('charts.green', '#86cf86'),
+			orange: color('charts.orange', '#cd861a'), red: color('charts.red', '#ef8773'),
+		},
+		background: color('editor.background', '#121314'),
+		logo,
+	});
+}
+
 const highContrast = { additionalThemes: ['darkHighContrast', 'lightHighContrast'] } as const;
+const page = (id: string, extra: Partial<IRenderOptions> = {}) => defineComponentFixture({ render: context => renderUnwrapped(context, { page: id, ...extra }) });
 
 export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, {
-	Overview: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, {}) }),
-	PartialHistory: defineComponentFixture({ render: context => renderUnwrapped(context, { partial: true }) }),
-	Empty: defineComponentFixture({ render: context => renderUnwrapped(context, { empty: true }) }),
-	LongModelLabel: defineComponentFixture({ render: context => renderUnwrapped(context, { model: true }) }),
-	SummaryPreview: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { summary: true }) }),
-	Narrow: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { narrow: true }) }),
-	ChapterFocus: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { focus: true }) }),
-	FocusRestored: defineComponentFixture({ render: context => renderUnwrapped(context, { focusRestored: true }) }),
+	Story: defineComponentFixture({ ...highContrast, labels: { kind: 'animated' }, virtualTime: { enabled: false }, render: context => renderUnwrapped(context, { motion: true }) }),
+	Loading: defineComponentFixture({ render: context => renderUnwrapped(context, { loading: true }) }),
+	Gift: page('gift'),
+	Intro: page('intro'),
+	Year: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { page: 'year' }) }),
+	Tokens: page('tokens'),
+	Rhythm: page('rhythm'),
+	Longest: page('longest'),
+	Models: page('models'),
+	Toolkit: page('toolkit'),
+	Projects: page('projects'),
+	Editor: page('editor'),
+	Languages: page('languages'),
+	Commits: page('commits'),
+	Extensions: page('extensions'),
+	GitHub: page('github'),
+	Blobby: page('blobby'),
+	Verdict: page('verdict'),
+	Finale: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { page: 'finale' }) }),
+	EditorOnlyYear: page('editor', { history: createUnwrappedFixtureHistory({ withoutChat: true }) }),
+	Empty: defineComponentFixture({ render: context => renderUnwrapped(context, { history: emptyHistory() }) }),
+	Small: page('year', { width: 420, height: 560 }),
+	ShareImage: defineComponentFixture({ render: renderShareImage }),
 });

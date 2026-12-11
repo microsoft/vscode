@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { aggregateUnwrapped, IUnwrappedTurn } from '../../common/unwrapped.js';
+import { aggregateUnwrapped, dayOfYear, daysInYear, IUnwrappedTurn } from '../../common/unwrapped.js';
 
 suite('VS Code Unwrapped aggregation', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -35,6 +35,13 @@ suite('VS Code Unwrapped aggregation', () => {
 			turn('5', 'a', 5 * day, 10),
 		], 2026, asOf);
 		assert.deepStrictEqual({ streak: result.longestStreak, weekdays: result.weekdays }, { streak: 3, weekdays: [2, 0, 0, 1, 0, 1, 1] });
+	});
+
+	test('counts turns on each local day of the year, for the calendar of active days', () => {
+		const day = 86_400_000;
+		const result = aggregateUnwrapped([turn('1', 'a', 0, 10), turn('2', 'a', 1000, 10), turn('3', 'b', 2 * day, 10)], 2026, asOf);
+		const first = dayOfYear(start, 2026);
+		assert.deepStrictEqual({ length: result.daily?.length, first: result.daily?.[first], gap: result.daily?.[first + 1], third: result.daily?.[first + 2], total: result.daily?.reduce((sum, count) => sum + count, 0) }, { length: daysInYear(2026), first: 2, gap: 0, third: 1, total: 3 });
 	});
 
 	test('deduplicates copies but not identical turn IDs from different sessions', () => {

@@ -118,7 +118,7 @@ export interface IUnwrappedHistory {
 const unwrappedYear = 2026;
 const unwrappedRecapStorageKey = 'unwrapped.recap';
 /** Bump when {@link IUnwrappedHistory} changes shape so older recaps are gathered again. */
-const unwrappedRecapStorageVersion = 4;
+const unwrappedRecapStorageVersion = 5;
 
 /** Caps how many folders are asked for commits, since every one spawns git processes. */
 const MAX_GIT_ROOTS = 20;
