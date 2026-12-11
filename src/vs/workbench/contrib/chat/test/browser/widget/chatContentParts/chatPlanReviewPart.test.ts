@@ -1395,6 +1395,16 @@ suite('ChatPlanReviewPart', () => {
 			assert.deepStrictEqual(s.interactions, ['shown']);
 		});
 
+		test('an empty feedback box grows to show all of a long suggested feedback and its hint', async () => {
+			const s = suggesting(undefined, 'Split step two into one step for the parser and one for the printer, and add a test for each of them');
+			createWidget(createMockReviewWithPlan({ resolveId: 'r1' }), undefined, undefined, s.setup);
+			widget.domNode.style.width = '240px';
+			getReviewButton(widget)!.click();
+			await tick();
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			assert.ok(textarea.scrollHeight <= textarea.offsetHeight, `${textarea.scrollHeight}px of placeholder in a ${textarea.offsetHeight}px box`);
+		});
+
 		test('a different review cannot show or insert the suggested decision and feedback', () => {
 			const s = suggesting('approve', 'Split step two');
 			createWidget(createMockReview({ resolveId: 'r2', canProvideFeedback: true }), undefined, undefined, s.setup);

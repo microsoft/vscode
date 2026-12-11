@@ -397,16 +397,10 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		this._feedbackTextarea = textarea;
 		this.updateFeedbackPlaceholder();
 
-		// Matches the behaviour of the question carousel freeform textarea:
-		// grow to fit content, capped via CSS `max-height`.
-		const autoResize = () => {
-			textarea.style.height = 'auto';
-			textarea.style.height = `${textarea.scrollHeight}px`;
-			this._onDidChangeHeight.fire();
-		};
-
+		// The width may have changed since the box was last sized, and with it how its placeholder wraps.
+		this._register(dom.addDisposableListener(textarea, dom.EventType.FOCUS, () => this.resizeFeedbackTextarea()));
 		this._register(dom.addDisposableListener(textarea, dom.EventType.INPUT, () => {
-			autoResize();
+			this.resizeFeedbackTextarea();
 			// Auto-resize fires _onDidChangeHeight which can shift sibling
 			// layout; rescan so the body's scrollbar geometry stays accurate.
 			this._messageScrollable.scanDomNode();
@@ -451,6 +445,19 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		}
 	}
 
+	/**
+	 * Matches the behaviour of the question carousel freeform textarea: grow to fit content, capped via CSS `max-height`.
+	 * Empty, the box fits its placeholder, which can be a long suggested feedback.
+	 */
+	private resizeFeedbackTextarea(): void {
+		const textarea = this._feedbackTextarea;
+		if (textarea) {
+			textarea.style.height = 'auto';
+			textarea.style.height = `${textarea.scrollHeight}px`;
+			this._onDidChangeHeight.fire();
+		}
+	}
+
 	private get suggestedAnswer() {
 		return this._answerClaim.value?.answer;
 	}
@@ -471,6 +478,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			? localize('chat.planReview.suggestedFeedbackPlaceholder', "{0} (Tab to insert)", suggested)
 			: localize('chat.planReview.feedbackPlaceholder', 'Add an overall comment for the agent...');
 		textarea.classList.toggle('chat-plan-review-feedback-suggested', !!suggested);
+		this.resizeFeedbackTextarea();
 		if (suggested && this._isFeedbackMode) {
 			this._answerClaim.value?.reportInteraction('shown');
 		}
@@ -945,10 +953,10 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			return;
 		}
 		this._isFeedbackMode = true;
-		this.updateFeedbackPlaceholder();
 		if (this._feedbackSection) {
 			dom.show(this._feedbackSection);
 		}
+		this.updateFeedbackPlaceholder();
 		this.domNode.classList.add('chat-plan-review-feedback-mode');
 		this.renderCommentsList();
 		// `updateCollapsedPresentation` re-renders the action buttons, so we don't call
