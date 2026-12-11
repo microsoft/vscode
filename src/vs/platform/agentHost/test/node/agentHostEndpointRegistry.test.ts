@@ -84,6 +84,15 @@ suite('Agent Host Endpoint Registry (schema v2)', () => {
 		);
 	});
 
+	test('keeps the automation-only marker only when it is true', () => {
+		const entry = createEntry({ type: 'standalone' });
+		const parsed = [true, false, 'yes'].map(automationOnly => parseAgentHostEndpointMetadataEntry({ ...entry, automationOnly }));
+		assert.deepStrictEqual(
+			parsed.map(result => result && Object.keys(result).includes('automationOnly') ? result.automationOnly : result && 'absent'),
+			[true, 'absent', undefined],
+		);
+	});
+
 	test('ignores unsupported schema versions without failing the whole array', () => {
 		const current = createEntry({ instanceId: 'current' });
 		const raw = [

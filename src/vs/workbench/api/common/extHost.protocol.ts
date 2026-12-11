@@ -2140,6 +2140,14 @@ export interface MainThreadExtensionServiceShape extends IDisposable {
 	$onExtensionRuntimeError(extensionId: ExtensionIdentifier, error: SerializedError): void;
 	$setPerformanceMarks(marks: performance.PerformanceMark[]): Promise<void>;
 	$asBrowserUri(uri: UriComponents): Promise<UriComponents>;
+	/**
+	 * Resolves once the extension host holds the lock of the extension.
+	 */
+	$acquireExtensionLock(callId: string, extensionId: string): Promise<void>;
+	/**
+	 * Gives up the lock when it is held, and stops waiting for it otherwise.
+	 */
+	$releaseExtensionLock(callId: string): Promise<void>;
 }
 
 export interface SCMProviderFeatures {
@@ -2811,6 +2819,12 @@ export interface ExtHostExtensionServiceShape {
 	$updateRemoteConnectionData(connectionData: IRemoteConnectionData): Promise<void>;
 
 	$deltaExtensions(extensionsDelta: IExtensionDescriptionDelta): Promise<void>;
+
+	/**
+	 * Lets the tasks that hold an extension lock finish. This is asked for before the extension
+	 * host is told to terminate, because from then on it can no longer reach the main thread.
+	 */
+	$drainExtensionLocks(): Promise<void>;
 
 	$test_latency(n: number): Promise<number>;
 	$test_up(b: VSBuffer): Promise<number>;

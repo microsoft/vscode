@@ -78,7 +78,8 @@ import type { IAgentHostFirstResponseDiagnostic } from '../../common/otel/agentH
 import { AgentHostAuthenticationPendingError } from '../../common/agentHostAdvertisedAuthentication.js';
 import type { IMissionControlCredentialSealingRequest } from '../../common/agentService.js';
 import { getModelSourceRegistrationDigest } from '../../common/agentHostCredentialSealing.js';
-import { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement, AgentHostCatalogManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement, AgentHostCatalogManagementCapability, AgentHostSessionMcpEnablementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { SetSessionMcpServerEnabledMethod } from '../../common/agentHostCustomizationManagement.js';
 import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 
 // Settings used to exercise declarative agent-host mirroring. Registered by this
@@ -4826,6 +4827,33 @@ suite('AgentHostProtocolClient', () => {
 		assert.strictEqual(transport.sentMessages.length, before);
 	});
 
+	test('sends only scoped MCP intent and confirms or rejects the host response', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostSessionMcpEnablementCapability]: true });
+		transport.sentMessages.length = 0;
+		const session = URI.parse('vendor-session://host/opaque');
+		const outcomes: boolean[] = [];
+		for (const [index, enabled] of [false, true].entries()) {
+			let settled = false;
+			const pending = client.setSessionMcpServerEnabled!(session, 'opaque server', enabled).finally(() => { settled = true; });
+			await Promise.resolve();
+			outcomes.push(settled);
+			transport.fireMessage({ jsonrpc: '2.0', id: index + 2, result: null });
+			await pending;
+			outcomes.push(settled);
+		}
+		const rejected = client.setSessionMcpServerEnabled!(session, 'opaque server', false);
+		transport.fireMessage({ jsonrpc: '2.0', id: 4, error: { code: JsonRpcErrorCodes.InvalidRequest, message: 'Host refused' } });
+		await assert.rejects(rejected, /Host refused/);
+		assert.deepStrictEqual({ requests: transport.sentMessages, outcomes }, {
+			requests: [false, true, false].map((enabled, index) => ({
+				jsonrpc: '2.0', id: index + 2, method: SetSessionMcpServerEnabledMethod,
+				params: { session: session.toString(), id: 'opaque server', enabled },
+			})),
+			outcomes: [false, true, false, true],
+		});
+	});
+
 	test('routes typed catalog transactions and native MCP requests without replaying failures', async () => {
 		const { client, transport } = createClient();
 		await connectClient(client, transport, { [AgentHostCatalogManagementCapability]: true });
@@ -4886,6 +4914,67 @@ suite('AgentHostProtocolClient', () => {
 		assert.deepStrictEqual({ request: transport.sentMessages.at(-1), result: await applied }, {
 			request: { jsonrpc: '2.0', id: 3, method: 'vscode/applyCustomizationInstallation', params: { provider: 'copilotcli', request } },
 			result: { kind: 'receipt', installationId: 'receipt' },
+		});
+	});
+
+	test('a custom channel takes the actions after each snapshot, apart from every other action, and subscribes again after a reconnect or relay re-authentication', async () => {
+		const connections: TestProtocolTransport[] = [];
+		const trust = createWorkspaceTrustServices();
+		const client = disposables.add(new AgentHostProtocolClient('test.example:1234', () => {
+			const transport = disposables.add(new class extends TestProtocolTransport implements IClientTransport {
+				async connect(): Promise<void> { }
+				override send(message: ProtocolTransportMessage): void {
+					super.send(message);
+					if (hasKey(message, { id: true, method: true }) && typeof message.id === 'number') {
+						const result = message.method === 'initialize' ? { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [], _meta: { 'vscode.customChannels': ['x-test'] } }
+							: message.method === 'reconnect' ? { type: ReconnectResultType.Replay, actions: [], missing: [] }
+								: message.method === 'subscribe' && (message.params as { channel?: string }).channel?.startsWith('x-test:') ? { snapshot: { resource: 'x-test:/c', state: { connection: connections.indexOf(this) }, fromSeq: 10 } } : {};
+						queueMicrotask(() => this.fireMessage({ jsonrpc: '2.0', id: message.id, result }));
+					}
+				}
+			}());
+			connections.push(transport);
+			return transport;
+		}, { reconnectPolicy: { autoRestore: true, initialDelayMs: 1, maxDelayMs: 1, maxAttempts: 1 } },
+			new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService,
+			workspaceTrustEnablementService, trust.management, trust.request, nullAssignmentService));
+		await client.connect();
+		const received: unknown[] = [];
+		const subscription = client.subscribeCustomChannel('x-test:/c');
+		disposables.add(subscription.onDidSnapshot(state => received.push(state)));
+		disposables.add(subscription.onDidAction(action => received.push(action.type)));
+		const others: string[] = [];
+		disposables.add(client.onDidAction(envelope => others.push(envelope.channel)));
+		const action = (serverSeq: number, type: string, channel = 'x-test:/c') => connections.at(-1)!.fireExtensionNotification({ jsonrpc: '2.0', method: 'action', params: { channel, action: { type }, serverSeq } });
+		subscription.dispatch({ type: 'x-test/early' });
+		action(9, 'x-test/stale');
+		action(11, 'x-test/first');
+		await timeout(0);
+		action(12, 'x-test/live');
+		action(13, 'x-test/other', 'x-test:/other');
+		subscription.dispatch({ type: 'x-test/ping' });
+		const reconnected = Event.toPromise(client.onDidReconnect);
+		connections[0].fireClose();
+		// A subscription made while the client reconnects subscribes once.
+		disposables.add(client.subscribeCustomChannel('x-test:/d'));
+		await reconnected;
+		await timeout(0);
+		// A relay client re-authenticates on the same connection, after the host closed its channels.
+		client['_onDidReconnect'].fire();
+		await timeout(0);
+		subscription.dispose();
+		// The host can still send an action while the unsubscribe is on its way.
+		action(14, 'x-test/late');
+		const serverSeq = client['_serverSeq'];
+		const sent = (transport: TestProtocolTransport) => transport.sentMessages.flatMap(message => {
+			const params = (message as { params?: { channel?: string; action?: { type: string } } }).params;
+			return hasKey(message, { method: true }) && params?.channel?.startsWith('x-test:') ? [`${message.method} ${params.action?.type ?? params.channel}`] : [];
+		});
+		assert.deepStrictEqual({ received, others, serverSeq, sent: connections.map(sent) }, {
+			received: [{ connection: 0 }, 'x-test/first', 'x-test/live', { connection: 1 }, { connection: 1 }],
+			others: [],
+			serverSeq: 0,
+			sent: [['subscribe x-test:/c', 'dispatchAction x-test/ping'], ['subscribe x-test:/d', 'subscribe x-test:/c', 'subscribe x-test:/c', 'subscribe x-test:/d', 'unsubscribe x-test:/c']],
 		});
 	});
 
@@ -4953,6 +5042,11 @@ suite('AgentHostProtocolClient', () => {
 	}
 
 	for (const capability of [undefined, false, 'true', {}]) {
+		test(`keeps scoped MCP writes unavailable without a valid capability (${JSON.stringify(capability)})`, async () => {
+			const { client, transport } = createClient();
+			await connectClient(client, transport, { [AgentHostSessionMcpEnablementCapability]: capability });
+			assert.strictEqual(client.setSessionMcpServerEnabled, undefined);
+		});
 		test(`keeps catalog management unavailable without a valid capability (${JSON.stringify(capability)})`, async () => {
 			const { client, transport } = createClient();
 			await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true, [AgentHostCatalogManagementCapability]: capability });

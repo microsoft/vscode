@@ -567,6 +567,10 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		this._protocolClient?.unsubscribe(resource);
 	}
 
+	subscribeCustomChannel(channel: string) {
+		return this._requireClient().subscribeCustomChannel(channel);
+	}
+
 	getActiveSubscriptions(): readonly IActiveSubscriptionInfo[] {
 		return this._protocolClient?.getActiveSubscriptions() ?? [];
 	}
@@ -836,6 +840,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		const client = await this._getPluginManagementClient();
 		return client.setPluginEnabled!(provider, plugin, enabled, scope, session, chat);
 	}
+
+	get setSessionMcpServerEnabled() { return this._protocolClient?.setSessionMcpServerEnabled; }
 
 	listAgentExtensions(session?: URI, chat?: URI): Promise<IAgentExtensionInventory> {
 		return this._getManagementService().listAgentExtensions(session, chat);

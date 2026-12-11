@@ -9,6 +9,7 @@ import { getWindow } from '../../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { MarkdownString } from '../../../../../../../base/common/htmlContent.js';
+import { Emitter } from '../../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../../base/common/uri.js';
@@ -20,6 +21,8 @@ import { ChatQuestionCarouselPart, IChatQuestionCarouselOptions } from '../../..
 import { IChatQuestionAnswerValue, IChatQuestionCarousel } from '../../../../common/chatService/chatService.js';
 import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { ChatQuestionCarouselData } from '../../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
+import { IChatInputSuggestionService } from '../../../../common/sessionObserver/chatSessionObserver.js';
+import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { AgentHostAutoReplyAnswer } from '../../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { IAccessibilityService } from '../../../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
@@ -2787,6 +2790,244 @@ suite('ChatQuestionCarouselPart', () => {
 
 			// Should not submit because q2 is required but empty
 			assert.strictEqual(submittedAnswers, null, 'Should not submit when required field is empty');
+		});
+	});
+
+	suite('Suggested answers (Next Action Prediction)', () => {
+		const createPendingCarousel = (questions: IChatQuestionCarousel['questions']) => ({ ...createMockCarousel(questions), resolveId: 'input-request' });
+		type SuggestedAnswer = { questionId?: string; selectedOptions?: string[]; freeform?: string; questions?: { selectedOptions?: string[]; freeform?: string }[] };
+		function stubSuggestions(initial: SuggestedAnswer) {
+			const reported: { kind: string; selected: readonly string[]; text: string }[] = [];
+			const questions: unknown[] = [];
+			const interactions: string[] = [];
+			const boxes: string[] = [];
+			let claims = 0;
+			let answer = initial;
+			const changed = store.add(new Emitter<void>());
+			const service = {
+				claimAnswerSurface: (_session, kind, requestId) => {
+					claims++;
+					return {
+						get answer() { return kind === 'answer' && requestId === (answer.questionId ?? 'input-request') ? answer : undefined; },
+						onDidChangeAnswer: changed.event,
+						dispose: () => { claims--; },
+						submit: (selected, text, byQuestion) => { reported.push({ kind, selected, text }); questions.push(byQuestion); },
+						reportInteraction: state => interactions.push(state),
+						bindAnswerBox: (_model, index, count) => {
+							boxes.push(`bound ${index} of ${count}`);
+							return toDisposable(() => boxes.push(`unbound ${index}`));
+						},
+						focusAnswer: (index, focused = true) => boxes.push(`${focused ? 'focus' : 'blur'} ${index}`),
+					};
+				},
+			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
+			const suggest = (next: SuggestedAnswer) => {
+				answer = next;
+				changed.fire();
+			};
+			return { service, reported, questions, interactions, boxes, claims: () => claims, suggest };
+		}
+		const runner = (): IChatQuestionCarousel['questions'][number] => ({
+			id: 'q1', type: 'singleSelect', title: 'Which runner?', defaultValue: 'a',
+			options: [{ id: 'a', label: 'mocha', value: 'mocha' }, { id: 'b', label: 'vitest', value: 'vitest' }],
+		});
+		const items = () => [...widget.domNode.querySelectorAll<HTMLElement>('.chat-question-list-item')];
+		const submit = () => widget.domNode.querySelector<HTMLElement>('.chat-question-submit-button')!.click();
+
+		test('selects and marks the suggested option, so submitting as is sends it', () => {
+			const s = stubSuggestions({ selectedOptions: ['vitest'] });
+			createWidget(createPendingCarousel([runner()]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+
+			const suggested = items().filter(i => i.classList.contains('chat-question-list-item-suggested'));
+			assert.deepStrictEqual(suggested.map(i => i.querySelector('.chat-question-list-label')?.textContent), ['vitest']);
+			assert.ok(suggested[0].getAttribute('aria-label')?.endsWith('(suggested)'));
+			assert.deepStrictEqual(items().map(i => i.getAttribute('aria-selected')), ['false', 'true'], 'the suggestion, not the agent\'s default, is selected');
+			assert.deepStrictEqual(s.interactions, ['shown']);
+			assert.strictEqual(s.claims(), 1, 'the open carousel takes the answer from the input');
+
+			submit();
+			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'vitest', freeformValue: undefined });
+			assert.deepStrictEqual(s.reported, [{ kind: 'answer', selected: ['vitest'], text: '' }]);
+			assert.strictEqual(s.claims(), 0, 'released once answered');
+		});
+
+		test('reports each answer as the labels picked and the words given, for every answer shape, and never a password', () => {
+			const s = stubSuggestions({ questions: [{}, { selectedOptions: ['Vitest'] }, { selectedOptions: ['Reminders'], freeform: 'a weekly review' }, { freeform: 'Personal' }] });
+			createWidget(createPendingCarousel([
+				{ id: 'q1', type: 'text', title: 'Password', password: true },
+				{ ...runner(), id: 'q2', options: [{ id: 'a', label: 'Mocha', value: 'mocha' }, { id: 'b', label: 'Vitest', value: 'vitest' }] },
+				{ id: 'q3', type: 'multiSelect', title: 'Which features?', options: [{ id: 'a', label: 'Subtasks', value: 'subtasks' }, { id: 'b', label: 'Reminders', value: 'reminders' }] },
+				{ id: 'q4', type: 'text', title: 'One list to create?' },
+			]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			const password = widget.domNode.querySelector<HTMLInputElement>('.chat-question-answers input')!;
+			password.value = 'private-password';
+			password.dispatchEvent(new Event('input'));
+			for (let i = 0; i < 3; i++) {
+				widget.navigateToNextQuestion();
+			}
+			submit();
+
+			assert.deepStrictEqual({ submitted: submittedAnswers?.get('q1'), reported: s.reported, questions: s.questions }, {
+				submitted: 'private-password',
+				reported: [{ kind: 'answer', selected: ['Vitest', 'Reminders'], text: 'a weekly review\nPersonal' }],
+				questions: [[{ selected: [], words: '' }, { selected: ['Vitest'], words: '' }, { selected: ['Reminders'], words: 'a weekly review' }, { selected: [], words: 'Personal' }]],
+			});
+		});
+
+		test('a suggestion that comes while the carousel is collapsed is reported shown once it is expanded', () => {
+			const s = stubSuggestions({});
+			createWidget(createPendingCarousel([runner()]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			const toggle = widget.domNode.querySelector<HTMLElement>('.chat-question-collapse-toggle')!;
+			toggle.click();
+			s.suggest({ selectedOptions: ['vitest'] });
+			assert.deepStrictEqual(s.interactions, []);
+			toggle.click();
+			assert.deepStrictEqual(s.interactions, ['shown']);
+		});
+
+		test('a suggested answer in the user\'s own words selects no option, clearing the agent\'s default, and submitting as is sends the words', () => {
+			const s = stubSuggestions({});
+			createWidget(createPendingCarousel([runner()]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			assert.deepStrictEqual(items().map(i => i.getAttribute('aria-selected')), ['true', 'false'], 'the agent\'s default, before any suggestion');
+
+			s.suggest({ freeform: 'jest' });
+			assert.deepStrictEqual(items().map(i => i.getAttribute('aria-selected')), ['false', 'false']);
+			submit();
+			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: undefined, freeformValue: 'jest' });
+			assert.deepStrictEqual(s.reported, [{ kind: 'answer', selected: [], text: 'jest' }]);
+		});
+
+		test('a multi-select question answered only in the user\'s own words checks none of the agent\'s defaults, even when the suggestion comes later', () => {
+			const s = stubSuggestions({});
+			createWidget(createPendingCarousel([{
+				id: 'q1', type: 'multiSelect', title: 'Which features?', defaultValue: ['a'],
+				options: [{ id: 'a', label: 'Recurring tasks', value: 'recurring' }, { id: 'b', label: 'Subtasks', value: 'subtasks' }],
+			}]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			assert.deepStrictEqual(items().map(i => i.classList.contains('checked')), [true, false], 'the agent\'s default, before any suggestion');
+
+			s.suggest({ freeform: 'a weekly review view' });
+			assert.deepStrictEqual(items().map(i => i.classList.contains('checked')), [false, false]);
+			submit();
+			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValues: [], freeformValue: 'a weekly review view' });
+		});
+
+		test('a user\'s pick wins over a suggested answer in their own words', () => {
+			const s = stubSuggestions({ freeform: 'jest' });
+			createWidget(createPendingCarousel([runner(), { id: 'q2', type: 'text', title: 'Why?' }]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			// A click on a pick-one option moves on to the next question, which submit then answers.
+			items()[1].click();
+			submit();
+			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'vitest', freeformValue: undefined });
+		});
+
+		test('a multi-select question checks every suggested option, with the suggestion\'s own words beside them', () => {
+			const s = stubSuggestions({ selectedOptions: ['Subtasks', 'Reminders'], freeform: 'a weekly review view' });
+			createWidget(createPendingCarousel([{
+				id: 'q1', type: 'multiSelect', title: 'Which features?',
+				options: [{ id: 'a', label: 'Recurring tasks', value: 'recurring' }, { id: 'b', label: 'Subtasks', value: 'subtasks' }, { id: 'c', label: 'Reminders', value: 'reminders' }],
+			}]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+
+			assert.deepStrictEqual(items().map(i => i.classList.contains('checked')), [false, true, true]);
+			assert.deepStrictEqual(items().map(i => i.classList.contains('chat-question-list-item-suggested')), [false, true, true]);
+			submit();
+			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValues: ['subtasks', 'reminders'], freeformValue: 'a weekly review view' });
+		});
+
+		test('answers each question of a carousel with its own part of the suggestion', () => {
+			const s = stubSuggestions({
+				questions: [
+					{ selectedOptions: ['vitest'] },
+					{ selectedOptions: ['Reminders'] },
+					{ freeform: 'Personal' },
+				],
+			});
+			createWidget(createPendingCarousel([
+				runner(),
+				{ id: 'q2', type: 'multiSelect', title: 'Which features?', options: [{ id: 'a', label: 'Subtasks', value: 'subtasks' }, { id: 'b', label: 'Reminders', value: 'reminders' }] },
+				{ id: 'q3', type: 'text', title: 'One list to create?' },
+			]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+
+			assert.deepStrictEqual(items().map(i => i.getAttribute('aria-selected')), ['false', 'true']);
+			widget.navigateToNextQuestion();
+			assert.deepStrictEqual(items().map(i => i.classList.contains('checked')), [false, true]);
+			widget.navigateToNextQuestion();
+			assert.ok(s.boxes.includes('bound 2 of 3'), 'the answer box is bound to its question on the answer surface');
+			submit();
+			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'vitest', freeformValue: undefined });
+			assert.deepStrictEqual((submittedAnswers?.get('q2') as { selectedValues: string[] }).selectedValues, ['reminders']);
+			assert.strictEqual(submittedAnswers?.get('q3'), 'Personal', 'a text question\'s suggested words are sent as is, as a suggested pick is');
+		});
+
+		test('suggested words that come after the carousel shows stay out of the answer box, and submitting as is still sends them', () => {
+			const s = stubSuggestions({});
+			createWidget(createPendingCarousel([{ id: 'q1', type: 'text', title: 'Script name' }, { ...runner(), id: 'q2' }]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			const box = () => codeEditorService.listCodeEditors().map(e => e.getModel()).find(m => m?.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME)?.getValue();
+
+			s.suggest({ questions: [{ freeform: 'greet.rs' }, { freeform: 'jest' }] });
+			assert.strictEqual(box(), '', 'the words are the box\'s ghost text, not its value');
+			widget.navigateToNextQuestion();
+			s.suggest({ questions: [{ freeform: 'greet.rs' }, { freeform: 'jest, as the other repos use' }] });
+			assert.strictEqual(box(), '', 'nor a custom answer box\'s');
+			submit();
+			assert.strictEqual(submittedAnswers?.get('q1'), 'greet.rs');
+			assert.deepStrictEqual(submittedAnswers?.get('q2'), { selectedValue: undefined, freeformValue: 'jest, as the other repos use' });
+		});
+
+		test('a text question sends what the user typed, not the suggested words', () => {
+			const s = stubSuggestions({ freeform: 'greet.rs' });
+			createWidget(createPendingCarousel([{ id: 'q1', type: 'text', title: 'Script name' }]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			setAnswer('hello.rs');
+			submit();
+			assert.strictEqual(submittedAnswers?.get('q1'), 'hello.rs');
+		});
+
+		test('binds each answer box to its question on the answer surface, and tells the carousel what the user types', () => {
+			const s = stubSuggestions({ freeform: 'greet.rs' });
+			const carousel = new ChatQuestionCarouselData([{ id: 'q1', type: 'text', title: 'Script name' }, { id: 'q2', type: 'text', title: 'Language' }], true, 'input-request');
+			const typed: string[] = [];
+			carousel.onDidChangeAnswerText = (questionId, text) => typed.push(`${questionId}: ${text}`);
+			createWidget(carousel, undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			setAnswer('hello.rs');
+			widget.navigateToNextQuestion();
+			setAnswer('rust');
+			assert.deepStrictEqual({ boxes: s.boxes, typed }, {
+				boxes: ['bound 0 of 2', 'unbound 0', 'blur 0', 'bound 1 of 2'],
+				typed: ['q1: hello.rs', 'q2: rust'],
+			});
+		});
+
+		test('a newer suggestion re-picks only questions the user hasn\'t answered', () => {
+			const s = stubSuggestions({ questions: [{ selectedOptions: ['vitest'] }, { selectedOptions: ['vitest'] }] });
+			createWidget(createPendingCarousel([runner(), { ...runner(), id: 'q2' }, { id: 'q3', type: 'text', title: 'Anything else?' }]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+
+			s.suggest({ questions: [{ selectedOptions: ['mocha'] }, { selectedOptions: ['vitest'] }] });
+			assert.deepStrictEqual(items().map(i => i.getAttribute('aria-selected')), ['true', 'false'], 'an untouched question takes the newer pick');
+			items()[1].click();
+			s.suggest({ questions: [{ selectedOptions: ['mocha'] }, { selectedOptions: ['mocha'] }] });
+			assert.deepStrictEqual(items().map(i => i.getAttribute('aria-selected')), ['true', 'false'], 'the next question, untouched, takes it too');
+			widget.navigateToPreviousQuestion();
+			assert.deepStrictEqual(items().map(i => i.getAttribute('aria-selected')), ['false', 'true'], 'the user\'s own pick stays');
+		});
+
+		test('switching the suggestion to another request removes the untouched pick before submission', () => {
+			const s = stubSuggestions({ selectedOptions: ['vitest'] });
+			createWidget(createPendingCarousel([runner()]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			s.suggest({ questionId: 'other-request', selectedOptions: ['vitest'] });
+			assert.deepStrictEqual(items().map(i => i.getAttribute('aria-selected')), ['true', 'false']);
+			assert.strictEqual(widget.domNode.querySelector('.chat-question-list-item-suggested'), null);
+			submit();
+			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'mocha', freeformValue: undefined });
+		});
+
+		test('recreating the widget does not turn its pending suggestion into a user draft', () => {
+			const carousel = new ChatQuestionCarouselData([runner()], true, 'input-request');
+			const s = stubSuggestions({ selectedOptions: ['vitest'] });
+			const render = () => createWidget(carousel, undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			render().dispose();
+			s.suggest({ questionId: 'other-request', selectedOptions: ['vitest'] });
+			render();
+			submit();
+			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'mocha', freeformValue: undefined });
 		});
 	});
 });

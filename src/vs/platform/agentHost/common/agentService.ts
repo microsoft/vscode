@@ -29,6 +29,7 @@ import type { IAgentHostAuthenticationScope, IAgentHostCredentialSource } from '
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 import type { AgentHostClientConnectionKind, IAgentHostClientTelemetryContext, IAgentHostSessionSubscribeTelemetryContext } from './agentHostTelemetry.js';
 import type { IAgentHostTcpConnection } from './agentHostTcpConnection.js';
+import type { IAgentHostCustomChannelProvider, IAgentHostCustomChannelSubscription } from './agentHostCustomChannel.js';
 import type { IAgentHostFirstResponseDiagnostic } from './otel/agentHostTiming.js';
 import type { IChatUserInteractionTiming } from '../../otel/common/chatUserInteraction.js';
 import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.js';
@@ -891,6 +892,9 @@ export interface IConnectionTrackerService {
 	/** Fires when a protocol client registers or unregisters this host as a GitHub environment. */
 	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
 
+	/** Fires with whether scheduled Automation work needs this host, starting with its current state. */
+	readonly onDidChangeScheduledWork: Event<boolean>;
+
 	/** Fires with the reason when enterprise policy withdraws this host's GitHub environment registration. */
 	readonly onDidWithdrawGitHubEnvironmentForPolicy: Event<string>;
 
@@ -902,6 +906,13 @@ export interface IConnectionTrackerService {
 
 	/** Resolves after the WebSocket listener configured at process startup is bound. */
 	waitForConfiguredWebSocketServer(): Promise<void>;
+
+	/**
+	 * Advertises in this host's registry entry whether scheduled Automations are
+	 * the only reason it stays alive. Resolves with whether the entry carries the
+	 * marker, which requires a published entry and no other live registered host.
+	 */
+	setAutomationOnly(automationOnly: boolean): Promise<boolean>;
 
 	/**
 	 * Request the agent host to start a WebSocket server on a local
@@ -1196,6 +1207,8 @@ export interface IAgentService {
 	removeSessionArtifact?(session: URI, artifactId: string): Promise<ISessionArtifact | undefined>;
 	/** Stops a chat's background work entry. Resolves false when it had already finished or is not tracked. */
 	stopBackgroundWork?(chat: URI, id: string): Promise<boolean>;
+	/** Serves custom channels, by scheme, over `subscribe`, `dispatchAction` and `unsubscribe`. */
+	readonly customChannels?: ReadonlyMap<string, IAgentHostCustomChannelProvider>;
 	/**
 	 * Removes the multi-root workspace record (`_meta.multiRoot`) from every session, loaded or stored, whose record is
 	 * one of `workspaceFiles` (host URI space), persists that and publishes it to every client. The sessions keep their
@@ -1224,6 +1237,7 @@ export interface IAgentService {
 	deleteDetachedWorktree?(handle: string): Promise<void>;
 	reconcileDetachedWorktrees?(scope: string, activeHandles: readonly string[]): Promise<void>;
 	refreshCopilotConnectorSessions?(forceConnectorName?: string): Promise<void>;
+	setSessionMcpServerEnabled?(session: URI, id: string, enabled: boolean): Promise<void>;
 	/** See {@link IAgentHostManagementService.willResumeWorkingChatsAfterShutdown}. */
 	willResumeWorkingChatsAfterShutdown?(turnIds: readonly string[], restart: boolean): Promise<boolean>;
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
@@ -1547,9 +1561,13 @@ export type IAgentImportSessionOptions = Pick<IAgentImportChatOptions, 'takeOver
  * management and optimistic write-ahead on top.
  */
 export interface IAgentConnection extends Partial<IAgentHostCustomizationManagementService>, Partial<IAgentHostCatalogManagementService> {
+	/** Changes only the session decision, even if the server's inherited decisions have not loaded. */
+	setSessionMcpServerEnabled?(session: URI, id: string, enabled: boolean): Promise<void>;
 	readonly onDidReceiveOtlpLogs?: Event<OtlpExportLogsParams>;
 	subscribeStateless?(resource: URI): Promise<void>;
 	unsubscribe?(resource: URI): void;
+	/** Subscribes to a channel the host serves with a scheme of its own, listed in `InitializeResult._meta['vscode.customChannels']`. */
+	subscribeCustomChannel?(channel: string): IAgentHostCustomChannelSubscription;
 
 	/** Optional provider-owned management APIs; unsupported hosts remain read-only. */
 	setPluginEnabled?(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;

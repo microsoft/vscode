@@ -28,7 +28,7 @@ import { getGitHubEnvironmentAuthentication, getGitHubEnvironmentSessions, GitHu
 
 const sharesStorageKey = 'agentHost.remoteGitHubEnvironments.shared';
 const pendingUnregistrationsStorageKey = 'agentHost.remoteGitHubEnvironments.pendingUnregister';
-const shareableEntryTypes: ReadonlySet<RemoteAgentHostEntryType> = new Set([RemoteAgentHostEntryType.SSH, RemoteAgentHostEntryType.WSL, RemoteAgentHostEntryType.Tunnel]);
+const shareableEntryTypes: ReadonlySet<RemoteAgentHostEntryType> = new Set([RemoteAgentHostEntryType.SSH, RemoteAgentHostEntryType.WSL, RemoteAgentHostEntryType.Tunnel, RemoteAgentHostEntryType.DevContainer]);
 
 interface IStoredShare {
 	readonly accountId: string;
@@ -132,6 +132,7 @@ export class RemoteGitHubEnvironmentSharingService extends Disposable implements
 		this._enabled = derived(this, reader => {
 			this._gate.read(reader);
 			availabilityService.available.read(reader);
+			availabilityService.hostPolicy?.read(reader);
 			return this._environmentService.enabled;
 		});
 		const connectionsChanged = observableSignalFromEvent(this, this._remoteAgentHostService.onDidChangeConnections);

@@ -55,7 +55,7 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 	const { call, pick, routed, reason } = input;
 	const action = actionOf(input);
 	const scores = describeScores(input);
-	const decided = usedScores(reason);
+	const decided = usedScores(input);
 	const matches = matchesOf(input);
 	// A message that carries on with earlier work has every route under one fold, as none of them decided.
 	const folded = decided
@@ -110,7 +110,7 @@ function describeCard(input: IModelRouterDecisionInput, action: ModelRouterDecis
 			const model = routeModels.get(route);
 			return { route, ...(model ? { model } : {}), percent: toPercent(probability) };
 		}),
-		matchDecided: usedScores(input.reason),
+		matchDecided: usedScores(input),
 		...(previous ? { previousRoute: previous } : {}),
 		request: describeRequest(input),
 	};
@@ -200,7 +200,7 @@ function quoteWhen(when: string | undefined): string | undefined {
 function describeReason(input: IModelRouterDecisionInput, action: ModelRouterDecisionAction): string {
 	const why = describeWhy(input, action);
 	const { pick } = input;
-	return pick?.carriesOn?.route && !input.continuesEarlierWork && usedScores(input.reason)
+	return pick?.carriesOn?.route && !input.continuesEarlierWork && usedScores(input)
 		? localize('modelRouterDecision.why.nearlyContinued', "{0} It may continue the {1} work, but the router was not sure enough of that ({2}) to go by it.", why, `**${inline(pick.carriesOn.route)}**`, percent(pick.carriesOn.probability))
 		: why;
 }
@@ -225,10 +225,26 @@ function describeWhy(input: IModelRouterDecisionInput, action: ModelRouterDecisi
 				: localize('modelRouterDecision.why.continues', "This message continues the {0} work, so the chat stayed on that route.", name);
 		}
 		case 'wentBack': return localize('modelRouterDecision.why.returned', "This message continues earlier {0} work, so the chat went back to it.", name);
+		case 'movedUp': {
+			const earlier = pick?.carriesOn?.route;
+			return earlier
+				? localize('modelRouterDecision.why.movedUp', "This message continues the {0} work, but it clearly matches the {1} route, which runs on a costlier model, so the chat moved up to it.", `**${inline(earlier)}**`, name)
+				: localize('modelRouterDecision.why.movedUp.unnamed', "This message clearly matches the {0} route, which runs on a costlier model than the chat was on, so the chat moved up to it.", name);
+		}
 		case 'noRouteWon': return first
 			? localize('modelRouterDecision.why.noWinner.first', "No single route stood out for this message, so the router used the first route in your list, {0}.", name)
 			: localize('modelRouterDecision.why.noWinner.stayed', "No single route stood out for this message, so the chat stayed on {0}.", name);
 		case 'routeUnavailable': return localize('modelRouterDecision.why.cannotUse', "The route this message matched can't be used, so the chat stayed on {0}.", name);
+		case 'chatTooLong': {
+			const { route: matched, goesBack } = tooLongTarget(input);
+			const model = matched && input.routeModels.get(matched);
+			if (!matched || !model) {
+				return localize('modelRouterDecision.why.tooLong.unnamed', "This chat is too long for the model of the route this message fits, so it stayed on {0} rather than compact the conversation.", name);
+			}
+			return goesBack
+				? localize('modelRouterDecision.why.tooLong.continues', "This message continues the {0} work, but this chat is too long for {1}, so it stayed on {2} rather than compact the conversation.", `**${inline(matched)}**`, inline(model), name)
+				: localize('modelRouterDecision.why.tooLong', "This message fits the {0} route, but this chat is too long for {1}, so it stayed on {2} rather than compact the conversation.", `**${inline(matched)}**`, inline(model), name);
+		}
 		case 'noAnswer': return first
 			? localize('modelRouterDecision.noAnswer.first', "The router got no answer from {0} after {1}, so it used the first route in your list, {2}.", inline(call.decisionModel), getDurationString(call.durationMs), name)
 			: localize('modelRouterDecision.noAnswer.stayed', "The router got no answer from {0} after {1}, so the chat stayed on {2}.", inline(call.decisionModel), getDurationString(call.durationMs), name);
@@ -247,9 +263,23 @@ function describeWhy(input: IModelRouterDecisionInput, action: ModelRouterDecisi
 	}
 }
 
-/** Whether the routes' scores decided: a message that carries on with an earlier turn runs on that turn's route whatever they are. */
-function usedScores(reason: ModelRouterDecisionReason): boolean {
-	return reason !== 'carriedOn' && reason !== 'wentBack';
+/**
+ * The route a chat was too long to move to. A message that carries on with earlier work on another route
+ * would have gone back to it. One that carries on with the work of the route the chat is on has nowhere to go
+ * back to: it was held back from moving up to the route it matches, as a message that starts new work is.
+ */
+function tooLongTarget({ continuesEarlierWork, pick, route }: IModelRouterDecisionInput): { readonly route: string | undefined; readonly goesBack: boolean } {
+	const earlier = continuesEarlierWork ? pick?.carriesOn?.route : undefined;
+	return earlier && earlier !== route ? { route: earlier, goesBack: true } : { route: pick?.model, goesBack: false };
+}
+
+/**
+ * Whether the routes' scores decided: a message that carries on with an earlier turn runs on that turn's route
+ * whatever they are, and so does one the chat was too long to go back to that route for.
+ */
+function usedScores(input: IModelRouterDecisionInput): boolean {
+	const { reason } = input;
+	return reason !== 'carriedOn' && reason !== 'wentBack' && !(reason === 'chatTooLong' && tooLongTarget(input).goesBack);
 }
 
 /** The model the turn runs on, why, and how well the routes that matched did, when that decided. */

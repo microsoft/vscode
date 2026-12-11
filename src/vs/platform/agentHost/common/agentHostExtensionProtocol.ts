@@ -40,9 +40,9 @@ import { AgentHostArtifactIntegrationsCapabilityMetaKey, AgentHostArtifactNotice
 import type { ArtifactIntegrationRequest, ArtifactIntegrationResponse, ArtifactIntegrationUpdate } from '../../artifactIntegrations/common/artifactIntegrationProtocol.js';
 import type { ArtifactIntegrationDescriptor } from '../../artifactIntegrations/common/artifactIntegration.js';
 import { AgentHostCopilotExtensionsCapabilityMetaKey } from './meta/agentHostCopilotExtensionsMeta.js';
-import type { IAgentHostCustomizationManagementCommandMap } from './agentHostCustomizationManagement.js';
+import { SetSessionMcpServerEnabledMethod, type IAgentHostCustomizationManagementCommandMap, type setSessionMcpServerEnabledParamsValidator } from './agentHostCustomizationManagement.js';
 import type { IAgentHostCatalogManagementCommandMap } from './agentHostCatalogManagement.js';
-import { AgentHostPluginManagementCapability } from './meta/agentHostCustomizationManagementMeta.js';
+import { AgentHostPluginManagementCapability, AgentHostSessionMcpEnablementCapability } from './meta/agentHostCustomizationManagementMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
@@ -270,6 +270,7 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostClientForwardingCapabilityMetaKey]?: true;
 	readonly [AgentHostCopilotExtensionsCapabilityMetaKey]?: true;
 	readonly [AgentHostPluginManagementCapability]?: true;
+	readonly [AgentHostSessionMcpEnablementCapability]?: true;
 	/** Present when this direct client may register the host as a GitHub environment; the host's current status. */
 	readonly [AgentHostGitHubEnvironmentCapabilityMetaKey]?: IAgentHostGitHubEnvironmentStatus;
 	/** Present when this relay client may ask the host to also share itself through a Dev Tunnel; the host's current status. */
@@ -449,6 +450,7 @@ export interface IAgentHostGitHubEnvironmentRegistration {
 }
 
 export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationManagementCommandMap, IAgentHostCatalogManagementCommandMap {
+	[SetSessionMcpServerEnabledMethod]: { params: ValidatorType<typeof setSessionMcpServerEnabledParamsValidator>; result: void };
 	[ListManagedWorktreesExtensionMethod]: {
 		params: ValidatorType<typeof listManagedWorktreesParamsValidator>;
 		result: IAgentHostManagedWorktree[];
