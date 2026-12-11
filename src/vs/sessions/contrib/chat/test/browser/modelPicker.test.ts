@@ -183,7 +183,11 @@ suite('ModelPicker automation toolbar', () => {
 	]) {
 		test(`reports the picked model of ${name} ${redacted ? 'without its id or name' : 'with its id and name'}`, () => {
 			const instantiationService = disposables.add(new TestInstantiationService());
-			instantiationService.stub(IChatPhoneInputPresenter, { enabled: constObservable(false) });
+			let delegate: { setModel(model: unknown): void } | undefined;
+			instantiationService.stub(IChatPhoneInputPresenter, {
+				enabled: constObservable(false), supportsUnifiedConfiguration: constObservable(true),
+				registerSessionModelPicker: (picker: { modelDelegate?: typeof delegate }) => { delegate = picker.modelDelegate; return { dispose: () => { } }; },
+			});
 			instantiationService.stub(IChatSessionsService, new MockChatSessionsService());
 			const modelPickers = new NewChatModelPickerService();
 			const model = { identifier: 'CANARY-model-id', metadata: { name: 'CANARY model name' } };
@@ -198,15 +202,7 @@ suite('ModelPicker automation toolbar', () => {
 			instantiationService.stub(INewChatModelPickerService, modelPickers);
 			instantiationService.stub(IWorkspaceTrustManagementService, { onDidChangeTrust: Event.None, workspaceTrustInitialized: Promise.resolve() });
 			instantiationService.stub(IChatEntitlementService, { onDidChangeEntitlement: Event.None, onDidChangeSentiment: Event.None, onDidChangeAnonymous: Event.None });
-			let delegate: { setModel(model: unknown): void } | undefined;
 			instantiationService.stubInstance(ModelPickerActionItem, { render: () => { }, openModelPicker: () => { }, setEnabled: () => { }, isRestrictedMode: () => false, isSetupRequired: () => false, dispose: () => { } });
-			const original = instantiationService.createInstance.bind(instantiationService);
-			instantiationService.createInstance = ((ctor: unknown, ...args: unknown[]) => {
-				if (ctor === ModelPickerActionItem) {
-					delegate = args[1] as typeof delegate;
-				}
-				return (original as (c: unknown, ...a: unknown[]) => unknown)(ctor, ...args);
-			}) as typeof instantiationService.createInstance;
 			disposables.add(instantiationService.createInstance(ModelPicker, constObservable(false)));
 			assert.ok(delegate);
 			delegate.setModel(model);
