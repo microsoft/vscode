@@ -19,7 +19,7 @@ import { cloudSandboxAddress } from '../../../../../../../platform/agentHost/com
 import { withAgentHostResources } from '../../../../../../../platform/agentHost/common/meta/agentHostResources.js';
 import { RootState } from '../../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ExtensionRemoteAgentHostsService, IExtensionRemoteAgentHostsService } from '../../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
-import { GitHubEnvironmentsEnabledSettingId, IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { NullGitHubEnvironmentDevTunnelService } from '../../../../../../../platform/agentHost/test/common/testGitHubEnvironmentDevTunnelService.js';
 import { addSSHRemoteAgentHostEntry, IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, readDisconnectedRemoteAgentHostAddresses, readSSHRemoteAgentHostEntries, removeSSHRemoteAgentHostEntry, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, setRemoteAgentHostDisconnected } from '../../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ISSHRemoteAgentHostService, ISSHResolvedConfig } from '../../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
@@ -236,6 +236,7 @@ suite('RemotesModel', () => {
 				return items.find(item => item.id === devContainerPicks.picked);
 			}) as IQuickInputService['pick'],
 		});
+		instantiationService.stub(IMissionControlAvailabilityService, { hostPolicy: observableValue('hostPolicy', undefined) });
 		instantiationService.stub(IMissionControlEnvironmentService, {
 			hosts: environmentHosts,
 			ownEnvironmentId,

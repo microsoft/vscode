@@ -7,7 +7,7 @@ import { Event } from '../../../../../../base/common/event.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
-import { AgentHostRemoteConnectionsSettingId, GitHubEnvironmentsEnabledSettingId, IMissionControlSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostRemoteConnectionsSettingId, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -66,6 +66,7 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 				override async getTunnelStatus(): Promise<TunnelStatus> { return tunnelStatus; }
 				override async getTunnelName(): Promise<string | undefined> { return 'dev-workstation'; }
 			}());
+			reg.definePartialInstance(IMissionControlAvailabilityService, { hostPolicy: observableValue('hostPolicy', undefined) });
 			reg.defineInstance(IMissionControlSharingService, new class extends mock<IMissionControlSharingService>() {
 				override readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, !github ? 'disabled' : state.starting ? 'connecting' : 'enabled');
 				override readonly environmentName = observableValue<string | undefined>(this, 'Developer Workstation (Code - OSS)');

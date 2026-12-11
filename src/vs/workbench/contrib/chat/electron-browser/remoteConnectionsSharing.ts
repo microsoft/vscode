@@ -12,7 +12,8 @@ import { localize } from '../../../../nls.js';
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
 import { getConnectionDiagnosticError } from '../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { ConnectionTelemetryErrorClassification, getConnectionTelemetryError, IConnectionTelemetryError, toConnectionTelemetryError } from '../../../../platform/agentHost/common/connectionTelemetry.js';
-import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentSharingFailureReason, GitHubEnvironmentsEnabledSettingId, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentSharingFailureReason, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { isGitHubEnvironmentsHostPolicyDenied, type GitHubEnvironmentsHostPolicyState } from '../../../../platform/agentHost/common/missionControlRemoteControlPolicy.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { FileSystemProviderErrorCode } from '../../../../platform/files/common/files.js';
 import { INotificationService, NotificationMessage } from '../../../../platform/notification/common/notification.js';
@@ -186,10 +187,13 @@ export function getDevTunnelsDetail(): string {
 	return localize('remoteConnections.devTunnel.detail', "Connect from VS Code or the browser-based Agents window.");
 }
 
-export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvailability): string {
-	return availability === 'policyDisabled'
-		? localize('remoteConnections.githubEnvironment.policyDisabled', "Disabled by your organization. Contact your administrator to enable GitHub Environments.")
-		: localize('remoteConnections.githubEnvironment.detail', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.");
+export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvailability, hostPolicy?: GitHubEnvironmentsHostPolicyState): string {
+	if (availability === 'policyDisabled') {
+		return hostPolicy === 'requireSSOUnsatisfied'
+			? localize('remoteConnections.githubEnvironment.requireSSOUnsatisfied', "Requires an account in an organization approved by your administrator to enable GitHub Environments.")
+			: localize('remoteConnections.githubEnvironment.policyDisabled', "Disabled by your organization. Contact your administrator to enable GitHub Environments.");
+	}
+	return localize('remoteConnections.githubEnvironment.detail', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.");
 }
 
 export interface IRemoteConnectionsStateSource {
@@ -375,6 +379,7 @@ export class RemoteConnectionsSharing extends Disposable {
 		@IAgentHostService private readonly _agentHostService: IAgentHostService,
 		@IMissionControlSharingService private readonly _missionControlSharingService: IMissionControlSharingService,
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
+		@IMissionControlAvailabilityService private readonly _availabilityService: IMissionControlAvailabilityService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 	) {
 		super();
@@ -397,6 +402,7 @@ export class RemoteConnectionsSharing extends Disposable {
 			}
 		}));
 		this._register(autorun(reader => {
+			this._availabilityService.hostPolicy.read(reader);
 			this._missionControlSharingService.nextToDevTunnel.read(reader);
 			this._missionControlSharingService.state.read(reader);
 			this._onDidChange.fire();
@@ -454,8 +460,13 @@ export class RemoteConnectionsSharing extends Disposable {
 		return this.usesGitHubEnvironment || !this.offersDevTunnel() ? 'githubEnvironment' : 'devTunnel';
 	}
 
+	get gitHubEnvironmentsHostPolicy(): GitHubEnvironmentsHostPolicyState | undefined {
+		return this._availabilityService.hostPolicy.get();
+	}
+
 	get gitHubEnvironmentsAvailability(): GitHubEnvironmentsAvailability {
-		if (this._configurationService.inspect<boolean>(GitHubEnvironmentsEnabledSettingId).policyValue === false) {
+		if (this._configurationService.inspect<boolean>(GitHubEnvironmentsEnabledSettingId).policyValue === false
+			|| isGitHubEnvironmentsHostPolicyDenied(this.gitHubEnvironmentsHostPolicy)) {
 			return 'policyDisabled';
 		}
 		return this._configurationService.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true ? 'enabled' : 'unavailable';
@@ -554,7 +565,7 @@ export class RemoteConnectionsSharing extends Disposable {
 	}
 
 	private async _applyMethod(method: RemoteConnectionsMethod, enabled: boolean): Promise<IRemoteConnectionsSelectionOutcome> {
-		if (method === 'githubEnvironment' && this._configurationService.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) !== true) {
+		if (method === 'githubEnvironment' && this.gitHubEnvironmentsAvailability !== 'enabled') {
 			this._notificationService.error(new Error(localize('remoteConnections.githubEnvironment.disabled', "Sharing through GitHub Environments is disabled by your settings or your organization.")));
 			return { result: 'disabled' };
 		}

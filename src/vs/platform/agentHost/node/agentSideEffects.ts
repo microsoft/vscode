@@ -109,7 +109,8 @@ import './localCommands/localChatCommands.contribution.js';
 import { SessionPermissionManager, type IToolApprovalEvent } from './sessionPermissions.js';
 import { stripProxyErrorMarker, toChatErrorMeta, tryParseForwardedChatError } from './shared/proxyChatError.js';
 import { IAgentHostPeerChatPersistenceService } from './agentHostPeerChatStore.js';
-import { targetForMcpServer, targetForMcpSkill, targetForPlugin } from './shared/customizationEnablementGate.js';
+import { publishedCustomizationEnablement, targetForMcpServer, targetForMcpSkill, targetForPlugin } from './shared/customizationEnablementGate.js';
+import { sessionReducer } from '../common/state/sessionReducers.js';
 import { IAgentHostWorktreeIsolation } from './shared/worktreeIsolation.js';
 import { IAgentHostWorktreeCleanupService } from './agentHostWorktreeCleanupService.js';
 import { IAgentHostChatOwnershipService, mintSubagentChatUri } from './agentHostChatOwnershipService.js';
@@ -2244,6 +2245,29 @@ export class AgentSideEffects extends Disposable {
 			}
 		}
 		this._chatContributions.didApplyClientAction({ channel, session: sessionChannel, action, clientId, clientContext, ...(credentials ? { credentials } : {}) });
+	}
+
+	async setSessionMcpServerEnabled(session: URI, id: string, enabled: boolean): Promise<void> {
+		const channel = session.toString();
+		await this._customizationEnablementService.initializeSession(channel);
+		const state = this._stateManager.getSessionState(channel);
+		const owners = this._options.getAgent(channel)?.getMcpServerOwners?.(session);
+		const candidate = getCustomizationEnablementCandidates(state?.customizations, owners).find(entry => entry.customization.id === id);
+		if (!state || candidate?.customization.type !== CustomizationType.McpServer) {
+			throw new Error(localize('agentHost.mcpServerNoLongerAvailable', "This MCP server is no longer available in the session."));
+		}
+		const server = candidate.customization;
+		const target = targetForMcpServer(server, candidate.owningPluginUri, false);
+		const resolution = this._customizationEnablementService.setEnablement(channel, target, CustomizationEnablementKind.Session, enabled);
+		const enablement = publishedCustomizationEnablement(resolution, server.enablement);
+		if (!equals(enablement ?? [], server.enablement ?? [])) {
+			// Publish the containing row, not another toggle: the latter persists a full replacement.
+			const updated = sessionReducer(state, { type: ActionType.SessionCustomizationToggled, id, enablement: [...(enablement ?? [])] });
+			const container = updated.customizations?.find((item, index) => item !== state.customizations?.[index]);
+			if (container) {
+				this._stateManager.dispatchServerAction(channel, { type: ActionType.SessionCustomizationUpdated, customization: container });
+			}
+		}
 	}
 
 	private _recordCustomizationEnablement(session: ProtocolURI, candidate: ICustomizationEnablementCandidate, enablement: readonly CustomizationEnablement[]): void {

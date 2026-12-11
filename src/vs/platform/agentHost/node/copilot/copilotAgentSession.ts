@@ -142,7 +142,7 @@ import { buildChatErrorInfoFromCopilotSdkFields, isCopilotSdkHookError } from '.
 import { getMcpSkillCustomizationUri, getMcpSkillName } from '../../common/agentHostCustomizationUri.js';
 import { CopilotMcpServerLogs } from './copilotMcpServerLogs.js';
 import { applyMcpServerRuntimeStates, buildMcpChannel, buildMcpTopLevelCustomizationId, getMcpServerCustomizations, McpCustomizationController, mcpSkillDisplayName, type IMcpServerProvenance, type IMcpSkill, type ISdkMcpServer } from '../shared/mcpCustomizationController.js';
-import { getSdkMcpServerEnablement, resolveCustomizationEnablement, targetForMcpServer, targetForMcpSkill } from '../shared/customizationEnablementGate.js';
+import { getSdkMcpServerEnablement, publishedCustomizationEnablement, resolveCustomizationEnablement, targetForMcpServer, targetForMcpSkill } from '../shared/customizationEnablementGate.js';
 import { readCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
 import { appendSdkToolResultContent, getSdkMcpResultMeta, getSdkToolResultContent, getSdkToolResultText, mapSessionEvents, persistSdkToolResultResources } from './mapSessionEvents.js';
 import { getCopilotCompletionReferences, storeCopilotCompletionReferences, type ICopilotCompletionReference } from './copilotCompletionReferenceHistory.js';
@@ -2836,7 +2836,9 @@ export class CopilotAgentSession extends Disposable {
 			getShellInitDirectory: () => this._shellInitScriptMaterialized ? this._shellInitScriptDirectory() : undefined,
 			getAppliedPluginDirectories: () => this._appliedPluginDirectories,
 			getWorkingDirectory: () => this._workingDirectory?.scheme === Schemas.file ? this._workingDirectory : undefined,
-			getAdditionalWorkingDirectories: () => this._appliedAdditionalDirectories,
+			getAdditionalWorkingDirectories: () => this.workspaceless || this._launchPlan.workspace?.kind === 'virtual'
+				? []
+				: this._appliedAdditionalDirectories.filter(directory => directory.scheme === Schemas.file),
 			getWorkspaceWorkingDirectories: () => {
 				if (this.workspaceless || this._launchPlan.workspace?.kind === 'virtual' || this._workingDirectory?.scheme !== Schemas.file) {
 					return undefined;
@@ -2971,7 +2973,7 @@ export class CopilotAgentSession extends Disposable {
 			},
 			resolveEnablement: (server, owningPluginUri) => {
 				const resolution = this._customizationEnablementService.resolve(this.launchOwner.toString(), targetForMcpServer(server, owningPluginUri, false));
-				return resolution.kind === 'resolved' ? resolution.enablement : undefined;
+				return publishedCustomizationEnablement(resolution, undefined);
 			},
 			// The runtime adds its own GitHub server only while the setting is on; a server merely named the same
 			// (user, workspace or plugin configured) is not the runtime's, and the setting cannot control it.
@@ -14814,13 +14816,24 @@ export class CopilotAgentSession extends Disposable {
 
 	private _applyMcpServerList(servers: McpServer[]): void {
 		const serverNames = new Set(servers.map(server => server.name));
+		const unconfiguredConnectorServers = this._unconfiguredCopilotConnectorServers(serverNames);
+		for (const server of unconfiguredConnectorServers) {
+			serverNames.add(server.name);
+		}
 		for (const serverName of this._lastMcpAuthRequirements.keys()) {
 			if (!serverNames.has(serverName)) {
 				this._lastMcpAuthRequirements.delete(serverName);
 			}
 		}
-		this._mcpInventoryProvenance = new Map(servers.map(server => [server.name, { source: server.source, sourcePlugin: server.sourcePlugin, url: server.url }]));
-		const sdkServers = servers.map(server => this._toSdkMcpServer(server));
+		const provenance = new Map<string, Pick<McpServer, 'source' | 'sourcePlugin' | 'url'>>(servers.map(server => [server.name, { source: server.source, sourcePlugin: server.sourcePlugin, url: server.url }]));
+		for (const { name } of unconfiguredConnectorServers) {
+			const previous = this._mcpInventoryProvenance.get(name);
+			if (previous) {
+				provenance.set(name, previous);
+			}
+		}
+		this._mcpInventoryProvenance = provenance;
+		const sdkServers = [...servers.map(server => this._toSdkMcpServer(server)), ...unconfiguredConnectorServers];
 		this._mcpCustomizations.applyAll(sdkServers);
 		for (const server of servers) {
 			if (server.enabled === undefined) {
@@ -14833,6 +14846,24 @@ export class CopilotAgentSession extends Disposable {
 				this._mcpConfiguredEnablement.delete(name);
 			}
 		}
+	}
+
+	/**
+	 * Connector servers this session still owns but the configured inventory omits: the runtime lists a Connector
+	 * without a live server configuration (`not_configured`, such as one that failed to authorize) only through status
+	 * events, which it does not repeat. Keeps such a published server, settled as stopped unless it reports an error
+	 * or needs authentication, so a later inventory read does not remove it from the session.
+	 */
+	private _unconfiguredCopilotConnectorServers(listed: ReadonlySet<string>): ISdkMcpServer[] {
+		const out: ISdkMcpServer[] = [];
+		for (const [name, connector] of this._copilotConnectorServers) {
+			const state = listed.has(name) ? undefined : this._mcpCustomizations.stateForServer(name);
+			if (state) {
+				const settled = state.kind === McpServerStatus.Error || state.kind === McpServerStatus.AuthRequired || state.kind === McpServerStatus.Stopped;
+				out.push({ name, displayName: connector.displayName, state: settled ? state : { kind: McpServerStatus.Stopped } });
+			}
+		}
+		return out;
 	}
 
 	/** Promotes a delivered OAuth token to Starting, then refreshes inventory without treating it as Ready. */

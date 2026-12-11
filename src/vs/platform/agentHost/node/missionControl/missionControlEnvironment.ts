@@ -27,6 +27,7 @@ import { MissionControlAuthentication, MissionControlSealing, resolveMissionCont
 import { MissionControlSessionMirror } from './missionControlSessionMirror.js';
 import type { AhpJsonlLogger } from '../../common/ahpJsonlLogger.js';
 import { MissionControlOwnerMismatchError, MissionControlPolicyDisabledError } from '../../common/missionControlEnvironment.js';
+import { evaluateRemoteControlPolicy, type IRemoteControlAuthContext } from '../../common/missionControlRemoteControlPolicy.js';
 import { CategorizedConnectionError, type CategorizedConnectionErrorCode } from '../../common/connectionTelemetry.js';
 
 interface IEnvironmentResponse {
@@ -73,6 +74,8 @@ export interface IMissionControlEnvironmentHost {
 	readonly getSessionCount?: () => Promise<number>;
 	/** Effective device and account remote-control policy for the registering credential; rejects when it cannot be established. */
 	readonly getRemoteControlPolicy?: (credential: string) => Promise<Record<string, unknown> | undefined>;
+	/** Auth context (organization logins and GHE.com host) used to evaluate `requireSSO` locally. */
+	readonly getRemoteControlAuth?: (credential: string) => Promise<IRemoteControlAuthContext | undefined>;
 	readonly onReady?: (environmentId: string) => void;
 	readonly getIdentityApiBase?: () => string;
 	readonly onDidChangeIdentityAuthority?: Event<void>;
@@ -350,8 +353,20 @@ export class MissionControlEnvironment extends Disposable {
 		if (this._options !== options || this._store.isDisposed) {
 			return undefined;
 		}
-		if (remoteControl?.mode === 'disabled') {
-			const reason = 'GitHub environments are disabled by your organization\'s remote-control policy';
+		let reason = remoteControl?.mode === 'disabled'
+			? 'GitHub environments are disabled by your organization\'s remote-control policy'
+			: undefined;
+		if (remoteControl?.mode === 'requireSSO' && this._host.getRemoteControlAuth) {
+			const auth = await this._boundedRegistrationWork(this._host.getRemoteControlAuth(options.credential), 'remote-control SSO auth');
+			if (this._options !== options || this._store.isDisposed) {
+				return undefined;
+			}
+			const evaluation = evaluateRemoteControlPolicy(remoteControl, auth);
+			if (evaluation === 'requireSSOUnsatisfied') {
+				reason = 'GitHub environments require an account in an organization approved by your administrator';
+			}
+		}
+		if (reason) {
 			this._withdrawForPolicy(reason);
 			throw new MissionControlPolicyDisabledError(reason);
 		}

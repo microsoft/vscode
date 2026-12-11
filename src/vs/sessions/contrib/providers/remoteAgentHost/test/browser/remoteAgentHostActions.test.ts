@@ -15,7 +15,7 @@ import { CancellationError } from '../../../../../../base/common/errors.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IRemoteAgentHostService, readDisconnectedRemoteAgentHostAddresses, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, setRemoteAgentHostDisconnected } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { GitHubEnvironmentsEnabledSettingId } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsAvailableContext, GitHubEnvironmentsEnabledSettingId } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { ISSHRemoteAgentHostService, SSHAuthMethod, type ISSHAgentHostConfig, type ISSHAgentHostConnection, type SSHAgentHostConnectionRequest } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -86,6 +86,7 @@ suite('Remote Agent Host actions', () => {
 			store.add(configuration.onDidChangeConfigurationEmitter);
 			const context = store.add(new ContextKeyService(configuration));
 			ChatContextKeys.enabled.bindTo(context).set(true);
+			GitHubEnvironmentsAvailableContext.bindTo(context);
 			SessionWorkspacePickerGroupContext.bindTo(context).set(SESSION_WORKSPACE_GROUP_REMOTE);
 			const menus = store.add(new MenuService(new class extends mock<ICommandService>() { }(), new MockKeybindingService(), store.add(new InMemoryStorageService())));
 			const kinds = new Map<string, RemoteKind>([

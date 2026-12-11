@@ -17,7 +17,7 @@ import { AccessibleViewType } from '../../../../../../platform/accessibility/bro
 import { AccessibleViewRegistry } from '../../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
-import { AgentHostRemoteConnectionsSettingId, GitHubEnvironmentsEnabledSettingId, IMissionControlSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostRemoteConnectionsSettingId, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ISSHRemoteAgentHostService } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
@@ -145,6 +145,7 @@ suite('RemotesEditor', () => {
 				this.state.set(enabled ? 'enabled' : 'disabled', undefined);
 			}
 		}();
+		instantiation.stub(IMissionControlAvailabilityService, { hostPolicy: observableValue('hostPolicy', undefined) });
 		instantiation.stub(IMissionControlSharingService, sharing);
 		instantiation.stub(IAgentHostService, new class extends mock<IAgentHostService>() {
 			override async getMissionControlEnvironmentName() { return 'My Workstation (Code - OSS)'; }

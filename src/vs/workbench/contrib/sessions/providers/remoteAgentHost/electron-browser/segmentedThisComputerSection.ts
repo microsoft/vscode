@@ -47,7 +47,9 @@ export class SegmentedThisComputerSection extends Disposable {
 	private readonly radio: Radio;
 	private readonly status: HTMLElement;
 	private readonly policy: HTMLElement;
+	private readonly policyMessage: HTMLElement;
 	private readonly policyText = localize('segmentedThisComputer.policyDisabled', "GitHub Environments is disabled by your organization. Contact your administrator.");
+	private readonly requireSSOPolicyText = localize('segmentedThisComputer.requireSSOUnsatisfied', "GitHub Environments requires an account in an organization approved by your administrator.");
 	private readonly descriptionText = localize('segmentedThisComputer.description', "Local sessions run directly here. Sharing lets other devices use agents and folders on this computer. Files and tools stay here.");
 	private methods: readonly RemoteConnectionsMethod[] = [];
 	private itemsKey: string | undefined;
@@ -95,7 +97,7 @@ export class SegmentedThisComputerSection extends Disposable {
 		// A disabled option cannot be focused, so the policy reason and its next step stay outside the options.
 		this.policy = dom.append(this.domNode, dom.$('p.remotes-segmented-this-computer-policy', { id: generateUuid() }));
 		dom.append(this.policy, renderIcon(Codicon.briefcase)).setAttribute('aria-hidden', 'true');
-		dom.append(this.policy, dom.$('span', undefined, `${this.policyText} `));
+		this.policyMessage = dom.append(this.policy, dom.$('span', undefined, `${this.policyText} `));
 		this._register(instantiationService.createInstance(Link, this.policy, {
 			label: localize('segmentedThisComputer.viewSetting', "View Setting"),
 			href: '#',
@@ -128,7 +130,7 @@ export class SegmentedThisComputerSection extends Disposable {
 			localize('segmentedThisComputer.title', "This computer"),
 			...(name ? [localize('segmentedThisComputer.accessibleName', "Sharing name: {0}", name)] : []),
 			this.status.textContent ?? '',
-			...(this.policy.hidden ? [] : [this.policyText]),
+			...(this.policy.hidden ? [] : [this.getPolicyText()]),
 			this.descriptionText,
 			localize('segmentedThisComputer.accessibleLearnMore', "Learn More: {0}", GITHUB_ENVIRONMENTS_DOCS_URL),
 		].join('\n');
@@ -152,7 +154,8 @@ export class SegmentedThisComputerSection extends Disposable {
 		if (this.sharing.offersDevTunnel()) {
 			methods.push('devTunnel');
 		}
-		const itemsKey = `${methods.join(',')}:${availability}`;
+		const hostPolicy = this.sharing.gitHubEnvironmentsHostPolicy;
+		const itemsKey = `${methods.join(',')}:${availability}:${hostPolicy ?? ''}`;
 		// Recreated options keep focus on the same option, e.g. when Dev Tunnel is no longer offered.
 		const focused = itemsKey !== this.itemsKey ? this.methods.find((_method, index) => dom.isActiveElement(this.radio.optionElements[index])) : undefined;
 		if (itemsKey !== this.itemsKey) {
@@ -165,6 +168,7 @@ export class SegmentedThisComputerSection extends Disposable {
 			this.focusMethod(focused, availability);
 		}
 		const policyDisabled = availability === 'policyDisabled';
+		this.policyMessage.textContent = `${this.getPolicyText()} `;
 		this.policy.hidden = !policyDisabled;
 		if (policyDisabled) {
 			this.radio.domNode.setAttribute('aria-describedby', this.policy.id);
@@ -201,12 +205,16 @@ export class SegmentedThisComputerSection extends Disposable {
 		}
 	}
 
+	private getPolicyText(): string {
+		return this.sharing.gitHubEnvironmentsHostPolicy === 'requireSSOUnsatisfied' ? this.requireSSOPolicyText : this.policyText;
+	}
+
 	private getItem(method: RemoteConnectionsMethod, availability: GitHubEnvironmentsAvailability): IRadioOptionItem {
 		const { text, detail } = method === 'off'
 			? { text: localize('segmentedThisComputer.methodOff', "Off"), detail: getOffDetail() }
 			: method === 'devTunnel'
 				? { text: getMethodLabel(method), detail: getDevTunnelsDetail() }
-				: { text: getMethodLabel(method), detail: getGitHubEnvironmentsDetail(availability) };
+				: { text: getMethodLabel(method), detail: getGitHubEnvironmentsDetail(availability, this.sharing.gitHubEnvironmentsHostPolicy) };
 		return {
 			text,
 			tooltip: detail,

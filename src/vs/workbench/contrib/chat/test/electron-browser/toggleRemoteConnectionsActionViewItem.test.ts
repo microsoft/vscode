@@ -29,7 +29,8 @@ import { ILogService, NullLogService } from '../../../../../platform/log/common/
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentsEnabledSettingId, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { type GitHubEnvironmentsHostPolicyState } from '../../../../../platform/agentHost/common/missionControlRemoteControlPolicy.js';
 import { getConnectionDiagnosticError } from '../../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { FileSystemProviderErrorCode } from '../../../../../platform/files/common/files.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -208,6 +209,8 @@ suite('RemoteConnectionsActionViewItem', () => {
 
 	function fixture(backend: AgentHostRemoteConnectionsBackend = 'devTunnel', options: { quality?: IProductService['quality']; isChatInput?: boolean; precedingAction?: boolean; managementAction?: Action; compactMenu?: boolean; showConnectedDevices?: boolean; offerDevTunnel?: boolean; userSettings?: Record<string, unknown> } = { quality: 'insider' }) {
 		const instantiation = store.add(new TestInstantiationService());
+		const hostPolicy = observableValue<GitHubEnvironmentsHostPolicyState | undefined>('hostPolicy', undefined);
+		instantiation.stub(IMissionControlAvailabilityService, { hostPolicy });
 		const openSettings = stub().resolves(undefined);
 		instantiation.stub(IPreferencesService, { openSettings });
 		const configuration = new TestRemoteConnectionsConfigurationService({ [AgentHostRemoteConnectionsSettingId]: backend, [GitHubEnvironmentsEnabledSettingId]: true, [RemoteConnectionsCompactMenuSettingId]: options.compactMenu ?? false, [RemoteConnectionsShowConnectedDevicesSettingId]: options.showConnectedDevices ?? false, [RemoteConnectionsOfferDevTunnelSettingId]: options.offerDevTunnel ?? true }, options.userSettings);
@@ -317,7 +320,7 @@ suite('RemoteConnectionsActionViewItem', () => {
 		const selectMethodEvents = () => telemetry.events.filter(event => event.name === 'remoteConnections.selectMethod').map(event => event.data);
 		const experimentTriggers = () => telemetry.events.filter(event => event.name === 'experimentTrigger').map(event => event.data);
 
-		return { configuration, update, remoteTunnel, sharing, quickInput, notifications, executeCommand, run, action, viewItem, container, primary, dropdown, remoteDeviceCount, openMenu, closeMenu: () => actionWidget.hide(), menuActions: () => menuActions, menuItems: () => menuItems, listOptions: () => listOptions, instantiation, openSettings, managedSettings, opened, fireManagedSettingsChange: () => managedSettingsChange.fire(), isMenuOpen: () => !!hideMenu, selectMethodEvents, experimentTriggers };
+		return { configuration, update, remoteTunnel, sharing, hostPolicy, quickInput, notifications, executeCommand, run, action, viewItem, container, primary, dropdown, remoteDeviceCount, openMenu, closeMenu: () => actionWidget.hide(), menuActions: () => menuActions, menuItems: () => menuItems, listOptions: () => listOptions, instantiation, openSettings, managedSettings, opened, fireManagedSettingsChange: () => managedSettingsChange.fire(), isMenuOpen: () => !!hideMenu, selectMethodEvents, experimentTriggers };
 	}
 
 	test('shows the number of connected devices only while sharing', async () => {
@@ -420,6 +423,20 @@ suite('RemoteConnectionsActionViewItem', () => {
 			enabled: false,
 			detail: 'Disabled by your organization. Contact your administrator to enable GitHub Environments.',
 			icon: Codicon.briefcase,
+		});
+	});
+
+	test('an unmet SSO requirement explains the disabled choice and rejects a stale action', async () => {
+		const { hostPolicy, openMenu, sharing, update } = fixture();
+		const stale = openMenu().find(action => action.id === 'remoteConnections.githubEnvironment')!;
+		hostPolicy.set('requireSSOUnsatisfied', undefined);
+		const action = openMenu().find(action => action.id === 'remoteConnections.githubEnvironment')!;
+		await stale.run();
+		assert.deepStrictEqual({ enabled: action.enabled, detail: action.detail, updates: update.callCount, sharing: sharing.calls }, {
+			enabled: false,
+			detail: 'Requires an account in an organization approved by your administrator to enable GitHub Environments.',
+			updates: 0,
+			sharing: [],
 		});
 	});
 
