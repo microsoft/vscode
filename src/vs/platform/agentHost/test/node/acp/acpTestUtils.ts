@@ -71,6 +71,11 @@ export class FakeAcpAgentProcess {
 		return deferred.p;
 	}
 
+	/** Writes text to the client exactly as given, for malformed or split lines. */
+	writeRaw(text: string): void {
+		this._stdout.write(text);
+	}
+
 	notify(method: string, params: unknown): void {
 		this._write({ jsonrpc: '2.0', method, params });
 	}
