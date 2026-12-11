@@ -299,54 +299,26 @@ export function registerColors() {
 			`);
 		}
 
-		const debugIconStartColor = theme.getColor(debugIconStartForeground);
-		if (debugIconStartColor) {
-			collector.addRule(`.monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugStart)} { color: ${debugIconStartColor}; }`);
-		}
-
-		const debugIconPauseColor = theme.getColor(debugIconPauseForeground);
-		if (debugIconPauseColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugPause)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugPause)} { color: ${debugIconPauseColor}; }`);
-		}
-
-		const debugIconStopColor = theme.getColor(debugIconStopForeground);
-		if (debugIconStopColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStop)},.monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugStop)} { color: ${debugIconStopColor}; }`);
-		}
-
-		const debugIconDisconnectColor = theme.getColor(debugIconDisconnectForeground);
-		if (debugIconDisconnectColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugDisconnect)},.monaco-workbench .debug-view-content ${ThemeIcon.asCSSSelector(icons.debugDisconnect)}, .monaco-workbench .debug-toolbar ${ThemeIcon.asCSSSelector(icons.debugDisconnect)}, .monaco-workbench .command-center-center ${ThemeIcon.asCSSSelector(icons.debugDisconnect)} { color: ${debugIconDisconnectColor}; }`);
-		}
-
-		const debugIconRestartColor = theme.getColor(debugIconRestartForeground);
-		if (debugIconRestartColor) {
-			collector.addRule(`.monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugRestart)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugRestartFrame)}, .monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugRestart)}, .monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugRestartFrame)} { color: ${debugIconRestartColor}; }`);
-		}
-
-		const debugIconStepOverColor = theme.getColor(debugIconStepOverForeground);
-		if (debugIconStepOverColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStepOver)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugStepOver)} { color: ${debugIconStepOverColor}; }`);
-		}
-
-		const debugIconStepIntoColor = theme.getColor(debugIconStepIntoForeground);
-		if (debugIconStepIntoColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStepInto)}, .monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStepInto)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugStepInto)} { color: ${debugIconStepIntoColor}; }`);
-		}
-
-		const debugIconStepOutColor = theme.getColor(debugIconStepOutForeground);
-		if (debugIconStepOutColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStepOut)}, .monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStepOut)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugStepOut)} { color: ${debugIconStepOutColor}; }`);
-		}
-
-		const debugIconContinueColor = theme.getColor(debugIconContinueForeground);
-		if (debugIconContinueColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugContinue)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugContinue)}, .monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugReverseContinue)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugReverseContinue)} { color: ${debugIconContinueColor}; }`);
-		}
-
-		const debugIconStepBackColor = theme.getColor(debugIconStepBackForeground);
-		if (debugIconStepBackColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStepBack)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugStepBack)} { color: ${debugIconStepBackColor}; }`);
+		// Only color debug icons on debug surfaces, so other contributions reusing these codicons keep their default color.
+		const debugIconScopes = ['.part > .title > .title-actions', '.debug-view-content', '.debug-toolbar', '.part.titlebar'];
+		const debugIconColors: [string, ...ThemeIcon[]][] = [
+			[debugIconStartForeground, icons.debugStart],
+			[debugIconPauseForeground, icons.debugPause],
+			[debugIconStopForeground, icons.debugStop],
+			[debugIconDisconnectForeground, icons.debugDisconnect],
+			[debugIconRestartForeground, icons.debugRestart, icons.debugRestartFrame],
+			[debugIconStepOverForeground, icons.debugStepOver],
+			[debugIconStepIntoForeground, icons.debugStepInto],
+			[debugIconStepOutForeground, icons.debugStepOut],
+			[debugIconContinueForeground, icons.debugContinue, icons.debugReverseContinue],
+			[debugIconStepBackForeground, icons.debugStepBack],
+		];
+		for (const [colorId, ...debugIcons] of debugIconColors) {
+			const color = theme.getColor(colorId);
+			if (color) {
+				const selectors = debugIcons.flatMap(icon => debugIconScopes.map(scope => `.monaco-workbench ${scope} ${ThemeIcon.asCSSSelector(icon)}`));
+				collector.addRule(`${selectors.join(', ')} { color: ${color}; }`);
+			}
 		}
 	});
 }
