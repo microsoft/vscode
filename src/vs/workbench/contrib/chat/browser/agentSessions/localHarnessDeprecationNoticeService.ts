@@ -34,7 +34,7 @@ import { ChatConfiguration, CONTINUE_CHAT_IN_COPILOT_ACTION_ID } from '../../com
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { IChatWidgetService } from '../chat.js';
 import { IChatHarnessSwitchFeedbackSurveyService } from '../feedbackSurvey/chatHarnessSwitchFeedbackSurveyService.js';
-import { addDismissedNotificationId, ChatInputNotificationSeverity, IChatInputNotificationContext, IChatInputNotificationService, readDismissedNotificationIds } from '../widget/input/chatInputNotificationService.js';
+import { addDismissedNotificationId, ChatInputNotificationSeverity, IChatInputNotification, IChatInputNotificationContext, IChatInputNotificationService, readDismissedNotificationIds } from '../widget/input/chatInputNotificationService.js';
 import { IAgentHostModelSourceStatusService } from './agentHost/agentHostModelSourceStatusService.js';
 import type { AgentSessionTarget } from './agentSessions.js';
 import { IAgentSessionsService } from './agentSessionsService.js';
@@ -63,6 +63,8 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 	declare readonly _serviceBrand: undefined;
 
 	private dismissed: ReadonlySet<string> = new Set();
+	/** The notice of the latest switch, which keeps its input and chat when the notices are offered again. */
+	private switchNotice: IChatInputNotification | undefined;
 
 	constructor(
 		@IChatInputNotificationService private readonly inputNotificationService: IChatInputNotificationService,
@@ -126,7 +128,7 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 		const content = getLocalHarnessSwitchNoticeContent();
 		// The notice belongs to the chat that the switch opens, not to later Local harness chats of the input.
 		let session: URI | undefined;
-		this.inputNotificationService.setNotification({
+		this.switchNotice = {
 			id: SWITCH_NOTICE_ID,
 			inputUri,
 			telemetryId: LocalHarnessDeprecationNotice.Switch,
@@ -152,7 +154,8 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 			onDismiss: () => this.dismiss(LocalHarnessDeprecationNotice.Switch),
 			dismissible: true,
 			autoDismissOnMessage: false,
-		});
+		};
+		this.inputNotificationService.setNotification(this.switchNotice);
 	}
 
 	private setMigrationNotice(): void {
@@ -268,6 +271,9 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 			// A notice that is set again also leaves the dismissal that the inputs of this window keep.
 			this.setMigrationNotice();
 			this.setOrganizationNotice();
+			if (this.switchNotice) {
+				this.inputNotificationService.setNotification(this.switchNotice);
+			}
 		}
 	}
 

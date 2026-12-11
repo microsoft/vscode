@@ -46,6 +46,7 @@ import { ILanguageModelChatMetadata } from '../../../common/languageModels.js';
 import { IChatModel } from '../../../common/model/chatModel.js';
 import { LocalChatSessionUri } from '../../../common/model/chatUri.js';
 import { IChatViewModel } from '../../../common/model/chatViewModel.js';
+import { createChatInputNotificationService } from './localModelTestUtils.js';
 
 suite('LocalHarnessDeprecationNoticeService', () => {
 
@@ -83,6 +84,8 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 		readonly surveyInput?: URI;
 		/** Shared by the services of several windows. */
 		readonly storageService?: IStorageService;
+		/** The real service, which also keeps what an input dismissed. */
+		readonly notificationService?: IChatInputNotificationService;
 	}
 
 	teardown(() => sinon.restore());
@@ -142,7 +145,7 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 		});
 
 		const instantiationService = store.add(new TestInstantiationService());
-		instantiationService.stub(IChatInputNotificationService, upcastPartial<IChatInputNotificationService>({
+		instantiationService.stub(IChatInputNotificationService, options.notificationService ?? upcastPartial<IChatInputNotificationService>({
 			setNotification: notification => { notifications.set(notification.id, notification); },
 			deleteNotification: id => { notifications.delete(id); },
 			refresh: () => { state.refreshes++; },
@@ -476,6 +479,24 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 			triggersAfterRestart: [switchTreatment, migrationTreatment],
 			reset: [all, all],
 			organizationNotice: [false, false],
+		});
+	});
+
+	test('resetting the notices offers a dismissed switch notice again, in the chat of its switch', () => {
+		const notificationService = store.add(createChatInputNotificationService());
+		const h = createHarness({ switchNotice: true, notificationService });
+		const newChat = context({ sessionStarted: false });
+		const otherNewChat = context({ sessionStarted: false, sessionResource: otherLocalSession });
+		/** The notice that an input shows, as its widget asks the service for it. */
+		const shown = (input: IChatInputNotificationContext) => notificationService.getActiveNotification(notification => !!resolveChatInputNotificationBody(notification, input, error => { throw error; }))?.id;
+		h.service.showSwitchNotice(inputUri, AgentSessionProviders.AgentHostCopilot);
+		const beforeDismissal = shown(newChat);
+		notificationService.dismissNotification(switchNotice);
+		const dismissed = shown(newChat);
+		h.reset();
+
+		assert.deepStrictEqual({ beforeDismissal, dismissed, reset: shown(newChat), otherChat: shown(otherNewChat) }, {
+			beforeDismissal: switchNotice, dismissed: undefined, reset: switchNotice, otherChat: undefined,
 		});
 	});
 
