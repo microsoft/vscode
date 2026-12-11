@@ -13,6 +13,7 @@ import { ILogService } from '../../../log/common/log.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { AgentSession } from '../../common/agent.js';
 import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
+import { toAgentHostTelemetryProvider } from '../../common/agentHostTelemetryProvider.js';
 import { toInitiatorTelemetry, type IAgentHostEventClassification, type IAgentHostEventTelemetry } from '../agentHostTelemetryReporter.js';
 import { computeChunkedEditSurvival, computeWholeFileEditSurvival } from './editSurvivalTracker.js';
 
@@ -211,7 +212,7 @@ class SessionEditSurvivalReporter extends Disposable {
 				'agentHost.trackEditSurvival',
 				{
 					...toInitiatorTelemetry(this._params.clientContext),
-					provider: this._params.provider ?? AgentSession.provider(sessionUri) ?? 'unknown',
+					provider: toAgentHostTelemetryProvider(this._params.provider ?? AgentSession.provider(sessionUri) ?? 'unknown'),
 					modelId: this._params.modelId ?? '',
 					...(this._params.autoTier !== undefined ? { autoTier: this._params.autoTier } : {}),
 					...(this._params.fusionModel !== undefined ? { fusionModel: this._params.fusionModel } : {}),

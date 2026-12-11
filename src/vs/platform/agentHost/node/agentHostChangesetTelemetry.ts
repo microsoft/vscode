@@ -6,6 +6,7 @@
 import type { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AgentSession } from '../common/agent.js';
 import type { IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
+import { toAgentHostTelemetryProvider } from '../common/agentHostTelemetryProvider.js';
 import { toInitiatorTelemetry, type IAgentHostEventClassification, type IAgentHostEventTelemetry } from './agentHostTelemetryReporter.js';
 
 /** The static changeset slot a compute was for. */
@@ -154,7 +155,7 @@ type ChangesetComputedClassification = IAgentHostEventClassification & {
 function reportChangesetComputed(telemetryService: ITelemetryService, provider: string, session: string, turnId: string | undefined, fields: Omit<ChangesetComputedEvent, 'provider' | 'agentSessionId' | 'turnId' | keyof IAgentHostEventTelemetry>, clientContext?: IAgentHostClientTelemetryContext): void {
 	telemetryService.publicLog2<ChangesetComputedEvent, ChangesetComputedClassification>('agentHost.changesetComputed', {
 		...toInitiatorTelemetry(clientContext),
-		provider,
+		provider: toAgentHostTelemetryProvider(provider),
 		agentSessionId: AgentSession.id(session),
 		...(turnId !== undefined ? { turnId } : {}),
 		...fields,
