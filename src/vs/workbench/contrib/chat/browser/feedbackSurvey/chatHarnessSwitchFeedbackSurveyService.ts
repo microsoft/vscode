@@ -128,7 +128,12 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 	}
 
 	isAsking(inputUri: URI): boolean {
-		return !!this.state && !this.state.submitted && isEqual(this.state.input.inputUri, inputUri);
+		return this.isAskingAnywhere() && isEqual(this.state?.input.inputUri, inputUri);
+	}
+
+	/** Whether an input of the window still asks the question. Only one does at a time. */
+	private isAskingAnywhere(): boolean {
+		return !!this.state && !this.state.submitted;
 	}
 
 	prompt(inputUri: URI, context: IChatHarnessSwitchFeedbackSurveyContext): void {
@@ -137,8 +142,13 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 		}
 
 		const widget = this.chatWidgetService.getWidgetByInputUri(inputUri);
-		if (!widget || this.state || !this.isDue()) {
+		if (!widget || this.isAskingAnywhere() || !this.isDue()) {
 			return;
+		}
+		// An answered survey leaves its acknowledgement until the user closes it. The next question takes its place.
+		if (this.state) {
+			this.state.input.clearQuestionCarousel(undefined, this.state.carouselKey);
+			this.state = undefined;
 		}
 
 		const instanceId = generateUuid();

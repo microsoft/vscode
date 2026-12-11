@@ -124,7 +124,7 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 		}
 
 		const content = getLocalHarnessSwitchNoticeContent();
-		// The notice belongs to the chat that the switch opened, not to later Local harness chats of the input.
+		// The notice belongs to the chat that the switch opens, not to later Local harness chats of the input.
 		let session: URI | undefined;
 		this.inputNotificationService.setNotification({
 			id: SWITCH_NOTICE_ID,
@@ -135,15 +135,20 @@ export class LocalHarnessDeprecationNoticeService extends Disposable implements 
 			description: content.description,
 			actions: [{ ...content.action, commandArgs: [inputUri, copilotTarget] }],
 			sessionTypes: [localChatSessionType],
-			when: context => !context.sessionStarted
+			when: context => {
 				// The input names the Local harness before it holds the chat that the switch opens.
-				&& isLocalChat(context.sessionResource)
-				&& (!session || isEqual(session, context.sessionResource))
-				&& this.isRelevant(context, copilotTarget)
-				// The organization notice covers every new Local harness chat there.
-				&& !this.organizationDefaultsToLocal()
-				&& this.isOffered(LocalHarnessDeprecationNotice.Switch, ChatConfiguration.LocalHarnessSwitchNoticeEnabled),
-			onDidShow: context => session ??= context.sessionResource,
+				if (!isLocalChat(context.sessionResource)) {
+					return false;
+				}
+				// That chat is the first Local harness chat of the input, also while the survey keeps the notice back.
+				session ??= context.sessionResource;
+				return !context.sessionStarted
+					&& isEqual(session, context.sessionResource)
+					&& this.isRelevant(context, copilotTarget)
+					// The organization notice covers every new Local harness chat there.
+					&& !this.organizationDefaultsToLocal()
+					&& this.isOffered(LocalHarnessDeprecationNotice.Switch, ChatConfiguration.LocalHarnessSwitchNoticeEnabled);
+			},
 			onDismiss: () => this.dismiss(LocalHarnessDeprecationNotice.Switch),
 			dismissible: true,
 			autoDismissOnMessage: false,

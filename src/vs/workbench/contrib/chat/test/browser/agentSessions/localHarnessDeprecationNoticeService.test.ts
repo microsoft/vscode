@@ -221,14 +221,6 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 			service, notifications, selections, commands, messages, opened, events, requestInProgress, initializeResult, state, configurationService, onDidChangeAvailability,
 			triggers: telemetryService.triggers,
 			shows: (id: string, input: IChatInputNotificationContext) => !!body(id, input),
-			/** Shows the notice where it applies, as an input does that renders it. */
-			render: (id: string, input: IChatInputNotificationContext) => {
-				const shown = !!body(id, input);
-				if (shown) {
-					notifications.get(id)?.onDidShow?.(input);
-				}
-				return shown;
-			},
 			/** Dismisses the notice with its X, which also hides it in the inputs of this window until it is set again. */
 			dismiss: (id: string) => notifications.get(id)?.onDismiss?.(),
 			closeSurvey: () => {
@@ -269,11 +261,11 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 		h.service.showSwitchNotice(inputUri, AgentSessionProviders.AgentHostCopilot);
 		const newChat = context({ sessionStarted: false });
 		const beforeShown = {
-			copilotChatBeforeTheSwitchLands: h.render(switchNotice, context({ sessionType: SessionType.AgentHostCopilot, sessionResource: copilotSession, sessionStarted: false })),
+			copilotChatBeforeTheSwitchLands: h.shows(switchNotice, context({ sessionType: SessionType.AgentHostCopilot, sessionResource: copilotSession, sessionStarted: false })),
 			// The input names the Local harness before it holds the chat that the switch opens.
-			localHarnessNamedBeforeItsChat: h.render(switchNotice, context({ sessionResource: copilotSession, sessionStarted: false })),
-			otherInput: h.render(switchNotice, { ...newChat, inputUri: otherInputUri }),
-			newLocalChat: h.render(switchNotice, newChat),
+			localHarnessNamedBeforeItsChat: h.shows(switchNotice, context({ sessionResource: copilotSession, sessionStarted: false })),
+			otherInput: h.shows(switchNotice, { ...newChat, inputUri: otherInputUri }),
+			newLocalChat: h.shows(switchNotice, newChat),
 		};
 		const afterShown = {
 			sameChat: h.shows(switchNotice, newChat),
@@ -421,16 +413,25 @@ suite('LocalHarnessDeprecationNoticeService', () => {
 			closed: { shown: true, triggers: [treatment], refreshes: 1 },
 			surveyOfOtherInput: true,
 		});
+		// The input shows another new Local harness chat before the survey is dismissed.
+		const h = createHarness({ switchNotice: true, surveyInput: inputUri });
+		const otherNewChat = context({ sessionStarted: false, sessionResource: otherLocalSession });
+		h.service.showSwitchNotice(inputUri, AgentSessionProviders.AgentHostCopilot);
+		const whileAsking = [h.shows(switchNotice, newChat), h.shows(switchNotice, otherNewChat)];
+		h.closeSurvey();
+
 		assert.deepStrictEqual({
 			switchNotice: run(switchNotice, newChat),
 			migrationNotice: run(migrationNotice, context()),
 			organizationNoticeOfNewChat: run(organizationNotice, newChat, organization),
 			organizationNoticeOfChatWithRequests: run(organizationNotice, context(), organization),
+			switchNoticeStaysWithTheChatOfTheSwitch: { whileAsking, otherChat: h.shows(switchNotice, otherNewChat), chatOfTheSwitch: h.shows(switchNotice, newChat) },
 		}, {
 			switchNotice: expected(switchTreatment),
 			migrationNotice: expected(migrationTreatment),
 			organizationNoticeOfNewChat: expected(switchTreatment),
 			organizationNoticeOfChatWithRequests: expected(migrationTreatment),
+			switchNoticeStaysWithTheChatOfTheSwitch: { whileAsking: [false, false], otherChat: false, chatOfTheSwitch: true },
 		});
 	});
 

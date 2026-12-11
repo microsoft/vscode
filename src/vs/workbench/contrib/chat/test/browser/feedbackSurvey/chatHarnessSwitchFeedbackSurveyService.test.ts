@@ -334,6 +334,36 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 		}, { answered: expected, dismissed: expected });
 	});
 
+	test('a later switch asks again in place of the acknowledgement of an answered survey, when the frequency allows', () => {
+		const run = (frequency: HarnessSwitchFeedbackSurveyFrequency) => {
+			const harness = createService({ frequency });
+			const { service, carousels, cleared } = harness;
+			service.prompt(inputUri, context);
+			// A switch while the survey still asks does not ask twice.
+			service.prompt(otherInputUri, context);
+			const whileAsking = carousels.length;
+			carousels[0].options.onSubmit(new Map<string, IChatQuestionAnswerValue>([['reason', { selectedValue: 'other' }]]));
+			// The acknowledgement of that answer stays open.
+			service.prompt(otherInputUri, context);
+			return {
+				whileAsking,
+				carousels: carousels.length,
+				clearedAcknowledgement: cleared.length === 1 && cleared[0] === carousels[0].carousel.resolveId,
+				asking: [service.isAsking(inputUri), service.isAsking(otherInputUri)],
+				focusRestores: harness.focusRestores,
+			};
+		};
+
+		assert.deepStrictEqual({
+			once: run(HarnessSwitchFeedbackSurveyFrequency.Once),
+			always: run(HarnessSwitchFeedbackSurveyFrequency.Always),
+		}, {
+			once: { whileAsking: 1, carousels: 1, clearedAcknowledgement: false, asking: [false, false], focusRestores: 0 },
+			// The new question takes the focus, so the input is not focused in its place.
+			always: { whileAsking: 1, carousels: 2, clearedAcknowledgement: true, asking: [false, true], focusRestores: 0 },
+		});
+	});
+
 	test('repeats the survey as often as the frequency setting allows', () => {
 		const clock = sinon.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z'), toFake: ['Date'] });
 		const day = 24 * 60 * 60 * 1000;
