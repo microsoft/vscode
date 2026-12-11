@@ -202,7 +202,7 @@ import { buildHostLocalEventsPath } from '../../copilotCliEventsUri.js';
 import { ICopilotHomeService } from '../../../../../services/environment/common/copilotHomeService.js';
 import { toolDataToDefinition } from './agentHostToolUtils.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
-import { getAgentHostChatConfig, getAgentHostConfigChanges, hostPublishesCompleteChatConfig } from './applyAgentHostSessionConfig.js';
+import { ChatConfigHintRefresher, getAgentHostChatConfig, getAgentHostConfigChanges, hostPublishesCompleteChatConfig } from './applyAgentHostSessionConfig.js';
 import { IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
 import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecision, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
 import { ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
@@ -1552,6 +1552,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	/** Active session subscriptions, keyed by backend session URI string. */
 	private readonly _sessionSubscriptions = new Map<string, IReference<IAgentSubscription<SessionState>>>();
+	private readonly _chatConfigHints = new ChatConfigHintRefresher(
+		resource => this._config.connection.refreshSubscription?.(resource) ?? Promise.resolve(),
+		error => this._logService.trace('[AgentHost] Failed to refresh chat configuration', error));
 	/** The sensitive-edit locations this client last asserted on each session, kept as long as its {@link _sessionSubscriptions} entry. */
 	private readonly _assertedSensitiveEditLocations = new Map<string, readonly IChatSensitiveEditLocation[]>();
 	/**
@@ -1560,6 +1563,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 */
 	private readonly _workingDirectoryRegistrations = this._register(new DisposableMap<string>());
 	private readonly _shellInitRegistrations = this._register(new DisposableMap<string>());
+	private readonly _chatConfigHintDisposables = this._register(new DisposableMap<string>());
 
 	/**
 	 * Active default-chat subscriptions, keyed by backend session URI string.
@@ -9524,11 +9528,13 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			// The working-directory registration is replaced below, which disposes
 			// it only after its replacement has taken over its pending folder edits.
 			this._shellInitRegistrations.deleteAndDispose(sessionUri);
+			this._chatConfigHintDisposables.deleteAndDispose(sessionUri);
 			ref = undefined;
 		}
 		if (!ref) {
 			ref = this._config.connection.getSubscription(StateComponents.Session, URI.parse(sessionUri), 'AgentHostSessionHandler');
 			this._sessionSubscriptions.set(sessionUri, ref);
+			this._chatConfigHintDisposables.set(sessionUri, ref.object.onDidChange(state => this._chatConfigHints.handleSessionMeta(sessionUri, state instanceof Error ? undefined : state._meta)));
 			this._workingDirectoryRegistrations.set(sessionUri, this._workingDirectorySynchronizer.register({
 				session: URI.parse(sessionUri),
 				provider: this._config.provider,
@@ -9606,6 +9612,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			ref.dispose();
 			this._workingDirectoryRegistrations.deleteAndDispose(sessionUri);
 			this._shellInitRegistrations.deleteAndDispose(sessionUri);
+			this._chatConfigHintDisposables.deleteAndDispose(sessionUri);
 		}
 		const chatRef = this._defaultChatSubscriptions.get(sessionUri);
 		if (chatRef) {

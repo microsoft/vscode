@@ -12,7 +12,7 @@ import { ActionType, type ChatConfigChangedAction, type SessionConfigChangedActi
 import { getSessionChatResource, StateComponents, type ChatConfigState, type ChatState, type RootState, type SessionConfigState, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ResolveSessionConfigResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { readChatSandboxState, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
-import { getChatConfigChain, getChatConfigWriteTarget, getEffectiveChatConfig, isChatConfigProperty, mergeChatConfigChain, splitChatConfigPatch, validateChatConfigWrite, withInheritedSessionConfig } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
+import { getChatConfigChain, getChatConfigWriteTarget, getEffectiveChatConfig, isChatConfigProperty, mergeChatConfigChain, readChatConfigRevision, splitChatConfigPatch, validateChatConfigWrite, withInheritedSessionConfig } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ChatProvidersConfigKey } from '../../../../../../platform/agentHost/common/agentHostChatProviders.js';
 import { isAutoApprovePolicyRestricted, normalizeSessionConfigValue } from '../../../common/agentHostConfigPolicy.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
@@ -263,4 +263,48 @@ export async function applyAgentHostSessionConfigChange(
 	const nextConfig = { ...(state ? currentConfig?.values : undefined), ...partial };
 	void provisionalService.refreshResolvedConfig(sessionResource, provider, workingDirectory, nextConfig);
 	return true;
+}
+
+/**
+ * Answers the host's hint that a chat's negotiated configuration schema changed: a chat's snapshot carries its schema, but
+ * the values update that follows carries none. A refresh already in flight can read a snapshot older than the change, so
+ * a hint that arrives meanwhile is followed by one more refresh.
+ */
+export class ChatConfigHintRefresher {
+
+	private readonly _lastRevisions = new Map<string, string>();
+	private readonly _refreshes = new Map<string, boolean>();
+
+	constructor(
+		private readonly _refresh: (resource: URI) => Promise<void>,
+		private readonly _onError: (error: unknown) => void,
+	) { }
+
+	/** Refreshes the session and the hinted chat when `meta` carries a revision this session has not seen. */
+	handleSessionMeta(session: string, meta: Record<string, unknown> | undefined): void {
+		const hint = readChatConfigRevision(meta);
+		if (!hint || hint.revision === this._lastRevisions.get(session)) {
+			return;
+		}
+		this._lastRevisions.set(session, hint.revision);
+		for (const resource of [session, hint.chat]) {
+			void this._refreshSnapshot(resource);
+		}
+	}
+
+	private async _refreshSnapshot(resource: string): Promise<void> {
+		if (this._refreshes.has(resource)) {
+			this._refreshes.set(resource, true);
+			return;
+		}
+		do {
+			this._refreshes.set(resource, false);
+			try {
+				await this._refresh(URI.parse(resource));
+			} catch (error) {
+				this._onError(error);
+			}
+		} while (this._refreshes.get(resource));
+		this._refreshes.delete(resource);
+	}
 }

@@ -91,7 +91,7 @@ import { AgentHostDownloadProgress } from '../../../../chat/browser/agentSession
 import { composeSessionActiveClient, IAgentCustomizationScope, IAgentHostActiveClientService } from '../../../../chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { IAgentHostMcpAppToolsService } from '../../../../chat/browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
 import type { IAgentHostSessionCreation } from '../../../../chat/browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
-import { getAgentHostEffectiveChatConfig, hostAppliesSessionConfigToDefaultChat, hostPublishesCompleteChatConfig } from '../../../../chat/browser/agentSessions/agentHost/applyAgentHostSessionConfig.js';
+import { ChatConfigHintRefresher, getAgentHostEffectiveChatConfig, hostAppliesSessionConfigToDefaultChat, hostPublishesCompleteChatConfig } from '../../../../chat/browser/agentSessions/agentHost/applyAgentHostSessionConfig.js';
 import { AgentHostBackgroundShellOutputs } from '../../../../chat/browser/agentSessions/agentHost/agentHostBackgroundShells.js';
 import { IChatWidgetService } from '../../../../chat/browser/chat.js';
 import { AgentHostCanvas } from '../../../../canvases/common/agentHostCanvas.js';
@@ -5102,6 +5102,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	readonly onDidMoveChat: Event<IChatMovedEvent> = this._chatMoveTracker.onDidMoveChat;
 	/** Cache of adapted sessions, keyed by exact backend resource. */
 	protected readonly _sessionCache = new ChatMoveTrackingSessionCache(this._chatMoveTracker);
+	private readonly _chatConfigHints = new ChatConfigHintRefresher(
+		resource => this.connection?.refreshSubscription?.(resource) ?? Promise.resolve(),
+		error => this._logService.trace('Failed to refresh chat configuration', error));
 
 	protected _refreshSessionWorkspaces(): void {
 		const changed: ISession[] = [];
@@ -12245,6 +12248,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	private _handleSessionMetaChanged(session: string, meta: Record<string, unknown> | undefined): void {
 		const rawId = session;
 		const cached = this._sessionCache.get(rawId);
+		if (cached) {
+			this._chatConfigHints.handleSessionMeta(session, meta);
+		}
 		if (cached?.setMeta(meta)) {
 			this._onDidChangeSessions.fire({ added: [], removed: [], changed: [cached] });
 		}

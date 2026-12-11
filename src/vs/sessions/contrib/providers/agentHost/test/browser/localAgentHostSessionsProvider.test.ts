@@ -53,6 +53,7 @@ import { AHP_SESSION_NOT_FOUND, AhpErrorCodes, ClientProtocolError, JsonRpcError
 import type { AgentChatMoveDestination } from '../../../../../../platform/agentHost/common/agentHostChatMove.js';
 import { PROTOCOL_VERSION } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
+import { chatConfigRevisionKey } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { AgentHostSandboxConfigKey, sandboxConfigSchema } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { AgentHostSandboxSource } from '../../../../../../workbench/services/agentHost/common/agentHostSandboxSource.js';
 import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
@@ -197,6 +198,8 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 	public disposedSessions: URI[] = [];
 	public onDisposeSession: ((session: URI) => void) | undefined;
 	public failDisposeSessionFor: string | undefined;
+	public refreshedSubscriptions: string[] = [];
+	public refreshBarrier: DeferredPromise<void> | undefined;
 	public dispatchedActions: { channel: string; action: SessionAction | ChatAction | TerminalAction | ClientAnnotationsAction | IRootConfigChangedAction; clientId: string; clientSeq: number }[] = [];
 	public failResolveSessionConfig = false;
 	public resolveSessionConfigResult: ResolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: 'worktree' } };
@@ -418,6 +421,11 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 
 	dispatchAction(channel: string, action: SessionAction | ChatAction | TerminalAction | ClientAnnotationsAction | IRootConfigChangedAction, clientId: string, clientSeq: number): void {
 		this.dispatchedActions.push({ channel, action, clientId, clientSeq });
+	}
+
+	override async refreshSubscription(resource: URI): Promise<void> {
+		this.refreshedSubscriptions.push(resource.toString());
+		await this.refreshBarrier?.p;
 	}
 
 	override dispatch(channel: string, action: SessionAction | ChatAction | TerminalAction | ClientAnnotationsAction | IRootConfigChangedAction): void {
@@ -19931,6 +19939,34 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const restored = provider.getComparisonPermissionOptionForSession(session.sessionId, 'copilotcli', peerResource);
 		second.dispose();
 		assert.deepStrictEqual({ failed, restored: restored?.id }, { failed: undefined, restored: 'autoApprove' });
+	}));
+
+	test('a catalog hint refreshes the session and the hinted chat, once more when it arrives during a refresh', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const id = 'catalog-hint';
+		const { provider, peer, sessionUri } = perChatSession(id, true);
+		await timeout(0);
+		provider.getSessions();
+		const hint = (revision: string) => fireSessionMetaChanged(agentHost, id, { [chatConfigRevisionKey]: { chat: peer, revision } });
+		hint('1');
+		hint('1');
+		await timeout(0);
+		const afterDuplicate = [...agentHost.refreshedSubscriptions];
+		agentHost.refreshedSubscriptions.length = 0;
+		agentHost.refreshBarrier = new DeferredPromise<void>();
+		hint('2');
+		await timeout(0);
+		hint('3');
+		await timeout(0);
+		const whileRefreshing = [...agentHost.refreshedSubscriptions];
+		const barrier = agentHost.refreshBarrier;
+		agentHost.refreshBarrier = undefined;
+		await barrier.complete();
+		await timeout(0);
+		assert.deepStrictEqual({ afterDuplicate, whileRefreshing, total: agentHost.refreshedSubscriptions }, {
+			afterDuplicate: [sessionUri, peer],
+			whileRefreshing: [sessionUri, peer],
+			total: [sessionUri, peer, sessionUri, peer],
+		});
 	}));
 
 	test('negotiated default and sibling modes survive draft resolution and only write to their addressed chat', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
