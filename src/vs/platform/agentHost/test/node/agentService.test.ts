@@ -71,7 +71,7 @@ import { IAgentHostGitStateService, META_GITHUB_DATA_STATE, META_GITHUB_STATE, M
 import { getChatChangesSummaryMetadataKey, META_CHANGES_SUMMARY } from '../../common/agentHostChangesetService.js';
 import { GitRefType, META_DIFF_BASE_BRANCH, type Branch, type IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
-import { AgentHostSandboxConfigKey, sandboxConfigSchema } from '../../common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, SANDBOX_SOURCE_RETENTION_MS, sandboxConfigSchema } from '../../common/sandboxConfigSchema.js';
 import { readSessionSandboxPolicy } from '../../common/meta/agentSandboxPolicyMeta.js';
 import { readChatUsage } from '../../common/meta/agentUsageMeta.js';
 import { getSessionSandboxConfig } from '../../node/sessionSandbox.js';
@@ -9280,6 +9280,83 @@ suite('AgentService (node dispatcher)', () => {
 				srcBRules: { enabled: 'on', allowLocalNetwork: false },
 				srcBPolicy: { allowNetwork: false },
 				rejectedReason: true,
+			});
+		});
+
+		test('prunes stale unreferenced sandboxBySource entries while protecting live sessions, Automations, and touched sources', async () => {
+			const copilotApiService = new TestCopilotApiService();
+			const { svc, session } = await setupTitleGeneration(copilotApiService);
+			const configurationService = getConfigurationService(svc);
+			const stateManager = getStateManager(svc);
+			const staleTimestamp = Date.now() - SANDBOX_SOURCE_RETENTION_MS - 60_000;
+
+			// Seed stale entries directly into host root config.
+			configurationService.updateRootConfig({
+				[AgentHostSandboxConfigKey.SandboxBySource]: {
+					'src-stale': { rules: { enabled: 'off' }, updatedAt: staleTimestamp, lastAccessedAt: staleTimestamp },
+					'src-live-session': { rules: { enabled: 'on' }, updatedAt: staleTimestamp, lastAccessedAt: staleTimestamp },
+					'src-automation': { rules: { enabled: 'on' }, updatedAt: staleTimestamp, lastAccessedAt: staleTimestamp },
+					'src-touched-by-turn': { rules: { enabled: 'on' }, updatedAt: staleTimestamp, lastAccessedAt: staleTimestamp },
+				},
+			});
+
+			// Protect `src-live-session` via an active session and `src-automation` via a saved Automation.
+			stateManager.setSessionConfig(session.toString(), {
+				schema: { type: 'object', properties: { [SessionConfigKey.SandboxSource]: { type: 'string', title: 'Sandbox Source', sessionMutable: true } } },
+				values: { [SessionConfigKey.SandboxSource]: 'src-live-session' },
+			});
+			stateManager.setAutomationCatalogState({
+				entries: [{
+					resource: 'ahp-automation:/daily-check',
+					definition: {
+						title: 'Daily Check',
+						enabled: false,
+						triggers: [],
+						session: { provider: 'copilot', config: { [SessionConfigKey.SandboxSource]: 'src-automation' } },
+						message: { text: 'check status', origin: { kind: MessageKind.Automation } },
+					},
+					createdAt: new Date(staleTimestamp).toISOString(),
+					modifiedAt: new Date(staleTimestamp).toISOString(),
+					operations: [],
+					runs: [],
+				}],
+			});
+
+			// Running a turn on a chat with `src-touched-by-turn` refreshes its lastAccessedAt so it survives pruning even after the session is closed.
+			const touchedSession = await svc.createSession({ legacyChatUris: true, provider: 'copilot' });
+			stateManager.setSessionConfig(touchedSession.toString(), {
+				schema: { type: 'object', properties: { [SessionConfigKey.SandboxSource]: { type: 'string', title: 'Sandbox Source', sessionMutable: true } } },
+				values: { [SessionConfigKey.SandboxSource]: 'src-touched-by-turn' },
+			});
+			svc.dispatchAction(buildDefaultChatUri(touchedSession), chatTurnStarted('turn-touch', 'hello', new Date().toISOString()), 'window-touch', 1);
+			stateManager.removeSession(touchedSession.toString());
+
+			// Another client pushes its source entry -> host prunes only `src-stale`.
+			svc.dispatchAction(ROOT_STATE_URI, {
+				type: ActionType.RootConfigChanged,
+				config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-active': { rules: { enabled: 'off' } } } },
+			}, 'window-active', 1);
+
+			const afterPrune = configurationService.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxBySource);
+			const keysAfterPrune = Object.keys(afterPrune ?? {}).sort();
+
+			// If `src-stale`'s client later reconnects and pushes again, the entry is recreated cleanly.
+			svc.dispatchAction(ROOT_STATE_URI, {
+				type: ActionType.RootConfigChanged,
+				config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-stale': { rules: { enabled: 'on' } } } },
+			}, 'window-reconnected', 1);
+			const afterRecreate = configurationService.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxBySource);
+
+			assert.deepStrictEqual({
+				keysAfterPrune,
+				touchedKeptUpdatedAt: afterPrune?.['src-touched-by-turn']?.updatedAt === staleTimestamp,
+				touchedRefreshedAccess: (afterPrune?.['src-touched-by-turn']?.lastAccessedAt ?? 0) > staleTimestamp,
+				recreatedStaleRules: afterRecreate?.['src-stale']?.rules,
+			}, {
+				keysAfterPrune: ['src-active', 'src-automation', 'src-live-session', 'src-touched-by-turn'],
+				touchedKeptUpdatedAt: true,
+				touchedRefreshedAccess: true,
+				recreatedStaleRules: { enabled: 'on' },
 			});
 		});
 

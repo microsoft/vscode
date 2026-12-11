@@ -89,6 +89,12 @@ export interface ISandboxProfileAssignment {
 	readonly updatedAt?: number;
 }
 
+/** Duration after which an unreferenced `sandboxBySource` entry is eligible for host-side cleanup. */
+export const SANDBOX_SOURCE_RETENTION_MS = 10 * 24 * 60 * 60 * 1000;
+
+/** Minimum interval between `lastAccessedAt` refreshes for an actively used source entry, avoiding unnecessary root-config churn. */
+export const SANDBOX_SOURCE_TOUCH_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
 /**
  * One client profile's sandbox settings on the host, stored under
  * {@link AgentHostSandboxConfigKey.SandboxBySource}.
@@ -100,6 +106,8 @@ export interface ISandboxSourceEntry {
 	readonly policy?: ISandboxConfigValue;
 	/** Host-recorded timestamp (ms since epoch) of the latest change to this entry. */
 	readonly updatedAt?: number;
+	/** Host-recorded timestamp (ms since epoch) of the latest sync or access to this entry, used for stale-entry cleanup. */
+	readonly lastAccessedAt?: number;
 }
 
 /** Protocol schema of one set of sandbox values, shared by the root values and each profile. */
@@ -228,6 +236,7 @@ const sandboxSourceEntrySchema: SessionConfigPropertySchema = {
 		rules: sandboxValueSchema,
 		policy: sandboxValueSchema,
 		updatedAt: { type: 'number', title: localize('agentHost.config.sandboxSourceEntry.updatedAt.title', "Updated At") },
+		lastAccessedAt: { type: 'number', title: localize('agentHost.config.sandboxSourceEntry.lastAccessedAt.title', "Last Accessed At") },
 	},
 };
 
@@ -318,26 +327,47 @@ function isValidSandboxValueKeys(value: ISandboxConfigValue): boolean {
 }
 
 function isValidSandboxSourceEntry(entry: ISandboxSourceEntry): boolean {
-	return Object.keys(entry).every(key => key === 'rules' || key === 'policy' || key === 'updatedAt')
+	return Object.keys(entry).every(key => key === 'rules' || key === 'policy' || key === 'updatedAt' || key === 'lastAccessedAt')
 		&& (!entry.rules || isValidSandboxValueKeys(entry.rules))
 		&& (!entry.policy || isValidSandboxValueKeys(entry.policy));
 }
 
-/** Compares two source entries by their semantic content (`rules` and `policy`), ignoring `updatedAt`. */
+function getSandboxSourceLastSeenAt(entry: ISandboxSourceEntry): number | undefined {
+	const value = entry.lastAccessedAt ?? entry.updatedAt;
+	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** Compares two source entries by their semantic content (`rules` and `policy`), ignoring timestamps. */
 export function equalsSandboxSourceEntry(a: ISandboxSourceEntry | undefined, b: ISandboxSourceEntry | undefined): boolean {
 	return equals(a?.rules ?? {}, b?.rules ?? {}) && equals(a?.policy ?? {}, b?.policy ?? {});
+}
+
+/** Options controlling host-side merging and stale-entry cleanup in {@link mergeSandboxBySourceUpdate}. */
+export interface ISandboxBySourceMergeOptions {
+	/** Returns the current host wall-clock timestamp in ms since epoch. Defaults to `Date.now`. */
+	readonly now?: () => number;
+	/** Source IDs currently referenced by live sessions or saved Automations; exempt from stale-entry pruning. */
+	readonly protectedSourceIds?: ReadonlySet<string>;
+	/** Duration in ms after which an unreferenced entry is pruned. Defaults to {@link SANDBOX_SOURCE_RETENTION_MS}. */
+	readonly retentionMs?: number;
+	/** Minimum interval in ms before a no-op write refreshes `lastAccessedAt`. Defaults to {@link SANDBOX_SOURCE_TOUCH_INTERVAL_MS}. */
+	readonly touchIntervalMs?: number;
+	/** Optional callback invoked with pruned source IDs when stale entries are removed. */
+	readonly onPruned?: (prunedSourceIds: readonly string[]) => void;
 }
 
 /**
  * Atomically merges a client's `sandboxBySource` patch into the host's existing
  * `sandboxBySource` map so concurrent windows with different profiles never
  * overwrite each other's entries. Unchanged entries keep their existing
- * `updatedAt` so the state manager treats redundant pushes as no-ops.
+ * `updatedAt` (refreshing `lastAccessedAt` at most once per touch interval) so
+ * redundant pushes stay no-ops. Unreferenced sibling entries whose last access
+ * (or update) is older than `retentionMs` are pruned in the same update.
  */
 export function mergeSandboxBySourceUpdate(
 	currentValues: Readonly<Record<string, unknown>> | undefined,
 	action: IRootConfigChangedAction,
-	now: () => number = () => Date.now(),
+	options?: ISandboxBySourceMergeOptions,
 ): IRootConfigChangedAction {
 	if (action.replace || !Object.hasOwn(action.config, AgentHostSandboxConfigKey.SandboxBySource)) {
 		return action;
@@ -350,6 +380,10 @@ export function mergeSandboxBySourceUpdate(
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Invalid sandboxBySource entry '${sourceId}'.`);
 		}
 	}
+	const timestamp = (options?.now ?? Date.now)();
+	const retentionMs = options?.retentionMs ?? SANDBOX_SOURCE_RETENTION_MS;
+	const touchIntervalMs = options?.touchIntervalMs ?? SANDBOX_SOURCE_TOUCH_INTERVAL_MS;
+	const protectedSourceIds = options?.protectedSourceIds;
 	const existingRaw = currentValues?.[AgentHostSandboxConfigKey.SandboxBySource];
 	const existingMap: Readonly<Record<string, ISandboxSourceEntry>> = sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxBySource, existingRaw)
 		? existingRaw
@@ -358,20 +392,74 @@ export function mergeSandboxBySourceUpdate(
 	for (const [sourceId, entry] of Object.entries(incomingMap)) {
 		const previous = existingMap[sourceId];
 		if (previous && equalsSandboxSourceEntry(previous, entry)) {
-			merged[sourceId] = previous;
+			const lastSeen = getSandboxSourceLastSeenAt(previous);
+			merged[sourceId] = lastSeen === undefined || timestamp - lastSeen >= touchIntervalMs
+				? { ...previous, lastAccessedAt: timestamp }
+				: previous;
 		} else {
 			merged[sourceId] = {
 				...(entry.rules && Object.keys(entry.rules).length ? { rules: entry.rules } : {}),
 				...(entry.policy && Object.keys(entry.policy).length ? { policy: entry.policy } : {}),
-				updatedAt: now(),
+				updatedAt: timestamp,
+				lastAccessedAt: timestamp,
 			};
 		}
+	}
+	const pruned: string[] = [];
+	for (const [sourceId, entry] of Object.entries(existingMap)) {
+		if (Object.hasOwn(incomingMap, sourceId) || protectedSourceIds?.has(sourceId)) {
+			continue;
+		}
+		const lastSeen = getSandboxSourceLastSeenAt(entry);
+		if (lastSeen !== undefined && timestamp - lastSeen > retentionMs) {
+			delete merged[sourceId];
+			pruned.push(sourceId);
+		}
+	}
+	if (pruned.length > 0) {
+		options?.onPruned?.(pruned);
 	}
 	return {
 		...action,
 		config: {
 			...action.config,
 			[AgentHostSandboxConfigKey.SandboxBySource]: merged,
+		},
+	};
+}
+
+/**
+ * Returns an updated `sandboxBySource` map with `lastAccessedAt` refreshed for
+ * `sourceId` when the entry exists and has not been touched within
+ * `touchIntervalMs`; returns `undefined` when no update is needed.
+ */
+export function touchSandboxBySourceEntry(
+	currentValues: Readonly<Record<string, unknown>> | undefined,
+	sourceId: string | undefined,
+	now: () => number = Date.now,
+	touchIntervalMs: number = SANDBOX_SOURCE_TOUCH_INTERVAL_MS,
+): Readonly<Record<string, ISandboxSourceEntry>> | undefined {
+	if (!sourceId) {
+		return undefined;
+	}
+	const existingRaw = currentValues?.[AgentHostSandboxConfigKey.SandboxBySource];
+	if (!sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxBySource, existingRaw)) {
+		return undefined;
+	}
+	const entry = existingRaw[sourceId];
+	if (!entry) {
+		return undefined;
+	}
+	const timestamp = now();
+	const lastSeen = getSandboxSourceLastSeenAt(entry);
+	if (lastSeen !== undefined && timestamp - lastSeen < touchIntervalMs) {
+		return undefined;
+	}
+	return {
+		...existingRaw,
+		[sourceId]: {
+			...entry,
+			lastAccessedAt: timestamp,
 		},
 	};
 }

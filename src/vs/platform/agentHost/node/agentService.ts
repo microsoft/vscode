@@ -42,7 +42,7 @@ import { EDIT_ATTRIBUTION_RESOURCE_SCHEME, IAgentEditAttributionService } from '
 import { MCP_RESOURCE_SCHEME, TOOL_RESULT_RESOURCE_SCHEME } from '../common/mcpResourceUri.js';
 import { SESSION_DB_SCHEME } from '../common/sessionDbUri.js';
 import { getPersistedSessionConfigValues, getSessionPullRequestUrl, omitTransientSessionConfigValues, SessionConfigKey } from '../common/sessionConfigKeys.js';
-import { AgentHostSandboxConfigKey, mergeSandboxBySourceUpdate, type ISandboxConfigValue, type ISandboxSourceEntry } from '../common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, equalsSandboxSourceEntry, mergeSandboxBySourceUpdate, readChatSandboxSource, sandboxConfigSchema, touchSandboxBySourceEntry, type ISandboxConfigValue, type ISandboxSourceEntry } from '../common/sandboxConfigSchema.js';
 import { filterChatConfigValues, getSessionApprovalProperty, getValidChatConfigValues, toOwnChatConfig, validateChatConfigWrite, validateSessionConfigWrite } from '../common/sessionConfigProperties.js';
 import type { IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
 import { buildAnnotationsUri, isAhpAnnotationsChannel, parseAnnotationsUri } from '../common/annotationsUri.js';
@@ -7329,6 +7329,7 @@ export class AgentService extends Disposable implements IAgentService {
 		// Seeded config bypasses `onDidChangeSessionConfig`, so index a session
 		// created with Agent Merge already enabled.
 		this._syncAgentMergeIndex(session, undefined, sessionConfig);
+		this._touchSandboxSource(readChatSandboxSource(sessionConfig?.values));
 		this._serverToolHost.advertise(session.toString());
 		// Persist resolved config values for restore. Mid-session updates are
 		// persisted by `AgentSideEffects` on `SessionConfigChanged`.
@@ -15076,11 +15077,15 @@ export class AgentService extends Disposable implements IAgentService {
 			}
 		}
 		let incomingSandboxRootPatch: Readonly<Record<string, unknown>> | undefined;
+		let prunedSandboxSources: readonly string[] = [];
 		if (action.type === ActionType.RootConfigChanged) {
 			incomingSandboxRootPatch = action.config;
 			let rootAction: IRootConfigChangedAction = action;
 			try {
-				rootAction = mergeSandboxBySourceUpdate(this._stateManager.rootState.config?.values, rootAction);
+				rootAction = mergeSandboxBySourceUpdate(this._stateManager.rootState.config?.values, rootAction, {
+					protectedSourceIds: this._collectProtectedSandboxSources(),
+					onPruned: pruned => { prunedSandboxSources = pruned; },
+				});
 			} catch (error) {
 				this._stateManager.rejectClientAction(channel, action, origin, toErrorMessage(error));
 				return;
@@ -15097,7 +15102,7 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 		if (action.type === ActionType.RootConfigChanged) {
 			if (this._stateManager.rootState !== prevRootState) {
-				this._logSandboxRootConfigChange(clientId, incomingSandboxRootPatch);
+				this._logSandboxRootConfigChange(clientId, incomingSandboxRootPatch, prevRootState?.config?.values, prunedSandboxSources);
 			}
 			this._configurationService.persistRootConfig();
 			const editTelemetryEnabled = action.config[AgentHostEditTelemetryEnabledConfigKey];
@@ -15117,17 +15122,73 @@ export class AgentService extends Disposable implements IAgentService {
 			this._publishWorkingDirectoryIdentities(sessionChannel);
 		}
 		this._sideEffects.handleAction(channel, action, clientId, clientContext, resumedTurn, false, clientSeq, credentials, permissionFeedback);
+		if (action.type === ActionType.ChatTurnStarted || action.type === ActionType.ChatTurnResume) {
+			const targetChat = isAhpChatChannel(channel) ? channel : this._stateManager.getDefaultChat(sessionChannel);
+			if (targetChat) {
+				this._touchSandboxSource(readChatSandboxSource(this._configurationService.getChatConfigValues({ session: sessionChannel, chat: targetChat })));
+			}
+		}
 	}
 
-	private _logSandboxRootConfigChange(clientId: string, patch: Readonly<Record<string, unknown>> | undefined): void {
+	private _collectProtectedSandboxSources(): Set<string> {
+		const sources = new Set<string>();
+		for (const session of this._stateManager.getSessionUris()) {
+			const state = this._stateManager.getSessionState(session);
+			const sessionSource = readChatSandboxSource(state?.config?.values);
+			if (sessionSource) {
+				sources.add(sessionSource);
+			}
+			for (const chat of state?.chats ?? []) {
+				const ownSource = readChatSandboxSource(this._stateManager.getChatConfig(chat.resource)?.values);
+				if (ownSource) {
+					sources.add(ownSource);
+				}
+				const effectiveSource = readChatSandboxSource(this._configurationService.getChatConfigValues({ session, chat: chat.resource }));
+				if (effectiveSource) {
+					sources.add(effectiveSource);
+				}
+			}
+		}
+		for (const automation of this._stateManager.getAutomationCatalogState()?.entries ?? []) {
+			const automationSource = readChatSandboxSource(automation.definition.session.config);
+			if (automationSource) {
+				sources.add(automationSource);
+			}
+		}
+		return sources;
+	}
+
+	private _touchSandboxSource(sourceId: string | undefined): void {
+		if (!sourceId) {
+			return;
+		}
+		const updated = touchSandboxBySourceEntry(this._stateManager.rootState.config?.values, sourceId);
+		if (updated) {
+			this._configurationService.updateRootConfig({ [AgentHostSandboxConfigKey.SandboxBySource]: updated });
+		}
+	}
+
+	private _logSandboxRootConfigChange(
+		clientId: string,
+		patch: Readonly<Record<string, unknown>> | undefined,
+		previousRootValues: Readonly<Record<string, unknown>> | undefined,
+		prunedSandboxSources: readonly string[],
+	): void {
 		if (!patch) {
 			return;
 		}
 		const bySource = patch[AgentHostSandboxConfigKey.SandboxBySource];
 		if (bySource && typeof bySource === 'object') {
+			const prevRaw = previousRootValues?.[AgentHostSandboxConfigKey.SandboxBySource];
+			const prevBySource = sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxBySource, prevRaw) ? prevRaw : undefined;
 			for (const [sourceId, raw] of Object.entries(bySource as Record<string, ISandboxSourceEntry>)) {
-				this._logService.info(`[AgentService] Updated sandboxBySource[${sourceId}] from client ${clientId} (enabled=${raw?.rules?.enabled}, allowLocalNetwork=${raw?.rules?.allowLocalNetwork}, hasPolicy=${!!raw?.policy && Object.keys(raw.policy).length > 0})`);
+				if (!prevBySource?.[sourceId] || !equalsSandboxSourceEntry(prevBySource[sourceId], raw)) {
+					this._logService.info(`[AgentService] Updated sandboxBySource[${sourceId}] from client ${clientId} (enabled=${raw?.rules?.enabled}, allowLocalNetwork=${raw?.rules?.allowLocalNetwork}, hasPolicy=${!!raw?.policy && Object.keys(raw.policy).length > 0})`);
+				}
 			}
+		}
+		if (prunedSandboxSources.length > 0) {
+			this._logService.info(`[AgentService] Pruned ${prunedSandboxSources.length} stale sandboxBySource entry(ies): ${prunedSandboxSources.join(', ')}`);
 		}
 		const legacy = patch[AgentHostSandboxConfigKey.Sandbox] as ISandboxConfigValue | undefined;
 		if (legacy && typeof legacy === 'object') {

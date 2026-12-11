@@ -11,7 +11,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { platformSessionSchema } from '../../common/agentHostSchema.js';
-import { AgentHostSandboxConfigKey, AgentHostSandboxKey, ISandboxConfigValue, isChatDefaultSandboxEnabled, mergeSandboxBySourceUpdate, sandboxConfigSchema } from '../../common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, AgentHostSandboxKey, ISandboxConfigValue, isChatDefaultSandboxEnabled, mergeSandboxBySourceUpdate, SANDBOX_SOURCE_RETENTION_MS, SANDBOX_SOURCE_TOUCH_INTERVAL_MS, sandboxConfigSchema, touchSandboxBySourceEntry } from '../../common/sandboxConfigSchema.js';
 import { readSessionSandboxPolicy } from '../../common/meta/agentSandboxPolicyMeta.js';
 import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, withChatSandboxState, withSessionSandboxState } from '../../common/meta/agentSandboxStateMeta.js';
 import { omitTransientSessionConfigValues, SessionConfigKey } from '../../common/sessionConfigKeys.js';
@@ -177,15 +177,28 @@ suite('Session sandbox configuration', () => {
 		const mergedB = mergeSandboxBySourceUpdate(current, {
 			type: ActionType.RootConfigChanged,
 			config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-b': { rules: { enabled: 'on' } } } },
-		}, () => 200);
+		}, { now: () => 200 });
 		const noOpA = mergeSandboxBySourceUpdate(mergedB.config, {
 			type: ActionType.RootConfigChanged,
 			config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-a': { rules: { enabled: 'off' } } } },
-		}, () => 300);
+		}, { now: () => 300 });
+		const refreshedA = mergeSandboxBySourceUpdate(noOpA.config, {
+			type: ActionType.RootConfigChanged,
+			config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-a': { rules: { enabled: 'off' } } } },
+		}, { now: () => 100 + SANDBOX_SOURCE_TOUCH_INTERVAL_MS });
 
-		assert.deepStrictEqual(noOpA.config[AgentHostSandboxConfigKey.SandboxBySource], {
-			'src-a': { rules: { enabled: 'off' }, updatedAt: 100 },
-			'src-b': { rules: { enabled: 'on' }, updatedAt: 200 },
+		assert.deepStrictEqual({
+			withinTouchInterval: noOpA.config[AgentHostSandboxConfigKey.SandboxBySource],
+			afterTouchInterval: refreshedA.config[AgentHostSandboxConfigKey.SandboxBySource],
+		}, {
+			withinTouchInterval: {
+				'src-a': { rules: { enabled: 'off' }, updatedAt: 100 },
+				'src-b': { rules: { enabled: 'on' }, updatedAt: 200, lastAccessedAt: 200 },
+			},
+			afterTouchInterval: {
+				'src-a': { rules: { enabled: 'off' }, updatedAt: 100, lastAccessedAt: 100 + SANDBOX_SOURCE_TOUCH_INTERVAL_MS },
+				'src-b': { rules: { enabled: 'on' }, updatedAt: 200, lastAccessedAt: 200 },
+			},
 		});
 		assert.throws(() => mergeSandboxBySourceUpdate(current, {
 			type: ActionType.RootConfigChanged,
@@ -195,6 +208,52 @@ suite('Session sandbox configuration', () => {
 			type: ActionType.RootConfigChanged,
 			config: { [AgentHostSandboxConfigKey.SandboxBySource]: { 'src-x': { rules: { bogusKey: true } as unknown as ISandboxConfigValue } } },
 		}));
+	});
+
+	test('mergeSandboxBySourceUpdate prunes stale unreferenced entries beyond 10 days while keeping protected and recently accessed entries', () => {
+		const dayMs = 24 * 60 * 60 * 1000;
+		const now = 20 * dayMs;
+		const current = {
+			[AgentHostSandboxConfigKey.SandboxBySource]: {
+				'src-stale': { rules: { enabled: 'off' }, updatedAt: now - SANDBOX_SOURCE_RETENTION_MS - 1 },
+				'src-exact-boundary': { rules: { enabled: 'off' }, updatedAt: now - SANDBOX_SOURCE_RETENTION_MS },
+				'src-accessed-recently': { rules: { enabled: 'on' }, updatedAt: now - 15 * dayMs, lastAccessedAt: now - 2 * dayMs },
+				'src-protected': { rules: { enabled: 'on' }, updatedAt: now - 15 * dayMs, lastAccessedAt: now - 15 * dayMs },
+				'src-incoming-stale': { rules: { enabled: 'off' }, updatedAt: now - 15 * dayMs },
+				'src-no-timestamp': { rules: { enabled: 'off' } },
+			},
+		};
+		const pruned: string[] = [];
+		const merged = mergeSandboxBySourceUpdate(current, {
+			type: ActionType.RootConfigChanged,
+			config: {
+				[AgentHostSandboxConfigKey.SandboxBySource]: {
+					'src-incoming-stale': { rules: { enabled: 'off' } },
+					'src-new': { rules: { enabled: 'on' } },
+				},
+			},
+		}, {
+			now: () => now,
+			protectedSourceIds: new Set(['src-protected']),
+			onPruned: ids => pruned.push(...ids),
+		});
+
+		const result = merged.config[AgentHostSandboxConfigKey.SandboxBySource] as Record<string, unknown>;
+		assert.deepStrictEqual({
+			pruned,
+			remainingKeys: Object.keys(result).sort(),
+			refreshedIncoming: result['src-incoming-stale'],
+			touchedRecent: touchSandboxBySourceEntry(merged.config, 'src-new', () => now + 1000),
+			touchedClockRollback: touchSandboxBySourceEntry(merged.config, 'src-new', () => now - dayMs),
+			touchedAfterInterval: touchSandboxBySourceEntry(merged.config, 'src-new', () => now + SANDBOX_SOURCE_TOUCH_INTERVAL_MS)?.['src-new'],
+		}, {
+			pruned: ['src-stale'],
+			remainingKeys: ['src-accessed-recently', 'src-exact-boundary', 'src-incoming-stale', 'src-new', 'src-no-timestamp', 'src-protected'],
+			refreshedIncoming: { rules: { enabled: 'off' }, updatedAt: now - 15 * dayMs, lastAccessedAt: now },
+			touchedRecent: undefined,
+			touchedClockRollback: undefined,
+			touchedAfterInterval: { rules: { enabled: 'on' }, updatedAt: now, lastAccessedAt: now + SANDBOX_SOURCE_TOUCH_INTERVAL_MS },
+		});
 	});
 
 	test('the assigned sandbox profile overrides host values for new sessions within the managed policy', () => {
