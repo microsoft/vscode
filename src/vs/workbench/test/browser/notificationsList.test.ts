@@ -144,7 +144,7 @@ suite('Notification center transitions', () => {
 		return { container, model, center, element, opener, configuration };
 	}
 
-	test('fits narrow and wide layouts as the activity bar column and position change', async () => {
+	test('stays bottom-right as the Agents Window activity bar column and notification position change', async () => {
 		const { container, center, element, configuration } = createCenter(false);
 		container.style.position = 'relative';
 		container.style.width = '390px';
@@ -192,7 +192,7 @@ suite('Notification center transitions', () => {
 			absent: { left: 9, right: 7, width: 374 },
 			docked: { left: 9, right: 41, width: 340 },
 			largerDocked: { left: 9, right: 59, width: 322 },
-			left: { left: 7, right: 9, width: 374 },
+			left: { left: 9, right: 59, width: 322 },
 			top: { left: 9, right: 59, width: 322 },
 			wide: { left: 291, right: 59, width: 450 },
 			wideAbsent: { left: 343, right: 7, width: 450 },
