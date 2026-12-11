@@ -29,7 +29,7 @@ const $ = dom.$;
 // theming
 
 const debugExceptionWidgetBorder = registerColor('debugExceptionWidget.border', '#a31515', nls.localize('debugExceptionWidgetBorder', 'Exception widget border color.'));
-const debugExceptionWidgetBackground = registerColor('debugExceptionWidget.background', { dark: '#420b0d', light: '#f1dfde', hcDark: '#420b0d', hcLight: '#f1dfde' }, nls.localize('debugExceptionWidgetBackground', 'Exception widget background color.'));
+registerColor('debugExceptionWidget.background', { dark: '#420b0d', light: '#f1dfde', hcDark: '#420b0d', hcLight: '#f1dfde' }, nls.localize('debugExceptionWidgetBackground', 'Exception widget background color.'));
 
 export class ExceptionWidget extends ZoneWidget {
 
@@ -56,19 +56,11 @@ export class ExceptionWidget extends ZoneWidget {
 	}
 
 	private applyTheme(theme: IColorTheme): void {
-		this.backgroundColor = theme.getColor(debugExceptionWidgetBackground);
 		const frameColor = theme.getColor(debugExceptionWidgetBorder);
 		this.style({
 			arrowColor: frameColor,
 			frameColor: frameColor
-		}); // style() will trigger _applyStyles
-	}
-
-	protected override _applyStyles(): void {
-		if (this.container) {
-			this.container.style.backgroundColor = this.backgroundColor ? this.backgroundColor.toString() : '';
-		}
-		super._applyStyles();
+		});
 	}
 
 	protected _fillContainer(container: HTMLElement): void {
@@ -79,6 +71,7 @@ export class ExceptionWidget extends ZoneWidget {
 		container.style.lineHeight = `${fontInfo.lineHeight}px`;
 		container.tabIndex = 0;
 		const title = $('.title');
+		dom.append(title, $(ThemeIcon.asCSSSelector(Codicon.error)));
 		const label = $('.label');
 		dom.append(title, label);
 		const actions = $('.actions');
