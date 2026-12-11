@@ -254,7 +254,7 @@ export interface IActiveClientSnapshot {
 /** The data-only, tool-dependent initialization payload passed unchanged to the SDK. */
 type CopilotClientToolSessionConfig = Readonly<{
 	systemMessage: NonNullable<CreateSessionOptions['systemMessage']>;
-	tools: Required<Pick<NonNullable<CreateSessionOptions['tools']>, 'search' | 'excludedTools'>>;
+	tools: Pick<NonNullable<CreateSessionOptions['tools']>, 'search'> & Required<Pick<NonNullable<CreateSessionOptions['tools']>, 'excludedTools'>>;
 	agents: Required<Pick<NonNullable<CreateSessionOptions['agents']>, 'definitions'>>;
 }>;
 
@@ -1897,9 +1897,21 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		// APIs accept: the runtime sends a model source's model every tool, and has no tool limit of its own for it.
 		const modelSourceLaunch = model !== undefined && isModelSourceModelId(model.id);
 		const deferThreshold = modelSourceLaunch ? OPENAI_COMPATIBLE_MAX_TOOLS : TOOL_SEARCH_DEFER_THRESHOLD;
-		const resolveToolSearch = (names: ReadonlySet<string>): NonNullable<NonNullable<CreateSessionOptions['tools']>['search']> =>
-			names.has(CLIENT_TOOL_SEARCH_REFERENCE_NAME) ? { enabled: true, deferThreshold } : { enabled: false };
-		const toolSearchActive = resolveToolSearch(filterClientToolNames(trustedClientToolNames(plan.snapshot.tools), availableTools, excludedTools)).enabled === true;
+		const toolSearchAllowedByModelFilter = filterClientToolNames(
+			new Set([CLIENT_TOOL_SEARCH_REFERENCE_NAME]),
+			availableTools,
+			excludedTools,
+		).has(CLIENT_TOOL_SEARCH_REFERENCE_NAME);
+		// When no client tools were provided at launch (for example, detached/background resume, automation, or a non-VS Code
+		// client) and the model capability filter did not exclude tool search, omit `tools.search` instead of sending
+		// `{ enabled: false }` so the runtime keeps its own default tool search for MCP and runtime tools.
+		// Keep this launch-time fallback across post-launch tool updates so adding or removing ordinary client tools
+		// (without adding or removing `toolSearch`) hot-swaps instead of restarting the SDK session.
+		const inactiveToolSearch: NonNullable<CreateSessionOptions['tools']>['search'] =
+			plan.snapshot.tools.length === 0 && toolSearchAllowedByModelFilter ? undefined : { enabled: false };
+		const resolveToolSearch = (trustedNames: ReadonlySet<string>): NonNullable<CreateSessionOptions['tools']>['search'] =>
+			trustedNames.has(CLIENT_TOOL_SEARCH_REFERENCE_NAME) ? { enabled: true, deferThreshold } : inactiveToolSearch;
+		const toolSearchActive = resolveToolSearch(filterClientToolNames(trustedClientToolNames(plan.snapshot.tools), availableTools, excludedTools))?.enabled === true;
 		const serverTools = runtime.createServerSdkTools(toolSearchActive);
 		const extensionTools = [...createCopilotExtensionTools(canvasRuntimeEnabled, () => runtime.reloadExtensions(), this._logService), ...runtime.createModelRouterTools?.() ?? []];
 		const bridgedPermissions = this._managedSettingsService.policy.get().permissions;
@@ -1936,7 +1948,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				getSetting: key => this._configurationService.getRootValue(copilotCliConfigSchema, key),
 				hasClientTool: name => names.has(name) && !hostToolNames.has(name),
 				workspaceless: plan.workspaceless === true,
-				toolSearchActive: toolSearch.enabled === true,
+				toolSearchActive: toolSearch?.enabled === true,
 			};
 			const systemMessage = promptOverrides.systemPrompt !== undefined
 				? fullSystemPrompt(promptOverrides.systemPrompt)
@@ -1945,7 +1957,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				tools: promptOverrides.tools,
 				sessionConfig: {
 					tools: {
-						search: toolSearch,
+						...(toolSearch !== undefined ? { search: toolSearch } : {}),
 						excludedTools: trustedNames.has(SEMANTIC_SEARCH_TOOL_NAME)
 							? configuredSdkExcludedTools
 							: [...new Set([...configuredSdkExcludedTools, `builtin:${SEMANTIC_SEARCH_TOOL_NAME}`])],
@@ -1964,14 +1976,15 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			};
 		};
 		const toolConfiguration = resolveToolConfiguration(plan.snapshot.tools, runtime.createClientSdkTools(toolSearchActive, hostToolNames, withheldClientToolNames));
+		const resolvedToolSearch = toolConfiguration.sessionConfig.tools.search;
 		// Subagents inherit this decision whatever their own model is, so an eager tool set can exceed a smaller subagent context.
-		this._logService.info(`[Copilot:${plan.sessionId}] Tool search ${toolConfiguration.sessionConfig.tools.search.enabled
-			? 'enabled'
-			: `disabled, so every tool is sent eagerly to this session and its subagents: ${plan.snapshot.tools.length === 0
-				? 'no client tools were provided at launch'
-				: 'the client did not forward its toolSearch tool (Search Tools is off or a tool filter excludes it)'}`}`);
+		this._logService.info(`[Copilot:${plan.sessionId}] Tool search ${resolvedToolSearch === undefined
+			? 'left at the runtime default: no client tools were provided at launch'
+			: resolvedToolSearch.enabled
+				? 'enabled'
+				: 'disabled, so every tool is sent eagerly to this session and its subagents: the client did not forward its toolSearch tool (Search Tools is off or a tool filter excludes it)'}`);
 		runtime.configureClientTools?.({
-			toolSearchActive: toolConfiguration.sessionConfig.tools.search.enabled === true,
+			toolSearchActive: resolvedToolSearch?.enabled === true,
 			hostToolNames,
 			withheldToolNames: withheldClientToolNames,
 			sessionConfig: toolConfiguration.sessionConfig,

@@ -2141,9 +2141,11 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 	for (const kind of ['create', 'resume'] as const) {
 		test(`preserves the client tool-search choice without pinning a model on ${kind}`, async () => {
 			const search = { name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, inputSchema: { type: 'object' as const, properties: {} } };
+			const other = { name: 'get_magic_word', inputSchema: { type: 'object' as const, properties: {} } };
 			const cases = [
 				{ name: 'enabled', tools: [search], values: {} },
-				{ name: 'disabled', tools: [], values: {} },
+				{ name: 'no-client-tools', tools: [], values: {} },
+				{ name: 'disabled', tools: [other], values: {} },
 				{ name: 'filtered', tools: [search], values: { modelCapabilityOverrides: { '*': { excludedTools: ['custom:toolSearch'] } } } },
 				{ name: 'app-tool', tools: [withAgentToolOrigin(search, 'mcpApp')], values: {} },
 				{ name: 'unsupported-family', tools: [search], values: { modelCapabilityOverrides: { '*': { family: 'preview-model-x' } } } },
@@ -2175,6 +2177,7 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 			}
 			assert.deepStrictEqual(results, [
 				{ name: 'enabled', model: undefined, toolSearch: { enabled: true, deferThreshold: 1 }, client: true, server: true, configured: true },
+				{ name: 'no-client-tools', model: undefined, toolSearch: undefined, client: false, server: false, configured: false },
 				...['disabled', 'filtered', 'app-tool'].map(name => ({
 					name, model: undefined, toolSearch: { enabled: false }, client: false, server: false, configured: false,
 				})),
@@ -5334,13 +5337,16 @@ suite('CopilotSessionLauncher resume config', () => {
 		const store = new DisposableStore();
 		const snapshotWith = (tools: IActiveClientSnapshot['tools']) => ({ discoveredAgents: [], additionalRootInstructions: [], tools, plugins: [], mcpServers: {} });
 		const searchSnapshot = snapshotWith([{ name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, description: 'Search tools', inputSchema: { type: 'object' as const, properties: {} } }]);
+		const withoutSearchSnapshot = snapshotWith([{ name: 'get_magic_word', description: 'Other tool', inputSchema: { type: 'object' as const, properties: {} } }]);
 		const toolSearchOf = async (values: SchemaValues<typeof copilotCliConfigSchema.definition>, model: ModelSelection, snapshot = searchSnapshot) =>
 			(await buildResumeConfig(createLauncher(store, values), model, snapshot)).tools?.search;
 
 		assert.deepStrictEqual(
 			[
-				// toolSearch turned off in Chat Customizations → disabled
+				// no client tools provided (detached/background resume, automation, or non-VS Code client) → leave runtime default
 				await toolSearchOf({}, { id: 'claude-opus-4.8' }, snapshotWith([])),
+				// client forwarded tools with toolSearch turned off in Chat Customizations → disabled
+				await toolSearchOf({}, { id: 'claude-opus-4.8' }, withoutSearchSnapshot),
 				// the runtime decides per request for the serving model, so a model the host does not know still
 				// enables it: `enabled: false` would also disable it for subagents on models that support it
 				await toolSearchOf({}, { id: 'preview-model-x' }),
@@ -5348,12 +5354,41 @@ suite('CopilotSessionLauncher resume config', () => {
 				await toolSearchOf({}, { id: 'gpt-6-luna' }),
 			],
 			[
+				undefined,
 				{ enabled: false },
 				{ enabled: true, deferThreshold: 1 },
 				{ enabled: true, deferThreshold: 1 },
 				{ enabled: true, deferThreshold: 1 },
 			]
 		);
+		store.dispose();
+	});
+
+	test('launching with no client tools omits tools.search and hot-swaps ordinary tools without restarting', async () => {
+		const store = new DisposableStore();
+		const launcher = createLauncher(store, {});
+		let configuration: ICopilotClientToolConfiguration | undefined;
+		const emptyConfig = await buildResumeConfig(
+			launcher,
+			{ id: 'claude-sonnet-5' },
+			{ discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
+			undefined,
+			{ configureClientTools: configured => { configuration = configured; } },
+		);
+
+		const withOrdinaryTool = configuration!.resolve([{ name: 'window_tool', description: 'Window tool', inputSchema: { type: 'object' as const, properties: {} } }]).sessionConfig;
+		const withToolSearch = configuration!.resolve([{ name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, description: 'Search tools', inputSchema: { type: 'object' as const, properties: {} } }]).sessionConfig;
+		assert.deepStrictEqual({
+			emptyHasSearchKey: 'search' in (emptyConfig.tools ?? {}),
+			ordinaryToolHotSwaps: isDeepStrictEqual(configuration!.sessionConfig, withOrdinaryTool),
+			toolSearchRequiresRestart: !isDeepStrictEqual(configuration!.sessionConfig, withToolSearch),
+			toolSearchResolved: withToolSearch.tools.search,
+		}, {
+			emptyHasSearchKey: false,
+			ordinaryToolHotSwaps: true,
+			toolSearchRequiresRestart: true,
+			toolSearchResolved: { enabled: true, deferThreshold: 1 },
+		});
 		store.dispose();
 	});
 

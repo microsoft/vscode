@@ -163,6 +163,7 @@ import { addCopilotSandboxPath, createCopilotCliEnvironment } from '../../node/c
 import { CopilotClientStartupConfigChangedError } from '../../node/copilot/copilotFailureTelemetry.js';
 import { AgentBranchNameGenerator, getAgentBranchNameHintFromMessage, normalizeAgentBranchName } from '../../node/shared/agentBranchNameGenerator.js';
 import { getCopilotAutoTier, getCopilotCustomAgents, getCopilotAgentSelectionName, type CopilotSessionLaunchPlan, type IActiveClientSnapshot } from '../../node/copilot/copilotSessionLauncher.js';
+import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, TOOL_SEARCH_DEFER_THRESHOLD } from '../../node/copilot/toolSearchDeferral.js';
 import { getSdkCustomAgentName } from '../../node/copilot/copilotPluginConverters.js';
 import { autoModeTiers, getAdvertisedAutoModeTierSupport, setAdvertisedAutoModeTiers } from '../../common/autoModeTiers.js';
 import { modelConfigurationSourceKey } from '../../common/agentModelConfiguration.js';
@@ -35736,6 +35737,67 @@ suite('CopilotAgent', () => {
 				assert.strictEqual(systemMessage?.content?.includes(AGENT_HOST_WORKSPACELESS_INSTRUCTIONS), workspaceless);
 			}).timeout(30_000);
 		}
+
+		test('resume reads client tools and tool-search state from the owning session active client', async () => {
+			const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/resume-owner-tools-`);
+			const sessionDataService = disposables.add(new TestSessionDataService());
+			const session = URI.parse('ahp-session:/resume-owner-tools');
+			const chat = defaultChatUri(session);
+			const context = exactChatContext(session, chat, session);
+			const sdkSessionId = 'resume-owner-tools-sdk';
+			const client = new TestCopilotClient([sdkSession(sdkSessionId, workingDirectory)]);
+			let capturedTools: Parameters<ITestCopilotClient['resumeSession']>[1]['tools'];
+			client.resumeSession = async (id, options) => {
+				capturedTools = options.tools;
+				return new MockCopilotSession(id) as unknown as CopilotSession;
+			};
+			const agent = createTestAgent(disposables, { copilotClient: client, useRealResumePath: true, sessionDataService });
+			afterTest(async () => {
+				await disposeAgent(agent);
+				await fs.rm(workingDirectory, { recursive: true, force: true });
+			});
+			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'token');
+			await agent.materializeChat(chat, context, JSON.stringify({ sdkSessionId }));
+			agent.getOrCreateActiveClient(chat, context, { clientId: 'window' }).tools = [
+				{ name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, description: 'Search deferred tools', inputSchema: { type: 'object', properties: {} } },
+				{ name: 'window_tool', description: 'A client tool', inputSchema: { type: 'object', properties: {} } },
+			];
+			await (agent as unknown as AgentInternals)._resumeSession(sdkSessionId, chat);
+
+			assert.deepStrictEqual({
+				hasWindowTool: capturedTools?.definitions?.some(tool => tool.name === 'window_tool'),
+				search: capturedTools?.search,
+			}, {
+				hasWindowTool: true,
+				search: { enabled: true, deferThreshold: TOOL_SEARCH_DEFER_THRESHOLD },
+			});
+		});
+
+		test('resume omits tools.search when no client tools are registered', async () => {
+			const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/resume-no-tools-`);
+			const sessionDataService = disposables.add(new TestSessionDataService());
+			const client = new TestCopilotClient([sdkSession('s1', workingDirectory)]);
+			let capturedTools: Parameters<ITestCopilotClient['resumeSession']>[1]['tools'];
+			client.resumeSession = async (id, options) => {
+				capturedTools = options.tools;
+				return new MockCopilotSession(id) as unknown as CopilotSession;
+			};
+			const agent = createTestAgent(disposables, { copilotClient: client, useRealResumePath: true, sessionDataService });
+			afterTest(async () => {
+				await disposeAgent(agent);
+				await fs.rm(workingDirectory, { recursive: true, force: true });
+			});
+			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'token');
+			await (agent as unknown as AgentInternals)._resumeSession('s1', sessionBackedChat('s1'));
+
+			assert.deepStrictEqual({
+				hasSearchKey: capturedTools ? 'search' in capturedTools : false,
+				search: capturedTools?.search,
+			}, {
+				hasSearchKey: false,
+				search: undefined,
+			});
+		});
 
 		test('resume replaces the complete SDK system message when configured', async () => {
 			const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/resume-system-message-`);
