@@ -6,6 +6,7 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { Event } from '../../../../../../base/common/event.js';
+import { DisposableStore, IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -37,9 +38,11 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 
 	teardown(() => sinon.restore());
 
-	function createService(options: { surveyEnabled?: boolean; frequency?: HarnessSwitchFeedbackSurveyFrequency; feedbackEnabled?: boolean; telemetryLevel?: TelemetryLevel; hasWidget?: boolean; storageService?: IStorageService } = {}) {
+	function createService(options: { surveyEnabled?: boolean; frequency?: HarnessSwitchFeedbackSurveyFrequency; feedbackEnabled?: boolean; telemetryLevel?: TelemetryLevel; hasWidget?: boolean; rendersQuestions?: boolean; storageService?: IStorageService } = {}) {
 		const events: { readonly eventName: string; readonly data: object | undefined }[] = [];
 		const carousels: { readonly carousel: IChatQuestionCarousel; readonly options: IChatQuestionCarouselOptions }[] = [];
+		/** What each rendered survey disposes of when its input removes it. */
+		const removals: IDisposable[] = [];
 		const cleared: (string | undefined)[] = [];
 		let focusRestores = 0;
 		const configurationService = new TestConfigurationService({
@@ -52,8 +55,17 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 			input: upcastPartial<ChatInputPart>({
 				inputUri: uri,
 				renderQuestionCarousel: (carousel: IChatQuestionCarousel, _context: undefined, carouselOptions: IChatQuestionCarouselOptions) => {
+					if (options.rendersQuestions === false) {
+						return undefined;
+					}
 					carousels.push({ carousel, options: carouselOptions });
-					return new class extends mock<ChatQuestionCarouselPart>() { }();
+					const removal = store.add(new DisposableStore());
+					removals.push(removal);
+					return new class extends mock<ChatQuestionCarouselPart>() {
+						override addDisposable(disposable: IDisposable): void {
+							removal.add(disposable);
+						}
+					}();
 				},
 				clearQuestionCarousel: (_responseId?: string, resolveId?: string) => cleared.push(resolveId),
 				focus: () => focusRestores++,
@@ -80,7 +92,7 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 		instantiationService.stub(IChatWidgetService, chatWidgetService);
 
 		const service = store.add(instantiationService.createInstance(ChatHarnessSwitchFeedbackSurveyService));
-		return { service, events, carousels, cleared, configurationService, telemetryService, get focusRestores() { return focusRestores; } };
+		return { service, events, carousels, removals, cleared, configurationService, telemetryService, get focusRestores() { return focusRestores; } };
 	}
 
 	function getExpectedEventData(carousel: IChatQuestionCarousel) {
@@ -361,6 +373,47 @@ suite('ChatHarnessSwitchFeedbackSurveyService', () => {
 			once: { whileAsking: 1, carousels: 1, clearedAcknowledgement: false, asking: [false, false], focusRestores: 0 },
 			// The new question takes the focus, so the input is not focused in its place.
 			always: { whileAsking: 1, carousels: 2, clearedAcknowledgement: true, asking: [false, true], focusRestores: 0 },
+		});
+	});
+
+	test('stops asking when its input removes the survey, and asks again on a later switch', () => {
+		const { service, events, carousels, removals } = createService({ frequency: HarnessSwitchFeedbackSurveyFrequency.Always });
+		let changes = 0;
+		store.add(service.onDidChange(() => changes++));
+		service.prompt(inputUri, context);
+		const asking = { input: service.isAsking(inputUri), changes };
+		// The input clears the survey with its other questions as it shows another chat.
+		removals[0].dispose();
+		const removed = { input: service.isAsking(inputUri), changes };
+		service.prompt(otherInputUri, context);
+
+		assert.deepStrictEqual({
+			asking, removed,
+			askingAgain: [service.isAsking(inputUri), service.isAsking(otherInputUri)],
+			// Removing the survey is not reported as the user dismissing it.
+			surveyEvents: events.filter(event => event.eventName === eventName),
+		}, {
+			asking: { input: true, changes: 1 },
+			removed: { input: false, changes: 2 },
+			askingAgain: [false, true],
+			surveyEvents: carousels.map(({ carousel }) => ({ eventName, data: { ...getExpectedEventData(carousel), kind: 'shown' } })),
+		});
+	});
+
+	test('does not ask, or count as asked, in an input that shows no questions', () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const hidden = createService({ storageService, rendersQuestions: false });
+		hidden.service.prompt(inputUri, context);
+		const shown = createService({ storageService });
+		shown.service.prompt(inputUri, context);
+
+		assert.deepStrictEqual({
+			hidden: { asking: hidden.service.isAsking(inputUri), events: hidden.events },
+			// The first survey of a user, which does not depend on the frequency.
+			shown: { asking: shown.service.isAsking(inputUri), events: shown.events },
+		}, {
+			hidden: { asking: false, events: [] },
+			shown: { asking: true, events: [{ eventName, data: { ...getExpectedEventData(shown.carousels[0].carousel), kind: 'shown' } }] },
 		});
 	});
 

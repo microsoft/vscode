@@ -5,7 +5,7 @@
 
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
-import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -146,10 +146,9 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 			return;
 		}
 		// An answered survey leaves its acknowledgement until the user closes it. The next question takes its place.
-		if (this.state) {
-			this.state.input.clearQuestionCarousel(undefined, this.state.carouselKey);
-			this.state = undefined;
-		}
+		const answered = this.state;
+		this.state = undefined;
+		answered?.input.clearQuestionCarousel(undefined, answered.carouselKey);
 
 		const instanceId = generateUuid();
 		const carouselKey = `chat.harnessSwitchFeedbackSurvey.${instanceId}`;
@@ -168,7 +167,7 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 		};
 		this.state = state;
 
-		widget.input.renderQuestionCarousel(carousel, undefined, {
+		const part = widget.input.renderQuestionCarousel(carousel, undefined, {
 			shouldAutoFocus: true,
 			shouldAutoSelectFirstOption: false,
 			dismissLabel: localize('chat.harnessSwitchFeedbackSurvey.dismiss', "Dismiss Survey"),
@@ -187,6 +186,13 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 				}
 			},
 		});
+		// An input that shows no questions did not ask.
+		if (!part) {
+			this.state = undefined;
+			return;
+		}
+		// The input removes the survey with its other questions when it shows another chat, without an answer or a dismissal.
+		part.addDisposable(toDisposable(() => this.remove(instanceId)));
 
 		this.storageService.store(PROMPTED_STORAGE_KEY, true, StorageScope.APPLICATION, StorageTarget.USER);
 		this.storageService.store(LAST_PROMPTED_STORAGE_KEY, Date.now(), StorageScope.APPLICATION, StorageTarget.USER);
@@ -251,6 +257,14 @@ export class ChatHarnessSwitchFeedbackSurveyService extends Disposable implement
 		}
 		this.report(state, 'dismissed');
 		this.finish(state);
+	}
+
+	/** The survey left its input without the user closing it, so nobody answers it anymore. */
+	private remove(instanceId: string): void {
+		if (this.getState(instanceId)) {
+			this.state = undefined;
+			this._onDidChange.fire();
+		}
 	}
 
 	private dismissAcknowledgement(instanceId: string): void {
