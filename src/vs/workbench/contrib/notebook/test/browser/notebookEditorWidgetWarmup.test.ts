@@ -709,3 +709,16 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 		);
 	});
 });
+
+// TEMPORARY: proves the animation frame runner still works after the warmup suite. Drop before merge.
+suite('TEMP animation frames after notebook warmup', () => {
+	for (let i = 0; i < 20; i++) {
+		test(`animation frame runs after the warmup suite ${i}`, async () => {
+			const ran = await new Promise<boolean>(resolve => {
+				const handle = setTimeout(() => resolve(false), 2000);
+				DOM.scheduleAtNextAnimationFrame(mainWindow, () => { clearTimeout(handle); resolve(true); });
+			});
+			assert.strictEqual(ran, true);
+		});
+	}
+});
