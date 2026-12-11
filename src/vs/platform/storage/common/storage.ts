@@ -227,6 +227,18 @@ export interface IStorageService {
 	 * to the underlying storage have been flushed.
 	 */
 	flush(reason?: WillSaveStateReason): Promise<void>;
+
+	/**
+	 * Writes the changes of the given scope that are still waiting to
+	 * be written, without the usual delay.
+	 *
+	 * Unlike `flush`, this does not send out `onWillSaveState`: only
+	 * what was stored already is written, no one is asked for state.
+	 *
+	 * @returns a `Promise` that can be awaited on when the changes
+	 * have reached the underlying storage.
+	 */
+	flushNow(scope: StorageScope): Promise<void>;
 }
 
 export const enum StorageScope {
@@ -662,6 +674,10 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 				]);
 				break;
 		}
+	}
+
+	async flushNow(scope: StorageScope): Promise<void> {
+		await this.getStorage(scope)?.flush(0);
 	}
 
 	async log(): Promise<void> {

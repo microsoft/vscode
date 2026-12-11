@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IEncryptionService, KnownStorageProvider } from '../../../encryption/common/encryptionService.js';
 import { NullLogService } from '../../../log/common/log.js';
@@ -56,6 +57,12 @@ class TestNoEncryptionService implements IEncryptionService {
 	}
 	isEncryptionAvailable(): Promise<boolean> {
 		return Promise.resolve(false);
+	}
+}
+
+class TestSharedSecretStorageService extends BaseSecretStorageService {
+	protected override useSharedStorage(key: string): boolean {
+		return CROSS_APP_SHARED_SECRET_KEYS.includes(key);
 	}
 }
 
@@ -250,12 +257,6 @@ suite('secrets', () => {
 
 	suite('BaseSecretStorageService cross-app shared secrets', () => {
 
-		class TestSharedSecretStorageService extends BaseSecretStorageService {
-			protected override useSharedStorage(key: string): boolean {
-				return CROSS_APP_SHARED_SECRET_KEYS.includes(key);
-			}
-		}
-
 		let service: BaseSecretStorageService;
 		let storageService: InMemoryStorageService;
 		let sandbox: sinon.SinonSandbox;
@@ -306,5 +307,54 @@ suite('secrets', () => {
 			await service.delete(sharedKey);
 			assert.strictEqual(await service.get(sharedKey), undefined);
 		});
+	});
+
+	suite('BaseSecretStorageService waits for the write', () => {
+
+		/**
+		 * A storage service where a `flushNow` call resolves when the test says so.
+		 */
+		class TestFlushStorageService extends InMemoryStorageService {
+
+			readonly pendingFlushes: { readonly scope: StorageScope; readonly written: DeferredPromise<void> }[] = [];
+
+			override async flushNow(scope: StorageScope): Promise<void> {
+				const written = new DeferredPromise<void>();
+				this.pendingFlushes.push({ scope, written });
+				await written.p;
+			}
+		}
+
+		const cases = [
+			{ name: 'application', key: 'my-secret', scope: StorageScope.APPLICATION },
+			{ name: 'application shared', key: CROSS_APP_SHARED_SECRET_KEYS[0], scope: StorageScope.APPLICATION_SHARED },
+		];
+
+		for (const { name, key, scope } of cases) {
+			test(`set and delete resolve once the storage has written the scope (${name})`, async () => {
+				const storageService = store.add(new TestFlushStorageService());
+				const service = store.add(new TestSharedSecretStorageService(false, storageService, new TestEncryptionService(), store.add(new NullLogService())));
+
+				const resolved: string[] = [];
+				const whileWriting = async (operation: string, promise: Promise<void>) => {
+					promise.then(() => resolved.push(operation));
+					await timeout(0); // everything before the write is done by then
+					const state = { resolved: [...resolved], flushing: storageService.pendingFlushes.map(flush => flush.scope) };
+					storageService.pendingFlushes.shift()?.written.complete();
+					await promise;
+					return state;
+				};
+
+				assert.deepStrictEqual({
+					set: await whileWriting('set', service.set(key, 'value')),
+					delete: await whileWriting('delete', service.delete(key)),
+					resolved
+				}, {
+					set: { resolved: [], flushing: [scope] },
+					delete: { resolved: ['set'], flushing: [scope] },
+					resolved: ['set', 'delete']
+				});
+			});
+		}
 	});
 });

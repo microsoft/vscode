@@ -172,6 +172,9 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 					this._type === 'in-memory' ? (v) => Promise.resolve(v) : (v) => this._encryptionService.encrypt(v),
 					this._logService,
 				);
+				// Other windows read the storage of the main process, so the secret is
+				// only stored for them once the write has reached it
+				await storageService.flushNow(this.getStorageScope(key));
 			} catch (e) {
 				this._logService.error(e);
 				throw e;
@@ -186,6 +189,7 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 			const fullKey = secretStorageKey(key);
 			this._logService.trace('[secrets] deleting secret for key:', fullKey);
 			this.removeValueFromStorage(key, fullKey, storageService);
+			await storageService.flushNow(this.getStorageScope(key));
 			this._logService.trace('[secrets] deleted secret for key:', fullKey);
 		});
 	}
@@ -200,6 +204,10 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 		});
 	}
 
+	private getStorageScope(key: string): StorageScope {
+		return this.useSharedStorage(key) ? StorageScope.APPLICATION_SHARED : StorageScope.APPLICATION;
+	}
+
 	private getValueFromStorage(key: string, fullKey: string, storageService: IStorageService): string | undefined {
 		if (this.useSharedStorage(key)) {
 			this._logService.trace(`[SecretStorageService] Fetching value for cross-app shared secret: ${fullKey}`);
@@ -209,8 +217,7 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 	}
 
 	private removeValueFromStorage(key: string, fullKey: string, storageService: IStorageService): void {
-		const scope = this.useSharedStorage(key) ? StorageScope.APPLICATION_SHARED : StorageScope.APPLICATION;
-		storageService.remove(fullKey, scope);
+		storageService.remove(fullKey, this.getStorageScope(key));
 	}
 
 	private setValueInStorage(key: string, fullKey: string, value: string, storageService: IStorageService): void {

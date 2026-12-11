@@ -261,6 +261,10 @@ class NullStorageService implements IStorageService {
 		return Promise.resolve();
 	}
 
+	flushNow(_scope: StorageScope): Promise<void> {
+		return Promise.resolve();
+	}
+
 	optimize(_scope: StorageScope): Promise<void> {
 		return Promise.resolve();
 	}
