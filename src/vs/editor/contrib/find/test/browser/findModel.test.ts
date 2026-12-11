@@ -1273,6 +1273,43 @@ suite('FindModel', () => {
 		findState.dispose();
 	});
 
+	for (const cursorMoveOnType of [false, true]) {
+		for (const isRegex of [false, true]) {
+			test(`replace advances to the next match (cursorMoveOnType: ${cursorMoveOnType}, regex: ${isRegex})`, () => {
+				withTestCodeEditor('hello hello hello', { find: { cursorMoveOnType } }, (_editor) => {
+					const editor = _editor as IActiveCodeEditor;
+					const state = disposables.add(new FindReplaceState());
+					state.change({ searchString: isRegex ? 'h(?:ello)' : 'hello', replaceString: 'hi', isRegex }, false);
+					const model = disposables.add(new FindModelBoundToEditorModel(editor, state));
+					const steps = [];
+					for (let i = 0; i < 4; i++) {
+						model.replace();
+						steps.push({ text: editor.getModel().getValue(), selection: fromRange(editor.getSelection()), matches: state.matchesCount });
+					}
+					assert.deepStrictEqual(steps, [
+						{ text: 'hello hello hello', selection: [1, 1, 1, 6], matches: 3 },
+						{ text: 'hi hello hello', selection: [1, 4, 1, 9], matches: 2 },
+						{ text: 'hi hi hello', selection: [1, 7, 1, 12], matches: 1 },
+						{ text: 'hi hi hi', selection: [1, 9, 1, 9], matches: 0 },
+					]);
+				});
+			});
+		}
+	}
+
+	test('typing a search still leaves the cursor in place when cursorMoveOnType is disabled', () => {
+		withTestCodeEditor('hello hello hello', { find: { cursorMoveOnType: false } }, (_editor) => {
+			const editor = _editor as IActiveCodeEditor;
+			editor.setPosition(new Position(1, 8));
+			const state = disposables.add(new FindReplaceState());
+			disposables.add(new FindModelBoundToEditorModel(editor, state));
+			state.change({ searchString: 'hello' }, true);
+			assert.deepStrictEqual({ selection: fromRange(editor.getSelection()), matches: state.matchesCount }, {
+				selection: [1, 8, 1, 8], matches: 3,
+			});
+		});
+	});
+
 	findTest('replace hello', (editor) => {
 		const findState = disposables.add(new FindReplaceState());
 		findState.change({ searchString: 'hello', replaceString: 'hi', wholeWord: true }, false);
