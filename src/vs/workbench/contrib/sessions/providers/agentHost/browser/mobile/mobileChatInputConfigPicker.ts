@@ -335,7 +335,7 @@ class MobileChatInputConfigPicker extends Disposable {
 						optionIdAfter: afterMode,
 						optionLabelBefore: beforeModeItem?.label ?? beforeMode,
 						optionLabelAfter: afterModeItem?.label ?? afterMode,
-						isPII: false,
+						isPII: true,
 					});
 				}
 				if (beforeCtx.modelItems.length > 0) {

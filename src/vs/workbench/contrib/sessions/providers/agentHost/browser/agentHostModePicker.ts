@@ -354,7 +354,8 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 					optionIdAfter: item.value,
 					optionLabelBefore: previousItem?.label ?? ctx.currentValue,
 					optionLabelAfter: item.label,
-					isPII: native,
+					// Even standardized mode IDs can carry peer- or user-supplied labels.
+					isPII: this._property === SessionConfigKey.Mode,
 				});
 				try {
 					await ctx.provider.setSessionConfigValue(ctx.sessionId, ctx.chat, ctx.property, item.value);
