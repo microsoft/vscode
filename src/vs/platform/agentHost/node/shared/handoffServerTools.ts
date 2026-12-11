@@ -161,6 +161,7 @@ async function handOff(accessor: IHandoffToolAccessor | undefined, stateManager:
 	const chat = stateManager.getChatState(context.chatUri);
 	const currentModel = chat?.draft?.model ?? chat?.activeTurn?.message.model;
 	const model = chosen.model && (currentModel?.id === chosen.model.id ? currentModel : { id: chosen.model.id });
+	const queuedModel = model ?? currentModel;
 	await accessor.setDraftAgent(context.chatUri, agent, model);
 	if (stateManager.getActiveTurnId(context.chatUri) !== turnId) {
 		throw new CancellationError();
@@ -169,7 +170,7 @@ async function handOff(accessor: IHandoffToolAccessor | undefined, stateManager:
 		type: ActionType.ChatPendingMessageSet,
 		kind: PendingMessageKind.Queued,
 		id: generateUuid(),
-		message: { text: chosen.prompt, origin: { kind: MessageKind.Tool }, ...(agent ? { agent } : {}), ...(model ? { model } : {}) },
+		message: { text: chosen.prompt, origin: { kind: MessageKind.Tool }, ...(agent ? { agent } : {}), ...(queuedModel ? { model: queuedModel } : {}) },
 	}, credentials);
 	const modelResult = chosen.model ? ` with model ${JSON.stringify(chosen.model.name)}` : '';
 	return `${queuedResultPrefix} ${JSON.stringify(agentDisplayName(chosen.target))}${modelResult}: this chat now uses that selection, and its prompt ${JSON.stringify(chosen.prompt)} is queued to run when this turn ends. End this turn now without calling more tools or replying.`;

@@ -7989,7 +7989,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 							if (syncedInputState) {
 								syncedInputState = { ...syncedInputState, ...selection };
 							}
-							inputModel.setState(selection);
+							inputModel.setState({ ...selection, origin: model ? ChatInputStateOrigin.RemoteModel : undefined });
 						}
 					}
 				}

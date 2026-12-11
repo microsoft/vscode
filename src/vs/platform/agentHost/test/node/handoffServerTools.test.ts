@@ -47,17 +47,19 @@ suite('Handoff tool', () => {
 		return stateManager;
 	}
 
-	function createHarness({ isEnabled = () => true, canAskUser = true, answer, cancelAfterAnswer = false, persistDraft, credentials, getModels = async () => [] }: {
+	function createHarness({ isEnabled = () => true, canAskUser = true, answer, cancelAfterAnswer = false, persistDraft, credentials, activeModel, getModels = async () => [] }: {
 		readonly isEnabled?: () => boolean;
 		readonly canAskUser?: boolean;
 		readonly answer?: string;
 		readonly cancelAfterAnswer?: boolean;
 		readonly persistDraft?: (draft: Message | undefined) => Promise<void>;
 		readonly credentials?: IAgentHostCredentialSource;
+		readonly activeModel?: Message['model'];
 		readonly getModels?: IHandoffToolAccessor['getModels'];
 	} = {}) {
 		const stateManager = createStateManager();
-		stateManager.dispatchServerAction(chat, chatTurnStarted('turn-1', 'Plan the feature'));
+		const turn = chatTurnStarted('turn-1', 'Plan the feature');
+		stateManager.dispatchServerAction(chat, activeModel ? { ...turn, message: { ...turn.message, model: activeModel } } : turn);
 		const questions: { readonly title: string | undefined; readonly message: string | undefined; readonly options: readonly string[] }[] = [];
 		disposables.add(stateManager.onDidEmitEnvelope(({ channel, action }) => {
 			if (action.type !== ActionType.ChatInputRequested) {
@@ -217,12 +219,20 @@ suite('Handoff tool', () => {
 			let requestedCatalog = false;
 			const { stateManager, run } = createHarness({
 				answer: '0',
+				activeModel: { id: otherModel.id },
 				getModels: async () => {
 					requestedCatalog = true;
 					return [model];
 				},
 			});
 			stateManager.dispatchServerAction(chat, { type: ActionType.ChatDraftChanged, draft: { text: '', origin: { kind: MessageKind.User }, model: selection } });
+			const earlierModel = { id: 'queued-model' };
+			stateManager.dispatchServerAction(chat, {
+				type: ActionType.ChatPendingMessageSet,
+				kind: PendingMessageKind.Queued,
+				id: 'earlier',
+				message: { text: 'Already queued', origin: { kind: MessageKind.User }, model: earlierModel },
+			});
 			await run({ handoffs: [{ ...handoffs.handoffs[0], model: requestedModel }] });
 			const state = stateManager.getChatState(chat);
 			assert.deepStrictEqual({
@@ -232,7 +242,7 @@ suite('Handoff tool', () => {
 			}, {
 				requestedCatalog: requestedModel !== undefined,
 				draft: selection,
-				queued: [requestedModel === undefined ? undefined : selection],
+					queued: [earlierModel, selection],
 			});
 		}
 	});
