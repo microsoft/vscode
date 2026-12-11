@@ -495,6 +495,10 @@ export class TerminalService extends Disposable implements ITerminalService {
 	}
 
 	private _recreateTerminalGroups(layoutInfo?: ITerminalsLayoutInfo): Promise<ITerminalGroup[]> {
+		if (layoutInfo) {
+			const targets = [...layoutInfo.tabs.flatMap(tab => tab.terminals.map(terminal => terminal.terminal)), ...(layoutInfo.background ?? [])];
+			TerminalInstance.reserveInstanceIds(targets.flatMap(target => target?.terminalId === undefined ? [] : [target.terminalId]));
+		}
 		const groupPromises: Promise<ITerminalGroup | undefined>[] = [];
 		let activeGroup: Promise<ITerminalGroup | undefined> | undefined;
 		if (layoutInfo) {

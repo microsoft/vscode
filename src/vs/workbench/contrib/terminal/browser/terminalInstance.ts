@@ -141,7 +141,11 @@ const agentCliTitlePatterns: ReadonlyMap<GeneralShellType, RegExp> = new Map([
 export class TerminalInstance extends Disposable implements ITerminalInstance {
 	private static _lastKnownCanvasDimensions: ICanvasDimensions | undefined;
 	private static _lastKnownGridDimensions: IGridDimensions | undefined;
-	private static _instanceIdCounter = 1;
+	private static _instanceNextId = 1;
+
+	static reserveInstanceIds(ids: readonly number[]): void {
+		TerminalInstance._instanceNextId = 1 + Math.max(TerminalInstance._instanceNextId - 1, ...ids);
+	}
 
 	private readonly _scopedInstantiationService: IInstantiationService;
 
@@ -431,7 +435,13 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 		this._isDisposing = false;
 		this._hadFocusOnExit = false;
 		this._isVisible = false;
-		this._instanceId = TerminalInstance._instanceIdCounter++;
+		const restoredId = _shellLaunchConfig.attachPersistentProcess?.terminalId;
+		if (restoredId !== undefined) {
+			this._instanceId = restoredId;
+			TerminalInstance.reserveInstanceIds([restoredId]);
+		} else {
+			this._instanceId = TerminalInstance._instanceNextId++;
+		}
 		this._fixedRows = _shellLaunchConfig.attachPersistentProcess?.fixedDimensions?.rows;
 		this._fixedCols = _shellLaunchConfig.attachPersistentProcess?.fixedDimensions?.cols;
 		this._shellLaunchConfig.shellIntegrationEnvironmentReporting = this._configurationService.getValue(TerminalSettingId.ShellIntegrationEnvironmentReporting);

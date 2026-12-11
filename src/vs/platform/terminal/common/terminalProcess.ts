@@ -41,6 +41,7 @@ export interface IGetTerminalLayoutInfoArgs {
 
 export interface IProcessDetails {
 	id: number;
+	terminalId?: number;
 	pid: number;
 	title: string;
 	titleSource: TitleEventSource;

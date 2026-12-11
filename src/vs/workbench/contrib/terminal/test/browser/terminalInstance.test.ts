@@ -22,6 +22,8 @@ import { createColorStyleElement, getColorStyleContent, getStandardColors } from
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { CodeDataTransfers } from '../../../../../platform/dnd/browser/dnd.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { TerminalInputSerializer } from '../../browser/terminalEditorSerializer.js';
+import { TerminalEditorInput } from '../../browser/terminalEditorInput.js';
 import { ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { IQuickInputHideEvent, IQuickInputService, IQuickPick, IQuickPickDidAcceptEvent, IQuickPickItem, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
 import { TerminalCapability, type ICwdDetectionCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
@@ -32,7 +34,7 @@ import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../platf
 import { IWorkspaceTrustRequestService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IViewDescriptorService } from '../../../../common/views.js';
-import { ITerminalConfigurationService, ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
+import { ITerminalConfigurationService, ITerminalEditorService, ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
 import { TerminalConfigurationService } from '../../browser/terminalConfigurationService.js';
 import { parseExitResult, TerminalInstance, TerminalLabelComputer } from '../../browser/terminalInstance.js';
 import { TerminalIconPicker } from '../../browser/terminalIconPicker.js';
@@ -217,6 +219,28 @@ suite('Workbench - TerminalInstance', () => {
 			await instance.xtermReadyPromise;
 			return instance;
 		}
+
+		test('serializes the terminal ID when restoring an editor terminal', () => {
+			const serializer = new TerminalInputSerializer(upcastPartial<ITerminalEditorService>({}));
+			const input = upcastPartial<TerminalEditorInput>({
+				terminalInstance: upcastPartial<ITerminalInstance>({
+					instanceId: 42, persistentProcessId: 1, shouldPersist: true, shellLaunchConfig: {}, shellIntegrationNonce: 'test'
+				})
+			});
+			const serialized = serializer.serialize(input);
+			ok(serialized);
+			strictEqual(JSON.parse(serialized).terminalId, 42);
+		});
+
+		test('restores the original terminal ID from attachment details', async () => {
+			const instantiationService = createTerminalInstantiationService();
+			const originalId = 987654;
+			const restored = store.add(instantiationService.createInstance(TerminalInstance, terminalShellTypeContextKey, {
+				attachPersistentProcess: { id: 1, pid: 1, title: 'test', titleSource: TitleEventSource.Process, cwd: '', terminalId: originalId, shellIntegrationNonce: 'test' }
+			}));
+			const next = store.add(instantiationService.createInstance(TerminalInstance, terminalShellTypeContextKey, {}));
+			deepStrictEqual({ restored: restored.instanceId, next: next.instanceId > originalId }, { restored: originalId, next: true });
+		});
 
 		function dispatchFileDrop(container: HTMLElement): void {
 			const dataTransfer = new DataTransfer();

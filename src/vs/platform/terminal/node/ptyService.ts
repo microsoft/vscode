@@ -652,6 +652,7 @@ export class PtyService extends Disposable implements IPtyService {
 		const [cwd, isOrphan] = await Promise.all([persistentProcess.getCwd(), wasRevived ? true : persistentProcess.isOrphaned()]);
 		const result = {
 			id,
+			terminalId: persistentProcess.processLaunchOptions.options.terminalId,
 			title: persistentProcess.title,
 			titleSource: persistentProcess.titleSource,
 			pid: persistentProcess.pid,

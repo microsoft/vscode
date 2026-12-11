@@ -721,6 +721,7 @@ export const terminalEditorId = 'terminalEditor';
 
 interface ITerminalEditorInputObject {
 	readonly id: number;
+	readonly terminalId?: number;
 	readonly pid: number;
 	readonly title: string;
 	readonly titleSource: TitleEventSource;

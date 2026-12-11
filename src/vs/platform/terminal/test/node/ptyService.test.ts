@@ -69,6 +69,21 @@ suite('XtermSerializer', () => {
 suite('PtyService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('returns the original terminal ID in persistent process details', async () => {
+		const service = store.add(new PtyService(new NullLogService(), upcastPartial<IProductService>({}), { graceTime: 60000, shortGraceTime: 6000, scrollback: 100 }, 0));
+		const ptys: Map<number, object> = Reflect.get(service, '_ptys');
+		ptys.set(1, {
+			shouldPersistTerminal: true,
+			getCwd: async () => '/workspace',
+			isOrphaned: async () => true,
+			processLaunchOptions: { options: { terminalId: 42, shellIntegration: { nonce: 'test' } } },
+			shellLaunchConfig: {},
+			shutdown: () => { }
+		});
+		const processes = await service.listProcesses();
+		deepStrictEqual(processes.map(process => process.terminalId), [42]);
+	});
+
 	test('attachToProcess only attaches when the expected pid matches', async () => {
 		const service = store.add(new PtyService(new NullLogService(), upcastPartial<IProductService>({}), { graceTime: 60000, shortGraceTime: 6000, scrollback: 100 }, 0));
 		let attachCount = 0;

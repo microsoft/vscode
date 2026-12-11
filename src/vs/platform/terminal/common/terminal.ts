@@ -193,6 +193,7 @@ export interface IRawTerminalsLayoutInfo<T> {
 
 export interface IPtyHostAttachTarget {
 	id: number;
+	terminalId?: number;
 	pid: number;
 	title: string;
 	titleSource: TitleEventSource;
@@ -590,6 +591,7 @@ export interface IShellLaunchConfig {
 	 */
 	attachPersistentProcess?: {
 		id: number;
+		terminalId?: number;
 		findRevivedId?: boolean;
 		pid: number;
 		title: string;
