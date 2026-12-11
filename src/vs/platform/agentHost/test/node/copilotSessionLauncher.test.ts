@@ -3514,6 +3514,40 @@ suite('CopilotSessionLauncher background compaction threshold', () => {
 		store.add(await launcher.launch({ ...basePlan, kind: 'create', model: longModel, longContextWindow: 200_000, isEphemeral: false }, testRuntime));
 		assert.deepStrictEqual(configs.at(-1)?.state?.infiniteSessions, { enabled: true, backgroundCompactionThreshold: 0.3 });
 	});
+
+	test('uses the managed-policy default tier when the picker holds a default value', async () => {
+		const { omitCopilotManagedModelDefaults } = await import('../../node/copilot/copilotManagedModelConfiguration.js');
+		const managedPolicy = { values: { model: 'model-1', contextTier: 'long_context' as const }, meta: {}, layers: [] } as unknown as Parameters<typeof omitCopilotManagedModelDefaults>[1];
+		const modelWithDefault = { id: 'model-1', config: { [ContextSizeConfigKey]: 100_000 } } as unknown as ModelSelection;
+		const effective = omitCopilotManagedModelDefaults(modelWithDefault, managedPolicy);
+		assert.strictEqual(effective?.config?.[ContextSizeConfigKey], undefined);
+		const { getCopilotContextTier } = await import('../../node/copilot/copilotSessionLauncher.js');
+		const { getContextSizeForTier } = await import('../../common/agentModelConfiguration.js');
+		const contextSizeProperty = createContextSizeConfigSchemaPropertyFromLimits(100_000, 1_000_000)!;
+		const tier = getCopilotContextTier(effective, 1_000_000, true);
+		assert.strictEqual(tier, 'long_context');
+		const tierSize = getContextSizeForTier(contextSizeProperty, tier);
+		assert.strictEqual(tierSize, 1_000_000);
+	});
+
+	test('includes modelCapabilities overrides when resolving the window', async () => {
+		const { configs, client } = createThresholdCapture();
+		const launcher = createTestLauncher(undefined, {
+			[CopilotCliConfigKey.BackgroundCompactionThreshold]: 60_000,
+			[CopilotCliConfigKey.ModelCapabilityOverrides]: { 'model-1': { modelCapabilities: { limits: { max_context_window_tokens: 100_000 } } } },
+		});
+		const availableModels = () => [{ provider: 'copilot' as const, id: 'model-1', name: 'model-1', maxPromptTokens: 200_000, supportsVision: false }];
+		const basePlan = basePlanFor(client, { availableModels });
+		const model = { id: 'model-1' };
+
+		await launchCreateAndResume(launcher, basePlan, model);
+
+		// Override reduces window from 200K to 100K, so 60K -> 0.6 instead of 0.3.
+		assert.deepStrictEqual(configs.map(config => config?.state?.infiniteSessions), [
+			{ enabled: true, backgroundCompactionThreshold: 0.6 },
+			{ enabled: true, backgroundCompactionThreshold: 0.6 },
+		]);
+	});
 });
 
 suite('CopilotSessionLauncher ExP assignment context', () => {

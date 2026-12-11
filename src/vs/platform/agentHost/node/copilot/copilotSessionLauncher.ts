@@ -775,10 +775,11 @@ export function toRuntimeReasoningEffort(model: ModelSelection | undefined, effo
 }
 
 /** Resolves the SDK's background compaction field for a launch plan. */
-function resolveBackgroundCompactionThresholdForPlan(configurationService: Pick<IAgentConfigurationService, 'getRootValue'>, plan: CopilotSessionLaunchPlan, logService: ILogService): { backgroundCompactionThreshold?: number } {
+function resolveBackgroundCompactionThresholdForPlan(configurationService: Pick<IAgentConfigurationService, 'getRootValue'>, plan: CopilotSessionLaunchPlan, logService: ILogService, policy?: CopilotManagedModelPolicy, modelCapabilities?: ModelCapabilitiesOverride): { backgroundCompactionThreshold?: number } {
 	const effectivePlan = plan.kind === 'resume' ? plan.fallback : plan;
-	const catalogModel = findBackgroundCompactionCatalogModel(effectivePlan.model?.id, plan);
-	const effectiveWindow = resolveBackgroundCompactionEffectiveWindow(effectivePlan.model, catalogModel, effectivePlan.longContextWindow, effectivePlan.freeLongContext);
+	const effectiveModel = policy ? omitCopilotManagedModelDefaults(effectivePlan.model, policy) : effectivePlan.model;
+	const catalogModel = findBackgroundCompactionCatalogModel(effectiveModel?.id ?? effectivePlan.model?.id, plan);
+	const effectiveWindow = resolveBackgroundCompactionEffectiveWindow(effectiveModel, catalogModel, effectivePlan.longContextWindow, effectivePlan.freeLongContext, policy, modelCapabilities);
 	return resolveBackgroundCompactionThreshold(configurationService, plan.sessionId, logService, effectiveWindow);
 }
 
@@ -794,18 +795,24 @@ function findBackgroundCompactionCatalogModel(modelId: string | undefined, plan:
  * Resolves the window an absolute threshold is measured against.
  * Without a selection, the catalog default wins when present, else the model window.
  */
-function resolveBackgroundCompactionEffectiveWindow(model: ModelSelection | undefined, catalogModel: Pick<IAgentModelInfo, 'maxPromptTokens' | 'maxContextWindow' | 'configSchema'> | undefined, longContextWindow?: number, freeLongContext?: boolean): number | undefined {
+function resolveBackgroundCompactionEffectiveWindow(model: ModelSelection | undefined, catalogModel: Pick<IAgentModelInfo, 'maxPromptTokens' | 'maxContextWindow' | 'configSchema'> | undefined, longContextWindow?: number, freeLongContext?: boolean, policy?: CopilotManagedModelPolicy, modelCapabilities?: ModelCapabilitiesOverride): number | undefined {
 	const property = catalogModel?.configSchema?.properties?.[ContextSizeConfigKey];
+	const overrideMax = getBackgroundCompactionCapabilityMaxTokens(modelCapabilities);
 
-	const tier = getCopilotContextTier(model, longContextWindow, freeLongContext);
+	let tier = getCopilotContextTier(model, longContextWindow, freeLongContext);
+	if (tier === undefined && policy !== undefined) {
+		const policyTier = policy.values?.contextTier;
+		if (policyTier !== undefined && isContextTier(policyTier)) {
+			tier = policyTier;
+		}
+	}
 	if (tier !== undefined) {
 		const tierSize = getContextSizeForTier(property, tier);
 		if (typeof tierSize === 'number' && Number.isFinite(tierSize) && tierSize > 0) {
-			return tierSize;
+			return overrideMax !== undefined ? Math.min(tierSize, overrideMax) : tierSize;
 		}
-
 		if (tier === 'long_context' && typeof longContextWindow === 'number' && Number.isFinite(longContextWindow) && longContextWindow > 0) {
-			return longContextWindow;
+			return overrideMax !== undefined ? Math.min(longContextWindow, overrideMax) : longContextWindow;
 		}
 	}
 
@@ -814,8 +821,24 @@ function resolveBackgroundCompactionEffectiveWindow(model: ModelSelection | unde
 		contextSize = typeof property?.default === 'number' && Number.isFinite(property.default) && property.default > 0 ? property.default : undefined;
 	}
 
-	const catalogMax = catalogModel?.maxPromptTokens ?? catalogModel?.maxContextWindow ?? (typeof longContextWindow === 'number' && Number.isFinite(longContextWindow) && longContextWindow > 0 ? longContextWindow : undefined);
+	const catalogMaxBase = catalogModel?.maxPromptTokens ?? catalogModel?.maxContextWindow ?? (typeof longContextWindow === 'number' && Number.isFinite(longContextWindow) && longContextWindow > 0 ? longContextWindow : undefined);
+	const catalogMax = overrideMax ?? catalogMaxBase;
 	return contextSize !== undefined && catalogMax !== undefined ? Math.min(contextSize, catalogMax) : contextSize ?? catalogMax;
+}
+
+function getBackgroundCompactionCapabilityMaxTokens(modelCapabilities: ModelCapabilitiesOverride | undefined): number | undefined {
+	const limits = modelCapabilities?.limits;
+	if (limits === undefined) {
+		return undefined;
+	}
+
+	const maxContext = isPositiveNumber(limits.max_context_window_tokens) ? limits.max_context_window_tokens : undefined;
+	const maxPrompt = isPositiveNumber(limits.max_prompt_tokens) ? limits.max_prompt_tokens : undefined;
+	return (maxContext !== undefined && maxPrompt !== undefined) ? Math.min(maxContext, maxPrompt) : maxContext ?? maxPrompt;
+}
+
+function isPositiveNumber(value: unknown): value is number {
+	return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
 /** Resolves the SDK ratio for the configured threshold, or an empty patch when unset or unusable. */
@@ -2196,7 +2219,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				...(virtualSessionFs ? { createSessionFsProvider: () => virtualSessionFs } : {}),
 				enableCrossSessionStore: plan.workspace?.kind !== 'virtual' && !plan.isEphemeral && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.LocalIndexEnabled) !== false,
 				// Infinite sessions provision the workspace required for plan mode.
-				infiniteSessions: { enabled: true, ...resolveBackgroundCompactionThresholdForPlan(this._configurationService, plan, this._logService) },
+				infiniteSessions: { enabled: true, ...resolveBackgroundCompactionThresholdForPlan(this._configurationService, plan, this._logService, resolved, modelCapabilities) },
 				// Always explicit so the VS Code opt-in gates memory instead of the runtime default.
 				memory: { enabled: memoryEnabled, ...(memoryUserPromptMode ? { mode: 'user-prompt' } : {}) },
 			},
