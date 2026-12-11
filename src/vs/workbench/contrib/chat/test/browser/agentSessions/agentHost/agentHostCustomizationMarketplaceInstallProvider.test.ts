@@ -1327,7 +1327,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		}]);
 	});
 
-	test('names configured MCP servers after their MCP registry entries', async () => {
+	test('names configured MCP servers after their MCP registry entries and marks those without a catalog entry', async () => {
 		const session = URI.parse('agent-host-copilotcli:/frontend-session');
 		const configured = (serverName: string): IAgentCustomizationInstallation => ({ installationId: `mcp-config:${serverName}`, kind: 'mcp', mediaType: 'application/mcp-server+json', serverName, state: 'installed' });
 		const lookups: string[][] = [];
@@ -1370,16 +1370,19 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				},
 			},
 		));
-		const names = async () => (await provider.getInstallations(session, CancellationToken.None)).map(installation => installation.resource.displayName);
+		const installations = () => provider.getInstallations(session, CancellationToken.None);
+		const names = async () => (await installations()).map(installation => installation.resource.displayName);
 
 		const named = Event.toPromise(provider.onDidChange);
 		const beforeLookup = await names();
 		await named;
 
-		assert.deepStrictEqual({ beforeLookup, afterLookup: await names(), lookups }, {
+		assert.deepStrictEqual({ beforeLookup, afterLookup: await names(), lookups, uncatalogued: (await installations()).map(installation => installation.uncatalogued === true) }, {
 			beforeLookup: ['io.example/demo', 'io.example/unlisted', 'io.example/unreachable', 'my-server', 'Receipt MCP'],
 			afterLookup: ['Demo MCP', 'io.example/unlisted', 'io.example/unreachable', 'my-server', 'Receipt MCP'],
 			lookups: [['io.example/demo', 'io.example/unlisted', 'io.example/unreachable']],
+			// A registry display name does not make a hand-configured server a catalog installation.
+			uncatalogued: [true, true, true, true, false],
 		});
 	});
 

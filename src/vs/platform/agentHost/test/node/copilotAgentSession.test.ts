@@ -40499,6 +40499,36 @@ Use the attached image as context.
 				});
 			});
 
+			test('keeps Connectors that the inventory omits, settled as stopped unless they failed', async () => {
+				const { session, mockSession } = await createAgentSession(disposables, { rootValues });
+				const connectors = [['mail', 'Work Mail'], ['chat', 'Team Chat'], ['docs', 'Docs']];
+				mockSession.onConnectorReconcile = async () => {
+					mockSession.connectorStatus = {
+						...mockSession.connectorStatus,
+						catalog: { revision: 1, refreshedAtMs: 1, connectors: connectors.map(([name, displayName]) => ({ name, displayName, status: 'error' as const, runtimeServerIds: [`connector-${name}`] })) },
+						runtimeServers: connectors.map(([name]) => ({ connectorName: name, runtimeServerId: `connector-${name}`, status: 'not_configured' as const })),
+					};
+					mockSession.mcpListResult = { servers: [] };
+				};
+				session.markConnectorConfigurationChanged();
+				await session.refreshConnectors();
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-mail', status: 'not_configured' });
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-chat', status: 'failed', error: 'boom' });
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-docs', status: 'pending' });
+				const reported = session.topLevelMcpCustomizations().map(server => `${server.name} ${server.state.kind}`);
+
+				session.markConnectorConfigurationChanged();
+				await session.refreshConnectors();
+
+				assert.deepStrictEqual({
+					reported,
+					afterRefresh: session.topLevelMcpCustomizations().map(server => `${server.name} ${readMcpServerDisplayName(server)} ${server.state.kind}`),
+				}, {
+					reported: [`connector-mail ${McpServerStatus.Stopped}`, `connector-chat ${McpServerStatus.Error}`, `connector-docs ${McpServerStatus.Starting}`],
+					afterRefresh: [`connector-mail Work Mail ${McpServerStatus.Stopped}`, `connector-chat Team Chat ${McpServerStatus.Error}`, `connector-docs Docs ${McpServerStatus.Stopped}`],
+				});
+			});
+
 			test('opens without waiting for launch-time reconciliation, then publishes it before sends and MCP controls run', async () => {
 				const launchReconcile = new DeferredPromise<ICopilotConnectorServers | undefined>();
 				const { session, mockSession } = await createAgentSession(disposables, {

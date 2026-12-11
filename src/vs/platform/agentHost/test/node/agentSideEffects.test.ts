@@ -103,6 +103,7 @@ import { withHumanChatInputResponse } from '../../common/meta/agentChatInputResp
 import { AgentHostCustomizationEnablementService, IAgentHostCustomizationEnablementService } from '../../node/agentHostCustomizationEnablementService.js';
 import { AgentHostStorageService } from '../../node/agentHostStorageService.js';
 import { applyMcpServerEnablement } from '../../node/shared/mcpCustomizationController.js';
+import { getSdkMcpServerEnablement, resolveCustomizationEnablement, targetForMcpServer } from '../../node/shared/customizationEnablementGate.js';
 import { customChatTitleMetadataKey, customChatTitleSourceMetadataKey, SESSION_CUSTOM_TITLE_KEY, SESSION_CUSTOM_TITLE_SOURCE_KEY } from '../../node/shared/persistSessionMetadata.js';
 import { IAgentHostWorktreeIsolation, NullAgentHostWorktreeIsolation } from '../../node/shared/worktreeIsolation.js';
 import { createNoopGitService, createNullSessionDataService, createSessionDataService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
@@ -1662,6 +1663,140 @@ suite('AgentSideEffects', () => {
 			await timeout(0);
 
 			assert.deepStrictEqual(serverState(), { kind: McpServerStatus.Starting, blocking: false });
+		});
+	});
+
+	suite('session-only MCP enablement', () => {
+		for (const stage of ['session', 'workingDirectory', 'loaded', 'empty'] as const) {
+			for (const enabled of [false, true]) {
+				test(`preserves broader decisions and confirms ${enabled} while ${stage}, including after reopen`, async () => {
+					sideEffects.dispose();
+					setupSession('file:///workspace');
+					const channel = sessionUri.toString();
+					const server: McpServerCustomization = {
+						type: CustomizationType.McpServer, id: 'opaque-server', name: 'server', uri: 'file:///server.json',
+						state: { kind: McpServerStatus.Stopped },
+					};
+					const target = targetForMcpServer(server, undefined, false);
+					const storage = disposables.add(new AgentHostStorageService(undefined, new NullLogService()));
+					const database = new class extends TestSessionDatabase {
+						loading: DeferredPromise<void> | undefined;
+						override async getMetadataObject<T extends Record<string, unknown>>(keys: T): Promise<{ [K in keyof T]: string | undefined }> {
+							await this.loading?.p;
+							return super.getMetadataObject(keys);
+						}
+					}();
+					const data = createSessionDataService(database);
+					const pendingChanged = disposables.add(new Emitter<string>());
+					const worktree = new class extends NullAgentHostWorktreeIsolation {
+						pending = false;
+						override readonly onDidChangeWorkingDirectoryPending = pendingChanged.event;
+						override isWorkingDirectoryPending(): boolean { return this.pending; }
+					}();
+					const open = () => disposables.add(new AgentHostCustomizationEnablementService(
+						storage, stateManager, new NullLogService(), worktree, createTestChatOwnershipService(stateManager),
+						disposables.add(createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), data)),
+					));
+					const seed = open();
+					await seed.initializeSession(channel);
+					if (stage !== 'empty') {
+						seed.setEnablement(channel, target, CustomizationEnablementKind.Global, false);
+						seed.setEnablement(channel, target, CustomizationEnablementKind.Workspace, true);
+					}
+					await seed.whenIdle();
+					const broaderBefore = JSON.stringify(storage.get('customizationEnablement'));
+					seed.dispose();
+
+					const loading = new DeferredPromise<void>();
+					database.loading = stage === 'session' ? loading : undefined;
+					worktree.pending = stage === 'workingDirectory';
+					const service = open();
+					customizationEnablementService = service;
+					if (stage !== 'session') {
+						await service.initializeSession(channel);
+					}
+					const published = resolveCustomizationEnablement(service, sessionUri, [server]);
+					stateManager.dispatchServerAction(channel, { type: ActionType.SessionCustomizationsChanged, customizations: [...published.customizations] });
+					agent.getSessionCustomizations = async () => [...resolveCustomizationEnablement(service, sessionUri, [server]).customizations];
+					const scopedSideEffects = createTestSideEffects(disposables, stateManager, {
+						getAgent: () => agent, agents: agentList, sessionDataService: data,
+					});
+					const envelopes: ActionEnvelope[] = [];
+					disposables.add(stateManager.onDidEmitEnvelope(envelope => envelopes.push(envelope)));
+					let confirmed = false;
+					const write = scopedSideEffects.setSessionMcpServerEnabled(sessionUri, server.id, enabled).then(() => { confirmed = true; });
+					await Promise.resolve();
+					if (stage === 'session') {
+						assert.strictEqual(confirmed, false);
+					}
+					await loading.complete();
+					await write;
+					await service.whenIdle();
+					const row = stateManager.getSessionState(channel)?.customizations?.[0];
+					assert.ok(row?.type === CustomizationType.McpServer);
+					const during = resolveCustomizationEnablement(service, sessionUri, [server]);
+					const duringSnapshot = {
+						enabled: row.enablement?.[0]?.enabled ?? true,
+						broader: JSON.stringify(storage.get('customizationEnablement')),
+						sdkEnabled: getSdkMcpServerEnablement(during).get(server.id),
+						toggleActions: envelopes.filter(envelope => envelope.action.type === ActionType.SessionCustomizationToggled).length,
+					};
+					scopedSideEffects.dispose();
+					service.dispose();
+					database.loading = undefined;
+
+					const reopened = open();
+					await reopened.initializeSession(channel);
+					const restoredPending = reopened.resolve(channel, target);
+					worktree.pending = false;
+					pendingChanged.fire(AgentSession.id(channel));
+					await reopened.whenIdle();
+					const restored = reopened.resolve(channel, target);
+					const inherited = stage === 'empty' ? [] : [
+						{ kind: CustomizationEnablementKind.Workspace, uri: 'file:///workspace', enabled: true },
+						{ kind: CustomizationEnablementKind.Global, enabled: false },
+					];
+					assert.deepStrictEqual({
+						initialPending: published.pending,
+						during: duringSnapshot,
+						restoredPending: stage === 'workingDirectory' ? restoredPending : undefined,
+						restored: restored.kind === 'resolved' ? { enabled: restored.enabled, enablement: restored.enablement } : restored,
+					}, {
+						initialPending: stage === 'session' || stage === 'workingDirectory',
+						during: { enabled, broader: broaderBefore, sdkEnabled: stage === 'workingDirectory' ? false : enabled, toggleActions: 0 },
+						restoredPending: stage === 'workingDirectory' ? { kind: 'pending', reason: 'workingDirectory', sessionEnabled: enabled } : undefined,
+						restored: {
+							enabled,
+							enablement: stage === 'workingDirectory' || !enabled
+								? [{ kind: CustomizationEnablementKind.Session, enabled }, ...inherited]
+								: inherited,
+						},
+					});
+				});
+			}
+		}
+
+		test('uses the current nested row and rejects a removed or non-MCP target without writing', async () => {
+			setupSession();
+			const calls: { id: string; scope: CustomizationEnablementKind; enabled: boolean }[] = [];
+			customizationEnablementService.setEnablement = (_session, target, scope, enabled) => {
+				calls.push({ id: target.id, scope, enabled });
+				return { kind: 'resolved', enablement: [{ kind: CustomizationEnablementKind.Session, enabled }], enabled, workingDirectory: { kind: 'workspaceless' } };
+			};
+			const server: McpServerCustomization = {
+				type: CustomizationType.McpServer, id: 'server', uri: 'file:///server', name: 'fresh name', state: { kind: McpServerStatus.Stopped },
+			};
+			const plugin: PluginCustomization = { type: CustomizationType.Plugin, id: 'plugin', uri: 'file:///plugin', name: 'Plugin', children: [server] };
+			stateManager.dispatchServerAction(sessionUri.toString(), { type: ActionType.SessionCustomizationsChanged, customizations: [plugin] });
+			await sideEffects.setSessionMcpServerEnabled(sessionUri, server.id, true);
+			const updated = stateManager.getSessionState(sessionUri.toString())?.customizations;
+			stateManager.dispatchServerAction(sessionUri.toString(), { type: ActionType.SessionCustomizationsChanged, customizations: [{ ...plugin, children: [] }] });
+			await assert.rejects(sideEffects.setSessionMcpServerEnabled(sessionUri, server.id, false), /no longer available/);
+			await assert.rejects(sideEffects.setSessionMcpServerEnabled(sessionUri, plugin.id, false), /no longer available/);
+			assert.deepStrictEqual({ calls, updated }, {
+				calls: [{ id: server.id, scope: CustomizationEnablementKind.Session, enabled: true }],
+				updated: [{ ...plugin, children: [{ ...server, enablement: [{ kind: CustomizationEnablementKind.Session, enabled: true }] }] }],
+			});
 		});
 	});
 
