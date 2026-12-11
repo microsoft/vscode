@@ -30,12 +30,16 @@ function mode2ScriptKind(mode: string): ScriptKind | undefined {
 	return undefined;
 }
 
+/**
+ * In agent-managed workspaces only visible documents are synced, plus already synced documents with unsaved changes.
+ */
 export function shouldSyncDocument<T>(
 	resource: vscode.Uri,
 	isAgentManaged: boolean,
-	visibleDocuments: ResourceMap<T>
+	visibleDocuments: ResourceMap<T>,
+	isSyncedAndDirty: boolean
 ): boolean {
-	return !isAgentManaged || visibleDocuments.has(resource);
+	return !isAgentManaged || isSyncedAndDirty || visibleDocuments.has(resource);
 }
 
 const enum BufferState { Initial, Open, Closed }
@@ -546,7 +550,7 @@ export default class BufferSyncSupport extends Disposable {
 			if (vscode.workspace.isAgentManaged) {
 				this.updateVisibleDocuments(e);
 				for (const buffer of this.syncedBuffers.allBuffers) {
-					if (!shouldSyncDocument(buffer.resource, true, this.visibleDocuments)) {
+					if (!this.shouldSyncResource(buffer.resource)) {
 						this.closeResource(buffer.resource);
 					}
 				}
@@ -657,7 +661,8 @@ export default class BufferSyncSupport extends Disposable {
 	}
 
 	private shouldSyncResource(resource: vscode.Uri): boolean {
-		return shouldSyncDocument(resource, vscode.workspace.isAgentManaged, this.visibleDocuments);
+		const isSyncedAndDirty = !!this.syncedBuffers.get(resource)?.document.isDirty;
+		return shouldSyncDocument(resource, vscode.workspace.isAgentManaged, this.visibleDocuments, isSyncedAndDirty);
 	}
 
 	private updateVisibleDocuments(editors: readonly vscode.TextEditor[]): void {

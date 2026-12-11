@@ -18,9 +18,19 @@ suite('BufferSyncSupport', () => {
 		caseInsensitiveDocuments.set(visibleResource, visibleResource);
 
 		assert.deepStrictEqual([
-			shouldSyncDocument(caseVariant, true, caseSensitiveDocuments),
-			shouldSyncDocument(caseVariant, true, caseInsensitiveDocuments),
-			shouldSyncDocument(caseVariant, false, caseSensitiveDocuments),
+			shouldSyncDocument(caseVariant, true, caseSensitiveDocuments, false),
+			shouldSyncDocument(caseVariant, true, caseInsensitiveDocuments, false),
+			shouldSyncDocument(caseVariant, false, caseSensitiveDocuments, false),
 		], [false, true, true]);
+	});
+
+	test('keeps synced documents with unsaved changes when hidden in agent-managed workspaces', () => {
+		const hiddenResource = vscode.Uri.file('/workspace/hidden.ts');
+		const visibleDocuments = new ResourceMap<vscode.Uri>(resource => resource.path, { onCaseInsensitiveFileSystem: false });
+
+		assert.deepStrictEqual([
+			shouldSyncDocument(hiddenResource, true, visibleDocuments, true),
+			shouldSyncDocument(hiddenResource, true, visibleDocuments, false),
+		], [true, false]);
 	});
 });
