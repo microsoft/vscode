@@ -758,6 +758,7 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 
 		const editorWidth = layoutInfo.width;
 		const minimapWidth = layoutInfo.minimap.minimapWidth;
+		this._domNode.style.maxWidth = `${Math.max(0, editorWidth - 28 - minimapWidth - 15)}px`;
 		let collapsedFindWidget = false;
 		let reducedFindWidget = false;
 		let narrowFindWidget = false;
@@ -766,8 +767,6 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 			const widgetWidth = dom.getTotalWidth(this._domNode);
 
 			if (widgetWidth > FIND_WIDGET_INITIAL_WIDTH) {
-				// as the widget is resized by users, we may need to change the max width of the widget as the editor width changes.
-				this._domNode.style.maxWidth = `${editorWidth - 28 - minimapWidth - 15}px`;
 				this._replaceInput.width = dom.getTotalWidth(this._findInput.domNode);
 				return;
 			}
@@ -785,11 +784,6 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 		this._domNode.classList.toggle('collapsed-find-widget', collapsedFindWidget);
 		this._domNode.classList.toggle('narrow-find-widget', narrowFindWidget);
 		this._domNode.classList.toggle('reduced-find-widget', reducedFindWidget);
-
-		if (!narrowFindWidget && !collapsedFindWidget) {
-			// the minimal left offset of findwidget is 15px.
-			this._domNode.style.maxWidth = `${editorWidth - 28 - minimapWidth - 15}px`;
-		}
 
 		this._findInput.layout({ collapsedFindWidget, narrowFindWidget, reducedFindWidget });
 		if (this._resized) {
