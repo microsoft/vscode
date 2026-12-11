@@ -12,6 +12,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IAICustomizationWorkspaceService, AICustomizationManagementSection, IAICustomizationTargetLabels } from '../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 import { IChatPromptSlashCommand, IPromptsService } from '../../../../workbench/contrib/chat/common/promptSyntax/service/promptsService.js';
 import { IChatSessionContext, IActiveChatSessionService } from '../../../../workbench/contrib/chat/common/activeChatSessionService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CustomizationCreatorService } from '../../../../workbench/contrib/chat/browser/aiCustomization/customizationCreatorService.js';
 import { PromptsType } from '../../../../workbench/contrib/chat/common/promptSyntax/promptTypes.js';
@@ -55,6 +56,7 @@ export class SessionsAICustomizationWorkspaceService implements IAICustomization
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IPromptsService private readonly promptsService: IPromptsService,
 		@ILocalGitService private readonly localGitService: ILocalGitService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ILogService private readonly logService: ILogService,
 		@IFileService private readonly fileService: IFileService,
 		@INotificationService private readonly notificationService: INotificationService,
@@ -333,12 +335,13 @@ export class SessionsAICustomizationWorkspaceService implements IAICustomization
 			return;
 		}
 
+		const requireUserConfig = this.configurationService.getValue<boolean>('git.requireGitUserConfig', { resource: repositoryRoot }) ?? true;
 		await this.localGitService.commitFiles(
 			generateUuid(),
 			repositoryRoot.fsPath,
 			[fileUri.fsPath],
 			localize('commitCustomizationMessage', "Update customization: {0}", basename(fileUri)),
-			{ noVerify: true, signCommit: false }
+			{ noVerify: true, signCommit: false, requireUserConfig }
 		);
 	}
 

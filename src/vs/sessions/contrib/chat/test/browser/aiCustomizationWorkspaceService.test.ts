@@ -11,6 +11,7 @@ import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IFileContent, IFileService, IFileStatWithMetadata, IFileSystemProviderRegistrationEvent } from '../../../../../platform/files/common/files.js';
 import { IGitCommitOptions, ILocalGitService, NullLocalGitService } from '../../../../../platform/git/common/localGitService.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -36,6 +37,7 @@ interface ICreateServiceOptions {
 	readonly getSession?: (resource: URI) => ISession | undefined;
 	readonly getSessionForChatResource?: (resource: URI) => { session: ISession; chat: IChat } | undefined;
 	readonly localGitService?: Partial<ILocalGitService>;
+	readonly configurationService?: Partial<IConfigurationService>;
 	readonly logService?: Partial<ILogService>;
 	readonly fileService?: Partial<IFileService>;
 	readonly notificationService?: Partial<INotificationService>;
@@ -63,6 +65,7 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 			upcastPartial<IInstantiationService>({}),
 			upcastPartial<IPromptsService>({}),
 			upcastPartial<ILocalGitService>(options.localGitService ?? {}),
+			upcastPartial<IConfigurationService>({ getValue: () => undefined, ...options.configurationService }),
 			upcastPartial<ILogService>(options.logService ?? {}),
 			upcastPartial<IFileService>({ hasProvider: () => true, onDidChangeFileSystemProviderRegistrations: Event.None, ...options.fileService }),
 			upcastPartial<INotificationService>(options.notificationService ?? {}),
@@ -414,6 +417,7 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 			repositoryRoot?: URI;
 			worktreeRoot?: URI;
 			localGitService?: Partial<ILocalGitService>;
+			configurationService?: Partial<IConfigurationService>;
 			commitFiles?: ILocalGitService['commitFiles'];
 			notifications?: INotification[];
 		} = {}) {
@@ -430,6 +434,7 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 			return createService({
 				activeSession,
 				localGitService: options.localGitService ?? { commitFiles: options.commitFiles ?? (async () => { }) },
+				configurationService: options.configurationService,
 				logService: { error: () => { }, debug: () => { } },
 				fileService: {
 					readFile: async () => ({ value: VSBuffer.fromString('content') }) as IFileContent,
@@ -451,7 +456,7 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 
 			const succeeded = await service.commitFiles(worktreeRoot, [worktreeFile]);
 
-			const options = { noVerify: true, signCommit: false };
+			const options = { noVerify: true, signCommit: false, requireUserConfig: true };
 			assert.deepStrictEqual({ succeeded, commits }, {
 				succeeded: true,
 				commits: [
@@ -459,6 +464,34 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 					{ hasOperationId: true, root: worktreeRoot.fsPath, files: [worktreeFile.fsPath], message: 'Update customization: foo.md', options },
 				],
 			});
+		});
+
+		test('forwards git.requireGitUserConfig per repository resource', async () => {
+			const observed: { root: string; requireUserConfig: boolean | undefined; queriedResources: string[] }[] = [];
+			const queriedResources: string[] = [];
+			const service = createCommitService({
+				configurationService: {
+					getValue: (<T>(key?: string, overrides?: { resource?: URI }): T => {
+						if (key === 'git.requireGitUserConfig') {
+							if (overrides?.resource) {
+								queriedResources.push(overrides.resource.toString());
+							}
+							return (overrides?.resource?.path === worktreeRoot.path ? false : true) as T;
+						}
+						return undefined as T;
+					}) as IConfigurationService['getValue'],
+				},
+				commitFiles: async (_operationId, repoPath, _filePaths, _message, options) => {
+					observed.push({ root: repoPath, requireUserConfig: options?.requireUserConfig, queriedResources: [...queriedResources] });
+				},
+			});
+
+			await service.commitFiles(worktreeRoot, [worktreeFile]);
+
+			assert.deepStrictEqual(observed, [
+				{ root: repositoryRoot.fsPath, requireUserConfig: true, queriedResources: [repositoryRoot.toString()] },
+				{ root: worktreeRoot.fsPath, requireUserConfig: false, queriedResources: [repositoryRoot.toString(), worktreeRoot.toString()] },
+			]);
 		});
 
 		test('commits a deleted file to the repository and the worktree', async () => {

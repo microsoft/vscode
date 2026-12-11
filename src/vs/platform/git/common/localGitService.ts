@@ -33,6 +33,8 @@ export interface IGitCommitOptions {
 	readonly noVerify?: boolean;
 	/** Overrides whether the commit is signed. Leaves the user's signing configuration in effect when undefined. */
 	readonly signCommit?: boolean;
+	/** Requires Git `user.name` and `user.email` to be explicitly configured instead of guessed (`-c user.useConfigOnly=true`). Defaults to true. */
+	readonly requireUserConfig?: boolean;
 }
 
 /**
