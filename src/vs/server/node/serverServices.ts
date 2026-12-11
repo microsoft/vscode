@@ -82,7 +82,7 @@ import { RemoteExtensionsScannerChannelName } from '../../platform/remote/common
 import { RemoteUserDataProfilesServiceChannel } from '../../platform/userDataProfile/common/userDataProfileIpc.js';
 import { NodePtyHostStarter } from '../../platform/terminal/node/nodePtyHostStarter.js';
 import { NodeAgentHostStarter } from '../../platform/agentHost/node/nodeAgentHostStarter.js';
-import { readLocalAgentHostEndpoint } from '../../platform/agentHost/node/localAgentHostMetadata.js';
+import { readLocalAgentHostEndpointReplacingAutomationOnlyHosts } from '../../platform/agentHost/node/localAgentHostMetadata.js';
 import { formatAgentHostUrlHost } from '../../platform/agentHost/node/sshRemoteAgentHostHelpers.js';
 import '../../platform/agentHost/common/agentHostStarter.config.contribution.js';
 import { readGithubEnvironmentOptions, ServerAgentHostManager } from './serverAgentHostManager.js';
@@ -348,7 +348,7 @@ export async function setupServerServices(connectionToken: ServerConnectionToken
 			const agentHostBridge = disposables.add(new AgentHostChannel<RemoteAgentConnectionContext>(
 				socketServer,
 				async (options, ctx) => {
-					const sharedEndpoint = await readLocalAgentHostEndpoint(registryUserDataPath, productService.quality, options?.preferredAgentLocation, logService).catch(error => {
+					const sharedEndpoint = await readLocalAgentHostEndpointReplacingAutomationOnlyHosts(registryUserDataPath, productService.quality, connectionToken, options?.preferredAgentLocation, logService).catch(error => {
 						logService.warn('[AgentHostChannel] Failed to read the agent host endpoint registry; starting our own agent host', error);
 						return undefined;
 					});

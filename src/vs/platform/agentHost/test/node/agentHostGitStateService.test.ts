@@ -724,6 +724,20 @@ suite('AgentHostGitStateService', () => {
 		});
 	});
 
+	test('rejects a GitHub state that must be persisted when its write fails, and only logs the failure otherwise', async () => {
+		const h = createHarness();
+		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY });
+		const writeMetadata = h.stateStore.writeMetadata;
+		h.stateStore.writeMetadata = async () => { throw new Error('disk full'); };
+		try {
+			const required = await h.service.setSessionGitHubState(SESSION, { pullRequestState: 'merged' }, { requirePersisted: true }).then(() => 'resolved', (error: Error) => error.message);
+			const optional = await h.service.setSessionGitHubState(SESSION, { pullRequestState: 'closed' }).then(() => 'resolved', (error: Error) => error.message);
+			assert.deepStrictEqual({ required, optional }, { required: `The GitHub state of ${SESSION} was not persisted`, optional: 'resolved' });
+		} finally {
+			h.stateStore.writeMetadata = writeMetadata;
+		}
+	});
+
 	test('preserves merge provenance when a later pull request becomes the latest outcome', async () => {
 		const h = createHarness();
 		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY });

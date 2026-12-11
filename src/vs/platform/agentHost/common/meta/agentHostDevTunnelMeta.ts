@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { isObject } from '../../../../base/common/types.js';
 import { vBoolean, vObj, vOptionalProp, vString } from '../../../../base/common/validation.js';
 
 /**
@@ -37,6 +38,56 @@ export const agentHostDevTunnelStatusValidator = vObj({
 	shared: vOptionalProp(vBoolean()),
 	tunnel: vOptionalProp(agentHostDevTunnelValidator),
 });
+
+const agentHostDevTunnelErrorReasons = [
+	/** The host is not shared as a GitHub environment. */
+	'notShared',
+	/** No window of the host's application took the request, so none is open. */
+	'noWindow',
+	/** The tunnel didn't connect in time. */
+	'timedOut',
+	/** The host is shutting down. */
+	'shuttingDown',
+	/** The host's application has no Dev Tunnels. */
+	'unsupported',
+	/** The host's application has no Dev Tunnels sign-in for the GitHub account of the GitHub environment. */
+	'signInRequired',
+	/** Dev Tunnels rejected the sign-in the host's application has for that account. */
+	'signInRejected',
+	/** The tunnel didn't start for another reason, which the host logs. */
+	'failed',
+] as const;
+
+/**
+ * Why a host couldn't share itself through a Dev Tunnel or stop sharing, so that clients can explain it in their own
+ * words and name the host as they list it. It is the `reason` in the `data` of the error the host responds with.
+ */
+export type AgentHostDevTunnelErrorReason = typeof agentHostDevTunnelErrorReasons[number];
+
+/** The `data` of an error a host responds with when it couldn't share itself through a Dev Tunnel or stop sharing. */
+export interface IAgentHostDevTunnelErrorData {
+	readonly reason: AgentHostDevTunnelErrorReason;
+	/**
+	 * The host accepts `vscode/requestDevTunnelSignIn`, which asks the user of the host's application to sign in to
+	 * Dev Tunnels. Set for the `signInRequired` and `signInRejected` reasons.
+	 */
+	readonly canRequestSignIn?: boolean;
+}
+
+export function isAgentHostDevTunnelErrorReason(value: unknown): value is AgentHostDevTunnelErrorReason {
+	return (agentHostDevTunnelErrorReasons as readonly unknown[]).includes(value);
+}
+
+/** Returns the reason in the `data` of a host's Dev Tunnel error, or `undefined` for other errors and unknown reasons. */
+export function getAgentHostDevTunnelErrorReason(data: unknown): AgentHostDevTunnelErrorReason | undefined {
+	const reason = isObject(data) ? (data as { readonly reason?: unknown }).reason : undefined;
+	return isAgentHostDevTunnelErrorReason(reason) ? reason : undefined;
+}
+
+/** Returns whether the `data` of a host's Dev Tunnel error says that the host can be asked to sign in to Dev Tunnels. */
+export function canRequestAgentHostDevTunnelSignIn(data: unknown): boolean {
+	return isObject(data) && (data as { readonly canRequestSignIn?: unknown }).canRequestSignIn === true;
+}
 
 /**
  * Returns the Dev Tunnel status a host advertised in its initialize result, or `undefined` if it cannot share itself

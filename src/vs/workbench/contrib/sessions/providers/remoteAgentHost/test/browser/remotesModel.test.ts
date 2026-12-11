@@ -280,7 +280,7 @@ suite('RemotesModel', () => {
 				return sharing.disconnectConfirmed;
 			},
 			setShared: async (address, shared) => {
-				sharing.events.push(`${shared ? 'share' : 'unshare'} ${address} after ${removals.length + sshDisconnects.length + deletedTunnels.length} removals`);
+				sharing.events.push(`${shared ? 'share' : 'unshare'} ${address} after ${removals.length + sshDisconnects.length + deletedTunnels.length + devContainers.deletions.length} removals`);
 				const shares = new Map(sharing.shares.get());
 				if (shared) {
 					shares.set(address, { state: 'enabled', environmentId: `env-${address}` });
@@ -1813,6 +1813,33 @@ suite('RemotesModel', () => {
 		});
 	});
 
+	test('a tunnel-only refresh reports a required sign-in without waiting for other discovery', async () => {
+		const { model, setSSHDiscovery, setTunnelAuthentication, setTunnelDiscovery } = setup();
+		setSSHDiscovery(() => new Promise<string[]>(() => { }));
+		setTunnelAuthentication(async () => undefined);
+		setTunnelDiscovery(async () => { throw new TunnelAuthenticationRequiredError('github'); });
+		const started: string[] = [];
+		const failures = await model.refresh(CancellationToken.None, {
+			report: update => {
+				if (update.refreshing) {
+					started.push(update.kind);
+				}
+			},
+		}, ['tunnel']);
+		assert.deepStrictEqual({ failures, started, required: model.tunnelAuthenticationRequired.get() }, { failures: ['tunnel'], started: ['tunnel'], required: 'github' });
+	});
+
+	test('refreshing some kinds keeps the discovery of other kinds that is already running current', async () => {
+		const { model, setTunnelDiscovery } = setup();
+		const discovery = new DeferredPromise<ITunnelInfo[]>();
+		setTunnelDiscovery(() => discovery.p);
+		const full = model.refresh(CancellationToken.None);
+		await model.refresh(CancellationToken.None, undefined, ['ssh']);
+		await discovery.complete([tunnel]);
+		const failures = await full;
+		assert.deepStrictEqual({ failures, availability: model.remotes.get().find(remote => remote.id === 'tunnel:laptop')?.availability }, { failures: [], availability: 'online' });
+	});
+
 	test('canceled discovery does not publish an authentication prompt', async () => {
 		const { model, setTunnelDiscovery } = setup();
 		const pending = new DeferredPromise<ITunnelInfo[]>();
@@ -2591,12 +2618,16 @@ suite('RemotesModel', () => {
 	});
 
 	test('removing or deleting a shared remote stops sharing it first', async () => {
-		const { model, storage, configuration, environmentAvailable, sharing } = setup();
+		const { model, storage, configuration, environmentAvailable, sharing, devContainers, setConfiguration } = setup();
 		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
+		await setConfiguration(DevContainerAgentHostEnabledSettingId, true);
+		await setConfiguration(DevContainerEnvironmentsEnabledSettingId, true);
 		environmentAvailable.set(true, undefined);
 		addSSHRemoteAgentHostEntry(storage, savedSSHHost);
 		await model.refresh(CancellationToken.None);
-		const ids = ['ssh:removed', 'wsl:Ubuntu', 'tunnel:laptop'];
+		devContainers.hosts.set(new Set(['wsl:Ubuntu']), undefined);
+		await model.createDevContainer('wsl:Ubuntu');
+		const ids = ['ssh:removed', 'wsl:Ubuntu', 'tunnel:laptop', 'devcontainer:wsl:Ubuntu'];
 		sharing.shareable.set(new Set(ids), undefined);
 		for (const id of ids) {
 			await model.setSharedAsGitHubEnvironment(id, true);
@@ -2604,8 +2635,9 @@ suite('RemotesModel', () => {
 		await model.deleteSSHHost('ssh:removed');
 		await model.remove('wsl:Ubuntu');
 		await model.deleteTunnel('tunnel:laptop');
+		await model.deleteDevContainer('devcontainer:wsl:Ubuntu');
 		assert.deepStrictEqual({ events: sharing.events.slice(ids.length), shares: [...sharing.shares.get().keys()] }, {
-			events: ['unshare ssh:removed after 0 removals', 'unshare wsl:Ubuntu after 1 removals', 'unshare tunnel:laptop after 2 removals'],
+			events: ['unshare ssh:removed after 0 removals', 'unshare wsl:Ubuntu after 1 removals', 'unshare tunnel:laptop after 2 removals', 'unshare devcontainer:wsl:Ubuntu after 3 removals'],
 			shares: [],
 		});
 	});

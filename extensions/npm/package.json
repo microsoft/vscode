@@ -380,6 +380,17 @@
           "lineMatcher": "Did you mean (?:this|one of these)\\?((?:\\n.+?npm .+ #.+)+)",
           "offset": 2
         }
+      },
+      {
+        "id": "ms-vscode.npm-audit",
+        "commandLineMatcher": "npm",
+        "commandExitResult": "success",
+        "outputMatcher": {
+          "anchor": "bottom",
+          "length": 20,
+          "lineMatcher": "vulnerabilit(?:y|ies)([\\s\\S]{0,2000})",
+          "offset": 0
+        }
       }
     ]
   },

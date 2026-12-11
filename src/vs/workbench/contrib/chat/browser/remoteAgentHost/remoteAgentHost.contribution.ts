@@ -10,6 +10,7 @@ import { CloudSandboxAutoConnectOnOpenSettingId, CloudSandboxPortForwardingEnabl
 import { RemoteAgentHostsEnabledSettingId, WorkspaceRemoteAgentHostsSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
+import { COPILOT_REMOTE_CONTROL_MODE_KEY } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { CloudSandboxAgentHostService } from './cloudSandboxAgentHostService.js';
@@ -108,7 +109,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 				name: 'ChatAgentHostGitHubEnvironments',
 				category: PolicyCategory.InteractiveSession,
 				minimumVersion: '1.144',
-				value: policyData => policyData.chat_preview_features_enabled === false ? false : undefined,
+				managedSettings: { [COPILOT_REMOTE_CONTROL_MODE_KEY]: { type: 'string' } },
+				value: policyData => policyData.chat_preview_features_enabled === false || policyData.managedSettings?.[COPILOT_REMOTE_CONTROL_MODE_KEY] === 'disabled' ? false : undefined,
 				localization: {
 					description: {
 						key: 'githubEnvironments.enabled.policy',

@@ -230,6 +230,7 @@ import './contrib/speech/browser/speech.contribution.js';
 
 // Chat
 import './contrib/chat/browser/chat.shared.contribution.js';
+import './contrib/chat/browser/sessionObserver/sessionObserver.contribution.js';
 import './contrib/chat/browser/chat.contribution.js';
 import './contrib/chat/browser/agentSessions/agentHost/agentHost.contribution.js';
 import './contrib/chat/browser/remoteAgentHost/remoteAgentHost.contribution.js';
@@ -242,6 +243,8 @@ import './contrib/mcp/browser/mcp.contribution.js';
 import './contrib/mcp/browser/mcp.view.contribution.js';
 import './contrib/chat/browser/chatSessions/chatSessions.contribution.js';
 import './contrib/sessions/browser/editorWindow/editorWindowSessions.contribution.js';
+// Agent Feedback on the changes of the chat an editor window shows, while its experimental setting is on
+import './contrib/sessions/browser/agentFeedback/editorWindowAgentFeedback.contribution.js';
 import './contrib/sessionChanges/browser/sessionChanges.contribution.js';
 import './contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanup.contribution.js';
 import './contrib/sessions/browser/chatView/chatViewOpenInChatPart.contribution.js';

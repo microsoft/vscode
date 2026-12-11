@@ -116,7 +116,7 @@ export function getChatStatusCategory(chat: IChat, reader: IReader | undefined, 
 
 export function getSessionOwnStatusCategory(session: ISession, reader: IReader | undefined, failingCI: ReadonlySet<string> | undefined): NestedStatusCategory {
 	const category = getChatStatusCategory(session.mainChat.read(reader), reader);
-	return category !== NestedStatusCategory.NeedsInput && category !== NestedStatusCategory.Failed && category !== NestedStatusCategory.Working && failingCI?.has(session.sessionId)
+	return category > NestedStatusCategory.PullRequestAttention && failingCI?.has(session.sessionId)
 		? NestedStatusCategory.PullRequestAttention
 		: category;
 }
@@ -151,9 +151,9 @@ export function getNestedStatusSummary(chats: readonly IChat[], reader: IReader 
 
 export function getNestedStatusLabel(category: NestedStatusCategory, count: number): string {
 	switch (category) {
-		case NestedStatusCategory.NeedsInput: return localize('nestedStatusNeedsInput', "{0} input needed", count);
+		case NestedStatusCategory.NeedsInput: return localize('nestedStatusNeedsInput', "{0} inputs needed", count);
 		case NestedStatusCategory.Failed: return localize('nestedStatusFailed', "{0} failed", count);
-		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusPullRequestAttention', "{0} PR needs attention", count);
+		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusPullRequestAttention', "{0} PRs need attention", count);
 		case NestedStatusCategory.Unread: return localize('nestedStatusUnread', "{0} ready to review", count);
 		case NestedStatusCategory.Working: return localize('nestedStatusWorking', "{0} working", count);
 		case NestedStatusCategory.Idle: return localize('nestedStatusIdle', "{0} idle", count);
@@ -978,12 +978,6 @@ function getWorkspaceRowId(uri: URI, workspaces: ISessionListWorkspaces): string
 	return `workspace:${workspaces.getKey(workspaces.getWorkspace(uri)?.uri ?? uri)}`;
 }
 
-/** The id of the workspace row of {@link groupByWorkspaces} that a session lists under. */
-function getSessionWorkspaceRowId(session: ISession, workspaces: ISessionListWorkspaces): string {
-	const uri = getSessionWorkspaceUri(session);
-	return uri ? getWorkspaceRowId(uri, workspaces) : `workspace:${localize('unknown', "Unknown")}`;
-}
-
 /** Whether a persisted collapse state id belongs to a grouping-specific section. */
 export function isGroupingSpecificCollapseStateId(id: string): boolean {
 	return id.startsWith('workspace:') || id.startsWith(ENVIRONMENT_SECTION_PREFIX) || id === 'recent' || id === 'older';
@@ -1018,7 +1012,9 @@ export function getRepositorySectionId(repository: ISessionRepository): string {
  */
 export function getSessionGroupingSectionId(session: ISession, grouping: SessionsGrouping, workspaces?: ISessionListWorkspaces, labelWorkspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): string {
 	if (grouping === SessionsGrouping.Workspace && workspaces) {
-		return getSessionWorkspaceRowId(session, workspaces);
+		// The row of groupByWorkspaces that the session lists under
+		const uri = getSessionWorkspaceUri(session);
+		return uri ? getWorkspaceRowId(uri, workspaces) : `workspace:${localize('unknown', "Unknown")}`;
 	}
 	if (grouping === SessionsGrouping.Environment) {
 		return `${ENVIRONMENT_SECTION_PREFIX}${session.environment}`;

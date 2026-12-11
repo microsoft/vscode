@@ -74,6 +74,7 @@ export const enum AccessibleViewProviderId {
 	AgentsWindowExtensions = 'agentsWindowExtensions',
 	ConnectionDiagnostics = 'connectionDiagnostics',
 	SessionPorts = 'sessionPorts',
+	SessionDesktop = 'sessionDesktop',
 	BrowserElementCommenting = 'browserElementCommenting',
 	ScreenshotTool = 'screenshotTool',
 	ChatPetAchievements = 'chatPetAchievements',

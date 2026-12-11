@@ -27,6 +27,7 @@ import { BlockedSessionsList, registerBlockedSessionsItemActions } from '../../.
 import { registerBlockedSessionsHeaderActions, registerBlockedSessionsHeaderCommands } from '../../../../../sessions/contrib/sessions/browser/sessionsTitleBarWidget.js';
 import { ISessionCIFixModel, ISessionCIFixState } from '../../../../contrib/sessions/browser/views/sessionsListRenderers.js';
 import { IVoicePlaybackService } from '../../../../contrib/chat/common/voicePlaybackService.js';
+import { IChatSessionAttentionService } from '../../../../contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { IChatService } from '../../../../contrib/chat/common/chatService/chatService.js';
 import { IChatModel } from '../../../../contrib/chat/common/model/chatModel.js';
 import { IAgentSessionsService } from '../../../../contrib/chat/browser/agentSessions/agentSessionsService.js';
@@ -272,6 +273,7 @@ function renderBlockedList(ctx: ComponentFixtureContext, sessions: readonly ISes
 			}());
 			// `SessionsFlatList`/`SessionItemRenderer` read the voice pending-response
 			// indicator state; stub it as always-empty for the fixture.
+			reg.defineInstance(IChatSessionAttentionService, new class extends mock<IChatSessionAttentionService>() { override readonly onDidChangeAttention = Event.None; override getAttention() { return undefined; } }());
 			reg.defineInstance(IVoicePlaybackService, new class extends mock<IVoicePlaybackService>() {
 				override readonly pendingResponseVersion: IObservable<number> = constObservable(0);
 				override hasPendingResponse() { return false; }

@@ -92,6 +92,7 @@ export const enum AccessibilityVerbositySettingId {
 	AgentsWindowExtensions = 'accessibility.verbosity.agentsWindowExtensions',
 	ConnectionDiagnostics = 'accessibility.verbosity.connectionDiagnostics',
 	SessionPorts = 'accessibility.verbosity.sessionPorts',
+	SessionDesktop = 'accessibility.verbosity.sessionDesktop',
 	BrowserElementCommenting = 'accessibility.verbosity.browserElementCommenting',
 	ScreenshotTool = 'accessibility.verbosity.screenshotTool',
 	ChatPetAchievements = 'accessibility.verbosity.chatPetAchievements',
@@ -328,6 +329,10 @@ const configuration: IConfigurationNode = {
 		},
 		[AccessibilityVerbositySettingId.SessionPorts]: {
 			description: localize('verbosity.sessionPorts', "Provide information about how to access the accessibility help of the forwarded ports of a session when they are focused."),
+			...baseVerbosityProperty
+		},
+		[AccessibilityVerbositySettingId.SessionDesktop]: {
+			description: localize('verbosity.sessionDesktop', "Provide information about how to access the accessibility help of the Desktop editor of a session when it is focused."),
 			...baseVerbosityProperty
 		},
 		[AccessibilityVerbositySettingId.BrowserElementCommenting]: {

@@ -13,9 +13,10 @@ export class NullGitHubEnvironmentDevTunnelService implements IGitHubEnvironment
 	declare readonly _serviceBrand: undefined;
 	readonly tunnelIds: IObservable<ReadonlySet<string>> = constObservable(new Set());
 	readonly pairedTunnelIds: IObservable<ReadonlySet<string>> = constObservable(new Set());
-	canShare(): boolean { return false; }
+	getSharingAvailability(): undefined { return undefined; }
 	getTunnel(): IAgentHostDevTunnel | undefined { return undefined; }
 	share(): Promise<IAgentHostDevTunnel> { return Promise.reject(new Error('Dev Tunnel sharing is unavailable')); }
+	requestSignIn(): Promise<void> { return Promise.reject(new Error('Dev Tunnel sharing is unavailable')); }
 	async confirmDisconnect(): Promise<boolean> { return true; }
 	registerKeepTunnelHandler(_handler: (address: string, tunnelId: string) => void): IDisposable { return Disposable.None; }
 }
