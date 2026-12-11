@@ -1181,6 +1181,8 @@ export class AgentHostChatInputPicker extends Disposable {
 				...getModePermissionsPickerAccessibilityProvider<IConfigPickerItem | IAction>(!!permissions),
 			},
 			withChatInputPickerMotion({
+				title: ctx.schema.title,
+				description: permissions ? undefined : ctx.schema.description,
 				...getConfigPickerListOptions(this._property),
 				...(permissions ? getModePermissionsPickerOptions(openPermissions, initialFocusItemId) : {}),
 				...(showFilter
