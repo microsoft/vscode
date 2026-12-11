@@ -260,14 +260,14 @@ suite('copilotPluginConverters', () => {
 					prompt: [
 						'Make a plan.',
 						'## Handoffs',
-						'When your task is complete in a top-level chat (not a subagent task), use the handoff tool, if available, to offer these next steps. Pass at most five relevant choices in its handoffs argument, preserving their fields. The user must choose before the selected prompt is sent as the next user message. If accepted, end your turn immediately as instructed by the tool.',
+						'When your task is complete in a top-level chat (not a subagent task), use the request_agent_handoff tool, if available, to offer these next steps. Pass at most five relevant choices in its handoffs argument, preserving their fields. The user must choose before the selected prompt is sent as the next user message. If accepted, end your turn immediately as instructed by the tool.',
 						JSON.stringify([
 							{ label: 'Implement', agent: 'Implementer', prompt: 'Implement the plan.\nKeep the tests passing.\n', model: 'gpt-5' },
 							{ label: 'Review', agent: 'Reviewer', prompt: 'Review the plan.' },
 							{ label: 'Continue', agent: 'agent', prompt: 'Continue with this plan.' },
 						], undefined, '\t'),
 					].join('\n\n'),
-					tools: ['read_file', 'handoff'],
+					tools: ['read_file', 'request_agent_handoff'],
 				},
 				source,
 			});
@@ -292,13 +292,13 @@ suite('copilotPluginConverters', () => {
 
 		test('preserves unrestricted tools and does not duplicate an explicit handoff tool', async () => {
 			const results = [];
-			for (const tools of ['', 'tools: []\n', 'tools: [read_file, handoff]\n']) {
+			for (const tools of ['', 'tools: []\n', 'tools: [read_file, request_agent_handoff]\n']) {
 				const uri = URI.from({ scheme: Schemas.inMemory, path: '/agents/planner.agent.md' });
 				await fileService.writeFile(uri, VSBuffer.fromString(`---\nname: Planner\n${tools}handoffs: [{ label: Continue, agent: agent, prompt: Continue }]\n---\nPlan.`));
 				const [agent] = await toSdkCustomAgents([{ uri, name: 'Planner' }], fileService, undefined, undefined, true, true);
 				results.push(agent.tools);
 			}
-			assert.deepStrictEqual(results, [null, null, ['read_file', 'handoff']]);
+			assert.deepStrictEqual(results, [null, null, ['read_file', 'request_agent_handoff']]);
 		});
 
 		test('keeps authored names visible in single-line model descriptions', async () => {

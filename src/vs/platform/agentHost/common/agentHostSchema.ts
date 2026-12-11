@@ -712,7 +712,7 @@ export const AgentHostSessionModelOptionsConfigKey = 'sessionModelOptions';
 export const agentHostSessionModelOptionsValues = ['off', 'inline', 'tool'] as const;
 export type AgentHostSessionModelOptions = typeof agentHostSessionModelOptionsValues[number];
 
-/** Root config key controlling the host-provided `handoff` tool. */
+/** Root config key controlling the host-provided `request_agent_handoff` tool. */
 export const AgentHostHandoffsEnabledConfigKey = 'handoffsEnabled';
 
 /** Root config key forwarded from the renderer for the artifact tools and their instruction. */
