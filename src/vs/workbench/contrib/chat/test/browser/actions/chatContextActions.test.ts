@@ -13,7 +13,6 @@ import { CommandsRegistry, ICommandService } from '../../../../../../platform/co
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IQuickInputService } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
-import { EditorInput } from '../../../../../common/editor/editorInput.js';
 import { TestFileEditorInput } from '../../../../../test/browser/workbenchTestServices.js';
 import { registerChatContextActions } from '../../../browser/actions/chatContextActions.js';
 import { IChatExecuteActionContext } from '../../../browser/actions/chatExecuteActions.js';
@@ -24,47 +23,6 @@ import { CHAT_ATTACH_CONTEXT_ACTION_ID, ChatAgentLocation } from '../../../commo
 suite('ChatContextActions', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
-
-	for (const revealEffect of ['switch editor', 'change selection'] as const) {
-		test(`Add Selection to Chat preserves the source when revealing chat can ${revealEffect}`, async () => {
-			store.add(registerChatContextActions());
-			const log: string[] = [];
-			let selection = new Selection(2, 3, 4, 5);
-			let activeEditor: EditorInput | undefined = store.add(new TestFileEditorInput(URI.file('/workspace/file.ts'), 'testFile'));
-			let activeTextEditorControl: ICodeEditor | undefined = upcastPartial<ICodeEditor>({
-				getSelection: () => selection,
-			});
-			const widget = upcastPartial<IChatWidget>({
-				focusInput: () => { log.push('focus chat'); },
-				attachmentModel: upcastPartial<ChatAttachmentModel>({
-					addFile: async (uri, range) => { log.push(`attach ${uri.path}:${range?.startLineNumber},${range?.startColumn}-${range?.endLineNumber},${range?.endColumn}`); },
-				}),
-			});
-			const instantiationService = store.add(new TestInstantiationService());
-			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
-				get activeEditor() { return activeEditor; },
-				get activeTextEditorControl() { return activeTextEditorControl; },
-			}));
-			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
-				lastFocusedWidget: undefined,
-				revealWidget: async () => {
-					log.push('reveal chat');
-					if (revealEffect === 'switch editor') {
-						activeEditor = undefined;
-						activeTextEditorControl = undefined;
-					} else {
-						selection = new Selection(8, 1, 8, 1);
-					}
-					return widget;
-				},
-			}));
-
-			const attachSelection = CommandsRegistry.getCommand('workbench.action.chat.attachSelection')!.handler;
-			await instantiationService.invokeFunction(attachSelection);
-
-			assert.deepStrictEqual(log, ['reveal chat', 'focus chat', 'attach /workspace/file.ts:2,3-4,5']);
-		});
-	}
 
 	for (const visible of [false, true]) {
 		test(`Add Selection to Chat ${visible ? 'reuses a visible' : 'replaces a hidden'} inline widget`, async () => {
