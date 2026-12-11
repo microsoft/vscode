@@ -310,6 +310,11 @@
 		}
 	}
 
+	/* Sticky rows keep the same inset as the rows they pin, so their trailing content does not shift. */
+	&.session-list-row-spacing .monaco-list .monaco-tree-sticky-container .monaco-tree-sticky-row.monaco-list-row:not(.sessions-list-header-row) {
+		width: auto;
+	}
+
 	&.session-list-row-spacing .monaco-list-row:is(.session-list-inset-row, .session-list-show-more-row, .session-list-show-more-folders-row) {
 		padding-bottom: var(--vscode-spacing-size20);
 		background-clip: content-box;
@@ -1151,6 +1156,17 @@
 
 .session-chat-item.nested-status-inline .session-chat-folder-row {
 	margin-inline-start: 0;
+}
+
+/* Nested chats step in past their parent's title, which reclaims the leading status slot, so the hierarchy stays visible. */
+.session-chat-item.nested-status-inline:not(.standalone) {
+	:is(.session-chat-title-row, .session-chat-folder-row) {
+		margin-inline-start: var(--vscode-spacing-size100);
+	}
+
+	&::after {
+		width: calc(var(--vscode-spacing-size120) + var(--vscode-spacing-size100));
+	}
 }
 
 .sessions-list-control.compact.nested-status-enabled .monaco-list-row :is(.session-section, .session-item, .session-chat-item) {

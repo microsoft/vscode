@@ -322,14 +322,11 @@ suite('Sessions - SessionsList', () => {
 				list.layout(500, 400);
 				const left = (label: string) => [...container.querySelectorAll('.session-section-label, .session-title, .session-chat-title')]
 					.find(element => element.textContent === label)!.getBoundingClientRect().left;
-				const chatItem = container.querySelector<HTMLElement>('.session-chat-item')!;
-				const chatTitle = chatItem.querySelector<HTMLElement>('.session-chat-title-row')!;
 				assert.deepStrictEqual({
 					belowWorkspace: left('Sibling') > left('project'),
 					siblingsAligned: left('Sibling') === left('Parent'),
-					belowParent: left('Peer') > left('Parent'),
-					noUnusedStatusSlot: chatTitle.getBoundingClientRect().left === chatItem.getBoundingClientRect().left + parseFloat(mainWindow.getComputedStyle(chatItem).paddingLeft),
-				}, { belowWorkspace: true, siblingsAligned: true, belowParent: true, noUnusedStatusSlot: true });
+					chatStepPastParent: left('Peer') - left('Parent'),
+				}, { belowWorkspace: true, siblingsAligned: true, chatStepPastParent: 12 });
 			});
 		}
 

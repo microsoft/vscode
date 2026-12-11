@@ -196,6 +196,8 @@ export interface ISessionsListFixtureView {
 	/** Defaults to whether any session is archived. */
 	readonly showArchived?: boolean;
 	readonly reducedMotion?: boolean;
+	/** Lets the list show nested session status, as in the Agents window; the setting still turns it on. */
+	readonly nestedStatus?: boolean;
 }
 
 /** Pointer and keyboard state, applied after the list renders. */
@@ -1000,6 +1002,7 @@ export async function renderSessionsListFixture(context: ComponentFixtureContext
 		grouping: () => view.grouping ?? SessionsGrouping.Workspace,
 		sorting: () => view.sorting ?? SessionsSorting.Created,
 		compact: () => view.compact ?? false,
+		enableNestedStatus: view.nestedStatus,
 		separateGroupsAndWorkspaces: () => view.separateGroupsAndWorkspaces ?? false,
 		scheduledSessionResources: constObservable(new Set(state.sessions
 			.filter(spec => spec.hasScheduledMessages)
