@@ -488,7 +488,7 @@ class MouseDownOperation extends Disposable {
 				pointerId,
 				e.buttons,
 				(e) => this._onMouseDownThenMove(e),
-				(browserEvent?: MouseEvent | KeyboardEvent) => {
+				browserEvent => {
 					const position = this._findMousePosition(this._lastMouseEvent!, false);
 
 					if (dom.isKeyboardEvent(browserEvent)) {
@@ -502,6 +502,10 @@ class MouseDownOperation extends Disposable {
 					}
 
 					this._stop();
+					// A Shift-click without a drag applies its selection in the drop handler.
+					if (e.shiftKey && this._lastMouseEvent === e) {
+						this._emitMouseSelectionEndIfReleased(e, pointerId, browserEvent);
+					}
 				}
 			);
 
@@ -520,11 +524,15 @@ class MouseDownOperation extends Disposable {
 				(e) => this._onMouseDownThenMove(e),
 				release => {
 					this._stop();
-					if (e.leftButton && dom.isPointerEvent(release) && release.pointerId === pointerId && (release.buttons & 1) === 0) {
-						this._viewController.emitMouseSelectionEnd();
-					}
+					this._emitMouseSelectionEndIfReleased(e, pointerId, release);
 				}
 			);
+		}
+	}
+
+	private _emitMouseSelectionEndIfReleased(start: EditorMouseEvent, pointerId: number, release: PointerEvent | KeyboardEvent | undefined): void {
+		if (start.leftButton && dom.isPointerEvent(release) && release.pointerId === pointerId && (release.buttons & 1) === 0) {
+			this._viewController.emitMouseSelectionEnd();
 		}
 	}
 
