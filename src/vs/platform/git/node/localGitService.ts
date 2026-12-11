@@ -10,7 +10,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../base/common
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
 import { resolve } from '../../../base/common/path.js';
-import { getComparisonKey } from '../../../base/common/resources.js';
+import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
@@ -54,7 +54,7 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 		const acquired = new DeferredPromise<void>();
 		const done = new DeferredPromise<void>();
 
-		void this._repoSequencer.queue(getComparisonKey(URI.file(resolve(repoPath))), () => {
+		void this._repoSequencer.queue(extUriBiasedIgnorePathCase.getComparisonKey(URI.file(resolve(repoPath))), () => {
 			if (cts.token.isCancellationRequested) {
 				return Promise.resolve();
 			}

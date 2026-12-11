@@ -327,8 +327,9 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 	}
 
 	async pullRepository(marketplace: IMarketplaceReference, options?: IPullRepositoryOptions): Promise<boolean> {
-		const repoDir = this.getRepositoryUri(marketplace, options?.marketplaceType);
-		return this._cloneSequencer.queue(this._getRepositoryOperationKey(marketplace, repoDir), async () => {
+		const operationKey = this._getRepositoryOperationKey(marketplace, this.getRepositoryUri(marketplace, options?.marketplaceType));
+		return this._cloneSequencer.queue(operationKey, async () => {
+			const repoDir = this.getRepositoryUri(marketplace, options?.marketplaceType);
 			const repoExists = await this._fileService.exists(repoDir);
 			if (!repoExists) {
 				this._logService.warn(`[AgentPluginRepositoryService] Cannot update plugin '${options?.pluginName ?? marketplace.displayLabel}': repository not cloned`);
@@ -586,8 +587,9 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 	}
 
 	async fetchRepository(marketplace: IMarketplaceReference): Promise<boolean> {
-		const repoDir = this.getRepositoryUri(marketplace);
-		return this._cloneSequencer.queue(this._getRepositoryOperationKey(marketplace, repoDir), async () => {
+		const operationKey = this._getRepositoryOperationKey(marketplace, this.getRepositoryUri(marketplace));
+		return this._cloneSequencer.queue(operationKey, async () => {
+			const repoDir = this.getRepositoryUri(marketplace);
 			const repoExists = await this._fileService.exists(repoDir);
 			if (!repoExists) {
 				return false;

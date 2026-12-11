@@ -13,6 +13,7 @@ import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { join } from '../../../../base/common/path.js';
+import { isLinux } from '../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { LocalGitService } from '../../node/localGitService.js';
@@ -511,8 +512,9 @@ suite('LocalGitService', () => {
 
 		const opA1 = service.fetch('a1', '/tmp/repo-a');
 		await repoAFirstStarted.p;
-		// Trailing slash resolves to the same repository key as '/tmp/repo-a'.
-		const opA2 = service.checkout('a2', '/tmp/repo-a/', 'main');
+		// Trailing slash (and different casing on case-insensitive platforms) resolves to the same repository key as '/tmp/repo-a'.
+		const sameRepoPath = isLinux ? '/tmp/repo-a/' : '/tmp/REPO-A/';
+		const opA2 = service.checkout('a2', sameRepoPath, 'main');
 		const opB = service.fetch('b1', '/tmp/repo-b');
 
 		// Repo B runs without waiting for repo A to finish.
@@ -523,7 +525,7 @@ suite('LocalGitService', () => {
 		void repoAFirstRelease.complete();
 		await Promise.all([opA1, opA2]);
 
-		assert.ok(events.indexOf('end:/tmp/repo-a:fetch') < events.indexOf('start:/tmp/repo-a/:checkout main'));
+		assert.ok(events.indexOf('end:/tmp/repo-a:fetch') < events.indexOf(`start:${sameRepoPath}:checkout main`));
 	});
 
 	test('authenticated failures redact credentials before logging and rejecting', async () => {
