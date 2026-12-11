@@ -5,6 +5,7 @@
 
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IIncomingRequest, type IncomingRequestDisposition } from '../../../common/agentHostChatContributionsService.js';
+import { MessageKind } from '../../../common/state/sessionState.js';
 import { IAgentHostSessionTitleController } from '../../agentHostSessionTitleController.js';
 import { AgentHostLocalCommands, IAgentHostLocalCommands } from '../../localCommands/localChatCommand.js';
 
@@ -26,6 +27,9 @@ export class LocalCommandContribution extends Disposable implements IAgentHostCh
 	}
 
 	onIncomingRequest(request: IIncomingRequest): IncomingRequestDisposition | undefined {
+		if (request.message.origin.kind === MessageKind.Tool) {
+			return undefined;
+		}
 		const handled = this._localCommands.tryHandle({
 			turnChannel: request.turnChannel,
 			turnId: request.turnId,
