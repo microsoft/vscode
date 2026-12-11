@@ -21,7 +21,7 @@ import { Action } from '../../../../base/common/actions.js';
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
-import { KeyCode } from '../../../../base/common/keyCodes.js';
+import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { DisposableStore, dispose, toDisposable } from '../../../../base/common/lifecycle.js';
 import * as resources from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -41,8 +41,9 @@ import { TextEditorSelectionRevealType } from '../../../../platform/editor/commo
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
-import { WorkbenchCompressibleObjectTree } from '../../../../platform/list/browser/listService.js';
+import { IListService, WorkbenchCompressibleObjectTree } from '../../../../platform/list/browser/listService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
@@ -54,7 +55,7 @@ import { IEditorPane } from '../../../common/editor.js';
 import { IViewDescriptorService } from '../../../common/views.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
-import { BREAKPOINTS_VIEW_ID, BREAKPOINT_EDITOR_CONTRIBUTION_ID, CONTEXT_BREAKPOINTS_EXIST, CONTEXT_BREAKPOINTS_FOCUSED, CONTEXT_BREAKPOINT_HAS_MODES, CONTEXT_BREAKPOINT_INPUT_FOCUSED, CONTEXT_BREAKPOINT_ITEM_IS_DATA_BYTES, CONTEXT_BREAKPOINT_ITEM_TYPE, CONTEXT_BREAKPOINT_SUPPORTS_CONDITION, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_IN_DEBUG_MODE, CONTEXT_SET_DATA_BREAKPOINT_BYTES_SUPPORTED, DEBUG_SCHEME, DataBreakpointSetType, DataBreakpointSource, DebuggerString, IBaseBreakpoint, IBreakpoint, IBreakpointEditorContribution, IBreakpointUpdateData, IDataBreakpoint, IDataBreakpointInfoResponse, IDebugModel, IDebugService, IEnablement, IExceptionBreakpoint, IFunctionBreakpoint, IInstructionBreakpoint, State } from '../common/debug.js';
+import { BREAKPOINTS_VIEW_ID, BREAKPOINT_EDITOR_CONTRIBUTION_ID, CONTEXT_BREAKPOINTS_EXIST, CONTEXT_BREAKPOINTS_FOCUSED, CONTEXT_BREAKPOINT_HAS_MODES, CONTEXT_BREAKPOINT_INPUT_FOCUSED, CONTEXT_BREAKPOINT_ITEM_IS_DATA_BYTES, CONTEXT_BREAKPOINT_ITEM_TYPE, CONTEXT_BREAKPOINT_SUPPORTS_CONDITION, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_IN_DEBUG_MODE, CONTEXT_SET_DATA_BREAKPOINT_BYTES_SUPPORTED, DEBUG_SCHEME, DataBreakpointSetType, DataBreakpointSource, DebuggerString, IBreakpoint, IBreakpointEditorContribution, IBreakpointUpdateData, IDataBreakpoint, IDataBreakpointInfoResponse, IDebugModel, IDebugService, IEnablement, IExceptionBreakpoint, IFunctionBreakpoint, IInstructionBreakpoint, State } from '../common/debug.js';
 import { Breakpoint, DataBreakpoint, ExceptionBreakpoint, FunctionBreakpoint, InstructionBreakpoint } from '../common/debugModel.js';
 import { DisassemblyViewInput } from '../common/disassemblyViewInput.js';
 import * as icons from './debugIcons.js';
@@ -112,6 +113,22 @@ interface InputBoxData {
 function getModeKindForBreakpoint(breakpoint: IBreakpoint) {
 	const kind = breakpoint instanceof Breakpoint ? 'source' : breakpoint instanceof InstructionBreakpoint ? 'instruction' : 'exception';
 	return kind;
+}
+
+async function removeBreakpointElements(debugService: IDebugService, elements: readonly (BreakpointTreeElement | null | undefined)[]): Promise<void> {
+	for (const element of elements) {
+		if (element instanceof Breakpoint) {
+			await debugService.removeBreakpoints(element.getId());
+		} else if (element instanceof FunctionBreakpoint) {
+			await debugService.removeFunctionBreakpoints(element.getId());
+		} else if (element instanceof DataBreakpoint) {
+			await debugService.removeDataBreakpoints(element.getId());
+		} else if (element instanceof InstructionBreakpoint) {
+			await debugService.removeInstructionBreakpoints(element.instructionReference, element.offset);
+		} else if (element instanceof BreakpointsFolderItem) {
+			await debugService.removeBreakpoints(element.breakpoints.map(bp => bp.getId()));
+		}
+	}
 }
 
 export class BreakpointsView extends ViewPane {
@@ -230,7 +247,6 @@ export class BreakpointsView extends ViewPane {
 					}
 				},
 				accessibilityProvider: new BreakpointsAccessibilityProvider(this.debugService, this.labelService),
-				multipleSelectionSupport: false,
 				overrideStyles: this.getLocationBasedColors().listOverrideStyles
 			}
 		);
@@ -240,19 +256,7 @@ export class BreakpointsView extends ViewPane {
 
 		this._register(this.tree.onContextMenu(this.onTreeContextMenu, this));
 
-		this._register(this.tree.onMouseMiddleClick(async ({ element }) => {
-			if (element instanceof Breakpoint) {
-				await this.debugService.removeBreakpoints(element.getId());
-			} else if (element instanceof FunctionBreakpoint) {
-				await this.debugService.removeFunctionBreakpoints(element.getId());
-			} else if (element instanceof DataBreakpoint) {
-				await this.debugService.removeDataBreakpoints(element.getId());
-			} else if (element instanceof InstructionBreakpoint) {
-				await this.debugService.removeInstructionBreakpoints(element.instructionReference, element.offset);
-			} else if (element instanceof BreakpointsFolderItem) {
-				await this.debugService.removeBreakpoints(element.breakpoints.map(bp => bp.getId()));
-			}
-		}));
+		this._register(this.tree.onMouseMiddleClick(({ element }) => removeBreakpointElements(this.debugService, [element])));
 
 		this._register(this.tree.onDidOpen(async e => {
 			const element = e.element;
@@ -2174,6 +2178,12 @@ registerAction2(class extends Action2 {
 			id: 'workbench.debug.viewlet.action.removeBreakpoint',
 			title: localize('removeBreakpoint', "Remove Breakpoint"),
 			icon: Codicon.removeClose,
+			keybinding: {
+				weight: KeybindingWeight.WorkbenchContrib,
+				when: ContextKeyExpr.and(CONTEXT_BREAKPOINTS_FOCUSED, CONTEXT_BREAKPOINT_INPUT_FOCUSED.toNegated()),
+				primary: KeyCode.Delete,
+				mac: { primary: KeyMod.CtrlCmd | KeyCode.Backspace }
+			},
 			menu: [{
 				id: MenuId.DebugBreakpointsContext,
 				group: '3_modification',
@@ -2188,17 +2198,12 @@ registerAction2(class extends Action2 {
 		});
 	}
 
-	async run(accessor: ServicesAccessor, breakpoint: IBaseBreakpoint): Promise<void> {
-		const debugService = accessor.get(IDebugService);
-		if (breakpoint instanceof Breakpoint) {
-			await debugService.removeBreakpoints(breakpoint.getId());
-		} else if (breakpoint instanceof FunctionBreakpoint) {
-			await debugService.removeFunctionBreakpoints(breakpoint.getId());
-		} else if (breakpoint instanceof DataBreakpoint) {
-			await debugService.removeDataBreakpoints(breakpoint.getId());
-		} else if (breakpoint instanceof InstructionBreakpoint) {
-			await debugService.removeInstructionBreakpoints(breakpoint.instructionReference, breakpoint.offset);
-		}
+	async run(accessor: ServicesAccessor, breakpoint?: BreakpointTreeElement): Promise<void> {
+		const list = accessor.get(IListService).lastFocusedList;
+		const tree = list instanceof WorkbenchCompressibleObjectTree ? list : undefined;
+		breakpoint ??= tree?.getFocus()[0];
+		const selection = tree?.getSelection() ?? [];
+		await removeBreakpointElements(accessor.get(IDebugService), breakpoint && selection.includes(breakpoint) ? selection : [breakpoint]);
 	}
 });
 
