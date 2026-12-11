@@ -195,12 +195,13 @@ function quoteWhen(when: string | undefined): string | undefined {
 
 /**
  * Why the turn runs on that model. A message that came close to carrying on with earlier work, which the
- * router did not go by, says so, as nothing else of the decision does.
+ * router did not go by, says so, as nothing else of the decision does. A chat that stayed because the router
+ * was not sure of new work has said as much already.
  */
 function describeReason(input: IModelRouterDecisionInput, action: ModelRouterDecisionAction): string {
 	const why = describeWhy(input, action);
 	const { pick } = input;
-	return pick?.carriesOn?.route && !input.continuesEarlierWork && usedScores(input)
+	return pick?.carriesOn?.route && !input.continuesEarlierWork && usedScores(input) && input.reason !== 'unsureNewWork'
 		? localize('modelRouterDecision.why.nearlyContinued', "{0} It may continue the {1} work, but the router was not sure enough of that ({2}) to go by it.", why, `**${inline(pick.carriesOn.route)}**`, percent(pick.carriesOn.probability))
 		: why;
 }
@@ -285,12 +286,13 @@ function tooLongTarget({ continuesEarlierWork, pick, route }: IModelRouterDecisi
 
 /**
  * Whether the routes' scores decided: a message that carries on with an earlier turn runs on that turn's route
- * whatever they are, and so does one the chat was too long to go back to that route for. A message that stayed
- * because the router was not sure it starts new work matched another route well, and stayed all the same.
+ * whatever they are, and so does one the chat was too long to go back to that route for. A chat held back from
+ * the route its message matched, for its length or because the router was not sure of new work, still went by
+ * them: they named the route it did not move to.
  */
 function usedScores(input: IModelRouterDecisionInput): boolean {
 	const { reason } = input;
-	return reason !== 'carriedOn' && reason !== 'wentBack' && reason !== 'unsureNewWork' && !(reason === 'chatTooLong' && tooLongTarget(input).goesBack);
+	return reason !== 'carriedOn' && reason !== 'wentBack' && !(reason === 'chatTooLong' && tooLongTarget(input).goesBack);
 }
 
 /** The model the turn runs on, why, and how well the routes that matched did, when that decided. */

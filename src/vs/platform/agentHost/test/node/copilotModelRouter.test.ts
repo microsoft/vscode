@@ -397,6 +397,7 @@ suite('CopilotModelRouter', () => {
 			const resolution = await resolve({ file: routerFile('switching: auto\neffort: off\n'), models: available, previousTurns: [routedTurn({ router: 'daily', chosenModel: current })], picker, text: 'how did you verify that?' });
 			const reply = resolution.decisions?.[0].turn.responseParts[0];
 			const marker = resolution.decisions?.[0].turn.responseParts.at(-1);
+			// The card heads the routes' scores by this: a chat held back from the route it matched still went by them.
 			const decided = marker?.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(marker).modelRouterDecision?.card?.matchDecided : undefined;
 			return { selection: resolution.selection?.id, kept: resolution.routed?.kept, decided, why: reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n')[2] : undefined };
 		};
@@ -416,9 +417,9 @@ suite('CopilotModelRouter', () => {
 			targetCostNotKnown: (await route(priced(undefined, 'high'), newWork(0.55))).selection,
 		}, {
 			sure: moved,
-			leansNewWork: { selection: 'opus', kept: true, decided: false, why: 'This message matches the **haiku** route, which runs on a cheaper model. The router was not sure enough that it starts new work (69%) to move the chat there, so it stayed on **opus**.' },
-			leansEarlierWork: { selection: 'opus', kept: true, decided: false, why: 'This message matches the **haiku** route, which runs on a cheaper model. The router was not sure that it starts new work, so the chat stayed on **opus**.' },
-			noAnswer: { selection: 'opus', kept: true, decided: false, why: 'This message matches the **haiku** route, which runs on a cheaper model. The router was not sure that it starts new work, so the chat stayed on **opus**.' },
+			leansNewWork: { selection: 'opus', kept: true, decided: true, why: 'This message matches the **haiku** route, which runs on a cheaper model. The router was not sure enough that it starts new work (69%) to move the chat there, so it stayed on **opus**.' },
+			leansEarlierWork: { selection: 'opus', kept: true, decided: true, why: 'This message matches the **haiku** route, which runs on a cheaper model. The router was not sure that it starts new work, so the chat stayed on **opus**.' },
+			noAnswer: { selection: 'opus', kept: true, decided: true, why: 'This message matches the **haiku** route, which runs on a cheaper model. The router was not sure that it starts new work, so the chat stayed on **opus**.' },
 			sameCost: 'haiku',
 			up: 'opus',
 			costNotKnown: 'haiku',
