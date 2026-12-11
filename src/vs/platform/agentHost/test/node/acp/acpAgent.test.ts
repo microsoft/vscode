@@ -624,41 +624,16 @@ suite('AcpAgent', () => {
 				: { sessions: [{ sessionId: 'ext-1', cwd: workspace, title: 'First', updatedAt: '2026-11-07T10:00:00.000Z' }], nextCursor: 'page-2' };
 		});
 		const batches: (readonly IAgentDiscoveredChat[])[] = [];
-		const listener = agent.onDidDiscoverChats(chats => batches.push(chats));
-		try {
-			await agent.startChatDiscovery();
-			assert.deepStrictEqual(cursors, [undefined, 'page-2']);
-			assert.strictEqual(batches.length, 1);
-			assert.deepStrictEqual(batches[0].map(entry => ({
-				chat: entry.chat.toString(),
-				startTime: entry.startTime,
-				modifiedTime: entry.modifiedTime,
-				...(entry.summary !== undefined ? { summary: entry.summary } : {}),
-				workingDirectories: entry.workingDirectories?.map(directory => directory.toString()),
-				session: entry.session.toString(),
-				external: entry.external,
-			})), [
-				{
-					chat: URI.parse(deriveLegacyDefaultChat(URI.parse('acp-qwen:/ext-1'))).toString(),
-					startTime: Date.parse('2026-11-07T10:00:00.000Z'),
-					modifiedTime: Date.parse('2026-11-07T10:00:00.000Z'),
-					summary: 'First',
-					workingDirectories: [URI.file(workspace).toString()],
-					session: 'acp-qwen:/ext-1',
-					external: true,
-				},
-				{
-					chat: URI.parse(deriveLegacyDefaultChat(URI.parse('acp-qwen:/ext-2'))).toString(),
-					startTime: Date.parse('2026-11-06T09:00:00.000Z'),
-					modifiedTime: Date.parse('2026-11-06T09:00:00.000Z'),
-					workingDirectories: [URI.file(workspace).toString()],
-					session: 'acp-qwen:/ext-2',
-					external: true,
-				},
-			]);
-		} finally {
-			listener.dispose();
-		}
+		disposables.add(agent.onDidDiscoverChats(chats => batches.push(chats)));
+		await agent.startChatDiscovery();
+		const entry = (acpId: string, time: string, summary?: string) => ({
+			chat: deriveLegacyDefaultChat(URI.parse(`acp-qwen:/${acpId}`)), session: `acp-qwen:/${acpId}`, startTime: Date.parse(time), modifiedTime: Date.parse(time),
+			...(summary ? { summary } : {}), workingDirectories: [URI.file(workspace).toString()], external: true,
+		});
+		assert.deepStrictEqual({ cursors, batches: batches.map(batch => batch.map(chat => ({ ...chat, chat: chat.chat.toString(), session: chat.session.toString(), workingDirectories: chat.workingDirectories?.map(String) }))) }, {
+			cursors: [undefined, 'page-2'],
+			batches: [[entry('ext-1', '2026-11-07T10:00:00.000Z', 'First'), entry('ext-2', '2026-11-06T09:00:00.000Z')]],
+		});
 	});
 
 	test('leaves discovery silent when the agent does not advertise session/list', async () => {
