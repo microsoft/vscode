@@ -5,27 +5,96 @@
 
 import * as cp from 'child_process';
 import { rm } from 'fs/promises';
-import { CancellationError } from '../../../base/common/errors.js';
+import { DeferredPromise, raceCancellationError, SequencerByKey, timeout } from '../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
+import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
+import { resolve } from '../../../base/common/path.js';
+import { getComparisonKey } from '../../../base/common/resources.js';
+import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
 import { isGitObjectId } from '../common/gitObjectId.js';
 import { IGitNetworkOptions, IGitPullOptions, ILocalGitService } from '../common/localGitService.js';
 
-export class LocalGitService implements ILocalGitService {
+export class LocalGitService extends Disposable implements ILocalGitService {
 	declare readonly _serviceBrand: undefined;
 
-	private _runningProcesses = new Map<string, cp.ChildProcess>();
+	private static readonly _maxLockRetries = 3;
+
+	private readonly _repoSequencer = new SequencerByKey<string>();
+	private readonly _activeOperations = this._register(new DisposableMap<string, CancellationTokenSource>());
+	private readonly _runningProcesses = new Map<string, cp.ChildProcess>();
 	private _supportsAuthenticationEnvironment = false;
 
 	constructor(
 		@ILogService private readonly _logService: ILogService,
 		private readonly _execFile: typeof cp.execFile = cp.execFile,
-	) { }
+		private readonly _lockRetryDelayMs: number = 250,
+	) {
+		super();
+	}
 
-	private async _exec(operationId: string, args: string[], cwd?: string, options?: IGitNetworkOptions): Promise<string> {
+	override dispose(): void {
+		for (const cts of this._activeOperations.values()) {
+			cts.cancel();
+		}
+		for (const proc of this._runningProcesses.values()) {
+			proc.kill();
+		}
+		this._runningProcesses.clear();
+		super.dispose();
+	}
+
+	private async _runSerialized<T>(repoPath: string, operationId: string, task: (token: CancellationToken) => Promise<T>): Promise<T> {
+		const cts = new CancellationTokenSource();
+		this._activeOperations.set(operationId, cts);
+
+		const acquired = new DeferredPromise<void>();
+		const done = new DeferredPromise<void>();
+
+		void this._repoSequencer.queue(getComparisonKey(URI.file(resolve(repoPath))), () => {
+			if (cts.token.isCancellationRequested) {
+				return Promise.resolve();
+			}
+			void acquired.complete();
+			return done.p;
+		});
+
+		const cleanupOperation = () => {
+			if (this._activeOperations.get(operationId) === cts) {
+				this._activeOperations.deleteAndDispose(operationId);
+			} else {
+				cts.dispose();
+			}
+		};
+
+		try {
+			await raceCancellationError(acquired.p, cts.token);
+		} catch (err) {
+			void done.complete();
+			cleanupOperation();
+			throw err;
+		}
+
+		try {
+			return await task(cts.token);
+		} finally {
+			void done.complete();
+			cleanupOperation();
+		}
+	}
+
+	private async _exec(operationId: string, args: string[], cwd?: string, options?: IGitNetworkOptions, token?: CancellationToken): Promise<string> {
+		if (token?.isCancellationRequested) {
+			throw new CancellationError();
+		}
 		if (options?.authentication && !this._supportsAuthenticationEnvironment) {
-			const version = await this._exec(operationId, ['--version']);
+			const version = await this._exec(operationId, ['--version'], undefined, undefined, token);
+			if (token?.isCancellationRequested) {
+				throw new CancellationError();
+			}
 			const match = /^git version (?<major>\d+)\.(?<minor>\d+)/.exec(version);
 			const major = Number(match?.groups?.major);
 			const minor = Number(match?.groups?.minor);
@@ -34,10 +103,13 @@ export class LocalGitService implements ILocalGitService {
 			}
 			this._supportsAuthenticationEnvironment = true;
 		}
+		if (token?.isCancellationRequested) {
+			throw new CancellationError();
+		}
 		return new Promise((resolve, reject) => {
 			this._logService.trace(`[LocalGitService] git ${args.join(' ')}${cwd ? ` (cwd: ${cwd})` : ''}`);
 			const proc = this._execFile('git', args, { cwd, encoding: 'utf8', env: this._getEnvironment(options) }, (err, stdout, stderr) => {
-				if (!this._runningProcesses.delete(operationId)) {
+				if (!this._runningProcesses.delete(operationId) || token?.isCancellationRequested) {
 					reject(new CancellationError());
 					return;
 				}
@@ -65,6 +137,41 @@ export class LocalGitService implements ILocalGitService {
 
 			this._runningProcesses.set(operationId, proc);
 		});
+	}
+
+	private async _execWithLockRetry(operationId: string, args: string[], cwd: string | undefined, options: IGitNetworkOptions | undefined, token: CancellationToken): Promise<string> {
+		for (let attempt = 0; ; attempt++) {
+			const isFinalAttempt = attempt >= LocalGitService._maxLockRetries;
+			const attemptOptions: IGitNetworkOptions | undefined = !isFinalAttempt && options?.logErrors !== false
+				? { ...options, logErrors: false }
+				: options;
+			try {
+				return await this._exec(operationId, args, cwd, attemptOptions, token);
+			} catch (err) {
+				if (isFinalAttempt || !this._isLockFailure(err) || token.isCancellationRequested) {
+					if (!isFinalAttempt && options?.logErrors !== false && !isCancellationError(err) && err instanceof Error) {
+						this._logGitError(args, err as cp.ExecFileException & { stderr?: string });
+					}
+					throw err;
+				}
+
+				const delay = this._lockRetryDelayMs * (1 << attempt);
+				this._logService.warn(`[LocalGitService] Retrying git ${args[0]} for ${cwd ?? ''} after lock contention (attempt ${attempt + 1}/${LocalGitService._maxLockRetries}):`, (err as Error)?.message ?? String(err));
+				if (delay > 0) {
+					await timeout(delay, token);
+				}
+			}
+		}
+	}
+
+	private _isLockFailure(err: unknown): err is cp.ExecFileException & { stderr?: string } {
+		const error = err as (cp.ExecFileException & { stderr?: string; message?: string }) | undefined;
+		if (error?.code !== 1 && error?.code !== 128) {
+			return false;
+		}
+
+		const details = `${error.stderr ?? ''}\n${error.message ?? ''}`;
+		return /cannot lock ref\b|Unable to create '[^']*\.lock': File exists/i.test(details);
 	}
 
 	private _logGitError(args: string[], error: cp.ExecFileException & { stderr?: string }): void {
@@ -124,71 +231,64 @@ export class LocalGitService implements ILocalGitService {
 	}
 
 	async clone(operationId: string, cloneUrl: string, targetPath: string, ref?: string, options?: IGitNetworkOptions): Promise<void> {
-		const args = ['clone', '--depth', '1'];
-		const normalizedRef = ref?.trim().toLowerCase();
-		const pinnedCommit = normalizedRef && isGitObjectId(normalizedRef) ? normalizedRef : undefined;
-		if (pinnedCommit) {
-			args.push('--no-checkout');
-		} else if (ref) {
-			args.push('--branch', ref);
-		}
-		args.push('--', cloneUrl, targetPath);
-		await this._exec(operationId, args, undefined, options);
-		if (pinnedCommit) {
-			try {
-				await this._exec(operationId, ['fetch', '--depth', '1', 'origin', pinnedCommit], targetPath, options);
-				await this.checkoutCommit(operationId, targetPath, pinnedCommit);
-			} catch (error) {
-				try {
-					await rm(targetPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-				} catch (cleanupError) {
-					throw new AggregateError([error, cleanupError], localize('pluginsPinnedCloneCleanupFailed', "Failed to prepare and clean up the plugin repository at '{0}'.", targetPath));
-				}
-				throw error;
+		return this._runSerialized(targetPath, operationId, async token => {
+			const args = ['clone', '--depth', '1'];
+			const normalizedRef = ref?.trim().toLowerCase();
+			const pinnedCommit = normalizedRef && isGitObjectId(normalizedRef) ? normalizedRef : undefined;
+			if (pinnedCommit) {
+				args.push('--no-checkout');
+			} else if (ref) {
+				args.push('--branch', ref);
 			}
-		}
+			args.push('--', cloneUrl, targetPath);
+			await this._exec(operationId, args, undefined, options, token);
+			if (pinnedCommit) {
+				try {
+					await this._execWithLockRetry(operationId, ['fetch', '--depth', '1', 'origin', pinnedCommit], targetPath, options, token);
+					await this._checkoutCommit(operationId, targetPath, pinnedCommit, token);
+				} catch (error) {
+					try {
+						await rm(targetPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+					} catch (cleanupError) {
+						throw new AggregateError([error, cleanupError], localize('pluginsPinnedCloneCleanupFailed', "Failed to prepare and clean up the plugin repository at '{0}'.", targetPath));
+					}
+					throw error;
+				}
+			}
+		});
 	}
 
 	async pull(operationId: string, repoPath: string, options?: IGitPullOptions): Promise<boolean> {
-		if (options?.skipDetachedHead && (await this._exec(operationId, ['rev-parse', '--abbrev-ref', 'HEAD'], repoPath)).trim() === 'HEAD') {
-			return false;
-		}
-		const before = (await this._exec(operationId, ['rev-parse', 'HEAD'], repoPath)).trim();
-
-		try {
-			await this._exec(operationId, ['pull', '--ff-only'], repoPath, options);
-		} catch (err) {
-			if (!this._isFastForwardPullFailure(err)) {
-				throw err;
+		return this._runSerialized(repoPath, operationId, async token => {
+			if (options?.skipDetachedHead && (await this._exec(operationId, ['rev-parse', '--abbrev-ref', 'HEAD'], repoPath, undefined, token)).trim() === 'HEAD') {
+				return false;
 			}
+			const before = (await this._exec(operationId, ['rev-parse', 'HEAD'], repoPath, undefined, token)).trim();
 
-			const error = err as { message?: string };
-			this._logService.warn(`[LocalGitService] Fast-forward pull failed for ${repoPath}: ${error?.message ?? String(err)}. Retrying after fetch.`);
-			await this._exec(operationId, ['fetch', '--prune'], repoPath, options);
+			// Fetch and explicitly fast-forward to `@{u}` instead of using `git pull`
+			// so concurrent or stale `FETCH_HEAD` writes cannot fail with
+			// "Cannot fast-forward to multiple branches."
+			await this._execWithLockRetry(operationId, ['fetch', '--prune'], repoPath, options, token);
 
 			try {
-				await this._exec(operationId, ['pull', '--ff-only'], repoPath, options);
-			} catch (retryErr) {
-				if (!this._isFastForwardPullFailure(retryErr)) {
-					throw retryErr;
+				await this._execWithLockRetry(operationId, ['merge', '--ff-only', '@{u}'], repoPath, { logErrors: options?.logErrors }, token);
+			} catch (err) {
+				if (!this._isFastForwardPullFailure(err) || !options?.allowHardResetOnDivergence) {
+					throw err;
 				}
 
-				if (!options?.allowHardResetOnDivergence) {
-					throw retryErr;
-				}
-
-				const upstream = await this._getSafeHardResetTarget(operationId, repoPath);
+				const upstream = await this._getSafeHardResetTarget(operationId, repoPath, token);
 				if (!upstream) {
-					throw retryErr;
+					throw err;
 				}
 
-				this._logService.warn(`[LocalGitService] Pull retries exhausted for ${repoPath}. Performing hard reset to ${upstream}.`);
-				await this._exec(operationId, ['reset', '--hard', upstream], repoPath);
+				this._logService.warn(`[LocalGitService] Fast-forward merge failed for ${repoPath}. Performing hard reset to ${upstream}.`);
+				await this._execWithLockRetry(operationId, ['reset', '--hard', upstream], repoPath, undefined, token);
 			}
-		}
 
-		const after = (await this._exec(operationId, ['rev-parse', 'HEAD'], repoPath)).trim();
-		return before !== after;
+			const after = (await this._exec(operationId, ['rev-parse', 'HEAD'], repoPath, undefined, token)).trim();
+			return before !== after;
+		});
 	}
 
 	private _isFastForwardPullFailure(err: unknown): err is cp.ExecFileException & { stderr?: string } {
@@ -198,24 +298,24 @@ export class LocalGitService implements ILocalGitService {
 		}
 
 		const details = `${error.stderr ?? ''}\n${error.message ?? ''}`;
-		return /not possible to fast-forward|non-fast-forward/i.test(details);
+		return /not possible to fast-forward|non-fast-forward|cannot fast-forward|refusing to merge unrelated histories/i.test(details);
 	}
 
-	private async _getSafeHardResetTarget(operationId: string, repoPath: string): Promise<string | undefined> {
-		const status = (await this._exec(operationId, ['status', '--porcelain'], repoPath)).trim();
+	private async _getSafeHardResetTarget(operationId: string, repoPath: string, token: CancellationToken): Promise<string | undefined> {
+		const status = (await this._exec(operationId, ['status', '--porcelain'], repoPath, undefined, token)).trim();
 		if (status.length > 0) {
 			return undefined;
 		}
 
 		let upstream: string;
 		try {
-			upstream = (await this._exec(operationId, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], repoPath)).trim();
+			upstream = (await this._exec(operationId, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], repoPath, undefined, token)).trim();
 		} catch {
 			return undefined;
 		}
 
-		const behind = await this._revListCount(operationId, repoPath, 'HEAD', '@{u}');
-		const ahead = await this._revListCount(operationId, repoPath, '@{u}', 'HEAD');
+		const behind = await this._revListCount(operationId, repoPath, 'HEAD', '@{u}', token);
+		const ahead = await this._revListCount(operationId, repoPath, '@{u}', 'HEAD', token);
 		if (ahead === undefined || behind === undefined || ahead <= 0 || behind <= 0) {
 			return undefined;
 		}
@@ -223,8 +323,8 @@ export class LocalGitService implements ILocalGitService {
 		return upstream;
 	}
 
-	private async _revListCount(operationId: string, repoPath: string, fromRef: string, toRef: string): Promise<number | undefined> {
-		const result = await this._exec(operationId, ['rev-list', '--count', `${fromRef}..${toRef}`], repoPath);
+	private async _revListCount(operationId: string, repoPath: string, fromRef: string, toRef: string, token: CancellationToken): Promise<number | undefined> {
+		const result = await this._exec(operationId, ['rev-list', '--count', `${fromRef}..${toRef}`], repoPath, undefined, token);
 		const parsed = Number(result.trim());
 		if (!Number.isFinite(parsed)) {
 			this._logService.warn(`[LocalGitService] Failed to parse rev-list count for ${fromRef}..${toRef} in ${repoPath}: ${result}`);
@@ -235,48 +335,62 @@ export class LocalGitService implements ILocalGitService {
 	}
 
 	async checkout(operationId: string, repoPath: string, treeish: string, detached?: boolean): Promise<void> {
-		const args = detached
-			? ['checkout', '--detach', treeish]
-			: ['checkout', treeish];
-		await this._exec(operationId, args, repoPath);
+		return this._runSerialized(repoPath, operationId, async token => {
+			const args = detached
+				? ['checkout', '--detach', treeish]
+				: ['checkout', treeish];
+			await this._execWithLockRetry(operationId, args, repoPath, undefined, token);
+		});
 	}
 
 	async checkoutCommit(operationId: string, repoPath: string, commit: string): Promise<void> {
+		return this._runSerialized(repoPath, operationId, token => this._checkoutCommit(operationId, repoPath, commit, token));
+	}
+
+	private async _checkoutCommit(operationId: string, repoPath: string, commit: string, token: CancellationToken): Promise<void> {
 		const expectedCommit = commit.trim().toLowerCase();
 		if (!isGitObjectId(expectedCommit)) {
 			throw new Error(localize('pluginsInvalidPinnedCommit', "Pinned plugin commit '{0}' is not a full commit hash.", commit));
 		}
 
-		const resolvedCommit = (await this._exec(operationId, ['rev-parse', `${expectedCommit}^{commit}`], repoPath)).trim().toLowerCase();
+		const resolvedCommit = (await this._exec(operationId, ['rev-parse', `${expectedCommit}^{commit}`], repoPath, undefined, token)).trim().toLowerCase();
 		if (resolvedCommit !== expectedCommit) {
 			throw new Error(localize('pluginsPinnedCommitResolutionMismatch', "Pinned plugin commit '{0}' resolved to a different commit '{1}'.", commit, resolvedCommit));
 		}
 
-		await this._exec(operationId, ['checkout', '--detach', resolvedCommit], repoPath);
-		const checkedOutCommit = (await this._exec(operationId, ['rev-parse', 'HEAD'], repoPath)).trim().toLowerCase();
+		await this._execWithLockRetry(operationId, ['checkout', '--detach', resolvedCommit], repoPath, undefined, token);
+		const checkedOutCommit = (await this._exec(operationId, ['rev-parse', 'HEAD'], repoPath, undefined, token)).trim().toLowerCase();
 		if (checkedOutCommit !== expectedCommit) {
 			throw new Error(localize('pluginsPinnedCommitCheckoutMismatch', "Pinned plugin commit '{0}' was not checked out. The repository is at commit '{1}'.", commit, checkedOutCommit));
 		}
 	}
 
 	async revParse(repoPath: string, ref: string): Promise<string> {
-		return (await this._exec(generateUuid(), ['rev-parse', ref], repoPath)).trim();
+		const operationId = generateUuid();
+		return this._runSerialized(repoPath, operationId, async token =>
+			(await this._exec(operationId, ['rev-parse', ref], repoPath, undefined, token)).trim());
 	}
 
 	async getRemoteUrl(operationId: string, repoPath: string, options?: IGitNetworkOptions): Promise<string> {
-		return (await this._exec(operationId, ['remote', 'get-url', 'origin'], repoPath, options)).trim();
+		return this._runSerialized(repoPath, operationId, async token =>
+			(await this._exec(operationId, ['remote', 'get-url', 'origin'], repoPath, options, token)).trim());
 	}
 
 	async fetch(operationId: string, repoPath: string, options?: IGitNetworkOptions): Promise<void> {
-		await this._exec(operationId, ['fetch'], repoPath, options);
+		await this._runSerialized(repoPath, operationId, token =>
+			this._execWithLockRetry(operationId, ['fetch'], repoPath, options, token));
 	}
 
 	async revListCount(repoPath: string, fromRef: string, toRef: string): Promise<number> {
-		const result = await this._exec(generateUuid(), ['rev-list', '--count', `${fromRef}..${toRef}`], repoPath);
-		return Number(result.trim()) || 0;
+		const operationId = generateUuid();
+		return this._runSerialized(repoPath, operationId, async token => {
+			const result = await this._exec(operationId, ['rev-list', '--count', `${fromRef}..${toRef}`], repoPath, undefined, token);
+			return Number(result.trim()) || 0;
+		});
 	}
 
 	async cancel(operationId: string): Promise<void> {
+		this._activeOperations.get(operationId)?.cancel();
 		const proc = this._runningProcesses.get(operationId);
 		if (proc) {
 			this._runningProcesses.delete(operationId);

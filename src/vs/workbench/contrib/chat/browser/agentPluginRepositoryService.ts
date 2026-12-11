@@ -328,45 +328,47 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 
 	async pullRepository(marketplace: IMarketplaceReference, options?: IPullRepositoryOptions): Promise<boolean> {
 		const repoDir = this.getRepositoryUri(marketplace, options?.marketplaceType);
-		const repoExists = await this._fileService.exists(repoDir);
-		if (!repoExists) {
-			this._logService.warn(`[AgentPluginRepositoryService] Cannot update plugin '${options?.pluginName ?? marketplace.displayLabel}': repository not cloned`);
-			return false;
-		}
-
-		const updateLabel = options?.pluginName ?? marketplace.displayLabel;
-
-		try {
-			const changed = options?.silent
-				? await this._pluginGit.pull(repoDir)
-				: await this._pullWithProgress(repoDir, updateLabel);
-
-			// An explicit pull leaves the clone exactly as fresh as a stale
-			// refresh would, so record it — otherwise flows that pull and then
-			// re-read the marketplace (e.g. `updateAllPlugins`) would pull the
-			// same repository twice in a row.
-			this._updateMarketplaceIndex(marketplace, repoDir, options?.marketplaceType, Date.now());
-			return changed;
-		} catch (err) {
-			this._logService.error(`[AgentPluginRepositoryService] Failed to update ${marketplace.displayLabel}:`, err);
-			if (!options?.silent) {
-				const primaryActions = [new Action('showGitOutput', localize('showGitOutput', "Show Git Output"), undefined, true, () => this._commandService.executeCommand('git.showOutput'))];
-				const failureLabel = options?.failureLabel ?? updateLabel;
-
-				if (marketplace.kind !== MarketplaceReferenceKind.LocalFileUri) {
-					primaryActions.push(new Action('purgeAndRecloneMarketplace', localize('purgeAndRecloneMarketplace', "Purge Marketplace Cache and Reclone"), undefined, true, () => this._purgeAndRecloneMarketplace(marketplace, options?.marketplaceType, failureLabel)));
-				}
-
-				this._notificationService.notify({
-					severity: Severity.Error,
-					message: localize('pullFailed', "Failed to update plugin '{0}': {1}", failureLabel, err?.message ?? String(err)),
-					actions: {
-						primary: primaryActions,
-					},
-				});
+		return this._cloneSequencer.queue(this._getRepositoryOperationKey(marketplace, repoDir), async () => {
+			const repoExists = await this._fileService.exists(repoDir);
+			if (!repoExists) {
+				this._logService.warn(`[AgentPluginRepositoryService] Cannot update plugin '${options?.pluginName ?? marketplace.displayLabel}': repository not cloned`);
+				return false;
 			}
-			throw err;
-		}
+
+			const updateLabel = options?.pluginName ?? marketplace.displayLabel;
+
+			try {
+				const changed = options?.silent
+					? await this._pluginGit.pull(repoDir)
+					: await this._pullWithProgress(repoDir, updateLabel);
+
+				// An explicit pull leaves the clone exactly as fresh as a stale
+				// refresh would, so record it — otherwise flows that pull and then
+				// re-read the marketplace (e.g. `updateAllPlugins`) would pull the
+				// same repository twice in a row.
+				this._updateMarketplaceIndex(marketplace, repoDir, options?.marketplaceType, Date.now());
+				return changed;
+			} catch (err) {
+				this._logService.error(`[AgentPluginRepositoryService] Failed to update ${marketplace.displayLabel}:`, err);
+				if (!options?.silent) {
+					const primaryActions = [new Action('showGitOutput', localize('showGitOutput', "Show Git Output"), undefined, true, () => this._commandService.executeCommand('git.showOutput'))];
+					const failureLabel = options?.failureLabel ?? updateLabel;
+
+					if (marketplace.kind !== MarketplaceReferenceKind.LocalFileUri) {
+						primaryActions.push(new Action('purgeAndRecloneMarketplace', localize('purgeAndRecloneMarketplace', "Purge Marketplace Cache and Reclone"), undefined, true, () => this._purgeAndRecloneMarketplace(marketplace, options?.marketplaceType, failureLabel)));
+					}
+
+					this._notificationService.notify({
+						severity: Severity.Error,
+						message: localize('pullFailed', "Failed to update plugin '{0}': {1}", failureLabel, err?.message ?? String(err)),
+						actions: {
+							primary: primaryActions,
+						},
+					});
+				}
+				throw err;
+			}
+		});
 	}
 
 	/** Pulls a clone behind a cancellable progress notification. */
@@ -585,19 +587,21 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 
 	async fetchRepository(marketplace: IMarketplaceReference): Promise<boolean> {
 		const repoDir = this.getRepositoryUri(marketplace);
-		const repoExists = await this._fileService.exists(repoDir);
-		if (!repoExists) {
-			return false;
-		}
+		return this._cloneSequencer.queue(this._getRepositoryOperationKey(marketplace, repoDir), async () => {
+			const repoExists = await this._fileService.exists(repoDir);
+			if (!repoExists) {
+				return false;
+			}
 
-		try {
-			await this._pluginGit.fetchRepository(repoDir);
-			const behindCount = await this._pluginGit.revListCount(repoDir, 'HEAD', '@{u}');
-			return behindCount > 0;
-		} catch (err) {
-			this._logService.debug(`[AgentPluginRepositoryService] Silent fetch failed for ${marketplace.displayLabel}:`, err);
-			return false;
-		}
+			try {
+				await this._pluginGit.fetchRepository(repoDir);
+				const behindCount = await this._pluginGit.revListCount(repoDir, 'HEAD', '@{u}');
+				return behindCount > 0;
+			} catch (err) {
+				this._logService.debug(`[AgentPluginRepositoryService] Silent fetch failed for ${marketplace.displayLabel}:`, err);
+				return false;
+			}
+		});
 	}
 
 	async cleanupPluginSource(plugin: IMarketplacePlugin, otherInstalledDescriptors?: readonly IPluginSourceDescriptor[]): Promise<void> {
