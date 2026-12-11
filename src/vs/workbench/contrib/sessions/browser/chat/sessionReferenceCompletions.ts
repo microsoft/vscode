@@ -16,13 +16,12 @@ import { localize } from '../../../../../nls.js';
 import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IChatWidget } from '../../../chat/browser/chat.js';
 import { ChatDynamicVariableModel } from '../../../chat/browser/attachments/chatDynamicVariables.js';
-import { getCopilotCliSessionRawId } from '../../../chat/browser/copilotCliEventsUri.js';
 import { IDynamicVariable } from '../../../chat/common/attachments/chatVariables.js';
 import { ChatSessionReferenceVariableId } from '../../../chat/common/attachments/chatVariableEntries.js';
 import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
-import { getReferenceableSessions } from './referenceableSessions.js';
+import { canReferenceSessions, getReferenceableSessions } from './referenceableSessions.js';
 
 const VARIABLE_LEADER = '#';
 const SESSION_TOKEN = 'session';
@@ -43,9 +42,9 @@ export function addSessionReference(args: IAddSessionReferenceArgs): void {
 }
 
 /**
- * Provides `#session` completions in an Agents window composer: one item per
- * Copilot CLI session (active, past or archived) on the host of the composer's
- * session. Accepting an item inserts an inline `#session:<title>` reference,
+ * Provides `#session` completions in an Agents window composer whose session runs
+ * on an Agent Host: one item per Copilot CLI session (active, past or archived) on
+ * the same host. Accepting an item inserts an inline `#session:<title>` reference,
  * which uses the workbench's session-reference attachment path to provide the
  * session's event log independently of the prompt or skill being used.
  */
@@ -69,8 +68,7 @@ export class SessionReferenceCompletions extends Disposable {
 			triggerCharacters: [VARIABLE_LEADER],
 			provideCompletionItems: (model: ITextModel, position: Position): CompletionList | null => {
 				const sessionResource = this._getSession()?.resource;
-				// Only Copilot CLI sessions have an event log the skill can read.
-				if (model !== this._widget.inputEditor.getModel() || !sessionResource || getCopilotCliSessionRawId(sessionResource) === undefined) {
+				if (model !== this._widget.inputEditor.getModel() || !canReferenceSessions(sessionResource)) {
 					return null;
 				}
 				const varWord = getWordAtText(position.column, VARIABLE_WORD_PATTERN, model.getLineContent(position.lineNumber), 0);

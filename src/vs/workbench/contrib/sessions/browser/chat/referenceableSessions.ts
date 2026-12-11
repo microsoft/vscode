@@ -12,7 +12,18 @@ import { IRemoteAgentHostService } from '../../../../../platform/agentHost/commo
 import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
 import { ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { buildHostLocalEventsPath } from '../../../chat/browser/copilotCliEventsUri.js';
+import { isLocalAgentHostTarget } from '../../../chat/common/chatSessionsService.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+
+/**
+ * Whether a chat in `currentSession` can reference other sessions. Only Agent Host
+ * chats, local or remote and with any harness, turn a session reference into an
+ * event log the agent can read; other chats, such as Copilot Cloud chats, cannot
+ * read logs on this machine or on a remote agent host.
+ */
+export function canReferenceSessions(currentSession: URI | undefined): currentSession is URI {
+	return !!currentSession && (isLocalAgentHostTarget(currentSession.scheme) || isRemoteAgentHostSessionType(currentSession.scheme));
+}
 
 /**
  * Lists, newest first, the sessions a chat in `currentSession` can reference:
@@ -29,8 +40,12 @@ export function getReferenceableSessions(
 	copilotHomeService: ICopilotHomeService,
 	remoteAgentHostService: IRemoteAgentHostService,
 ): ISession[] {
+	if (!canReferenceSessions(currentSession)) {
+		return [];
+	}
 	const connections = remoteAgentHostService.connections;
-	const getHost = (resource: URI | undefined) => resource && isRemoteAgentHostSessionType(resource.scheme)
+	// Only Copilot CLI sessions pass the event log check below, and the local ones keep their logs on this machine.
+	const getHost = (resource: URI) => isRemoteAgentHostSessionType(resource.scheme)
 		? findRemoteAgentHostSessionTypeAuthority(resource.scheme, connections.map(connection => agentHostAuthority(connection.address)))
 		: AMBIENT_AGENT_HOST_AUTHORITY;
 	const currentHost = getHost(currentSession);

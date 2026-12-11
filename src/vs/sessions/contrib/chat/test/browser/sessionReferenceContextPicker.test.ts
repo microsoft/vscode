@@ -85,12 +85,14 @@ suite('SessionReferenceContextPicker', () => {
 			peerChat: await label(localCurrent.resource.with({ fragment: 'peer-chat' })),
 			remoteClaudeChat: await label(URI.parse(`${remoteAgentHostSessionTypeId(remoteAuthority, 'claude')}:/claude`)),
 			disconnectedHostChat: await label(URI.parse(`${remoteAgentHostSessionTypeId('disconnected', 'copilotcli')}:/session`)),
+			cloudChat: await label(URI.parse('copilot-cloud-agent:/cloud')),
 			attachment: JSON.parse(JSON.stringify(await localPicks[0].asAttachment())),
 		}, {
 			localChat: ['Local Newest', 'Local Older'],
 			peerChat: ['Local Newest', 'Local Older'],
 			remoteClaudeChat: ['Remote Copilot'],
 			disconnectedHostChat: [],
+			cloudChat: [],
 			attachment: {
 				kind: 'sessionReference',
 				id: 'copilotcli:/newest',

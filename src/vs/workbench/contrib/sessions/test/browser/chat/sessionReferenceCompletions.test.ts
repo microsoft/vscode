@@ -101,6 +101,7 @@ suite('SessionReferenceCompletions', () => {
 			bareLeader: items('/troubleshoot #'),
 			otherVariable: items('/troubleshoot #file'),
 			otherInput: items('/troubleshoot #sess', otherInput),
+			claudeComposer: createCompletions(() => session('agent-host-claude:/claude', 'Claude', 6)).complete('#sess')?.suggestions.map(item => (item.label as CompletionItemLabel).label),
 			cloudComposer: createCompletions(() => sessions[4]).complete('#sess'),
 			noSession: createCompletions(() => undefined).complete('#sess'),
 		}, {
@@ -114,6 +115,7 @@ suite('SessionReferenceCompletions', () => {
 			bareLeader: [],
 			otherVariable: null,
 			otherInput: null,
+			claudeComposer: ['Current', 'Untitled session', 'Fix the bug'],
 			cloudComposer: null,
 			noSession: null,
 		});
