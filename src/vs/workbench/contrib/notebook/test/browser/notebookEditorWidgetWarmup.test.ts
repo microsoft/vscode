@@ -201,7 +201,16 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 	});
 
 	teardown(() => {
-		clock.restore();
+		try {
+			// Run every animation frame requested under the fake clock before restoring it.
+			// `dom.ts` requests a new native frame only after the pending one has run, so a
+			// fake frame left pending here would stall all later animation frames in the run.
+			for (let i = 0; i < 100 && clock.countTimers() > 0; i++) {
+				clock.runToLast();
+			}
+		} finally {
+			clock.restore();
+		}
 	});
 
 	function createServices(): TestInstantiationService {
