@@ -392,7 +392,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		settings: { [AppearanceCustomizationSettings.ENABLED]: false },
 		interaction: { contextMenu: { group: 'release' } },
 	}),
-	// With Appearance enabled, the same group offers Appearance and inline Rename instead of Edit Group.
+	// With Appearance enabled, the same group keeps a single Edit Group entry point.
 	SessionsList_SeparateGroupsAndWorkspaces_GroupAppearanceContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
@@ -1017,7 +1017,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		settings: { [AppearanceCustomizationSettings.ENABLED]: true },
 	}, {
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then an Appearance item that opens the color and icon flyout, then Rename... and Delete Group.'],
+		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then Edit Group... and Delete Group.'],
 	}),
 	SessionsList_NestedGroups_DragIntoGroup: defineSessionsListFixture({
 		sessions: NESTED_GROUP_SESSIONS,
@@ -1083,6 +1083,17 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		expectedVisualDescriptions: ['The pointer is over the microsoft/vscode repository header. It shows its hover background, a chevron in place of the repository icon, and on the right a New Session button with a dropdown arrow followed by an Archive All action. In high contrast themes, a dashed active-contrast outline surrounds the header.'],
+	}),
+	SessionsList_RepositoryGrouping_ContextMenu: defineSessionsListFixture({
+		sessions: REPOSITORY_SESSIONS,
+		environments: REPOSITORY_ENVIRONMENTS,
+		view: { grouping: SessionsGrouping.Repository, height: 420 },
+		frame: CONTEXT_MENU_FRAME,
+		settings: { [AppearanceCustomizationSettings.ENABLED]: true },
+		interaction: { contextMenu: { section: 'repository:microsoft/vscode' } },
+	}, {
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The microsoft/vscode repository header context menu offers one Edit Group... entry, without an Appearance flyout or a separate Rename entry.'],
 	}),
 
 	//#endregion

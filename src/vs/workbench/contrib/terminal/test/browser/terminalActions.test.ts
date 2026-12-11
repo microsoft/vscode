@@ -109,16 +109,16 @@ suite('terminalActions', () => {
 			});
 		});
 
-		test('an editor tab context menu shows the rows for its clicked terminal and keeps the commands without one', () => {
+		test('an editor tab context menu edits its clicked terminal and keeps the commands without one', () => {
 			const instantiationService = store.add(new TestInstantiationService());
 			const calls: string[] = [];
 			const customization: { enabled: boolean; createMenuActions: ITerminalAppearanceCustomization['createMenuActions'] } = {
 				enabled: true,
-				createMenuActions: (instances, focusTarget, entryPoint, anchor) => {
-					calls.push(`${instances.map(instance => instance.instanceId).join()} ${entryPoint} ${focusTarget.className} ${JSON.stringify(anchor)}`);
+				createMenuActions: (instances, focusTarget, entryPoint) => {
+					calls.push(`${instances.map(instance => instance.instanceId).join()} ${entryPoint} ${focusTarget.className}`);
 					return [store.add(new Action('color')), store.add(new Action('icon'))].map(action => {
 						const dispose = action.dispose.bind(action);
-						return Object.assign(action, { dispose: () => { calls.push(`dispose ${action.id}`); dispose(); } }) as unknown as MenuContentAction;
+						return Object.assign(action, { dispose: () => { calls.push(`dispose ${action.id}`); dispose(); } });
 					});
 				}
 			};
@@ -139,7 +139,7 @@ suite('terminalActions', () => {
 			const withoutAppearanceItems = adapter.adapt({ editor: editorFor(createTerminal(Codicon.tools, undefined, 4)), actions, tab: $('div.tab'), anchor: $('div.anchor'), fromKeyboard: false });
 			deepStrictEqual({ pointerIds, calls, withoutInstance, withoutAppearanceItems }, {
 				pointerIds: ['contributed', '---', 'color', 'icon'],
-				calls: ['2 pointerContext tab undefined', 'dispose color', 'dispose icon', '3 keyboardContext tab {"x":10,"y":20}', 'dispose color', 'dispose icon'],
+				calls: ['2 pointerContext tab', 'dispose color', 'dispose icon', '3 keyboardContext tab', 'dispose color', 'dispose icon'],
 				withoutInstance: undefined,
 				withoutAppearanceItems: undefined,
 			});

@@ -350,7 +350,7 @@ type ConfigureListHarness = (instantiationService: TestInstantiationService) => 
 export function createListHarness(disposables: Pick<DisposableStore, 'add'>, sessions: ISession[], optionsOrConfigure: IListHarnessOptions | ConfigureListHarness = {}): IListHarness {
 	const store = disposables.add(new DisposableStore());
 	const instantiationService = workbenchInstantiationService(undefined, store);
-	// The list offers the Appearance flyout by default; tests of the separate icon and color items turn it off
+	// The list offers Edit Group by default; tests of the separate icon and color items turn it off
 	(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, true);
 	// Created on first use, from the session providers stubbed by then
 	instantiationService.set(ISessionAgentMergeService, new SyncDescriptor(SessionAgentMergeService) as unknown as ISessionAgentMergeService);

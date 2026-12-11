@@ -67,10 +67,10 @@ export interface IAppearanceCustomizationOptions {
 	 */
 	readonly otherColors?: readonly IAppearanceColor[];
 	readonly initialControl?: AppearanceCustomizationControl;
-	/** Gestures preceding the opening, for example the context click and Customize selection. */
+	/** Gestures preceding the opening, for example the context click and Edit Group selection. */
 	readonly initialInteractionCount?: number;
 	readonly apply: (patch: IAppearanceCustomizationPatch) => void;
-	/** Clears icon and color together. Used by Reset to Default only when {@link resetProperty} is not provided. */
+	/** Clears icon and color together. */
 	readonly reset: () => void;
 	/** Clears only one appearance property, leaving the other property and the name unchanged. */
 	readonly resetProperty?: (property: AppearanceCustomizationProperty) => void;
@@ -78,11 +78,6 @@ export interface IAppearanceCustomizationOptions {
 }
 
 export type AppearanceCustomizationProperty = 'icon' | 'color';
-
-/** Options for {@link AppearanceCustomization.createMenuActions}, whose Reset to Default rows clear a single property. */
-export interface IAppearanceMenuOptions extends Omit<IAppearanceCustomizationOptions, 'initialControl'> {
-	readonly resetProperty: (property: AppearanceCustomizationProperty) => void;
-}
 
 export class AppearanceCustomizationModel {
 	private readonly _onDidChange = new Emitter<void>();
@@ -102,10 +97,6 @@ export class AppearanceCustomizationModel {
 		this.name = options.name?.value;
 		this.icon = options.appearance.icon;
 		this.color = options.appearance.color;
-	}
-
-	get isDefault(): boolean {
-		return this.icon === undefined && this.color === undefined;
 	}
 
 	interact(event: globalThis.Event | undefined): void {
@@ -144,31 +135,6 @@ export class AppearanceCustomizationModel {
 		}
 	}
 
-	isDefaultProperty(property: AppearanceCustomizationProperty): boolean {
-		return this.options.resetProperty ? this[property] === undefined : this.isDefault;
-	}
-
-	/** Without a per-property callback, Reset to Default keeps its legacy meaning and clears both properties. */
-	resetProperty(property: AppearanceCustomizationProperty): void {
-		if (this.isDefaultProperty(property)) {
-			return;
-		}
-		if (this.options.resetProperty) {
-			this.options.resetProperty(property);
-			this[property] = undefined;
-			this._onDidChange.fire();
-		} else {
-			this.reset();
-		}
-	}
-
-	reset(): void {
-		this.options.reset();
-		this.icon = undefined;
-		this.color = undefined;
-		this._onDidChange.fire();
-	}
-
 	summary(): IAppearanceCustomizationSummary {
 		const changedParts: AppearanceCustomizationControl[] = [];
 		if (this.name !== this.options.name?.value) {
@@ -200,9 +166,5 @@ export class AppearanceCustomizationModel {
 			this._onDidChange.dispose();
 			this.options.onClose(this.summary());
 		}
-	}
-
-	get isClosed(): boolean {
-		return this.closed;
 	}
 }

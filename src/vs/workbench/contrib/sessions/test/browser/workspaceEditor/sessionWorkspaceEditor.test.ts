@@ -23,6 +23,7 @@ import { ILogService, NullLogService } from '../../../../../../platform/log/comm
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { ColorScheme } from '../../../../../../platform/theme/common/theme.js';
+import { Color } from '../../../../../../base/common/color.js';
 import { TestColorTheme, TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
 import { IQuickInputHideEvent, IQuickInputService, IQuickPickItem, IQuickWidget, QuickInputHideReason } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
@@ -712,7 +713,7 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('group name preview falls back when the selected color lacks text contrast', () => {
+	test('group name and icon previews share a contrast-safe selected color', () => {
 		const group: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: 'beaker', color: '#cc46cc' };
 		const { container, instantiationService } = createWidget({ kind: 'group', group }, [], undefined, undefined, undefined, true);
 		const theme = instantiationService.get(IThemeService) as TestThemeService;
@@ -724,9 +725,27 @@ suite('SessionWorkspaceEditor', () => {
 		theme.setTheme(new TestColorTheme({ 'editor.background': '#ffffff', 'input.background': '#ffffff' }, ColorScheme.LIGHT));
 		const light = snapshot();
 		theme.setTheme(new TestColorTheme({ 'editor.background': '#000000', 'input.background': '#000000' }, ColorScheme.DARK));
-		assert.deepStrictEqual({ light, dark: snapshot() }, {
-			light: { nameColor: '', iconColor: 'rgb(204, 70, 204)' },
+		const dark = snapshot();
+		theme.setTheme(new TestColorTheme({ 'editor.background': '#ffffff', 'input.background': '#ffffff' }, ColorScheme.LIGHT));
+		container.querySelector<HTMLElement>('.appearance-swatches .appearance-more')!.click();
+		container.querySelector('.appearance-hex-header')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
+		const hex = container.querySelector<HTMLInputElement>('.appearance-hex-input')!;
+		hex.value = '#64f459';
+		hex.dispatchEvent(new Event('input'));
+		hex.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
+		const custom = snapshot();
+		const customColor = Color.Format.CSS.parse(custom.nameColor)!;
+		assert.deepStrictEqual({
+			light, dark,
+			custom: {
+				matching: custom.nameColor === custom.iconColor,
+				readable: customColor.getContrastRatio(Color.white) >= 4.5,
+				green: customColor.rgba.g > customColor.rgba.r && customColor.rgba.g > customColor.rgba.b,
+			},
+		}, {
+			light: { nameColor: 'rgb(183, 63, 183)', iconColor: 'rgb(183, 63, 183)' },
 			dark: { nameColor: 'rgb(204, 70, 204)', iconColor: 'rgb(204, 70, 204)' },
+			custom: { matching: true, readable: true, green: true },
 		});
 	});
 

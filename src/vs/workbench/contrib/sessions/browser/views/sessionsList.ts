@@ -7,7 +7,11 @@ import { getPendingSessionActions, IPendingSessionItem, IPendingSessionSection, 
 import '../media/sessionsList.css';
 import '../media/disclosure.css';
 import { SessionGroupAppearancePicker } from './sessionGroupAppearancePicker.js';
-import { AppearanceCustomization, IAppearanceCustomizationSummary, IAppearanceMenuOptions } from '../../../../browser/appearanceCustomization/appearanceCustomization.js';
+import { IAppearanceCustomizationOptions, IAppearanceCustomizationSummary } from '../../../../browser/appearanceCustomization/appearanceCustomization.js';
+import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
+import { AppearanceEditorInput } from '../../../../browser/appearanceCustomization/appearanceEditor.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { findSearchWords, getSessionSearchHint, ISessionSearchDocument, ISessionSearchField, ISessionSearchHint, ISessionSearchMatch, ISessionsListSearchResults, matchSessionSearch, SessionsListFindController, SessionsListSearchQuery, SessionsListSearchTelemetry, SessionSearchFieldKind, toSearchFilterData } from './sessionsListSearch.js';
 import { ISessionRowIndent, SessionRowIndent, SessionsListIndentGuides } from './sessionsListIndentGuides.js';
 import { SessionsListRenderedRows } from './sessionsListRenderedRows.js';
@@ -568,7 +572,7 @@ interface INestedFailingCI {
  * The preset colors of session groups and sections, which the Group editor also offers. The other ANSI colors only name
  * a color a group already has, for example from before the presets.
  */
-function getSessionGroupColors(): Pick<IAppearanceMenuOptions, 'palette' | 'otherColors'> {
+function getSessionGroupColors(): Pick<IAppearanceCustomizationOptions, 'palette' | 'otherColors'> {
 	return { palette: APPEARANCE_PRESET_COLORS, otherColors: APPEARANCE_OTHER_COLORS };
 }
 
@@ -741,7 +745,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private _editingGroupId: string | undefined;
 	private _groupRenderer!: SessionGroupRenderer;
 	private readonly groupAppearancePicker: SessionGroupAppearancePicker;
-	private readonly appearanceCustomization: AppearanceCustomization;
 	private _sectionRenderer!: SessionSectionRenderer;
 	private _dropTargetHeader: ISessionDropTargetHeader | undefined;
 	/** The keys of Group by Workspace for the sessions and workspaces it was computed from; see {@link getWorkspaceKeyInventory}. */
@@ -1044,7 +1047,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@ILabelService private readonly labelService: ILabelService,
 		@ISessionAttentionService private readonly sessionAttentionService: ISessionAttentionService,
 		@ISessionInboxDecisionsService private readonly sessionInboxDecisionsService: ISessionInboxDecisionsService,
-		@IEditorService editorService: IEditorService,
+		@IEditorService private readonly editorService: IEditorService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
@@ -1066,7 +1069,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const mainWindowHost = getMainWindowHost(sessionHostService);
 		this._mainWindowShown = derived(this, reader => shownChatOf(mainWindowHost, reader));
 		this.groupAppearancePicker = this._register(instantiationService.createInstance(SessionGroupAppearancePicker));
-		this.appearanceCustomization = this._register(instantiationService.createInstance(AppearanceCustomization));
 		this.filters = this._register(instantiationService.createInstance(SessionsListFilters));
 		// A list that keeps replies and approvals in the current chat does not watch for them
 		if (options.inboxAutoAdvance !== false) {
@@ -1859,10 +1861,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this.focusedChatCanMoveDownContext.reset();
 		}));
 
-		// Double-clicking a workspace row edits its workspace, and a custom group's row edits or renames the group
+		// Keep the legacy editor shortcut only while appearance customization is disabled.
 		this._register(this.tree.onMouseDblClick(({ element, browserEvent }) => {
-			// A double-click on a header's inline action or its rename box is not one on the header
-			if (!element || DOM.isHTMLElement(browserEvent.target) && browserEvent.target.closest('.monaco-toolbar, .monaco-action-bar, input')) {
+			if (this.appearanceCustomizationEnabled || !element || DOM.isHTMLElement(browserEvent.target) && browserEvent.target.closest('.monaco-toolbar, .monaco-action-bar, input')) {
 				return;
 			}
 			if (isSessionSection(element) && element.workspace?.known && this.canOpenWorkspaceEditor()) {
@@ -1870,8 +1871,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 			} else if (isSessionGroupItem(element) && !element.comparison) {
 				if (this.canOpenWorkspaceEditor()) {
 					this.commandService.executeCommand(EDIT_SESSION_GROUP_COMMAND_ID, element.group.id, 'sessionsList' satisfies SessionWorkspaceActionSource);
-				} else if (this.appearanceCustomization.enabled) {
-					this.beginRenameGroup(element.group.id);
 				}
 			}
 		}));
@@ -4363,7 +4362,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this._sessionGroupsService.renameGroup(group.id, trimmed);
 		}
 		this.update();
-		if (restoreListFocus && this.appearanceCustomization.enabled) {
+		if (restoreListFocus && this.appearanceCustomizationEnabled) {
 			this.focusGroupRow(group);
 		}
 	}
@@ -4371,7 +4370,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private cancelGroupEdit(group: ISessionGroup): void {
 		this._editingGroupId = undefined;
 		this.update();
-		if (this.appearanceCustomization.enabled) {
+		if (this.appearanceCustomizationEnabled) {
 			this.focusGroupRow(group);
 		}
 	}
@@ -4719,6 +4718,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 	/** Whether the Workspace editor opens on a workspace or custom group: in a window that has it, while chat and workspaces are on. */
 	private canOpenWorkspaceEditor(): boolean {
 		return this.contextKeyService.contextMatchesRules(SESSION_WORKSPACE_EDITOR_WHEN);
+	}
+
+	private get appearanceCustomizationEnabled(): boolean {
+		return this.configurationService.getValue(AppearanceCustomizationSettings.ENABLED) === true;
 	}
 
 	/** The label a workspace without sessions lists under by label, which is the one its sessions list under. */
@@ -5527,10 +5530,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 			// A workspace row shows the icon and color of its workspace file, which Edit Workspace changes
 			if (!section.workspace) {
-				groups.push(['4_manage', this.appearanceCustomization.enabled ? this.getAppearanceActions(() => {
+				groups.push(['4_manage', this.appearanceCustomizationEnabled ? this.getEditGroupActions(() => {
 					const appearance = this._sessionGroupsService.getSectionAppearance(section.id);
 					return {
 						targetLabel: section.label,
+						defaultIcon: getSessionSectionIcon(section.id) ?? Codicon.folder,
 						appearance: { icon: appearance?.icon, color: appearance?.color },
 						apply: patch => this._sessionGroupsService.setSectionAppearance(section.id, patch),
 						reset: () => this._sessionGroupsService.setSectionAppearance(section.id, { icon: undefined, color: undefined }),
@@ -5591,22 +5595,35 @@ export class SessionsList extends Disposable implements ISessionsList {
 		});
 	}
 
-	/** The Change Color and Change Icon items of a header context menu; the menu disposes them when it hides. */
-	private getAppearanceActions(getTarget: () => Pick<IAppearanceMenuOptions, 'targetLabel' | 'appearance' | 'apply' | 'reset' | 'resetProperty'>, anchor: ITreeContextMenuEvent<SessionListItem>['anchor'], surface: 'agentsGroup' | 'agentsSection' | 'editorGroup' | 'editorSection', entryPoint: 'pointerContext' | 'keyboardContext'): IAction[] {
-		return this.appearanceCustomization.createMenuActions(() => {
-			const target = getTarget();
-			return {
-				...target,
-				anchor: DOM.isHTMLElement(anchor) ? anchor : { x: anchor.posx, y: anchor.posy },
-				focusTarget: this.tree.getHTMLElement(),
-				// Names are edited with Rename...
-				capabilities: { name: false, customColor: true, emoji: true },
-				...getSessionGroupColors(),
-				// The context menu gesture; choices are counted by the panels themselves
-				initialInteractionCount: 1,
-				onClose: summary => this.onAppearanceCustomizationClosed(surface, entryPoint, summary),
-			};
-		});
+	private getEditGroupActions(getTarget: () => Pick<IAppearanceCustomizationOptions, 'targetLabel' | 'appearance' | 'apply' | 'reset' | 'resetProperty' | 'name'> & { readonly defaultIcon: ThemeIcon }, anchor: ITreeContextMenuEvent<SessionListItem>['anchor'], surface: 'agentsGroup' | 'agentsSection' | 'editorGroup' | 'editorSection', entryPoint: 'pointerContext' | 'keyboardContext'): IAction[] {
+		return [toAction({
+			id: 'sessions.editGroupAction',
+			label: localize('editGroupAction', "Edit Group..."),
+			run: async () => {
+				const target = getTarget();
+				await this.editorService.openEditor(new AppearanceEditorInput({
+					title: localize('editGroupTitle', "Edit Group"),
+					namePlaceholder: localize('groupNamePlaceholder', "Group name"),
+					nameAriaLabel: localize('groupName', "Group Name"),
+					defaultIcon: target.defaultIcon,
+					appearance: {
+						...target,
+						name: target.name ?? { value: target.targetLabel, state: 'disabled', emptyValue: target.targetLabel },
+						anchor: DOM.isHTMLElement(anchor) ? anchor : { x: anchor.posx, y: anchor.posy },
+						focusTarget: this.tree.getHTMLElement(),
+						capabilities: { name: target.name?.state === 'editable', customColor: true, emoji: true },
+						...getSessionGroupColors(),
+						initialInteractionCount: 1,
+						onClose: summary => this.onAppearanceCustomizationClosed(surface, entryPoint, summary),
+					},
+					save: async (state, nameChanged) => target.apply({
+						...(nameChanged && target.name?.state === 'editable' ? { name: state.name.trim() || target.name.emptyValue } : {}),
+						icon: typeof state.icon === 'string' ? state.icon : undefined,
+						color: typeof state.color === 'string' ? state.color : undefined,
+					}),
+				}), { pinned: true });
+			},
+		})];
 	}
 
 	private onAppearanceCustomizationClosed(surface: 'agentsGroup' | 'agentsSection' | 'editorGroup' | 'editorSection', entryPoint: 'pointerContext' | 'keyboardContext', summary: IAppearanceCustomizationSummary): void {
@@ -5634,10 +5651,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	private showGroupContextMenu(groupItem: ISessionGroupItem, anchor: ITreeContextMenuEvent<SessionListItem>['anchor'], entryPoint: 'pointerContext' | 'keyboardContext'): void {
 		const comparison = groupItem.comparison;
-		// The Group editor edits a group's name, icon and color together where it opens; elsewhere, the menu does
-		const canEditGroup = this.canOpenWorkspaceEditor();
-		const appearanceEnabled = this.appearanceCustomization.enabled && !canEditGroup;
-		// With the appearance items, the menu shows the keybindings of the focused group, such as Rename's F2
+		const appearanceEnabled = this.appearanceCustomizationEnabled;
+		const canEditGroup = !appearanceEnabled && this.canOpenWorkspaceEditor();
+		// Resolve group shortcuts against the clicked header.
 		const focusedGroupKeys: [string, boolean][] = appearanceEnabled ? [[SessionsListFocusedGroupContext.key, !comparison], [InputFocusedContextKey, false]] : [];
 		const contextKeyService = (appearanceEnabled ? this.tree.contextKeyService : this.contextKeyService).createOverlay([
 			[SessionGroupHasVisibleSessionsContext.key, groupItem.subtreeSessions.length > 0 && comparison?.launching !== true],
@@ -5712,24 +5728,25 @@ export class SessionsList extends Disposable implements ISessionsList {
 				this.getDeleteGroupAction(groupItem),
 			]]);
 		} else if (!comparison && appearanceEnabled) {
-			const appearanceActions = this.getAppearanceActions(() => {
+			const appearanceActions = this.getEditGroupActions(() => {
 				const group = this._sessionGroupsService.getGroup(groupItem.group.id) ?? groupItem.group;
 				return {
 					targetLabel: group.name,
+					defaultIcon: Codicon.folderLibrary,
+					name: { value: group.name, state: 'editable', emptyValue: localize('newGroup', "New Group") },
 					appearance: { icon: group.icon, color: group.color },
-					apply: patch => this._sessionGroupsService.setGroupAppearance(group.id, patch),
+					apply: patch => {
+						if (patch.name !== undefined) {
+							this._sessionGroupsService.renameGroup(group.id, patch.name);
+						}
+						this._sessionGroupsService.setGroupAppearance(group.id, patch);
+					},
 					reset: () => this._sessionGroupsService.setGroupAppearance(group.id, { icon: undefined, color: undefined }),
 					resetProperty: property => this._sessionGroupsService.setGroupAppearance(group.id, { [property]: undefined }),
 				};
 			}, anchor, this.environmentService.isSessionsWindow ? 'agentsGroup' : 'editorGroup', entryPoint);
 			groups.push(['4_manage', [
 				...appearanceActions,
-				new Separator(),
-				toAction({
-					id: RENAME_SESSION_GROUP_ACTION_ID,
-					label: localize('renameGroupAction', "Rename..."),
-					run: () => this.beginRenameGroup(groupItem.group.id),
-				}),
 				this.getDeleteGroupAction(groupItem),
 			]]);
 		} else if (!comparison) {

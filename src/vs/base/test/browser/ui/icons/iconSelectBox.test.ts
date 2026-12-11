@@ -11,10 +11,42 @@ import { mainWindow } from '../../../../browser/window.js';
 import { Codicon } from '../../../../common/codicons.js';
 import { toDisposable } from '../../../../common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
+import '../../../../browser/ui/codicons/codiconStyles.js';
 
 suite('IconSelectBox', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const icons = [Codicon.add, Codicon.lightbulb, Codicon.vm, Codicon.repoForked, Codicon.gitPullRequest, Codicon.terminal, Codicon.beaker, Codicon.rocket];
+
+	test('native compact glyph sizes do not change the grid targets', () => {
+		const host = append(mainWindow.document.body, $('div'));
+		disposables.add(toDisposable(() => host.remove()));
+		const box = disposables.add(new IconSelectBox({
+			icons: [Codicon.cloud, Codicon.cloudCompact, Codicon.collectionSmall, Codicon.vmSmall, Codicon.cloudSmall, Codicon.worktreeSmall, Codicon.addSmall, Codicon.removeSmall, Codicon.circleSmall, { id: `${Codicon.loadingCompact.id}~spin` }, { id: 'custom-compact' }],
+			inputBoxStyles: unthemedInboxStyles,
+			iconSize: 32,
+			iconGap: 4,
+		}));
+		append(host, box.domNode);
+		box.layout(new Dimension(400, 200));
+		const snapshot = () => Array.from(box.domNode.querySelectorAll<HTMLElement>('.icon-container'), cell => {
+			const glyph = cell.firstElementChild!;
+			const target = cell.getBoundingClientRect();
+			const bounds = glyph.getBoundingClientRect();
+			return {
+				size: mainWindow.getComputedStyle(glyph).fontSize,
+				target: [cell.offsetWidth, cell.offsetHeight],
+				centered: Math.abs(target.left + target.right - bounds.left - bounds.right) < 0.01 && Math.abs(target.top + target.bottom - bounds.top - bounds.bottom) < 0.01,
+			};
+		});
+		const initial = snapshot();
+		const input = box.domNode.querySelector<HTMLInputElement>('input')!;
+		input.value = 'cloud-compact';
+		input.dispatchEvent(new mainWindow.Event('input', { bubbles: true }));
+		assert.deepStrictEqual({ initial, filtered: snapshot() }, {
+			initial: [16, 12, 10, 10, 10, 10, 12, 11, 16, 12, 16].map(size => ({ size: `${size}px`, target: [32, 32], centered: true })),
+			filtered: [{ size: '12px', target: [32, 32], centered: true }],
+		});
+	});
 
 	test('optional grouped hovers replace native titles and follow filtered option lifetimes', () => {
 		const registrations: { label: string | undefined; group: string | undefined; disposed: boolean }[] = [];
