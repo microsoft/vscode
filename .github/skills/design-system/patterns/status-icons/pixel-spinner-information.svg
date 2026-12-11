@@ -1,7 +1,0 @@
-<!-- Copyright (c) Microsoft Corporation. All rights reserved. -->
-<!-- Licensed under the MIT License. See License.txt in the project root for license information. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16" viewBox="0 0 32 16" role="img" aria-labelledby="title">
-<title id="title">pixel-spinner icon in light and dark theme colors</title>
-<svg x="0" y="0" width="16" height="16" viewBox="0 0 16 16" color="#006AB1" fill="currentColor"><circle cx="6" cy="4" r="1"/><circle cx="10" cy="4" r="1"/><circle cx="6" cy="8" r="1"/><circle cx="10" cy="8" r="1"/><circle cx="6" cy="12" r="1"/><circle cx="10" cy="12" r="1"/></svg>
-<svg x="16" y="0" width="16" height="16" viewBox="0 0 16 16" color="#3794FF" fill="currentColor"><circle cx="6" cy="4" r="1"/><circle cx="10" cy="4" r="1"/><circle cx="6" cy="8" r="1"/><circle cx="10" cy="8" r="1"/><circle cx="6" cy="12" r="1"/><circle cx="10" cy="12" r="1"/></svg>
-</svg>

@@ -18,18 +18,18 @@ Pair a recognizable icon with a concise, localized label. Choose color by meanin
 
 The tables show proposed mappings, not current product behavior. The `status.*` names are proposed shared foreground tokens, not registered theme colors. `charts.purple` and `icon.foreground` are existing tokens; their use here is part of the draft.
 
-Each row pairs an icon and light/dark color samples with its label. Codicon artwork is from Microsoft's [VS Code Codicons](https://github.com/microsoft/vscode-codicons), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The working matrix represents the product's Pixel Spinner component. The proposed palette samples are illustrative, not shipped `status.*` defaults; themes can supply different values.
+Icon names refer to the product's [Codicons](../../../../src/vs/base/common/codicons.ts). Use the linked product components and status resolvers for implementation. Colors describe semantic roles; themes supply their values.
 
 | Status | Icon | Color | Label |
 | --- | --- | --- | --- |
-| Not started | ![Neutral small-dot icon in light and dark themes](status-icons/circle-small-filled-neutral.svg) `circle-small-filled` | ![Proposed neutral swatches in light and dark themes](status-icons/swatches-neutral.svg) Neutral · Muted (`status.neutral`) | Not started |
-| Work in progress | ![Information pixel-spinner icon in light and dark themes](status-icons/pixel-spinner-information.svg) Pixel spinner | ![Proposed information swatches in light and dark themes](status-icons/swatches-information.svg) Information · Blue (`status.information`) | Working |
-| Needs input | ![Warning question icon in light and dark themes](status-icons/report-question-warning.svg) `report-question` | ![Proposed warning swatches in light and dark themes](status-icons/swatches-warning.svg) Warning · Yellow (`status.warning`) | Needs attention |
-| Unread | ![Information unread-dot icon in light and dark themes](status-icons/circle-filled-information.svg) `circle-filled` | ![Proposed information swatches in light and dark themes](status-icons/swatches-information.svg) Information · Blue (`status.information`) | Unread |
-| Completed and read | ![Neutral small-dot icon in light and dark themes](status-icons/circle-small-filled-neutral.svg) `circle-small-filled` | ![Proposed neutral swatches in light and dark themes](status-icons/swatches-neutral.svg) Neutral · Muted (`status.neutral`) | Completed |
-| Failed | ![Error icon in light and dark themes](status-icons/error-error.svg) `error` | ![Proposed error swatches in light and dark themes](status-icons/swatches-error.svg) Error · Red (`status.error`) | Error |
-| Succeeded | ![Success check icon in light and dark themes](status-icons/pass-filled-success.svg) `pass-filled` | ![Proposed success swatches in light and dark themes](status-icons/swatches-success.svg) Success · Green (`status.success`) | Succeeded |
-| Archived | ![Neutral archived check icon in light and dark themes](status-icons/pass-filled-neutral.svg) `pass-filled` | ![Proposed neutral swatches in light and dark themes](status-icons/swatches-neutral.svg) Neutral · Muted (`status.neutral`) | Archived |
+| Not started | `circle-small-filled` | Neutral · Muted (`status.neutral`) | Not started |
+| Work in progress | [Pixel spinner](../../../../src/vs/base/browser/ui/pixelSpinner/pixelSpinner.ts) | Information · Blue (`status.information`) | Working |
+| Needs input | `report-question` | Warning · Yellow (`status.warning`) | Needs attention |
+| Unread | `circle-filled` | Information · Blue (`status.information`) | Unread |
+| Completed and read | `circle-small-filled` | Neutral · Muted (`status.neutral`) | Completed |
+| Failed | `error` | Error · Red (`status.error`) | Error |
+| Succeeded | `pass-filled` | Success · Green (`status.success`) | Succeeded |
+| Archived | `pass-filled` | Neutral · Muted (`status.neutral`) | Archived |
 
 Animate the working matrix when motion is allowed; show the still matrix with reduced motion. Needs attention means the person must answer, approve, or intervene. Prefer a specific explanation, such as Waiting for approval, when available.
 
@@ -39,11 +39,11 @@ Distinguish the available action from its active state: Refresh becomes Refreshi
 
 | State | Icon | Color | Label |
 | --- | --- | --- | --- |
-| Available | ![Default refresh icon in light and dark themes](status-icons/refresh-default.svg) `refresh` | ![Default icon color swatches in light and dark themes](status-icons/swatches-default.svg) `icon.foreground` | Refresh |
-| Running | ![Information loading icon in light and dark themes](status-icons/loading-information.svg) `loading` | ![Proposed information swatches in light and dark themes](status-icons/swatches-information.svg) Information | Refreshing |
-| Running, reduced motion | ![Still information loading icon in light and dark themes](status-icons/loading-information.svg) `loading` | ![Proposed information swatches in light and dark themes](status-icons/swatches-information.svg) Information | Refreshing |
+| Available | `refresh` | `icon.foreground` | Refresh |
+| Running | `loading` | Information | Refreshing |
+| Running, reduced motion | `loading` (still) | Information | Refreshing |
 
-The icons above are shown still. In motion-enabled UI, the active loading icon rotates; reduced motion keeps it still while the Refreshing label remains.
+In motion-enabled UI, the active loading icon rotates; reduced motion keeps it still while the Refreshing label remains.
 
 These are table examples, not a new button style. Keep the control, icon slot, and hit target stable when its icon or label changes.
 
@@ -84,10 +84,10 @@ Use the agent icon (`agent`) for session identity and the conversation icon (`co
 
 | Object | Icon | Color | Label |
 | --- | --- | --- | --- |
-| Attention | ![Warning attention dot in light and dark themes](status-icons/circle-filled-warning.svg) `circle-filled` | ![Proposed warning swatches in light and dark themes](status-icons/swatches-warning.svg) Warning | Needs attention |
-| Session | ![Default agent icon in light and dark themes](status-icons/agent-default.svg) `agent` | ![Default icon color swatches in light and dark themes](status-icons/swatches-default.svg) `icon.foreground` | Session |
-| Conversation | ![Default conversation icon in light and dark themes](status-icons/comment-discussion-default.svg) `comment-discussion` | ![Default icon color swatches in light and dark themes](status-icons/swatches-default.svg) `icon.foreground` | Conversation |
-| Read-only | ![Muted lock icon in light and dark themes](status-icons/lock-neutral.svg) `lock` | ![Proposed neutral swatches in light and dark themes](status-icons/swatches-neutral.svg) Neutral · Muted | Read-only |
+| Attention | `circle-filled` | Warning | Needs attention |
+| Session | `agent` | `icon.foreground` | Session |
+| Conversation | `comment-discussion` | `icon.foreground` | Conversation |
+| Read-only | `lock` | Neutral · Muted | Read-only |
 
 ### Model and string references
 
@@ -111,15 +111,15 @@ A read, completed session can show a linked pull request's outcome. Keep checks 
 
 | Status | Icon | Color | Label |
 | --- | --- | --- | --- |
-| Open pull request | ![Success pull-request icon in light and dark themes](status-icons/git-pull-request-success.svg) `git-pull-request` | ![Proposed success swatches in light and dark themes](status-icons/swatches-success.svg) Success · Green (`status.success`) | Open |
-| Failing checks or merge conflicts | ![Warning pull-request error icon in light and dark themes](status-icons/git-pull-request-error-warning.svg) `git-pull-request-error` | ![Proposed warning swatches in light and dark themes](status-icons/swatches-warning.svg) Warning · Yellow (`status.warning`) | Failing checks, or Merge conflicts |
-| Unresolved review comments | ![Success pull-request comment icon in light and dark themes](status-icons/git-pull-request-comment-success.svg) `git-pull-request-comment` | ![Proposed success swatches in light and dark themes](status-icons/swatches-success.svg) Success · Green (`status.success`) | Unresolved review comments |
-| Draft pull request | ![Muted draft pull-request icon in light and dark themes](status-icons/git-pull-request-draft-neutral.svg) `git-pull-request-draft` | ![Proposed neutral swatches in light and dark themes](status-icons/swatches-neutral.svg) Neutral · Muted (`status.neutral`) | Draft |
-| Merged pull request | ![Purple merged pull-request icon in light and dark themes](status-icons/git-pull-request-done-purple.svg) `git-pull-request-done`, or ![Purple merge icon in light and dark themes](status-icons/git-merge-purple.svg) `git-merge` | ![Purple swatches in light and dark themes](status-icons/swatches-purple.svg) Purple (`charts.purple`) | Merged |
-| Closed pull request | ![Error closed pull-request icon in light and dark themes](status-icons/git-pull-request-closed-error.svg) `git-pull-request-closed` | ![Proposed error swatches in light and dark themes](status-icons/swatches-error.svg) Error · Red (`status.error`) | Closed |
-| Checks pending | ![Warning compact pending dot in light and dark themes](status-icons/circle-filled-compact-warning.svg) `circle-filled-compact` | ![Proposed warning swatches in light and dark themes](status-icons/swatches-warning.svg) Warning · Yellow (`status.warning`) | Checks pending |
-| Checks passed | ![Success compact check icon in light and dark themes](status-icons/pass-filled-compact-success.svg) `pass-filled-compact` | ![Proposed success swatches in light and dark themes](status-icons/swatches-success.svg) Success · Green (`status.success`) | Checks passed |
-| Checks failed | ![Error compact check icon in light and dark themes](status-icons/error-compact-error.svg) `error-compact` | ![Proposed error swatches in light and dark themes](status-icons/swatches-error.svg) Error · Red (`status.error`) | Checks failed |
+| Open pull request | `git-pull-request` | Success · Green (`status.success`) | Open |
+| Failing checks or merge conflicts | `git-pull-request-error` | Warning · Yellow (`status.warning`) | Failing checks, or Merge conflicts |
+| Unresolved review comments | `git-pull-request-comment` | Success · Green (`status.success`) | Unresolved review comments |
+| Draft pull request | `git-pull-request-draft` | Neutral · Muted (`status.neutral`) | Draft |
+| Merged pull request | `git-pull-request-done`, or `git-merge` | Purple (`charts.purple`) | Merged |
+| Closed pull request | `git-pull-request-closed` | Error · Red (`status.error`) | Closed |
+| Checks pending | `circle-filled-compact` | Warning · Yellow (`status.warning`) | Checks pending |
+| Checks passed | `pass-filled-compact` | Success · Green (`status.success`) | Checks passed |
+| Checks failed | `error-compact` | Error · Red (`status.error`) | Checks failed |
 
 Prefer Checks pending when checks may be queued. The [pull-request hover](../../../../src/vs/workbench/contrib/github/browser/githubResourceHover.ts) uses Checks pending; the [rich reference](../../../../src/vs/workbench/contrib/github/browser/githubLinkPresentation.contribution.ts) currently uses Checks running.
 

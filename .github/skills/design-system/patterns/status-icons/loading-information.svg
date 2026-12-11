@@ -1,7 +1,0 @@
-<!-- Copyright (c) Microsoft Corporation. All rights reserved. -->
-<!-- Derived from VS Code Codicon loading; licensed under CC BY 4.0: https://creativecommons.org/licenses/by/4.0/ -->
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16" viewBox="0 0 32 16" role="img" aria-labelledby="title">
-<title id="title">loading icon in light and dark theme colors</title>
-<svg x="0" y="0" width="16" height="16" viewBox="0 0 16 16" color="#006AB1" fill="currentColor"><path xmlns="http://www.w3.org/2000/svg" d="M13.5 8.5C13.224 8.5 13 8.276 13 8C13 5.243 10.757 3 8 3C5.243 3 3 5.243 3 8C3 8.276 2.776 8.5 2.5 8.5C2.224 8.5 2 8.276 2 8C2 4.691 4.691 2 8 2C11.309 2 14 4.691 14 8C14 8.276 13.776 8.5 13.5 8.5Z" /></svg>
-<svg x="16" y="0" width="16" height="16" viewBox="0 0 16 16" color="#3794FF" fill="currentColor"><path xmlns="http://www.w3.org/2000/svg" d="M13.5 8.5C13.224 8.5 13 8.276 13 8C13 5.243 10.757 3 8 3C5.243 3 3 5.243 3 8C3 8.276 2.776 8.5 2.5 8.5C2.224 8.5 2 8.276 2 8C2 4.691 4.691 2 8 2C11.309 2 14 4.691 14 8C14 8.276 13.776 8.5 13.5 8.5Z" /></svg>
-</svg>
