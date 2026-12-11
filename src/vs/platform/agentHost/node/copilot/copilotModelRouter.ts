@@ -11,7 +11,7 @@ import type { AgentModelRouterDecisionInstruction, ModelRouterDecisionReason } f
 import { isPresentationOnlyToolCall } from '../../common/meta/agentToolCallMeta.js';
 import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import { modelContextSizes, modelContextSizeTokens, modelDefaultContextSize, modelRouterLabel, modelRouterNameFromModelId, resolveModelRouter, routeListsModel, type IModelRouter, type IResolvedModelRoute, type ModelRouterContextSize, type ModelRouterEffortLevel } from '../../common/modelRouter.js';
-import { describeModelRouterModel, describeModelRouterSituation, modelRouterSituationFor, type IModelRouterSituation } from '../../common/modelRouterSituation.js';
+import { describeModelRouterModel, describeModelRouterSituation, modelRouterPriceRank, modelRouterSituationFor, type IModelRouterSituation } from '../../common/modelRouterSituation.js';
 import { isReasoningEffortLevel, ReasoningEffortConfigKey, reasoningEffortLevels } from '../../common/reasoningEffort.js';
 import { ResponsePartKind, ToolCallStatus, type IModelRoutedInfo, type ModelSelection, type Turn } from '../../common/state/sessionState.js';
 import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
@@ -133,6 +133,11 @@ export const modelRouterSwitchPolicy = {
 	minCarriesOn: 0.5,
 	/** How sure the picker must be about the route for new work: the same bar as for a first message. */
 	minPickProbability: MIN_PICK_CONFIDENCE,
+	/**
+	 * How sure the picker must be about a route on a costlier model for a chat on a low-cost model to move up to
+	 * it with a message that carries on with its work. Such a chat started on a question that read as small.
+	 */
+	minMoveUpProbability: 0.8,
 } as const;
 
 /**
@@ -176,22 +181,30 @@ export function decideModelRouterEffort({ current, score, supported }: IModelRou
 }
 
 /** Whether a follow-up moves the chat, or the rule that kept it where it is. */
-export type ModelRouterSwitchDecision = 'switch' | 'returns' | 'carriesOn' | 'samePick' | 'lowScore';
+export type ModelRouterSwitchDecision = 'switch' | 'returns' | 'movesUp' | 'carriesOn' | 'samePick' | 'lowScore';
 
 export interface IModelRouterSwitchInput {
 	readonly currentModel: string;
 	readonly pick: IModelRouterPick;
+	/** The routes whose model costs more than the chat's, when the chat is on a low-cost model. None when the costs aren't known. */
+	readonly costlierRoutes?: ReadonlySet<string>;
 }
 
 /**
  * Decides whether a follow-up moves the chat. A message that carries on with an earlier turn runs on
  * that turn's route, which is where the chat is unless it left that work for a question on the side.
  * Any other message is new work, and goes to the route it fits as a first message does.
+ *
+ * A chat on a low-cost model is the exception: a message that carries on with its work and clearly fits
+ * a route on a costlier model moves up to that route. The work has outgrown the model it started on.
  */
-export function decideModelRouterSwitch({ currentModel, pick }: IModelRouterSwitchInput): ModelRouterSwitchDecision {
+export function decideModelRouterSwitch({ currentModel, pick, costlierRoutes }: IModelRouterSwitchInput): ModelRouterSwitchDecision {
 	const policy = modelRouterSwitchPolicy;
 	if (pick.carriesOn?.route && pick.carriesOn.probability >= policy.minCarriesOn) {
-		return pick.carriesOn.route === currentModel ? 'carriesOn' : 'returns';
+		if (pick.carriesOn.route !== currentModel) {
+			return 'returns';
+		}
+		return pick.model && costlierRoutes?.has(pick.model) && (pick.probabilities[pick.model] ?? pick.confidence) >= policy.minMoveUpProbability ? 'movesUp' : 'carriesOn';
 	}
 	if (!pick.model || pick.model === currentModel) {
 		return 'samePick';
@@ -375,13 +388,13 @@ export class CopilotModelRouter {
 			this._logService.warn(`[ModelRouter] ${request.chat}: follow-up pick failed; staying on ${current.model.id}`, error);
 			return { ...stay, ...decisionsOf(context, current, stay.routed, { request: pickRequest, error, reason: 'noAnswer' }) };
 		}
-		const outcome = decideModelRouterSwitch({ currentModel: routeKey(current), pick });
+		const outcome = decideModelRouterSwitch({ currentModel: routeKey(current), pick, costlierRoutes: costlierRoutesOf(routes, current) });
 		this._logService.info(`[ModelRouter] ${request.chat}: follow-up ${outcome}; current=${current.model.id} pick=${pick.model}${pick.carriesOn ? ` carriesOn=${pick.carriesOn.route ?? 'new work'} (${pick.carriesOn.probability})` : ''}${describeDecision(pick)}`);
 		const effort = router.effort === 'auto' && !current.effort
 			? decideModelRouterEffort({ current: currentEffort, score: pick.effortScore, supported: current.supportedEfforts })
 			: this._effortFor(context, current, undefined);
 		const target = routes.find(route => routeKey(route) === (outcome === 'returns' ? pick.carriesOn?.route : pick.model));
-		if ((outcome !== 'switch' && outcome !== 'returns') || !target) {
+		if ((outcome !== 'switch' && outcome !== 'returns' && outcome !== 'movesUp') || !target) {
 			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, reason: reasonToStay(outcome, pick) });
 		}
 		const fitted = fitConversation(context, current, target, conversationTokensOf(previousTurns));
@@ -389,7 +402,7 @@ export class CopilotModelRouter {
 			this._logService.info(`[ModelRouter] ${request.chat}: follow-up stays on ${current.model.id}; the chat is too long for ${target.model.id}`);
 			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, reason: 'chatTooLong' });
 		}
-		return decision(context, fitted, { switchedFrom: current.model.id, ...preferenceOf(fitted) }, [], this._effortFor(context, fitted, pick.effortScore), { request: pickRequest, pick, reason: outcome === 'returns' ? 'wentBack' : 'newWork' });
+		return decision(context, fitted, { switchedFrom: current.model.id, ...preferenceOf(fitted) }, [], this._effortFor(context, fitted, pick.effortScore), { request: pickRequest, pick, reason: outcome === 'returns' ? 'wentBack' : outcome === 'movesUp' ? 'movedUp' : 'newWork' });
 	}
 }
 
@@ -405,8 +418,20 @@ function reasonToStay(outcome: ModelRouterSwitchDecision, pick: IModelRouterPick
 			// The route the chat is on scored highest, which is not to say the message fits it.
 			return (pick.probabilities[pick.model] ?? pick.confidence) < modelRouterSwitchPolicy.minPickProbability ? 'noClearFit' : 'sameRouteWon';
 		case 'switch':
+		case 'movesUp':
 		case 'returns': return 'routeUnavailable';
 	}
+}
+
+/**
+ * The routes a chat on `current` can move up to: those whose model is in a higher price category, when
+ * `current` runs on a low-cost model. A model whose price category the host does not report is neither.
+ */
+function costlierRoutesOf(routes: readonly IResolvedModelRoute[], current: IResolvedModelRoute): ReadonlySet<string> {
+	if (modelRouterPriceRank(current.model) !== 0) {
+		return new Set();
+	}
+	return new Set(routes.filter(route => (modelRouterPriceRank(route.model) ?? 0) > 0).map(routeKey));
 }
 
 /** A message with only an attachment still has something a route can go by. */
