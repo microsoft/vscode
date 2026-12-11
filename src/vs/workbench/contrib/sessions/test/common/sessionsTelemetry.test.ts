@@ -8,7 +8,7 @@ import { constObservable } from '../../../../../base/common/observable.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { classifySessionWorkspaceTopology, getNonArchivedSessionListCount, getSessionsTelemetryProviderId, hashSessionIdForTelemetry, logSessionArtifactOpen, logSessionsListCompactViewState } from '../../common/sessionsTelemetry.js';
+import { classifySessionWorkspaceTopology, getNonArchivedSessionListCount, getSessionsTelemetryProviderId, getSessionsTelemetryAgentId, getSessionsTelemetryModelId, hashSessionIdForTelemetry, logSessionArtifactOpen, logSessionsListCompactViewState } from '../../common/sessionsTelemetry.js';
 import { ISession, SessionArtifactKind } from '../../../../services/sessions/common/session.js';
 
 suite('sessionsTelemetry helpers', () => {
@@ -30,6 +30,16 @@ suite('sessionsTelemetry helpers', () => {
 			nonGitFolderCount: 0,
 			isMultiRoot: false,
 		});
+	});
+
+	test('agent and model IDs of a configured ACP agent are not reported', () => {
+		assert.deepStrictEqual([
+			getSessionsTelemetryAgentId('agent-host-acp-CANARY'),
+			getSessionsTelemetryAgentId('remote-host.example-1234-acp-CANARY'),
+			getSessionsTelemetryAgentId('agent-host-claude'),
+			getSessionsTelemetryModelId('agent-host-acp-CANARY', 'CANARY-model'),
+			getSessionsTelemetryModelId('agent-host-claude', 'claude-opus-5'),
+		], ['agent-host-acp', 'acp', 'agent-host-claude', undefined, 'claude-opus-5']);
 	});
 
 	test('provider IDs are bounded for telemetry', () => {

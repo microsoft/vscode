@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { findRemoteAgentHostSessionTypeAuthority, isCopilotAgentHostProvider, isCopilotAgentHostSessionType, isRemoteAgentHostSessionType, parseAgentHostHarness, parseRemoteAgentHostHarness, parseRemoteAgentHostSessionTypeAuthority, remoteAgentHostSessionTypeAuthorityPrefix, remoteAgentHostSessionTypeId } from '../../common/agentHostSessionType.js';
+import { findRemoteAgentHostSessionTypeAuthority, getAgentHostHarnessForTelemetry, getAgentHostSessionTypeForTelemetry, isAcpAgentHostSessionType, isCopilotAgentHostProvider, isCopilotAgentHostSessionType, isRemoteAgentHostSessionType, parseAgentHostHarness, parseRemoteAgentHostHarness, parseRemoteAgentHostSessionTypeAuthority, remoteAgentHostSessionTypeAuthorityPrefix, remoteAgentHostSessionTypeId } from '../../common/agentHostSessionType.js';
 
 suite('agentHostSessionType', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -107,5 +107,18 @@ suite('agentHostSessionType', () => {
 			undefined,
 			undefined,
 		]);
+	});
+
+	test('reports configured ACP agents as their family and leaves other session types untouched', () => {
+		const types = ['agent-host-acp-CANARY', 'remote-host.example-1234-acp-CANARY', 'agent-host-copilotcli', 'remote-host.example-1234-claude', 'copilot-cloud'];
+		assert.deepStrictEqual({
+			isAcp: types.map(isAcpAgentHostSessionType),
+			harness: types.map(getAgentHostHarnessForTelemetry),
+			sessionType: types.map(getAgentHostSessionTypeForTelemetry),
+		}, {
+			isAcp: [true, true, false, false, false],
+			harness: ['acp', 'acp', 'copilotcli', 'claude', undefined],
+			sessionType: ['agent-host-acp', 'remote-host.example-1234-acp-CANARY', 'agent-host-copilotcli', 'remote-host.example-1234-claude', 'copilot-cloud'],
+		});
 	});
 });

@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { getAddModelsUnavailableReason } from '../../common/chatSessionsService.js';
+import { getAddModelsUnavailableReason, getAgentHostProviderForTelemetry, type IChatSessionsService } from '../../common/chatSessionsService.js';
 
 suite('getAddModelsUnavailableReason', () => {
 
@@ -47,5 +47,17 @@ suite('getAddModelsUnavailableReason', () => {
 			// Connects through a relay, which is never given keys.
 			cloudSandboxTask: true,
 		});
+	});
+});
+
+suite('getAgentHostProviderForTelemetry', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('reports a configured ACP agent as its family and keeps built-in providers', () => {
+		const service = { getChatSessionContribution: (type: string) => type === 'unregistered' ? undefined : { agentHostProviderId: type.replace('agent-host-', '') } } as unknown as IChatSessionsService;
+		assert.deepStrictEqual(
+			['agent-host-acp-CANARY', 'agent-host-copilotcli', 'agent-host-claude'].map(type => getAgentHostProviderForTelemetry(type, service)),
+			['acp', 'copilotcli', 'claude'],
+		);
 	});
 });

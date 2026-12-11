@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { type AgentProvider } from './agent.js';
+import { ACP_AGENT_PROVIDER_PREFIX, type AgentProvider } from './agent.js';
+import { ACP_TELEMETRY_PROVIDER, toAgentHostTelemetryProvider } from './agentHostTelemetryProvider.js';
 
 const LOCAL_AGENT_HOST_SESSION_TYPE_PREFIX = 'agent-host-';
 export const REMOTE_AGENT_HOST_SESSION_TYPE_PREFIX = 'remote-';
@@ -134,4 +135,32 @@ export function parseRemoteAgentHostSessionTypeAuthority(sessionType: string, ag
 
 	const authority = sessionType.slice(REMOTE_AGENT_HOST_SESSION_TYPE_PREFIX.length, sessionType.length - providerSuffix.length);
 	return authority || undefined;
+}
+
+/**
+ * Whether the session type serves a user-configured ACP agent. A remote session type ends in the user-typed
+ * agent id, whose last `-` segment is all {@link parseRemoteAgentHostHarness} returns, so the `acp-` marker is
+ * looked for in the whole type.
+ */
+export function isAcpAgentHostSessionType(sessionType: string): boolean {
+	if (isRemoteAgentHostSessionType(sessionType)) {
+		return sessionType.includes(`-${ACP_AGENT_PROVIDER_PREFIX}`);
+	}
+	return !!parseAgentHostHarness(sessionType)?.startsWith(ACP_AGENT_PROVIDER_PREFIX);
+}
+
+/** The harness to report on telemetry for a local or remote session type: `acp` for every configured ACP agent. */
+export function getAgentHostHarnessForTelemetry(sessionType: string): string | undefined {
+	if (isAcpAgentHostSessionType(sessionType)) {
+		return ACP_TELEMETRY_PROVIDER;
+	}
+	const harness = parseAgentHostHarness(sessionType);
+	return harness === undefined ? undefined : toAgentHostTelemetryProvider(harness);
+}
+
+/** The session type to report on telemetry: a local configured-ACP type loses the user-typed agent id. */
+export function getAgentHostSessionTypeForTelemetry(sessionType: string): string {
+	return !isRemoteAgentHostSessionType(sessionType) && isAcpAgentHostSessionType(sessionType)
+		? `${LOCAL_AGENT_HOST_SESSION_TYPE_PREFIX}${ACP_TELEMETRY_PROVIDER}`
+		: sessionType;
 }

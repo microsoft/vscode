@@ -17,7 +17,7 @@ import { ChatAgentLocation, ChatModeKind, ChatPermissionLevel } from '../constan
 import { COPILOT_VENDOR_ID, ILanguageModelsService } from '../languageModels.js';
 import { chatSessionResourceToId, getChatSessionType, isUntitledChatSession } from '../model/chatUri.js';
 import { getAgentHostProviderForTelemetry, IChatSessionsService, isAgentHostSessionResource } from '../chatSessionsService.js';
-import { isCopilotAgentHostProvider, isRemoteAgentHostSessionType, parseRemoteAgentHostHarness } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { getAgentHostHarnessForTelemetry, getAgentHostSessionTypeForTelemetry, isAcpAgentHostSessionType, isCopilotAgentHostProvider, isRemoteAgentHostSessionType } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { isByokModel } from '../chatSelectedModel.js';
 
@@ -475,6 +475,10 @@ export class ChatRequestTelemetry {
 	}
 
 	private resolveModelId(userSelectedModelId: string | undefined): string | undefined {
+		if (isAcpAgentHostSessionType(getChatSessionType(this.opts.sessionResource))) {
+			// A configured peer supplies its own model ids, which can name a private deployment.
+			return undefined;
+		}
 		return normalizeModelRouterTelemetryId(userSelectedModelId && this.languageModelsService.lookupLanguageModel(userSelectedModelId)?.id);
 	}
 }
@@ -518,16 +522,18 @@ export function getChatSessionTelemetryContext(sessionResource: URI): IChatSessi
 
 function getChatSessionIdForTelemetry(sessionResource: URI): string {
 	const sessionType = getChatSessionType(sessionResource);
-	return isRemoteAgentHostSessionType(sessionType)
-		? sessionResource.path.slice(1) + (sessionResource.fragment ? `#${sessionResource.fragment}` : '')
-		: chatSessionResourceToId(sessionResource);
+	if (isRemoteAgentHostSessionType(sessionType)) {
+		return sessionResource.path.slice(1) + (sessionResource.fragment ? `#${sessionResource.fragment}` : '');
+	}
+	// The scheme of a configured ACP agent's session embeds the agent id the user typed.
+	return chatSessionResourceToId(isAcpAgentHostSessionType(sessionType) ? sessionResource.with({ scheme: getAgentHostSessionTypeForTelemetry(sessionType) }) : sessionResource);
 }
 
 function getChatSessionTypeForTelemetry(sessionResource: URI): string {
 	const sessionType = getChatSessionType(sessionResource);
 	// Collapse the high-cardinality, host-specific authority into a single
 	// value (the authority is PII); the harness is reported separately.
-	return isRemoteAgentHostSessionType(sessionType) ? 'remote-agent-host' : sessionType;
+	return isRemoteAgentHostSessionType(sessionType) ? 'remote-agent-host' : getAgentHostSessionTypeForTelemetry(sessionType);
 }
 
 function getIsAgentHostSessionForTelemetry(sessionResource: URI): boolean {
@@ -540,5 +546,6 @@ function getIsAgentHostSessionForTelemetry(sessionResource: URI): boolean {
  * telemetry gap #2 in #8209. Undefined for non-remote sessions.
  */
 function getHarnessForTelemetry(sessionResource: URI): string | undefined {
-	return parseRemoteAgentHostHarness(getChatSessionType(sessionResource));
+	const sessionType = getChatSessionType(sessionResource);
+	return isRemoteAgentHostSessionType(sessionType) ? getAgentHostHarnessForTelemetry(sessionType) : undefined;
 }
