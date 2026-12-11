@@ -7,9 +7,48 @@ import { $, addDisposableListener, addStandardDisposableListener, EventType, isA
 import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, IObservable, observableValue } from '../../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
+import { findSearchWords, SessionsListSearchQuery } from '../../../../workbench/contrib/sessions/browser/views/sessionsListSearch.js';
 import { SessionSearchModel } from '../../../../workbench/contrib/sessions/common/sessionSearch.js';
+import type { ISessionSearchResult, ISessionsProvider, ISessionsProviderSearch } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+
+/**
+ * Searches the titles of a provider's sessions in the window, for a provider whose host cannot search them, so that
+ * the dropdown still finds its sessions by title when other hosts search their messages too.
+ */
+class SessionTitleSearch extends Disposable implements ISessionsProviderSearch {
+
+	private readonly _query = observableValue(this, SessionsListSearchQuery.empty);
+	readonly complete = constObservable(true);
+	readonly results: IObservable<readonly ISessionSearchResult[]>;
+
+	constructor(provider: ISessionsProvider) {
+		super();
+		const sessionsChanged = observableSignalFromEvent(this, provider.onDidChangeSessions);
+		this.results = derived(reader => {
+			const { words } = this._query.read(reader);
+			sessionsChanged.read(reader);
+			const results: ISessionSearchResult[] = [];
+			for (const session of words.length ? provider.getSessions() : []) {
+				const title = session.title.read(reader);
+				if (words.every(word => findSearchWords([word], title).length > 0)) {
+					results.push({ session, score: 0, match: title, highlights: findSearchWords(words, title), matchInTitle: true });
+				}
+			}
+			return results;
+		});
+	}
+
+	setQuery(text: string): void {
+		this._query.set(new SessionsListSearchQuery(text), undefined);
+	}
+}
+
+/** One search for each provider: its host's search, or a search of its session titles when its host cannot search. */
+export function createCommandCenterSessionSearches(providers: readonly ISessionsProvider[]): ISessionsProviderSearch[] {
+	return providers.map(provider => provider.createSessionSearch?.() ?? new SessionTitleSearch(provider));
+}
 
 export interface ICommandCenterSessionSearchOptions {
 	/** Moves focus from the search input to the sessions shown below it. */

@@ -256,6 +256,8 @@ export interface ISessionsListFindControllerDelegate {
 	didFilter(): void;
 	/** What the search shows. */
 	getResults(): ISessionsListSearchResults;
+	/** Whether every search of the pattern has finished, so that its results, and an empty result, are final. */
+	isSettled(): boolean;
 	/** Updates the inline empty state and returns whether it replaces the input warning. */
 	renderInlineMessage(message: string): boolean;
 }
@@ -349,10 +351,12 @@ export class SessionsListFindController<T> extends AbstractFindController<T, Fuz
 
 	private renderResults(announce: boolean): ISessionsListSearchResults | undefined {
 		const results = this.delegate.isSearching() ? this.delegate.getResults() : undefined;
-		const message = results?.count === 0 ? localize('sessionsList.noResults', "No sessions found") : '';
+		// Searches still running can find sessions, so neither an empty result nor a count is final until they finish.
+		const settled = this.delegate.isSettled();
+		const message = results?.count === 0 && settled ? localize('sessionsList.noResults', "No sessions found") : '';
 		const inline = this.delegate.renderInlineMessage(message);
 		this.renderMessage(!inline && !!message, message);
-		if (announce && results && results.count > 0) {
+		if (announce && settled && results && results.count > 0) {
 			status(results.count === 1
 				? localize('sessionsList.oneResult', "1 session found")
 				: localize('sessionsList.results', "{0} sessions found", results.count));

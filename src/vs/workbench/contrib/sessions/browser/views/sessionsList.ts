@@ -1778,6 +1778,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			// Showing no chats of a session that has some makes its row stand for the whole session.
 			didFilter: () => this.syncCollapsedSessionIds(),
 			getResults: () => this.getSearchResults(),
+			isSettled: () => !this.hostSearchModel || this.hostSearchModel.complete.get(),
 			renderInlineMessage: message => {
 				const inline = isPhone();
 				const text = inline ? message : '';

@@ -25,9 +25,8 @@ import { SessionItemStatusContext } from '../../../../workbench/contrib/sessions
 import { AgentSessionApprovalModel } from '../../../../workbench/contrib/chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionSearchResult, ISessionsProviderSearch } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
-import { isDefined } from '../../../../base/common/types.js';
 import { SessionSearchModel } from '../../../../workbench/contrib/sessions/common/sessionSearch.js';
-import { CommandCenterSessionSearch, isTypeToSearchKey } from './sessionsCommandCenterSearch.js';
+import { CommandCenterSessionSearch, createCommandCenterSessionSearches, isTypeToSearchKey } from './sessionsCommandCenterSearch.js';
 
 export interface ICommandCenterSessionsHeaderActionContext {
 	readonly showAllSessions: () => void;
@@ -282,7 +281,7 @@ export class SessionsCommandCenterList extends CommandCenterSessionsList {
 	) {
 		super(container, {
 			title: localize('sessions', "Sessions"),
-			searches: sessionsProvidersService.getProviders().map(provider => provider.createSessionSearch?.()).filter(isDefined),
+			searches: createCommandCenterSessionSearches(sessionsProvidersService.getProviders()),
 			headerMenuId: Menus.CommandCenterSessionsHeader,
 			headerActionContext: {
 				showAllSessions: options.onShowAllSessions,

@@ -12609,27 +12609,35 @@ suite('Sessions - SessionsList', () => {
 
 		test('shows a session that only a host search matched, with the matched message as its hint', async () => {
 			const results = observableValue<readonly ISessionSearchResult[]>('results', []);
+			const complete = observableValue('complete', false);
 			const queries: string[] = [];
 			const sessions = [createSession('Fix the build'), createSession('Write the docs')];
-			const { rows, search, closeSearch } = renderSearch(sessions, instantiationService => {
+			const { rows, search, closeSearch, findWidgetContainer } = renderSearch(sessions, instantiationService => {
 				instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
 					override readonly onDidChangeProviders = Event.None;
 					override getProviders(): ISessionsProvider[] {
 						return [upcastPartial<ISessionsProvider>({
-							createSessionSearch: () => ({ results, complete: constObservable(true), setQuery: text => queries.push(text), dispose: () => queries.push('disposed') }),
+							createSessionSearch: () => ({ results, complete, setQuery: text => queries.push(text), dispose: () => queries.push('disposed') }),
 						})];
 					}
 					override getProvider() { return undefined; }
 				});
 			});
+			const showsNoResults = () => !!findWidgetContainer.querySelector('.monaco-inputbox.warning');
 			const local = search('flaky');
 			await timeout(150);
+			// Until the host's search finishes, an empty result is not final.
+			const whileSearching = showsNoResults();
+			complete.set(true, undefined);
+			const settled = showsNoResults();
 			results.set([{ session: sessions[1], score: 1, match: 'the flaky test fails', highlights: [{ start: 4, end: 9 }], matchInTitle: false }], undefined);
 			const host = rows();
 			await closeSearch();
 
-			assert.deepStrictEqual({ local, host, queries }, {
+			assert.deepStrictEqual({ local, whileSearching, settled, host, queries }, {
 				local: [],
+				whileSearching: false,
+				settled: true,
 				host: ['Recent', '  Write the docs [the «flaky» test fails]'],
 				queries: ['flaky', 'disposed'],
 			});
