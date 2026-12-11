@@ -13693,6 +13693,43 @@ suite('CopilotAgentSession', () => {
 
 			assert.deepStrictEqual(getTurnOutline(signals), ['error']);
 		});
+
+		test('fails a turn that ends without an answer after a static-context block', async () => {
+			// Recorded from a Fusion Keep Going run: the blocked phase was committed empty with no `session.error`.
+			const blocked: SessionEventPayload<'session.warning'>['data'] = {
+				warningType: 'compaction_static_context_blocked',
+				message: 'Static system messages and tool definitions exceed the model\'s usable context budget. Reduce static context or switch to a larger-context model.',
+			};
+			const run = async (options: { readonly answer?: string; readonly taskComplete?: boolean; readonly agentId?: string }) => {
+				const { session, mockSession, signals } = await createAgentSession(disposables);
+				await session.send('hello', undefined, 'turn-1');
+				mockSession.fire('user.message', { content: 'hello', messageId: 'message-1', turnId: '0' } as SessionEventPayload<'user.message'>['data']);
+				mockSession.fire('session.warning', blocked, options.agentId ? { agentId: options.agentId } : undefined);
+				if (options.answer) {
+					mockSession.fire('assistant.message', { messageId: 'reply', content: options.answer } as SessionEventPayload<'assistant.message'>['data']);
+				}
+				if (options.taskComplete) {
+					mockSession.fire('tool.execution_start', { toolCallId: 'tc-task-complete', toolName: 'task_complete', arguments: { summary: 'Done.' } } as SessionEventPayload<'tool.execution_start'>['data']);
+					mockSession.fire('tool.execution_complete', { toolCallId: 'tc-task-complete', success: true, result: { content: 'Done.' } } as SessionEventPayload<'tool.execution_complete'>['data']);
+					mockSession.fire('session.task_complete', { summary: 'Done.', success: true, outcome: 'completed' });
+				}
+				mockSession.fire('session.idle', {} as SessionEventPayload<'session.idle'>['data']);
+				await timeout(0);
+				return getTurnOutline(signals);
+			};
+
+			assert.deepStrictEqual({
+				unanswered: await run({}),
+				recovered: await run({ answer: 'ok' }),
+				recoveredByTaskComplete: await run({ taskComplete: true }),
+				subagentOnly: await run({ agentId: 'agent-1' }),
+			}, {
+				unanswered: ['error'],
+				recovered: ['markdown turn-1', 'complete turn-1'],
+				recoveredByTaskComplete: ['markdown turn-1', 'complete turn-1'],
+				subagentOnly: ['complete turn-1'],
+			});
+		});
 	});
 
 	for (const restored of [false, true]) {

@@ -1143,7 +1143,7 @@ Every tool definition the model can see is input tokens on every request of ever
 
 "It is handy", "it is read-only", "it is small", "the model will not find it otherwise" and "the previous tool in this group was eager" are not reasons. A quality-of-life tool is exactly the kind that should load on demand. If the model does not find a deferred tool, fix its description so tool search ranks it, not its deferral.
 
-Tool search requires the client to forward its `toolSearch` tool, which users turn off with the Search Tools toggle in Chat Customizations. It is not gated on the session's model: the runtime decides per request for the serving model, and subagents inherit the session's setting. On every other session **everything is eager**, so an eager-by-default tool is an eager tool everywhere. Do not reason as if deferral were the common case.
+Tool search requires the client to forward its `toolSearch` tool, which users turn off with the Search Tools toggle in Chat Customizations. It is not gated on the session's model: the runtime decides per request for the serving model, and subagents inherit the session's setting. A session whose client forwards tools without `toolSearch` loads **everything eagerly**, and a launch with no client tools leaves search to the runtime's default, so an eager-by-default tool is an eager tool almost everywhere. Do not reason as if deferral were the common case.
 
 ### Where each kind of tool is controlled
 
