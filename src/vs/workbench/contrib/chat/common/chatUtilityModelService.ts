@@ -104,7 +104,8 @@ export class ChatUtilityModelService extends Disposable implements IChatUtilityM
 	 * leaves those settings to it.
 	 */
 	private _getAgentHostSmallModel(): IAgentHostUtilityModel | undefined {
-		if (!this._agentHostService.createModelResponse
+		// While the host restarts or reconnects, its last catalog is still there, but a model response would fail.
+		if (!this._agentHostService.createModelResponse || this._agentHostService.connectionAvailable?.get() === false
 			|| this._configurationService.getValue<string>(ChatConfiguration.UtilitySmallModel)
 			|| (this._configurationService.getValue<string>(ChatConfiguration.BYOKUtilityModelDefault) ?? BYOKUtilityModelDefault.Copilot) !== BYOKUtilityModelDefault.Copilot) {
 			return undefined;

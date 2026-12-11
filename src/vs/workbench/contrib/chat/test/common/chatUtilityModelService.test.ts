@@ -6,6 +6,7 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { constObservable } from '../../../../../base/common/observable.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { mock } from '../../../../../base/test/common/mock.js';
@@ -183,8 +184,9 @@ suite('ChatUtilityModelService', () => {
 	function createHost(models: SessionModelInfo[], respond: (params: IAgentModelResponseParams) => ModelResponseState = () => ({
 		parts: [{ kind: ResponsePartKind.Markdown, id: 'p1', content: 'Host ' }, { kind: ResponsePartKind.Markdown, id: 'p2', content: 'answer' }],
 		lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.EndTurn },
-	}), utilityModel: unknown = { id: 'small-utility' }): IAgentHostService {
+	}), utilityModel: unknown = { id: 'small-utility' }, connectionAvailable?: boolean): IAgentHostService {
 		return new class extends mock<IAgentHostService>() {
+			override readonly connectionAvailable = connectionAvailable === undefined ? undefined : constObservable(connectionAvailable);
 			override readonly rootState = new class extends mock<IAgentSubscription<RootState>>() {
 				override readonly value: RootState = {
 					agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models, ...(utilityModel !== null ? { _meta: { [AGENT_UTILITY_MODEL_META_KEY]: utilityModel } } : {}) }],
@@ -221,6 +223,9 @@ suite('ChatUtilityModelService', () => {
 			byokCopilot: await select({ [ChatConfiguration.BYOKUtilityModelDefault]: BYOKUtilityModelDefault.Copilot }),
 			// A connection that can't run model responses, such as no agent host at all.
 			noAgentHost: await createService(new TestConfigurationService()).selectSmallModel(),
+			// A host that's restarting still has its last catalog, but can't run the request.
+			hostUnavailable: await createService(new TestConfigurationService(), createHost([recommended], undefined, { id: 'small-utility' }, false)).selectSmallModel(),
+			hostAvailable: await createService(new TestConfigurationService(), createHost([recommended], undefined, { id: 'small-utility' }, true)).selectSmallModel(),
 		};
 		localModels = [];
 		const withoutCopilot = {
@@ -241,6 +246,8 @@ suite('ChatUtilityModelService', () => {
 				byokNone: 'copilot/utility-small',
 				byokCopilot: { provider: 'copilotcli', id: 'small-utility' },
 				noAgentHost: 'copilot/utility-small',
+				hostUnavailable: 'copilot/utility-small',
+				hostAvailable: { provider: 'copilotcli', id: 'small-utility' },
 			},
 			// The host serves windows where Copilot's utility model isn't available.
 			withoutCopilot: { recommended: { provider: 'copilotcli', id: 'small-utility' }, unmarked: undefined },

@@ -213,6 +213,13 @@ export class CopilotModelResponseStream {
 			this._live ||= this._armed;
 			return;
 		}
+		// The run's error can come before its turn starts, as a rate limit does.
+		if (event.type === 'session.error') {
+			if (this._armed) {
+				this._error = event.data;
+			}
+			return;
+		}
 		if (!this._live) {
 			return;
 		}
@@ -254,10 +261,12 @@ export class CopilotModelResponseStream {
 			case 'assistant.usage':
 				this._usage = event.data;
 				break;
-			case 'session.error':
-				this._error = event.data;
-				break;
 		}
+	}
+
+	/** The run's failure, when the runtime reported one after the conversation was imported. */
+	get failure(): AgentModelResponseError | undefined {
+		return this._error && new AgentModelResponseError(this._error.message, toErrorType(this._error));
 	}
 
 	/**
@@ -278,8 +287,9 @@ export class CopilotModelResponseStream {
 		if (this._toolCalls.length) {
 			return { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.ToolCalls, ...(usage ? { usage } : {}) };
 		}
-		if (this._error) {
-			throw new AgentModelResponseError(this._error.message, toErrorType(this._error));
+		const failure = this.failure;
+		if (failure) {
+			throw failure;
 		}
 		return { status: ModelResponseLifecycleStatus.Completed, reason: toStopReason(this._usage?.finishReason), ...(usage ? { usage } : {}) };
 	}

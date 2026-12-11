@@ -5,6 +5,7 @@
 
 import { CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { getErrorMessage, onUnexpectedError } from '../../../base/common/errors.js';
+import { Iterable } from '../../../base/common/iterator.js';
 import { Disposable, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { isObject } from '../../../base/common/types.js';
 import { AgentModelResponseError, type AgentModelResponseOutputAction, type IAgentModelInfo } from '../common/agent.js';
@@ -27,8 +28,14 @@ const MODEL_RESPONSE_SUBSCRIBE_TIMEOUT_MS = 30_000;
 /** Longest a model response runs before it fails with `timeout`. */
 const MODEL_RESPONSE_RUN_TIMEOUT_MS = 5 * 60_000;
 
-/** Running and retained model responses per connection; more fail with `rateLimited`. */
-const MAX_MODEL_RESPONSES_PER_CONNECTION = 16;
+/** Running model responses per connection; more fail with `rateLimited`. */
+const MAX_RUNNING_MODEL_RESPONSES_PER_CONNECTION = 16;
+
+/**
+ * Model responses a connection holds, running or finished, until it unsubscribes. More are refused before anything is
+ * allocated, so a client that never unsubscribes can't make the host keep any more.
+ */
+const MAX_RETAINED_MODEL_RESPONSES_PER_CONNECTION = 64;
 
 const MODEL_RESPONSE_CHANNEL = new RegExp(`^${AHP_MODEL_RESPONSE_SCHEME}:[^\\s?#]+$`);
 
@@ -242,6 +249,11 @@ class ModelResponseChannel extends Disposable implements IAgentHostServedChannel
 		return { resource: this.channel, state: this._state, fromSeq: this._allocateSnapshotSequence() };
 	}
 
+	/** Whether the response hasn't finished: it's waiting for its subscription, or its call is running. */
+	get isRunning(): boolean {
+		return !isFinal(this._state.lifecycle);
+	}
+
 	/** Windowed delivery: sends the snapshot through the window, then starts the call. */
 	start(flowControl: ChannelFlowControl): void {
 		try {
@@ -359,8 +371,12 @@ export class AgentHostModelResponses {
 		if (this._responses.has(channel) || this._channels.has(channel)) {
 			throw new ProtocolError(AhpErrorCodes.AlreadyExists, `Channel already exists: ${channel}`);
 		}
-		const run = this._responses.size >= MAX_MODEL_RESPONSES_PER_CONNECTION
-			? new AgentModelResponseError('Too many model responses on this connection', 'rateLimited')
+		if (this._responses.size >= MAX_RETAINED_MODEL_RESPONSES_PER_CONNECTION) {
+			throw new ProtocolError(JsonRpcErrorCodes.InternalError, 'Too many model responses on this connection: unsubscribe from finished ones');
+		}
+		const running = Iterable.reduce(this._responses.values(), (count, response) => response.isRunning ? count + 1 : count, 0);
+		const run = running >= MAX_RUNNING_MODEL_RESPONSES_PER_CONNECTION
+			? new AgentModelResponseError('Too many running model responses on this connection', 'rateLimited')
 			: prepare();
 		const response: ModelResponseChannel = new ModelResponseChannel(channel, run, this._transport, this._scheduler, this._createEnvelope, this._allocateSnapshotSequence,
 			() => this._channels.remove(channel),

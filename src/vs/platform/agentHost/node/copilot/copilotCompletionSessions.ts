@@ -247,6 +247,10 @@ export class CopilotCompletionSessions extends Disposable {
 				send: async session => {
 					await session.rpc.history.importConversation({ events: conversation.events });
 					mark('imported');
+					// Cancellation while importing has already ended the run: send no model call after it.
+					if (token.isCancellationRequested) {
+						throw new CancellationError();
+					}
 					stream.arm();
 					// The runtime waits for the results of external tool calls: stop the turn once the model asked for them.
 					void stream.toolCallsRequested.then(() => session.abort()).catch(error => this._logService.trace(`[Copilot] Failed to stop a model response at its tool calls: ${error instanceof Error ? error.message : String(error)}`));
@@ -255,7 +259,8 @@ export class CopilotCompletionSessions extends Disposable {
 					} catch (error) {
 						// Aborting at the tool calls ends the turn as interrupted, which isn't a failure here.
 						if (!stream.hasToolCalls) {
-							throw error;
+							// The runtime's error event says what failed, such as a rate limit; the rejection doesn't.
+							throw stream.failure ?? error;
 						}
 					}
 				},

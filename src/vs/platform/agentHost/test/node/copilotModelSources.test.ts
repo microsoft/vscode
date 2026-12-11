@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import type { AssistantMessageEvent, CopilotClient, CreateSessionOptions, MessageOptions, SessionEvent, SessionEventHandler } from '@microsoft/copilot-sdk';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -146,6 +146,8 @@ suite('CopilotCompletionSessions', () => {
 		readonly mcpServers?: readonly string[];
 		/** Whether the client restarts while the session serves the prompt, which ends its runtime. */
 		readonly restartDuringRun?: boolean;
+		/** Holds `importConversation` open until it settles. */
+		readonly importing?: Promise<void>;
 	}
 
 	function setup(run: IRun) {
@@ -155,6 +157,7 @@ suite('CopilotCompletionSessions', () => {
 		const handlers = new Set<SessionEventHandler>();
 		const imported: unknown[] = [];
 		const sent = new DeferredPromise<void>();
+		const importStarted = new DeferredPromise<void>();
 		const aborted = new DeferredPromise<void>();
 		const session = {
 			on(handler: SessionEventHandler) {
@@ -194,6 +197,8 @@ suite('CopilotCompletionSessions', () => {
 				history: {
 					async importConversation(request: { events: readonly { type: string }[] }) {
 						calls.push(`import ${request.events.map(event => event.type).join(', ')}`);
+						importStarted.complete();
+						await run.importing;
 						imported.push(...request.events);
 						// The runtime may emit imported records too; they are not the model's output.
 						for (const event of request.events) {
@@ -257,7 +262,7 @@ suite('CopilotCompletionSessions', () => {
 		};
 		const completions = disposables.add(new CopilotCompletionSessions(async () => { await run.clientStarted; return restarted ? replacement : client; }, resolveModel, '/copilot-home', new NullLogService()));
 		const settled = Event.toPromise(completions.onDidSettle);
-		return { completions, calls, settled, sent: sent.p, config: () => config, imported };
+		return { completions, calls, settled, sent: sent.p, importStarted: importStarted.p, config: () => config, imported };
 	}
 
 	test('runs a completion in a session that can only call the model, hidden until it is deleted', async () => {
@@ -611,6 +616,34 @@ suite('CopilotCompletionSessions', () => {
 				outcome: 'Canceled',
 				calls: ['sendMessages 0 and wait', 'abort', 'disconnect', 'delete the session'],
 			});
+		});
+
+		test('cancellation while importing the conversation sends no model call', async () => {
+			const importing = new DeferredPromise<void>();
+			const { completions, calls, settled, importStarted } = setup({ importing: importing.p });
+			const cts = new CancellationTokenSource();
+			const response = completions.runModelResponse(undefined, request, () => { }, cts.token).then(() => 'completed', err => err.name);
+			await importStarted;
+			cts.cancel();
+			const outcome = await response;
+			importing.complete();
+			await settled;
+			await timeout(0);
+			cts.dispose();
+			assert.deepStrictEqual({ outcome, calls: calls.slice(2) }, {
+				outcome: 'Canceled',
+				calls: ['abort', 'disconnect', 'delete the session'],
+			});
+		});
+
+		test('a runtime error before the turn starts keeps its type, such as a rate limit', async () => {
+			const { completions, settled } = setup({
+				events: [{ type: 'session.error', data: { errorType: 'rate_limit', statusCode: 429, message: 'Too many requests' } }] as Partial<SessionEvent>[],
+				error: new Error('Request failed'),
+			});
+			const error = await completions.runModelResponse(undefined, request, () => { }, new CancellationTokenSource().token).then(() => undefined, err => err);
+			await settled;
+			assert.deepStrictEqual(error instanceof AgentModelResponseError ? { errorType: error.errorType, message: error.message } : error, { errorType: 'rateLimited', message: 'Too many requests' });
 		});
 
 		test('offers no tools with toolMode none, and rejects what the runtime can\'t run', async () => {

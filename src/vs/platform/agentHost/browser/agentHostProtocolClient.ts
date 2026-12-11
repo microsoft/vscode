@@ -4529,6 +4529,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			throw new Error('Agent host is not connected');
 		}
 		const channel = `${AHP_MODEL_RESPONSE_SCHEME}:/${generateUuid()}`;
+		// A model response never survives its transport, so both waits end when it does, without waiting for a reconnect.
+		const transport = this._transport;
 		// The host admits a subscribe that follows `x-createModelResponse` in order, so it's sent without waiting.
 		const created = this._sendRequest(CREATE_MODEL_RESPONSE_METHOD, { ...params, channel });
 		const reference = this._subscriptionManager.getSubscription(StateComponents.ModelResponse, URI.parse(channel), 'AgentHostProtocolClient.createModelResponse');
@@ -4555,8 +4557,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			});
 			// A refused call also fails its subscription; report the refusal.
 			completed.catch(() => { });
-			await raceCancellationError(created, token);
-			return await raceCancellationError(completed, token);
+			await raceCancellationError(this._raceClose(created, transport), token);
+			return await raceCancellationError(this._raceClose(completed, transport), token);
 		} finally {
 			store.dispose();
 			// Unsubscribing cancels a response that is still running, and releases a finished one.

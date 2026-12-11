@@ -73,6 +73,10 @@ class Wire extends Disposable implements IProtocolTransport {
 		this.peer._message.fire(parseProtocolMessage(JSON.stringify(message)));
 	}
 
+	close(): void {
+		this._close.fire();
+	}
+
 	/** The methods of the messages this end sent on model response channels. */
 	modelResponseMethods(): string[] {
 		return this.sent.flatMap(message => hasKey(message, { method: true }) && hasKey(message, { params: true })
@@ -143,12 +147,15 @@ suite('AHP model responses', function () {
 			store.add(new AgentHostManagedSettingsService()), store.add(new AgentHostClientConnectionService()), store.add(new MockDevContainerService()),
 			NullAgentHostOTelService, createTestChatOwnershipService(state), createTestAgentHostProxyResolver(), NullAgentHostClientForwardingService));
 		let wire: Wire | undefined;
+		let reachable = true;
 		const transport = () => {
 			const local = store.add(new Wire());
 			const remote = store.add(new Wire());
 			local.peer = remote;
 			remote.peer = local;
-			connections.fire(remote);
+			if (reachable) {
+				connections.fire(remote);
+			}
 			return local;
 		};
 		const createClient = () => store.add(new AgentHostProtocolClient('model-response-test', () => wire = transport(), {
@@ -175,7 +182,12 @@ suite('AHP model responses', function () {
 			await connection.request('initialize', { clientId, protocolVersions: ['1.0.0'] });
 			return connection;
 		};
-		return { client, createClient, runs, raw, started: started.p, get wire() { return wire!; } };
+		/** Drops the client's transport; its reconnects never reach the host. */
+		const disconnect = () => {
+			reachable = false;
+			wire!.close();
+		};
+		return { client, createClient, runs, raw, disconnect, started: started.p, get wire() { return wire!; } };
 	}
 
 	const streamed: AgentModelResponseOutputAction[] = [
@@ -276,6 +288,46 @@ suite('AHP model responses', function () {
 		const unconnected = h.createClient();
 		const outcome = await unconnected.createModelResponse({ provider: 'copilot', model: { id: 'small' }, messages }, new CancellationTokenSource().token).then(() => 'created', (error: Error) => error.message);
 		assert.deepStrictEqual({ outcome, runs: h.runs.length }, { outcome: 'Agent host is not connected', runs: 0 });
+	});
+
+	test('losing the transport fails a running response without waiting for a reconnect', async () => {
+		const release = new DeferredPromise<void>();
+		const h = await harness(streamed, release.p);
+		const response = h.client.createModelResponse({ provider: 'copilot', model: { id: 'small' }, messages }, new CancellationTokenSource().token).then(() => 'completed', (error: Error) => error.message);
+		await h.started;
+		h.disconnect();
+		const outcome = await response;
+		release.complete();
+		assert.strictEqual(outcome, 'Transport lost (reconnecting): model-response-test');
+	});
+
+	test('a connection over its running limit gets rateLimited, and over its retained limit is refused before anything is reserved', async () => {
+		const h = await harness();
+		const wire = await h.raw('busy-client');
+		const create = (name: string) => wire.request(CREATE_MODEL_RESPONSE_METHOD, { channel: `${AHP_MODEL_RESPONSE_SCHEME}:/${name}`, provider: 'copilot', model: { id: 'small' }, messages })
+			.then(() => 'created', (error: ProtocolError) => error.code);
+		// Unsubscribed responses wait to run, so they count as running.
+		for (let i = 0; i < 16; i++) {
+			await create(`waiting-${i}`);
+		}
+		const overRunning = `${AHP_MODEL_RESPONSE_SCHEME}:/over-running`;
+		await create('over-running');
+		await wire.request('subscribe', { channel: overRunning });
+		await timeout(0);
+		const lifecycle = wire.peer.sent.flatMap(message => hasKey(message, { method: true }) && message.method === 'action' && hasKey(message, { params: true }) && (message.params as { channel?: string }).channel === overRunning
+			? [(message.params as { action: { lifecycle?: unknown } }).action.lifecycle].filter(Boolean) : []);
+		for (let i = 17; i < 64; i++) {
+			await create(`retained-${i}`);
+		}
+		const overRetained = await create('over-retained');
+		wire.send({ jsonrpc: '2.0', method: 'unsubscribe', params: { channel: overRunning } });
+		const afterUnsubscribe = await create('after-unsubscribe');
+		assert.deepStrictEqual({ runs: h.runs.length, lifecycle, overRetained, afterUnsubscribe }, {
+			runs: 16,
+			lifecycle: [{ status: ModelResponseLifecycleStatus.Failed, error: { errorType: 'rateLimited', message: 'Too many running model responses on this connection' } }],
+			overRetained: JsonRpcErrorCodes.InternalError,
+			afterUnsubscribe: 'created',
+		});
 	});
 
 	test('refused calls reserve nothing', async () => {
