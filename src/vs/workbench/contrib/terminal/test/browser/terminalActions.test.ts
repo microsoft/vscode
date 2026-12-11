@@ -20,9 +20,11 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
+import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService, CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyValue, IContext } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { InstantiationService } from '../../../../../platform/instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
@@ -175,10 +177,39 @@ suite('terminalActions', () => {
 			for (const id of [TerminalCommandId.ChangeIconActiveTab, TerminalCommandId.ChangeColorActiveTab]) {
 				await instantiationService.invokeFunction(CommandsRegistry.getCommand(id)!.handler, context[0], context);
 			}
+			await instantiationService.invokeFunction(CommandsRegistry.getCommand(TerminalCommandId.EditTab)!.handler, context[0], context);
 			deepStrictEqual(calls, [
 				{ instances: [clicked], control: 'icon' }, { instances: [clicked], control: 'color' },
 				{ instances: [active, clicked], control: 'icon' }, { instances: [active, clicked], control: 'color' },
+				{ instances: [active, clicked], control: undefined },
 			]);
+		});
+
+		test('the command palette exposes only the matching appearance entry point', () => {
+			store.add(registerTerminalAppearanceActions());
+			const commandIds = new Set<string>([TerminalCommandId.ChangeColor, TerminalCommandId.ChangeIcon, TerminalCommandId.EditTab]);
+			const entries = MenuRegistry.getMenuItems(MenuId.CommandPalette)
+				.filter(isIMenuItem)
+				.filter(item => commandIds.has(item.command.id));
+			const visibleCommands = (enabled: boolean) => {
+				const context: IContext = {
+					getValue: <T extends ContextKeyValue = ContextKeyValue>(key: string): T | undefined => {
+						const value = key === `config.${AppearanceCustomizationSettings.ENABLED}` ? enabled : true;
+						return value as T;
+					}
+				};
+				return entries
+					.filter(item => item.when?.evaluate(context))
+					.map(item => item.command.id)
+					.sort();
+			};
+			deepStrictEqual({
+				disabled: visibleCommands(false),
+				enabled: visibleCommands(true),
+			}, {
+				disabled: [TerminalCommandId.ChangeColor, TerminalCommandId.ChangeIcon].sort(),
+				enabled: [TerminalCommandId.EditTab],
+			});
 		});
 
 		test('without the appearance items, the commands open the Change Icon... and Change Color... quick picks', async () => {

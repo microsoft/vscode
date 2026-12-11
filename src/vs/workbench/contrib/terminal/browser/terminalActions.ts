@@ -481,13 +481,30 @@ function getTerminalServices(accessor: ServicesAccessor): ITerminalServicesColle
 
 export function registerTerminalAppearanceActions(): IDisposable {
 	const store = new DisposableStore();
+	const enabledPrecondition = ContextKeyExpr.and(sharedWhenClause.terminalAvailable, AppearanceCustomizationEnabledContext);
+	const disabledPrecondition = ContextKeyExpr.and(sharedWhenClause.terminalAvailable, AppearanceCustomizationEnabledContext.negate());
+	store.add(registerTerminalAction({
+		id: TerminalCommandId.EditTab,
+		title: localize2('editTerminalTabCommand', "Edit Tab..."),
+		f1: false,
+		precondition: enabledPrecondition,
+		menu: { id: MenuId.CommandPalette, when: enabledPrecondition },
+		run: (c, accessor, args, args2) => {
+			const appearanceCustomization = accessor.get(ITerminalAppearanceCustomization);
+			if (appearanceCustomization.enabled) {
+				const instances = getSelectedViewInstances2(accessor, args2 ?? args) ?? getSelectedViewInstances(accessor) ?? (c.groupService.activeInstance ? [c.groupService.activeInstance] : []);
+				appearanceCustomization.show(instances);
+			}
+		}
+	}));
 	for (const [id, activeTabId, title, initialControl] of [
 		[TerminalCommandId.ChangeIcon, TerminalCommandId.ChangeIconActiveTab, terminalStrings.changeIcon, 'icon'],
 		[TerminalCommandId.ChangeColor, TerminalCommandId.ChangeColorActiveTab, terminalStrings.changeColor, 'color'],
 	] as const) {
 		store.add(registerTerminalAction({
-			id, title,
+			id, title, f1: false,
 			precondition: sharedWhenClause.terminalAvailable,
+			menu: { id: MenuId.CommandPalette, when: disabledPrecondition },
 			run: async (c, accessor, args, args2) => {
 				const instance = getResourceOrActiveInstance(c, args);
 				const appearanceCustomization = accessor.get(ITerminalAppearanceCustomization);
