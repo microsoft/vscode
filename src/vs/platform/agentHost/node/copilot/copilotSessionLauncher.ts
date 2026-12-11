@@ -1503,7 +1503,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				}
 			}
 			if (plan.kind === 'resume' && plan.accountContext) {
-				// TODO: Remove once the SDK takes the Microsoft account when opening a session: github/copilot-agent-runtime#40998. The runtime keeps the sign-in only with the open session, so a reopened one has none. Its history is kept if this fails.
+				// TODO: Remove once CreateSessionOptions can select the saved Microsoft account: github/copilot-agent-runtime#40998. The session is restored first, then explicitly selected. Its history is kept if this fails.
 				await this._signIn(raw, plan.client, plan.accountContext, runtime, modelId, resumeAutoTier);
 			}
 			// Avoid unpublished lazy-discovery events blocking native OTel: github/copilot-agent-runtime#27963.
@@ -1573,9 +1573,9 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 	}
 
 	/**
-	 * Signs a session in to its Microsoft account, then sets its Auto tier: the runtime checks a tier against the account's models, so the open call cannot carry it.
+	 * Selects the saved Microsoft account on a session, then sets its Auto tier: the runtime checks a tier against the account's models, so the open call cannot carry it.
 	 * An open session takes a tier only while its model is Auto, so a launch that names no model sets none; the tier arrives with the model.
-	 * TODO: Remove once the SDK takes the Microsoft account when opening a session: github/copilot-agent-runtime#40998.
+	 * TODO: Remove once CreateSessionOptions can select the saved Microsoft account: github/copilot-agent-runtime#40998.
 	 */
 	private async _signIn(session: CopilotSessionWrapper['session'], client: CopilotSessionLaunchPlan['client'], accountContext: NonNullable<CopilotSessionLaunchPlan['accountContext']>, runtime: ICopilotSessionRuntime, modelId: string | undefined, autoTier: string | null | undefined): Promise<void> {
 		await this._accountService.authenticateSession(session, client, accountContext, runtime.cancellationToken ?? CancellationToken.None);

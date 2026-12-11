@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotClient, CopilotClientOptions, CopilotSession, GitHubTelemetryNotification, PermissionMode, PermissionRequest, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, SpawnedStdioRuntimeConnection, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
+import type { Account, AccountAuthenticateBeginRequest, AccountAuthenticateStep, CopilotClient, CopilotClientOptions, CopilotSession, GitHubTelemetryNotification, PermissionMode, PermissionRequest, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, SpawnedStdioRuntimeConnection, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
 import type { ResolvedProxyInfo } from '@vscode/proxy-agent';
 import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -766,6 +766,7 @@ interface ITestCopilotModelInfo {
 interface ITestCopilotClient extends Pick<CopilotClient, 'start' | 'stop' | 'listSessions' | 'createSession' | 'resumeSession' | 'getSessionMetadata' | 'deleteSession'> {
 	readonly rpc: {
 		readonly user: { readonly settings: Pick<CopilotClient['rpc']['user']['settings'], 'get' | 'set'> };
+		readonly account: Pick<CopilotClient['rpc']['account'], 'authenticate' | 'list' | 'logout'>;
 		readonly agents: CopilotAgentDiscovery;
 		readonly instructions: CopilotInstructionDiscovery;
 		readonly skills: CopilotSkillDiscovery;
@@ -854,6 +855,11 @@ class TestCopilotClient implements ITestCopilotClient {
 	readonly extensionDisableRequests: Parameters<CopilotExtensionsDisable>[0][] = [];
 
 	readonly rpc: ITestCopilotClient['rpc'] = {
+		account: {
+			authenticate: new class extends mock<CopilotClient['rpc']['account']['authenticate']>() { },
+			list: async () => [],
+			logout: async () => { },
+		},
 		mcp: { config: { list: async () => this.mcpConfigListResult }, discover: async params => this.discoverMcp(params) },
 		hooks: { discover: async params => this.discoverHooks(params) },
 		managedSettings: {
@@ -7265,22 +7271,54 @@ suite('CopilotAgent', () => {
 
 	async function useMicrosoftAccount(options: { githubToken?: string; microsoft?: boolean; deferMicrosoft?: boolean; failDiscovery?: boolean; service?: 'github' | 'm365' } = {}) {
 		const client = new TestCopilotClient([], []);
+		const baseAccount: Account = {
+			accountId: 'runtime-base', host: 'https://login.microsoftonline.com/organizations',
+			login: 'entra-user', kind: 'entra', supportsInference: false,
+		};
+		const serviceAccount: Account = options.service === 'm365'
+			? { accountId: 'opaque-m365', host: 'https://m365.example', login: 'Microsoft name', kind: 'microsoft365Copilot', supportsInference: true, derivedFrom: baseAccount.accountId }
+			: { accountId: 'opaque-emu', host: 'https://github.com', login: 'emu-login', kind: 'entraEmu', supportsInference: true, derivedFrom: baseAccount.accountId };
+		const savedAccounts = new Map<string, Account>();
+		const requests = new Map<string, AccountAuthenticateBeginRequest>();
+		let nextFlowId = 0;
+		client.rpc.account.authenticate.begin = async (request: AccountAuthenticateBeginRequest) => {
+			const flowId = `flow-${++nextFlowId}`;
+			requests.set(flowId, request);
+			return { flowId };
+		};
+		client.rpc.account.authenticate.advance = async ({ flowId }) => {
+			const request = requests.get(flowId);
+			assert.ok(request);
+			let step: AccountAuthenticateStep;
+			if (request.kind === 'entra') {
+				step = { kind: 'completed', account: baseAccount };
+			} else if (options.failDiscovery && request.kind === 'entraEmu') {
+				step = { kind: 'failed', reason: 'github-verification-unavailable', message: 'Temporary verification failure' };
+			} else if (request.kind === (options.service === 'm365' ? 'microsoft365Copilot' : 'entraEmu')) {
+				step = { kind: 'completed', account: serviceAccount };
+			} else {
+				step = { kind: 'failed', reason: 'unavailable', message: 'Not available' };
+			}
+			if (step.kind === 'completed') {
+				savedAccounts.set(step.account.accountId, step.account);
+			}
+			return step;
+		};
+		client.rpc.account.list = async () => [...savedAccounts.values()];
+		client.rpc.account.logout = async ({ accountId }) => {
+			assert.ok(accountId);
+			savedAccounts.delete(accountId);
+		};
 		if (!options.failDiscovery) {
-			// The runtime's login completes with one service, so the account context reaches 'ready'.
-			const service = options.service === 'm365'
-				? { kind: 'microsoft365Copilot' as const, host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365' }
-				: { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' };
 			client.createSession = async () => upcastPartial<CopilotSession>({
 				sessionId: 'setup-session',
 				rpc: upcastPartial<CopilotSession['rpc']>({
-					accounts: upcastPartial<CopilotSession['rpc']['accounts']>({
-						login: upcastPartial<CopilotSession['rpc']['accounts']['login']>({
-							begin: async () => ({ flowId: 'opaque-flow', step: { kind: 'awaiting' } }),
-							advance: async () => ({ kind: 'completed', result: { status: 'completed', host: service.host, login: service.login } }),
-							cancel: async () => { },
-						}),
-						getActive: async () => ({ ...service, supportsInference: true, derivedFrom: 'runtime-base' }),
-						setActive: async () => { throw new Error('unexpected account switch'); },
+					account: upcastPartial<CopilotSession['rpc']['account']>({
+						getActive: async () => savedAccounts.get(serviceAccount.accountId) ?? null,
+						setActive: async ({ accountId }) => {
+							assert.strictEqual(accountId, serviceAccount.accountId);
+							savedAccounts.set(serviceAccount.accountId, serviceAccount);
+						},
 					}),
 				}),
 				disconnect: async () => { },
@@ -10692,7 +10730,7 @@ suite('CopilotAgent', () => {
 			assert.deepStrictEqual({
 				launchTokens: launches.map(launch => launch.config.github?.token),
 				entraCallbacks: options.filter(option => option.github?.token === 'sponsor').map(option => option.entra),
-			}, { launchTokens: [undefined, 'sponsor'], entraCallbacks: [undefined] });
+			}, { launchTokens: ['sponsor'], entraCallbacks: [undefined] });
 		});
 
 		test('discovers and caches models without a host token using only the caller credential', async () => {

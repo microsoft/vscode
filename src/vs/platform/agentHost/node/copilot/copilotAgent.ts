@@ -1576,6 +1576,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 */
 	private _ensureClientHealing: Promise<CopilotClient> | undefined;
 	private _clientStopping: Promise<void> | undefined;
+	private _entraRevocation: Promise<void> | undefined;
 	private _clientStartupAttemptCount = 0;
 	private _proxyRefresh: Promise<void> | undefined;
 	private _appliedProxyState: ICopilotClientProxyState = { kerberosSpn: undefined, certificates: [] };
@@ -1799,9 +1800,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (this._entraAuthentication) {
 			this._register(autorun(reader => this._onDidChangeAccountContext(this._accountService.state.read(reader))));
 			this._register(this._entraAuthentication.onDidRevoke(() => {
-				void this._requestClientRestart('Microsoft authentication cleared').catch(error => this._logService.error('[Copilot] Failed to restart runtime after Microsoft authentication was cleared', error));
-				void this._applyKeptGitHubCredentialWhenSettled()
-					.catch(error => this._logService.error('[Copilot] Failed to apply the GitHub credential kept during Microsoft authentication', error));
+				this._entraRevocation = this._accountService.reset(() => this._ensureClient())
+					.catch(error => this._logService.error('[Copilot] Failed to remove saved Microsoft accounts after authentication was cleared', error))
+					.then(() => this._applyKeptGitHubCredentialWhenSettled())
+					.catch(error => this._logService.error('[Copilot] Failed to apply the GitHub credential kept during Microsoft authentication', error))
+					.then(async () => {
+						await this._requestClientRestart('Microsoft authentication cleared');
+					})
+					.catch(error => this._logService.error('[Copilot] Failed to restart runtime after Microsoft authentication was cleared', error));
 			}));
 		}
 		this._register(new CopilotBuiltinAgentsStore(this._fileService));
@@ -4924,6 +4930,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const hasGitHubToReturnTo = !params.token && !!(this._githubCredentials.token || this._getKeptGitHubCredential());
 		if (await this._entraAuthentication?.authenticate(params, this.getProtectedResources().find(resource => resource.resource === params.resource), !hasGitHubToReturnTo)) {
 			if (!params.token) {
+				await this._entraRevocation;
 				await this._clientStopping;
 			}
 			return true;

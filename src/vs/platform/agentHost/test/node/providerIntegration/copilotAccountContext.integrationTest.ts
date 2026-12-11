@@ -8,7 +8,7 @@ import { once } from 'events';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { CopilotClient, CopilotRequestHandler, RuntimeConnection, type CopilotSession } from '@microsoft/copilot-sdk';
-import { timeout } from '../../../../../base/common/async.js';
+import { raceTimeout, timeout } from '../../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../../base/common/buffer.js';
 import { join } from '../../../../../base/common/path.js';
 import { isLinux } from '../../../../../base/common/platform.js';
@@ -20,7 +20,7 @@ import { InstantiationService } from '../../../../instantiation/common/instantia
 import { ServiceCollection } from '../../../../instantiation/common/serviceCollection.js';
 import { ILogService, NullLogService } from '../../../../log/common/log.js';
 import type { AuthenticateParams, IAgent } from '../../../common/agent.js';
-import { copilotEntraDiscoveryResource, copilotEntraM365Audience, copilotEntraResources } from '../../../common/copilotEntraAuthentication.js';
+import { copilotEntraDiscoveryResource, copilotEntraEmuAudience, copilotEntraM365Audience, copilotEntraResources } from '../../../common/copilotEntraAuthentication.js';
 import { AuthRequiredReason } from '../../../common/state/sessionActions.js';
 import { waitForState } from '../../../../../base/common/observable.js';
 import { IAgentConfigurationService } from '../../../node/agentConfigurationService.js';
@@ -116,6 +116,7 @@ suite('Copilot account context native SDK', () => {
 				entra: accountService.authenticationOptions,
 			});
 			client = createClient();
+			await client.start();
 			const runtime = client;
 			const provider = new class extends mock<IAgent>() {
 				override readonly id = 'copilotcli';
@@ -140,14 +141,22 @@ suite('Copilot account context native SDK', () => {
 				resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: 'synthetic-identity-token',
 				accountId, idToken: `e30.${encodeBase64(VSBuffer.fromString('{"tid":"tenant"}'))}.signature`,
 			};
-			const challenged = waitForState(accounts.authentication!.authenticationRequired, requirement => requirement?.resource.resource === copilotEntraResources.get(copilotEntraM365Audience));
+			const githubChallenge = waitForState(accounts.authentication!.authenticationRequired, requirement => requirement?.resource.resource === copilotEntraResources.get(copilotEntraEmuAudience));
+			const m365ServiceChallenge = waitForState(accounts.authentication!.authenticationRequired, requirement => requirement?.resource.resource === copilotEntraResources.get(copilotEntraM365Audience));
 			const discovering = authentication.authenticate(discovery, [provider]);
-			await challenged;
-			assert.deepStrictEqual(await authentication.authenticate({
+			const githubRequirement = await Promise.race([githubChallenge, discovering.then(() => undefined)]);
+			assert.ok(githubRequirement, 'The GitHub service probe should request its credential.');
+			assert.ok(await raceTimeout(m365ServiceChallenge, 15_000), 'Both service probes should be available before responding to either challenge.');
+			await authentication.authenticate({
+				resource: copilotEntraResources.get(copilotEntraEmuAudience)!, scopes: [`${copilotEntraEmuAudience}/user_impersonation`], token: '',
+				accountId,
+			}, [provider]);
+			await m365ServiceChallenge;
+			assert.deepStrictEqual(await raceTimeout(authentication.authenticate({
 				resource: copilotEntraResources.get(copilotEntraM365Audience)!, scopes: [`${copilotEntraM365Audience}/.default`], token: 'synthetic-m365-token',
 				accountId,
-			}, [provider]), { authenticated: true });
-			assert.deepStrictEqual(await discovering, { authenticated: true });
+			}, [provider]), 15_000), { authenticated: true });
+			assert.deepStrictEqual(await raceTimeout(discovering, 30_000), { authenticated: true });
 			const context = accounts.requireReady();
 			const setup = await accounts.getSession(context, Promise.resolve(client));
 			const catalog = toCopilotAccountModelCatalog(await setup.rpc.model.list());
@@ -178,7 +187,7 @@ suite('Copilot account context native SDK', () => {
 				activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
 				githubCredentials: CopilotGitHubSessionCredentials.fromClientAuthentication(undefined), accountContext: context,
 			};
-			const activeAccount = async (session: CopilotSession) => (await session.rpc.accounts.getActive())?.kind;
+			const activeAccount = async (session: CopilotSession) => (await session.rpc.account.getActive())?.kind;
 			const conversation = store.add(await launcher.launch({ ...plan, kind: 'create', model: { id: modelId } }, testRuntime));
 			assert.deepStrictEqual({ requests: policyRequests, completions: policyCompletions }, {
 				requests: [{ clientName: 'vscode-agent-host', workingDirectory: plan.workingDirectory.fsPath }], completions: 1,

@@ -243,6 +243,28 @@ suite('Copilot Entra authentication', () => {
 		});
 	}
 
+	test('declining a service credential clears that requirement without revoking the Microsoft identity', async () => {
+		const f = fixture();
+		await f.signIn();
+		let revoked = 0;
+		store.add(f.bridge.onDidRevoke(() => revoked++));
+		const request = tokenRequest();
+		await f.acquire(request);
+		const resource = f.bridge.authenticationRequired.get()?.resource.resource;
+		assert.strictEqual(resource, copilotEntraResources.get(copilotEntraEmuAudience));
+
+		await f.authenticate({ ...f.credential(resource, request.scopes), token: '' });
+
+		assert.deepStrictEqual({
+			revoked,
+			requirement: f.bridge.authenticationRequired.get(),
+			identity: await f.acquire({ ...identity, reason: 'renewal', accountId: 'selected' }),
+		}, {
+			revoked: 0, requirement: undefined,
+			identity: { kind: 'identity', accountId: 'selected', tenantId: 'tenant' },
+		});
+	});
+
 	test('retains simultaneous resource requirements so either supplied credential can be retried', async () => {
 		const f = fixture();
 		await f.signIn();
