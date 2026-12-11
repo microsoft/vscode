@@ -100,7 +100,8 @@
 	padding: 4px 14px 6px;
 }
 
-.automation-dialog-open .automation-dialog-editor-overflow {
+.automation-dialog-open .automation-dialog-editor-overflow,
+.automation-dialog-inline-open .automation-dialog-editor-overflow {
 	z-index: 2600;
 }
 
@@ -1100,4 +1101,58 @@
 .hc-black .automation-target-toolbar .automation-form-branch-slot:focus-visible,
 .hc-light .automation-target-toolbar .automation-form-branch-slot:focus-visible {
 	outline-color: var(--vscode-contrastActiveBorder);
+}
+/* Inline: the form inside a surface that is already modal (the Automations modal), not a dialog on top. */
+.automation-dialog.automation-dialog-inline,
+.automation-dialog-inline > .automation-dialog-inline-body {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-height: 0;
+}
+
+/* The surface's own header names the form. */
+.automation-dialog-inline .automation-titlebar {
+	display: none;
+}
+
+.automation-dialog-inline .automation-form-pane {
+	padding: var(--vscode-spacing-size160);
+}
+
+.automation-dialog-inline > .automation-dialog-inline-footer {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
+	padding: var(--vscode-spacing-size120) var(--vscode-spacing-size160);
+}
+
+.automation-dialog-inline > .automation-dialog-inline-footer > .automation-dialog-footer-actions {
+	display: flex;
+	flex: 1 1 auto;
+	align-items: center;
+	justify-content: flex-end;
+	gap: var(--vscode-spacing-size80);
+	min-width: 0;
+}
+
+.automation-dialog-inline > .automation-dialog-inline-footer > .automation-dialog-footer-actions > .monaco-button {
+	flex: 0 0 auto;
+	width: auto;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size160);
+}
+
+/* Trigger, Time and Day fit what they hold instead of splitting the row. */
+.automation-dialog-inline .automation-form-schedule-row:not(.has-cron) > .automation-form-schedule-group:not(.automation-form-event-group) {
+	flex: 0 0 auto;
+}
+
+.automation-dialog-inline .automation-form-schedule-row:not(.has-cron) .automation-form-schedule-select-container {
+	width: auto;
+}
+
+.automation-dialog-inline .automation-form-schedule-row:not(.has-cron) .automation-form-schedule-select-container .monaco-select-box {
+	width: auto;
+	min-width: 96px;
 }

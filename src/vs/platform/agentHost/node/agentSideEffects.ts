@@ -29,7 +29,7 @@ import { resolveAgentMessageProvenance } from '../common/agentMessageProvenance.
 import { getPendingSteeringMessages } from '../common/agentSessionMessage.js';
 import { isRenameChatTool } from '../common/serverToolNames.js';
 import { type AgentHostPrewarmSkipReason, type CodexModelProvider, AgentHostLaunchKind, createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
-import { AgentModelSourceUnavailableError, AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type IAgentTurnModelDecision, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
+import { AgentApprovalRequirement, AgentModelSourceUnavailableError, AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type IAgentTurnModelDecision, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
 import { readCodexSessionModel, withCodexSessionModel } from '../common/meta/codexSessionModel.js';
 import { isPresentationOnlyToolCall, readToolCallMeta, toToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { isAgentMergeMessage } from '../common/meta/agentMergeMessageMeta.js';
@@ -1206,7 +1206,7 @@ export class AgentSideEffects extends Disposable {
 			return;
 		}
 		if (turnIdRouting === 'remap') {
-			agent.recordModelCallTurnCorrelation?.(signal.resource, signal.modelCallId, turnId);
+			agent.recordModelCallTurnCorrelation?.(signal.resource, signal.modelCallId, turnId, URI.parse(sessionKey));
 		}
 		this._turnTracker.modelCallCompleted(sessionKey, turnId, signal.modelCallId);
 	}
@@ -1717,7 +1717,7 @@ export class AgentSideEffects extends Disposable {
 	// ---- Side-effect handlers --------------------------------------------------
 
 	/**
-	 * Applies host deny rules, then auto-approval; a reviewer-required confirmation is approved only by a saved allow rule.
+	 * Applies host deny rules, then auto-approval as restricted by the signal's {@link AgentApprovalRequirement}.
 	 * An undefined `autoApproval` leaves the decision to the user unless denied.
 	 * Decides synchronously when neither check needs to await, so those confirmations are not delayed by an extra tick.
 	 */
@@ -1736,6 +1736,7 @@ export class AgentSideEffects extends Disposable {
 			requestSandboxBypass: e.requestSandboxBypass,
 			shellLanguage: e.shellLanguage,
 			shellReadOnly: e.shellReadOnly,
+			approvalRequirement: e.approvalRequirement,
 		};
 		// A write to a read-only host snapshot under the session attachments dir must be refused when
 		// we get an interactive confirmation for it (#331154), so decide this before (and instead of)
@@ -1748,11 +1749,11 @@ export class AgentSideEffects extends Disposable {
 			if (denied) {
 				return { denied: 'permissions' };
 			}
-			if (e.managedApprovalRequired) {
+			// getAutoApproval never approves a managed ask either; deciding here keeps it synchronous.
+			if (e.approvalRequirement === AgentApprovalRequirement.Managed) {
 				return {};
 			}
-			// A reviewer's confirmation requirement outranks Allow All and implicit host defaults, but not a rule the user saved.
-			return this._permissionManager.getAutoApproval(approvalEvent, sessionKey, { explicitRulesOnly: e.requiresUserConfirmation === true }).then(autoApproval => ({ autoApproval }));
+			return this._permissionManager.getAutoApproval(approvalEvent, sessionKey).then(autoApproval => ({ autoApproval }));
 		};
 		const denied = this._permissionManager.isDeniedByPermissions(approvalEvent, sessionKey);
 		return isThenable(denied) ? denied.then(decide) : decide(denied);
@@ -2018,7 +2019,7 @@ export class AgentSideEffects extends Disposable {
 					this._turnTracker.toolCallEnded(channel, action.turnId, action.toolCallId);
 				}
 				const route = this._toolCallAgents.get(toolCallKey);
-				const managedApprovalRequired = route?.confirmation?.signal.managedApprovalRequired === true;
+				const managedApprovalRequired = route?.confirmation?.signal.approvalRequirement === AgentApprovalRequirement.Managed;
 				if (route) {
 					this._toolCallAgents.delete(toolCallKey);
 					const agent = this._options.agents.get().find(a => a.id === route.agentId);

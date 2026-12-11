@@ -95,6 +95,7 @@ export class RemotesEditor extends EditorPane {
 
 	protected override setEditorVisible(visible: boolean): void {
 		this.widget.value?.setVisible(visible);
+		this.updateThisComputerVisibility();
 	}
 
 	override clearInput(): void {
@@ -193,7 +194,13 @@ export class RemotesEditor extends EditorPane {
 		if (this.thisComputerContainer) {
 			this.thisComputerContainer.hidden = !this.thisComputer.value || !!this.widget.value?.detailsVisible.get();
 		}
+		this.updateThisComputerVisibility();
 		this.widget.value?.layout();
 		this.scrollable?.scanDomNode();
+	}
+
+	/** Tells This Computer whether it is shown, as environment details replace it and the editor can be hidden. */
+	private updateThisComputerVisibility(): void {
+		this.thisComputer.value?.setVisible(this.isVisible() && !!this.thisComputerContainer && !this.thisComputerContainer.hidden);
 	}
 }

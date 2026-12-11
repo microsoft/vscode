@@ -7,7 +7,7 @@ import { localize } from '../../../../nls.js';
 import { ILogService } from '../../../log/common/log.js';
 import { AgentModelSourceUnavailableError, type IAgentModelInfo, type IAgentTurnModelResolution } from '../../common/agent.js';
 import { ContextSizeConfigKey } from '../../common/agentModelConfiguration.js';
-import type { ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
+import type { AgentModelRouterDecisionInstruction, ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
 import { isPresentationOnlyToolCall } from '../../common/meta/agentToolCallMeta.js';
 import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import { modelContextSizes, modelContextSizeTokens, modelDefaultContextSize, modelRouterLabel, modelRouterNameFromModelId, resolveModelRouter, routeListsModel, type IModelRouter, type IResolvedModelRoute, type ModelRouterContextSize, type ModelRouterEffortLevel } from '../../common/modelRouter.js';
@@ -70,17 +70,34 @@ export interface IModelRouterPick {
 	readonly call?: IModelRouterPickCall;
 }
 
+/** A question of a call to the decision model, as it was sent. */
+export interface IModelRouterPickCallQuestion {
+	readonly name: string;
+	/** A `choice` picks one of the options, and a `score` rates on them as levels. */
+	readonly kind: 'choice' | 'score';
+	/** The instructions in the pieces they were put together from: text, and the router's guidance or its routes where they are in them. */
+	readonly instructions: readonly AgentModelRouterDecisionInstruction[];
+	/** The answers offered, in the order they were sent. Those of the question that picks a route are the call's routes. */
+	readonly options: readonly { readonly value: string; readonly description: string }[];
+	readonly routesAreOptions?: boolean;
+}
+
 /** A call to the decision model: what was sent, which can be cut to fit, and how long the answer took. */
 export interface IModelRouterPickCall {
 	readonly decisionModel: string;
 	readonly durationMs: number;
+	/** The user's message, as much of it as was sent. */
 	readonly text: string;
-	readonly facts: readonly string[];
-	readonly recentTurns: IModelRouterFollowUp['recentTurns'];
+	/** What the decision model reads beside the questions, as it was sent: text, or JSON written out. */
+	readonly input: string;
+	readonly inputKind: 'text' | 'json';
 	/** The routes offered, in the order and the words they were sent. */
 	readonly routes: readonly { readonly id: string; readonly description: string }[];
 	/** The questions asked, in order. */
-	readonly questions: readonly { readonly name: string; readonly instructions: string }[];
+	readonly questions: readonly IModelRouterPickCallQuestion[];
+	/** The router's guidance and its routes as the instructions of the questions have them, word for word, when any has them. */
+	readonly guidance?: string;
+	readonly routesText?: string;
 }
 
 export const enum ModelRouterPickerFailure {
@@ -117,6 +134,13 @@ export const modelRouterSwitchPolicy = {
 	/** How sure the picker must be about the route for new work: the same bar as for a first message. */
 	minPickProbability: MIN_PICK_CONFIDENCE,
 } as const;
+
+/**
+ * The most of a model's context window a chat may already fill for a follow-up to move to it. Past about this
+ * share the runtime compacts the conversation, and the router does not move a chat to a model that would have
+ * to compact it.
+ */
+const MAX_SWITCH_CONTEXT_SHARE = 0.8;
 
 /** How far a follow-up's score must move from the current effort, so a borderline score does not change it. */
 const EFFORT_CHANGE_MARGIN = 0.75;
@@ -360,7 +384,12 @@ export class CopilotModelRouter {
 		if ((outcome !== 'switch' && outcome !== 'returns') || !target) {
 			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, reason: reasonToStay(outcome, pick) });
 		}
-		return decision(context, target, { switchedFrom: current.model.id, ...preferenceOf(target) }, [], this._effortFor(context, target, pick.effortScore), { request: pickRequest, pick, reason: outcome === 'returns' ? 'wentBack' : 'newWork' });
+		const fitted = fitConversation(context, current, target, conversationTokensOf(previousTurns));
+		if (!fitted) {
+			this._logService.info(`[ModelRouter] ${request.chat}: follow-up stays on ${current.model.id}; the chat is too long for ${target.model.id}`);
+			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, reason: 'chatTooLong' });
+		}
+		return decision(context, fitted, { switchedFrom: current.model.id, ...preferenceOf(fitted) }, [], this._effortFor(context, fitted, pick.effortScore), { request: pickRequest, pick, reason: outcome === 'returns' ? 'wentBack' : 'newWork' });
 	}
 }
 
@@ -401,19 +430,67 @@ function decisionsOf({ router, routerKey, request, routes, lastModel }: IRouteCo
 	}
 	const carriesOn = asked.pick?.carriesOn;
 	const continuesEarlierWork = !!carriesOn?.route && carriesOn.probability >= modelRouterSwitchPolicy.minCarriesOn;
-	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), model: route.model.name, lastModel, when: route.route.when, routeModels: new Map(routes.map(offered => [routeKey(offered), offered.model.name])), routed, continuesEarlierWork, routeEffort: route.effort, reason: asked.reason })] };
+	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), model: route.model.name, lastModel, when: route.route.when, routeModels: new Map(routes.map(offered => [routeKey(offered), offered.model.name])), routed, continuesEarlierWork, reason: asked.reason })] };
+}
+
+/** The largest of a model's context windows, when it offers more than one. */
+function largestContextSize(model: IAgentModelInfo): number | undefined {
+	const sizes = modelContextSizes(model);
+	return sizes.length > 1 ? sizes[sizes.length - 1] : undefined;
+}
+
+/** The tokens a context size selects on a model. With no size the model runs on its own default, which for some models is the larger window. */
+function contextSizeTokens(model: IAgentModelInfo, size: ModelRouterContextSize | undefined): number | undefined {
+	return size === undefined ? modelDefaultContextSize(model) : modelContextSizeTokens(model, size);
+}
+
+/** The context size a route runs on. A chat on a long window keeps it, so a route that would run on a smaller one is moved up. */
+function contextSizeOf({ keepLongContext }: IRouteContext, route: IResolvedModelRoute): ModelRouterContextSize | undefined {
+	const largest = largestContextSize(route.model);
+	return keepLongContext && largest !== undefined && contextSizeTokens(route.model, route.contextSize) !== largest ? 'long' : route.contextSize;
+}
+
+/**
+ * How much of a context window the chat fills: the prompt and reply of the last model call its turns
+ * reported, which is before this turn's message. Undefined when no turn reported one.
+ */
+function conversationTokensOf(turns: readonly Turn[]): number | undefined {
+	for (let i = turns.length - 1; i >= 0; i--) {
+		const usage = turns[i].usage;
+		if (usage?.inputTokens !== undefined) {
+			return usage.inputTokens + (usage.outputTokens ?? 0);
+		}
+	}
+	return undefined;
+}
+
+/**
+ * The route to move a follow-up to from `current`, on a context window its conversation fits: the route's
+ * own window, else the model's long one. Undefined when neither fits. A conversation or a window whose size
+ * isn't known is taken to fit, so the route is moved to as it is.
+ */
+function fitConversation(context: IRouteContext, current: IResolvedModelRoute, route: IResolvedModelRoute, conversationTokens: number | undefined): IResolvedModelRoute | undefined {
+	const windowOf = (of: IResolvedModelRoute, size: ModelRouterContextSize | undefined) => contextSizeTokens(of.model, size) ?? of.model.maxPromptTokens ?? of.model.maxContextWindow;
+	const window = windowOf(route, contextSizeOf(context, route));
+	// A route on the model the chat would stay on, with as much room, changes the route's guidance and effort
+	// and moves no conversation: staying would not fit the chat any better.
+	const staying = windowOf(current, contextSizeOf(context, current));
+	if (route.model.id === current.model.id && (window === undefined || staying === undefined || window >= staying)) {
+		return route;
+	}
+	const fits = (tokens: number | undefined) => conversationTokens === undefined || tokens === undefined || conversationTokens <= tokens * MAX_SWITCH_CONTEXT_SHARE;
+	if (fits(window)) {
+		return route;
+	}
+	return largestContextSize(route.model) !== undefined && fits(windowOf(route, 'long')) ? { ...route, contextSize: 'long' } : undefined;
 }
 
 function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Partial<IModelRoutedInfo>, notices: readonly string[], effort?: string, asked?: IAskedDecision): IAgentTurnModelResolution {
-	const { router, routerKey, keepLongContext } = context;
-	const contextSizes = modelContextSizes(route.model);
-	const largest = contextSizes.length > 1 ? contextSizes[contextSizes.length - 1] : undefined;
-	// With no size from the router the model runs on its own default, which for some models is the larger window.
-	const tokensFor = (size: ModelRouterContextSize | undefined) => size === undefined ? modelDefaultContextSize(route.model) : modelContextSizeTokens(route.model, size);
-	// A chat on a long window keeps it, so a route that would run on a smaller one is moved up.
-	const contextSize = keepLongContext && largest !== undefined && tokensFor(route.contextSize) !== largest ? 'long' : route.contextSize;
-	const contextTokens = contextSize ? tokensFor(contextSize) : undefined;
-	const longContext = largest !== undefined && tokensFor(contextSize) === largest;
+	const { router, routerKey } = context;
+	const largest = largestContextSize(route.model);
+	const contextSize = contextSizeOf(context, route);
+	const contextTokens = contextSize ? contextSizeTokens(route.model, contextSize) : undefined;
+	const longContext = largest !== undefined && contextSizeTokens(route.model, contextSize) === largest;
 	const config = {
 		...(effort ? { [ReasoningEffortConfigKey]: effort } : {}),
 		...(contextTokens ? { [ContextSizeConfigKey]: contextTokens } : {}),

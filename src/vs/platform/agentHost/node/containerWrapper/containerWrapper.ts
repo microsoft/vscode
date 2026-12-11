@@ -9,7 +9,7 @@ import type { DockerEvent } from './dockerCLITypes.js';
 import { flagOptions, getValue, getValues, hasFlag, IParsedArgs, parseArgs, UsageError, valueOptions } from './dockerArgs.js';
 import { getContainerStartedDate, getContainerState, IAppleContainer, IAppleImage, IAppleVolume, toDockerContainer, toDockerContainerSummary, toDockerImage, toDockerImageName, toDockerVolume } from './dockerModel.js';
 import { DockerFormat, GoTemplate, parseDockerFormat, TemplateError } from './goTemplate.js';
-import { IHostResources, toAppleBuildCommand, toAppleExecCommand, toAppleRunCommand } from './translateArgs.js';
+import { fromAppleLabels, IHostResources, toAppleBuildCommand, toAppleExecCommand, toAppleRunCommand } from './translateArgs.js';
 
 export const containerWrapperName = 'VS Code Container Wrapper';
 export const containerWrapperVersion = '0.1.0';
@@ -138,10 +138,14 @@ function parseJsonArray<T>(stdout: string): T[] {
 	return Array.isArray(value) ? value as T[] : [value as T];
 }
 
-/** Lists the containers, without those of Apple's own plugins like its image builder, which Docker's internal containers neither show. */
+/**
+ * Lists the containers, without those of Apple's own plugins like its image builder, which Docker's internal containers
+ * neither show, and with the labels that the wrapper escaped for Apple's CLI unescaped.
+ */
 async function listContainers(host: IContainerWrapperHost): Promise<IAppleContainer[]> {
 	return parseJsonArray<IAppleContainer>(checked(await host.cli.run(['list', '--all', '--format', 'json'])))
-		.filter(container => !container.configuration.labels?.['com.apple.container.plugin']);
+		.filter(container => !container.configuration.labels?.['com.apple.container.plugin'])
+		.map(container => container.configuration.labels ? { ...container, configuration: { ...container.configuration, labels: fromAppleLabels(container.configuration.labels) } } : container);
 }
 
 async function listVolumes(host: IContainerWrapperHost): Promise<IAppleVolume[]> {

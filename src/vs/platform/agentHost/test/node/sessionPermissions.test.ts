@@ -18,7 +18,7 @@ import { pathRule, permissionGrantOptionId, PermissionGrantScope } from '../../c
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostDefaultUrlAllowRulesConfigKey, AgentHostEditAutoApprovePatternsConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, platformRootSchema, platformSessionSchema } from '../../common/agentHostSchema.js';
 import { ISessionDataService, SESSION_ATTACHMENTS_DIRNAME } from '../../common/sessionDataService.js';
 import { DEFAULT_EDIT_AUTO_APPROVE_PATTERNS, getChatSensitiveEditLocations, mergeChatEditAutoApprovePatterns } from '../../../chat/common/chatSettings.js';
-import { AgentPermissionKind, type IAgentToolPendingConfirmationSignal } from '../../common/agent.js';
+import { AgentApprovalRequirement, AgentPermissionKind, type IAgentToolPendingConfirmationSignal } from '../../common/agent.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { buildChatUri, buildDefaultChatUri, ChatOriginKind, MessageAttachmentKind, MessageKind, SessionStatus, ToolCallConfirmationReason, ToolCallStatus, type SessionSummary } from '../../common/state/sessionState.js';
 import { ConfirmationOptionKind, type ConfirmationOption } from '../../common/state/protocol/state.js';
@@ -74,6 +74,10 @@ suite('SessionPermissionManager', () => {
 
 	function powershellEvent(commandLine: string): IToolApprovalEvent {
 		return shellEvent(commandLine, 'powershell');
+	}
+
+	function reviewed<T extends IToolApprovalEvent>(event: T): T {
+		return { ...event, approvalRequirement: AgentApprovalRequirement.AssistedReview };
 	}
 
 	function setPermissionRules(allow: readonly string[], deny: readonly string[] = [], ask: readonly string[] = []): void {
@@ -209,8 +213,7 @@ suite('SessionPermissionManager', () => {
 		});
 	});
 
-	test('only saved rules approve a request whose reviewer requires confirmation', async () => {
-		const explicit = { explicitRulesOnly: true };
+	test('only saved rules approve a request whose reviewer requires confirmation, except reads Manual approves silently', async () => {
 		const alias = join(workDir, 'alias');
 		symlinkSync(outsideDir, alias, directoryLinkType);
 		const canonical = join(outsideDir, 'notes.md');
@@ -219,42 +222,47 @@ suite('SessionPermissionManager', () => {
 		const inside = join(workDir, 'file.txt');
 		const protectedFile = join(workDir, '.mcp.json');
 		const implicit = await Promise.all([readEvent(inside), writeEvent(inside), shellEvent('git status', 'bash')].map(event => Promise.all([
-			permissions.getAutoApproval(event, sessionUri), permissions.getAutoApproval(event, sessionUri, explicit),
+			permissions.getAutoApproval(event, sessionUri), permissions.getAutoApproval(reviewed(event), sessionUri),
 		])));
+		setPermissionRules([], [], [pathRule('Read', inside, false)!]);
+		const askedInside = await permissions.getAutoApproval(reviewed(readEvent(inside)), sessionUri);
 
 		setPermissionRules([pathRule('Read', canonical, false)!, pathRule('Edit', workDir, true)!]);
 		const sessionGrants = await Promise.all([
 			readEvent(linked), readEvent(join(alias, 'other.md')), writeEvent(inside), writeEvent(protectedFile),
 			{ ...readEvent(linked), requestSandboxBypass: true },
-		].map(event => permissions.getAutoApproval(event, sessionUri, explicit)));
+		].map(event => permissions.getAutoApproval(reviewed(event), sessionUri)));
 		setPermissionRules([pathRule('Read', canonical, false)!, pathRule('Edit', protectedFile, false)!], [], [pathRule('Read', linked, false)!]);
-		const askAndExact = await Promise.all([readEvent(linked), writeEvent(protectedFile)].map(event => permissions.getAutoApproval(event, sessionUri, explicit)));
+		const askAndExact = await Promise.all([readEvent(linked), writeEvent(protectedFile)].map(event => permissions.getAutoApproval(reviewed(event), sessionUri)));
 
 		setPermissionRules([]);
 		configService.updateRootConfig({ [SessionConfigKey.Permissions]: { allow: [pathRule('Read', outsideDir, true)!], deny: [] } });
-		const hostGrant = await permissions.getAutoApproval(readEvent(linked), sessionUri, explicit);
+		const hostGrant = await permissions.getAutoApproval(reviewed(readEvent(linked)), sessionUri);
 		configService.updateRootConfig({ [SessionConfigKey.Permissions]: { allow: [], deny: [] } });
 
 		const allowAll = [];
+		const managed = [];
 		for (const global of [true, false]) {
 			configService.updateRootConfig({ [AgentHostGlobalAutoApproveEnabledConfigKey]: global });
 			manager.setSessionConfig(sessionUri, { schema: platformSessionSchema.toProtocol(), values: { [SessionConfigKey.AutoApprove]: global ? 'default' : 'autoApprove' } });
-			allowAll.push(await Promise.all([permissions.getAutoApproval(readEvent(linked), sessionUri), permissions.getAutoApproval(readEvent(linked), sessionUri, explicit)]));
+			allowAll.push(await Promise.all([permissions.getAutoApproval(readEvent(linked), sessionUri), permissions.getAutoApproval(reviewed(readEvent(linked)), sessionUri)]));
+			managed.push(await permissions.getAutoApproval({ ...readEvent(inside), approvalRequirement: AgentApprovalRequirement.Managed }, sessionUri));
 		}
 
 		const Setting = ToolCallConfirmationReason.Setting;
 		const NotNeeded = ToolCallConfirmationReason.NotNeeded;
-		assert.deepStrictEqual({ implicit, sessionGrants, askAndExact, hostGrant, allowAll }, {
-			implicit: [[NotNeeded, undefined], [NotNeeded, undefined], [NotNeeded, undefined]],
+		assert.deepStrictEqual({ implicit, askedInside, sessionGrants, askAndExact, hostGrant, allowAll, managed }, {
+			implicit: [[NotNeeded, NotNeeded], [NotNeeded, undefined], [NotNeeded, undefined]],
+			askedInside: undefined,
 			sessionGrants: [Setting, undefined, Setting, undefined, undefined],
 			askAndExact: [undefined, Setting],
 			hostGrant: Setting,
 			allowAll: [[Setting, undefined], [Setting, undefined]],
+			managed: [undefined, undefined],
 		});
 	});
 
 	test('saved shell, URL and tool rules approve reviewer-required requests without implicit defaults', async () => {
-		const explicit = { explicitRulesOnly: true };
 		const url = (permissionUrl: string): IToolApprovalEvent => ({ toolCallId: 'url', session: URI.parse(sessionUri), permissionKind: AgentPermissionKind.Url, permissionUrl });
 		setPermissionRules(['Shell(my-command *)', 'Shell(commandLine:custom-command && rm file.txt)', 'WebFetch(example.com)', 'custom'], [], ['Shell(asked *)']);
 		const results = await Promise.all([
@@ -268,17 +276,17 @@ suite('SessionPermissionManager', () => {
 			url('https://other.test/page'),
 			{ toolCallId: 'custom', toolName: 'custom', session: URI.parse(sessionUri) },
 			{ toolCallId: 'other', toolName: 'other', session: URI.parse(sessionUri) },
-		].map(event => permissions.getAutoApproval(event, sessionUri, explicit)));
+		].map(event => permissions.getAutoApproval(reviewed(event), sessionUri)));
 		const withDefaults = await Promise.all(['my-command --flag && git status', 'my-command --flag > out.txt']
 			.map(command => permissions.getAutoApproval(shellEvent(command, 'bash'), sessionUri)));
 		configService.updateRootConfig({ [AgentHostTerminalAutoApproveEnabledConfigKey]: false });
-		const disabled = await permissions.getAutoApproval(shellEvent('my-command --flag', 'bash'), sessionUri, explicit);
+		const disabled = await permissions.getAutoApproval(reviewed(shellEvent('my-command --flag', 'bash')), sessionUri);
 
 		// A local window mirrors built-in URL defaults into the host's allow rules; they are not saved by the user.
 		const defaultRule = 'WebFetch(default.test)';
 		const defaultUrl = url('https://default.test/page');
 		const mirrorDefault = () => configService.updateRootConfig({ [SessionConfigKey.Permissions]: { allow: [defaultRule], deny: [] }, [AgentHostDefaultUrlAllowRulesConfigKey]: [defaultRule] });
-		const evaluateDefault = async () => [await permissions.getAutoApproval(defaultUrl, sessionUri), await permissions.getAutoApproval(defaultUrl, sessionUri, explicit)];
+		const evaluateDefault = async () => [await permissions.getAutoApproval(defaultUrl, sessionUri), await permissions.getAutoApproval(reviewed(defaultUrl), sessionUri)];
 		mirrorDefault();
 		const mirroredDefault = [];
 		for (const values of [{ [SessionConfigKey.Permissions]: { allow: [], deny: [] } }, {}]) {
@@ -644,10 +652,9 @@ suite('SessionPermissionManager', () => {
 	});
 
 	test('reviewer-required shell confirmations offer grants that also cover sub-commands implicit defaults approve', async () => {
-		const explicit = { explicitRulesOnly: true };
 		const command = 'my-command --flag && git status';
 		const manual = confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand: command, shellLanguage: 'bash' });
-		const required: IAgentToolPendingConfirmationSignal = { ...manual, requiresUserConfirmation: true };
+		const required: IAgentToolPendingConfirmationSignal = { ...manual, approvalRequirement: AgentApprovalRequirement.AssistedReview };
 		const chat = required.chat.toString();
 		const event = { ...shellEvent(command, 'bash'), toolCallId: required.state.toolCallId };
 		const optionIds = (signal: IAgentToolPendingConfirmationSignal) => permissions.createToolReadyAction(signal, chat, 'turn').options?.map(option => option.id);
@@ -664,12 +671,12 @@ suite('SessionPermissionManager', () => {
 			redirected: optionIds({ ...required, shellCommand: 'echo hello > out.txt' }),
 		};
 		startConfirmation(required);
-		const before = await permissions.getAutoApproval(event, chat, explicit);
+		const before = await permissions.getAutoApproval(reviewed(event), chat);
 		confirmToolCall(chat, required.state.toolCallId, grant);
-		const after = await permissions.getAutoApproval(event, chat, explicit);
+		const after = await permissions.getAutoApproval(reviewed(event), chat);
 		setPermissionRules(['Shell(find . -name x)']);
 		const exactOnly = await Promise.all(['find . -name x', 'find . -name x -delete']
-			.map(variant => permissions.getAutoApproval(shellEvent(variant, 'bash'), sessionUri, explicit)));
+			.map(variant => permissions.getAutoApproval(reviewed(shellEvent(variant, 'bash')), sessionUri)));
 		assert.deepStrictEqual({ offered, before, after, exactOnly }, {
 			offered: {
 				manual: [
@@ -1053,7 +1060,7 @@ suite('SessionPermissionManager', () => {
 
 	test('managed and sandbox file confirmations offer no reusable session or host grants', async () => {
 		const gates: Partial<IAgentToolPendingConfirmationSignal>[] = [
-			{ managedApprovalRequired: true }, { requestSandboxBypass: true }, { requestSandboxPermissive: true },
+			{ approvalRequirement: AgentApprovalRequirement.Managed }, { requestSandboxBypass: true }, { requestSandboxPermissive: true },
 		];
 		const results = [];
 		for (const permissionKind of [AgentPermissionKind.Read, AgentPermissionKind.Write]) {
@@ -1326,7 +1333,7 @@ suite('SessionPermissionManager', () => {
 		const agentSignal = confirmationSignal({ permissionKind: AgentPermissionKind.CustomTool });
 		assert.deepStrictEqual([
 			{ ...agentSignal, state: { ...agentSignal.state, options: agentOptions } },
-			confirmationSignal({ permissionKind: AgentPermissionKind.Shell, managedApprovalRequired: true }),
+			confirmationSignal({ permissionKind: AgentPermissionKind.Shell, approvalRequirement: AgentApprovalRequirement.Managed }),
 			confirmationSignal({ permissionKind: AgentPermissionKind.Url, requestSandboxBypass: true }),
 			confirmationSignal({ permissionKind: AgentPermissionKind.Shell, requestSandboxPermissive: true }),
 		].map(signal => permissions.createToolReadyAction(signal, sessionUri, 'turn').options?.map(option => option.id)), [
@@ -2413,7 +2420,7 @@ suite('SessionPermissionManager', () => {
 
 		test('a reviewer-required shell confirmation offers no grant for a command that defaults approve, since every shell command is confirmed here', () => {
 			createInlineSession(URI.file(join(workDir, 'src', 'inline.ts')).toString());
-			const signal = confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand: 'git status', shellLanguage: 'bash', requiresUserConfirmation: true });
+			const signal = confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand: 'git status', shellLanguage: 'bash', approvalRequirement: AgentApprovalRequirement.AssistedReview });
 			assert.deepStrictEqual({
 				inline: permissions.createToolReadyAction(signal, inlineSessionUri, 'turn').options?.map(option => option.id),
 				unscoped: permissions.createToolReadyAction(signal, sessionUri, 'turn').options?.map(option => option.id),

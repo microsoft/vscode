@@ -134,6 +134,12 @@ export interface IExtensionHost {
 	 */
 	readonly extensions: ExtensionHostExtensions | null;
 	readonly onExit: Event<[number, string | null]>;
+	/**
+	 * Fires `false` when the connection to the extension host is lost while the extension host
+	 * keeps running, and `true` when the connection is back. Only a remote extension host has
+	 * such a connection.
+	 */
+	readonly onDidChangeConnection?: Event<boolean>;
 
 	start(): Promise<IMessagePassingProtocol>;
 	getInspectPort(): IExtensionInspectInfo | undefined;

@@ -217,6 +217,21 @@ suite('Container wrapper', () => {
 			exec: toAppleExecCommand(['-i', '-t', '-u', 'vscode', '-e', 'A=1', '-w', '/workspaces', '--privileged', 'id', 'sh', '-c', 'echo -e']),
 			build: toAppleBuildCommand(['-f', 'Dockerfile', '-t', 'vsc-project', '--target', 'dev_containers_target_stage', '--build-arg', 'A=1', '--load', '--cache-from', 'x', '.']),
 			buildContext: errorOf(() => toAppleBuildCommand(['--build-context', 'a=/b', '.'])),
+			// Restrictions that Apple's CLI can't apply fail rather than letting the container or build run without them.
+			restrictions: [
+				errorOf(() => toAppleRunCommand('run', ['--security-opt', 'seccomp=/profile.json', 'alpine'], resources)),
+				errorOf(() => toAppleRunCommand('create', ['--security-opt', 'no-new-privileges', 'alpine'], resources)),
+				errorOf(() => toAppleRunCommand('run', ['--security-opt', 'seccomp=unconfined:profile.json', 'alpine'], resources)),
+				errorOf(() => toAppleRunCommand('run', ['--runtime', 'runsc', 'alpine'], resources)),
+				errorOf(() => toAppleBuildCommand(['--network', 'none', '.'])),
+				errorOf(() => toAppleBuildCommand(['--security-opt', 'apparmor=strict', '.'])),
+				errorOf(() => toAppleBuildCommand(['--security-opt', 'seccomp:unconfined=profile.json', '.'])),
+			],
+			// Relaxing Docker's defaults or choosing them is left out.
+			relaxations: {
+				run: toAppleRunCommand('run', ['--security-opt', 'label=disable', '--runtime', 'runc', 'alpine'], resources).ignored,
+				build: toAppleBuildCommand(['--network', 'host', '--network=default', '--security-opt', 'seccomp=unconfined', '.']).ignored,
+			},
 			// Apple's mounts have no subfolders of volumes, so the whole volume would be mounted.
 			volumeSubpath: errorOf(() => toAppleRunCommand('run', ['--mount', 'type=volume,source=shared,target=/workspaces,volume-subpath=project', 'alpine'], resources)),
 			// Like Docker's CLI, the last occurrence of a boolean option decides it.
@@ -240,6 +255,16 @@ suite('Container wrapper', () => {
 			exec: { args: ['exec', '--interactive', '--tty', '--user', 'vscode', '--env', 'A=1', '--workdir', '/workspaces', 'id', 'sh', '-c', 'echo -e'], ignored: ['--privileged'], interactive: true },
 			build: { args: ['build', '--file', 'Dockerfile', '--tag', 'vsc-project', '--target', 'dev_containers_target_stage', '--build-arg', 'A=1', '--progress', 'plain', '.'], ignored: ['--cache-from'] },
 			buildContext: 'Error: --build-context is not supported by Apple container.',
+			restrictions: [
+				'Error: --security-opt seccomp=/profile.json is not supported by Apple container.',
+				'Error: --security-opt no-new-privileges is not supported by Apple container.',
+				'Error: --security-opt seccomp=unconfined:profile.json is not supported by Apple container.',
+				'Error: --runtime runsc is not supported by Apple container.',
+				'Error: --network none is not supported by Apple container\'s builder.',
+				'Error: --security-opt apparmor=strict is not supported by Apple container\'s builder.',
+				'Error: --security-opt seccomp:unconfined=profile.json is not supported by Apple container\'s builder.',
+			],
+			relaxations: { run: ['--security-opt'], build: ['--network', '--security-opt'] },
 			volumeSubpath: 'Error: --mount volume-subpath is not supported by Apple container.',
 			lastFlags: {
 				run: { args: ['run', '--init', '--memory', '8G', '--cpus', '10', '--progress', 'none', 'alpine'], ignored: [], detach: false, interactive: false, sigProxy: true },
@@ -291,6 +316,36 @@ suite('Container wrapper', () => {
 			volumes: { code: 0, stdout: 'vscode-state-1\n', stderr: '' },
 			volumeLabels: { code: 0, stdout: '{"vscode.dev-container-state.id":"1"}\n', stderr: '' },
 			existingVolume: { code: 0, stdout: 'vscode-state-1\n', stderr: '' },
+		});
+	});
+
+	test('escapes container label values with an \'=\', which Apple\'s run and create reject, and reads them back unescaped', async () => {
+		const metadata = '[{"postCreateCommand":"a=b && echo %3D"}]';
+		const apple = toAppleRunCommand('create', [
+			'-l', `devcontainer.metadata=${metadata}`, '-l', 'devcontainer.local_folder=/Users/me/project', '-l', 'trailing=x=', '-l', 'repeated=a=b', '-l', 'repeated=100%25', 'alpine',
+		], resources);
+		// Apple's CLI stores what follows the first '=' as the value, and the last value of a repeated label.
+		const labels = Object.fromEntries(apple.args.flatMap((arg, i) => apple.args[i - 1] === '--label' ? [[arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]] : []));
+		const host = new TestHost();
+		// Containers that the wrapper didn't create keep their labels.
+		const otherLabels = { 'devcontainer.metadata': '[{"postCreateCommand":"a%3Db"}]' };
+		host.containers = [[container('project', 'running', labels), container('other', 'running', otherLabels)]];
+		assert.deepStrictEqual({
+			labels,
+			ps: await run(host, 'ps', '-q', '--filter', `label=devcontainer.metadata=${metadata}`),
+			inspected: JSON.parse((await run(host, 'inspect', '--format', '{{json .Config.Labels}}', 'project')).stdout),
+			other: JSON.parse((await run(host, 'inspect', '--format', '{{json .Config.Labels}}', 'other')).stdout),
+		}, {
+			labels: {
+				'devcontainer.metadata': '[{"postCreateCommand":"a%3Db && echo %253D"}]',
+				'devcontainer.local_folder': '/Users/me/project',
+				'trailing': 'x%3D',
+				'repeated': '100%25',
+				'vscode.container-wrapper.escaped-labels': '["devcontainer.metadata","trailing"]',
+			},
+			ps: { code: 0, stdout: 'project\n', stderr: '' },
+			inspected: { 'devcontainer.metadata': metadata, 'devcontainer.local_folder': '/Users/me/project', 'trailing': 'x=', 'repeated': '100%25' },
+			other: otherLabels,
 		});
 	});
 

@@ -192,6 +192,13 @@ export const ShareDevTunnelExtensionMethod = 'vscode/shareDevTunnel';
 /** Stops a Dev Tunnel shared with {@link ShareDevTunnelExtensionMethod}; the GitHub environment stays shared. */
 export const StopDevTunnelExtensionMethod = 'vscode/stopDevTunnel';
 /**
+ * Asks the user of the host's application to sign in to Dev Tunnels with the environment's GitHub account, after
+ * {@link ShareDevTunnelExtensionMethod} failed because the host has no usable sign-in and the error's data set
+ * `canRequestSignIn`. Resolves once a window of the host's application shows the request, without waiting for the
+ * user. Gated like {@link ShareDevTunnelExtensionMethod}.
+ */
+export const RequestDevTunnelSignInExtensionMethod = 'vscode/requestDevTunnelSignIn';
+/**
  * Host → client: the Dev Tunnel the host is shared through next to its GitHub environment changed. Params are an
  * `IAgentHostDevTunnelStatus`.
  */
@@ -477,6 +484,7 @@ export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationMa
 	};
 	[ShareDevTunnelExtensionMethod]: { params: Record<string, never>; result: IAgentHostDevTunnel };
 	[StopDevTunnelExtensionMethod]: { params: Record<string, never>; result: void };
+	[RequestDevTunnelSignInExtensionMethod]: { params: Record<string, never>; result: void };
 	[InstallSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
 	[RotateSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
 	[RemoveSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };

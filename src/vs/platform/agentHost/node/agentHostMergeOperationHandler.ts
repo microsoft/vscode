@@ -86,9 +86,7 @@ export class AgentHostMergeOperationHandler implements IChangesetOperationHandle
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, localize('agentHost.changeset.merge.sameBranch', "The worktree is already on the target branch '{0}'.", targetBranch));
 		}
 
-		const checkedOutTargetBranch = this._gitService.getCurrentBranchName
-			? await this._gitService.getCurrentBranchName(repositoryRoot)
-			: await this._gitService.getCurrentBranch(repositoryRoot);
+		const checkedOutTargetBranch = await this._gitService.getCurrentBranchName(repositoryRoot);
 		if (checkedOutTargetBranch !== targetBranch) {
 			throw new ProtocolError(
 				JsonRpcErrorCodes.InvalidParams,

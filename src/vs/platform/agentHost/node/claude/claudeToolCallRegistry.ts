@@ -30,6 +30,7 @@ interface IRegistryEntry {
 	readonly toolName: string;
 	readonly turnId: string;
 	readonly isClientTool: boolean;
+	clientResultAccepted: boolean;
 	inputBuffer: string;
 	displayedInputLength: number;
 	displayedAt: number | undefined;
@@ -84,6 +85,7 @@ export class ClaudeToolCallRegistry {
 			toolName,
 			turnId,
 			isClientTool,
+			clientResultAccepted: false,
 			inputBuffer: '',
 			displayedInputLength: 0,
 			displayedAt: undefined,
@@ -212,6 +214,20 @@ export class ClaudeToolCallRegistry {
 			return undefined;
 		}
 		return { turnId: entry.turnId, toolName: entry.toolName, isClientTool: entry.isClientTool, info: entry.info };
+	}
+
+	/**
+	 * Record that the workbench supplied the result for a client tool call.
+	 * Returns `false` for unknown or non-client tool calls, and for a call
+	 * whose result was already accepted, so a duplicate delivery is ignored.
+	 */
+	acceptClientResult(toolUseId: string): boolean {
+		const entry = this._entries.get(toolUseId);
+		if (!entry?.isClientTool || entry.clientResultAccepted) {
+			return false;
+		}
+		entry.clientResultAccepted = true;
+		return true;
 	}
 
 	/**

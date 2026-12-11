@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
@@ -367,6 +367,42 @@ suite('AICustomizationItemsModel', () => {
 			// One refetch for the one observed section — not 5.
 			assert.strictEqual(providerA_callCount, before + 1);
 		});
+
+		for (const section of [AICustomizationManagementSection.Skills, AICustomizationManagementSection.Plugins] as const) {
+			test(`${section} readiness waits for a replacement fetch after a stale result settles`, async () => {
+				const first = new DeferredPromise<ICustomizationItem[]>();
+				const replacement = new DeferredPromise<ICustomizationItem[]>();
+				let pending = first.p;
+				const provider = {
+					onDidChange: providerA_didChange.event,
+					provideChatSessionCustomizations: () => pending,
+				};
+				availableHarnesses.set([createDescriptor('A', provider), descriptorB], undefined);
+				const model = disposables.add(instaService.createInstance(AICustomizationItemsModel));
+				const count = section === AICustomizationManagementSection.Plugins ? model.getPluginCount() : model.getCount(section);
+				let loaded = false;
+				const ready = model.whenSectionLoaded(section).then(() => { loaded = true; });
+
+				pending = replacement.p;
+				providerA_didChange.fire();
+				await timeout(0);
+				await first.complete([]);
+				await timeout(0);
+				const loadedBeforeReplacement = loaded;
+
+				const item: ICustomizationItem = {
+					type: section === AICustomizationManagementSection.Plugins ? 'plugin' : PromptsType.skill,
+					uri: URI.parse('test:///customizations/Example'),
+					name: 'Example',
+					source: AICustomizationSources.plugin,
+					extensionId: undefined,
+					pluginUri: undefined,
+				};
+				await replacement.complete([item]);
+				await ready;
+				assert.deepStrictEqual({ loadedBeforeReplacement, count: count.get() }, { loadedBeforeReplacement: false, count: 1 });
+			});
+		}
 
 		test('unrelated harness changes do not refetch observed sections', async () => {
 			const model = disposables.add(instaService.createInstance(AICustomizationItemsModel));

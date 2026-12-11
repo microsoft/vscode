@@ -24,7 +24,7 @@ import { createInMemoryFileService } from '../../../files/test/common/inMemoryFi
 import { InstantiationService } from '../../../instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../instantiation/common/serviceCollection.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
-import { AgentModelSourceUnavailableError, AgentPermissionKind, AgentSession, AgentSignal, IAgent, resolveAgentHostInstructions, resolveSubagentChatParent, SubagentChatSignal, type IAgentChatContext, type IAgentPermissionResponseContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnModelRequest, type IAgentTurnModelResolution } from '../../common/agent.js';
+import { AgentApprovalRequirement, AgentModelSourceUnavailableError, AgentPermissionKind, AgentSession, AgentSignal, IAgent, resolveAgentHostInstructions, resolveSubagentChatParent, SubagentChatSignal, type IAgentChatContext, type IAgentPermissionResponseContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnModelRequest, type IAgentTurnModelResolution } from '../../common/agent.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
 import { buildDefaultChangesetCatalog } from '../../common/changesetUri.js';
 import { readToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
@@ -69,6 +69,7 @@ import { IAgentHostProviderService } from '../../node/agentHostProviderService.j
 import { createTestAgentHostProviderService } from './testAgentHostProviderService.js';
 import { AgentHostSessionTitleController, IAgentHostSessionTitleController, type AutomaticTitleGenerationStrategy } from '../../node/agentHostSessionTitleController.js';
 import { registerBuiltInChatContributions } from '../../node/chatContributions/builtInChatContributions.js';
+import { IAgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
 import { IAgentHostPullRequestAutopilotService } from '../../node/agentHostPullRequestAutopilot.js';
 import { nullPullRequestAutopilotService } from './pullRequestAutopilotTestUtils.js';
 import { AgentHostChatInputService, IAgentHostChatInputService } from '../../node/agentHostChatInputService.js';
@@ -109,7 +110,7 @@ import { createLegacyChatMetadataPersistence, createTestSessionStateStore, creat
 import { IAgentHostWorktreeCleanupService } from '../../node/agentHostWorktreeCleanupService.js';
 import { MockAgent } from './mockAgent.js';
 import { TestAgentHostTerminalManager } from './testAgentHostTerminalManager.js';
-import { createTestAgentService, getTestAgentStateManager, getTestSessionStateStore, registerTestAgentProvider } from './agentServiceTestUtils.js';
+import { createTestAgentService, getTestAgentStateManager, getTestSessionStateStore, registerTestAgentProvider, nullNextActionPrediction } from './agentServiceTestUtils.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
 import { CapturingTelemetryService } from '../common/capturingTelemetryService.js';
@@ -360,6 +361,7 @@ function createTestSideEffects(
 	services.set(IAgentHostLocalTurns, localTurns);
 	const localCommands = disposables.add(instantiationService.createInstance(AgentHostLocalCommands));
 	services.set(IAgentHostLocalCommands, localCommands);
+	services.set(IAgentServiceNextActionPrediction, nullNextActionPrediction);
 	disposables.add(registerBuiltInChatContributions(chatContributions));
 	const resolvedOptions: IAgentSideEffectsOptions = {
 		...options,
@@ -6388,7 +6390,7 @@ suite('AgentSideEffects', () => {
 				const envelopes: ActionEnvelope[] = [];
 				disposables.add(stateManager.onDidEmitEnvelope(envelope => envelopes.push(envelope)));
 				agent.fireProgress({
-					kind: 'pending_confirmation', chat: URI.parse(defaultChatUri), managedApprovalRequired: kind === 'managed',
+					kind: 'pending_confirmation', chat: URI.parse(defaultChatUri), approvalRequirement: kind === 'managed' ? AgentApprovalRequirement.Managed : undefined,
 					state: {
 						status: ToolCallStatus.PendingConfirmation, toolCallId: 'orphan-tool', toolName: 'shell', displayName: 'Shell',
 						invocationMessage: 'Run command', confirmationTitle: 'Allow command?',
@@ -6410,7 +6412,7 @@ suite('AgentSideEffects', () => {
 			startTurn('turn-1');
 			disposables.add(sideEffects.registerProgressListener(agent));
 			agent.fireProgress({
-				kind: 'pending_confirmation', chat: URI.parse(defaultChatUri), managedApprovalRequired: true,
+				kind: 'pending_confirmation', chat: URI.parse(defaultChatUri), approvalRequirement: AgentApprovalRequirement.Managed,
 				state: { status: ToolCallStatus.PendingConfirmation, toolCallId: 'managed-tool', toolName: 'shell', displayName: 'Shell', invocationMessage: 'Run command', confirmationTitle: 'Managed approval required' },
 				permissionKind: AgentPermissionKind.Shell, permissionPath: undefined,
 			});
@@ -6436,7 +6438,7 @@ suite('AgentSideEffects', () => {
 					action: chatToolCallStart('turn-1', 'tc-assisted-edit', 'write', 'Write'),
 				});
 				agent.fireProgress({
-					kind: 'pending_confirmation', chat: URI.parse(defaultChatUri), requiresUserConfirmation: true,
+					kind: 'pending_confirmation', chat: URI.parse(defaultChatUri), approvalRequirement: AgentApprovalRequirement.AssistedReview,
 					state: {
 						status: ToolCallStatus.PendingConfirmation, toolCallId: 'tc-assisted-edit', toolName: 'write', displayName: 'Write',
 						invocationMessage: 'Delete README.md', confirmationTitle: 'Delete file?',
@@ -6468,7 +6470,7 @@ suite('AgentSideEffects', () => {
 			const response = new DeferredPromise<{ approved: boolean; context: IAgentPermissionResponseContext | undefined }>();
 			agent.respondToPermissionRequest = (_requestId, approved, context) => { void response.complete({ approved, context }); };
 			agent.fireProgress({
-				kind: 'pending_confirmation', chat: URI.parse(defaultChatUri), requiresUserConfirmation: true, unattended: true,
+				kind: 'pending_confirmation', chat: URI.parse(defaultChatUri), approvalRequirement: AgentApprovalRequirement.AssistedReview, unattended: true,
 				state: {
 					status: ToolCallStatus.PendingConfirmation, toolCallId: 'tc-assisted-unattended', toolName: 'write', displayName: 'Write',
 					invocationMessage: 'Delete README.md', confirmationTitle: 'Delete file?',
@@ -6496,7 +6498,7 @@ suite('AgentSideEffects', () => {
 				const requestRead = (toolCallId: string, permissionPath: string, unattended = false) => {
 					agent.fireProgress({ kind: 'action', resource: URI.parse(defaultChatUri), action: chatToolCallStart('turn-1', toolCallId, 'read', 'Read') });
 					agent.fireProgress({
-						kind: 'pending_confirmation', chat: URI.parse(defaultChatUri), requiresUserConfirmation: true, ...(unattended ? { unattended } : {}),
+						kind: 'pending_confirmation', chat: URI.parse(defaultChatUri), approvalRequirement: AgentApprovalRequirement.AssistedReview, ...(unattended ? { unattended } : {}),
 						state: { status: ToolCallStatus.PendingConfirmation, toolCallId, toolName: 'read', displayName: 'Read', invocationMessage: 'Read file', confirmationTitle: 'Read file?' },
 						permissionKind: AgentPermissionKind.Read, permissionPath,
 					});
@@ -6722,7 +6724,7 @@ suite('AgentSideEffects', () => {
 			const cases = [
 				['tc-shell-rules-1', { requestSandboxBypass: false, shellLanguage: 'bash' as const }],
 				['tc-shell-rules-2', { requestSandboxBypass: true, shellLanguage: 'bash' as const }],
-				['tc-shell-rules-3', { managedApprovalRequired: true, shellLanguage: 'bash' as const }],
+				['tc-shell-rules-3', { approvalRequirement: AgentApprovalRequirement.Managed, shellLanguage: 'bash' as const }],
 			] as const;
 			for (const [toolCallId, signalOverrides] of cases) {
 				agent.fireProgress({
@@ -6771,9 +6773,9 @@ suite('AgentSideEffects', () => {
 				['unclassified', 'inspect-test status', {}],
 				['asked', 'inspect-test asked', { shellReadOnly: true }],
 				['denied', 'inspect-test denied', { shellReadOnly: true }],
-				['managed', 'inspect-test status', { shellReadOnly: true, managedApprovalRequired: true }],
+				['managed', 'inspect-test status', { shellReadOnly: true, approvalRequirement: AgentApprovalRequirement.Managed }],
 				['sandbox-bypass', 'inspect-test status', { shellReadOnly: true, requestSandboxBypass: true }],
-				['reviewed', 'inspect-test status', { shellReadOnly: true, requiresUserConfirmation: true }],
+				['reviewed', 'inspect-test status', { shellReadOnly: true, approvalRequirement: AgentApprovalRequirement.AssistedReview }],
 			] as const;
 			const ready: ChatToolCallReadyAction[] = [];
 			disposables.add(stateManager.onDidEmitEnvelope(({ action }) => {
@@ -8756,7 +8758,7 @@ suite('AgentSideEffects', () => {
 						action: chatToolCallStart('turn-2', 'child-command', 'shell', 'Shell'),
 					});
 					agent.fireProgress({
-						kind: 'pending_confirmation', chat, parentToolCallId: 'launch', managedApprovalRequired: true,
+						kind: 'pending_confirmation', chat, parentToolCallId: 'launch', approvalRequirement: AgentApprovalRequirement.Managed,
 						state: { status: ToolCallStatus.PendingConfirmation, toolCallId: 'child-command', toolName: 'shell', displayName: 'Shell', invocationMessage: 'Run command', confirmationTitle: 'Run Command' },
 					});
 					const childTool = stateManager.getChatState(childChat)?.activeTurn?.responseParts.find(part => part.kind === ResponsePartKind.ToolCall);
@@ -8937,7 +8939,7 @@ suite('AgentSideEffects', () => {
 				action: chatToolCallStart('turn-1', 'command', 'shell', 'Shell'),
 			});
 			agent.fireProgress({
-				kind: 'pending_confirmation', chat, parentToolCallId: 'launch', managedApprovalRequired: true,
+				kind: 'pending_confirmation', chat, parentToolCallId: 'launch', approvalRequirement: AgentApprovalRequirement.Managed,
 				state: { status: ToolCallStatus.PendingConfirmation, toolCallId: 'command', toolName: 'shell', displayName: 'Shell', invocationMessage: 'Run command', confirmationTitle: 'Run Command' },
 			});
 			agent.fireProgress({
@@ -9620,7 +9622,7 @@ suite('AgentSideEffects', () => {
 					toolName: 'CustomTool', displayName: 'Custom Tool',
 					invocationMessage: 'Run custom tool', confirmationTitle: 'Run custom tool?',
 				},
-				permissionKind: AgentPermissionKind.CustomTool, managedApprovalRequired: options.managedApprovalRequired,
+				permissionKind: AgentPermissionKind.CustomTool, approvalRequirement: options.managedApprovalRequired ? AgentApprovalRequirement.Managed : undefined,
 			});
 			await waitForState(stateManager, () => getToolCall(toolCallId)?.status === ToolCallStatus.PendingConfirmation || undefined);
 		}
@@ -9913,7 +9915,7 @@ suite('AgentSideEffects', () => {
 					confirmationTitle: 'Run managed custom tool', edits: undefined,
 				},
 				permissionKind: AgentPermissionKind.CustomTool,
-				managedApprovalRequired: true,
+				approvalRequirement: AgentApprovalRequirement.Managed,
 			});
 
 			const toolCall = await waitForState(stateManager, () => {
@@ -9958,7 +9960,7 @@ suite('AgentSideEffects', () => {
 					confirmationTitle: 'Run managed tool', edits: undefined,
 				},
 				permissionKind: AgentPermissionKind.CustomTool,
-				managedApprovalRequired: true,
+				approvalRequirement: AgentApprovalRequirement.Managed,
 			});
 
 			await waitForState(stateManager, () => {

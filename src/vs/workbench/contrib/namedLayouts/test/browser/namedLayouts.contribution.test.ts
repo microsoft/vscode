@@ -154,7 +154,7 @@ suite('NamedLayoutsContribution', () => {
 			debugActive: [
 				['Default', 'Debug (checked)'],
 				['Primary Side Bar (checked)', 'Secondary Side Bar', 'Panel', 'Layout Density >'],
-				['Save Layout', 'New Layout...', 'Rename Layout...', 'Customize Layout...', 'Delete Layout...'],
+				['New Layout...', 'Rename Layout...', 'Customize Layout...', 'Delete Layout...'],
 			],
 			defaultActive: [
 				['Default (checked)', 'Debug'],

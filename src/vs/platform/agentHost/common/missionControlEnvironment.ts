@@ -107,14 +107,24 @@ export interface IMissionControlSharingService {
 	 * connects or registers again, e.g. after a rename.
 	 */
 	readonly enabled: IObservable<boolean>;
+	/**
+	 * Whether this computer is to be shared as a GitHub environment next to the Dev Tunnel that is its Remote Connections
+	 * method, e.g. so that its sessions can be continued in GitHub Mobile. The Dev Tunnel stays the method, and the GitHub
+	 * environment turns off with it. Choosing GitHub Environments as the method keeps sharing the GitHub environment.
+	 */
+	readonly nextToDevTunnel: IObservable<boolean>;
+	/** The ID of the GitHub account this computer is shared with as a GitHub environment, once that sharing was set up. */
+	readonly accountId: string | undefined;
 	/** Machine-local name override used when registering this environment. */
 	readonly environmentName: IObservable<string | undefined>;
 	setEnvironmentName(name: string): Promise<void>;
 	/**
 	 * Enabling waits for the latest configuration and bounded transient retries; disabling cancels pending enablement.
 	 * Enabling rejects with a cancellation error when sign-in is canceled, and with a {@link GitHubEnvironmentSharingError} for known failures.
+	 * With `nextToDevTunnel`, enabling shares this computer next to its Dev Tunnel (see {@link nextToDevTunnel}) unless
+	 * GitHub Environments already is the method.
 	 */
-	setEnabled(enabled: boolean): Promise<void>;
+	setEnabled(enabled: boolean, options?: { readonly nextToDevTunnel?: boolean }): Promise<void>;
 	/** Supplies the local folder catalogue from the window's workspace-selection surface. */
 	setProjectFolders(folders: readonly URI[]): void;
 }
@@ -133,9 +143,9 @@ export interface IRemoteGitHubEnvironmentShare {
 }
 
 /**
- * Shares directly connected remote agent hosts (SSH, WSL, tunnels) as GitHub
- * environments with this window's GitHub account, so other applications that
- * support GitHub environments can use them.
+ * Shares directly connected remote agent hosts (SSH, WSL, tunnels, Dev Containers)
+ * as GitHub environments with this window's GitHub account, so other applications
+ * that support GitHub environments can use them.
  */
 export interface IRemoteGitHubEnvironmentSharingService {
 	readonly _serviceBrand: undefined;
@@ -165,6 +175,13 @@ export interface IMissionControlHost extends IMissionControlEnvironment {
 export const IGitHubEnvironmentDevTunnelService = createDecorator<IGitHubEnvironmentDevTunnelService>('gitHubEnvironmentDevTunnelService');
 
 /**
+ * Whether the computer of a GitHub environment can be shared through a Dev Tunnel: `available` while the environment is
+ * connected and its agent host supports it, `disconnected` while it isn't connected, and `unsupported` while its agent
+ * host doesn't support it.
+ */
+export type GitHubEnvironmentDevTunnelAvailability = 'available' | 'disconnected' | 'unsupported';
+
+/**
  * Shares computers reached through their GitHub environments through Dev Tunnels as well, so that editor windows can
  * connect to them. Each computer uses its own Dev Tunnels sign-in. Such a Dev Tunnel is listed by its GitHub
  * environment rather than on its own, until the user disconnects the environment and keeps the tunnel.
@@ -179,12 +196,20 @@ export interface IGitHubEnvironmentDevTunnelService {
 	 * user connects them.
 	 */
 	readonly pairedTunnelIds: IObservable<ReadonlySet<string>>;
-	/** Whether the computer of a connected GitHub environment can be shared through a Dev Tunnel. */
-	canShare(address: string): boolean;
+	/**
+	 * Whether the computer of a GitHub environment can be shared through a Dev Tunnel, or `undefined` if the address is
+	 * not of a listed GitHub environment.
+	 */
+	getSharingAvailability(address: string): GitHubEnvironmentDevTunnelAvailability | undefined;
 	/** The Dev Tunnel the computer of a connected GitHub environment is shared through, if any. */
 	getTunnel(address: string): IAgentHostDevTunnel | undefined;
 	/** Shares the computer of a connected GitHub environment through a Dev Tunnel, or resolves to the one it is shared through. */
 	share(address: string): Promise<IAgentHostDevTunnel>;
+	/**
+	 * Asks the user of the computer of a connected GitHub environment to sign in to Dev Tunnels there, after {@link share}
+	 * failed with an error whose data allows it. Resolves once that computer shows the request.
+	 */
+	requestSignIn(address: string): Promise<void>;
 	/**
 	 * Before the user disconnects from a GitHub environment whose computer is shared through a Dev Tunnel as well, asks
 	 * whether to keep the Dev Tunnel and stops it if not. Until its computer confirms the stop, the tunnel stays listed by

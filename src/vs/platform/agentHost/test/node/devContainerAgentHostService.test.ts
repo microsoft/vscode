@@ -39,7 +39,7 @@ import { IRequestService } from '../../../request/common/request.js';
 import { writeUserDataCertificatesFile } from '../../../request/node/certificates.js';
 import { IGitHubService } from '../../../github/common/githubService.js';
 import { URI } from '../../../../base/common/uri.js';
-import { DevContainerAgentHostMainService, getDevContainerCliPath, getDevContainerExecArgs, IDevContainerRelay, IDevContainerShellExec, parseDevContainerFolderContainers, parseDevContainerMounts, parseDevContainerUpResult, RemoteDevContainerAgentHostService, waitForDevContainerRelayConnection } from '../../node/devContainerAgentHostService.js';
+import { DevContainerAgentHostMainService, getDevContainerCliPath, getDevContainerExecArgs, IDevContainerDockerCli, IDevContainerRelay, IDevContainerShellExec, parseDevContainerFolderContainers, parseDevContainerMounts, parseDevContainerUpResult, RemoteDevContainerAgentHostService, waitForDevContainerRelayConnection } from '../../node/devContainerAgentHostService.js';
 import { getDefaultDevContainerIdLabels, getDevContainerSecurityOptions, getDevContainerStateVolumeLabels, getDevContainerStateVolumeName, IDevContainerSecurityOptions } from '../../node/devContainerState.js';
 import { ISshExec, shellEscape } from '../../node/sshRemoteAgentHostHelpers.js';
 import { AgentHostClientForwardingEnvVar } from '../../common/agentService.js';
@@ -87,6 +87,8 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	 * Tests of resolving the Docker executable set this to `undefined` to resolve it as on a host.
 	 */
 	engineExecutables: Partial<Record<DevContainerEngine, string>> | undefined = { docker: 'docker' };
+	/** Whether Apple's container CLI resolves as on a host without {@link engineExecutables}, rather than never. */
+	lookUpAppleContainer = false;
 	dockerEndpoint = 'unix:///var/run/docker.sock';
 	dockerContextExitCode = 0;
 	dockerContextError: Error | undefined;
@@ -239,7 +241,7 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 		if (this.engineExecutables) {
 			return Promise.resolve(this.engineExecutables[engine]);
 		}
-		return engine === 'docker' ? super._resolveEngineExecutable(engine) : Promise.resolve(undefined);
+		return engine === 'docker' || engine === 'appleContainer' && this.lookUpAppleContainer ? super._resolveEngineExecutable(engine) : Promise.resolve(undefined);
 	}
 
 	protected override _runDocker(args: readonly string[], _token?: CancellationToken, engine: DevContainerEngine = 'docker', cwd?: string): Promise<{ stdout: string; stderr: string; code: number }> {
@@ -458,6 +460,10 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 
 	startDevContainerShell(connectionId: string, workspaceFolder: readonly string[], token: CancellationToken): Promise<IDevContainerShellExec> {
 		return super._startShell(connectionId, workspaceFolder, token, process.env);
+	}
+
+	runDevContainerCli(connectionId: string, args: readonly string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+		return super._runDevContainer(connectionId, args, CancellationToken.None, process.env);
 	}
 
 	protected override _createExec(_connectionId: string, workspaceFolder: string | readonly string[], _token: CancellationToken, environment?: NodeJS.ProcessEnv): ISshExec {
@@ -2232,7 +2238,7 @@ suite('Dev Container Agent Host Main Service', () => {
 		const service = store.add(new class extends TestDevContainerAgentHostMainService {
 			readonly cliDockerPaths: string[] = [];
 			protected override async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environment?: NodeJS.ProcessEnv) {
-				this.cliDockerPaths.push(`${args[0]} ${await this._getDevContainerDockerPath(connectionId)}`);
+				this.cliDockerPaths.push(`${args[0]} ${(await this._getDevContainerDockerCli(connectionId)).path}`);
 				return super._runDevContainer(connectionId, args, token, environment);
 			}
 		}());
@@ -2304,7 +2310,7 @@ suite('Dev Container Agent Host Main Service', () => {
 			readonly cliDockerPaths: string[] = [];
 			readonly appleCommands: string[] = [];
 			protected override async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environment?: NodeJS.ProcessEnv) {
-				this.cliDockerPaths.push(`${args[0]} ${basename(await this._getDevContainerDockerPath(connectionId))}`);
+				this.cliDockerPaths.push(`${args[0]} ${basename((await this._getDevContainerDockerCli(connectionId)).path)}`);
 				return super._runDevContainer(connectionId, args, token, environment);
 			}
 			protected override _runLocalCommand(command: string, args: readonly string[]): Promise<{ stdout: string; stderr: string; code: number }> {
@@ -2352,6 +2358,27 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 	});
 
+	(isWindows ? test.skip : test)('runs the Apple container CLI that the host found in the container shell and other Dev Containers CLI processes', async () => {
+		const spawned: string[] = [];
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			protected override _getConnectionEngine(): DevContainerEngine {
+				return 'appleContainer';
+			}
+			protected override _spawnDevContainer(args: readonly string[], _environment: NodeJS.ProcessEnv, dockerCli?: IDevContainerDockerCli): ChildProcessWithoutNullStreams {
+				spawned.push(`${args[0]} ${basename(dockerCli?.path ?? 'docker')} ${dockerCli?.containerExecutable}`);
+				return spawn('/bin/sh', ['-c', 'exit 0']);
+			}
+		}());
+		// Not on the `PATH`, see the variable of `getContainerWrapperEnvironment`.
+		service.engineExecutables = { docker: 'docker', appleContainer: '/opt/container/bin/container' };
+		(await service.startDevContainerShell('apple', ['--workspace-folder', '/workspace'], CancellationToken.None)).dispose();
+		await service.runDevContainerCli('apple', ['up', '--workspace-folder', '/workspace']);
+		assert.deepStrictEqual(spawned, [
+			'exec containerWrapper.sh /opt/container/bin/container',
+			'up containerWrapper.sh /opt/container/bin/container',
+		]);
+	});
+
 	test('lets connections wait for a start of Apple container\'s services in progress, which makes its API available before it installed the kernel', async () => {
 		const startBegan = new DeferredPromise<void>();
 		const finishStart = new DeferredPromise<void>();
@@ -2388,6 +2415,42 @@ suite('Dev Container Agent Host Main Service', () => {
 		await Promise.all([first, second]);
 		// Neither connection checks the services again or runs the Dev Containers CLI before the start finished.
 		assert.deepStrictEqual(service.events.slice(0, service.events.indexOf('started') + 1), ['system status', 'system start --enable-kernel-install', 'started']);
+	});
+
+	(process.platform === 'darwin' ? test : test.skip)('finds Apple\'s container CLI once it is installed, without a restart', async () => {
+		const folder = await mkdtemp(join(tmpdir(), 'vscode-apple-container-cli-'));
+		try {
+			const executable = join(folder, 'container');
+			const service = store.add(new TestDevContainerAgentHostMainService('', false, undefined, {}));
+			service.engineExecutables = undefined;
+			service.lookUpAppleContainer = true;
+			// The variable leaves out the fallback to /usr/local/bin, which may have the test machine's CLI.
+			service.inheritedEnvironment = { PATH: folder, VSCODE_CONTAINER_WRAPPER_CONTAINER_PATH: executable };
+			service.platform = 'linux';
+			const before = await service.getEngines();
+			await writeFile(executable, '#!/bin/sh\n', { mode: 0o755 });
+			assert.deepStrictEqual({ before, after: await service.getEngines() }, { before: { available: [] }, after: { available: ['appleContainer'] } });
+		} finally {
+			await rm(folder, { recursive: true, force: true });
+		}
+	});
+
+	(process.platform === 'darwin' ? test : test.skip)('finds Apple\'s container CLI as the wrapper does, also at the path of its environment variable', async () => {
+		const folder = await mkdtemp(join(tmpdir(), 'vscode-apple-container-cli-'));
+		try {
+			const executable = join(folder, 'apple-container');
+			await writeFile(executable, '#!/bin/sh\n', { mode: 0o755 });
+			const service = store.add(new TestDevContainerAgentHostMainService('', false, undefined, {}));
+			service.engineExecutables = undefined;
+			service.lookUpAppleContainer = true;
+			// Neither Docker nor `container` is on the `PATH`, and the variable leaves out the fallback to /usr/local/bin. The
+			// environment resolves as on Linux, without macOS's additions to the `PATH`, which may have the machine's Docker.
+			service.inheritedEnvironment = { PATH: folder, VSCODE_CONTAINER_WRAPPER_CONTAINER_PATH: executable };
+			service.platform = 'linux';
+			assert.deepStrictEqual(await service.getEngines(), { available: ['appleContainer'] });
+		} finally {
+			await rm(folder, { recursive: true, force: true });
+		}
 	});
 
 	test('reports the engine that has a source\'s container, so that its connections keep using it', async () => {

@@ -857,7 +857,7 @@ export class WorkspacePicker extends Disposable {
 		@IActionWidgetService protected readonly actionWidgetService: IActionWidgetService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@ISessionsProvidersService protected readonly sessionsProvidersService: ISessionsProvidersService,
-		@ISessionsRecentWorkspacesService private readonly recentWorkspacesService: ISessionsRecentWorkspacesService,
+		@ISessionsRecentWorkspacesService protected readonly recentWorkspacesService: ISessionsRecentWorkspacesService,
 		@IRemoteAgentHostService private readonly remoteAgentHostService: IRemoteAgentHostService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ICommandService private readonly commandService: ICommandService,
@@ -2025,7 +2025,7 @@ export class WorkspacePicker extends Disposable {
 	}
 
 	/**
-	 * The one transition of the selection as the Workspaces group changes, such as when the selected workspace's file is
+	 * The one transition of the selection as the listed workspaces change, such as when the selected workspace's file is
 	 * edited, renamed, read again or loaded. In this order:
 	 * 1. Folders the user added that the selected workspace lists now become its own.
 	 * 2. A restored workspace that was not known yet is selected once it is ({@link _resolvePendingRestoredSessionWorkspace}).
@@ -2102,7 +2102,7 @@ export class WorkspacePicker extends Disposable {
 		return true;
 	}
 
-	/** Selects the workspace of the Workspaces group of the selected folder, and watches its file while it is selected. */
+	/** Selects the workspace picked from the workspaces the picker lists, and watches its file while it is selected. */
 	private _setSelectedSessionWorkspaceUri(uri: URI | undefined): void {
 		const previous = this._selectedSessionWorkspaceUri;
 		this._selectedSessionWorkspaceUri = uri;

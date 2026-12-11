@@ -6,7 +6,7 @@
 import { FileAccess } from '../../../base/common/network.js';
 import { win32 } from '../../../base/common/path.js';
 import { devContainerEngineErrorCodePattern, type DevContainerEngine } from '../common/devContainerAgentHost.js';
-import { containerWrapperNodeEnvironmentVariable } from './containerWrapper/containerWrapperLaunch.js';
+import { containerWrapperContainerPathEnvironmentVariable, containerWrapperNodeEnvironmentVariable } from './containerWrapper/containerWrapperLaunch.js';
 import type { ICommandResult } from './devContainerSamples.js';
 
 /** Whether an executable path names WSLc: its file name is `wslc` or `wslc.exe`, in any case and with either path separator. */
@@ -37,9 +37,12 @@ export function getContainerWrapperPath(): string {
 	return FileAccess.asFileUri('vs/platform/agentHost/node/containerWrapper/containerWrapper.sh').fsPath;
 }
 
-/** The environment that runs the Docker CLI wrapper with this process's runtime, which also runs the Dev Containers CLI. */
-export function getContainerWrapperEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-	return { ...environment, [containerWrapperNodeEnvironmentVariable]: process.execPath };
+/**
+ * The environment that runs the Docker CLI wrapper with this process's runtime, which also runs the Dev Containers CLI, and
+ * with the Apple `container` CLI that this process found, so that both use the same one.
+ */
+export function getContainerWrapperEnvironment(environment: NodeJS.ProcessEnv, containerExecutable: string): NodeJS.ProcessEnv {
+	return { ...environment, [containerWrapperNodeEnvironmentVariable]: process.execPath, [containerWrapperContainerPathEnvironmentVariable]: containerExecutable };
 }
 
 /**
