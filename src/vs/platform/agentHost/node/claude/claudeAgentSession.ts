@@ -1116,6 +1116,9 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		} finally {
 			this._hostInstructions = undefined;
 			this._agentMergeTurn = false;
+			// MCP handlers run before the turn's `result`, so a client tool
+			// result still buffered here can no longer be consumed.
+			this._pendingClientToolCalls.clearBufferedResults();
 		}
 	}
 
@@ -1210,6 +1213,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 			this._pendingPermissions.denyAll(false);
 			this._skippedServerToolResults.clear();
 			this._pendingUserInputs.denyAll({ response: ChatInputResponseKind.Cancel });
+			this._pendingClientToolCalls.clearBufferedResults();
 		}
 	}
 
@@ -1491,14 +1495,28 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 
 	/**
 	 * Resolve a parked client-tool MCP handler with the workbench-supplied
-	 * result. Returns `true` if a matching deferred was found and settled.
+	 * result. Returns `true` if the result was delivered or buffered.
 	 * Unknown ids are a benign no-op — `agentSideEffects.ts` forwards every
 	 * `ChatToolCallComplete` envelope, so SDK-owned tool completions land
 	 * here too and must NOT throw.
+	 *
+	 * The workbench runs a client tool as soon as `content_block_stop` marks
+	 * it ready, but the SDK only invokes the MCP handler after the message
+	 * finishes streaming and `canUseTool` resolves. The first result for a
+	 * client tool call of the running turn is buffered so the handler
+	 * resolves when it registers; duplicates are ignored, and results no
+	 * handler consumed are dropped when the turn ends.
 	 */
 	completeClientToolCall(toolCallId: string, result: ToolCallResult): boolean {
-		const converted = convertToolCallResult(result, toolCallId);
-		return this._pendingClientToolCalls.respond(toolCallId, converted);
+		const accepted = this._pipeline?.acceptClientToolResult(toolCallId) ?? false;
+		if (this._pendingClientToolCalls.has(toolCallId)) {
+			return this._pendingClientToolCalls.respond(toolCallId, convertToolCallResult(result, toolCallId));
+		}
+		if (!accepted) {
+			return false;
+		}
+		this._pendingClientToolCalls.respondOrBuffer(toolCallId, convertToolCallResult(result, toolCallId));
+		return true;
 	}
 
 	// #endregion

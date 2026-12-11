@@ -587,6 +587,72 @@ suite('ByokLmProxyService', () => {
 		]);
 	});
 
+	test('recovers the continuations of a tool search, with the tools it loaded', async () => {
+		const captured: IByokLmChatRequest[] = [];
+		const user = { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] };
+		// Client-executed tool search, as the runtime sends it for a model it serves with native tool search.
+		const tools = [
+			{ type: 'tool_search', execution: 'client', description: 'Search for tools.', parameters: { type: 'object' } },
+			{ type: 'function', name: 'readFile', parameters: { type: 'object' } },
+		];
+		// The runtime replays the search the model ran through the function as native items.
+		const searchedInput = [
+			user,
+			{ type: 'tool_search_call', execution: 'client', call_id: 'call_search', status: 'completed', arguments: { query: 'weather' } },
+			{ type: 'tool_search_output', execution: 'client', call_id: 'call_search', status: 'completed', tools: [{ type: 'function', name: 'getWeather', parameters: { type: 'object' }, defer_loading: true }] },
+		];
+		const calledInput = [
+			...searchedInput,
+			{ type: 'function_call', call_id: 'call_weather', name: 'getWeather', arguments: '{}' },
+			{ type: 'function_call_output', call_id: 'call_weather', output: 'sunny' },
+		];
+
+		await withProxy(
+			async request => {
+				captured.push(request);
+				switch (captured.length) {
+					case 1: return { responseId: 'resp_provider_1', output: [{ type: 'function_call', callId: 'call_search', name: 'tool_search_tool', argumentsJson: '{"query":"weather"}' }] };
+					case 2: return { responseId: 'resp_provider_2', output: [{ type: 'function_call', callId: 'call_weather', name: 'getWeather', argumentsJson: '{}' }] };
+					default: return { output: [{ type: 'message', content: [{ type: 'text', text: 'done' }] }] };
+				}
+			},
+			async handle => {
+				for (const input of [[user], searchedInput, calledInput]) {
+					const response = await fetch(responsesUrl(handle, 'acme'), {
+						method: 'POST',
+						headers: authHeaders(handle),
+						body: JSON.stringify({ model: 'gpt-5.4', tools, input }),
+					});
+					assert.strictEqual(response.status, 200);
+					await response.text();
+				}
+			},
+		);
+
+		assert.deepStrictEqual(captured.map(request => ({
+			previousResponseId: request.previousResponseId,
+			tools: request.tools?.map(tool => tool.name),
+			input: request.input,
+		})), [
+			{
+				previousResponseId: undefined,
+				tools: ['tool_search_tool', 'readFile'],
+				input: [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+			},
+			{
+				previousResponseId: 'resp_provider_1',
+				tools: ['tool_search_tool', 'readFile', 'getWeather'],
+				input: [{ type: 'function_call_output', callId: 'call_search', output: 'Loaded tools: getWeather' }],
+			},
+			// The tool the search loaded stays available after the input that lists it is trimmed.
+			{
+				previousResponseId: 'resp_provider_2',
+				tools: ['tool_search_tool', 'readFile', 'getWeather'],
+				input: [{ type: 'function_call_output', callId: 'call_weather', output: 'sunny' }],
+			},
+		]);
+	});
+
 	test('consumes an explicit continuation only after a successful bridge result', async () => {
 		const captured: IByokLmChatRequest[] = [];
 		const output = { type: 'function_call_output', call_id: 'call_1', output: 'done' };

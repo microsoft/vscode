@@ -14,6 +14,8 @@ import { ChatQuestionCarouselPart, IChatQuestionCarouselOptions } from '../../..
 import { IChatContentPartRenderContext, InlineTextModelCollection } from '../../../../contrib/chat/browser/widget/chatContentParts/chatContentParts.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, waitForFixtureCondition } from '../fixtureUtils.js';
 import { Event } from '../../../../../base/common/event.js';
+import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { IChatInputSuggestionService } from '../../../../contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { observableValue } from '../../../../../base/common/observable.js';
 import { IChatRequestViewModel } from '../../../../contrib/chat/common/model/chatViewModel.js';
 import { ChatQuestionCarouselData } from '../../../../contrib/chat/common/model/chatProgressTypes/chatQuestionCarouselData.js';
@@ -67,6 +69,9 @@ function renderCarousel(context: ComponentFixtureContext, carousel: IChatQuestio
 			reg.definePartialInstance(ITerminalChatService, {
 				getTerminalInstanceByExecutionId: () => undefined,
 			});
+			reg.defineInstance(IChatInputSuggestionService, new class extends mock<IChatInputSuggestionService>() {
+				override claimAnswerSurface() { return { answer: undefined, onDidChangeAnswer: Event.None, reportInteraction: () => { }, submit: () => { }, bindAnswerBox: () => Disposable.None, focusAnswer: () => { }, dispose: () => { } }; }
+			}());
 		},
 	});
 

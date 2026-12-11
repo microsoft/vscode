@@ -449,7 +449,9 @@ suite('ModelRoutersWidget', () => {
 			// The route the chat stayed on can be the one the message matches best on its own, and the request says which it was.
 			continues: tune('carriedOn', 'stayed', [{ route: 'quick', percent: 90 }, { route: 'write', percent: 10 }]),
 			wentBack: tune('wentBack', 'moved'),
+			movedUp: tune('movedUp', 'moved', [{ route: 'bug-fix', percent: 96 }]),
 			cannotUse: tune('routeUnavailable', 'stayed'),
+			tooLong: tune('chatTooLong', 'stayed'),
 			noText: tune('freshPick', 'picked', undefined, ' '),
 			long: quoteDecisionMessage(`${'a '.repeat(149)}bc and more`),
 			// An emoji takes two code units, and the cut would fall between them.
@@ -461,7 +463,9 @@ suite('ModelRoutersWidget', () => {
 			stayedUnclear: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so the chat stayed on the quick route.',
 			continues: 'In daily.model-router.yaml, "fix the flaky test" stayed on the quick route because it continues earlier work, which no route\'s wording decides. On its own, the message matched: quick 90%, write 10%.',
 			wentBack: 'In daily.model-router.yaml, "fix the flaky test" went back to the quick route because it continues earlier work there, which no route\'s wording decides.',
+			movedUp: 'In daily.model-router.yaml, "fix the flaky test" continues earlier work on a low-cost model, and moved up to the quick route because it clearly matched it. On its own, the message matched: bug-fix 96%.',
 			cannotUse: 'In daily.model-router.yaml, "fix the flaky test" matched a route that can\'t be used, so the chat stayed on the quick route.',
+			tooLong: 'In daily.model-router.yaml, "fix the flaky test" matched a route whose model the chat was too long for, so the chat stayed on the quick route, which no route\'s wording decides.',
 			noText: 'In daily.model-router.yaml, a message with no text went to the quick route.',
 			long: `${'a '.repeat(149)}bc…`,
 			emoji: `${'a'.repeat(299)}…`,

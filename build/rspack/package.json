@@ -12,7 +12,7 @@
     "@rspack/dev-server": "^2.1.0"
   },
   "dependencies": {
-    "@vscode/component-explorer": "^0.2.1-161",
-    "@vscode/component-explorer-webpack-plugin": "^0.3.1-153"
+    "@vscode/component-explorer": "^0.2.1-219",
+    "@vscode/component-explorer-webpack-plugin": "^0.3.1-213"
   }
 }

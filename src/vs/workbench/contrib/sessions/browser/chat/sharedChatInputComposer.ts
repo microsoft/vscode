@@ -57,7 +57,7 @@ import { IWorkbenchLayoutService } from '../../../../services/layout/browser/lay
 import { Menus } from '../menus.js';
 import { activeSessionViewBackground, activeSessionViewForeground, agentsPanelBackground, inactiveSessionViewBackground } from '../../common/theme.js';
 import { IWorkspaceSelectionSnapshot } from '../../../../services/sessions/common/workspaceSelection.js';
-import { ISessionsProvidersService, observeSessionSandboxToggle } from '../sessionsProvidersService.js';
+import { ISessionsProvidersService, observeDraftAttachmentCapabilities, observeSessionSandboxToggle } from '../sessionsProvidersService.js';
 import { ISessionHost, ISessionHostService, SessionHost, SessionHostKind } from '../../../../services/sessions/browser/sessionHost.js';
 import { IChat, ISession } from '../../../../services/sessions/common/session.js';
 import { WorkspaceNotTrustedError } from '../../common/sessionsManagement.js';
@@ -357,6 +357,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 				// The input sits flush with the composer's picker rows.
 				inputPartHorizontalPadding: 0,
 				hostModelSelection: this._createHostModelSelection(),
+				draftAttachmentCapabilities: observeDraftAttachmentCapabilities(this.options.session, this.options.sessionTypePickerOptions?.providerId, this.sessionsProvidersService),
 				deferredNotificationsEnabled: this.options.deferredNotificationsEnabled,
 				ownsDraftVoiceSession,
 				resolveVoiceTarget: () => {

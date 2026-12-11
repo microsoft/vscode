@@ -47,6 +47,8 @@ import { isLaunchedFromCli } from '../../platform/environment/node/argvHelper.js
 import { getResolvedShellEnv } from '../../platform/shell/node/shellEnv.js';
 import { IExtensionHostStarter, ipcExtensionHostStarterChannelName } from '../../platform/extensions/common/extensionHostStarter.js';
 import { ExtensionHostStarter } from '../../platform/extensions/electron-main/extensionHostStarter.js';
+import { ipcExtensionLockChannelName } from '../../platform/extensions/common/extensionLock.js';
+import { ExtensionLockMainService, IExtensionLockMainService } from '../../platform/extensions/electron-main/extensionLockMainService.js';
 import { IExternalTerminalMainService } from '../../platform/externalTerminal/electron-main/externalTerminal.js';
 import { LinuxExternalTerminalService, MacExternalTerminalService, WindowsExternalTerminalService } from '../../platform/externalTerminal/node/externalTerminalService.js';
 import { ISandboxHelperMainService } from '../../platform/sandbox/electron-main/sandboxHelperService.js';
@@ -1303,6 +1305,9 @@ export class CodeApplication extends Disposable {
 		// Extension Host Starter
 		services.set(IExtensionHostStarter, new SyncDescriptor(ExtensionHostStarter));
 
+		// Extension Locks
+		services.set(IExtensionLockMainService, new SyncDescriptor(ExtensionLockMainService));
+
 		// Storage
 		services.set(IStorageMainService, new SyncDescriptor(StorageMainService));
 		services.set(IApplicationStorageMainService, new SyncDescriptor(ApplicationStorageMainService));
@@ -1538,6 +1543,10 @@ export class CodeApplication extends Disposable {
 		// Extension Host Starter
 		const extensionHostStarterChannel = ProxyChannel.fromService(accessor.get(IExtensionHostStarter), disposables);
 		mainProcessElectronServer.registerChannel(ipcExtensionHostStarterChannelName, extensionHostStarterChannel);
+
+		// Extension Locks
+		const extensionLockChannel = ProxyChannel.fromService(accessor.get(IExtensionLockMainService), disposables);
+		mainProcessElectronServer.registerChannel(ipcExtensionLockChannelName, extensionLockChannel);
 
 		// Utility Process Worker
 		const utilityProcessWorkerChannel = ProxyChannel.fromService(accessor.get(IUtilityProcessWorkerMainService), disposables);

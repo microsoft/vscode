@@ -18,6 +18,7 @@ import { ResourceMap, ResourceSet } from '../../../base/common/map.js';
 import { getExtensionForMimeType, getMediaMime } from '../../../base/common/mime.js';
 import { Schemas } from '../../../base/common/network.js';
 import { equals } from '../../../base/common/objects.js';
+import type { IObservable } from '../../../base/common/observable.js';
 import { basename as resourcesBasename, dirname as resourcesDirname, extname as resourcesExtname, extUriBiasedIgnorePathCase, isEqual, isEqualOrParent, joinPath, getComparisonKey, relativePath } from '../../../base/common/resources.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
 import { URI } from '../../../base/common/uri.js';
@@ -41,6 +42,7 @@ import { EDIT_ATTRIBUTION_RESOURCE_SCHEME, IAgentEditAttributionService } from '
 import { MCP_RESOURCE_SCHEME, TOOL_RESULT_RESOURCE_SCHEME } from '../common/mcpResourceUri.js';
 import { SESSION_DB_SCHEME } from '../common/sessionDbUri.js';
 import { getPersistedSessionConfigValues, getSessionPullRequestUrl, omitTransientSessionConfigValues, SessionConfigKey } from '../common/sessionConfigKeys.js';
+import { AgentHostSandboxConfigKey, mergeSandboxBySourceUpdate, type ISandboxConfigValue, type ISandboxSourceEntry } from '../common/sandboxConfigSchema.js';
 import { filterChatConfigValues, getSessionApprovalProperty, getValidChatConfigValues, toOwnChatConfig, validateChatConfigWrite, validateSessionConfigWrite } from '../common/sessionConfigProperties.js';
 import type { IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
 import { buildAnnotationsUri, isAhpAnnotationsChannel, parseAnnotationsUri } from '../common/annotationsUri.js';
@@ -58,7 +60,7 @@ import { ChangesSummary, ChatInteractivity, ChatOriginKind, MessageAttachmentKin
 import type { ChatConfigChangedAction, ChatIsArchivedChangedAction, ChatIsReadChangedAction, ChatPendingMessageSetAction, ChatTurnStartedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
 import { getAgentHostChatId, isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, ISessionGitState, MessageKind, ResponsePartKind, SESSION_META_GITHUB_KEY, SESSION_META_GIT_KEY, SESSION_META_MULTI_ROOT_KEY, SESSION_META_SOURCE_CONTROL_KEY, AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_CREATED_BY_SESSION_DB_KEY, readSessionCreationReference, readSessionComparisonMetadata, readSessionSpawnDepth, withSessionSpawnDepth, withSessionCreationReference, parseSessionCreationReference, SessionLifecycle, SessionStatus, ToolCallStatus, ToolResultContentType, TurnState, AH_META_HAS_WORKSPACE_TRANSITIONS_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_DEFAULT_CHAT_IS_READ_DB_KEY, buildResourceWatchChannelUri, buildSubagentSessionUriPrefix, getErrorResponsePart, getSessionChatResource, isAhpChatChannel, isChatInSessionReadAggregate, isChatReadOnly, isSessionChatArchived, isSessionStatusArchived, isSessionStatusRead, isSubagentSession, needsSessionGitStateRefresh, parseResourceWatchChannelUri, parseSessionGitData, parseSessionMultiRootMetadata, parseSubagentSessionUri, readSessionExternal, readSessionGitHubState, readSessionGitState, readSessionMultiRootMetadata, readSessionSourceControlState, readSessionWorkspaceless, readSessionScratchFolders, withSessionScratchFolders, withSessionExternal, withSessionGitData, withSessionGitHubState, withSessionGitState, withSessionHasWorkspaceTransitions, withSessionMultiRootMetadata, withSessionSourceControlState, withSessionStatusFlag, withSessionWorkspaceless, withSessionEhcliAdopted, withSessionEhcliLastMigratedTurn, AH_META_EHCLI_LAST_TURN_DB_KEY, withSessionFolderPickerDecision, readSessionFolderPickerDecision, parseSessionFolderPickerDecision, SESSION_META_FOLDER_PICKER_KEY, getAllSessionRelatedPullRequestUrls, readSessionEhcliAdoptable, readSessionEhcliAdopted, readSessionGitHubData, readWorkingDirectoryKey, withSessionGitHubData, parseSessionGitHubData, parseSessionGitHubState, readSessionGitHubStateInput, withMigratedSessionGitHubState, withReplacedFolderGitHubState, withMostRecentRelatedSessionPullRequest, SESSION_META_GITHUB_DATA_KEY, withWorkingDirectoryKey, withWorkingDirectoryScopeId, type ISessionGitHubState, type ISessionSourceControlState, type ChatSummary, type ISessionWithDefaultChat, type ProjectInfo, type SessionConfigState, type SessionSummary, type SessionSummaryMeta, type ToolResultSubagentContent, type Turn } from '../common/state/sessionState.js';
 import { readToolCallMeta } from '../common/meta/agentToolCallMeta.js';
-import { isHostSnapshotAttachment, toHostSnapshotAttachmentMeta } from '../common/meta/agentSnapshotAttachmentMeta.js';
+import { isHostSnapshotAttachment, toHostSnapshotAttachmentMeta, withoutHostSnapshotAttachmentMeta } from '../common/meta/agentSnapshotAttachmentMeta.js';
 import { readEphemeralSessionMeta, withEphemeralSessionMeta } from '../common/meta/agentEphemeralSessionMeta.js';
 import { withWorkingDirectoryKeyPolicy, type WorkingDirectoryKeyPolicy } from '../common/meta/agentWorkingDirectoryKeyPolicyMeta.js';
 import { IAgentMessageDelegationMeta, toAgentMessageDelegationMeta } from '../common/meta/agentMessageDelegationMeta.js';
@@ -99,6 +101,9 @@ import { getFolderOnlyAgentMergeRoots, resolveAgentMergeOwningChat, resolveBranc
 import { IAgentHostSubscriptionService, resolveAgentHostSession } from '../common/agentHostSubscriptionService.js';
 import { deriveLegacyDefaultChat } from '../common/agentHostLegacyDefaultChat.js';
 import { IAgentHostChatOwnershipService, usesStandardSessionUris, type IChatOwnerResolution } from './agentHostChatOwnershipService.js';
+import { AgentServiceNextActionPrediction, NextActionPredictionChannelProvider } from './agentServiceNextActionPrediction.js';
+import { NextActionPredictionChannelScheme } from '../common/agentHostNextActionPrediction.js';
+import type { IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
 import { AgentHostAttachmentMigration } from './agentHostAttachmentMigration.js';
 import { IAgentHostChatInputService } from './agentHostChatInputService.js';
 import { AgentHostModelSourceRegistry } from './agentHostModelSourceRegistry.js';
@@ -1057,6 +1062,8 @@ export class AgentService extends Disposable implements IAgentService {
 
 	/** Protocol: fires for MCP server-originated notifications routed over `mcp://` channels. */
 	readonly onMcpNotification: IAgentService['onMcpNotification'];
+	readonly nextActionPrediction: AgentServiceNextActionPrediction;
+	readonly customChannels: ReadonlyMap<string, IAgentHostCustomChannelProvider>;
 	/** Authoritative state manager for the sessions process protocol. */
 	private readonly _stateManager: AgentHostStateManager;
 
@@ -1337,6 +1344,14 @@ export class AgentService extends Disposable implements IAgentService {
 		this._recentLocalSessionUpdateSnapshot = this._readRecentLocalSessionUpdates();
 		this._recentLocalSessionUpdates = this._recentLocalSessionUpdateSnapshot;
 		this.onMcpNotification = this._providerService.onMcpNotification;
+		this.nextActionPrediction = this._register(new AgentServiceNextActionPrediction(this._providerService, this._chatOwnership, {
+			onDidChange: this._stateManager.onDidChangeSessionSummary,
+			list: () => this.listSessions(),
+			turns: session => this._stateManager.getDefaultChatState(session)?.turns,
+			draft: chat => this._stateManager.getChatState(chat)?.draft?.text,
+			onDidUnregisterChat: this._stateManager.onDidUnregisterChat,
+		}));
+		this.customChannels = new Map([[NextActionPredictionChannelScheme, new NextActionPredictionChannelProvider(this.nextActionPrediction)]]);
 		this._gitHubEndpointService = collaborators.gitHubEndpointService;
 		this._gitStateService = collaborators.gitStateService;
 		this._agentMergeController = collaborators.agentMergeController;
@@ -7012,12 +7027,18 @@ export class AgentService extends Disposable implements IAgentService {
 		if (provider && config?.session && this._providerService.getProviderForSession(config.session) === provider) {
 			this._cancelPendingSessionGc(config.session);
 		}
-		return config?.session
-			? this._sessionCreationSequencer.queue(AgentSession.id(config.session), () => this._createSession(config, origin))
-			: this._createSession(config, origin);
+		const create = async () => {
+			const seed = new MutableDisposable<IDisposable>();
+			try {
+				return await this._createSession(config, origin, seed);
+			} finally {
+				seed.dispose();
+			}
+		};
+		return config?.session ? this._sessionCreationSequencer.queue(AgentSession.id(config.session), create) : create();
 	}
 
-	private async _createSession(config: IAgentServiceCreateSessionConfig | undefined, origin?: SessionOrigin): Promise<URI> {
+	private async _createSession(config: IAgentServiceCreateSessionConfig | undefined, origin: SessionOrigin | undefined, seed: MutableDisposable<IDisposable>): Promise<URI> {
 		// A model router is chosen per turn when it is sent; a session starts on the provider's default.
 		if (config && isModelRouterModelId(config.model?.id)) {
 			config = { ...config, model: undefined };
@@ -7102,7 +7123,7 @@ export class AgentService extends Disposable implements IAgentService {
 		this._logService.trace(`[AgentService] createSession: initializing auto-approver and creating session...`);
 		const [, created] = await Promise.all([
 			initializeSideEffects,
-			this._createProviderSession(provider, config, deferWorktreeCreation, agentMergeEnabled),
+			this._createProviderSession(provider, config, deferWorktreeCreation, agentMergeEnabled, sessionConfig, seed),
 		]);
 		const session = created.session;
 		const isIdleProvisional = created.provisional === true && !config?.importConversation;
@@ -7303,6 +7324,7 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 		this._publishWorkingDirectoryIdentities(session.toString());
 		// The default chat registered before its session had config: its values are its complete config from here on.
+		seed.clear();
 		this._configurationService.completeChatConfigs(session.toString());
 		// Seeded config bypasses `onDidChangeSessionConfig`, so index a session
 		// created with Agent Merge already enabled.
@@ -7450,6 +7472,11 @@ export class AgentService extends Disposable implements IAgentService {
 			throw new Error(`Plugin installation inventory is unavailable for provider '${providerId}'.`);
 		}
 		return provider.listPluginInstallations(session, chat);
+	}
+
+	async setSessionMcpServerEnabled(session: URI, id: string, enabled: boolean): Promise<void> {
+		await this._resolveExecutionCredentials(session.toString());
+		await this._sideEffects.setSessionMcpServerEnabled(session, id, enabled);
 	}
 
 	async setPluginEnabled(providerId: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void> {
@@ -11037,7 +11064,7 @@ export class AgentService extends Disposable implements IAgentService {
 		return session;
 	}
 
-	private async _createProviderSession(provider: IAgent, config: IAgentServiceCreateSessionConfig | undefined, deferWorktreeCreation: boolean, agentMergeEnabled: boolean): Promise<IAgentCreateSessionResult & { readonly defaultChat: URI }> {
+	private async _createProviderSession(provider: IAgent, config: IAgentServiceCreateSessionConfig | undefined, deferWorktreeCreation: boolean, agentMergeEnabled: boolean, resolved: SessionConfigState | undefined, seed: MutableDisposable<IDisposable>): Promise<IAgentCreateSessionResult & { readonly defaultChat: URI }> {
 		const requestedSessionId = deferWorktreeCreation && config?.session ? AgentSession.id(config.session) : undefined;
 		if (requestedSessionId) {
 			this._worktree.notePending(requestedSessionId);
@@ -11064,6 +11091,10 @@ export class AgentService extends Disposable implements IAgentService {
 			this._sessionStateStore.noteCreatedSession(session, defaultChatUri);
 			const boundConfig: IAgentCreateSessionConfig = { ...(providerConfig ?? {}), session };
 			const context = this._chatContext(session, defaultChatUri, this._newDefaultChatStorageResource(session, defaultChatUri));
+			if (resolved && (resolved.values[SessionConfigKey.SandboxSource] !== undefined || resolved.values[SessionConfigKey.SandboxEnabled] !== undefined)) {
+				// An eager provider may resolve the chat's sandbox config before the session state is published.
+				seed.value = this._configurationService.seedChatConfig(defaultChatUri.toString(), resolved.values, resolved.schema);
+			}
 			const result = await provider.chats.createChat(defaultChatUri, config?.credentials ? { ...context, credentials: config.credentials } : context, this._toCreateChatOptions(boundConfig));
 			created = {
 				session,
@@ -12049,6 +12080,11 @@ export class AgentService extends Disposable implements IAgentService {
 
 	get automationsSupportExistingConversation(): boolean {
 		return this._automationService.supportsExistingConversation;
+	}
+
+	/** See {@link AgentHostAutomationService.hasScheduledWork}. */
+	get hasScheduledAutomationWork(): IObservable<boolean> {
+		return this._automationService.hasScheduledWork;
 	}
 
 	get multipleChatProvidersEnabled(): boolean {
@@ -15044,9 +15080,19 @@ export class AgentService extends Disposable implements IAgentService {
 				return;
 			}
 		}
+		let incomingSandboxRootPatch: Readonly<Record<string, unknown>> | undefined;
 		if (action.type === ActionType.RootConfigChanged) {
-			action = supersedeTitleGenerationStrategyForLegacyUpdate(this._stateManager.rootState.config?.values, action);
+			incomingSandboxRootPatch = action.config;
+			let rootAction: IRootConfigChangedAction = action;
+			try {
+				rootAction = mergeSandboxBySourceUpdate(this._stateManager.rootState.config?.values, rootAction);
+			} catch (error) {
+				this._stateManager.rejectClientAction(channel, action, origin, toErrorMessage(error));
+				return;
+			}
+			action = supersedeTitleGenerationStrategyForLegacyUpdate(this._stateManager.rootState.config?.values, rootAction);
 		}
+		const prevRootState = action.type === ActionType.RootConfigChanged ? this._stateManager.rootState : undefined;
 		const dispatch = () => this._stateManager.dispatchClientAction(channel, action, origin, clientContext);
 		if (credentials && action.type === ActionType.SessionConfigChanged
 			&& (action.config[SessionConfigKey.AgentMerge] !== undefined || action.config[SessionConfigKey.AgentMergeFolders] !== undefined)) {
@@ -15055,6 +15101,9 @@ export class AgentService extends Disposable implements IAgentService {
 			dispatch();
 		}
 		if (action.type === ActionType.RootConfigChanged) {
+			if (this._stateManager.rootState !== prevRootState) {
+				this._logSandboxRootConfigChange(clientId, incomingSandboxRootPatch);
+			}
 			this._configurationService.persistRootConfig();
 			const editTelemetryEnabled = action.config[AgentHostEditTelemetryEnabledConfigKey];
 			if (typeof editTelemetryEnabled === 'boolean') {
@@ -15073,6 +15122,26 @@ export class AgentService extends Disposable implements IAgentService {
 			this._publishWorkingDirectoryIdentities(sessionChannel);
 		}
 		this._sideEffects.handleAction(channel, action, clientId, clientContext, resumedTurn, false, clientSeq, credentials, permissionFeedback);
+	}
+
+	private _logSandboxRootConfigChange(clientId: string, patch: Readonly<Record<string, unknown>> | undefined): void {
+		if (!patch) {
+			return;
+		}
+		const bySource = patch[AgentHostSandboxConfigKey.SandboxBySource];
+		if (bySource && typeof bySource === 'object') {
+			for (const [sourceId, raw] of Object.entries(bySource as Record<string, ISandboxSourceEntry>)) {
+				this._logService.info(`[AgentService] Updated sandboxBySource[${sourceId}] from client ${clientId} (enabled=${raw?.rules?.enabled}, allowLocalNetwork=${raw?.rules?.allowLocalNetwork}, hasPolicy=${!!raw?.policy && Object.keys(raw.policy).length > 0})`);
+			}
+		}
+		const legacy = patch[AgentHostSandboxConfigKey.Sandbox] as ISandboxConfigValue | undefined;
+		if (legacy && typeof legacy === 'object') {
+			this._logService.info(`[AgentService] Updated legacy root sandbox from client ${clientId} (enabled=${legacy.enabled}, allowLocalNetwork=${legacy.allowLocalNetwork})`);
+		}
+		const profile = patch[AgentHostSandboxConfigKey.SandboxProfile] as { id?: string; sandbox?: ISandboxConfigValue } | undefined;
+		if (profile && typeof profile === 'object') {
+			this._logService.info(`[AgentService] Updated root sandboxProfile from client ${clientId} (profileId=${profile.id ?? '(cleared)'}, enabled=${profile.sandbox?.enabled}, allowLocalNetwork=${profile.sandbox?.allowLocalNetwork})`);
+		}
 	}
 
 	private _publishWorkingDirectoryIdentities(sessionChannel: string): void {
@@ -15094,7 +15163,7 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 		const { known } = this._attachmentRoots(sessionURI, channel);
 		return !!action.message.attachments?.some(a =>
-			this._isRewritableAttachment(a, known) || this._isUntaggedSnapshotResource(a, known));
+			this._isRewritableAttachment(a, known) || this._isUntaggedSnapshotResource(a, known) || this._isForgedSnapshotResource(a, known));
 	}
 	private _isRewritableAttachment(attachment: MessageAttachment, attachmentsRoots: readonly URI[]): boolean {
 		if (attachment.type === MessageAttachmentKind.EmbeddedResource) {
@@ -15111,6 +15180,17 @@ export class AgentService extends Disposable implements IAgentService {
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * A {@link MessageAttachmentKind.Resource} claiming host-snapshot metadata even though its URI
+	 * is outside the chat's known session attachments roots. Only the host may assert snapshot
+	 * provenance, so such metadata must be stripped before downstream providers trust it.
+	 */
+	private _isForgedSnapshotResource(attachment: MessageAttachment, attachmentsRoots: readonly URI[]): boolean {
+		return attachment.type === MessageAttachmentKind.Resource
+			&& isHostSnapshotAttachment(attachment)
+			&& !this._isUnderAttachmentsRoot(attachment.uri, attachmentsRoots);
 	}
 
 	/**
@@ -15178,40 +15258,43 @@ export class AgentService extends Disposable implements IAgentService {
 	}
 
 	private async _rewriteSingleAttachment(attachment: MessageAttachment, roots: { readonly write: URI; readonly known: readonly URI[] }, clientId: string, throwOnFailure: boolean): Promise<MessageAttachment> {
+		const sanitized = this._isForgedSnapshotResource(attachment, roots.known)
+			? withoutHostSnapshotAttachmentMeta(attachment)
+			: attachment;
 		try {
-			if (attachment.type === MessageAttachmentKind.EmbeddedResource) {
-				const bytes = decodeBase64(attachment.data).buffer;
-				const basename = this._attachmentBasename(attachment.label, attachment.contentType);
-				return this._writeAndRewrite(attachment, bytes, basename, roots.write, attachment.contentType);
+			if (sanitized.type === MessageAttachmentKind.EmbeddedResource) {
+				const bytes = decodeBase64(sanitized.data).buffer;
+				const basename = this._attachmentBasename(sanitized.label, sanitized.contentType);
+				return this._writeAndRewrite(sanitized, bytes, basename, roots.write, sanitized.contentType);
 			}
-			if (attachment.type === MessageAttachmentKind.Resource) {
+			if (sanitized.type === MessageAttachmentKind.Resource) {
 				// A snapshot re-attached from our own attachments folder (e.g. the user opened the
 				// copy, or implicit context captured it) must still be tagged read-only so providers
 				// don't treat it as an editable file (#331154), but must not be re-snapshotted.
-				if (this._isUntaggedSnapshotResource(attachment, roots.known)) {
-					return this._tagSnapshotAttachment(attachment, getMediaMime(URI.parse(attachment.uri).path));
+				if (this._isUntaggedSnapshotResource(sanitized, roots.known)) {
+					return this._tagSnapshotAttachment(sanitized, getMediaMime(URI.parse(sanitized.uri).path));
 				}
-				if (this._isRewritableAttachment(attachment, roots.known)) {
-					const originalUri = URI.parse(attachment.uri);
+				if (this._isRewritableAttachment(sanitized, roots.known)) {
+					const originalUri = URI.parse(sanitized.uri);
 					// If the attachment references a file that already exists on the agent
 					// host side, leave it untouched rather than snapshotting a client copy (#319314).
 					if (originalUri.scheme === Schemas.file && await this._fileExistsSafe(originalUri)) {
-						return attachment;
+						return sanitized;
 					}
 
 					const contentType = getMediaMime(originalUri.path);
 					const bytes = await this._readClientResource(originalUri, clientId);
-					const basename = this._attachmentBasename(attachment.label, contentType);
-					return this._writeAndRewrite(attachment, bytes, basename, roots.write, contentType);
+					const basename = this._attachmentBasename(sanitized.label, contentType);
+					return this._writeAndRewrite(sanitized, bytes, basename, roots.write, contentType);
 				}
 			}
 		} catch (err) {
-			this._logService.warn(`[AgentService] Failed to rewrite attachment '${attachment.label}': ${toErrorMessage(err)}`);
+			this._logService.warn(`[AgentService] Failed to rewrite attachment '${sanitized.label}': ${toErrorMessage(err)}`);
 			if (throwOnFailure) {
 				throw err;
 			}
 		}
-		return attachment;
+		return sanitized;
 	}
 
 	/**

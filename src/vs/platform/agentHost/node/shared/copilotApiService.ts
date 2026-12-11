@@ -83,6 +83,8 @@ interface ICachedClient {
 	readonly copilotSku?: string;
 	/** GitHub login returned by `/copilot_internal/user`, when present. */
 	readonly login?: string;
+	/** GitHub.com organization logins returned by `/copilot_internal/user`, when present. */
+	readonly organizations?: readonly string[];
 	/** The CAPI `endpoints.telemetry` base URL discovered for this token, if any. */
 	readonly telemetryEndpoint?: string;
 	/** The CAPI `endpoints.api` base URL discovered (or overridden) for this token, if any. */
@@ -516,6 +518,9 @@ export interface ICopilotApiService {
 	/** Resolve the GitHub login cached from `/copilot_internal/user`. */
 	resolveUserLogin?(githubToken: string): Promise<string | undefined>;
 
+	/** Resolve the GitHub.com organization logins cached from `/copilot_internal/user`. */
+	resolveOrganizationLogins?(githubToken: string): Promise<readonly string[] | undefined>;
+
 	/** Resolve the raw Copilot entitlement SKU cached from `/copilot_internal/user`. */
 	resolveCopilotSku?(githubToken: string): Promise<string | undefined>;
 
@@ -840,6 +845,10 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		return (await this._getEntryForToken(githubToken)).login;
 	}
 
+	async resolveOrganizationLogins(githubToken: string): Promise<readonly string[] | undefined> {
+		return (await this._getEntryForToken(githubToken)).organizations;
+	}
+
 	async resolveCopilotSku(githubToken: string): Promise<string | undefined> {
 		return (await this._getEntryForToken(githubToken)).copilotSku;
 	}
@@ -1114,11 +1123,16 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		const isInternal = isInternalAccount(envelope.is_staff, envelope.organization_login_list);
 		const isVscodeTeamMember = internalOrganization === 'vscode';
 
+		const organizations = Array.isArray(envelope.organization_login_list)
+			? envelope.organization_login_list.filter((org): org is string => typeof org === 'string' && org.length > 0)
+			: undefined;
+
 		return {
 			capiClient,
 			expiresAt: Date.now() / 1000 + CAPI_CONTEXT_TTL_SECONDS,
 			copilotSku,
 			login: envelope.login,
+			organizations,
 			telemetryEndpoint: envelope.endpoints?.telemetry,
 			apiEndpoint: envelope.endpoints?.api,
 			copilotIgnoreEnabled: envelope.copilotignore_enabled,

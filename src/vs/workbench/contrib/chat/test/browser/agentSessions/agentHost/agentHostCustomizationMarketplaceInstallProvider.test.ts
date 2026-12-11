@@ -9,6 +9,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../../..
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationConfigurationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentPluginInstallation, IAgentPluginInstallRequest } from '../../../../../../../platform/agentHost/common/agent.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -227,7 +228,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		});
 	});
 
-	test('routes marketplace management through the Agent Host provider', async () => {
+	test('routes marketplace management and batches runtime customization changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const calls: { readonly operation: string; readonly args: readonly unknown[] }[] = [];
 		const customizationChanges = store.add(new Emitter<void>());
 		const frontendSession = URI.parse('agent-host-copilotcli:/frontend-session');
@@ -303,7 +304,12 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		const removed = await provider.remove(frontendSession, 'marketplace', true);
 		const refreshed = await provider.refresh(frontendSession, 'marketplace');
 		await provider.addGlobal('demo', { type: McpServerType.REMOTE, url: 'https://example.com/mcp' });
-		customizationChanges.fire();
+		for (let i = 0; i < 28; i++) {
+			customizationChanges.fire();
+			await timeout(35);
+		}
+		const changeCountDuringBurst = changeCount;
+		await timeout(100);
 
 		assert.deepStrictEqual({
 			listed,
@@ -313,6 +319,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 			refused,
 			removed,
 			refreshed,
+			changeCountDuringBurst,
 			changeCount,
 			marketplaceChangeCount,
 			calls,
@@ -374,6 +381,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 			refused: { removed: false, dependentPlugins: ['plugin'] },
 			removed: { removed: true, dependentPlugins: undefined },
 			refreshed: [{ name: 'marketplace', success: true }],
+			changeCountDuringBurst: 3,
 			changeCount: 4,
 			marketplaceChangeCount: 3,
 			calls: [
@@ -387,7 +395,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				{ operation: 'addMcp', args: ['copilotcli', 'demo', { type: McpServerType.REMOTE, url: 'https://example.com/mcp' }] },
 			],
 		});
-	});
+	}));
 
 	test('routes plugin update checks, updates and marketplace auto-update through the Agent Host provider', async () => {
 		const calls: unknown[] = [];
@@ -1327,7 +1335,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		}]);
 	});
 
-	test('names configured MCP servers after their MCP registry entries', async () => {
+	test('names configured MCP servers after their MCP registry entries and marks those without a catalog entry', async () => {
 		const session = URI.parse('agent-host-copilotcli:/frontend-session');
 		const configured = (serverName: string): IAgentCustomizationInstallation => ({ installationId: `mcp-config:${serverName}`, kind: 'mcp', mediaType: 'application/mcp-server+json', serverName, state: 'installed' });
 		const lookups: string[][] = [];
@@ -1370,16 +1378,19 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				},
 			},
 		));
-		const names = async () => (await provider.getInstallations(session, CancellationToken.None)).map(installation => installation.resource.displayName);
+		const installations = () => provider.getInstallations(session, CancellationToken.None);
+		const names = async () => (await installations()).map(installation => installation.resource.displayName);
 
 		const named = Event.toPromise(provider.onDidChange);
 		const beforeLookup = await names();
 		await named;
 
-		assert.deepStrictEqual({ beforeLookup, afterLookup: await names(), lookups }, {
+		assert.deepStrictEqual({ beforeLookup, afterLookup: await names(), lookups, uncatalogued: (await installations()).map(installation => installation.uncatalogued === true) }, {
 			beforeLookup: ['io.example/demo', 'io.example/unlisted', 'io.example/unreachable', 'my-server', 'Receipt MCP'],
 			afterLookup: ['Demo MCP', 'io.example/unlisted', 'io.example/unreachable', 'my-server', 'Receipt MCP'],
 			lookups: [['io.example/demo', 'io.example/unlisted', 'io.example/unreachable']],
+			// A registry display name does not make a hand-configured server a catalog installation.
+			uncatalogued: [true, true, true, true, false],
 		});
 	});
 

@@ -73,6 +73,11 @@ export interface IManagedSettingsResponse {
 	readonly allowManagedMcpServersOnly?: boolean;
 	readonly allowManagedHooksOnly?: boolean;
 	readonly forceRemoteSettingsRefresh?: boolean;
+	readonly remoteControl?: {
+		readonly mode: 'enabled' | 'disabled' | 'requireSSO';
+		readonly githubDotComOrganizations?: readonly string[];
+		readonly githubEnterpriseCloudDomains?: readonly string[];
+	};
 	/** VS Code-specific managed preferences, which the Copilot runtime preserves without interpreting. */
 	readonly vscode?: {
 		/**

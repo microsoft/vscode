@@ -26,7 +26,7 @@ suite('Chat phone input presentation isolation', () => {
 		await presenter.showCombinedModeAndModelSheet(dom.$('div'), { kind: 'session', getSessionContext: () => undefined });
 		assert.deepStrictEqual({
 			enabled: presenter.enabled.get(),
-			unified: presenter.supportsUnifiedConfiguration,
+			unified: presenter.supportsUnifiedConfiguration?.get(),
 		}, { enabled: false, unified: false });
 	});
 
@@ -38,7 +38,7 @@ suite('Chat phone input presentation isolation', () => {
 			supportsUnifiedConfiguration: true,
 			showCombinedModeAndModelSheet: async () => { },
 		}));
-		const snapshot = () => [presenter.enabled.get(), presenter.supportsUnifiedConfiguration];
+		const snapshot = () => [presenter.enabled.get(), presenter.supportsUnifiedConfiguration?.get()];
 		const disabled = snapshot();
 		enabled.set(true, undefined);
 		const active = snapshot();

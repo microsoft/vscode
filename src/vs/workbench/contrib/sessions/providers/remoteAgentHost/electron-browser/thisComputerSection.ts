@@ -64,6 +64,7 @@ export class ThisComputerSection extends Disposable {
 	private readonly rename: Action;
 	private readonly radio: Radio;
 	private readonly policy: HTMLElement;
+	private readonly policyMessage: HTMLElement;
 	private readonly status: HTMLElement;
 	private readonly statusIcon: HTMLElement;
 	private readonly statusText: HTMLElement;
@@ -73,6 +74,7 @@ export class ThisComputerSection extends Disposable {
 	private readonly devTunnelAvailable: boolean;
 	private readonly shareLabel = localize('thisComputer.shareWithOtherDevices', "Share with other devices");
 	private readonly policyText = localize('thisComputer.policyDisabled', "GitHub Environments is disabled by your organization. Contact your administrator.");
+	private readonly requireSSOPolicyText = localize('thisComputer.requireSSOUnsatisfied', "GitHub Environments requires an account in an organization approved by your administrator.");
 	private methods: readonly RemoteConnectionsMethod[] = [];
 	private shownMethod: RemoteConnectionsMethod = 'off';
 	private itemsKey: string | undefined;
@@ -128,7 +130,7 @@ export class ThisComputerSection extends Disposable {
 		// A disabled option cannot be focused, so the policy reason and its next step stay outside the options.
 		this.policy = dom.append(this.domNode, dom.$('p.remotes-this-computer-policy', { id: generateUuid() }));
 		dom.append(this.policy, renderIcon(Codicon.briefcase)).setAttribute('aria-hidden', 'true');
-		dom.append(this.policy, dom.$('span', undefined, `${this.policyText} `));
+		this.policyMessage = dom.append(this.policy, dom.$('span', undefined, `${this.policyText} `));
 		this._register(instantiationService.createInstance(Link, this.policy, {
 			label: localize('thisComputer.viewSetting', "View Setting"),
 			href: '#',
@@ -187,7 +189,7 @@ export class ThisComputerSection extends Disposable {
 			...this.methods.map(method => method === this.shownMethod
 				? localize('thisComputer.selectedOption', "{0} (selected)", getOptionLabel(method))
 				: getOptionLabel(method)),
-			...(this.policy.hidden ? [] : [this.policyText]),
+			...(this.policy.hidden ? [] : [this.getPolicyText()]),
 			...(this.statusText.textContent ? [this.statusText.textContent] : []),
 			...(this.failure.hidden ? [] : [this.failureTitle.textContent ?? '', this.failureDetail.textContent ?? '']),
 		].join('\n');
@@ -267,6 +269,9 @@ export class ThisComputerSection extends Disposable {
 				: name
 					? localize('thisComputer.sharingDevTunnel', "Sharing as {0}. On another device, sign in with the same account and choose {0}.", name)
 					: localize('thisComputer.sharingDevTunnelUnnamed', "Sharing this computer. On another device, sign in with the same account and choose this computer.");
+			if (this.sharing.sharesGitHubEnvironmentNextToDevTunnel) {
+				text = localize('thisComputer.sharingNextToDevTunnel', "{0} Also shared as a GitHub environment for GitHub Mobile.", text);
+			}
 		} else if (!failure && methods.length > 1) {
 			invitation = true;
 			text = localize('thisComputer.invitation', "Share this computer to use its agents and folders from your other devices.");
@@ -292,6 +297,8 @@ export class ThisComputerSection extends Disposable {
 		}
 		this.seenFailure = failure;
 
+		const currentPolicyText = this.getPolicyText();
+		this.policyMessage.textContent = `${currentPolicyText} `;
 		this.policy.hidden = availability !== 'policyDisabled';
 		const descriptions = [this.policy, this.failure].filter(element => !element.hidden).map(element => element.id);
 		if (descriptions.length) {
@@ -309,6 +316,10 @@ export class ThisComputerSection extends Disposable {
 		} else {
 			this.radio.focusActiveItem();
 		}
+	}
+
+	private getPolicyText(): string {
+		return this.sharing.gitHubEnvironmentsHostPolicy === 'requireSSOUnsatisfied' ? this.requireSSOPolicyText : this.policyText;
 	}
 
 	private getItem(method: RemoteConnectionsMethod, availability: GitHubEnvironmentsAvailability): IRadioOptionItem {
