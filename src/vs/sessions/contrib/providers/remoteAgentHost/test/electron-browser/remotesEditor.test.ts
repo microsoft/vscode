@@ -878,11 +878,17 @@ suite('RemotesEditor', () => {
 	});
 
 	for (const describeMethods of [false, true]) {
-		test(`stops offering Dev Tunnels once they no longer share this computer and keeps focus on the focused option (described: ${describeMethods})`, async () => {
-			const { editor, container, input, tunnel, telemetry, configuration } = createEditor({
+		test(`shares through a switch while only GitHub environments are offered, which a shared Dev Tunnel turns on, and keeps focus as the methods return (described: ${describeMethods})`, async () => {
+			const { editor, container, input, instantiation, tunnel, telemetry, configuration, sharing } = createEditor({
 				[REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING]: describeMethods,
 				[GitHubEnvironmentsEnabledSettingId]: true,
 				[RemoteConnectionsOfferDevTunnelSettingId]: false,
+			});
+			instantiation.stub(ICommandService, {}, 'executeCommand', async (id: string) => {
+				if (id === TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID) {
+					sharing.state.set('enabled', undefined);
+				}
+				return undefined;
 			});
 			// Assigned by the experiment rather than set by the user.
 			const inspect = configuration.inspect.bind(configuration);
@@ -891,26 +897,54 @@ suite('RemotesEditor', () => {
 			// The editor pane is still hidden.
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
-			const options = () => [...container.querySelectorAll<HTMLElement>(describeMethods ? '.remotes-this-computer-options > .monaco-button' : '.remotes-segmented-this-computer .monaco-custom-radio > .monaco-button')];
+			const sharingSwitch = container.querySelector<HTMLElement>(describeMethods ? '.remotes-this-computer-switch .monaco-switch' : '.remotes-segmented-this-computer .monaco-switch')!;
+			const radio = container.querySelector<HTMLElement>('.monaco-custom-radio')!;
+			const options = () => [...radio.querySelectorAll<HTMLElement>('.monaco-button')];
 			const segmentedMethods: Record<string, string> = { 'Off': 'off', 'GitHub Environments (Preview)': 'githubEnvironment', 'Dev Tunnels': 'devTunnel' };
 			const method = (button: HTMLElement | undefined) => button && (button.dataset.sharingMethod ?? segmentedMethods[button.textContent ?? '']);
-			const read = () => ({
-				options: options().map(method).join(', '),
-				selected: method(options().find(button => button.getAttribute('aria-checked') === 'true')),
-				focused: method(options().find(button => dom.isActiveElement(button))),
+			const switchShown = describeMethods ? container.querySelector<HTMLElement>('.remotes-this-computer-switch')! : sharingSwitch;
+			const switchLabel = container.querySelector<HTMLElement>('.remotes-this-computer-switch-label');
+			const read = () => radio.style.display === 'none' ? {
+				switch: sharingSwitch.getAttribute('aria-checked'),
+				label: switchLabel ? [...switchLabel.children].filter(child => !(child as HTMLElement).hidden).map(child => child.textContent).join(' ') : undefined,
+				description: describeMethods ? container.querySelector('.remotes-this-computer-switch-description')?.textContent : sharingSwitch.getAttribute('aria-label'),
+				focused: dom.isActiveElement(sharingSwitch),
 				triggered: telemetry.triggers.includes(`config.${RemoteConnectionsOfferDevTunnelSettingId}`),
-			});
-			const sharing = read();
-			// Moves focus without choosing GitHub Environments, as the arrow keys do.
-			options().find(button => method(button) === 'githubEnvironment')!.focus();
+			} : {
+				switchShown: switchShown.style.display !== 'none',
+				options: options().map(method).join(', '),
+				focused: method(options().find(button => dom.isActiveElement(button))),
+			};
+			const sharedDevTunnel = read();
+			sharingSwitch.focus();
 			// Another window stops sharing through the Dev Tunnel.
 			tunnel.fireStatus({ type: 'disconnected' });
 			const stopped = read();
 			editor.setVisible(true);
-			assert.deepStrictEqual({ sharing, stopped, shown: read() }, {
-				sharing: { options: 'off, githubEnvironment, devTunnel', selected: 'devTunnel', focused: undefined, triggered: false },
-				stopped: { options: 'off, githubEnvironment', selected: 'off', focused: 'githubEnvironment', triggered: false },
-				shown: { options: 'off, githubEnvironment', selected: 'off', focused: 'githubEnvironment', triggered: true },
+			const shown = read();
+			sharingSwitch.click();
+			await timeout(0);
+			const sharingEnvironment = { ...read(), accessible: describeMethods ? editor.getAccessibilityContent().split('\n\n')[0].split('\n').slice(2, 4) : undefined };
+			await configuration.setUserConfiguration(RemoteConnectionsOfferDevTunnelSettingId, true);
+			configuration.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER, affectedKeys: new Set([RemoteConnectionsOfferDevTunnelSettingId]),
+				change: { keys: [RemoteConnectionsOfferDevTunnelSettingId], overrides: [] },
+				affectsConfiguration: key => key === RemoteConnectionsOfferDevTunnelSettingId,
+			});
+			const githubDetail = 'Share as a GitHub environment. Connect from VS Code, the browser-based Agents window, or supported Copilot clients.';
+			const devTunnelDetail = 'Shared through a Dev Tunnel. Turning this off stops it. Turning it on again shares as a GitHub environment.';
+			const describe = (detail: string) => describeMethods ? detail : `Allow Connections Here: ${detail}`;
+			const label = describeMethods ? 'Share with other devices' : undefined;
+			const previewLabel = describeMethods ? 'Share with other devices Preview' : undefined;
+			assert.deepStrictEqual({ sharedDevTunnel, stopped, shown, sharingEnvironment, methods: read() }, {
+				sharedDevTunnel: { switch: 'true', label, description: describe(devTunnelDetail), focused: false, triggered: false },
+				stopped: { switch: 'false', label: previewLabel, description: describe(githubDetail), focused: true, triggered: false },
+				shown: { switch: 'false', label: previewLabel, description: describe(githubDetail), focused: true, triggered: true },
+				sharingEnvironment: {
+					switch: 'true', label: previewLabel, description: describe(githubDetail), focused: true, triggered: true,
+					accessible: describeMethods ? ['Share with other devices, Preview: On', githubDetail] : undefined,
+				},
+				methods: { switchShown: false, options: 'off, githubEnvironment, devTunnel', focused: 'githubEnvironment' },
 			});
 		});
 	}
