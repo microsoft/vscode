@@ -433,6 +433,11 @@ export interface ICommonNativeHostService {
 	 * still down. Does nothing for a path that doesn't exist.
 	 */
 	startFileDrag(path: string, options?: INativeHostOptions): Promise<void>;
+	/**
+	 * Creates the folder at absolute `path`, which must be directly inside the temporary folder of the OS, so that
+	 * only the current user can list, read or write it. Fails when the path already exists.
+	 */
+	createPrivateTempFolder(path: string): Promise<void>;
 	setRepresentedFilename(path: string, options?: INativeHostOptions): Promise<void>;
 	setDocumentEdited(edited: boolean, options?: INativeHostOptions): Promise<void>;
 	/**

@@ -815,6 +815,16 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 		window.win.webContents.startDrag({ file: path, icon });
 	}
 
+	async createPrivateTempFolder(windowId: number | undefined, path: string): Promise<void> {
+		if (!isAbsolute(path) || resolve(dirname(path)) !== resolve(this.environmentMainService.tmpDir.fsPath)) {
+			throw new Error(`Refusing to create a private temporary folder outside of the temporary folder: ${path}`);
+		}
+
+		// Not recursive: fails when the path exists, so that we never
+		// adopt a folder that someone else created with other permissions
+		await fs.promises.mkdir(path, { mode: 0o700 });
+	}
+
 	async setRepresentedFilename(windowId: number | undefined, path: string, options?: INativeHostOptions): Promise<void> {
 		const window = this.windowById(options?.targetWindowId, windowId);
 		window?.setRepresentedFilename(path);
