@@ -57,7 +57,8 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 				override readonly tunnelApplicationConfig = { authenticationProviders: {}, editorWebUrl: '', extension: { extensionId: 'ms-vscode.remote-server', friendlyName: 'Remote Tunnels' } };
 			}());
 			if (state.failSharing) {
-				reg.definePartialInstance(ICommandService, { executeCommand: async () => { throw new Error('The tunnel service could not be reached.'); } });
+				const message = state.offerDevTunnel === false ? 'GitHub could not be reached.' : 'The tunnel service could not be reached.';
+				reg.definePartialInstance(ICommandService, { executeCommand: async () => { throw new Error(message); } });
 			}
 			reg.defineInstance(IRemoteTunnelService, new class extends mock<IRemoteTunnelService>() {
 				override readonly onDidChangeTunnelStatus = Event.None;
@@ -65,10 +66,12 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 				override async getMode(): Promise<TunnelMode> { return INACTIVE_TUNNEL_MODE; }
 				override async getTunnelStatus(): Promise<TunnelStatus> { return tunnelStatus; }
 				override async getTunnelName(): Promise<string | undefined> { return 'dev-workstation'; }
+				override async stopTunnel(): Promise<void> { }
 			}());
 			reg.definePartialInstance(IMissionControlAvailabilityService, { hostPolicy: observableValue('hostPolicy', undefined) });
 			reg.defineInstance(IMissionControlSharingService, new class extends mock<IMissionControlSharingService>() {
 				override readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, !github ? 'disabled' : state.starting ? 'connecting' : 'enabled');
+				override readonly enabled = observableValue<boolean>(this, github);
 				override readonly environmentName = observableValue<string | undefined>(this, 'Developer Workstation (Code - OSS)');
 				override readonly nextToDevTunnel = observableValue<boolean>(this, false);
 			}());
@@ -89,8 +92,9 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 			? { ...inspect<T>(key), policyValue: false as T }
 			: inspect<T>(key);
 	}
-	// Dev Tunnel is offered until its sharing state loads.
-	const devTunnelSettled = () => state.offerDevTunnel !== false || state.method === 'devTunnel' || !container.querySelector('[data-sharing-method="devTunnel"]') && ![...container.querySelectorAll('.monaco-custom-radio > .monaco-button')].some(button => button.textContent === 'Dev Tunnels');
+	// Without Dev Tunnel offered, a switch shares this computer; it reads as off until the Dev Tunnel sharing state loads.
+	const sharingSwitch = () => container.querySelector<HTMLElement>('.monaco-switch');
+	const devTunnelSettled = () => state.offerDevTunnel !== false || !!sharingSwitch()?.offsetParent && sharingSwitch()!.getAttribute('aria-checked') === String(state.method !== 'off');
 	if (!state.describeMethods) {
 		disposableStore.add(instantiationService.createInstance(SegmentedThisComputerSection, container));
 		await waitForFixtureCondition(() => !!container.querySelector('.remotes-segmented-this-computer-name')?.textContent && devTunnelSettled(), 'This computer should show its sharing name and connection methods before capture');
@@ -99,7 +103,7 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 	disposableStore.add(instantiationService.createInstance(ThisComputerSection, container));
 	await waitForFixtureCondition(() => !!container.querySelector('.remotes-this-computer-name')?.textContent && devTunnelSettled(), 'This computer should show its sharing name and connection methods before capture');
 	if (state.failSharing) {
-		container.querySelector<HTMLElement>('[data-sharing-method="devTunnel"]')!.click();
+		container.querySelector<HTMLElement>(state.offerDevTunnel === false ? '.monaco-switch' : '[data-sharing-method="devTunnel"]')!.click();
 		await waitForFixtureCondition(() => !container.querySelector<HTMLElement>('.remotes-this-computer-failure')!.hidden, 'Unsuccessful sharing should show recovery guidance');
 	}
 }
@@ -132,11 +136,17 @@ export default defineThemedFixtureGroup({ path: 'sessions/remotes/' }, {
 	}),
 	WithoutDevTunnelOff: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'off', offerDevTunnel: false }) }),
 	WithoutDevTunnelGitHubEnvironment: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'githubEnvironment', offerDevTunnel: false }) }),
+	WithoutDevTunnelSharingDevTunnel: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'devTunnel', offerDevTunnel: false }) }),
 	DescribedWithoutDevTunnelOff: defineComponentFixture({
 		labels: { kind: 'screenshot' }, additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => render(context, { describeMethods: true, method: 'off', offerDevTunnel: false }),
 	}),
 	DescribedWithoutDevTunnelGitHubEnvironment: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'githubEnvironment', offerDevTunnel: false }) }),
+	DescribedWithoutDevTunnelStarting: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'githubEnvironment', starting: true, offerDevTunnel: false }) }),
+	DescribedWithoutDevTunnelFailed: defineComponentFixture({
+		labels: { kind: 'screenshot' }, additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => render(context, { describeMethods: true, method: 'off', failSharing: true, offerDevTunnel: false }),
+	}),
 	DescribedWithoutDevTunnelNarrow: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'githubEnvironment', offerDevTunnel: false, width: 360 }) }),
 	DescribedWithoutDevTunnelSharingDevTunnel: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'devTunnel', offerDevTunnel: false }) }),
 });

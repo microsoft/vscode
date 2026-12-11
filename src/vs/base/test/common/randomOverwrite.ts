@@ -5,18 +5,44 @@
 
 import { IDisposable } from '../../common/lifecycle.js';
 
+interface RandomOverrideEntry {
+	readonly generator: () => number;
+}
+
+const activeOverrides: RandomOverrideEntry[] = [];
+let baseRandom: (() => number) | undefined;
+
 /**
  * Replace `Math.random` with a seeded pseudo-random number generator
- * (mulberry32). Returns a disposable that restores the previous `Math.random`.
- *
- * Follows the same push/restore pattern as {@link pushGlobalTimeApi}.
+ * (mulberry32). Returns a disposable that removes this override and restores
+ * the next active override (or the original `Math.random` when none remain),
+ * safe for out-of-order and repeated disposal.
  */
 export function pushRandomOverwrite(seed: number): IDisposable {
-	const previous = Math.random;
-	Math.random = mulberry32(seed);
+	if (activeOverrides.length === 0) {
+		baseRandom = Math.random;
+	}
+	const entry: RandomOverrideEntry = { generator: mulberry32(seed) };
+	activeOverrides.push(entry);
+	Math.random = entry.generator;
+
+	let disposed = false;
 	return {
 		dispose: () => {
-			Math.random = previous;
+			if (disposed) {
+				return;
+			}
+			disposed = true;
+			const index = activeOverrides.lastIndexOf(entry);
+			if (index !== -1) {
+				activeOverrides.splice(index, 1);
+			}
+			if (activeOverrides.length > 0) {
+				Math.random = activeOverrides[activeOverrides.length - 1].generator;
+			} else if (baseRandom) {
+				Math.random = baseRandom;
+				baseRandom = undefined;
+			}
 		},
 	};
 }

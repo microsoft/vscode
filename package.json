@@ -1,6 +1,6 @@
 {
   "name": "code-oss-dev",
-  "version": "1.151.0",
+  "version": "1.152.0",
   "packageManager": "pnpm@12.26.0",
   "distro": "d5822bdcdbce1460f5a5b72c35933d722cbad67b",
   "nativeBuild": {
@@ -209,8 +209,8 @@
     "@types/yauzl": "^2.10.0",
     "@types/yazl": "^2.4.2",
     "@typescript/native": "npm:typescript@7.1.0-dev.20261105.1",
-    "@vscode/component-explorer": "^0.2.1-161",
-    "@vscode/component-explorer-cli": "^0.2.1-163",
+    "@vscode/component-explorer": "^0.2.1-219",
+    "@vscode/component-explorer-cli": "^0.2.1-220",
     "@vscode/gulp-electron": "^1.43.0",
     "@vscode/gulp-vinyl-zip": "^2.7.0",
     "@vscode/l10n-dev": "0.0.35",

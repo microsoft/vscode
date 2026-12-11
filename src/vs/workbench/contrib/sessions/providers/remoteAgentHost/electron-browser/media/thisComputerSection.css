@@ -86,6 +86,31 @@
 	}
 }
 
+.remotes-this-computer-switch {
+	margin-top: var(--vscode-spacing-size120);
+}
+
+.remotes-this-computer-switch-heading,
+.remotes-this-computer-switch-label {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+}
+
+.remotes-this-computer-switch-heading {
+	gap: var(--vscode-spacing-size80);
+}
+
+.remotes-this-computer-switch-label {
+	gap: var(--vscode-spacing-size60);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.remotes-this-computer-switch-description {
+	margin: var(--vscode-spacing-size20) 0 0;
+	color: var(--vscode-descriptionForeground);
+}
+
 .remotes-this-computer-policy,
 .remotes-this-computer-status,
 .remotes-this-computer-failure-title,
