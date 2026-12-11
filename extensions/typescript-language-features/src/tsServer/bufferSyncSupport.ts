@@ -128,7 +128,7 @@ class BufferSynchronizer {
 		this.flush();
 	}
 
-	private flush() {
+	public flush() {
 		if (this._pending.size > 0) {
 			const closedFiles: string[] = [];
 			const openFiles: Proto.OpenRequestArgs[] = [];
@@ -549,10 +549,16 @@ export default class BufferSyncSupport extends Disposable {
 		vscode.window.onDidChangeVisibleTextEditors(e => {
 			if (vscode.workspace.isAgentManaged) {
 				this.updateVisibleDocuments(e);
+				let didClose = false;
 				for (const buffer of this.syncedBuffers.allBuffers) {
 					if (!this.shouldSyncResource(buffer.resource)) {
 						this.closeResource(buffer.resource);
+						didClose = true;
 					}
+				}
+				if (didClose) {
+					// No later request may flush the closes, so send them now to let tsserver release the project.
+					this.synchronizer.flush();
 				}
 				for (const { document } of e) {
 					this.openTextDocument(document);
@@ -717,6 +723,13 @@ export default class BufferSyncSupport extends Disposable {
 	private onDidChangeTextDocument(e: vscode.TextDocumentChangeEvent): void {
 		const syncedBuffer = this.syncedBuffers.get(e.document.uri);
 		if (!syncedBuffer) {
+			return;
+		}
+
+		// A hidden document kept only for its unsaved changes is closed once it is saved or reverted.
+		if (!this.shouldSyncResource(syncedBuffer.resource)) {
+			this.closeResource(syncedBuffer.resource);
+			this.synchronizer.flush();
 			return;
 		}
 
