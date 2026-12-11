@@ -3374,6 +3374,80 @@ suite('CopilotSessionLauncher local index', () => {
 	}
 });
 
+suite('CopilotSessionLauncher background compaction threshold', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createThresholdCapture() {
+		const configs: (ResumeSessionOptions | undefined)[] = [];
+		const session = {
+			sessionId: 'session-1',
+			on: () => () => { },
+			disconnect: async () => { },
+			rpc: { agent: emptyAgentCatalog, options: { update: async () => ({ success: true }) } },
+		} as unknown as CopilotSession;
+		return { configs, client: returningSession(session, config => configs.push(config)) };
+	}
+
+	function basePlanFor(client: CopilotSessionLaunchPlan['client'], extra: Partial<Pick<CopilotSessionLaunchPlan, 'availableModels'>> = {}) {
+		return {
+			client,
+			extensionSdkPath: '/copilot-sdk',
+			sessionId: 'session-1',
+			workingDirectory: testWorkingDirectory,
+			resolvedAgentName: undefined,
+			snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {} },
+			activeClientToolSet: new ActiveClientToolSet(),
+			shellManager: undefined,
+			githubCredentials: CopilotGitHubSessionCredentials.fromToken(undefined),
+			...extra,
+		};
+	}
+
+	async function launchCreateAndResume(launcher: CopilotSessionLauncher, basePlan: ReturnType<typeof basePlanFor>, model: ModelSelection | undefined) {
+		store.add(await launcher.launch({ ...basePlan, kind: 'create', model, isEphemeral: false }, testRuntime));
+		store.add(await launcher.launch({ ...basePlan, kind: 'resume', fallback: { model }, isEphemeral: false }, testRuntime));
+	}
+
+	for (const [threshold, expected] of [
+		[undefined, undefined],
+		[0.3, 0.3],
+		[0.5, 0.5],
+		[1, 1],
+		[0, undefined],
+		[1.5, undefined],
+		[60_000, undefined],
+		['0.8', undefined],
+	] as const) {
+		test(`passes backgroundCompactionThreshold ${String(threshold)} as ${String(expected)}`, async () => {
+			const { configs, client } = createThresholdCapture();
+			const launcher = createTestLauncher(undefined, threshold === undefined ? {} : { [CopilotCliConfigKey.BackgroundCompactionThreshold]: threshold });
+			const basePlan = basePlanFor(client);
+
+			await launchCreateAndResume(launcher, basePlan, undefined);
+
+			assert.deepStrictEqual(configs.map(config => config?.state?.infiniteSessions), [
+				{ enabled: true, ...(expected === undefined ? {} : { backgroundCompactionThreshold: expected }) },
+				{ enabled: true, ...(expected === undefined ? {} : { backgroundCompactionThreshold: expected }) },
+			]);
+		});
+	}
+
+	test('resolves an absolute threshold against the catalog window', async () => {
+		const { configs, client } = createThresholdCapture();
+		const launcher = createTestLauncher(undefined, { [CopilotCliConfigKey.BackgroundCompactionThreshold]: 60_000 });
+		const model = { id: 'model-1' };
+		const availableModels = () => [{ provider: 'copilot' as const, id: 'model-1', name: 'model-1', maxPromptTokens: 200_000, supportsVision: false }];
+		const basePlan = basePlanFor(client, { availableModels });
+
+		await launchCreateAndResume(launcher, basePlan, model);
+
+		assert.deepStrictEqual(configs.map(config => config?.state?.infiniteSessions), [
+			{ enabled: true, backgroundCompactionThreshold: 0.3 },
+			{ enabled: true, backgroundCompactionThreshold: 0.3 },
+		]);
+	});
+});
+
 suite('CopilotSessionLauncher ExP assignment context', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 

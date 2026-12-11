@@ -35,14 +35,14 @@ import { isWorktreeUnderRepository } from '../../common/worktreePaths.js';
 import { getCopilotApprovalPolicy, isManagedWorkspaceRetrievalWithheld, isWithheldClientTool, MANAGED_WORKSPACE_RETRIEVAL_CLIENT_TOOLS } from './copilotApprovalPolicy.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME, COPILOT_MANAGED_SETTINGS_TIMEOUT_MS, type CopilotManagedSettingsActivityReporter, type CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
 import { omitCopilotManagedModelDefaults, type CopilotManagedModelPolicy } from './copilotManagedModelConfiguration.js';
-import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, normalizeModelFamilyAlias, resolveModelCapabilityOverrideField } from '../../common/copilotCliConfig.js';
+import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, normalizeBackgroundCompactionThreshold, normalizeModelFamilyAlias, resolveModelCapabilityOverrideField, toBackgroundCompactionRatio } from '../../common/copilotCliConfig.js';
 import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { reasoningEffortLevels, type ReasoningEffortLevel } from '../../common/reasoningEffort.js';
 import { projectCopilotSandboxPolicy } from './copilotSandboxPolicy.js';
 import { defaultAutoModeTier, getAdvertisedAutoModeTierSupport, getSupportedAutoModeTiers, isAutoAdvertisedAsFusion, isSupportedAutoModeTier, normalizeAutoModeTier, type IAutoModeTierSupport } from '../../common/autoModeTiers.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
 import type { AgentCustomization, ModelSelection, ToolDefinition } from '../../common/state/protocol/state.js';
-import { ContextSizeConfigKey, ContextTierConfigKey, CopilotReasoningEffortConfigKey, modelContextTiers } from '../../common/agentModelConfiguration.js';
+import { ContextSizeConfigKey, ContextTierConfigKey, CopilotReasoningEffortConfigKey, getModelContextSize, modelContextTiers } from '../../common/agentModelConfiguration.js';
 import type { ActiveClientToolSet } from '../activeClientState.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
 import { IAgentHostManagedSettingsService } from '../agentHostManagedSettingsService.js';
@@ -772,6 +772,56 @@ export function resolveCopilotReasoningEffort(model: ModelSelection | undefined,
  */
 export function toRuntimeReasoningEffort(model: ModelSelection | undefined, effort: NonNullable<CreateSessionOptions['inference']>['reasoningEffort']): NonNullable<CreateSessionOptions['inference']>['reasoningEffort'] {
 	return isLocalModelSelectionId(model?.id) && (effort as string | undefined) === 'none' ? toSdkReasoningEffort('minimal') : effort;
+}
+
+/**
+ * Resolves the SDK's background compaction field for a launch plan.
+ */
+function resolveBackgroundCompactionThresholdForPlan(configurationService: Pick<IAgentConfigurationService, 'getRootValue'>, plan: CopilotSessionLaunchPlan, logService: ILogService): { backgroundCompactionThreshold?: number } {
+	const effectivePlan = plan.kind === 'resume' ? plan.fallback : plan;
+	const catalogModel = findBackgroundCompactionCatalogModel(effectivePlan.model?.id, plan);
+	const effectiveWindow = resolveBackgroundCompactionEffectiveWindow(effectivePlan.model, catalogModel, effectivePlan.longContextWindow);
+	return resolveBackgroundCompactionThreshold(configurationService, plan.sessionId, logService, effectiveWindow);
+}
+
+/** Resolves the catalog model for the selected model id. */
+function findBackgroundCompactionCatalogModel(modelId: string | undefined, plan: Pick<CopilotSessionLaunchPlan, 'availableModels' | 'modelPolicyModels'>): IAgentModelInfo | undefined {
+	if (!modelId) {
+		return undefined;
+	}
+	return plan.availableModels?.().find(model => model.id === modelId) ?? plan.modelPolicyModels?.().find(model => model.id === modelId);
+}
+
+/**
+ * Resolves the window an absolute threshold is measured against.
+ * Without a selection, the catalog default wins when present, else the model window.
+ */
+function resolveBackgroundCompactionEffectiveWindow(model: ModelSelection | undefined, catalogModel: Pick<IAgentModelInfo, 'maxPromptTokens' | 'maxContextWindow' | 'configSchema'> | undefined, longContextWindow?: number): number | undefined {
+	let contextSize = getModelContextSize(model);
+	if (contextSize === undefined) {
+		const property = catalogModel?.configSchema?.properties?.[ContextSizeConfigKey];
+		contextSize = typeof property?.default === 'number' && Number.isFinite(property.default) && property.default > 0 ? property.default : undefined;
+	}
+
+	const catalogMax = catalogModel?.maxPromptTokens ?? catalogModel?.maxContextWindow ?? (typeof longContextWindow === 'number' && Number.isFinite(longContextWindow) && longContextWindow > 0 ? longContextWindow : undefined);
+	return contextSize !== undefined && catalogMax !== undefined ? Math.min(contextSize, catalogMax) : contextSize ?? catalogMax;
+}
+
+/** Resolves the SDK ratio for the configured threshold, or an empty patch when unset or unusable. */
+function resolveBackgroundCompactionThreshold(configurationService: Pick<IAgentConfigurationService, 'getRootValue'>, sessionId: string, logService: ILogService, effectiveMaxTokens?: number): { backgroundCompactionThreshold?: number } {
+	const threshold = normalizeBackgroundCompactionThreshold(configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.BackgroundCompactionThreshold));
+	if (threshold === undefined) {
+		return {};
+	}
+
+	const ratio = toBackgroundCompactionRatio(threshold, effectiveMaxTokens);
+	if (ratio === undefined) {
+		logService.warn(`[Copilot:${sessionId}] Skipping absolute background compaction threshold '${threshold}' without a known context window`);
+		return {};
+	}
+
+	logService.info(`[Copilot:${sessionId}] Applying background compaction threshold '${ratio}' (configured '${threshold}')`);
+	return { backgroundCompactionThreshold: ratio };
 }
 
 /**
@@ -2135,7 +2185,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				...(virtualSessionFs ? { createSessionFsProvider: () => virtualSessionFs } : {}),
 				enableCrossSessionStore: plan.workspace?.kind !== 'virtual' && !plan.isEphemeral && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.LocalIndexEnabled) !== false,
 				// Infinite sessions provision the workspace required for plan mode.
-				infiniteSessions: { enabled: true },
+				infiniteSessions: { enabled: true, ...resolveBackgroundCompactionThresholdForPlan(this._configurationService, plan, this._logService) },
 				// Always explicit so the VS Code opt-in gates memory instead of the runtime default.
 				memory: { enabled: memoryEnabled, ...(memoryUserPromptMode ? { mode: 'user-prompt' } : {}) },
 			},
