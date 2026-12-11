@@ -43,7 +43,7 @@ const queuedResultPrefix = 'Handed off to';
 const declinedResultPrefix = 'No handoff:';
 const notOfferedResultPrefix = 'Handoff not offered:';
 
-const handoffToolDescription = 'Offer the user to hand this chat off to another agent that continues with a new prompt. Call it as the final step of a turn once your part of the work is done, when your instructions define handoffs (next steps with another agent, such as planning followed by implementing or reviewing), or when another custom agent is clearly better suited to continue. The prompt is sent as the next user message in this chat, so the new agent sees this chat\'s history; write it so the agent can continue without further input. If the user chooses a handoff, the chat switches to that agent and any specified model for the next and later messages. Without a model, the current model stays selected. The prompt runs when this turn ends; end the turn right away without calling more tools or replying. If the user declines, nothing changes and you finish the turn normally. Do not repeat the call in the same turn.';
+const handoffToolDescription = 'Offer the user to hand this chat off to another agent that continues with a new prompt. Call it as the final step of a turn once your part of the work is done, when your instructions define handoffs (next steps with another agent, such as planning followed by implementing or reviewing), or when another custom agent is clearly better suited to continue. The prompt is sent as the next user message in this chat, so the new agent sees this chat\'s history; write it so the agent can continue without further input. If the user chooses a handoff, the chat switches to that agent and any specified model for the next and later messages. Without a model, the agent\'s own model is used if it defines one; otherwise the current model stays selected. The prompt runs when this turn ends; end the turn right away without calling more tools or replying. If the user declines, nothing changes and you finish the turn normally. Do not repeat the call in the same turn.';
 
 interface IHandoffInput {
 	readonly label: string;
@@ -122,13 +122,15 @@ async function handOff(accessor: IHandoffToolAccessor | undefined, stateManager:
 	}
 
 	const credentials = accessor.getCredentialSource(context.chatUri);
-	const models = input.handoffs.some(handoff => handoff.model !== undefined)
+	const resolvedTargets = targets as IResolvedAgent[];
+	const models = input.handoffs.some((handoff, index) => handoff.model !== undefined || readAgentModelPreferences(resolvedTargets[index].agent))
 		? await readHandoffModels(accessor, stateManager, context, turnId, credentials)
 		: [];
+	// A choice's own model wins over the target agent's authored model, which wins over the current model.
 	const resolved = input.handoffs.map((handoff, index) => ({
 		...handoff,
-		target: targets[index] as IResolvedAgent,
-		model: handoff.model === undefined ? undefined : resolveHandoffModel(handoff.model, models),
+		target: resolvedTargets[index],
+		model: handoff.model !== undefined ? resolveHandoffModel(handoff.model, models) : resolveAgentModel(resolvedTargets[index].agent, models),
 	}));
 	const options = resolved.map((handoff, index) => ({
 		id: String(index),
@@ -196,8 +198,50 @@ function resolveHandoffModel(reference: string, models: readonly IAgentModelInfo
 		return matches[0];
 	}
 	const ids = models.filter(model => model.policyState !== PolicyState.Disabled).map(model => JSON.stringify(model.id));
-	const guidance = ids.length ? `Use a model available in this chat: ${ids.join(', ')}, or omit 'model'.` : `Omit 'model' to keep the current model.`;
+	const guidance = ids.length ? `Use a model available in this chat: ${ids.join(', ')}, or omit 'model'.` : `Omit 'model'.`;
 	throw new Error(`Model ${JSON.stringify(reference)} is not available in this chat. ${guidance} Nothing was offered.`);
+}
+
+interface IAgentModelPreferences {
+	readonly models: readonly string[];
+	readonly required: boolean;
+}
+
+/** The models a custom agent's file asks for, in order of preference. */
+function readAgentModelPreferences(agent: AgentCustomization | undefined): IAgentModelPreferences | undefined {
+	if (!agent) {
+		return undefined;
+	}
+	const meta = readAgentCustomizationMeta(agent);
+	const models = meta['vscode.models'] ?? (agent.model ? [agent.model] : undefined);
+	return models?.length ? { models, required: meta['vscode.modelPolicy'] === 'required' } : undefined;
+}
+
+/**
+ * The first of {@link agent}'s authored models that is available in this chat, or
+ * `undefined` to keep the current model. An agent that requires its models rejects the
+ * handoff when none is available.
+ */
+function resolveAgentModel(agent: AgentCustomization | undefined, models: readonly IAgentModelInfo[]): IAgentModelInfo | undefined {
+	const preferences = readAgentModelPreferences(agent);
+	if (!agent || !preferences) {
+		return undefined;
+	}
+	const available = models.filter(model => model.policyState !== PolicyState.Disabled);
+	for (const preference of preferences.models) {
+		// Agent files may qualify Copilot models, as in "Claude Sonnet 4.5 (copilot)".
+		const reference = preference.replace(/\s*\(copilot\)\s*$/i, '').trim();
+		const exact = matchServerToolModels(reference, available);
+		const key = reference.toLowerCase();
+		const match = exact[0] ?? available.find(model => model.id.toLowerCase() === key || model.name.toLowerCase() === key);
+		if (match) {
+			return match;
+		}
+	}
+	if (preferences.required) {
+		throw new Error(`Agent ${JSON.stringify(agent.name)} requires one of the models ${preferences.models.map(model => JSON.stringify(model)).join(', ')}, and none is available in this chat. Offer a different agent or specify a 'model' for it. Nothing was offered.`);
+	}
+	return undefined;
 }
 
 interface IResolvedAgent {
