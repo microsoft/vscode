@@ -17,7 +17,7 @@ import { bindContextKey } from '../../../../platform/observable/common/platformO
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
-import { ActiveEditorContext, AuxiliaryBarVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext } from '../../../../workbench/common/contextkeys.js';
+import { ActiveEditorContext, AuxiliaryBarVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, LayoutModeContext, MainEditorAreaVisibleContext } from '../../../../workbench/common/contextkeys.js';
 import { isEditorCommandsContext } from '../../../../workbench/common/editor.js';
 import { DiffEditorInput } from '../../../../workbench/common/editor/diffEditorInput.js';
 import { TEXT_FILE_EDITOR_ID } from '../../../../workbench/contrib/files/common/files.js';
@@ -199,9 +199,12 @@ class ChangesHeaderActionsAction extends Action2 {
 				id: AgentsWindowMenus.TitleBarSessionMenu,
 				group: 'navigation',
 				order: 5,
-				// Read in each window's own context: for the session it shows, which an editor window's title bar has none of.
+				// Read in each window's own context, for the session it shows: the main window, or a window with layout modes,
+				// such as a chat window. Not an editor window, such as the Process Explorer, which shows no session but
+				// inherits the main window's session keys.
 				when: ContextKeyExpr.and(
 					IsSessionsWindowContext,
+					ContextKeyExpr.or(IsAuxiliaryWindowContext.toNegated(), LayoutModeContext),
 					CustomViewVisibleContext.negate(),
 					DesktopLayoutContext,
 					SessionIsCreatedContext
