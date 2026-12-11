@@ -111,7 +111,6 @@
 }
 
 .remotes-segmented-this-computer-status,
-.remotes-segmented-this-computer-switch-description,
 .remotes-segmented-this-computer-policy,
 .remotes-segmented-this-computer-description {
 	margin: 0;
@@ -130,7 +129,6 @@
 }
 
 .remotes-segmented-this-computer-status,
-.remotes-segmented-this-computer-switch-description,
 .remotes-segmented-this-computer-description {
 	color: var(--vscode-descriptionForeground);
 }

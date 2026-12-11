@@ -904,16 +904,17 @@ suite('RemotesEditor', () => {
 			const method = (button: HTMLElement | undefined) => button && (button.dataset.sharingMethod ?? segmentedMethods[button.textContent ?? '']);
 			const switchShown = describeMethods ? container.querySelector<HTMLElement>('.remotes-this-computer-switch')! : sharingSwitch;
 			const switchLabel = container.querySelector<HTMLElement>(describeMethods ? '.remotes-this-computer-switch-label' : '.remotes-segmented-this-computer-method-label')!;
-			const switchDescription = container.querySelector<HTMLElement>(describeMethods ? '.remotes-this-computer-switch-description' : '.remotes-segmented-this-computer-switch-description')!;
+			// The segmented section explains the switch only in its hover and to screen readers, as it does its options.
+			const switchDescription = describeMethods ? container.querySelector<HTMLElement>('.remotes-this-computer-switch-description')! : undefined;
 			const read = () => radio.style.display === 'none' ? {
 				switch: sharingSwitch.getAttribute('aria-checked'),
 				label: [...switchLabel.children].filter(child => !(child as HTMLElement).hidden).map(child => child.textContent).join(' '),
-				description: switchDescription.hidden ? undefined : switchDescription.textContent,
+				description: switchDescription ? switchDescription.hidden ? undefined : switchDescription.textContent : sharingSwitch.getAttribute('aria-description'),
 				focused: dom.isActiveElement(sharingSwitch),
 				triggered: telemetry.triggers.includes(`config.${RemoteConnectionsOfferDevTunnelSettingId}`),
 			} : {
 				switchShown: switchShown.style.display !== 'none',
-				descriptionShown: !switchDescription.hidden && (!describeMethods || switchShown.style.display !== 'none'),
+				descriptionShown: !!switchDescription && !switchDescription.hidden && switchShown.style.display !== 'none',
 				options: options().map(method).join(', '),
 				focused: method(options().find(button => dom.isActiveElement(button))),
 			};
