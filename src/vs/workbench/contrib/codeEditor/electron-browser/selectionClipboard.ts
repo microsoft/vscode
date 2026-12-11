@@ -83,8 +83,8 @@ export class SelectionClipboard extends Disposable implements IEditorContributio
 				setSelectionToClipboard.schedule();
 			}));
 
-			this._register(editor.onMouseUp(e => {
-				if (isEnabled && e.event.leftButton) {
+			this._register(editor.onDidEndMouseSelection(() => {
+				if (isEnabled) {
 					// Publish the finished selection before a middle-click can paste the previous one.
 					setSelectionToClipboard.flush();
 				}

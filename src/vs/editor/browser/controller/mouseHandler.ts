@@ -135,7 +135,7 @@ export class MouseHandler extends ViewEventHandler {
 		// See https://github.com/microsoft/vscode/issues/146486 for repro steps.
 		// To compensate for that, we simply register here a `pointerup` listener and just communicate it.
 		this._register(dom.addDisposableListener(this.viewHelper.viewDomNode, dom.EventType.POINTER_UP, (e: PointerEvent) => {
-			this._mouseDownOperation.onPointerUp();
+			this._mouseDownOperation.onPointerUp(e);
 		}));
 		this._register(mouseEvents.onMouseDown(this.viewHelper.viewDomNode, (e) => this._onMouseDown(e, capturePointerId)));
 		this._setupMouseWheelZoomListener();
@@ -518,7 +518,12 @@ class MouseDownOperation extends Disposable {
 				pointerId,
 				e.buttons,
 				(e) => this._onMouseDownThenMove(e),
-				() => this._stop()
+				release => {
+					this._stop();
+					if (e.leftButton && dom.isPointerEvent(release) && release.pointerId === pointerId && release.button === 0) {
+						this._viewController.emitMouseSelectionEnd();
+					}
+				}
 			);
 		}
 	}
@@ -533,8 +538,8 @@ class MouseDownOperation extends Disposable {
 		this._mouseMoveMonitor.stopMonitoring();
 	}
 
-	public onPointerUp(): void {
-		this._mouseMoveMonitor.stopMonitoring();
+	public onPointerUp(e: PointerEvent): void {
+		this._mouseMoveMonitor.stopMonitoring(e);
 	}
 
 	public onCursorStateChanged(e: viewEvents.ViewCursorStateChangedEvent): void {

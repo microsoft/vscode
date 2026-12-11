@@ -9,7 +9,6 @@ import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { isLinux } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CodeEditorWidget } from '../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
-import { Selection } from '../../../../../editor/common/core/selection.js';
 import { createCodeEditorServices } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
@@ -19,10 +18,14 @@ suite('SelectionClipboard', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	teardown(() => sinon.restore());
 
-	(isLinux ? test : test.skip)('publishes the final mouse selection on left button release', () => {
+	function startSelection() {
 		const container = document.body.appendChild(document.createElement('div'));
+		container.style.cssText = 'position: fixed; top: 0; left: 0; width: 400px; height: 80px';
 		store.add(toDisposable(() => container.remove()));
-		const editor = store.add(createCodeEditorServices(store).createInstance(CodeEditorWidget, container, {}, { contributions: [] }));
+		const sibling = document.body.appendChild(document.createElement('div'));
+		sibling.style.cssText = 'position: fixed; top: 0; left: 400px; width: 40px; height: 80px';
+		store.add(toDisposable(() => sibling.remove()));
+		const editor = store.add(createCodeEditorServices(store).createInstance(CodeEditorWidget, container, { editContext: false }, { contributions: [] }));
 		editor.setModel(store.add(createTextModel('alpha beta')));
 		editor.layout({ width: 400, height: 80 });
 		editor.render(true);
@@ -30,13 +33,49 @@ suite('SelectionClipboard', () => {
 		const writeText = sinon.spy(clipboard, 'writeText');
 		store.add(new SelectionClipboard(editor, clipboard));
 
-		editor.setSelection(new Selection(1, 1, 1, 6), 'mouse');
-		editor.setSelection(new Selection(1, 7, 1, 11), 'mouse');
-		const viewLines = container.querySelector('.view-lines')!;
-		viewLines.dispatchEvent(new MouseEvent('mouseup', { button: 2, bubbles: true }));
+		const line = container.querySelector('.view-line span span')!;
+		const at = (column: number): PointerEventInit => {
+			const { left, top, height } = editor.getScrolledVisiblePosition({ lineNumber: 1, column })!;
+			return { bubbles: true, cancelable: true, clientX: left + 1, clientY: top + height / 2, button: 0, buttons: 1, pointerId: 7, pointerType: 'mouse', detail: 1 };
+		};
+		// A synthetic pointer has no native capture, exercising the drag monitor's window fallback.
+		line.dispatchEvent(new PointerEvent('pointerdown', at(7)));
+		line.dispatchEvent(new MouseEvent('mousedown', at(7)));
+		line.dispatchEvent(new PointerEvent('pointermove', at(9)));
+		line.dispatchEvent(new PointerEvent('pointermove', at(11)));
+		assert.strictEqual(editor.getModel()!.getValueInRange(editor.getSelection()!), 'beta');
 		assert.strictEqual(writeText.callCount, 0);
 
-		viewLines.dispatchEvent(new MouseEvent('mouseup', { button: 0, bubbles: true }));
-		assert.deepStrictEqual(writeText.args, [['beta', 'selection']]);
-	});
+		const release = (outside: boolean) => {
+			const target = outside ? sibling : line;
+			const up = { ...at(11), ...(outside ? { clientX: 410 } : {}), buttons: 0 };
+			target.dispatchEvent(new PointerEvent('pointerup', up));
+			target.dispatchEvent(new MouseEvent('mouseup', up));
+		};
+		return { editor, line, writeText, release };
+	}
+
+	for (const outside of [false, true]) {
+		(isLinux ? test : test.skip)(`publishes the final mouse selection on release ${outside ? 'outside' : 'inside'} the editor`, () => {
+			const { line, writeText, release } = startSelection();
+			line.dispatchEvent(new MouseEvent('mouseup', { button: 2, bubbles: true }));
+			assert.strictEqual(writeText.callCount, 0);
+			release(outside);
+			assert.deepStrictEqual(writeText.args, [['beta', 'selection']]);
+		});
+	}
+
+	for (const cancellation of ['Escape', 'layout change']) {
+		(isLinux ? test : test.skip)(`does not flush after ${cancellation} cancels the drag`, () => {
+			const { editor, writeText, release } = startSelection();
+			if (cancellation === 'Escape') {
+				document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+			} else {
+				editor.layout({ width: 400, height: 120 });
+				editor.render(true);
+			}
+			release(true);
+			assert.strictEqual(writeText.callCount, 0);
+		});
+	}
 });
