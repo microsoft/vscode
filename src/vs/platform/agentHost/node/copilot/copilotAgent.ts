@@ -173,6 +173,7 @@ import { createLocalModelRowMeta } from '../../common/meta/localModelStatus.js';
 import { errorCodeForLog, originsOnlyForLog } from '../../common/logRedaction.js';
 import { withSessionInitiator } from '../../common/meta/agentSessionInitiatorMeta.js';
 import { CopilotAgentStartupConfig } from './copilotAgentStartupConfig.js';
+import { collectIndexedSearchDiagnostics, resolveCopilotCacheHome } from './copilotIndexedSearchDiagnostics.js';
 import { ShellManager } from './copilotShellTools.js';
 import { toRestrictedTelemetryEndpoint } from '../agentHostRestrictedTelemetry.js';
 import { isAgentHostTelemetryService } from '../agentHostTelemetryService.js';
@@ -212,6 +213,20 @@ function setCopilotBuiltinGitHubMcpEnvironment(env: Record<string, string | unde
 	deleteEnvironmentVariable(env, COPILOT_ENABLE_BUILTIN_GITHUB_MCP_ENV_VAR);
 	if (enabled) {
 		env[COPILOT_ENABLE_BUILTIN_GITHUB_MCP_ENV_VAR] = 'true';
+	}
+}
+
+/**
+ * Leaves indexed search (tgrep) to the runtime's size-gated `TGREP` feature flag, or turns it off.
+ * When enabled, an explicit `USE_TGREP` inherited from the environment still applies.
+ */
+function setCopilotIndexedSearchEnvironment(env: Record<string, string | undefined>, enabled: boolean): void {
+	if (enabled) {
+		// Indexed search requires the runtime's bundled search, which `createCopilotCliEnvironment` turns off.
+		deleteEnvironmentVariable(env, 'USE_BUILTIN_RIPGREP');
+	} else {
+		deleteEnvironmentVariable(env, 'USE_TGREP');
+		env['USE_TGREP'] = 'false';
 	}
 }
 
@@ -2061,6 +2076,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ClaudeAdvisor) === true;
 	}
 
+	private _isIndexedSearchEnabled(): boolean {
+		return this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.IndexedSearch) !== false;
+	}
+
 	private _isExecutionSubagentEnabled(): boolean {
 		return this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ExecutionSubagent) === true;
 	}
@@ -2437,6 +2456,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._isModelRouterEnabled(),
 			this._areClientDecisionsEnabled(),
 			normalizeCopilotPolicyHelperFailureMode(this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.PolicyHelperFailureMode)),
+			this._isIndexedSearchEnabled(),
 		);
 	}
 
@@ -2596,7 +2616,57 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (this._client) {
 			this._logService.info(`[Copilot] Startup config changed (${changed}), restarting CopilotClient`);
 		}
+		if (current.indexedSearch !== previous.indexedSearch) {
+			this._stopIdleScopedClientsWithStaleIndexedSearch().catch(err =>
+				this._logService.error('[Copilot] Failed to stop idle scoped runtimes after an indexed search change', err)
+			);
+		}
 		await this._requestClientRestart(`startup config changed: ${changed}`);
+	}
+
+	/**
+	 * Scoped clients otherwise pick up a changed startup config on their chat's next operation, but an idle runtime
+	 * keeps its indexed-search server and its background maintenance until then. Stops idle scoped clients started
+	 * with a different indexed-search value; busy ones are retried when their turn ends. A chat's live session is torn
+	 * down through its chat sequencer, like {@link _disposeSessionWhenIdle}, so this never races an operation on it.
+	 */
+	private async _stopIdleScopedClientsWithStaleIndexedSearch(): Promise<void> {
+		const isStale = (chatKey: string, scoped: ScopedCopilotClient) => {
+			const startup = scoped.client && this._scopedClientStartup.get(scoped.client);
+			return !this._shutdownPromise && this._scopedClients.get(chatKey) === scoped && !!startup && startup.config.indexedSearch !== this._isIndexedSearchEnabled();
+		};
+		const stop = async (chatKey: string, scoped: ScopedCopilotClient) => {
+			this._logService.info(`[Copilot] Stopping idle scoped runtime for ${chatKey} (indexedSearch=${this._isIndexedSearchEnabled()})`);
+			await scoped.stop();
+			if (this._scopedClients.get(chatKey) === scoped) {
+				this._scopedClients.deleteAndDispose(chatKey);
+			}
+		};
+		await Promise.all([...this._scopedClients].map(async ([chatKey, scoped]) => {
+			if (!isStale(chatKey, scoped)) {
+				return;
+			}
+			const session = this._findChatByUri(chatKey);
+			if (!session) {
+				// No registered session: the chat may be creating or resuming one on this client right now. The chat's next
+				// operation replaces the stale client at its credential boundary instead.
+				return;
+			}
+			if (session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents) {
+				return;
+			}
+			await this._queueChat(session.sessionId, session.sessionId, 'stopStaleIndexedSearchRuntime', async () => {
+				if (!isStale(chatKey, scoped) || session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents || this._findSessionBySdkId(session.sessionId) !== session) {
+					return;
+				}
+				const canvasHandoff = session.takeCanvasProjection();
+				if (canvasHandoff) {
+					this._canvasHandoffs.set(session.chatChannelUri, canvasHandoff);
+				}
+				await this._destroyLiveSession(session, true);
+				await stop(chatKey, scoped);
+			});
+		}));
 	}
 
 	/**
@@ -2699,6 +2769,16 @@ export class CopilotAgent extends Disposable implements IAgent {
 						void this._restartIdleSessionAfterUnconfirmedRevocation(session);
 					}
 				}
+			});
+		}
+		if ([...this._scopedClients.values()].some(scoped => {
+			const startup = scoped.client && this._scopedClientStartup.get(scoped.client);
+			return startup && startup.config.indexedSearch !== this._isIndexedSearchEnabled();
+		})) {
+			queueMicrotask(() => {
+				this._stopIdleScopedClientsWithStaleIndexedSearch().catch(err =>
+					this._logService.error('[Copilot] Failed to stop idle scoped runtimes after an indexed search change', err)
+				);
 			});
 		}
 		if (this._pendingClientRestartReasons.size === 0) {
@@ -6154,10 +6234,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 				delete env['RUBBER_DUCK_AGENT'];
 			}
 
-			// Let the SDK's TGREP feature flag select indexed search for eligible repositories.
-			deleteEnvironmentVariable(env, 'USE_TGREP');
-			deleteEnvironmentVariable(env, 'USE_BUILTIN_RIPGREP');
-			this._logService.info('[Copilot] Enabled repository-size-gated tgrep indexed search');
+			// Let the SDK's TGREP feature flag select indexed search for eligible repositories, unless the user opted out.
+			setCopilotIndexedSearchEnvironment(env, startupConfig.indexedSearch);
+			this._logService.info(startupConfig.indexedSearch
+				? '[Copilot] Enabled repository-size-gated tgrep indexed search'
+				: '[Copilot] Disabled tgrep indexed search');
 
 			// Keep the SDK wrapper and native module paired within the bundled platform
 			// package. Only the runtime executable can be explicitly overridden.
@@ -6671,6 +6752,22 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	async collectDebugLogs(session: URI | undefined, outputDirectory: URI, chat?: URI): Promise<boolean> {
+		const providerLogsIncluded = await this._collectProviderDebugLogs(session, outputDirectory, chat);
+		let indexedSearchIncluded = false;
+		try {
+			indexedSearchIncluded = await collectIndexedSearchDiagnostics(this._getCopilotCacheHome(), outputDirectory.fsPath);
+		} catch (error) {
+			this._logService.warn(`[Copilot] Failed to collect indexed search diagnostics: ${getErrorMessage(error)}`);
+		}
+		return providerLogsIncluded || indexedSearchIncluded;
+	}
+
+	/** The runtime's `COPILOT_CACHE_HOME`, which holds the indexed-search (tgrep) state. */
+	protected _getCopilotCacheHome(): string {
+		return resolveCopilotCacheHome(process.env, process.platform, os.homedir());
+	}
+
+	private async _collectProviderDebugLogs(session: URI | undefined, outputDirectory: URI, chat?: URI): Promise<boolean> {
 		const sessionTarget = chat ? this._findChatByUri(chat) : session ? this._findSessionChat(session) : undefined;
 		if (sessionTarget) {
 			return sessionTarget.collectDebugLogs(outputDirectory, true);

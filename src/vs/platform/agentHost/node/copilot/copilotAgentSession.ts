@@ -15954,7 +15954,14 @@ export class CopilotAgentSession extends Disposable {
 			const data = e.data.kind === 'startup' || e.data.kind === 'server_error'
 				? (({ errorMessage: _, ...data }) => data)(e.data)
 				: e.data;
-			this._logService.trace(`[Copilot:${sessionId}] session.indexed_search: ${safeStringify(data)}`);
+			// Startup outcomes, state changes and server failures are rare and explain indexed-search load in
+			// exported logs at the default level; per-update incremental progress stays at trace.
+			const message = `[Copilot:${sessionId}] session.indexed_search: ${safeStringify(data)}`;
+			if (data.kind === 'incremental') {
+				this._logService.trace(message);
+			} else {
+				this._logService.info(message);
+			}
 		}));
 
 		store.add(wrapper.onExtensionsLoaded(e => {

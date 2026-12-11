@@ -7988,7 +7988,7 @@ suite('CopilotAgentSession', () => {
 		);
 	});
 
-	test('logs indexed search events without sensitive error details', async () => {
+	test('logs indexed search events without sensitive error details, and incremental progress only at trace', async () => {
 		const logService = new CapturingLogService();
 		const { mockSession } = await createAgentSession(disposables, { logService });
 
@@ -8000,12 +8000,16 @@ suite('CopilotAgentSession', () => {
 			warmStart: true,
 			errorMessage: '/private/repository failed to index',
 		});
+		mockSession.fire('session.indexed_search', { kind: 'incremental', phase: 'updated', totalChangeCount: 3 });
 
+		const indexedSearch = (entries: readonly { message: string }[]) => entries.filter(t => t.message.includes('session.indexed_search')).map(t => t.message);
 		assert.deepStrictEqual({
-			indexedSearch: logService.traces.filter(t => t.message.includes('session.indexed_search')).map(t => t.message),
+			info: indexedSearch(logService.infos),
+			trace: indexedSearch(logService.traces),
 			unhandled: logService.traces.filter(t => t.message.includes('Unhandled SDK event')).map(t => t.message),
 		}, {
-			indexedSearch: ['[Copilot:test-session-1] session.indexed_search: {"kind":"startup","outcome":"failed","startupDurationMs":42,"forcedByEnv":false,"warmStart":true}'],
+			info: ['[Copilot:test-session-1] session.indexed_search: {"kind":"startup","outcome":"failed","startupDurationMs":42,"forcedByEnv":false,"warmStart":true}'],
+			trace: ['[Copilot:test-session-1] session.indexed_search: {"kind":"incremental","phase":"updated","totalChangeCount":3}'],
 			unhandled: [],
 		});
 	});
