@@ -2512,6 +2512,10 @@ suite('Agent Host Session Config Picker', () => {
 		const filtered = branchRows(await services.actionWidget.delegate!.onFilter!('request 1', CancellationToken.None));
 		services.actionWidget.delegate!.onSelect(services.actionWidget.items.find(item => item.label === '#1 Pull request 1')!.item!);
 		await timeout(0);
+		const chip = { label: branchLabel(container), icon: branchState(container).icon };
+		// The session starts from the pull request all the same once pull requests are no longer offered
+		await services.configurationService.setUserConfiguration(BRANCH_PICKER_PULL_REQUESTS_SETTING, false);
+		const chipWhenNotOffered = branchLabel(renderPicker(store, services).container);
 
 		// The pinned branches, the three most recent others and the selected one
 		const recentBranches = ['origin/main', 'main', '[Branches (recent)]', 'dev', 'b1', 'b2', 'b4'];
@@ -2529,7 +2533,8 @@ suite('Agent Host Session Config Picker', () => {
 			filtered,
 			filter: { showFilter: services.actionWidget.listOptions?.showFilter, filterPlaceholder: services.actionWidget.listOptions?.filterPlaceholder },
 			setConfigArguments: services.provider.setSessionConfigValueArguments,
-			chip: { label: branchLabel(container), icon: branchState(container).icon },
+			chip,
+			chipWhenNotOffered,
 		}, {
 			whileLoading: [...recentBranches, '[Pull Requests (recent)]', 'Loading pull requests\u2026', '|', 'b3'],
 			loaded: all,
@@ -2538,6 +2543,7 @@ suite('Agent Host Session Config Picker', () => {
 			filter: { showFilter: true, filterPlaceholder: 'Filter branches and pull requests...' },
 			setConfigArguments: [{ sessionId: SESSION_ID, property: SessionConfigKey.PullRequestUrl, value: 'https://github.com/microsoft/vscode/pull/1' }],
 			chip: { label: '#1 Pull request 1', icon: 'codicon-git-pull-request' },
+			chipWhenNotOffered: '#1 Pull request 1',
 		});
 	});
 
@@ -2591,7 +2597,7 @@ suite('Agent Host Session Config Picker', () => {
 			],
 			dialogs: [
 				{ message: 'Your local changes would be overwritten when checking out pull request #8.', buttons: ['Checkout in Worktree'], cancelButton: true },
-				{ message: 'The local branch \'feature-9\' does not track the branch of pull request #9.', buttons: ['Checkout in Worktree'], cancelButton: true },
+				{ message: 'The local branch \'feature-9\' differs from the branch of pull request #9.', buttons: ['Checkout in Worktree'], cancelButton: true },
 			],
 			setConfigArguments: [
 				{ property: SessionConfigKey.Branch, value: 'feature-7' },

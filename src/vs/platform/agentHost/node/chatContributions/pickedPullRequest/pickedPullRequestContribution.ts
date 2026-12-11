@@ -4,12 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { getPullRequestUrlKey, parsePullRequestUrl } from '../../../../github/common/githubUrls.js';
 import { AgentSession } from '../../../common/agent.js';
+import { IAgentHostChangesetService } from '../../../common/agentHostChangesetService.js';
 import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IOutgoingTurn } from '../../../common/agentHostChatContributionsService.js';
-import { IAgentHostGitService } from '../../../common/agentHostGitService.js';
+import { IAgentHostGitService, META_DIFF_BASE_BRANCH } from '../../../common/agentHostGitService.js';
 import { IAgentHostGitStateService, type IDraftPullRequestCheckout } from '../../../common/agentHostGitStateService.js';
-import { IAgentHostSessionStateStore } from '../../../common/agentHostSessionStateStore.js';
+import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../../../common/agentHostSessionStateStore.js';
 import { stringifySessionArtifacts } from '../../../common/sessionArtifacts.js';
 import { getSessionPullRequestUrl } from '../../../common/sessionConfigKeys.js';
 import { SessionLifecycle, withMostRecentRelatedSessionPullRequest, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
@@ -23,8 +25,8 @@ import { IAgentHostWorktreeIsolation } from '../../shared/worktreeIsolation.js';
  * Associates a session with the pull request its first send works on when the session was not created with it, as the
  * host does for one it is created with (`AgentService._buildInitialSummary`): in a new worktree of the pull request,
  * which a draft that can still change it sends only with its first request, or in the draft's folder, checked out by
- * its Checkout operation. Only while that checkout is still on the pull request's branch, which the user or the agent
- * can switch away from.
+ * its Checkout operation, whose Branch Changes then compare against the branch the pull request targets. Only while
+ * that checkout is still on the pull request's branch, which the user or the agent can switch away from.
  */
 export class PickedPullRequestContribution extends Disposable implements IAgentHostChatContribution {
 	static readonly id = 'pickedPullRequest';
@@ -39,6 +41,7 @@ export class PickedPullRequestContribution extends Disposable implements IAgentH
 		@IAgentHostWorktreeIsolation private readonly _worktreeIsolation: IAgentHostWorktreeIsolation,
 		@IAgentHostSessionStateStore private readonly _sessionStateStore: IAgentHostSessionStateStore,
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
+		@IAgentHostChangesetService private readonly _changesets: IAgentHostChangesetService,
 	) {
 		super();
 	}
@@ -68,6 +71,12 @@ export class PickedPullRequestContribution extends Disposable implements IAgentH
 			? undefined
 			: persistSessionMetadataValues(this._sessionStateStore, session, { [SESSION_ARTIFACTS_KEY]: stringifySessionArtifacts(artifacts) }))
 			.recordPullRequest(picked.pullRequestUrl, picked.pullRequestUrl);
+		// The send recorded the default branch as the folder's base; the folder that checks the pull request out compares against its target
+		if (picked.baseBranch) {
+			const session = URI.parse(turn.session);
+			await this._sessionStateStore.writeMetadata(session, session, { [META_DIFF_BASE_BRANCH]: picked.baseBranch }, SessionStateMirrorFlush.Immediate);
+			this._changesets.refreshChangesetCatalog(turn.chat);
+		}
 		return undefined;
 	}
 

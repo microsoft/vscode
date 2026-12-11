@@ -47770,9 +47770,12 @@ suite('AgentService (node dispatcher)', () => {
 
 			const sourceDir = URI.file('/repo');
 			const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
-			let currentBranch = 'feature/pr';
+			// The user switched the folder to another branch after the draft checked the pull request out
+			let currentBranch = 'main';
 			const gitService = createNoopGitService();
 			gitService.getCurrentBranch = async () => currentBranch;
+			gitService.getRepositoryRoot = async () => sourceDir;
+			gitService.getDefaultBranch2 = async () => ({ kind: GitRefType.RemoteHead, ref: 'refs/remotes/origin/main', name: 'origin/main', remote: 'origin' });
 			const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(new TestSessionDatabase()), { _serviceBrand: undefined } as IProductService, gitService));
 			const agent = new MaterializingAgent('copilot');
 			disposables.add(toDisposable(() => agent.dispose()));
@@ -47787,7 +47790,8 @@ suite('AgentService (node dispatcher)', () => {
 					workingDirectories: [sourceDir],
 					config: { [SessionConfigKey.Isolation]: 'folder', [SessionConfigKey.Branch]: 'feature/pr' },
 				})).toString();
-				gitStateService.setDraftPullRequestCheckout!(session, { pullRequestUrl, branchName: 'feature/pr' });
+				// The pull request targets a release branch, not the default branch
+				gitStateService.setDraftPullRequestCheckout!(session, { pullRequestUrl, branchName: 'feature/pr', baseBranch: 'refs/remotes/origin/release' });
 				// As the Git state refresh after the checkout finds it, without associating it
 				await gitStateService.setSessionGitHubState(session, { owner: 'microsoft', repo: 'vscode', pullRequestUrls: [pullRequestUrl], pullRequestBranchName: 'feature/pr' });
 				const sent = Event.toPromise(agent.onDidSendMessage);
@@ -47803,25 +47807,29 @@ suite('AgentService (node dispatcher)', () => {
 						pullRequestBranchName: gitHubState?.pullRequestBranchName,
 					},
 					artifacts: readSessionArtifacts(summary?._meta).map(artifact => ({ type: artifact.type, link: artifact.link, isArtifact: artifact.isArtifact })),
+					baseBranch: await getTestSessionStateStore(localService).readBaseBranchWithoutImport(URI.parse(session), undefined),
 					// The first send takes what the draft's checkout remembered
 					remembered: gitStateService.takeDraftPullRequestCheckout!(session),
 				};
 			};
 
-			const onPullRequestBranch = await startFromCheckout('on-branch');
-			// The user switched the folder to another branch after the draft checked the pull request out
-			currentBranch = 'main';
+			// First, as the sessions share one test database: the send on the pull request's branch replaces the default base that this one records
 			const switchedAway = await startFromCheckout('switched-away');
+			currentBranch = 'feature/pr';
+			const onPullRequestBranch = await startFromCheckout('on-branch');
 
 			assert.deepStrictEqual({ onPullRequestBranch, switchedAway }, {
 				onPullRequestBranch: {
 					gitHubState: { owner: 'microsoft', repo: 'vscode', associatedPullRequestUrls: [pullRequestUrl], pullRequestBranchName: 'feature/pr' },
 					artifacts: [{ type: SessionArtifactType.PullRequest, link: pullRequestUrl, isArtifact: true }],
+					baseBranch: 'refs/remotes/origin/release',
 					remembered: undefined,
 				},
 				switchedAway: {
 					gitHubState: { owner: 'microsoft', repo: 'vscode', associatedPullRequestUrls: undefined, pullRequestBranchName: 'feature/pr' },
 					artifacts: [],
+					// The default branch, which the first send records
+					baseBranch: 'refs/remotes/origin/main',
 					remembered: undefined,
 				},
 			});

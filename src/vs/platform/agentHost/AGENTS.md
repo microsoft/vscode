@@ -817,7 +817,7 @@ Every report names the session that owns the entry's chat once the change is don
 
 Sessions started from a pull request record that pull request when the session is created with it, or on its first send when the session gets it only then, as from a draft that can still change it; neither is reported as a recording.
 
-A draft's Checkout changeset operation checks out the head branch of a pull request named in its request metadata (`checkoutOperationMeta`), which hosts advertise as `_meta['vscode.checkoutPullRequest']` in `initialize`. A local branch of that name that does not track the pull request's head branch fails it with `branchConflict` error data rather than being checked out.
+A draft's Checkout changeset operation checks out the head branch of a pull request named in its request metadata (`checkoutOperationMeta`), which hosts advertise as `_meta['vscode.checkoutPullRequest']` in `initialize`. A local branch of that name that does not track the pull request's head branch, or has commits of its own, fails it with `branchConflict` error data rather than being checked out; one that is behind is fast-forwarded unless a worktree has it checked out. The branch the pull request targets is fetched too, and becomes the folder's diff base when the first send links the pull request.
 
 #### Session pre-warming
 

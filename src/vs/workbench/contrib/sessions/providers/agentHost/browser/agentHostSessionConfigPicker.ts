@@ -1145,11 +1145,12 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	/**
 	 * The pull request the new session `sessionId` starts from instead of a base branch: in a new worktree of it, or, when
 	 * the session works in its folder, on its head branch, which `branch`, the value of its base branch `property`, is.
+	 * Shown whatever the setting offering pull requests, as the session starts from it all the same.
 	 */
 	private _getPickedPullRequest(sessionId: string, property: string, branch: unknown): { readonly label: string; readonly inWorktree: boolean } | undefined {
 		const session = this._session.get();
 		const provider = session?.sessionId === sessionId ? this._getProvider(session.providerId, sessionId) : undefined;
-		return provider && provider.getCreateSessionConfig(sessionId) !== undefined && this._isBranchPickerPullRequestsEnabled()
+		return provider && provider.getCreateSessionConfig(sessionId) !== undefined
 			? getPickedPullRequest(sessionId, getSessionPullRequestUrl(this._getSessionConfig(provider, sessionId)?.values), this._requiresBranchCheckout(provider, sessionId, property) ? branch : undefined)
 			: undefined;
 	}
@@ -1225,7 +1226,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 					type: 'warning',
 					message: dirty
 						? localize('agentHostSessionConfigPicker.pullRequestCheckoutDirty', "Your local changes would be overwritten when checking out pull request #{0}.", pullRequest.number)
-						: localize('agentHostSessionConfigPicker.pullRequestCheckoutBranchConflict', "The local branch '{0}' does not track the branch of pull request #{1}.", pullRequest.headRef, pullRequest.number),
+						: localize('agentHostSessionConfigPicker.pullRequestCheckoutBranchConflict', "The local branch '{0}' differs from the branch of pull request #{1}.", pullRequest.headRef, pullRequest.number),
 					detail: dirty
 						? localize('agentHostSessionConfigPicker.pullRequestCheckoutDirtyDetail', "Check out the pull request in a new worktree instead, leaving your local changes in this folder.")
 						: localize('agentHostSessionConfigPicker.pullRequestCheckoutBranchConflictDetail', "Check out the pull request in a new worktree instead, leaving your local branch as it is."),

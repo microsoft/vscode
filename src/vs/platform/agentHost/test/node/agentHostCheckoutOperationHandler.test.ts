@@ -17,6 +17,7 @@ import { JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProt
 import { buildChatUri, buildDefaultChatUri, SessionStatus } from '../../common/state/sessionState.js';
 import { AgentHostCheckoutOperationHandler } from '../../node/agentHostCheckoutOperationHandler.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
+import type { IAgentHostPullRequestResolver, IResolvedPullRequest } from '../../node/shared/pullRequestResolver.js';
 import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 suite('AgentHostCheckoutOperationHandler', () => {
@@ -61,6 +62,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			new NullLogService(),
 			stateManager,
 			upcastPartial<IAgentHostGitStateService>({}),
+			upcastPartial<IAgentHostPullRequestResolver>({}),
 		);
 
 		const result = await handler.invoke({
@@ -152,6 +154,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			new NullLogService(),
 			stateManager,
 			upcastPartial<IAgentHostGitStateService>({}),
+			upcastPartial<IAgentHostPullRequestResolver>({}),
 		);
 		const invoke = (preCheckoutAction?: CheckoutOperationPreAction) => handler.invoke({
 			channel: buildUncommittedChangesetUri(session.toString()),
@@ -198,7 +201,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 		});
 	});
 
-	test('checks out the head branch of a pull request, fetched from the remote of its repository, but not a local branch of its name that tracks another, and remembers it for the draft', async () => {
+	test('checks out the head branch of a pull request, fetched from the remote of its repository with the branch it targets, moving a local branch of its name up to it, but not one that tracks another or has commits of its own, and remembers it for the draft', async () => {
 		const session = URI.parse('agent:/session');
 		const workingDirectory = URI.file('/repo');
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
@@ -219,7 +222,11 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			['mine/existing', 'refs/remotes/origin/mine/existing'],
 			['mine/dirty', 'refs/remotes/origin/mine/dirty'],
 			['mine/other', 'refs/remotes/upstream/mine/other'],
+			['mine/behind', 'refs/remotes/origin/mine/behind'],
+			['mine/ahead', 'refs/remotes/origin/mine/ahead'],
 		]);
+		// The local branches that are not on the commit of the branch they track
+		const differentCommits = new Set(['refs/heads/mine/behind', 'refs/heads/mine/ahead']);
 		const gitService = new class extends TestAgentHostGitService {
 			override async getFetchRemotes(): Promise<readonly IGitRemote[]> {
 				return [{ name: 'upstream', url: 'https://github.com/other/vscode.git' }, { name: 'origin', url: 'git@github.com:microsoft/vscode.git' }];
@@ -227,6 +234,15 @@ suite('AgentHostCheckoutOperationHandler', () => {
 
 			override async fetch(_resource: URI, branch: IRemoteBranch): Promise<void> {
 				gitCalls.push(`fetch:${branch.ref}`);
+			}
+
+			override async revParse(_resource: URI, expression: string): Promise<string | undefined> {
+				return differentCommits.has(expression) ? 'local' : 'head';
+			}
+
+			override async fastForwardBranch(_resource: URI, branchName: string, target: string): Promise<boolean> {
+				gitCalls.push(`fastForwardBranch:${branchName}:${target}`);
+				return branchName === 'mine/behind';
 			}
 
 			override async branchExists(_resource: URI, branchName: string): Promise<boolean> {
@@ -262,6 +278,8 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			new NullLogService(),
 			stateManager,
 			upcastPartial<IAgentHostGitStateService>({ setDraftPullRequestCheckout: (sessionKey, checkout) => draftCheckouts.push(sessionKey === session.toString() ? checkout : undefined) }),
+			// Only pull request #42 can be loaded from GitHub; the others compare against the default branch
+			upcastPartial<IAgentHostPullRequestResolver>({ resolve: async url => url.endsWith('/42') ? upcastPartial<IResolvedPullRequest>({ baseRef: 'release' }) : Promise.reject(new Error('Not found')) }),
 		);
 		const invoke = (treeish: string, pullRequestUrl?: string) => handler.invoke({
 			channel: buildUncommittedChangesetUri(session.toString()),
@@ -283,15 +301,20 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			(await invokeFailing('feature/dirty', 'https://github.com/microsoft/vscode/pull/45'))?.code,
 			(await invokeFailing('mine/dirty', 'https://github.com/microsoft/vscode/pull/46'))?.code,
 		];
-		const conflictError = await invokeFailing('mine/other', 'https://github.com/microsoft/vscode/pull/47');
+		const conflictErrors = [
+			await invokeFailing('mine/other', 'https://github.com/microsoft/vscode/pull/47'),
+			await invoke('mine/behind', 'https://github.com/microsoft/vscode/pull/48').then(() => undefined),
+			await invokeFailing('mine/ahead', 'https://github.com/microsoft/vscode/pull/49'),
+		];
 		const noRemoteError = await invokeFailing('feature/fork', 'https://github.com/someone/else/pull/44');
 		await invoke('main');
 
+		const conflict = (branch: string, pullRequest: number) => ({ code: JsonRpcErrorCodes.InvalidParams, message: `The local branch '${branch}' differs from the branch of pull request #${pullRequest}.`, data: { reason: 'branchConflict' } });
 		assert.deepStrictEqual({
 			gitCalls,
 			message: created.message,
 			dirtyErrors,
-			conflictError,
+			conflictErrors,
 			noRemoteError,
 			draftCheckouts,
 		}, {
@@ -299,6 +322,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 				'fetch:refs/remotes/origin/feature/pr',
 				'createBranch:feature/pr:refs/remotes/origin/feature/pr:true:undefined',
 				'checkout:feature/pr',
+				'fetch:refs/remotes/origin/release',
 				'fetch:refs/remotes/origin/mine/existing',
 				'checkout:mine/existing',
 				// Local changes blocked the checkout before it switched branches: the branch created for it goes, an existing one stays
@@ -309,15 +333,22 @@ suite('AgentHostCheckoutOperationHandler', () => {
 				'fetch:refs/remotes/origin/mine/dirty',
 				'checkout:mine/dirty',
 				// Nothing is fetched or checked out for a local branch of the head branch's name that tracks another branch
+				'fetch:refs/remotes/origin/mine/behind',
+				'fastForwardBranch:mine/behind:refs/remotes/origin/mine/behind',
+				'checkout:mine/behind',
+				// Nor checked out when it cannot move up to the fetched one
+				'fetch:refs/remotes/origin/mine/ahead',
+				'fastForwardBranch:mine/ahead:refs/remotes/origin/mine/ahead',
 				'checkout:main',
 			],
 			message: { markdown: 'Checked out branch `feature/pr`.' },
 			dirtyErrors: [JsonRpcErrorCodes.InvalidParams, JsonRpcErrorCodes.InvalidParams],
-			conflictError: { code: JsonRpcErrorCodes.InvalidParams, message: 'The local branch \'mine/other\' does not track the branch of pull request #47.', data: { reason: 'branchConflict' } },
+			conflictErrors: [conflict('mine/other', 47), undefined, conflict('mine/ahead', 49)],
 			noRemoteError: { code: JsonRpcErrorCodes.InvalidParams, message: 'Pull request #44 belongs to someone/else, but the repository has no remote for it.', data: undefined },
 			draftCheckouts: [
-				{ pullRequestUrl: 'https://github.com/microsoft/vscode/pull/42', branchName: 'feature/pr' },
-				{ pullRequestUrl: 'https://github.com/microsoft/vscode/pull/43', branchName: 'mine/existing' },
+				{ pullRequestUrl: 'https://github.com/microsoft/vscode/pull/42', branchName: 'feature/pr', baseBranch: 'refs/remotes/origin/release' },
+				{ pullRequestUrl: 'https://github.com/microsoft/vscode/pull/43', branchName: 'mine/existing', baseBranch: undefined },
+				{ pullRequestUrl: 'https://github.com/microsoft/vscode/pull/48', branchName: 'mine/behind', baseBranch: undefined },
 				undefined,
 			],
 		});
@@ -352,6 +383,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			new NullLogService(),
 			stateManager,
 			upcastPartial<IAgentHostGitStateService>({}),
+			upcastPartial<IAgentHostPullRequestResolver>({}),
 		);
 
 		let checkoutError: ProtocolError | undefined;

@@ -46,6 +46,8 @@ export interface IRecordedPullRequestAssociationResult {
 export interface IDraftPullRequestCheckout {
 	readonly pullRequestUrl: string;
 	readonly branchName: string;
+	/** The fetched branch the pull request targets (`refs/remotes/<remote>/<branch>`), which Branch Changes compare against. */
+	readonly baseBranch?: string;
 }
 
 /** Options for {@link IAgentHostGitStateService.refreshSessionGitState}. */
