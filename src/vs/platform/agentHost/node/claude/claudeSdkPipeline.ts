@@ -297,6 +297,15 @@ export class ClaudeSdkPipeline extends Disposable {
 	get hasActiveTurn(): boolean { return !this._queue.isEmpty; }
 
 	/**
+	 * Record a workbench result for a client tool call of the running turn.
+	 * Returns `false` when the turn was aborted or crashed, or when the call
+	 * is unknown or its result was already accepted.
+	 */
+	acceptClientToolResult(toolUseId: string): boolean {
+		return !this._needsRebind && !this.isAborted && this._router.acceptClientToolResult(toolUseId);
+	}
+
+	/**
 	 * Abort the live SDK subprocess and **await its actual exit**.
 	 *
 	 * `WarmQuery[Symbol.asyncDispose]()` calls the query's `close()`, which
