@@ -14,6 +14,7 @@ import { IMissionControlEnvironment } from './cloudSandboxAgentHost.js';
 import { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import { CategorizedConnectionError, type CategorizedConnectionErrorCode } from './connectionTelemetry.js';
 import type { IAgentHostDevTunnel } from './meta/agentHostDevTunnelMeta.js';
+import type { GitHubEnvironmentsHostPolicyState } from './missionControlRemoteControlPolicy.js';
 
 export const AgentHostRemoteConnectionsSettingId = 'chat.agentHost.remoteConnections';
 export const AgentHostDefaultCloneDirectorySettingId = 'chat.agentHost.defaultCloneDirectory';
@@ -28,6 +29,8 @@ export const IMissionControlAvailabilityService = createDecorator<IMissionContro
 export interface IMissionControlAvailabilityService {
 	readonly _serviceBrand: undefined;
 	readonly available: IObservable<boolean | undefined>;
+	/** Evaluated remote-control policy advertised by the local Agent Host, or `undefined` while unknown. */
+	readonly hostPolicy?: IObservable<GitHubEnvironmentsHostPolicyState | undefined>;
 }
 export const MissionControlUseLocalCredentialsSettingId = 'chat.agentHost.experimentalMissionControl.useLocalCredentials';
 export const MissionControlUseLocalCredentialsConfigKey = 'missionControlUseLocalCredentials';
