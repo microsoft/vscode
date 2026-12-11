@@ -30,12 +30,12 @@ function mode2ScriptKind(mode: string): ScriptKind | undefined {
 	return undefined;
 }
 
-export function shouldSyncDocument(
+export function shouldSyncDocument<T>(
 	resource: vscode.Uri,
 	isAgentManaged: boolean,
-	visibleResources: readonly vscode.Uri[]
+	visibleDocuments: ResourceMap<T>
 ): boolean {
-	return !isAgentManaged || visibleResources.some(visibleResource => visibleResource.toString() === resource.toString());
+	return !isAgentManaged || visibleDocuments.has(resource);
 }
 
 const enum BufferState { Initial, Open, Closed }
@@ -473,6 +473,7 @@ export default class BufferSyncSupport extends Disposable {
 
 	private readonly modeIds: Set<string>;
 	private readonly syncedBuffers: SyncedBufferMap;
+	private readonly visibleDocuments: ResourceMap<vscode.TextDocument>;
 	private readonly pendingDiagnostics: PendingDiagnostics;
 	private readonly diagnosticDelayer: Delayer<any>;
 	private pendingGetErr: GetErrRequest | undefined;
@@ -498,6 +499,7 @@ export default class BufferSyncSupport extends Disposable {
 
 		const pathNormalizer = (path: vscode.Uri) => this.client.toTsFilePath(path);
 		this.syncedBuffers = new SyncedBufferMap(pathNormalizer, { onCaseInsensitiveFileSystem });
+		this.visibleDocuments = new ResourceMap<vscode.TextDocument>(pathNormalizer, { onCaseInsensitiveFileSystem });
 		this.pendingDiagnostics = new PendingDiagnostics(pathNormalizer, { onCaseInsensitiveFileSystem });
 		this.synchronizer = new BufferSynchronizer(client, pathNormalizer, onCaseInsensitiveFileSystem);
 
@@ -542,9 +544,9 @@ export default class BufferSyncSupport extends Disposable {
 		vscode.workspace.onDidChangeTextDocument(this.onDidChangeTextDocument, this, this._disposables);
 		vscode.window.onDidChangeVisibleTextEditors(e => {
 			if (vscode.workspace.isAgentManaged) {
-				const visibleResources = e.map(editor => editor.document.uri);
-				for (const buffer of Array.from(this.syncedBuffers.allBuffers)) {
-					if (!shouldSyncDocument(buffer.resource, true, visibleResources)) {
+				this.updateVisibleDocuments(e);
+				for (const buffer of this.syncedBuffers.allBuffers) {
+					if (!shouldSyncDocument(buffer.resource, true, this.visibleDocuments)) {
 						this.closeResource(buffer.resource);
 					}
 				}
@@ -561,6 +563,7 @@ export default class BufferSyncSupport extends Disposable {
 			}
 		}, this, this._disposables);
 		if (vscode.workspace.isAgentManaged) {
+			this.updateVisibleDocuments(vscode.window.visibleTextEditors);
 			vscode.window.visibleTextEditors.forEach(editor => this.openTextDocument(editor.document));
 		} else {
 			vscode.workspace.textDocuments.forEach(this.openTextDocument, this);
@@ -581,7 +584,9 @@ export default class BufferSyncSupport extends Disposable {
 			return true;
 		}
 
-		const existingDocument = vscode.workspace.textDocuments.find(doc => doc.uri.toString() === resource.toString());
+		const existingDocument = vscode.workspace.isAgentManaged
+			? this.visibleDocuments.get(resource)
+			: vscode.workspace.textDocuments.find(doc => doc.uri.toString() === resource.toString());
 		if (existingDocument) {
 			return this.openTextDocument(existingDocument);
 		}
@@ -615,7 +620,10 @@ export default class BufferSyncSupport extends Disposable {
 
 	public reinitialize(): void {
 		this.reset();
-		for (const buffer of Array.from(this.syncedBuffers.allBuffers)) {
+		if (vscode.workspace.isAgentManaged) {
+			this.updateVisibleDocuments(vscode.window.visibleTextEditors);
+		}
+		for (const buffer of this.syncedBuffers.allBuffers) {
 			if (this.shouldSyncResource(buffer.resource)) {
 				buffer.open();
 			} else {
@@ -649,11 +657,14 @@ export default class BufferSyncSupport extends Disposable {
 	}
 
 	private shouldSyncResource(resource: vscode.Uri): boolean {
-		if (!vscode.workspace.isAgentManaged) {
-			return true;
-		}
+		return shouldSyncDocument(resource, vscode.workspace.isAgentManaged, this.visibleDocuments);
+	}
 
-		return shouldSyncDocument(resource, true, vscode.window.visibleTextEditors.map(editor => editor.document.uri));
+	private updateVisibleDocuments(editors: readonly vscode.TextEditor[]): void {
+		this.visibleDocuments.clear();
+		for (const { document } of editors) {
+			this.visibleDocuments.set(document.uri, document);
+		}
 	}
 
 	public closeResource(resource: vscode.Uri): void {

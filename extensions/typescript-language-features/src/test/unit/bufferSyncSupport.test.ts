@@ -6,17 +6,21 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 import { shouldSyncDocument } from '../../tsServer/bufferSyncSupport';
+import { ResourceMap } from '../../utils/resourceMap';
 
 suite('BufferSyncSupport', () => {
-	test('only syncs visible documents in agent-managed workspaces', () => {
-		const visibleResource = vscode.Uri.file('/workspace/visible.ts');
-		const sameVisibleResource = vscode.Uri.file('/workspace/visible.ts');
-		const hiddenResource = vscode.Uri.file('/workspace/hidden.ts');
+	test('matches visible resources using filesystem case sensitivity', () => {
+		const visibleResource = vscode.Uri.file('/workspace/Foo.ts');
+		const caseVariant = vscode.Uri.file('/workspace/foo.ts');
+		const caseSensitiveDocuments = new ResourceMap<vscode.Uri>(resource => resource.path, { onCaseInsensitiveFileSystem: false });
+		const caseInsensitiveDocuments = new ResourceMap<vscode.Uri>(resource => resource.path, { onCaseInsensitiveFileSystem: true });
+		caseSensitiveDocuments.set(visibleResource, visibleResource);
+		caseInsensitiveDocuments.set(visibleResource, visibleResource);
 
 		assert.deepStrictEqual([
-			shouldSyncDocument(sameVisibleResource, true, [visibleResource]),
-			shouldSyncDocument(hiddenResource, true, [visibleResource]),
-			shouldSyncDocument(hiddenResource, false, [visibleResource]),
-		], [true, false, true]);
+			shouldSyncDocument(caseVariant, true, caseSensitiveDocuments),
+			shouldSyncDocument(caseVariant, true, caseInsensitiveDocuments),
+			shouldSyncDocument(caseVariant, false, caseSensitiveDocuments),
+		], [false, true, true]);
 	});
 });
