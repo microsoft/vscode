@@ -4,18 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as cp from 'child_process';
-import { realpath, rm } from 'fs/promises';
+import { realpath, rm, stat } from 'fs/promises';
 import { DeferredPromise, raceCancellationError, SequencerByKey, timeout } from '../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { isEqualOrParent } from '../../../base/common/extpath.js';
 import { Disposable, DisposableMap, IDisposable } from '../../../base/common/lifecycle.js';
-import { basename, dirname, join, normalize, resolve } from '../../../base/common/path.js';
+import { basename, dirname, join, normalize, resolve, win32 } from '../../../base/common/path.js';
 import { isLinux } from '../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
+import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { ILogService } from '../../log/common/log.js';
 import { isGitObjectId } from '../common/gitObjectId.js';
 import { IGitCommitOptions, IGitNetworkOptions, IGitPullOptions, ILocalGitRemote, ILocalGitService } from '../common/localGitService.js';
@@ -36,11 +37,15 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 	private readonly _repoSequencer = new SequencerByKey<string>();
 	private readonly _activeOperations = this._register(new DisposableMap<string, IActiveOperation>());
 	private _supportsAuthenticationEnvironment = false;
+	private _resolvedGitExecutable: { readonly hintsKey: string; readonly path: string } | undefined;
 
 	constructor(
 		@ILogService private readonly _logService: ILogService,
+		@IConfigurationService private readonly _configurationService?: IConfigurationService,
 		private readonly _execFile: typeof cp.execFile = cp.execFile,
 		private readonly _lockRetryDelayMs: number = 250,
+		private readonly _platform: NodeJS.Platform = process.platform,
+		private readonly _env: NodeJS.ProcessEnv = process.env,
 	) {
 		super();
 	}
@@ -79,6 +84,103 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 				this._activeOperations.deleteAndDispose(operationId);
 			}
 		}
+	}
+
+	private _getConfiguredGitPaths(): readonly string[] {
+		const value = this._configurationService?.getValue<unknown>('git.path');
+		if (typeof value === 'string') {
+			const trimmed = value.trim();
+			return trimmed ? [trimmed] : [];
+		}
+		if (Array.isArray(value)) {
+			return value
+				.filter((entry): entry is string => typeof entry === 'string')
+				.map(entry => entry.trim())
+				.filter(Boolean);
+		}
+		return [];
+	}
+
+	private _getEnvValue(name: string): string | undefined {
+		if (this._env[name] !== undefined) {
+			return this._env[name];
+		}
+		const upper = name.toUpperCase();
+		for (const [key, value] of Object.entries(this._env)) {
+			if (key.toUpperCase() === upper) {
+				return value;
+			}
+		}
+		return undefined;
+	}
+
+	private _getGitExecutableCandidates(hints: readonly string[]): readonly string[] {
+		const candidates: string[] = [];
+		const seen = new Set<string>();
+		const add = (candidate: string | undefined) => {
+			if (candidate && !seen.has(candidate)) {
+				seen.add(candidate);
+				candidates.push(candidate);
+			}
+		};
+
+		for (const hint of hints) {
+			add(hint);
+		}
+
+		if (this._platform === 'win32') {
+			for (const base of [this._getEnvValue('ProgramW6432'), this._getEnvValue('ProgramFiles(x86)'), this._getEnvValue('ProgramFiles')]) {
+				if (base) {
+					add(win32.join(base, 'Git', 'cmd', 'git.exe'));
+				}
+			}
+			const localAppData = this._getEnvValue('LocalAppData');
+			if (localAppData) {
+				add(win32.join(localAppData, 'Programs', 'Git', 'cmd', 'git.exe'));
+			}
+		}
+
+		add('git');
+		return candidates;
+	}
+
+	private _tryGetGitExecutableSync(): { readonly hintsKey: string; readonly hints: readonly string[]; readonly path?: string } {
+		const hints = this._getConfiguredGitPaths();
+		const hintsKey = JSON.stringify(hints);
+		if (this._resolvedGitExecutable && this._resolvedGitExecutable.hintsKey === hintsKey) {
+			return { hintsKey, hints, path: this._resolvedGitExecutable.path };
+		}
+		if (hints.length === 0 && this._platform !== 'win32') {
+			if (this._resolvedGitExecutable && this._resolvedGitExecutable.path !== 'git') {
+				this._supportsAuthenticationEnvironment = false;
+			}
+			this._resolvedGitExecutable = { hintsKey, path: 'git' };
+			return { hintsKey, hints, path: 'git' };
+		}
+		return { hintsKey, hints };
+	}
+
+	private async _resolveGitExecutable(operationId: string, hintsKey: string, hints: readonly string[]): Promise<string> {
+		const candidates = this._getGitExecutableCandidates(hints);
+		let lastError: unknown;
+		for (const candidate of candidates) {
+			try {
+				await this._execWithExecutable(operationId, candidate, ['--version'], undefined, { logErrors: false });
+				if (this._resolvedGitExecutable && this._resolvedGitExecutable.path !== candidate) {
+					this._supportsAuthenticationEnvironment = false;
+				}
+				this._resolvedGitExecutable = { hintsKey, path: candidate };
+				return candidate;
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				lastError = error;
+				this._logService.trace(`[LocalGitService] Unable to use git executable '${candidate}': ${(error as Error).message}`);
+			}
+		}
+
+		throw lastError ?? new Error(localize('gitNotFound', "Git not found. Install it or configure it using the 'git.path' setting."));
 	}
 
 	private async _runSerialized<T>(repoPath: string, operationId: string, task: (operation: IActiveOperation) => Promise<T>): Promise<T> {
@@ -120,8 +222,11 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 				throw new CancellationError();
 			}
 
+			const resolved = this._tryGetGitExecutableSync();
+			const executable = resolved.path ?? await this._resolveGitExecutable(operationId, resolved.hintsKey, resolved.hints);
+
 			if (options?.authentication && !this._supportsAuthenticationEnvironment) {
-				const version = await this._exec(operationId, ['--version']);
+				const version = await this._execWithExecutable(operationId, executable, ['--version']);
 				const match = /^git version (?<major>\d+)\.(?<minor>\d+)/.exec(version);
 				const major = Number(match?.groups?.major);
 				const minor = Number(match?.groups?.minor);
@@ -135,10 +240,20 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 				throw new CancellationError();
 			}
 
+			return this._execWithExecutable(operationId, executable, args, cwd, options);
+		});
+	}
+
+	private async _execWithExecutable(operationId: string, executable: string, args: string[], cwd?: string, options?: IGitNetworkOptions): Promise<string> {
+		return this._runOperation(operationId, async operation => {
+			if (operation.cts.token.isCancellationRequested) {
+				throw new CancellationError();
+			}
+
 			return new Promise((resolvePromise, rejectPromise) => {
-				this._logService.trace(`[LocalGitService] git ${args.join(' ')}${cwd ? ` (cwd: ${cwd})` : ''}`);
+				this._logService.trace(`[LocalGitService] ${executable} ${args.join(' ')}${cwd ? ` (cwd: ${cwd})` : ''}`);
 				let settled = false;
-				const proc = this._execFile('git', args, { cwd, encoding: 'utf8', env: this._getEnvironment(options) }, (err, stdout, stderr) => {
+				const proc = this._execFile(executable, args, { cwd, encoding: 'utf8', env: this._getEnvironment(options) }, (err, stdout, stderr) => {
 					settled = true;
 					operation.processes.delete(proc);
 					if (operation.cts.token.isCancellationRequested) {
@@ -214,11 +329,12 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 	}
 
 	private _logGitError(args: string[], error: GitExecError): void {
-		this._logService.error(`[LocalGitService] git ${args[0]} failed:`, error.message, error.stderr ?? '');
+		const command = args[0] === '-c' ? (args[2] ?? args[0]) : args[0];
+		this._logService.error(`[LocalGitService] git ${command} failed:`, error.message, error.stderr ?? '');
 	}
 
 	private _getEnvironment(options: IGitNetworkOptions | undefined): NodeJS.ProcessEnv {
-		const environment: NodeJS.ProcessEnv = { ...process.env };
+		const environment: NodeJS.ProcessEnv = { ...this._env };
 		for (const key of Object.keys(environment)) {
 			const normalizedKey = key.toUpperCase();
 			if (normalizedKey === 'LC_ALL' || normalizedKey === 'LANG' || normalizedKey === 'LANGUAGE') {
@@ -465,6 +581,14 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 		});
 	}
 
+	private async _isExistingDirectory(dirPath: string): Promise<boolean> {
+		try {
+			return (await stat(dirPath)).isDirectory();
+		} catch {
+			return false;
+		}
+	}
+
 	async getRepositoryRoot(operationId: string, dirPath: string): Promise<string | undefined> {
 		try {
 			const root = (await this._exec(operationId, ['rev-parse', '--show-toplevel'], dirPath, { logErrors: false })).replace(/[\r\n]+$/, '');
@@ -473,7 +597,10 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 			if (isCancellationError(error)) {
 				throw error;
 			}
-			if (this._isMissingDirectoryError(error) || this._isNotAGitRepositoryError(error)) {
+			if (this._isNotAGitRepositoryError(error)) {
+				return undefined;
+			}
+			if (this._isMissingDirectoryError(error) && !(await this._isExistingDirectory(dirPath))) {
 				return undefined;
 			}
 			throw error;
@@ -623,7 +750,9 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 					}
 				}
 
-				const commitArgs = ['commit'];
+				const commitArgs = options?.requireUserConfig === false
+					? ['commit']
+					: ['-c', 'user.useConfigOnly=true', 'commit'];
 				if (options?.noVerify) {
 					commitArgs.push('--no-verify');
 				}
