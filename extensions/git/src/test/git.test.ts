@@ -952,6 +952,40 @@ suite('git', () => {
 				'Merge branch \'x\'\n\n  - indented'
 			);
 		});
+
+		test('keeps indented lines that start with # like git does', () => {
+			const squashMessage = [
+				'Squashed commit of the following:',
+				'',
+				'commit 0123456789abcdef0123456789abcdef01234567',
+				'Author: A <a@example.com>',
+				'',
+				'    Add parser',
+				'',
+				'    ## Summary',
+				'    #include <parser.h> is now required',
+				'',
+				'# Please enter the commit message for your changes.',
+				'\t# Not a comment for git either',
+			].join('\n');
+
+			assert.deepStrictEqual(
+				stripCommitMessageComments(squashMessage),
+				[
+					'Squashed commit of the following:',
+					'',
+					'commit 0123456789abcdef0123456789abcdef01234567',
+					'Author: A <a@example.com>',
+					'',
+					'    Add parser',
+					'',
+					'    ## Summary',
+					'    #include <parser.h> is now required',
+					'',
+					'\t# Not a comment for git either',
+				].join('\n')
+			);
+		});
 	});
 
 	suite('splitInChunks', () => {

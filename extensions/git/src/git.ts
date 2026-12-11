@@ -1065,7 +1065,8 @@ export function parseCoAuthors(message: string): CoAuthor[] {
 export function stripCommitMessageComments(message: string): string {
 	return message
 		.split(/\r?\n/)
-		.filter(line => !/^\s*#/.test(line))
+		// Like git, only lines that start with `#` are comments; an indented `#` is kept.
+		.filter(line => !line.startsWith('#'))
 		.map(line => line.trim().length === 0 ? '' : line)
 		.join('\n')
 		.replace(/\n{3,}/g, '\n\n')
