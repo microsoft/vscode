@@ -2776,6 +2776,25 @@ suite('ChatListRenderer', () => {
 		return { disposables, instantiationService, configurationService, model, viewModel, request, response, container, renderer, template, node, createRenderer };
 	}
 
+	for (const sessionType of [SessionType.CopilotCLI, SessionType.Local]) {
+		test(`sets background response context after restoring a ${sessionType} reply`, () => {
+			const sessionResource = sessionType === SessionType.Local ? undefined : URI.from({ scheme: sessionType, path: '/restored-response' });
+			const original = createPersistentProgressRenderer({ sessionResource });
+			original.model.acceptResponseProgress(original.request, { kind: 'markdownContent', content: new MarkdownString('Saved reply') });
+			original.request.response!.complete();
+			const value: unknown = revive(JSON.parse(JSON.stringify(original.model.toJSON())));
+			assert.ok(isSerializableSessionData(value));
+			original.disposables.dispose();
+
+			const restored = createPersistentProgressRenderer({ sessionResource, initialData: { value, serializer: new ChatSessionOperationLog() } });
+			assert.strictEqual(restored.instantiationService.get(IChatSessionsService).getChatSessionContribution(sessionType), undefined);
+			restored.renderer.renderElement(restored.node, 0, restored.template);
+			assert.strictEqual(restored.template.value.querySelector('.chat-markdown-part')?.textContent?.trim(), 'Saved reply');
+			const isBackground = restored.template.contextKeyService.getContextKeyValue<boolean>(ChatContextKeys.responseIsCopilotBackground.key);
+			assert.strictEqual(isBackground ?? false, sessionType !== SessionType.Local);
+		});
+	}
+
 	test('transcript notice precedes the first Agent Host response without duplicating on rerender or later turns', () => {
 		const chatWidgetService = new class extends MockChatWidgetService {
 			override getWidgetBySessionResource() { return widget; }
