@@ -9,13 +9,13 @@ import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry, IAccessibleViewImplementation } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
-import { RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { Action2, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { AgentSandboxSettingId } from '../../../../../platform/sandbox/common/settings.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
-import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
+import { IInstantiationService, ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
@@ -26,7 +26,12 @@ import { AccessibilityVerbositySettingId } from '../../../../../workbench/contri
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
-import { OPEN_REMOTES_EDITOR_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { CONNECT_REMOTE_COMMAND_ID, OPEN_REMOTES_EDITOR_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { RemotesModel } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remotesModel.js';
+import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { timeout } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { SessionsCategories } from '../../../../../workbench/contrib/sessions/common/categories.js';
 import { IsPhoneLayoutContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
@@ -87,6 +92,37 @@ registerAction2(class extends Action2 {
 	}
 });
 
+CommandsRegistry.registerCommand(CONNECT_REMOTE_COMMAND_ID, async (accessor: ServicesAccessor, providerId: string): Promise<boolean> => {
+	const model = accessor.get(IInstantiationService).createInstance(RemotesModel);
+	try {
+		const find = () => model.remotes.get().find(remote => `agenthost-${agentHostAuthority(remote.id)}` === providerId);
+		// The model lists remotes as their providers and tunnels report in.
+		let remote = find();
+		for (let attempt = 0; !remote && attempt < 20; attempt++) {
+			await timeout(150);
+			remote = find();
+		}
+		// Only discovery reports that Dev Tunnels need a sign-in, and this new model hasn't run it. Like the Remotes
+		// editor, discover again after signing in, so connecting reads the remote's state for the signed-in account.
+		if (remote?.kind === 'tunnel' && RemoteAgentHostConnectionStatus.isDisconnected(remote.connectionStatus)) {
+			await model.refresh(CancellationToken.None, undefined, ['tunnel']);
+			remote = find();
+			if (remote?.requiresTunnelSignIn) {
+				await model.signInToTunnels();
+				await model.refresh(CancellationToken.None, undefined, ['tunnel']);
+				remote = find();
+			}
+		}
+		if (!remote) {
+			return false;
+		}
+		await model.setConnected(remote.id, true);
+		return true;
+	} finally {
+		model.dispose();
+	}
+});
+
 MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsMoreActions, {
 	command: {
 		id: OPEN_REMOTES_EDITOR_COMMAND_ID,
@@ -134,10 +170,12 @@ class RemotesAccessibleView implements IAccessibleViewImplementation {
 		}
 		const focused = dom.getActiveElement();
 		let describeMethods = false;
+		let usesSharingSwitch = false;
 		if (this.type === AccessibleViewType.Help) {
 			// The help describes the This Computer section differently in each arm.
 			logSettingExperimentTrigger(accessor.get(ITelemetryService), REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING);
 			describeMethods = !!accessor.get(IConfigurationService).getValue<boolean>(REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING);
+			usesSharingSwitch = editor.usesSharingSwitch();
 		}
 		const showSandboxProfiles = accessor.get(IConfigurationService).getValue<boolean>(AgentSandboxSettingId.AgentSandboxProfilesEnabled) === true;
 		let showDevContainers = false;
@@ -156,8 +194,12 @@ class RemotesAccessibleView implements IAccessibleViewImplementation {
 				...(showSandboxProfiles ? [localize('remotes.help.sandboxProfile', "In the Sandbox Profile column, choose which of your sandbox profiles a connected host uses for new sessions, or Default for the host's default sandbox settings. The host keeps a copy of the assigned profile, so every device connected to it sees the assignment. If another device assigned a profile you don't have, the column shows it as on host and offers Save to My Profiles. Disconnected hosts show their last-known assignment, disabled; connect to a host to refresh or change it. Create and edit profiles with Sandbox: Manage Sandbox Profiles; changes to a profile update the connected hosts using it. A profile assigned to a remote environment cannot be deleted, including a disconnected environment's last-known assignment.")] : []),
 				localize('remotes.help.sorting', "Search and Filter are aligned to the right above the table, with Refresh and More Actions beside them. The Filter button inside Search offers Sort By, Group By, and Reset Filter. Sort By uses Status, Name, Last Activity, System, or Type. Status is selected by default. Tab to a column header and press Enter or Space, or click it, to sort; activate it again to reverse the direction. Last Activity starts with recent observations first. Missing observations stay last in either direction. Group By offers None, selected by default, Type, or Status. Grouping replaces the corresponding column with group headings instead of repeating it in each row. Reset Filter restores Status ordering, no grouping, and an empty search. Search matches names, SSH addresses, connection types, status labels, system details, and activity text. Use arrow keys to navigate submenus and Enter to select an option."),
 				describeMethods
-					? localize('remotes.help.describedThisComputer', "This computer shows its sharing name and the options under Share with other devices: Off, plus GitHub Environment (Preview) and Dev Tunnel when available. Each option says which apps can connect through it. Use Tab to reach the options and the arrow keys to move between them, then press Enter or Space to choose one. Choosing an option starts or stops sharing right away, and the status below the options announces the progress. While sharing is off, the status says what sharing is for; while sharing, it says how to connect from another device. If sharing doesn't start or stop, the error appears below the options with Try Again and Open Sharing Log. Rename Sharing Name changes the name other devices see. Local sessions keep running directly on this computer whether sharing is on or off.")
-					: localize('remotes.help.segmentedThisComputer', "This computer shows how it is shared with other devices. Its Allow Connections Here options are Off, GitHub Environments when available, and Dev Tunnels; they match the Remote Connections menu in the title bar. Use Tab to reach the options and the arrow keys to move between them, then press Enter or Space to choose one. Choosing an option starts or stops sharing; the status next to the options announces the result. Rename Sharing Name changes the name other devices see. Local sessions keep running directly on this computer whether sharing is on or off."),
+					? usesSharingSwitch
+						? localize('remotes.help.describedThisComputerSwitch', "This computer shows its sharing name and the Share with other devices switch (Preview), with a description below it. Use Tab to reach the switch, then press Enter or Space to turn sharing on or off. Turning it on shares this computer as a GitHub environment, and the status below announces the progress. While sharing is off, the status says what sharing is for; while sharing, it says how to connect from another device. If sharing doesn't start or stop, the error appears below the status with Try Again and Open Sharing Log. When a Dev Tunnel already shares this computer, the switch is on and its description names the Dev Tunnel; turning it off stops the Dev Tunnel. Rename Sharing Name changes the name other devices see. Local sessions keep running directly on this computer whether sharing is on or off.")
+						: localize('remotes.help.describedThisComputer', "This computer shows its sharing name and the options under Share with other devices: Off, plus GitHub Environment (Preview) and Dev Tunnel when available. Each option says which apps can connect through it. Use Tab to reach the options and the arrow keys to move between them, then press Enter or Space to choose one. Choosing an option starts or stops sharing right away, and the status below the options announces the progress. While sharing is off, the status says what sharing is for; while sharing, it says how to connect from another device. If sharing doesn't start or stop, the error appears below the options with Try Again and Open Sharing Log. Rename Sharing Name changes the name other devices see. Local sessions keep running directly on this computer whether sharing is on or off.")
+					: usesSharingSwitch
+						? localize('remotes.help.segmentedThisComputerSwitch', "This computer shows how it is shared with other devices. Its Share with other devices switch (Preview) turns sharing on as a GitHub environment, or off; it matches the Remote Connections menu in the title bar. Hover the switch, or read its accessible description, to learn which apps can connect. Use Tab to reach the switch, then press Enter or Space to turn sharing on or off; the status next to the switch announces the result. When a Dev Tunnel already shares this computer, the switch is on and its description names the Dev Tunnel; turning it off stops the Dev Tunnel. Rename Sharing Name changes the name other devices see. Local sessions keep running directly on this computer whether sharing is on or off.")
+						: localize('remotes.help.segmentedThisComputer', "This computer shows how it is shared with other devices. Its Allow Connections Here options are Off, GitHub Environments when available, and Dev Tunnels; they match the Remote Connections menu in the title bar. Use Tab to reach the options and the arrow keys to move between them, then press Enter or Space to choose one. Choosing an option starts or stops sharing; the status next to the options announces the result. Rename Sharing Name changes the name other devices see. Local sessions keep running directly on this computer whether sharing is on or off."),
 				localize('remotes.help.tunnelSignIn', "If a saved Dev Tunnel requires sign-in, its status is unconfirmed and its row offers Sign In. While finding your Dev Tunnels requires sign-in, More Actions next to Refresh also offers Sign In to Dev Tunnels. After signing in, the list refreshes without connecting."),
 				localize('remotes.help.emptySetup', "If discovery finds no environments, the table temporarily groups by Type and shows setup instructions and links. Your grouping choice applies again when environments are found. Search with no matches offers Clear Filter instead of setup guidance."),
 				localize('remotes.help.configureSSH', "To add an SSH host, select Add SSH Host in More Actions next to Refresh, enter user@host, and choose how to authenticate. The host is listed once connected. To add or correct a Host entry in your SSH configuration, select Open SSH Configuration on the SSH group, save the file, then refresh Remote Environments."),

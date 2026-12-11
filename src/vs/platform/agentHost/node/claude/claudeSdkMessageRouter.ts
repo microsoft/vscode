@@ -101,6 +101,11 @@ export class ClaudeSdkMessageRouter extends Disposable {
 		}
 	}
 
+	/** Record a workbench result for a client tool call that is awaiting its `tool_result`; `false` if not applicable or already accepted. */
+	acceptClientToolResult(toolUseId: string): boolean {
+		return this._mapperState.toolCalls.acceptClientResult(toolUseId);
+	}
+
 	private _getEditChatUri(parentToolUseId: string | null): string {
 		return parentToolUseId
 			? subagentChatUri(this._owner.getSubagentChatUriFormat(), this._owner.get().toString(), this._chatChannelUri.toString(), parentToolUseId)

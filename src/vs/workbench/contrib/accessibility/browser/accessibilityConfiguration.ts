@@ -73,6 +73,7 @@ export const enum AccessibilityVerbositySettingId {
 	DiffEditorActive = 'accessibility.verbosity.diffEditorActive',
 	Debug = 'accessibility.verbosity.debug',
 	Walkthrough = 'accessibility.verbosity.walkthrough',
+	ChatLevelUp = 'accessibility.verbosity.chatLevelUp',
 	ReleaseNotes = 'accessibility.verbosity.releaseNotes',
 	SourceControl = 'accessibility.verbosity.sourceControl',
 	Find = 'accessibility.verbosity.find',
@@ -89,8 +90,10 @@ export const enum AccessibilityVerbositySettingId {
 	Survey = 'accessibility.verbosity.survey',
 	Automations = 'accessibility.verbosity.automations',
 	AgentsWindowExtensions = 'accessibility.verbosity.agentsWindowExtensions',
+	CustomizationsPanel = 'accessibility.verbosity.mcpServersPanel',
 	ConnectionDiagnostics = 'accessibility.verbosity.connectionDiagnostics',
 	SessionPorts = 'accessibility.verbosity.sessionPorts',
+	SessionDesktop = 'accessibility.verbosity.sessionDesktop',
 	BrowserElementCommenting = 'accessibility.verbosity.browserElementCommenting',
 	ScreenshotTool = 'accessibility.verbosity.screenshotTool',
 	ChatPetAchievements = 'accessibility.verbosity.chatPetAchievements',
@@ -252,6 +255,10 @@ const configuration: IConfigurationNode = {
 			description: localize('verbosity.walkthrough', 'Provide information about how to open the walkthrough in an Accessible View.'),
 			...baseVerbosityProperty
 		},
+		[AccessibilityVerbositySettingId.ChatLevelUp]: {
+			description: localize('verbosity.chatLevelUp', 'Provide information about how to access the Level Up with Copilot accessibility help menu when it is focused.'),
+			...baseVerbosityProperty
+		},
 		[AccessibilityWorkbenchSettingId.AccessibleViewCloseOnKeyPress]: {
 			markdownDescription: localize('terminal.integrated.accessibleView.closeOnKeyPress', "On keypress, close the Accessible View and focus the element from which it was invoked."),
 			type: 'boolean',
@@ -317,12 +324,20 @@ const configuration: IConfigurationNode = {
 			description: localize('verbosity.agentsWindowExtensions', "Provide information about how to access accessibility help when managing which extensions run in the Agents window."),
 			...baseVerbosityProperty
 		},
+		[AccessibilityVerbositySettingId.CustomizationsPanel]: {
+			description: localize('verbosity.customizationsPanel', "Provide information about how to access accessibility help when the MCP Servers panel of the Agents window is focused."),
+			...baseVerbosityProperty
+		},
 		[AccessibilityVerbositySettingId.ConnectionDiagnostics]: {
 			description: localize('verbosity.connectionDiagnostics', "Provide information about how to access connection diagnostics accessibility help when the report is focused."),
 			...baseVerbosityProperty
 		},
 		[AccessibilityVerbositySettingId.SessionPorts]: {
 			description: localize('verbosity.sessionPorts', "Provide information about how to access the accessibility help of the forwarded ports of a session when they are focused."),
+			...baseVerbosityProperty
+		},
+		[AccessibilityVerbositySettingId.SessionDesktop]: {
+			description: localize('verbosity.sessionDesktop', "Provide information about how to access the accessibility help of the Desktop editor of a session when it is focused."),
 			...baseVerbosityProperty
 		},
 		[AccessibilityVerbositySettingId.BrowserElementCommenting]: {

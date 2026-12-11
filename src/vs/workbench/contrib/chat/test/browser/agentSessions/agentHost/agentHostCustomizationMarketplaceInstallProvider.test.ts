@@ -9,6 +9,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../../..
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationConfigurationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentPluginInstallation, IAgentPluginInstallRequest } from '../../../../../../../platform/agentHost/common/agent.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -227,7 +228,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		});
 	});
 
-	test('routes marketplace management through the Agent Host provider', async () => {
+	test('routes marketplace management and batches runtime customization changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const calls: { readonly operation: string; readonly args: readonly unknown[] }[] = [];
 		const customizationChanges = store.add(new Emitter<void>());
 		const frontendSession = URI.parse('agent-host-copilotcli:/frontend-session');
@@ -303,7 +304,12 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		const removed = await provider.remove(frontendSession, 'marketplace', true);
 		const refreshed = await provider.refresh(frontendSession, 'marketplace');
 		await provider.addGlobal('demo', { type: McpServerType.REMOTE, url: 'https://example.com/mcp' });
-		customizationChanges.fire();
+		for (let i = 0; i < 28; i++) {
+			customizationChanges.fire();
+			await timeout(35);
+		}
+		const changeCountDuringBurst = changeCount;
+		await timeout(100);
 
 		assert.deepStrictEqual({
 			listed,
@@ -313,6 +319,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 			refused,
 			removed,
 			refreshed,
+			changeCountDuringBurst,
 			changeCount,
 			marketplaceChangeCount,
 			calls,
@@ -374,6 +381,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 			refused: { removed: false, dependentPlugins: ['plugin'] },
 			removed: { removed: true, dependentPlugins: undefined },
 			refreshed: [{ name: 'marketplace', success: true }],
+			changeCountDuringBurst: 3,
 			changeCount: 4,
 			marketplaceChangeCount: 3,
 			calls: [
@@ -386,6 +394,72 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				{ operation: 'refresh', args: ['copilotcli', backendSession.toString(), 'marketplace', backendChat.toString()] },
 				{ operation: 'addMcp', args: ['copilotcli', 'demo', { type: McpServerType.REMOTE, url: 'https://example.com/mcp' }] },
 			],
+		});
+	}));
+
+	test('routes plugin update checks, updates and marketplace auto-update through the Agent Host provider', async () => {
+		const calls: unknown[] = [];
+		const backendSession = URI.parse('agent-host-copilotcli:/backend-session');
+		const backendChat = URI.parse('vendor-chat://opaque-host/peer-chat');
+		const provider = store.add(createTestProvider(
+			'copilotcli',
+			async () => true,
+			new class extends mock<IAgentHostService>() {
+				override readonly onAgentHostStart = Event.None;
+				override readonly onAgentHostExit = Event.None;
+				override async refreshPluginMarketplaces(provider: string, session: URI, name?: string, chat?: URI) {
+					calls.push(['refresh', provider, session.toString(), name, chat?.toString()]);
+					return name ? [{ name, success: false, error: 'Marketplace offline' }] : [];
+				}
+				override async checkPluginUpdates(provider: string, session: URI, chat?: URI) {
+					calls.push(['check', provider, session.toString(), chat?.toString()]);
+					return [{ name: 'plugin', marketplace: 'marketplace', updateAvailable: true, installedVersion: '1.0.0', latestVersion: '2.0.0' }];
+				}
+				override async updatePlugins(provider: string, plugins?: readonly string[], session?: URI, chat?: URI) {
+					calls.push(['update', provider, plugins, session?.toString(), chat?.toString()]);
+					return [{ name: 'plugin', marketplace: 'marketplace', success: true, previousVersion: '1.0.0', newVersion: '2.0.0' }];
+				}
+				override async setPluginMarketplaceAutoUpdate(provider: string, name: string, enabled: boolean) {
+					calls.push(['autoUpdate', provider, name, enabled]);
+				}
+			}(),
+			new class extends mock<IAgentHostConnectionsService>() {
+				override resolveSessionResourceIdentity() {
+					return { connectionAuthority: AMBIENT_AGENT_HOST_AUTHORITY, backendSession };
+				}
+			}(),
+			new class extends mock<IAgentHostCustomizationService>() {
+				override readonly onDidChangeCustomizations = Event.None;
+				override getBackendChatResource() { return backendChat; }
+			}(),
+			new class extends mock<IDialogService>() { }(),
+			new NullLogService(),
+		));
+		const changes: string[] = [];
+		store.add(provider.onDidChangeUpdates(() => changes.push('updates')));
+		store.add(provider.onDidChangeMarketplaces(() => changes.push('marketplaces')));
+		const frontendSession = URI.parse('agent-host-copilotcli:/frontend-session');
+
+		const checks = await provider.refreshAndCheckForUpdates(frontendSession);
+		const scopedChecks = await provider.refreshAndCheckForUpdates(frontendSession, 'marketplace');
+		const results = await provider.update(['plugin@marketplace'], frontendSession);
+		await provider.update();
+		await provider.setAutoUpdate('marketplace', true);
+
+		assert.deepStrictEqual({ checks, scopedChecks, results, calls, notified: [changes.includes('updates'), changes.includes('marketplaces')] }, {
+			checks: [{ name: 'plugin', marketplace: 'marketplace', updateAvailable: true, installedVersion: '1.0.0', latestVersion: '2.0.0' }],
+			scopedChecks: [{ name: 'plugin', marketplace: 'marketplace', updateAvailable: false, installedVersion: '1.0.0', latestVersion: '2.0.0', error: 'Marketplace offline' }],
+			results: [{ name: 'plugin', marketplace: 'marketplace', success: true, previousVersion: '1.0.0', newVersion: '2.0.0' }],
+			calls: [
+				['refresh', 'copilotcli', backendSession.toString(), undefined, backendChat.toString()],
+				['check', 'copilotcli', backendSession.toString(), backendChat.toString()],
+				['refresh', 'copilotcli', backendSession.toString(), 'marketplace', backendChat.toString()],
+				['check', 'copilotcli', backendSession.toString(), backendChat.toString()],
+				['update', 'copilotcli', ['plugin@marketplace'], backendSession.toString(), backendChat.toString()],
+				['update', 'copilotcli', undefined, undefined, undefined],
+				['autoUpdate', 'copilotcli', 'marketplace', true],
+			],
+			notified: [true, true],
 		});
 	});
 
@@ -503,6 +577,48 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		}));
 
 		assert.deepStrictEqual(results, queries.map(() => ['handy-commands']));
+	});
+
+	test('reports what the organization\'s managed settings say about marketplace plugins, and ignores assignments it does not know', async () => {
+		const backendSession = URI.parse('agent-host-copilotcli:/backend-session');
+		const provider = store.add(createTestProvider(
+			'copilotcli',
+			async () => true,
+			new class extends mock<IAgentHostService>() {
+				override readonly onAgentHostStart = Event.None;
+				override readonly onAgentHostExit = Event.None;
+				override async browsePluginMarketplace() {
+					return [
+						{ name: 'plain' },
+						{ name: 'recommended', assignment: { state: 'defaultEnabled', reason: 'Used by the team' } },
+						{ name: 'required', managedDesiredEnabled: true },
+						{ name: 'blocked', managedDesiredEnabled: false },
+						{ name: 'future', assignment: { state: 'futureState' } },
+					];
+				}
+			}(),
+			new class extends mock<IAgentHostConnectionsService>() {
+				override resolveSessionResourceIdentity() {
+					return { connectionAuthority: AMBIENT_AGENT_HOST_AUTHORITY, backendSession };
+				}
+			}(),
+			new class extends mock<IAgentHostCustomizationService>() {
+				override readonly onDidChangeCustomizations = Event.None;
+			}(),
+			new class extends mock<IDialogService>() { }(),
+			new NullLogService(),
+		));
+		const marketplace = { name: 'marketplace', source: 'GitHub: owner/repository', isDefault: false, managed: false, available: true };
+
+		const page = await provider.queryMarketplace(URI.parse('agent-host-copilotcli:/frontend-session'), marketplace, {}, CancellationToken.None);
+
+		assert.deepStrictEqual(page.items.map(({ displayName, recommendation, organizationRequiredEnabled }) => ({ displayName, recommendation, organizationRequiredEnabled })), [
+			{ displayName: 'plain', recommendation: undefined, organizationRequiredEnabled: undefined },
+			{ displayName: 'recommended', recommendation: { source: 'organization', reason: 'Used by the team' }, organizationRequiredEnabled: undefined },
+			{ displayName: 'required', recommendation: undefined, organizationRequiredEnabled: true },
+			{ displayName: 'blocked', recommendation: undefined, organizationRequiredEnabled: false },
+			{ displayName: 'future', recommendation: undefined, organizationRequiredEnabled: undefined },
+		]);
 	});
 
 	test('projects SDK catalog searches and featured plugin browse results', async () => {
@@ -1219,7 +1335,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		}]);
 	});
 
-	test('names configured MCP servers after their MCP registry entries', async () => {
+	test('names configured MCP servers after their MCP registry entries and marks those without a catalog entry', async () => {
 		const session = URI.parse('agent-host-copilotcli:/frontend-session');
 		const configured = (serverName: string): IAgentCustomizationInstallation => ({ installationId: `mcp-config:${serverName}`, kind: 'mcp', mediaType: 'application/mcp-server+json', serverName, state: 'installed' });
 		const lookups: string[][] = [];
@@ -1262,16 +1378,19 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				},
 			},
 		));
-		const names = async () => (await provider.getInstallations(session, CancellationToken.None)).map(installation => installation.resource.displayName);
+		const installations = () => provider.getInstallations(session, CancellationToken.None);
+		const names = async () => (await installations()).map(installation => installation.resource.displayName);
 
 		const named = Event.toPromise(provider.onDidChange);
 		const beforeLookup = await names();
 		await named;
 
-		assert.deepStrictEqual({ beforeLookup, afterLookup: await names(), lookups }, {
+		assert.deepStrictEqual({ beforeLookup, afterLookup: await names(), lookups, uncatalogued: (await installations()).map(installation => installation.uncatalogued === true) }, {
 			beforeLookup: ['io.example/demo', 'io.example/unlisted', 'io.example/unreachable', 'my-server', 'Receipt MCP'],
 			afterLookup: ['Demo MCP', 'io.example/unlisted', 'io.example/unreachable', 'my-server', 'Receipt MCP'],
 			lookups: [['io.example/demo', 'io.example/unlisted', 'io.example/unreachable']],
+			// A registry display name does not make a hand-configured server a catalog installation.
+			uncatalogued: [true, true, true, true, false],
 		});
 	});
 
@@ -1731,7 +1850,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 			const frontend = URI.parse(`remote-${authority}-copilotcli:/frontend`);
 			const mapper = createAgentHostResourceUriMapper(authority);
 			const content = mapper.fromAgentHost(URI.file('/plugins/shared'));
-			const marketplace = { name: 'catalog', source: 'owner/repo', isDefault: false, managed: false, available: true };
+			const marketplace = { name: 'catalog', source: 'owner/repo', isDefault: false, managed: false, available: true, autoUpdate: true };
 			const hostChanges = store.add(new Emitter<void>());
 			const connection = new class extends mock<IAgentConnection>() {
 				override installPlugin = async (provider: string, request: IAgentPluginInstallRequest, session?: URI, operationChat?: URI) => {
@@ -1790,6 +1909,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 			store.add(provider.onDidChangeMarketplaces(() => marketplaceChanges++));
 			await provider.installFromSource(frontend, 'owner/repo');
 			const marketplaces = await provider.list(frontend);
+			assert.strictEqual(marketplaces[0].autoUpdate, undefined);
 			await provider.add(undefined, 'owner/repo');
 			const page = await provider.queryMarketplace(frontend, marketplaces[0], {}, CancellationToken.None);
 			const resource = { ...page.items[0], sourceId: 'native-marketplace' };

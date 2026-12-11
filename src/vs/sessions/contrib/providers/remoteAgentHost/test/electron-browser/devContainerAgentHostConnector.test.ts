@@ -297,6 +297,10 @@ suite('Dev Container Agent Host Connector', () => {
 			requested: await resolve({ available: both }, 'ask', 'docker', 'wslc'),
 			requestedExisting: await resolve({ available: both, existing: 'docker' }, 'wslc', 'docker', 'wslc'),
 			requestedUnavailable: await resolve({ available: ['docker'] }, 'docker', 'noPrompt', 'wslc'),
+			appleContainer: await resolve({ available: ['docker', 'appleContainer'] }, 'appleContainer'),
+			appleContainerWithoutAppleContainer: await resolve({ available: ['docker'] }, 'appleContainer'),
+			dockerWithOnlyAppleContainer: await resolve({ available: ['appleContainer'] }, 'docker'),
+			requestedAppleContainerUnavailable: await resolve({ available: ['docker'] }, 'docker', 'noPrompt', 'appleContainer'),
 			// Connecting then reports that Docker is not available.
 			none: await resolve({ available: [] }, 'wslc'),
 			picks,
@@ -316,6 +320,10 @@ suite('Dev Container Agent Host Connector', () => {
 			requested: 'wslc',
 			requestedExisting: 'docker',
 			requestedUnavailable: 'Error: WSL containers (wslc) are not available on the machine that runs this Dev Container.',
+			appleContainer: 'appleContainer',
+			appleContainerWithoutAppleContainer: 'docker',
+			dockerWithOnlyAppleContainer: 'appleContainer',
+			requestedAppleContainerUnavailable: 'Error: Apple container is not available on the machine that runs this Dev Container.',
 			none: 'docker',
 			picks: [both, both],
 		});
@@ -326,7 +334,7 @@ suite('Dev Container Agent Host Connector', () => {
 		const resolve = (engines: IDevContainerEngines, setting: unknown, requested?: DevContainerEngine) => resolveDevContainerEngine(engines, setting, async available => {
 			picks.push(available);
 			return 'wslc';
-		}, requested, false);
+		}, requested, engine => engine !== 'wslc');
 		const both: DevContainerEngine[] = ['docker', 'wslc'];
 		assert.deepStrictEqual({
 			wslc: await resolve({ available: both }, 'wslc'),
@@ -345,6 +353,28 @@ suite('Dev Container Agent Host Connector', () => {
 			askWithoutDocker: 'docker',
 			existing: 'wslc',
 			remembered: 'wslc',
+			picks: [],
+		});
+	});
+
+	test('with Apple container turned off, a new Dev Container uses Docker without asking, while existing and remembered Apple containers keep it', async () => {
+		const picks: (readonly DevContainerEngine[])[] = [];
+		const resolve = (engines: IDevContainerEngines, setting: unknown, requested?: DevContainerEngine) => resolveDevContainerEngine(engines, setting, async available => {
+			picks.push(available);
+			return 'appleContainer';
+		}, requested, engine => engine !== 'appleContainer');
+		const both: DevContainerEngine[] = ['docker', 'appleContainer'];
+		assert.deepStrictEqual({
+			appleContainer: await resolve({ available: both }, 'appleContainer'),
+			ask: await resolve({ available: both }, 'ask'),
+			existing: await resolve({ available: both, existing: 'appleContainer' }, 'docker'),
+			remembered: await resolve({ available: both }, 'docker', 'appleContainer'),
+			picks,
+		}, {
+			appleContainer: 'docker',
+			ask: 'docker',
+			existing: 'appleContainer',
+			remembered: 'appleContainer',
 			picks: [],
 		});
 	});
@@ -1187,6 +1217,7 @@ suite('Dev Container Agent Host Connector', () => {
 			{
 				dockerAvailable: false,
 				wslcAvailable: false,
+				appleContainerAvailable: false,
 				devContainerFolderCount: 2,
 			},
 		);
@@ -1532,7 +1563,7 @@ suite('Dev Container Agent Host Connector', () => {
 			recentWorkspacesService,
 			async workspaceUris => {
 				environmentInputs.push(workspaceUris.map(uri => uri.path));
-				return { dockerAvailable: true, wslcAvailable: true, devContainerFolderCount: 1 };
+				return { dockerAvailable: true, wslcAvailable: true, appleContainerAvailable: false, devContainerFolderCount: 1 };
 			},
 			new TestConfigurationService({ [DevContainerAgentHostEnabledSettingId]: false }),
 			telemetryService,
@@ -1552,7 +1583,7 @@ suite('Dev Container Agent Host Connector', () => {
 			environmentInputs: [['/first', '/second']],
 			events: [{
 				eventName: 'vscodeAgents.devContainer/environment',
-				data: { dockerAvailable: true, wslcAvailable: true, devContainerFolderCount: 1, devContainerEnabled: false },
+				data: { dockerAvailable: true, wslcAvailable: true, appleContainerAvailable: false, devContainerFolderCount: 1, devContainerEnabled: false },
 			}],
 		});
 	});
@@ -1577,7 +1608,7 @@ suite('Dev Container Agent Host Connector', () => {
 			recentWorkspacesService,
 			async () => {
 				calls.push('getEnvironment');
-				return { dockerAvailable: true, wslcAvailable: false, devContainerFolderCount: 0 };
+				return { dockerAvailable: true, wslcAvailable: false, appleContainerAvailable: false, devContainerFolderCount: 0 };
 			},
 			new TestConfigurationService({ [DevContainerAgentHostEnabledSettingId]: false }),
 			telemetryService,
@@ -1635,7 +1666,7 @@ suite('Dev Container Agent Host Connector', () => {
 			tags: devContainerStateVolumeEnabledProperty.tags,
 			experiment: devContainerStateVolumeEnabledProperty.experiment,
 		}, {
-			default: false,
+			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'onExP'],
 			experiment: { mode: 'auto' },

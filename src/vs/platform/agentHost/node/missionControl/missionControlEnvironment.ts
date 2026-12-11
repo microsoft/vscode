@@ -27,6 +27,7 @@ import { MissionControlAuthentication, MissionControlSealing, resolveMissionCont
 import { MissionControlSessionMirror } from './missionControlSessionMirror.js';
 import type { AhpJsonlLogger } from '../../common/ahpJsonlLogger.js';
 import { MissionControlOwnerMismatchError, MissionControlPolicyDisabledError } from '../../common/missionControlEnvironment.js';
+import { evaluateRemoteControlPolicy, type IRemoteControlAuthContext } from '../../common/missionControlRemoteControlPolicy.js';
 import { CategorizedConnectionError, type CategorizedConnectionErrorCode } from '../../common/connectionTelemetry.js';
 
 interface IEnvironmentResponse {
@@ -73,6 +74,8 @@ export interface IMissionControlEnvironmentHost {
 	readonly getSessionCount?: () => Promise<number>;
 	/** Effective device and account remote-control policy for the registering credential; rejects when it cannot be established. */
 	readonly getRemoteControlPolicy?: (credential: string) => Promise<Record<string, unknown> | undefined>;
+	/** Auth context (organization logins and GHE.com host) used to evaluate `requireSSO` locally. */
+	readonly getRemoteControlAuth?: (credential: string) => Promise<IRemoteControlAuthContext | undefined>;
 	/** Whether account policy prohibits GitHub environments for the registering account. */
 	readonly isDisabledByAccountPolicy?: (apiBase: string, accountId: string, credential: string) => Promise<boolean>;
 	readonly onReady?: (environmentId: string) => void;
@@ -304,6 +307,8 @@ export class MissionControlEnvironment extends Disposable {
 	get environmentId(): string | undefined { return this._environment?.id; }
 	get environmentName(): string { return this._options?.name ?? this._host.name; }
 	get isEnabled(): boolean { return this._options?.live === true; }
+	/** The GitHub account the environment is configured for. */
+	get accountId(): string | undefined { return this._options?.accountId; }
 	get isRepositoryMetadataEnabled(): boolean { return this._options?.disableRepositoryMetadata !== true; }
 
 	get cloneRoot(): string | undefined { return this._options?.cloneRoot; }
@@ -346,11 +351,21 @@ export class MissionControlEnvironment extends Disposable {
 			return undefined;
 		}
 		// An explicit denial from either source takes precedence over the other source failing.
-		const reason = account.status === 'fulfilled' && account.value
+		let reason = account.status === 'fulfilled' && account.value
 			? 'GitHub environments are disabled because your organization has disabled preview features'
 			: remoteControl.status === 'fulfilled' && remoteControl.value?.mode === 'disabled'
 				? 'GitHub environments are disabled by your organization\'s remote-control policy'
 				: undefined;
+		if (!reason && remoteControl.status === 'fulfilled' && remoteControl.value?.mode === 'requireSSO' && this._host.getRemoteControlAuth) {
+			const auth = await this._boundedRegistrationWork(this._host.getRemoteControlAuth(options.credential), 'remote-control SSO auth');
+			if (this._options !== options || this._store.isDisposed) {
+				return undefined;
+			}
+			const evaluation = evaluateRemoteControlPolicy(remoteControl.value, auth);
+			if (evaluation === 'requireSSOUnsatisfied') {
+				reason = 'GitHub environments require an account in an organization approved by your administrator';
+			}
+		}
 		if (reason) {
 			this._withdrawForPolicy(reason);
 			throw new MissionControlPolicyDisabledError(reason);

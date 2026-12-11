@@ -16,6 +16,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { AccessibleViewType } from '../../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry } from '../../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
+import { agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostRemoteConnectionsSettingId, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ISSHRemoteAgentHostService } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
@@ -41,12 +42,13 @@ import { showWindowLogActionId } from '../../../../../../workbench/services/log/
 import { IPreferencesService } from '../../../../../../workbench/services/preferences/common/preferences.js';
 import { TestEditorGroupView, workbenchInstantiationService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
 import { TestProductService } from '../../../../../../workbench/test/common/workbenchTestServices.js';
-import { OPEN_REMOTES_EDITOR_COMMAND_ID, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID } from '../../../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { OPEN_REMOTES_EDITOR_COMMAND_ID, CONNECT_REMOTE_COMMAND_ID, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID } from '../../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IsPhoneLayoutContext } from '../../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { Menus } from '../../../../../../workbench/contrib/sessions/browser/menus.js';
 import { RemotesEditorInput } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remotesEditorInput.js';
 import { ICustomizationRemote, IRemotesModel, IRemoteTroubleshootingInfo, RemoteKind, RemotesModel } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remotesModel.js';
 import { RemotesEditor } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/electron-browser/remotesEditor.js';
+import { RemoteConnectionsOfferDevTunnelSettingId } from '../../../../../../workbench/contrib/chat/electron-browser/remoteConnectionsSharing.js';
 import { RemoteTunnelCommandIds } from '../../../../../../workbench/contrib/remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING } from '../../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { AgentsWindowMenus } from '../../../../../browser/agentsWindowMenus.js';
@@ -70,7 +72,7 @@ class TestRemotesModel extends Disposable implements IRemotesModel {
 		return this.pendingRefresh?.p ?? [];
 	}
 
-	async setConnected(): Promise<void> { }
+	async setConnected(_id: string, _connected: boolean): Promise<void> { }
 	async rename(): Promise<void> { }
 	async copyAddress(): Promise<void> { }
 	getPreferredAgentLocation(): undefined { return undefined; }
@@ -133,10 +135,13 @@ suite('RemotesEditor', () => {
 		instantiation.stub(IRemoteTunnelService, tunnel);
 		const sharing = new class extends mock<IMissionControlSharingService>() {
 			override readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, 'disabled');
+			override readonly enabled = observableValue<boolean>(this, false);
 			override readonly environmentName = observableValue<string | undefined>(this, undefined);
+			override readonly nextToDevTunnel = observableValue<boolean>(this, false);
 			readonly enabledCalls: boolean[] = [];
 			override async setEnabled(enabled: boolean): Promise<void> {
 				this.enabledCalls.push(enabled);
+				this.enabled.set(enabled, undefined);
 				this.state.set(enabled ? 'enabled' : 'disabled', undefined);
 			}
 		}();
@@ -872,6 +877,80 @@ suite('RemotesEditor', () => {
 		});
 	});
 
+	for (const describeMethods of [false, true]) {
+		test(`shares through a switch while only GitHub environments are offered, which a shared Dev Tunnel turns on, and keeps focus as the methods return (described: ${describeMethods})`, async () => {
+			const { editor, container, input, instantiation, tunnel, telemetry, configuration, sharing } = createEditor({
+				[REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING]: describeMethods,
+				[GitHubEnvironmentsEnabledSettingId]: true,
+				[RemoteConnectionsOfferDevTunnelSettingId]: false,
+			});
+			instantiation.stub(ICommandService, {}, 'executeCommand', async (id: string) => {
+				if (id === TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID) {
+					sharing.state.set('enabled', undefined);
+				}
+				return undefined;
+			});
+			// Assigned by the experiment rather than set by the user.
+			const inspect = configuration.inspect.bind(configuration);
+			configuration.inspect = <T>(key: string) => key === RemoteConnectionsOfferDevTunnelSettingId ? { ...inspect<T>(key), userValue: undefined, userLocalValue: undefined } : inspect<T>(key);
+			tunnel.fireStatus({ type: 'connected', info: { tunnelName: 'my-workstation', isAttached: false }, serviceInstallFailed: false });
+			// The editor pane is still hidden.
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			await timeout(0);
+			const sharingSwitch = container.querySelector<HTMLElement>(describeMethods ? '.remotes-this-computer-switch .monaco-switch' : '.remotes-segmented-this-computer .monaco-switch')!;
+			const radio = container.querySelector<HTMLElement>('.monaco-custom-radio')!;
+			const options = () => [...radio.querySelectorAll<HTMLElement>('.monaco-button')];
+			const segmentedMethods: Record<string, string> = { 'Off': 'off', 'GitHub Environments (Preview)': 'githubEnvironment', 'Dev Tunnels': 'devTunnel' };
+			const method = (button: HTMLElement | undefined) => button && (button.dataset.sharingMethod ?? segmentedMethods[button.textContent ?? '']);
+			const switchShown = describeMethods ? container.querySelector<HTMLElement>('.remotes-this-computer-switch')! : sharingSwitch;
+			const switchLabel = container.querySelector<HTMLElement>(describeMethods ? '.remotes-this-computer-switch-label' : '.remotes-segmented-this-computer-method-label')!;
+			// The segmented section explains the switch only in its hover and to screen readers, as it does its options.
+			const switchDescription = describeMethods ? container.querySelector<HTMLElement>('.remotes-this-computer-switch-description')! : undefined;
+			const read = () => radio.style.display === 'none' ? {
+				switch: sharingSwitch.getAttribute('aria-checked'),
+				label: [...switchLabel.children].filter(child => !(child as HTMLElement).hidden).map(child => child.textContent).join(' '),
+				description: switchDescription ? switchDescription.hidden ? undefined : switchDescription.textContent : sharingSwitch.getAttribute('aria-description'),
+				focused: dom.isActiveElement(sharingSwitch),
+				triggered: telemetry.triggers.includes(`config.${RemoteConnectionsOfferDevTunnelSettingId}`),
+			} : {
+				switchShown: switchShown.style.display !== 'none',
+				descriptionShown: !!switchDescription && !switchDescription.hidden && switchShown.style.display !== 'none',
+				options: options().map(method).join(', '),
+				focused: method(options().find(button => dom.isActiveElement(button))),
+			};
+			const sharedDevTunnel = read();
+			sharingSwitch.focus();
+			// Another window stops sharing through the Dev Tunnel.
+			tunnel.fireStatus({ type: 'disconnected' });
+			const stopped = read();
+			editor.setVisible(true);
+			const shown = read();
+			sharingSwitch.click();
+			await timeout(0);
+			const sharingEnvironment = { ...read(), accessible: editor.getAccessibilityContent().split('\n\n')[0].split('\n').slice(2, 4) };
+			await configuration.setUserConfiguration(RemoteConnectionsOfferDevTunnelSettingId, true);
+			configuration.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER, affectedKeys: new Set([RemoteConnectionsOfferDevTunnelSettingId]),
+				change: { keys: [RemoteConnectionsOfferDevTunnelSettingId], overrides: [] },
+				affectsConfiguration: key => key === RemoteConnectionsOfferDevTunnelSettingId,
+			});
+			const githubDetail = 'Share as a GitHub environment. Connect from VS Code, the browser-based Agents window, or supported Copilot clients.';
+			const devTunnelDetail = 'Shared through a Dev Tunnel. Turning this off stops it. Turning it on again shares as a GitHub environment.';
+			const label = 'Share with other devices';
+			const previewLabel = 'Share with other devices Preview';
+			assert.deepStrictEqual({ sharedDevTunnel, stopped, shown, sharingEnvironment, methods: read() }, {
+				sharedDevTunnel: { switch: 'true', label, description: devTunnelDetail, focused: false, triggered: false },
+				stopped: { switch: 'false', label: previewLabel, description: githubDetail, focused: true, triggered: false },
+				shown: { switch: 'false', label: previewLabel, description: githubDetail, focused: true, triggered: true },
+				sharingEnvironment: {
+					switch: 'true', label: previewLabel, description: githubDetail, focused: true, triggered: true,
+					accessible: [describeMethods ? 'Share with other devices, Preview: On' : 'Remote connections are on via GitHub Environments.', githubDetail],
+				},
+				methods: { switchShown: false, descriptionShown: false, options: 'off, githubEnvironment, devTunnel', focused: 'githubEnvironment' },
+			});
+		});
+	}
+
 	test('shows This Computer above Other environments', async () => {
 		const { editor, container, input } = createEditor();
 		await editor.setInput(input, undefined, {}, CancellationToken.None);
@@ -982,5 +1061,45 @@ suite('RemotesEditor', () => {
 		instantiation.stub(IChatEntitlementService, { sentiment: { hidden: true } });
 		await assert.rejects(async () => instantiation.invokeFunction(accessor => command.handler(accessor)), /disabled/);
 		assert.deepStrictEqual(opened, [{ type: 'sessions.input.remotes', options: { pinned: true } }]);
+	});
+
+	test('Connect discovers whether a Dev Tunnel needs a sign-in and discovers again after signing in, but connects other remotes and tunnels whose discovery failed as before', async () => {
+		const instantiation = workbenchInstantiationService(undefined, store);
+		const command = CommandsRegistry.getCommand(CONNECT_REMOTE_COMMAND_ID)!;
+		const tunnel: ICustomizationRemote = { id: 'tunnel:abc', kind: 'tunnel', name: 'Workstation', detail: 'abc (usw2)', canRemove: true, availability: 'pending', connectionStatus: RemoteAgentHostConnectionStatus.disconnected };
+		const ssh: ICustomizationRemote = { id: 'ssh:build', kind: 'ssh', name: 'Build server', detail: 'build.example.com', canRemove: true, availability: 'unknown', connectionStatus: RemoteAgentHostConnectionStatus.disconnected };
+		const connect = async (id: string, discovery: 'signedOut' | 'failed') => {
+			const calls: string[] = [];
+			const model = store.add(new class extends TestRemotesModel {
+				signedIn = false;
+				override async refresh(_token: CancellationToken, _progress?: unknown, kinds?: readonly RemoteKind[]): Promise<readonly RemoteKind[]> {
+					calls.push(`refresh ${kinds?.join(', ') ?? 'all'}`);
+					// A signed-out window learns that tunnels need a sign-in only from discovery; a network failure reports no sign-in.
+					const requiresTunnelSignIn = discovery === 'signedOut' && !this.signedIn;
+					this.remotes.set([{ ...tunnel, availability: 'unknown', ...(requiresTunnelSignIn ? { requiresTunnelSignIn } : {}) }, ssh], undefined);
+					return this.signedIn ? [] : ['tunnel'];
+				}
+				override async signInToTunnels(): Promise<void> {
+					calls.push('signIn');
+					this.signedIn = true;
+				}
+				override async setConnected(id: string, connected: boolean): Promise<void> {
+					calls.push(`setConnected ${id} ${connected}${this.remotes.get().find(remote => remote.id === id)?.requiresTunnelSignIn ? ' while signed out' : ''}`);
+				}
+			}());
+			model.remotes.set([tunnel, ssh], undefined);
+			instantiation.stubInstance(RemotesModel, model);
+			const found = await instantiation.invokeFunction(accessor => command.handler(accessor, `agenthost-${agentHostAuthority(id)}`));
+			return { found, calls, disposed: model.disposed };
+		};
+		assert.deepStrictEqual({
+			signedOutTunnel: await connect('tunnel:abc', 'signedOut'),
+			tunnelDiscoveryFailed: await connect('tunnel:abc', 'failed'),
+			ssh: await connect('ssh:build', 'signedOut'),
+		}, {
+			signedOutTunnel: { found: true, calls: ['refresh tunnel', 'signIn', 'refresh tunnel', 'setConnected tunnel:abc true'], disposed: true },
+			tunnelDiscoveryFailed: { found: true, calls: ['refresh tunnel', 'setConnected tunnel:abc true'], disposed: true },
+			ssh: { found: true, calls: ['setConnected ssh:build true'], disposed: true },
+		});
 	});
 });

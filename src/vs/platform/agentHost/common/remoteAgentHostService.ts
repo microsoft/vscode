@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Event } from '../../../base/common/event.js';
-import { IDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, IDisposable } from '../../../base/common/lifecycle.js';
 import type { IObservable } from '../../../base/common/observable.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ConfigurationTarget, type IConfigurationService } from '../../configuration/common/configuration.js';
@@ -857,6 +857,13 @@ export interface IRemoteAgentHostService {
 	registerConnectionFactory(factory: IRemoteAgentHostConnectionFactory): IDisposable;
 
 	/**
+	 * Keeps the entries `excludes` matches from connecting automatically, when they are configured or to retry, and stops
+	 * automatic dials of entries it starts to match. Connecting them explicitly with {@link reconnect}, and connections
+	 * already established, are not affected.
+	 */
+	registerAutoConnectExclusion(excludes: IObservable<(entry: IRemoteAgentHostEntry) => boolean>): IDisposable;
+
+	/**
 	 * Get a per-connection {@link IAgentConnection} for subscribing to
 	 * state, dispatching actions, creating sessions, etc.
 	 *
@@ -974,6 +981,7 @@ export class NullRemoteAgentHostService implements IRemoteAgentHostService {
 	registerConnectionFactory(): IDisposable {
 		throw new Error('Remote agent host connections are not supported in this environment.');
 	}
+	registerAutoConnectExclusion(): IDisposable { return Disposable.None; }
 	getConnection(): IAgentConnection | undefined { return undefined; }
 	getConnectionByAuthority(): IAgentConnection | undefined { return undefined; }
 	async waitForConnection(): Promise<IRemoteAgentHostConnectionInfo> {

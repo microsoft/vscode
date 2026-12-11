@@ -71,12 +71,20 @@ export const enum CopilotCliConfigKey {
 	SessionSyncExcludeRepositories = 'sessionSyncExcludeRepositories',
 	/** Apply Opus 4.8-tuned system-prompt overrides on Opus 4.8 models. Off by default. */
 	Opus48Prompt = 'opus48Prompt',
-	/** Opt Copilot SDK sessions into the runtime's adaptive Anthropic prompt cache. Off by default. */
-	AdaptivePromptCache = 'adaptivePromptCache',
+	/** Runtime adaptive Anthropic prompt-cache arm for Copilot SDK sessions; empty uses the runtime default. */
+	AdaptivePromptCacheVariant = 'adaptivePromptCacheVariant',
+	/** Start threshold compaction when a run ends, while the prompt cache is warm. Off by default. */
+	CompactionAtRunEnd = 'compactionAtRunEnd',
+	/** Runtime context management variant for Copilot SDK sessions; empty uses the runtime default. */
+	ContextManagementVariant = 'contextManagementVariant',
+	/** Send recent user messages to CAPI so HydraFusion scores short follow-ups in context. Off by default. */
+	HydraFusionHistoryScoring = 'hydraFusionHistoryScoring',
 	/** Offer the runtime's client-side `run_program` tool for programmatic tool calling. Off by default. */
 	ProgrammaticToolCalling = 'programmaticToolCalling',
 	/** Run the runtime's purpose-built secret detection model in `/security-review`. Off by default. */
 	SecurityReviewSecretDetection = 'securityReviewSecretDetection',
+	/** Hand `/review` off to the runtime's built-in Copilot code review agent. Off by default. */
+	CodeReviewAgent = 'codeReviewAgent',
 	/** Ask GPT and Auto sessions for brief user-visible progress updates before and between tool calls. Off by default. */
 	ProgressUpdatesPrompt = 'progressUpdatesPrompt',
 	/** Whether the workbench progress-update prompt value is controlled by its configuration default. */
@@ -173,11 +181,22 @@ export const CopilotLocalIndexEnabledSettingId = 'github.copilot.chat.localIndex
 
 export const AgentHostOpus48PromptEnabledSettingId = 'chat.agentHost.opus48Prompt.enabled';
 
-export const CopilotAdaptivePromptCacheEnabledSettingId = 'chat.copilot.adaptivePromptCache.enabled';
+export const CopilotAdaptivePromptCacheVariantSettingId = 'chat.copilot.adaptivePromptCache.variant';
+
+/** The runtime's adaptive Anthropic prompt-cache arms, in the order each phase adds to the previous one. */
+export const copilotAdaptivePromptCacheVariants = ['off', 'ttl_select', 'ttl_select_refresh', 'ttl_select_refresh_keepalive'] as const;
+
+export const CopilotCompactionAtRunEndEnabledSettingId = 'chat.copilot.compactionAtRunEnd.enabled';
+
+export const CopilotContextManagementVariantSettingId = 'chat.copilot.contextManagement.variant';
+
+export const CopilotHydraFusionHistoryScoringEnabledSettingId = 'chat.copilot.hydraFusion.historyScoring.enabled';
 
 export const CopilotProgrammaticToolCallingEnabledSettingId = 'chat.copilot.programmaticToolCalling.enabled';
 
 export const CopilotSecurityReviewSecretDetectionEnabledSettingId = 'chat.copilot.securityReview.secretDetection.enabled';
+
+export const CopilotCodeReviewAgentEnabledSettingId = 'chat.copilot.codeReviewAgent.enabled';
 
 export const AgentHostCopilotProgressUpdatesPromptSettingId = 'chat.agentHost.copilot.progressUpdatesPrompt.enabled';
 
@@ -436,10 +455,28 @@ export const copilotCliConfigSchema = createSchema({
 		description: localize('agentHost.config.opus48Prompt.description', "When enabled, Copilot SDK sessions running a Claude Opus 4.8 model apply Opus 4.8-tuned system-prompt section overrides on top of the default system message."),
 		default: false,
 	}),
-	[CopilotCliConfigKey.AdaptivePromptCache]: schemaProperty<boolean>({
+	[CopilotCliConfigKey.AdaptivePromptCacheVariant]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.config.adaptivePromptCacheVariant.title', "Adaptive Prompt Cache Variant"),
+		description: localize('agentHost.config.adaptivePromptCacheVariant.description', "Selects how Copilot SDK sessions using Claude models choose a 5-minute or 1-hour prompt cache lifetime. Empty uses the runtime default."),
+		default: '',
+	}),
+	[CopilotCliConfigKey.CompactionAtRunEnd]: schemaProperty<boolean>({
 		type: 'boolean',
-		title: localize('agentHost.config.adaptivePromptCache.title', "Adaptive Prompt Cache"),
-		description: localize('agentHost.config.adaptivePromptCache.description', "When enabled, Copilot SDK sessions using Claude models choose a 5-minute or 1-hour prompt cache lifetime for each request, and keep the cache warm with small background requests while the session is idle or a tool is running."),
+		title: localize('agentHost.config.compactionAtRunEnd.title', "Compaction at Run End"),
+		description: localize('agentHost.config.compactionAtRunEnd.description', "When enabled, Copilot SDK sessions start a due conversation compaction when the agent finishes its reply, while the prompt cache is still warm."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.ContextManagementVariant]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.config.contextManagementVariant.title', "Context Management Variant"),
+		description: localize('agentHost.config.contextManagementVariant.description', "Selects an experimental context management variant for Copilot SDK sessions. Empty uses the runtime default."),
+		default: '',
+	}),
+	[CopilotCliConfigKey.HydraFusionHistoryScoring]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.hydraFusionHistoryScoring.title', "HydraFusion History Scoring"),
+		description: localize('agentHost.config.hydraFusionHistoryScoring.description', "When enabled, Copilot SDK sessions using HydraFusion send the previous user messages with each routing request, so short follow-ups such as \"go ahead\" are scored in the context of the task instead of on their own."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.ProgrammaticToolCalling]: schemaProperty<boolean>({
@@ -452,6 +489,12 @@ export const copilotCliConfigSchema = createSchema({
 		type: 'boolean',
 		title: localize('agentHost.config.securityReviewSecretDetection.title', "Security Review Secret Detection"),
 		description: localize('agentHost.config.securityReviewSecretDetection.description', "When enabled, /security-review in Copilot SDK sessions also runs a purpose-built secret detection model alongside the existing analysis to find unstructured credentials, such as passwords without a recognizable token format."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.CodeReviewAgent]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.codeReviewAgent.title', "Copilot Code Review Agent"),
+		description: localize('agentHost.config.codeReviewAgent.description', "When enabled, /review in Copilot SDK sessions hands off to the built-in Copilot code review agent, which reviews local changes with several independent reviewers, the way Copilot code review reviews pull requests."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.ProgressUpdatesPrompt]: schemaProperty<boolean>({

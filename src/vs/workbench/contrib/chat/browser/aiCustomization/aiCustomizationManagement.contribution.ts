@@ -929,7 +929,7 @@ export class AICustomizationManagementActionsContribution extends Disposable imp
 					if (typeof target !== 'string' && target?.mcpServer) {
 						await pane.showMcpMarketplaceDetail(target.mcpServer.name, target.mcpServer.registryUrl, preserveFocus);
 					} else if (typeof target !== 'string' && target?.connectorName) {
-						const result = await pane.showCopilotConnectorDetail(target.connectorName, target.connectorDisplayName);
+						const result = await pane.showCopilotConnectorDetail(target.connectorName, target.connectorDisplayName, target.connect);
 						if (result === CopilotConnectorDetailOpenResult.NotFound) {
 							throw new Error(`Copilot connector '${target.connectorDisplayName ?? target.connectorName}' is not available`);
 						}

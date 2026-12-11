@@ -602,7 +602,7 @@ suite('Agent Host Session Config Picker', () => {
 		});
 	});
 
-	test('malformed VS approval schema uses generic UI rather than a second Copilot control', () => {
+	test('malformed VS approval schema does not render a control or fall back to Copilot approvals', () => {
 		const services = setupServices(store);
 		services.provider.config = {
 			schema: {
@@ -614,51 +614,21 @@ suite('Agent Host Session Config Picker', () => {
 			values: { autoApprove: 'custom', approvalMode: 'allow-all' },
 		};
 		const { container } = renderPicker(store, services);
-		assert.deepStrictEqual(Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]')).map(element => element.dataset.sessionConfigProperty), ['autoApprove']);
+		assert.strictEqual(container.querySelector('[data-session-config-property]'), null);
 	});
 
 	for (const isNew of [true, false]) {
-		test(`hides CLI bootstrap controls without changing ${isNew ? 'draft' : 'running'} session configuration`, () => {
+		test(`does not render unrecognized host options or change ${isNew ? 'draft' : 'running'} session configuration`, () => {
 			const services = setupServices(store);
 			services.provider.isNew = isNew;
 			services.provider.config = {
 				schema: {
 					type: 'object', properties: {
-						remoteSession: { type: 'string', title: 'Remote session', enum: ['off', 'export', 'on'], sessionMutable: false },
-						enableManagedSettings: { type: 'boolean', title: 'Enable managed settings', sessionMutable: false },
-						enableSessionStore: { type: 'boolean', title: 'Enable session store', sessionMutable: false },
-						imageGeneration: { type: 'boolean', title: 'Image generation', default: false, sessionMutable: false },
-						allowTranscriptRecovery: { type: 'boolean', title: 'Allow transcript recovery', default: true, sessionMutable: false },
 						customToggle: { type: 'boolean', title: 'Custom toggle', sessionMutable: true },
-					}
-				},
-				values: { remoteSession: 'on', enableManagedSettings: true, enableSessionStore: false, imageGeneration: false, allowTranscriptRecovery: true, customToggle: true },
-			};
-			const originalConfig = structuredClone(services.provider.config);
-			const { container } = renderPicker(store, services);
-
-			assert.deepStrictEqual({
-				properties: Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]')).map(element => element.dataset.sessionConfigProperty),
-				config: services.provider.config,
-				writes: services.provider.setSessionConfigValueArguments,
-			}, {
-				properties: ['customToggle'],
-				config: originalConfig,
-				writes: [],
-			});
-		});
-
-		test(`hides the input request timeout picker without changing ${isNew ? 'draft' : 'running'} session configuration`, () => {
-			const services = setupServices(store);
-			services.provider.isNew = isNew;
-			services.provider.config = {
-				schema: {
-					type: 'object', properties: {
-						inputRequestTimeout: { type: 'string', title: 'Question timeout', enum: ['5m', '4h', 'none'], default: '5m', sessionMutable: true },
 						customChoice: { type: 'string', title: 'Custom choice', enum: ['first', 'second'], sessionMutable: true },
 					}
 				},
-				values: { inputRequestTimeout: '4h', customChoice: 'first' },
+				values: { customToggle: true, customChoice: 'first' },
 			};
 			const originalConfig = structuredClone(services.provider.config);
 			const { container } = renderPicker(store, services);
@@ -668,7 +638,7 @@ suite('Agent Host Session Config Picker', () => {
 				config: services.provider.config,
 				writes: services.provider.setSessionConfigValueArguments,
 			}, {
-				properties: ['customChoice'],
+				properties: [],
 				config: originalConfig,
 				writes: [],
 			});
@@ -1393,12 +1363,12 @@ suite('Agent Host Session Config Picker', () => {
 		assert.deepStrictEqual(localEntries, entries);
 	});
 
-	test('offers a quick chat of a new session the host options that need no workspace', () => {
+	test('does not offer workspace controls to a quick chat', () => {
 		const services = setupServices(store);
 		const repository = makeRepoConfig('main');
 		services.provider.config = {
 			...repository,
-			schema: { ...repository.schema, properties: { ...repository.schema.properties, runner: { title: 'Runner', description: '', type: 'string', enum: ['*', 'm1'], enumLabels: ['Any runner', 'm1'] } } },
+			schema: { ...repository.schema, properties: { ...repository.schema.properties, checkoutBranch: { title: 'Check Out Branch', type: 'string', enumDynamic: true } } },
 		};
 		services.instantiationService.stub(IActionViewItemService, new class extends mock<IActionViewItemService>() {
 			override readonly onDidChange = Event.None;
@@ -1424,7 +1394,7 @@ suite('Agent Host Session Config Picker', () => {
 				.map(item => typeof item.command.title === 'string' ? item.command.title : item.command.title.value);
 		};
 
-		assert.deepStrictEqual({ workspace: shown(false), quickChat: shown(true) }, { workspace: ['Isolation', 'Base Branch', 'Runner'], quickChat: ['Runner'] });
+		assert.deepStrictEqual({ workspace: shown(false), quickChat: shown(true) }, { workspace: ['Isolation', 'Base Branch', 'Check Out Branch'], quickChat: [] });
 	});
 
 	test('repository pickers keep their menu action so the composer can identify them', async () => {
@@ -1523,19 +1493,17 @@ suite('Agent Host Session Config Picker', () => {
 	test('keeps the repository action bar active only while the branch picker is open', async () => {
 		const services = setupServices(store);
 		services.provider.config = makeRepoConfig('main');
-		services.provider.config.schema.properties.other = {
-			title: 'Other', description: '', type: 'string',
+		services.provider.config.schema.properties.checkoutBranch = {
+			title: 'Check Out Branch', type: 'string',
 			enum: ['one', 'two'],
 		};
-		services.provider.config.values.other = 'one';
+		services.provider.config.values.checkoutBranch = 'one';
 		const { container } = renderPicker(store, services);
 		const repositoryConfigContainer = document.createElement('div');
 		repositoryConfigContainer.classList.add('new-chat-repo-config-container');
 		repositoryConfigContainer.appendChild(container);
 		const trigger = branchSlot(container)!.querySelector<HTMLElement>('a.action-label')!;
-		const otherTrigger = Array.from(container.querySelectorAll<HTMLElement>('.sessions-chat-picker-slot'))
-			.at(-1)!
-			.querySelector<HTMLElement>('a.action-label')!;
+		const otherTrigger = container.querySelector<HTMLElement>('[data-session-config-property="checkoutBranch"] a.action-label')!;
 
 		const beforeOpen = {
 			expanded: trigger.getAttribute('aria-expanded'),
@@ -1796,47 +1764,6 @@ suite('Agent Host Session Config Picker', () => {
 		}, {
 			ariaLabel: 'Approval Mode: Assisted, Read-Only',
 			warning: true,
-		});
-	});
-
-	test('generic approval choices announce their badges without losing accessible descriptions', async () => {
-		const services = setupServices(store);
-		services.provider.config = {
-			schema: {
-				type: 'object',
-				properties: {
-					autoApprove: {
-						title: 'Approvals',
-						type: 'string',
-						enum: ['default', 'assisted', 'custom'],
-						enumLabels: ['Manual permissions', 'Assisted permissions', 'Custom permissions'],
-					},
-				},
-			},
-			values: { autoApprove: 'default' },
-		};
-		const picker = store.add(services.instantiationService.createInstance(AlwaysRenderConfigPicker, testChatSourceOf(services.sessionObs), { property: SessionConfigKey.AutoApprove }));
-		const container = document.createElement('div');
-		picker.render(container);
-		container.querySelector<HTMLElement>('.action-label')!.click();
-		await new Promise(resolve => setTimeout(resolve));
-
-		const getAriaLabel = services.actionWidget.accessibilityProvider?.getAriaLabel;
-		assert.ok(getAriaLabel);
-		const assisted = services.actionWidget.items.find(item => item.item?.value === 'assisted');
-		assert.ok(assisted);
-		assert.deepStrictEqual({
-			choices: services.actionWidget.items.map(item => ({ label: getAriaLabel(item), badge: item.badge })),
-			withDescription: getAriaLabel({ ...assisted, ariaDescription: 'Evaluates risk before running tools' }),
-			descriptionOnly: getAriaLabel({ ...assisted, badge: undefined, ariaDescription: 'Evaluates risk before running tools' }),
-		}, {
-			choices: [
-				{ label: 'Manual permissions', badge: undefined },
-				{ label: 'Assisted permissions, Recommended', badge: 'Recommended' },
-				{ label: 'Custom permissions', badge: undefined },
-			],
-			withDescription: 'Assisted permissions, Recommended, Evaluates risk before running tools',
-			descriptionOnly: 'Assisted permissions, Evaluates risk before running tools',
 		});
 	});
 
