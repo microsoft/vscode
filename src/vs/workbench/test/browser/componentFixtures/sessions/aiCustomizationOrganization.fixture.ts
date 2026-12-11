@@ -27,6 +27,7 @@ import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder } from '../../..
 import { AgentCustomizationItemProvider } from '../../../../contrib/chat/browser/agentSessions/agentHost/agentCustomizationItemProvider.js';
 import { NullAgentHostCustomizationService } from '../../../../contrib/chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { AICustomizationItemsModel, IAICustomizationItemsModel } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationItemsModel.js';
+import { IPluginUpdatesService, PluginUpdatesService } from '../../../../contrib/chat/browser/aiCustomization/pluginUpdatesService.js';
 import { AICustomizationListWidget } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationListWidget.js';
 import { AICustomizationManagementSection } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationManagement.js';
 import { IAICustomizationWorkspaceService } from '../../../../contrib/chat/common/aiCustomizationWorkspaceService.js';
@@ -399,6 +400,7 @@ function createHarnessService(descriptor: IHarnessDescriptor, sessionResource: U
 		override readonly availableHarnesses = observableValue<readonly IHarnessDescriptor[]>('availableHarnesses', [descriptor]);
 		override findHarnessById(id: string) { return id === descriptor.id ? descriptor : undefined; }
 		override getActiveDescriptor() { return descriptor; }
+		override getDescriptorForSession() { return descriptor; }
 		override getSessionResourceForHarness() { return activeSessionResource.get(); }
 		override registerExternalHarness() { return { dispose() { } }; }
 	}();
@@ -522,6 +524,7 @@ async function renderOrganization(ctx: ComponentFixtureContext, options: IRender
 				override userHome(): URI | Promise<URI> { return userHome; }
 			}());
 			reg.define(IAICustomizationItemsModel, AICustomizationItemsModel);
+			reg.define(IPluginUpdatesService, PluginUpdatesService);
 		},
 	});
 

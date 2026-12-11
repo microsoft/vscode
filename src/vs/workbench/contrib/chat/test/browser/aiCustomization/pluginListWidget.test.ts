@@ -8,7 +8,7 @@ import { $ } from '../../../../../../base/browser/dom.js';
 import { IContextMenuDelegate } from '../../../../../../base/browser/contextmenu.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
-import { type Action } from '../../../../../../base/common/actions.js';
+import { type Action, type IAction } from '../../../../../../base/common/actions.js';
 import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -18,32 +18,169 @@ import { TestConfigurationService } from '../../../../../../platform/configurati
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { CustomizationEnablementKind } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { getHarnessPluginMetadata, getRemotePluginDisabledLabel, harnessPluginMatchesQuery, harnessPluginToItem, IHarnessPluginItem, isCurrentPluginMarketplaceRequest, partitionHarnessPluginItemsByScope, PluginInstalledItemRenderer, PluginListWidget, PluginMarketplaceSnapshotModel, PluginRemoteItemRenderer, shouldLoadPluginMarketplaceSnapshot, shouldShowLegacyPluginMarketplace, shouldShowPluginTree } from '../../../browser/aiCustomization/pluginListWidget.js';
+import { getHarnessPluginMetadata, getRemotePluginDisabledLabel, harnessPluginMatchesQuery, harnessPluginToItem, IHarnessPluginItem, isCurrentPluginMarketplaceRequest, partitionHarnessPluginItemsByScope, PluginInstalledItemRenderer, PluginListWidget, PluginMarketplaceItemRenderer, PluginMarketplaceSnapshotModel, PluginRemoteItemRenderer, shouldLoadPluginMarketplaceSnapshot, shouldShowLegacyPluginMarketplace, shouldShowPluginTree } from '../../../browser/aiCustomization/pluginListWidget.js';
 import { getHarnessPluginEnablementActions, IHarnessMarketplacePluginItem, installHarnessMarketplacePlugin, PluginDetailInput } from '../../../browser/aiCustomization/customizationHarnessPlugins.js';
 import { ICustomizationEnablement, ICustomizationInventory } from '../../../common/customizationHarness/customizationHarnessTypes.js';
 import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
 import { IWorkspaceContextService, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
 import { AICustomizationScope, AICustomizationScopes, AICustomizationSources } from '../../../common/aiCustomizationWorkspaceService.js';
-import { ICustomizationHarnessService, ICustomizationItem } from '../../../common/customizationHarnessService.js';
+import { ICustomizationHarnessService, ICustomizationItem, ICustomizationPluginUpdateResult } from '../../../common/customizationHarnessService.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { testIWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
+import { IPluginUpdatesService, IPluginUpdatesState } from '../../../browser/aiCustomization/pluginUpdatesService.js';
+import { UpdateAgentPluginsCommandId } from '../../../browser/chat.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { CustomizationMarketplaceMediaType, ICustomizationMarketplaceSourceQuery } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ICustomizationHarnessOperations } from '../../../common/customizationHarness/customizationHarness.js';
-import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginEntry } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
 
 suite('pluginListWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
-	const harnessService = { activeSessionResource: constObservable(URI.parse('test-session:/active')) };
+	const harnessService = { activeSessionResource: constObservable(URI.parse('test-session:/active')), getDescriptorForSession: () => undefined };
 	const hoverService = new class extends mock<IHoverService>() {
 		override setupDelayedHover() { return toDisposable(() => { }); }
+		override setupDelayedHoverAtMouse() { return toDisposable(() => { }); }
 		override setupManagedHover() {
 			return { show() { }, hide() { }, update() { }, dispose() { } };
 		}
 	}();
+
+	test('checks and applies updates from a manual plugin menu and reports its result', async () => {
+		const session = harnessService.activeSessionResource.get();
+		const base = createHarnessItem('azure', { contentUri: URI.from({ scheme: 'agent-host', path: '/plugins/azure' }) });
+		const item: IHarnessPluginItem = { ...base, plugin: { ...base.plugin, marketplaceId: 'org' } };
+		const managed: IHarnessPluginItem = { ...item, plugin: { ...item.plugin, enablement: { ...item.plugin.enablement, organizationRequiredEnabled: true } } };
+		const notifications: string[] = [];
+		const notificationService = new class extends TestNotificationService {
+			override info(message: string) { notifications.push(`info: ${message}`); return super.info(message); }
+			override warn(message: string) { notifications.push(`warn: ${message}`); return super.warn(message); }
+			override error(message: string) { notifications.push(`error: ${message}`); return super.error(message); }
+		}();
+		const provider = new class extends mock<NonNullable<IPluginUpdatesState['provider']>>() { }();
+		const state = observableValue<IPluginUpdatesState>('updates', {
+			provider, sessionResource: session, checks: [], loading: false,
+			marketplaces: [{ name: 'org', source: 'org/plugins', available: true, isDefault: false, managed: false, autoUpdate: false }],
+		});
+		const calls: ({ name: string; marketplace: string } | undefined)[] = [];
+		const results: (readonly ICustomizationPluginUpdateResult[] | Error)[] = [
+			[{ name: 'azure', marketplace: 'org', success: true, changed: false }],
+			[{ name: 'azure', marketplace: 'org', success: true, changed: true }],
+			new Error('Chat is not active.'),
+		];
+		const pluginUpdatesService = new class extends mock<IPluginUpdatesService>() {
+			override readonly state = state;
+			override readonly updating = constObservable(false);
+			override async checkAndApply(plugin?: { name: string; marketplace: string }) {
+				calls.push(plugin);
+				const result = results.shift()!;
+				if (result instanceof Error) {
+					throw result;
+				}
+				return result;
+			}
+		}();
+		const getMenu = (supported: boolean, target = item): IAction[] => {
+			const widget = Object.assign(Object.create(PluginListWidget.prototype), {
+				harnessService: { ...harnessService, getDescriptorForSession: () => supported ? { pluginUpdateProvider: provider } : undefined },
+				pluginOperations: constObservable(undefined), notificationService, pluginUpdatesService,
+			});
+			return widget.getInstalledPluginActions(target, store.add(new DisposableStore()));
+		};
+		const action = getMenu(true).find(candidate => candidate.id === 'agentPlugin.checkAndApplyUpdates');
+		assert.ok(action?.enabled);
+		const organizationManaged = getMenu(true, managed).some(candidate => candidate.id === action.id);
+		await action.run();
+		await action.run();
+		await action.run();
+		const manual = state.get();
+		state.set({ ...manual, marketplaces: manual.marketplaces!.map(marketplace => ({ ...marketplace, autoUpdate: true })) }, undefined);
+		const automatic = getMenu(true).some(candidate => candidate.id === action.id);
+		assert.deepStrictEqual({
+			unsupported: getMenu(false).some(candidate => candidate.id === action.id),
+			automatic, organizationManaged, calls, notifications,
+		}, {
+			unsupported: false, automatic: false, organizationManaged: false,
+			calls: [0, 1, 2].map(() => ({ name: 'azure', marketplace: 'org' })),
+			notifications: [
+				'info: No plugin updates to apply.',
+				'info: Updated plugins: azure',
+				'error: Could not update plugins: Chat is not active.',
+			],
+		});
+	});
+
+	test('shows the bulk update icon before Add on the User header even without VS Code-managed plugins', () => {
+		const provider = new class extends mock<NonNullable<IPluginUpdatesState['provider']>>() { }();
+		const calls: string[] = [];
+		const widget = Object.assign(Object.create(PluginListWidget.prototype), {
+			harnessService: { ...harnessService, getDescriptorForSession: () => ({ pluginUpdateProvider: provider }) },
+			workspaceContextService: { getWorkspace: () => ({ folders: [] }) },
+			renderPluginUpdateAction: () => calls.push('update'),
+			renderPluginAddAction: () => calls.push('add'),
+		});
+		widget.renderPluginTreeGroupActions({ group: 'user' }, $('div'), store.add(new DisposableStore()));
+		assert.deepStrictEqual(calls, ['update', 'add']);
+	});
+
+	test('the bulk icon runs the Update Plugins command and stays disabled while timed-out work continues', async () => {
+		const provider = new class extends mock<NonNullable<IPluginUpdatesState['provider']>>() { }();
+		const calls: string[] = [];
+		const updating = observableValue('updating', false);
+		const widget = Object.assign(Object.create(PluginListWidget.prototype), {
+			harnessService: { ...harnessService, getDescriptorForSession: () => ({ pluginUpdateProvider: provider }) },
+			updateCommandRunning: observableValue('commandRunning', false),
+			pluginUpdatesService: { updating, state: constObservable({ loading: false }) },
+			commandService: { executeCommand: async (id: string) => { calls.push(id); } },
+		});
+		const run = async () => {
+			const button = { enabled: true };
+			const update = widget.runUpdatePluginsAction(button);
+			const wasRunning = widget.updateCommandRunning.get();
+			await update;
+			return { wasRunning, running: widget.updateCommandRunning.get(), enabled: button.enabled };
+		};
+		const completed = await run();
+		// The command returns after its foreground timeout while the SDK update continues.
+		updating.set(true, undefined);
+		const timedOut = await run();
+		assert.deepStrictEqual({ calls, completed, timedOut }, {
+			calls: [UpdateAgentPluginsCommandId, UpdateAgentPluginsCommandId],
+			completed: { wasRunning: true, running: false, enabled: true },
+			timedOut: { wasRunning: true, running: false, enabled: false },
+		});
+	});
+
+	test('renders one accessible bulk icon and disables it while updating in both windows', () => {
+		const provider = new class extends mock<NonNullable<IPluginUpdatesState['provider']>>() { }();
+		const snapshots = [false, true].map(isSessionsWindow => {
+			const updating = observableValue('updating', false);
+			const commandRunning = observableValue('commandRunning', false);
+			const widget = Object.assign(Object.create(PluginListWidget.prototype), {
+				harnessService: { ...harnessService, getDescriptorForSession: () => ({ pluginUpdateProvider: provider }) },
+				workspaceService: { isSessionsWindow },
+				updateCommandRunning: commandRunning,
+				pluginUpdatesService: { updating, state: constObservable({ loading: false }) },
+			});
+			const container = $('div');
+			widget.renderPluginUpdateAction(container, store.add(new DisposableStore()));
+			const button = container.querySelector('.plugin-update-button')!;
+			const ready = { icons: container.querySelectorAll('.codicon').length, disabled: button.getAttribute('aria-disabled'), label: button.getAttribute('aria-label') };
+			commandRunning.set(true, undefined);
+			const commandBusy = { icons: container.querySelectorAll('.codicon').length, disabled: button.getAttribute('aria-disabled') };
+			commandRunning.set(false, undefined);
+			updating.set(true, undefined);
+			const busy = { icons: container.querySelectorAll('.codicon').length, disabled: button.getAttribute('aria-disabled') };
+			return { ready, commandBusy, busy };
+		});
+		assert.deepStrictEqual(snapshots, [false, true].map(() => ({
+			ready: { icons: 1, disabled: 'false', label: 'Update Plugins' },
+			commandBusy: { icons: 1, disabled: 'true' },
+			busy: { icons: 1, disabled: 'true' },
+		})));
+	});
 
 	function createHarnessItem(name: string, options: { readonly enablement?: Partial<ICustomizationEnablement>; readonly contentUri?: URI; readonly scope?: AICustomizationScope; readonly removable?: boolean; readonly teamProvided?: boolean } = {}): IHarnessPluginItem {
 		const contentUri = options.contentUri ?? URI.file(`/plugins/${name}`);
@@ -276,6 +413,35 @@ suite('pluginListWidget', () => {
 			{ disabled: true, managed: false, team: false },
 			{ disabled: false, managed: false, team: true },
 			{ disabled: false, managed: true, team: false },
+		]);
+	});
+
+	test('marketplace rows show who recommends a plugin and the organization\'s control, and the organization can block installing it', () => {
+		const renderer = new PluginMarketplaceItemRenderer(() => false, async () => { }, new TestNotificationService(), hoverService);
+		const row = $('div');
+		const template = renderer.renderTemplate(row);
+		store.add(toDisposable(() => renderer.disposeTemplate(template)));
+		const render = (entry: Partial<ICustomizationMarketplacePluginEntry>) => {
+			const item = createMarketplacePluginItem('plugin');
+			renderer.renderElement({ type: 'marketplace-item', item: { ...item, entry: { ...item.entry, ...entry } } }, 0, template);
+			return {
+				recommended: row.querySelector<HTMLElement>('.plugin-recommended-badge')!.style.display !== 'none',
+				managed: row.querySelector<HTMLElement>('.organization-managed-tag')!.style.display !== 'none',
+				installable: template.installButton.enabled,
+			};
+		};
+
+		// The rows reuse one template, so each one must reset what the previous one showed.
+		assert.deepStrictEqual([
+			render({ recommendation: { source: 'workspace' } }),
+			render({ recommendation: { source: 'organization', reason: 'Used by the team' }, organizationRequiredEnabled: true }),
+			render({ organizationRequiredEnabled: false }),
+			render({}),
+		], [
+			{ recommended: true, managed: false, installable: true },
+			{ recommended: true, managed: true, installable: true },
+			{ recommended: false, managed: true, installable: false },
+			{ recommended: false, managed: false, installable: true },
 		]);
 	});
 

@@ -69,7 +69,7 @@ import { withSessionSandboxState } from '../../../../../../platform/agentHost/co
 import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
 import type { ResolveSessionConfigResult, SessionConfigPropertySchema, SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
-import { AgentHostChatInputPicker, getAgentHostSandboxSettingId, getConfigPickerAccessibleTriggerLabel, getConfigPickerItemHover, getConfigPickerListOptions, getConfigPickerTriggerHover, getConfigPickerTriggerLabel, isGenericConfigPickerProperty, resolveConfigChipValue } from '../../../browser/agentSessions/agentHost/agentHostChatInputPicker.js';
+import { AgentHostChatInputPicker, getAgentHostSandboxSettingId, getConfigPickerAccessibleTriggerLabel, getConfigPickerItemHover, getConfigPickerListOptions, getConfigPickerTriggerHover, getConfigPickerTriggerLabel, resolveConfigChipValue } from '../../../browser/agentSessions/agentHost/agentHostChatInputPicker.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { IChatSessionOptionsChangeEvent, IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
 import { getAgentHostPickerProperty, OpenAgentHostAutoApprovePickerAction, OpenAgentHostFolderPickerAction, OpenAgentHostCodexApprovalsPickerAction, OpenAgentHostModePickerAction, OpenAgentHostPermissionModePickerAction } from '../../../browser/agentSessions/agentHost/agentHostChatInputPicker.contribution.js';
@@ -770,68 +770,13 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 		});
 	});
 
-	test('malformed VS approval keys use generic fallback without mixing Copilot aliases', () => {
+	test('malformed VS approval keys hide the picker without mixing Copilot aliases', () => {
 		const rig = setup(false);
 		rig.config.schema.properties.autoApprove = { type: 'string', title: 'Custom approvals', enum: ['custom'], sessionMutable: true };
 		rig.config.schema.properties.approvalMode = { type: 'string', title: 'Native approvals', enum: ['manual', 'assisted', 'allow-all'], sessionMutable: true };
 		rig.config.values = { autoApprove: 'custom', approvalMode: 'allow-all' };
 		rig.permissionPicker.render(rig.permissionContainer);
-		assert.deepStrictEqual({
-			hidden: rig.permissionContainer.style.display,
-			generic: Object.entries(rig.config.schema.properties).filter(([key, schema]) => isGenericConfigPickerProperty(key, schema, true, rig.config.schema)).map(([key]) => key),
-		}, {
-			hidden: 'none', generic: ['autoApprove'],
-		});
-	});
-
-	test('hides the input request timeout picker without hiding other host options', () => {
-		const schema: SessionConfigPropertySchema = {
-			type: 'string', title: 'Question timeout', enum: ['5m', '4h', 'none'], default: '5m', sessionMutable: true,
-		};
-
-		assert.deepStrictEqual([false, true].map(isStartedSession => ({
-			timeout: isGenericConfigPickerProperty('inputRequestTimeout', schema, isStartedSession),
-			other: isGenericConfigPickerProperty('customChoice', schema, isStartedSession),
-		})), [
-			{ timeout: false, other: true },
-			{ timeout: false, other: true },
-		]);
-	});
-
-	test('hides CLI bootstrap controls without hiding other boolean or enum options', () => {
-		const schemas: SessionConfigPropertySchema[] = [
-			{ type: 'boolean', title: 'Toggle', sessionMutable: true },
-			{ type: 'string', title: 'Choice', enum: ['off', 'export', 'on'], sessionMutable: true },
-		];
-		assert.deepStrictEqual(schemas.flatMap(schema => [false, true].map(isStartedSession =>
-			['remoteSession', 'enableManagedSettings', 'enableSessionStore', 'imageGeneration', 'allowTranscriptRecovery', 'customOption'].map(property =>
-				isGenericConfigPickerProperty(property, schema, isStartedSession)
-			)
-		)), Array.from({ length: 4 }, () => [false, false, false, false, false, true]));
-	});
-
-	test('never exposes the worktree folders choice as a generic config chip', () => {
-		const schema: SessionConfigPropertySchema = { type: 'string', title: 'Worktree Folders', enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'], default: 'primary', sessionMutable: true };
-
-		assert.deepStrictEqual([false, true].map(isStartedSession => isGenericConfigPickerProperty(SessionConfigKey.WorktreeFolders, schema, isStartedSession)), [false, false]);
-	});
-
-	test('never exposes the pull request URL as a generic config chip', () => {
-		const property = { type: 'string' as const, title: 'Pull Request', readOnly: true, sessionMutable: true };
-		const schemas = [
-			property,
-			{ ...property, enum: ['https://github.com/microsoft/vscode/pull/42'] },
-			{ ...property, enumDynamic: true },
-		];
-
-		assert.deepStrictEqual(schemas.map(schema => ({
-			draft: isGenericConfigPickerProperty(SessionConfigKey.PullRequestUrl, schema, false),
-			started: isGenericConfigPickerProperty(SessionConfigKey.PullRequestUrl, schema, true),
-		})), [
-			{ draft: false, started: false },
-			{ draft: false, started: false },
-			{ draft: false, started: false },
-		]);
+		assert.strictEqual(rig.permissionContainer.style.display, 'none');
 	});
 
 	test('native base-branch completions and selections retain baseBranch rather than the new branch name', async () => {

@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { deepStrictEqual, strictEqual } from 'assert';
-import 'mocha';
 import { basename } from 'path';
 import { asArray, getCompletionItemsFromSpecs, getCurrentCommandAndArgs, getTrustedShellIntegrationEnv } from '../terminalSuggestMain';
 import { getTokenType } from '../tokens';

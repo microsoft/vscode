@@ -1309,8 +1309,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 				children: sectionChildren,
 			};
 		};
-		const comparisonGroupIds = new Set([...comparisonGroupsBySectionId.values()].flat().map(group => getSessionGroupSectionId(group.id)));
-		const groupIds = sectionOrder.resolveOrder(topLevelGroupIds.filter(id => !comparisonGroupIds.has(id)));
+		const groupIds = sectionOrder.resolveOrder(topLevelGroupIds);
 		topLevelOrder = groupIds;
 		// A pinned row keeps its place in the order, to return to it when unpinned, but renders in Pinned.
 		const groupItems = groupIds.filter(id => !isPinnedHeader(id)).map(id => groupItemsById.get(getSessionGroupIdOfSection(id) ?? '')).filter(isDefined);
@@ -1334,11 +1333,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		const primaryWorkspaceIds = workspaceSections
 			.filter(s => !moreFolderSectionIds.has(s.id))
 			.map(s => s.id);
-		const comparisonGroupIds = new Set(
-			[...comparisonGroupsBySectionId.values()].flat()
-				.map(group => getSessionGroupSectionId(group.id)),
-		);
-		const defaultOrder = [...topLevelGroupIds.filter(id => !comparisonGroupIds.has(id)), ...primaryWorkspaceIds];
+		const defaultOrder = [...topLevelGroupIds, ...primaryWorkspaceIds];
 		const resolvedIds = sectionOrder.resolveOrder(defaultOrder);
 		topLevelOrder = resolvedIds;
 		for (const id of resolvedIds) {

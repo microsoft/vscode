@@ -64,6 +64,7 @@ export class ThisComputerSection extends Disposable {
 	private readonly rename: Action;
 	private readonly radio: Radio;
 	private readonly policy: HTMLElement;
+	private readonly policyMessage: HTMLElement;
 	private readonly status: HTMLElement;
 	private readonly statusIcon: HTMLElement;
 	private readonly statusText: HTMLElement;
@@ -73,9 +74,12 @@ export class ThisComputerSection extends Disposable {
 	private readonly devTunnelAvailable: boolean;
 	private readonly shareLabel = localize('thisComputer.shareWithOtherDevices', "Share with other devices");
 	private readonly policyText = localize('thisComputer.policyDisabled', "GitHub Environments is disabled by your organization. Contact your administrator.");
+	private readonly requireSSOPolicyText = localize('thisComputer.requireSSOUnsatisfied', "GitHub Environments requires an account in an organization approved by your administrator.");
 	private methods: readonly RemoteConnectionsMethod[] = [];
 	private shownMethod: RemoteConnectionsMethod = 'off';
 	private itemsKey: string | undefined;
+	/** Whether the section is shown, as environment details can replace it. */
+	private visible = false;
 	/** The failure shown last, so a failure is announced only when it first shows. */
 	private seenFailure: IRemoteConnectionsFailure | undefined;
 
@@ -126,7 +130,7 @@ export class ThisComputerSection extends Disposable {
 		// A disabled option cannot be focused, so the policy reason and its next step stay outside the options.
 		this.policy = dom.append(this.domNode, dom.$('p.remotes-this-computer-policy', { id: generateUuid() }));
 		dom.append(this.policy, renderIcon(Codicon.briefcase)).setAttribute('aria-hidden', 'true');
-		dom.append(this.policy, dom.$('span', undefined, `${this.policyText} `));
+		this.policyMessage = dom.append(this.policy, dom.$('span', undefined, `${this.policyText} `));
 		this._register(instantiationService.createInstance(Link, this.policy, {
 			label: localize('thisComputer.viewSetting', "View Setting"),
 			href: '#',
@@ -166,6 +170,16 @@ export class ThisComputerSection extends Disposable {
 		this.update();
 	}
 
+	/** Sets whether the section is shown, as environment details can replace it. */
+	setVisible(visible: boolean): void {
+		if (visible !== this.visible) {
+			this.visible = visible;
+			if (visible) {
+				this.sharing.logOfferDevTunnelExperimentTrigger();
+			}
+		}
+	}
+
 	getAccessibilityContent(): string {
 		const name = this.sharing.name;
 		return [
@@ -175,7 +189,7 @@ export class ThisComputerSection extends Disposable {
 			...this.methods.map(method => method === this.shownMethod
 				? localize('thisComputer.selectedOption', "{0} (selected)", getOptionLabel(method))
 				: getOptionLabel(method)),
-			...(this.policy.hidden ? [] : [this.policyText]),
+			...(this.policy.hidden ? [] : [this.getPolicyText()]),
 			...(this.statusText.textContent ? [this.statusText.textContent] : []),
 			...(this.failure.hidden ? [] : [this.failureTitle.textContent ?? '', this.failureDetail.textContent ?? '']),
 		].join('\n');
@@ -189,6 +203,10 @@ export class ThisComputerSection extends Disposable {
 	}
 
 	private update(): void {
+		if (this.visible) {
+			// Logged in every experiment arm as the section shows, before the arms render it differently.
+			this.sharing.logOfferDevTunnelExperimentTrigger();
+		}
 		const state = this.sharing.getState();
 		const active = this.sharing.activeMethod;
 		// Shows the method chosen last, so the options do not snap back while choices are being applied.
@@ -199,11 +217,12 @@ export class ThisComputerSection extends Disposable {
 		if (availability !== 'unavailable' || shown === 'githubEnvironment') {
 			methods.push('githubEnvironment');
 		}
-		if (this.devTunnelAvailable || shown === 'devTunnel') {
+		if (this.devTunnelAvailable && this.sharing.offersDevTunnel() || shown === 'devTunnel') {
 			methods.push('devTunnel');
 		}
 		const itemsKey = `${methods.join(',')}:${availability}`;
-		const hadFocus = itemsKey !== this.itemsKey && this.radio.optionElements.some(element => dom.isActiveElement(element));
+		// Recreated options keep focus on the same option, e.g. when Dev Tunnel is no longer offered.
+		const focused = itemsKey !== this.itemsKey ? this.methods.find((_method, index) => dom.isActiveElement(this.radio.optionElements[index])) : undefined;
 		if (itemsKey !== this.itemsKey) {
 			this.itemsKey = itemsKey;
 			this.methods = methods;
@@ -218,8 +237,8 @@ export class ThisComputerSection extends Disposable {
 			}
 		}
 		this.radio.setActiveItem(methods.indexOf(shown));
-		if (hadFocus) {
-			this.radio.focusActiveItem();
+		if (focused) {
+			this.focusMethod(focused, availability);
 		}
 
 		const name = this.sharing.name;
@@ -250,6 +269,9 @@ export class ThisComputerSection extends Disposable {
 				: name
 					? localize('thisComputer.sharingDevTunnel', "Sharing as {0}. On another device, sign in with the same account and choose {0}.", name)
 					: localize('thisComputer.sharingDevTunnelUnnamed', "Sharing this computer. On another device, sign in with the same account and choose this computer.");
+			if (this.sharing.sharesGitHubEnvironmentNextToDevTunnel) {
+				text = localize('thisComputer.sharingNextToDevTunnel', "{0} Also shared as a GitHub environment for GitHub Mobile.", text);
+			}
 		} else if (!failure && methods.length > 1) {
 			invitation = true;
 			text = localize('thisComputer.invitation', "Share this computer to use its agents and folders from your other devices.");
@@ -275,6 +297,8 @@ export class ThisComputerSection extends Disposable {
 		}
 		this.seenFailure = failure;
 
+		const currentPolicyText = this.getPolicyText();
+		this.policyMessage.textContent = `${currentPolicyText} `;
 		this.policy.hidden = availability !== 'policyDisabled';
 		const descriptions = [this.policy, this.failure].filter(element => !element.hidden).map(element => element.id);
 		if (descriptions.length) {
@@ -282,6 +306,20 @@ export class ThisComputerSection extends Disposable {
 		} else {
 			this.radio.domNode.removeAttribute('aria-describedby');
 		}
+	}
+
+	/** Focuses the option of a method, or the selected option if that method is no longer offered or is disabled. */
+	private focusMethod(method: RemoteConnectionsMethod, availability: GitHubEnvironmentsAvailability): void {
+		const index = this.methods.indexOf(method);
+		if (index !== -1 && !this.getItem(method, availability).disabled) {
+			this.radio.focusItem(index);
+		} else {
+			this.radio.focusActiveItem();
+		}
+	}
+
+	private getPolicyText(): string {
+		return this.sharing.gitHubEnvironmentsHostPolicy === 'requireSSOUnsatisfied' ? this.requireSSOPolicyText : this.policyText;
 	}
 
 	private getItem(method: RemoteConnectionsMethod, availability: GitHubEnvironmentsAvailability): IRadioOptionItem {
