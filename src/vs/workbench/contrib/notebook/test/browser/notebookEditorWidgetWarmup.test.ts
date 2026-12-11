@@ -712,6 +712,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 
 // TEMPORARY: proves the animation frame runner still works after the warmup suite. Drop before merge.
 suite('TEMP animation frames after notebook warmup', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
 	for (let i = 0; i < 20; i++) {
 		test(`animation frame runs after the warmup suite ${i}`, async () => {
 			const ran = await new Promise<boolean>(resolve => {
