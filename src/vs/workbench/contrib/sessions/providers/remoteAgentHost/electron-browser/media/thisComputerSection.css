@@ -63,7 +63,8 @@
 }
 
 /* Next to the label: the neutral Preview tag, the same recipe as the Customizations editor's inline badge. */
-.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-preview {
+.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-preview,
+.remotes-this-computer-switch-label > .remotes-this-computer-preview {
 	flex-shrink: 0;
 	padding: 0 var(--vscode-spacing-size40);
 	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
@@ -99,6 +100,31 @@
 	.remotes-this-computer .remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button::before {
 		display: none;
 	}
+}
+
+.remotes-this-computer-switch {
+	margin-top: var(--vscode-spacing-size120);
+}
+
+.remotes-this-computer-switch-heading,
+.remotes-this-computer-switch-label {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+}
+
+.remotes-this-computer-switch-heading {
+	gap: var(--vscode-spacing-size80);
+}
+
+.remotes-this-computer-switch-label {
+	gap: var(--vscode-spacing-size60);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.remotes-this-computer-switch-description {
+	margin: var(--vscode-spacing-size20) 0 0;
+	color: var(--vscode-descriptionForeground);
 }
 
 .remotes-this-computer-policy,
