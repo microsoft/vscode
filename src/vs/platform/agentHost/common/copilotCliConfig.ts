@@ -113,6 +113,8 @@ export const enum CopilotCliConfigKey {
 	IncludeCoAuthoredBy = 'includeCoAuthoredBy',
 	/** Ask in chat for the answers that `sudo -A`, `ssh`, and `git` prompts in agent shell commands need. Off by default. */
 	ShellAuthentication = 'shellAuthentication',
+	/** Background compaction threshold as a ratio or token count; unset uses the runtime default. */
+	BackgroundCompactionThreshold = 'backgroundCompactionThreshold',
 }
 
 export const CopilotCliVSCodeAssignmentContextKey = 'copilotCliVSCodeAssignmentContext';
@@ -223,6 +225,8 @@ export const AgentHostCopilotIncludeCoAuthoredBySettingId = 'chat.agentHost.copi
 
 export const AgentHostCopilotShellAuthenticationEnabledSettingId = 'chat.agentHost.copilot.shellAuthentication.enabled';
 
+export const CopilotSummarizeThresholdSettingId = 'github.copilot.chat.summarizeAgentConversationHistoryThreshold';
+
 export const copilotSdkLogLevelSettingValues = ['info', 'trace'] as const;
 export type CopilotSdkLogLevelSetting = typeof copilotSdkLogLevelSettingValues[number];
 
@@ -232,6 +236,31 @@ export const DEFAULT_COPILOT_SKILL_CHAR_BUDGET = 30_000;
 /** Floors valid skill character budgets and returns the default for invalid values. */
 export function normalizeSkillCharBudget(value: number | undefined): number {
 	return value !== undefined && Number.isFinite(value) && value >= 1 ? Math.floor(value) : DEFAULT_COPILOT_SKILL_CHAR_BUDGET;
+}
+
+/** Keeps a usable background compaction threshold, or `undefined` when unset or invalid. */
+export function normalizeBackgroundCompactionThreshold(value: unknown): number | undefined {
+	if (typeof value !== 'number' || !Number.isFinite(value)) {
+		return undefined;
+	}
+	return (value > 0 && value <= 1) || value >= 100 ? value : undefined;
+}
+
+/** Converts a kept threshold to an SDK ratio, or `undefined` when the window is unknown. */
+export function toBackgroundCompactionRatio(threshold: number | undefined, effectiveMaxTokens: number | undefined): number | undefined {
+	if (threshold === undefined) {
+		return undefined;
+	}
+	if (threshold <= 1) {
+		return threshold;
+	}
+
+	if (effectiveMaxTokens === undefined || !Number.isFinite(effectiveMaxTokens) || effectiveMaxTokens <= 0) {
+		return undefined;
+	}
+
+	const ratio = threshold / effectiveMaxTokens;
+	return Number.isFinite(ratio) && ratio > 0 ? Math.min(1, ratio) : undefined;
 }
 
 /** Per-model capability override; the agent-host equivalent of the extension's `IModelCapabilityOverride`. */
@@ -630,6 +659,11 @@ export const copilotCliConfigSchema = createSchema({
 		title: localize('agentHost.config.shellAuthentication.title', "Shell Authentication Prompts"),
 		description: localize('agentHost.config.shellAuthentication.description', "When enabled, Copilot SDK sessions ask in chat for the passwords, passphrases, and confirmations that `sudo -A`, `ssh`, and `git` request, and send the answer only to that program. Applied when a session starts or resumes."),
 		default: false,
+	}),
+	[CopilotCliConfigKey.BackgroundCompactionThreshold]: schemaProperty<number>({
+		type: 'number',
+		title: localize('agentHost.config.backgroundCompactionThreshold.title', "Background Compaction Threshold"),
+		description: localize('agentHost.config.backgroundCompactionThreshold.description', "Ratio (0,1] or token count (100+) at which background compaction starts. Unset uses the runtime default. Applied when a session starts or resumes."),
 	}),
 });
 

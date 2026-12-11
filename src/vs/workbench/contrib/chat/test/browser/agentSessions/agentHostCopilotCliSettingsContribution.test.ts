@@ -14,7 +14,7 @@ import { IAgentHostEnablementService } from '../../../../../../platform/agentHos
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostDefaultUrlAllowRulesConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, TERMINAL_AUTO_APPROVE_SETTING_ID, TERMINAL_IGNORE_DEFAULT_AUTO_APPROVE_RULES_SETTING_ID, URL_AUTO_APPROVE_SETTING_ID } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
-import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotLocalMemoryEnabledSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotModelCapabilityOverridesSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, AgentHostCopilotSdkLogLevelSettingId, AgentHostOpus48PromptEnabledSettingId, CopilotSearchSubagentEnabledSettingId, CopilotSearchSubagentGrepNudgeSettingId, CopilotSearchSubagentModelSettingId, CopilotExploreAgentEnabledSettingId, AgentHostShellToolInitScriptEnabledSettingId, CopilotAdaptivePromptCacheVariantSettingId, CopilotCompactionAtRunEndEnabledSettingId, CopilotContextManagementVariantSettingId, CopilotHydraFusionHistoryScoringEnabledSettingId, CopilotSecurityReviewSecretDetectionEnabledSettingId, CopilotCodeReviewAgentEnabledSettingId, CopilotClaudeAdvisorEnabledSettingId, CopilotCliConfigKey, CopilotLocalIndexEnabledSettingId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
+import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotLocalMemoryEnabledSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotModelCapabilityOverridesSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, AgentHostCopilotSdkLogLevelSettingId, AgentHostOpus48PromptEnabledSettingId, CopilotSearchSubagentEnabledSettingId, CopilotSearchSubagentGrepNudgeSettingId, CopilotSearchSubagentModelSettingId, CopilotExploreAgentEnabledSettingId, AgentHostShellToolInitScriptEnabledSettingId, CopilotAdaptivePromptCacheVariantSettingId, CopilotCompactionAtRunEndEnabledSettingId, CopilotContextManagementVariantSettingId, CopilotHydraFusionHistoryScoringEnabledSettingId, CopilotSecurityReviewSecretDetectionEnabledSettingId, CopilotCodeReviewAgentEnabledSettingId, CopilotClaudeAdvisorEnabledSettingId, CopilotCliConfigKey, CopilotLocalIndexEnabledSettingId, CopilotSummarizeThresholdSettingId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import type { ClientAnnotationsAction, INotification, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import type { ConfigPropertySchema, RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
@@ -137,6 +137,7 @@ const fullSchema: Record<string, ConfigPropertySchema> = {
 	[CopilotCliConfigKey.AutoModeTierOverride]: { type: 'string', title: 'Auto Optimize for Override' },
 	[CopilotCliConfigKey.ModelCapabilityOverrides]: { type: 'object', title: 'Model Capability Overrides' },
 	[CopilotCliConfigKey.EnableShellInitScript]: { type: 'boolean', title: 'Shell Init Script' },
+	[CopilotCliConfigKey.BackgroundCompactionThreshold]: { type: 'number', title: 'Background Compaction Threshold' },
 };
 
 /** Two microtask hops: one for the await on computeValue, one for the dispatch. */
@@ -459,6 +460,7 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 			[AgentHostCopilotMemoryModeSettingId]: 'user-prompt',
 			'github.copilot.chat.autoModeTierOverride': 'intelligence',
 			[AgentHostShellToolInitScriptEnabledSettingId]: true,
+			[CopilotSummarizeThresholdSettingId]: 0.3,
 		});
 		agentHostService.setRootState(makeRootStateWithSchema(fullSchema));
 		await flush();
@@ -494,6 +496,7 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 			[CopilotCliConfigKey.AutoModeTierOverride]: 'intelligence',
 			[CopilotCliConfigKey.ModelCapabilityOverrides]: capabilityOverrides,
 			[CopilotCliConfigKey.EnableShellInitScript]: true,
+			[CopilotCliConfigKey.BackgroundCompactionThreshold]: 0.3,
 		});
 	});
 
@@ -667,6 +670,57 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 			{ [CopilotCliConfigKey.LocalIndexEnabled]: true },
 			{ [CopilotCliConfigKey.LocalIndexEnabled]: false },
 			{ [CopilotCliConfigKey.LocalIndexEnabled]: true },
+		]);
+	});
+
+	test('forwards the compaction threshold ratio and absolute token counts', async () => {
+		const { agentHostService, configurationService } = setup(disposables, {});
+		agentHostService.setRootState(makeRootStateWithSchema({
+			[CopilotCliConfigKey.BackgroundCompactionThreshold]: fullSchema[CopilotCliConfigKey.BackgroundCompactionThreshold],
+		}));
+		await flush();
+
+		for (const value of [0.3, 60_000, 0.5]) {
+			await configurationService.setUserConfiguration(CopilotSummarizeThresholdSettingId, value);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectedKeys: new Set([CopilotSummarizeThresholdSettingId]),
+				change: { keys: [CopilotSummarizeThresholdSettingId], overrides: [] },
+				affectsConfiguration: key => key === CopilotSummarizeThresholdSettingId,
+			});
+			await flush();
+		}
+
+		assert.deepStrictEqual(agentHostService.dispatchedActions.map(a => (a.action as IRootConfigChangedAction).config), [
+			{ [CopilotCliConfigKey.BackgroundCompactionThreshold]: 0.3 },
+			{ [CopilotCliConfigKey.BackgroundCompactionThreshold]: 60_000 },
+			{ [CopilotCliConfigKey.BackgroundCompactionThreshold]: 0.5 },
+		]);
+	});
+
+	test('forwards 0 when the compaction threshold setting is cleared or invalid', async () => {
+		const { agentHostService, configurationService } = setup(disposables, {});
+		agentHostService.setRootState(makeRootStateWithSchema({
+			[CopilotCliConfigKey.BackgroundCompactionThreshold]: fullSchema[CopilotCliConfigKey.BackgroundCompactionThreshold],
+		}));
+		await flush();
+
+		for (const value of [undefined, 0, 1.5, '0.8']) {
+			await configurationService.setUserConfiguration(CopilotSummarizeThresholdSettingId, value as unknown as number);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectedKeys: new Set([CopilotSummarizeThresholdSettingId]),
+				change: { keys: [CopilotSummarizeThresholdSettingId], overrides: [] },
+				affectsConfiguration: key => key === CopilotSummarizeThresholdSettingId,
+			});
+			await flush();
+		}
+
+		assert.deepStrictEqual(agentHostService.dispatchedActions.map(a => (a.action as IRootConfigChangedAction).config), [
+			{ [CopilotCliConfigKey.BackgroundCompactionThreshold]: 0 },
+			{ [CopilotCliConfigKey.BackgroundCompactionThreshold]: 0 },
+			{ [CopilotCliConfigKey.BackgroundCompactionThreshold]: 0 },
+			{ [CopilotCliConfigKey.BackgroundCompactionThreshold]: 0 },
 		]);
 	});
 
