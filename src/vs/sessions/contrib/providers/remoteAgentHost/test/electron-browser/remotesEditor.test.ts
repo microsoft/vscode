@@ -892,7 +892,7 @@ suite('RemotesEditor', () => {
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
 			const options = () => [...container.querySelectorAll<HTMLElement>(describeMethods ? '.remotes-this-computer-options > .monaco-button' : '.remotes-segmented-this-computer .monaco-custom-radio > .monaco-button')];
-			const segmentedMethods: Record<string, string> = { 'Off': 'off', 'GitHub Environments (Preview)': 'githubEnvironment', 'Dev Tunnels': 'devTunnel' };
+			const segmentedMethods: Record<string, string> = { 'Off': 'off', 'GitHub Environments': 'githubEnvironment', 'Dev Tunnels': 'devTunnel' };
 			const method = (button: HTMLElement | undefined) => button && (button.dataset.sharingMethod ?? segmentedMethods[button.textContent ?? '']);
 			const read = () => ({
 				options: options().map(method).join(', '),
