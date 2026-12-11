@@ -18,9 +18,17 @@ Use plain language that explains the task or next action. Keep labels meaningful
 
 Prefer concrete verbs and familiar words. Name the outcome rather than the implementation. Keep a label short enough to scan, but do not replace useful meaning with an unexplained icon or abbreviation.
 
-Use the same term for the same action throughout a workflow. Distinguish an action from its result, and make errors say what happened and how the user can recover.
+Use the same term for the same action throughout a workflow. Distinguish an action from its result.
 
 Follow the [coding guidelines](../../../instructions/coding-guidelines.instructions.md): command labels, buttons, and menu items use title-style capitalization. Surfaces that have explicitly adopted the modern UI direction use sentence case instead ("Start new session"). The two conventions are not yet reconciled.
+
+## Write actionable error messages
+
+Say what failed or what is at risk in terms of the user's task. Give the cause when it's known and helps the user act. Make the next step clear in the message or action label.
+
+Use action labels that name what the user can do. For example, pair "The export can't be saved to this read-only folder." with "Choose Another Folder".
+
+See [Help users recover](../patterns/status.design.md#help-users-recover) for guidance on choosing and placing recovery actions.
 
 ## Localize visible text
 
@@ -40,6 +48,6 @@ Keep the information needed to understand an action visible. A tooltip may add c
 - Equivalent actions use consistent terms and capitalization.
 - Every user-visible string is localizable and remains meaningful when translated.
 - Labels remain understandable in constrained layouts and assistive technology.
-- Errors and unavailable states provide a truthful reason and useful next step.
+- Error, warning, and unavailable-state messages explain the impact and make the next step clear when one is available.
 
 Review the complete interaction and its accessible names, not only the isolated string.

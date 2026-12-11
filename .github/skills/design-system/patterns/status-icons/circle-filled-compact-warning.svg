@@ -1,0 +1,7 @@
+<!-- Copyright (c) Microsoft Corporation. All rights reserved. -->
+<!-- Derived from VS Code Codicon circle-filled-compact; licensed under CC BY 4.0: https://creativecommons.org/licenses/by/4.0/ -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16" viewBox="0 0 32 16" role="img" aria-labelledby="title">
+<title id="title">circle-filled-compact icon in light and dark theme colors</title>
+<svg x="0" y="0" width="16" height="16" viewBox="0 0 12 12" color="#855F00" fill="currentColor"><path xmlns="http://www.w3.org/2000/svg" d="M6 10C8.20914 10 10 8.20914 10 6C10 3.79086 8.20914 2 6 2C3.79086 2 2 3.79086 2 6C2 8.20914 3.79086 10 6 10Z" /></svg>
+<svg x="16" y="0" width="16" height="16" viewBox="0 0 12 12" color="#CCA700" fill="currentColor"><path xmlns="http://www.w3.org/2000/svg" d="M6 10C8.20914 10 10 8.20914 10 6C10 3.79086 8.20914 2 6 2C3.79086 2 2 3.79086 2 6C2 8.20914 3.79086 10 6 10Z" /></svg>
+</svg>

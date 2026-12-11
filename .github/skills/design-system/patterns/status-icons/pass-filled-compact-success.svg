@@ -1,0 +1,7 @@
+<!-- Copyright (c) Microsoft Corporation. All rights reserved. -->
+<!-- Derived from VS Code Codicon pass-filled-compact; licensed under CC BY 4.0: https://creativecommons.org/licenses/by/4.0/ -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16" viewBox="0 0 32 16" role="img" aria-labelledby="title">
+<title id="title">pass-filled-compact icon in light and dark theme colors</title>
+<svg x="0" y="0" width="16" height="16" viewBox="0 0 12 12" color="#2E7D32" fill="currentColor"><path xmlns="http://www.w3.org/2000/svg" d="M6 0C2.69 0 0 2.69 0 6C0 9.31 2.69 12 6 12C9.31 12 12 9.31 12 6C12 2.69 9.31 0 6 0ZM8.85 4.85L5.85 7.85C5.75 7.95 5.62 8 5.5 8C5.38 8 5.24 7.95 5.15 7.85L3.4 6.1C3.2 5.9 3.2 5.59 3.4 5.39C3.6 5.19 3.91 5.19 4.11 5.39L5.51 6.79L8.16 4.14C8.36 3.94 8.67 3.94 8.87 4.14C9.07 4.34 9.07 4.65 8.87 4.85H8.85Z" /></svg>
+<svg x="16" y="0" width="16" height="16" viewBox="0 0 12 12" color="#89D185" fill="currentColor"><path xmlns="http://www.w3.org/2000/svg" d="M6 0C2.69 0 0 2.69 0 6C0 9.31 2.69 12 6 12C9.31 12 12 9.31 12 6C12 2.69 9.31 0 6 0ZM8.85 4.85L5.85 7.85C5.75 7.95 5.62 8 5.5 8C5.38 8 5.24 7.95 5.15 7.85L3.4 6.1C3.2 5.9 3.2 5.59 3.4 5.39C3.6 5.19 3.91 5.19 4.11 5.39L5.51 6.79L8.16 4.14C8.36 3.94 8.67 3.94 8.87 4.14C9.07 4.34 9.07 4.65 8.87 4.85H8.85Z" /></svg>
+</svg>
