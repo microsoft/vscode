@@ -99,7 +99,8 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		const hostChanged = target?.onDidChange ?? Event.any(agentHostService.onAgentHostStart, Event.map(agentHostService.onAgentHostExit, () => undefined));
 		this.onDidChange = Event.any(
 			this._onDidChange.event,
-			this.agentHostCustomizationService.onDidChangeCustomizations,
+			// Runtime MCP status changes can arrive one at a time in a burst.
+			Event.debounce(this.agentHostCustomizationService.onDidChangeCustomizations, () => undefined, 100, false, false, undefined, this._store),
 			hostChanged,
 		);
 		this.onDidChangeMarketplaces = Event.any(
