@@ -8,6 +8,7 @@ import { Sequencer } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { getErrorMessage } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { OperatingSystem } from '../../../../base/common/platform.js';
 import { normalizePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -71,7 +72,7 @@ interface ICopilotSessionSandboxOptions {
 	readonly getAppliedPluginDirectories: () => readonly URI[];
 	/** The working directory the runtime grants when `addCurrentWorkingDirectory` is on. */
 	readonly getWorkingDirectory: () => URI | undefined;
-	/** Further working directories the SDK session was launched with; the runtime grants them read/write. */
+	/** Further working directories the SDK session was launched with; granted read/write unless restricted by policy. */
 	readonly getAdditionalWorkingDirectories: () => readonly URI[];
 	/** Authoritative launch roots; absent for workspace-less and virtual chats. */
 	readonly getWorkspaceWorkingDirectories: () => readonly URI[] | undefined;
@@ -482,13 +483,20 @@ export class CopilotSessionSandbox extends Disposable {
 		return blocked.length > 0;
 	}
 
+	/** Local additional working directories in the session's target platform syntax. */
+	private _additionalWorkingDirectoryPaths(): readonly string[] {
+		return this._options.getAdditionalWorkingDirectories()
+			.filter(uri => uri.scheme === Schemas.file)
+			.map(uri => toSandboxFileSystemPath(uri, this._options.platform));
+	}
+
 	/** Uses the session's platform rather than `URI.fsPath`, whose syntax follows the OS of the current process. */
 	private _attachedPathsFor(uris: readonly URI[]): ISandboxAttachedPaths {
 		const workingDirectory = this._options.getWorkingDirectory();
 		return {
 			paths: uris.map(uri => toSandboxFileSystemPath(uri, this._options.platform)),
 			...(workingDirectory ? { workingDirectory: toSandboxFileSystemPath(workingDirectory, this._options.platform) } : {}),
-			additionalWorkingDirectories: this._options.getAdditionalWorkingDirectories().map(uri => toSandboxFileSystemPath(uri, this._options.platform)),
+			additionalWorkingDirectories: this._additionalWorkingDirectoryPaths(),
 		};
 	}
 
@@ -580,7 +588,7 @@ export class CopilotSessionSandbox extends Disposable {
 			sessionDataDirectories: this._getSessionDataDirectories(),
 			shellInitDirectory: this._options.getShellInitDirectory(),
 		}), ...this._options.getAppliedPluginDirectories()].map(root => root.fsPath);
-		return buildSandboxConfigForSdk(this._options.platform, sandbox, readonlyPaths, policy, this._attachedPathsFor([...this._attachedPaths.values()]), this._extensionHome);
+		return buildSandboxConfigForSdk(this._options.platform, sandbox, readonlyPaths, policy, this._attachedPathsFor([...this._attachedPaths.values()]), this._extensionHome, this._additionalWorkingDirectoryPaths());
 	}
 
 	updateDiagnostics(config?: SandboxConfig): Promise<void> {

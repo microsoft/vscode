@@ -29,7 +29,7 @@ import { FusionReplayState } from './copilotFusionReplay.js';
 import { isInterAgentUserMessage, isSyntheticUserMessage } from './copilotFusionEventIdentity.js';
 import { appliedSteerMessage, AutomaticAnswers, isNextActionPredictionSteer, withoutAutomaticAnswerNote } from './copilotNextActionPrediction.js';
 import { CopilotFusionMessageChunks } from './copilotFusionMessageChunks.js';
-import { buildChatErrorInfoFromCopilotSdkFields } from './copilotSdkChatError.js';
+import { buildChatErrorInfoFromCopilotSdkFields, createStaticContextBlockedError, STATIC_CONTEXT_BLOCKED_WARNING_TYPE } from './copilotSdkChatError.js';
 import { buildMcpChannel, buildMcpTopLevelCustomizationId } from '../shared/mcpCustomizationController.js';
 import { decodeTextBlobAttachmentData, normalizeBase64AttachmentData, readSimpleAttachmentDisplayKindFromMimeType } from './copilotAttachmentUtils.js';
 import { IMPORTED_TOOL_CALLS_DB_KEY, IMPORTED_TURN_DURATIONS_DB_KEY, parseImportedToolCalls, parseImportedTurnDurations, withImportedToolCalls, withImportedTurnDurations } from './buildSessionEvents.js';
@@ -718,6 +718,11 @@ export async function mapSessionEvents(
 
 	/** Envelope timestamp of the event currently being processed. */
 	let currentEventTimestamp: string | undefined;
+	/**
+	 * Whether a root model call was blocked on its static context since the open turn's last root
+	 * answer text or task_complete summary, which are the only recoveries the live session accepts.
+	 */
+	let rootStaticContextBlocked = false;
 
 	/** Records the current event as belonging to `builder`, so it bounds that turn's duration. */
 	const touch = (builder: ITurnBuilder | undefined): void => {
@@ -726,10 +731,30 @@ export async function mapSessionEvents(
 		}
 	};
 
+	/**
+	 * Ends an unanswered root turn whose model call was blocked on its static context
+	 * with that error. The runtime can end such a turn without a `session.error`, and an
+	 * empty final message does not count as an answer.
+	 */
+	const failStaticContextBlockedTurn = (): void => {
+		const blocked = rootStaticContextBlocked;
+		rootStaticContextBlocked = false;
+		if (!blocked || !parentBuilder || parentTurnTerminated || parentTurnState === TurnState.Error) {
+			return;
+		}
+		rootAssistantTurnActive = false;
+		rootRequestActive = false;
+		parentTurnState = TurnState.Error;
+		parentTurnTerminated = true;
+		parentBuilder.responseParts.push(createErrorResponsePart(createStaticContextBlockedError(), true));
+		parentBuilder.waitingStartedAt = currentEventTimestamp;
+	};
+
 	const flushParent = (): void => {
 		if (!parentBuilder) {
 			return;
 		}
+		failStaticContextBlockedTurn();
 		turns.push(finalizeTurn(parentBuilder, parentTurnState, options?.logService));
 		parentBuilder = undefined;
 		parentTurnState = TurnState.Cancelled;
@@ -1024,6 +1049,10 @@ export async function mapSessionEvents(
 				if (!parentToolCallId && builder === parentBuilder && !parentTurnTerminated) {
 					parentTurnState = hasToolRequests ? TurnState.Cancelled : TurnState.Complete;
 				}
+				// Root answer text after a static-context block means the request recovered, as in the live session.
+				if (!parentToolCallId && builder === parentBuilder && content) {
+					rootStaticContextBlocked = false;
+				}
 				if (d.toolRequests?.length) {
 					if (!parentToolCallId && d.turnId && d.toolRequests.some(request => request.name === CopilotToolName.ImageGeneration)) {
 						builder.imageGenerationSdkTurnId = d.turnId;
@@ -1068,6 +1097,7 @@ export async function mapSessionEvents(
 					touch(builder);
 					break;
 				}
+				rootStaticContextBlocked = false;
 				if (parentBuilder && !parentTurnTerminated) {
 					rootAssistantTurnActive = false;
 					rootRequestActive = false;
@@ -1076,6 +1106,13 @@ export async function mapSessionEvents(
 					parentBuilder.responseParts.push(createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data), true));
 					parentBuilder.waitingStartedAt = currentEventTimestamp;
 					touch(parentBuilder);
+				}
+				break;
+			}
+			case 'session.warning': {
+				// A Keep Going run's block can arrive before its `assistant.turn_start` reopens the errored turn.
+				if (!e.agentId && e.data.warningType === STATIC_CONTEXT_BLOCKED_WARNING_TYPE && parentBuilder) {
+					rootStaticContextBlocked = true;
 				}
 				break;
 			}
@@ -1188,6 +1225,11 @@ export async function mapSessionEvents(
 			case 'session.idle':
 				if (!e.agentId) {
 					rootRequestActive = false;
+					// The blocked execution ends here, as it does live; a later retry reopens the errored turn.
+					if (rootStaticContextBlocked) {
+						failStaticContextBlockedTurn();
+						touch(parentBuilder);
+					}
 				}
 				break;
 			default:
@@ -1195,6 +1237,7 @@ export async function mapSessionEvents(
 		}
 	}
 
+	failStaticContextBlockedTurn();
 	if (options && !(options instanceof URI) && options.interruptedTurnError && parentBuilder && rootRequestActive && parentTurnState !== TurnState.Error) {
 		parentBuilder.responseParts.push(createErrorResponsePart(options.interruptedTurnError, true));
 		parentTurnState = TurnState.Error;
@@ -1274,6 +1317,9 @@ export async function mapSessionEvents(
 		const summary = getTaskCompleteMarkdown(parameters, toolOutput, review);
 		if (summary) {
 			builder.responseParts.push({ kind: ResponsePartKind.Markdown, id: generateUuid(), content: summary });
+			if (!subagentParentToolCallId && builder === parentBuilder) {
+				rootStaticContextBlocked = false;
+			}
 		}
 		if (!subagentParentToolCallId && review?.outcome !== 'continue' && builder === parentBuilder && !parentTurnTerminated) {
 			parentTurnState = TurnState.Complete;

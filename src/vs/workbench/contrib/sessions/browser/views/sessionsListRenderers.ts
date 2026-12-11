@@ -8,7 +8,7 @@ import '../media/sessionsList.css';
 import '../media/disclosure.css';
 import { ISessionSearchHint } from './sessionsListSearch.js';
 import { CANVASES_SECTION_ID, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, IsSessionPinnedContext, SessionItemStatusContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemIsArchivedContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionItemCanImportContext, SessionSectionTypeContext, SessionSectionHasGitHubRepositoryContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, ISessionSection, ISessionGroupItem, ISessionShowMore, ISessionPlaceholder, ISessionChatItem, SessionGroupConnectorPosition, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem } from './sessionsListCommon.js';
-import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, EXTERNAL_SESSIONS_SECTION_ID, getChatTitle, getSessionListChats, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, getSessionRowApproval, QUICK_CHATS_SECTION_ID, isQuickChatSession, ISessionNestedStatusConfig, NestedStatusCategory, getNestedStatusSummary, getNestedStatusLabel, getNestedStatusSummaryLabel, getNestedStatusCategoryName, getChatStatusCategory, getSessionOwnStatusCategory, getSessionsAggregateStatus, couldShowSessionHeaderStatus as couldShowNestedHeaderStatus } from './sessionsListHelpers.js';
+import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, EXTERNAL_SESSIONS_SECTION_ID, getChatTitle, getSessionListChats, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, getSessionRowApproval, QUICK_CHATS_SECTION_ID, isQuickChatSession, ISessionNestedStatusConfig, NestedStatusCategory, getNestedStatusSummary, getNestedStatusLabel, getNestedStatusCategoryName, getChatStatusCategory, getSessionOwnStatusCategory, getSessionsAggregateStatus, couldShowSessionHeaderStatus as couldShowNestedHeaderStatus } from './sessionsListHelpers.js';
 import { getSessionListItemId } from './sessionsListModel.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { $ } from '../../../../../base/browser/dom.js';
@@ -193,15 +193,37 @@ function getConfiguredSessionRowStatus(session: ISession, reader: IReader | unde
 }
 
 function isTitleOnlySession(session: ISession, reader: IReader | undefined, config: ISessionRowConfig): boolean {
-	return config.getComparisonAttemptLabel?.(session) !== undefined || (config.useCompactQuickChatRows && (session.isQuickChat?.read(reader) ?? false));
+	if (config.getComparisonAttemptLabel?.(session) !== undefined) {
+		// With nested status, outside Compact View, attempts show their status in a details row like other sessions.
+		return config.compact() || !config.nestedStatus?.enabled.read(reader);
+	}
+	return config.useCompactQuickChatRows && (session.isQuickChat?.read(reader) ?? false);
 }
 
-function getCompactParentStatus(session: ISession, reader: IReader, config: ISessionRowConfig): NestedStatusCategory | undefined {
+function isTitleOnlyComparisonAttempt(session: ISession, reader: IReader | undefined, config: ISessionRowConfig): boolean {
+	return config.getComparisonAttemptLabel?.(session) !== undefined && isTitleOnlySession(session, reader, config);
+}
+
+function getSessionRowRankedStatus(session: ISession, reader: IReader, config: ISessionRowConfig) {
 	const nested = config.nestedStatus;
-	if (!nested?.enabled.read(reader) || !config.compact() || config.getComparisonAttemptLabel?.(session) !== undefined || !nested.isCollapsed(session, reader)) {
+	if (!nested?.enabled.read(reader) || session.isArchived.read(reader) || session.mainChat.read(reader).status.read(reader) === SessionStatus.Untitled) {
 		return undefined;
 	}
-	return getSessionsAggregateStatus([session], reader, nested.failingCI.read(reader), false, nested.eligibleChats);
+	const ownCategory = getSessionOwnStatusCategory(session, reader, nested.mainChatFailingCI.read(reader));
+	const includeNested = nested.isCollapsed(session, reader)
+		&& (!isTitleOnlySession(session, reader, config) || (config.compact() && config.getComparisonAttemptLabel?.(session) === undefined));
+	const summary = includeNested
+		? getNestedStatusSummary(nested.eligibleChats(session, reader), reader, nested.isAcknowledged, nested.failingCIChatResources.read(reader))
+		: undefined;
+	const top = summary?.ranked[0];
+	if (top && top.category !== NestedStatusCategory.Idle && top.category <= ownCategory) {
+		return { category: top.category, count: (summary?.counts.get(top.category) ?? 0) + (ownCategory === top.category ? 1 : 0), includesNested: true };
+	}
+	return {
+		category: ownCategory,
+		count: 1,
+		includesNested: false,
+	};
 }
 
 function getSessionRowUpdatedAt(session: ISession, mainChat: IChat, reader: IReader, grouping: SessionsGrouping | undefined, showMetadataWhileActive = false): Date | undefined {
@@ -520,9 +542,9 @@ export class SessionsTreeDelegate implements IListVirtualDelegate<SessionListIte
 				return this._layoutOptions.titleOnlyQuickChatRowHeight;
 			}
 			height = SessionsTreeDelegate.ITEM_HEIGHT_PHONE;
-		} else if (isComparisonAttempt) {
+		} else if (isComparisonAttempt && isTitleOnlySession(session, reader, this._rowConfig)) {
 			height = SessionsTreeDelegate.ITEM_HEIGHT_COMPARISON_ATTEMPT;
-		} else if (this._rowConfig.useCompactQuickChatRows && isQuickChatSession(session)) {
+		} else if (this._rowConfig.useCompactQuickChatRows && isQuickChatSession(session) && !isComparisonAttempt) {
 			height = SessionsTreeDelegate.ITEM_HEIGHT_QUICK_CHAT;
 		} else if (isCompact) {
 			height = SessionsTreeDelegate.ITEM_HEIGHT_COMPACT;
@@ -787,13 +809,16 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		let agentMergeConfiguration: IObservable<ISessionAgentMergeConfiguration | undefined> | undefined;
 		const getCompletedStateIcon = (reader: IReader) => getChatCompletedStateIcon(element.session, element.chat, reader, () => agentMergeConfiguration ??= this.options.getAgentMergeConfiguration?.(element) ?? constObservable(undefined));
 		const nestedStatus = this.rowConfig.nestedStatus;
-		const inlineStatusVisible = derived(reader => element.chat.status.read(reader) !== SessionStatus.Completed
-			|| !element.chat.isRead.read(reader)
-			|| element.chat.isArchived.read(reader)
-			|| !!getCompletedStateIcon(reader)
-			|| (nestedStatus !== undefined
-				&& nestedStatus.enabled.read(reader)
-				&& getChatStatusCategory(element.chat, reader, nestedStatus.failingCIChatResources.read(reader)) === NestedStatusCategory.PullRequestAttention));
+		const inlineStatusVisible = derived(reader => {
+			const status = element.chat.status.read(reader);
+			return status === SessionStatus.InProgress || status === SessionStatus.NeedsInput || status === SessionStatus.Error
+				|| !element.chat.isRead.read(reader)
+				|| element.chat.isArchived.read(reader)
+				|| (status === SessionStatus.Completed && !!getCompletedStateIcon(reader))
+				|| (nestedStatus !== undefined
+					&& nestedStatus.enabled.read(reader)
+					&& getChatStatusCategory(element.chat, reader, nestedStatus.failingCIChatResources.read(reader)) === NestedStatusCategory.PullRequestAttention);
+		});
 		template.elementDisposables.add(autorun(reader => {
 			template.title.set(this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat) ?? getChatTitle(element.chat, reader), createMatches(node.filterData));
 			const status = element.chat.status.read(reader);
@@ -1959,21 +1984,29 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		// CSS spin animation.
 		let agentMergeConfiguration: IObservable<ISessionAgentMergeConfiguration | undefined> | undefined;
 		const usesInlineStatus = derived(reader => !!this.rowConfig.nestedStatus?.enabled.read(reader) && (
-			!isTitleOnlySession(element, reader, this.rowConfig) || (collapsible && this.rowConfig.compact() && comparisonAttemptLabel === undefined)
+			!isTitleOnlySession(element, reader, this.rowConfig) || (this.rowConfig.compact() && (collapsible || comparisonAttemptLabel !== undefined))
 		));
-		const compactParentStatus = derived(reader => getCompactParentStatus(element, reader, this.rowConfig));
-		const inlineStatusVisible = derived(reader => {
-			if (!usesInlineStatus.read(reader)) {
-				return false;
+		const rankedStatus = derived(reader => getSessionRowRankedStatus(element, reader, this.rowConfig));
+		// Failing PR checks promote the session's own status above Working and Unread.
+		const ownPullRequestAttention = derived(reader => {
+			const nested = this.rowConfig.nestedStatus;
+			return !!nested?.enabled.read(reader) && getSessionOwnStatusCategory(element, reader, nested.mainChatFailingCI.read(reader)) === NestedStatusCategory.PullRequestAttention;
+		});
+		// Nested status shows an indicator only when the row needs attention, never the read-indicator dot.
+		const statusNeedsAttention = derived(reader => {
+			const aggregate = this.rowConfig.compact() ? rankedStatus.read(reader)?.category : undefined;
+			if ((aggregate !== undefined && aggregate !== NestedStatusCategory.Idle) || ownPullRequestAttention.read(reader)) {
+				return true;
 			}
-			const aggregate = compactParentStatus.read(reader);
-			return (aggregate !== undefined && aggregate !== NestedStatusCategory.Idle)
-				|| element.mainChat.read(reader).status.read(reader) !== SessionStatus.Completed
+			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
+			const status = getConfiguredSessionRowStatus(element, reader, this.rowConfig, collapsed && comparisonAttemptLabel === undefined);
+			return status === SessionStatus.InProgress || status === SessionStatus.NeedsInput || status === SessionStatus.Error
 				|| !getSessionRowIsRead(element, reader, this.rowConfig.deriveStatusFromMainChat)
 				|| element.isArchived.read(reader)
 				|| !!this.rowConfig.isDecidedNeedsYou?.(element, reader)
-				|| !!getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element));
+				|| (status === SessionStatus.Completed && !!getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element)));
 		});
+		const inlineStatusVisible = derived(reader => usesInlineStatus.read(reader) && statusNeedsAttention.read(reader));
 		template.elementDisposables.add(autorun(reader => {
 			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
 			const sessionStatus = getConfiguredSessionRowStatus(element, reader, this.rowConfig, collapsed && comparisonAttemptLabel === undefined);
@@ -1996,13 +2029,16 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.statusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
 			const inline = usesInlineStatus.read(reader);
 			template.container.classList.toggle('nested-status-inline', inline);
+			template.container.classList.toggle('nested-status-quiet', !inline && !!this.rowConfig.nestedStatus?.enabled.read(reader) && !statusNeedsAttention.read(reader));
 			template.inlineStatusContainer.classList.toggle('visible', inlineStatusVisible.read(reader));
 			if (inline) {
 				// The details row uses the 12px compact glyph; Compact's trailing edge keeps the 16px glyph.
 				template.inlineStatusIcon.setCompact(!this.rowConfig.compact());
-				const aggregate = compactParentStatus.read(reader);
+				const aggregate = this.rowConfig.compact() ? rankedStatus.read(reader)?.category : undefined;
 				if (aggregate !== undefined && aggregate !== NestedStatusCategory.Idle) {
 					renderNestedCategoryIcon(template.inlineStatusIcon, aggregate, element.resource);
+				} else if (ownPullRequestAttention.read(reader)) {
+					renderNestedCategoryIcon(template.inlineStatusIcon, NestedStatusCategory.PullRequestAttention, element.resource);
 				} else {
 					template.inlineStatusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
 				}
@@ -2018,8 +2054,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.container.classList.toggle('in-progress', sessionStatus === SessionStatus.InProgress);
 			template.container.classList.toggle('needs-input', sessionStatus === SessionStatus.NeedsInput);
 			template.container.classList.toggle('unread', !isRead && !isArchived);
-			template.container.classList.toggle('quick-chat', isQuickChat && this.rowConfig.useCompactQuickChatRows);
-			let showComparisonAttemptStatus = comparisonAttemptLabel !== undefined && (this.options.shouldShowComparisonAttemptStatus?.(element, reader) ?? true);
+			template.container.classList.toggle('quick-chat', isQuickChat && this.rowConfig.useCompactQuickChatRows && isTitleOnlySession(element, reader, this.rowConfig));
+			const titleOnlyAttempt = isTitleOnlyComparisonAttempt(element, reader, this.rowConfig);
+			template.container.classList.toggle('title-only', titleOnlyAttempt);
+			let showComparisonAttemptStatus = titleOnlyAttempt && !inline && (this.options.shouldShowComparisonAttemptStatus?.(element, reader) ?? true);
 			switch (sessionStatus) {
 				case SessionStatus.InProgress:
 					template.comparisonAttemptStatusLabel.textContent = '';
@@ -2082,10 +2120,8 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			if (eligible && mode !== ExternalSessionApplicationBadgeMode.Off) {
 				this.rowConfig.reportExternalApplicationBadgeShowFromExperimentTrigger?.();
 			}
-			// Rows without a details row (compact rows, compact quick-chat rows, comparison attempts) show the badge next to the title instead.
-			const hasDetailsRow = comparisonAttemptLabel === undefined
-				&& !((element.isQuickChat?.read(reader) ?? false) && this.rowConfig.useCompactQuickChatRows)
-				&& !this.rowConfig.compact();
+			// Rows without a details row show the badge next to the title instead.
+			const hasDetailsRow = !isTitleOnlySession(element, reader, this.rowConfig) && !this.rowConfig.compact();
 			const showInTitle = mode === ExternalSessionApplicationBadgeMode.Title
 				|| (mode === ExternalSessionApplicationBadgeMode.Details && !hasDetailsRow);
 			template.externalApplicationBadge.classList.toggle('visible', showInTitle);
@@ -2123,7 +2159,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			DOM.clearNode(template.compactHoverDescription);
 			DOM.clearNode(template.titleSearchHint);
 
-			const hasDetailsRow = comparisonAttemptLabel === undefined && !(isQuickChat && this.rowConfig.useCompactQuickChatRows) && !this.rowConfig.compact();
+			const hasDetailsRow = !isTitleOnlySession(element, reader, this.rowConfig) && !this.rowConfig.compact();
 			const workspaceBadgeLabel = getSessionRowLocationLabel(element, reader, this.rowConfig);
 			// When the session is InProgress or NeedsInput, hide workspace/diff details in this row
 			const hideDetails = !this.rowConfig.showMetadataWhileActive?.(element) && (sessionStatus === SessionStatus.InProgress || sessionStatus === SessionStatus.NeedsInput);
@@ -2135,18 +2171,14 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			// details row, also while the session is active, or next to the title when the row has no details row.
 			const nestedStatus = this.rowConfig.nestedStatus;
 			const nestedEnabled = !!nestedStatus?.enabled.read(reader) && !isTitleOnlySession(element, reader, this.rowConfig);
-			nestedStatus?.ackVersion.read(reader);
-			const summary = nestedEnabled && nestedStatus?.isCollapsed(element, reader) && !element.isArchived.read(reader)
-				? getNestedStatusSummary(nestedStatus.eligibleChats(element, reader), reader, nestedStatus.isAcknowledged, nestedStatus.failingCIChatResources.read(reader)).top
-				: undefined;
 			const searchHint = this.rowConfig.getSearchHint?.(element, hasDetailsRow && !hideDetails && badgeLabel ? [badgeLabel] : []);
 			template.titleSearchHint.classList.toggle('visible', !!searchHint && !hasDetailsRow);
 			if (searchHint && !hasDetailsRow) {
 				renderSearchHint(template.titleSearchHint, searchHint, reader.store);
 			}
 
-			// Compact quick chats have no details row.
-			if (comparisonAttemptLabel !== undefined || (isQuickChat && this.rowConfig.useCompactQuickChatRows)) {
+			// Title-only rows have no details row.
+			if (isTitleOnlySession(element, reader, this.rowConfig)) {
 				descriptionDisposable.clear();
 				timeDisposable.clear();
 				return;
@@ -2221,28 +2253,29 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			};
 
 			if (nestedEnabled && nestedStatus) {
-				// Units are ordered by urgency: the session's own status, its nested sessions' attention, and the time
-				// lead; then the workspace and the remaining details.
 				const row = template.detailsRow;
 				const ownCategory = getSessionOwnStatusCategory(element, reader, nestedStatus.mainChatFailingCI.read(reader));
-				const ownLabel = statusMessage ?? (ownCategory !== NestedStatusCategory.Idle ? getNestedStatusCategoryName(ownCategory) : undefined);
+				const attention = rankedStatus.read(reader);
+				const ownLabel = ownCategory === NestedStatusCategory.PullRequestAttention
+					? getNestedStatusCategoryName(ownCategory)
+					: statusMessage ?? (ownCategory !== NestedStatusCategory.Idle ? getNestedStatusCategoryName(ownCategory) : undefined);
 				descriptionDisposable.clear();
-				if (inlineStatusVisible.read(reader) || ownLabel !== undefined) {
+				if (attention?.includesNested) {
+					this.renderNestedSummaryButton(row, element, attention.category, attention.count, nestedStatus, reader.store);
+				} else if (inlineStatusVisible.read(reader) || ownLabel !== undefined) {
 					const ownStatus = appendSessionMetaItem(row, $('span.session-own-status'));
 					ownStatus.appendChild(template.inlineStatusContainer);
 					if (ownLabel !== undefined) {
 						renderStatusMessage(DOM.append(ownStatus, $('span.session-own-status-label')), ownLabel);
 					}
 				}
-				if (summary) {
-					this.renderNestedSummaryButton(row, element, summary.category, summary.count, nestedStatus, reader.store);
-				}
 				if (timeDate) {
 					renderTime(appendSessionMetaItem(row, $('span.session-time')), timeDate);
 				} else {
 					timeDisposable.clear();
 				}
-				if (!hideDetails && badgeLabel) {
+				// An attempt shares its comparison's workspace, which the comparison row already shows.
+				if (!hideDetails && badgeLabel && comparisonAttemptLabel === undefined) {
 					const workspaceEl = appendSessionMetaItem(row, $('span.session-workspace'));
 					appendSessionMetaIcon(workspaceEl, getWorkspaceIcon());
 					DOM.append(workspaceEl, $('span.session-badge', undefined, badgeLabel));
@@ -2328,7 +2361,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		const icon = store.add(this.instantiationService.createInstance(SessionStatusIcon, iconContainer));
 		icon.setCompact(true);
 		renderNestedCategoryIcon(icon, category);
-		DOM.append(button, $('span.session-nested-summary-label', undefined, getNestedStatusSummaryLabel(category, count)));
+		DOM.append(button, $('span.session-nested-summary-label', undefined, getNestedStatusLabel(category, count)));
 		for (const type of ['pointerdown', 'pointerup', 'click', 'dblclick'] as const) {
 			store.add(DOM.addDisposableListener(button, type, event => {
 				event.preventDefault();
@@ -4089,32 +4122,21 @@ export class SessionsAccessibilityProvider {
 			const nestedStatus = this.rowConfig.nestedStatus;
 			const nestedEnabled = !!nestedStatus?.enabled.read(reader);
 			const status = getConfiguredSessionRowStatus(element, reader, this.rowConfig, collapsed);
-			const ownCategory = nestedEnabled && !element.isArchived.read(reader) && status !== SessionStatus.Untitled
-				? getSessionOwnStatusCategory(element, reader, nestedStatus?.mainChatFailingCI.read(reader))
-				: undefined;
-			if (ownCategory !== undefined) {
-				if (ownCategory !== NestedStatusCategory.Idle) {
-					label = localize('sessionItemOwnStatusAria', "{0}, {1}", label, getNestedStatusCategoryName(ownCategory));
-				}
-			} else if (this.rowConfig.deriveStatusFromMainChat) {
+			const rankedStatus = getSessionRowRankedStatus(element, reader, this.rowConfig);
+			if (rankedStatus && rankedStatus.category !== NestedStatusCategory.Idle) {
+				const statusLabel = rankedStatus.includesNested
+					? getNestedStatusLabel(rankedStatus.category, rankedStatus.count)
+					: getNestedStatusCategoryName(rankedStatus.category);
+				label = localize('sessionItemOwnStatusAria', "{0}, {1}", label, statusLabel);
+			} else if (!rankedStatus && this.rowConfig.deriveStatusFromMainChat) {
 				label = localize('sessionItemStatusAria', "{0}, {1}", label, getSessionConversationStatusAriaLabel(status));
 			}
 			if (nestedEnabled && nestedStatus) {
-				nestedStatus.ackVersion.read(reader);
-				const summary = getNestedStatusSummary(nestedStatus.eligibleChats(element, reader), reader, nestedStatus.isAcknowledged, nestedStatus.failingCIChatResources.read(reader));
-				const showsSummary = !isTitleOnlySession(element, reader, this.rowConfig) && nestedStatus.isCollapsed(element, reader) && !element.isArchived.read(reader) && summary.top !== undefined;
-				if (showsSummary) {
-					label = localize('sessionItemNestedSummaryAria', "{0}, {1}", label, summary.unacknowledged.map(item => getNestedStatusSummaryLabel(item.category, item.count)).join(', '));
-				}
-				const aggregate = getCompactParentStatus(element, reader, this.rowConfig);
-				if (aggregate !== undefined && aggregate !== NestedStatusCategory.Idle && aggregate !== ownCategory
-					&& !(showsSummary && summary.unacknowledged.some(item => item.category === aggregate))) {
-					label = localize('sessionItemAggregateStatusAria', "{0}, including nested sessions: {1}", label, getNestedStatusCategoryName(aggregate));
-				}
-				if (summary.total) {
-					label = summary.total === 1
+				const total = nestedStatus.eligibleChats(element, reader).length;
+				if (total) {
+					label = total === 1
 						? localize('sessionItemOneNestedAria', "{0}, 1 nested session", label)
-						: localize('sessionItemNestedAria', "{0}, {1} nested sessions", label, summary.total);
+						: localize('sessionItemNestedAria', "{0}, {1} nested sessions", label, total);
 				}
 			}
 			// History rows show their status next to the time, so their label reads it too.

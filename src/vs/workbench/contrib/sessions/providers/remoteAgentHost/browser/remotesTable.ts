@@ -167,7 +167,7 @@ export function getServerUpdateLabel(remote: ICustomizationRemote): string | und
 export const remoteAgentRunBehaviorDescription = localize('remotes.runBehaviorDescription', "Choose how agents run on this remote computer. Keep it awake and online while they work.");
 
 export function getRemoteTypeLabel(kind: RemoteKind): string {
-	return kind === 'environment' ? localize('remotes.githubType', "GitHub Environment (Preview)")
+	return kind === 'environment' ? localize('remotes.githubType', "GitHub Environment")
 		: kind === 'tunnel' ? localize('remotes.tunnelType', "Dev Tunnel") : remoteKindLabels[kind];
 }
 
