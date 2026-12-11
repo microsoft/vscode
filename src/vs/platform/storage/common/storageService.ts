@@ -151,9 +151,20 @@ export class RemoteStorageService extends AbstractStorageService {
 		// window that wait to be written: those are written once there was no
 		// new change for a while, and a value that is written a second time
 		// with them would replace what another window has stored meanwhile.
+		// For the same reason, an earlier change of the key that still waits
+		// to be written is not written anymore.
+		const storage = this.getStorage(scope);
+		const replacedChange = storage?.takePending(key);
 		const channel = this.remoteService.getChannel('storage');
 		const update: ISerializableUpdateRequest = value === undefined ? { ...request, delete: [key] } : { ...request, insert: [[key, value]] };
-		await channel.call('updateItems', update);
+		try {
+			await channel.call('updateItems', update);
+		} catch (error) {
+			if (replacedChange) {
+				void storage?.restorePending(replacedChange);
+			}
+			throw error;
+		}
 
 		// The process that owns the storage collects changes for a while before
 		// it sends them to the windows. Asking for them now tells the other

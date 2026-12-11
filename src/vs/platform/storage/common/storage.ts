@@ -238,8 +238,8 @@ export interface IStorageService {
 	 * written, and the other windows are told about it right away. For a
 	 * storage that only this window uses, this is the same as `store`.
 	 *
-	 * Do not also use `store` or `remove` for the same key: a value that
-	 * still waits to be written is written later, and replaces this one.
+	 * An earlier change of the same key that still waits to be written
+	 * is not written anymore.
 	 *
 	 * @returns a `Promise` that can be awaited on when the value has
 	 * reached the underlying storage and the other windows that share

@@ -74,6 +74,15 @@ export interface IStorageChangeEvent {
 
 export type StorageValue = string | boolean | number | undefined | null | object;
 
+/**
+ * A change of a key that waits to be written to the database:
+ * the value to write, or `undefined` when the key is to be deleted.
+ */
+export interface IPendingStorageChange {
+	readonly key: string;
+	readonly value: string | undefined;
+}
+
 export interface IStorage extends IDisposable {
 
 	readonly onDidChangeStorage: Event<IStorageChangeEvent>;
@@ -100,6 +109,22 @@ export interface IStorage extends IDisposable {
 
 	flush(delay?: number): Promise<void>;
 	whenFlushed(): Promise<void>;
+
+	/**
+	 * Takes the change of the given key that waits to be written out of
+	 * the changes to write, for a caller that writes the key to the
+	 * database itself: written after that, the change would replace it.
+	 *
+	 * @returns the change, to pass to `restorePending` if the caller
+	 * could not write the key, or `undefined` if no change was waiting.
+	 */
+	takePending(key: string): IPendingStorageChange | undefined;
+
+	/**
+	 * Puts a change from `takePending` back to the changes to write,
+	 * unless the key has changed again meanwhile.
+	 */
+	restorePending(change: IPendingStorageChange): Promise<void>;
 
 	optimize(): Promise<void>;
 
@@ -360,8 +385,32 @@ export class Storage extends Disposable implements IStorage {
 		return this.pendingInserts.size > 0 || this.pendingDeletes.size > 0;
 	}
 
+	takePending(key: string): IPendingStorageChange | undefined {
+		const value = this.pendingInserts.get(key);
+		if (!this.pendingInserts.delete(key) && !this.pendingDeletes.delete(key)) {
+			return undefined;
+		}
+
+		return { key, value };
+	}
+
+	async restorePending(change: IPendingStorageChange): Promise<void> {
+		if (this.pendingInserts.has(change.key) || this.pendingDeletes.has(change.key)) {
+			return; // the key has changed again meanwhile
+		}
+
+		if (change.value === undefined) {
+			this.pendingDeletes.add(change.key);
+		} else {
+			this.pendingInserts.set(change.key, change.value);
+		}
+
+		return this.doFlush();
+	}
+
 	private async flushPending(): Promise<void> {
 		if (!this.hasPending) {
+			this.releaseWhenFlushed(); // what was to be flushed has been taken with `takePending`
 			return; // return early if nothing to do
 		}
 
@@ -374,13 +423,15 @@ export class Storage extends Disposable implements IStorage {
 
 		// Update in storage and release any
 		// waiters we have once done
-		return this.database.updateItems(updateRequest).finally(() => {
-			if (!this.hasPending) {
-				while (this.whenFlushedCallbacks.length) {
-					this.whenFlushedCallbacks.pop()?.();
-				}
+		return this.database.updateItems(updateRequest).finally(() => this.releaseWhenFlushed());
+	}
+
+	private releaseWhenFlushed(): void {
+		if (!this.hasPending) {
+			while (this.whenFlushedCallbacks.length) {
+				this.whenFlushedCallbacks.pop()?.();
 			}
-		});
+		}
 	}
 
 	async flush(delay?: number): Promise<void> {

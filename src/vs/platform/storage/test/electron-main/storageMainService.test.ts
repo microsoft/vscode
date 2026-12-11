@@ -462,6 +462,49 @@ suite('StorageMainService', function () {
 		});
 	}));
 
+	test('a change that waits to be written does not replace a value that is written through after it', () => runWithFakedTimers({}, async () => {
+		const storageMainService = createStorageService();
+		const storageChannel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
+		const channel: IChannel = {
+			call: (command, arg) => storageChannel.call(undefined, command, arg),
+			listen: (event, arg) => storageChannel.listen(undefined, event, arg)
+		};
+		const failingChannel: IChannel = { call: async () => { throw new Error('failed'); }, listen: () => Event.None };
+		let failWriteThrough = false;
+		const remoteService: IRemoteService = { _serviceBrand: undefined, getChannel: () => failWriteThrough ? failingChannel : channel, registerChannel: () => { } };
+		const environmentService = new NativeEnvironmentService(parseArgs(process.argv, OPTIONS), productService);
+		const defaultProfile: IUserDataProfile = { ...inMemoryProfile, isDefault: true };
+		const window = new RemoteStorageService(undefined, { defaultProfile, currentProfile: defaultProfile }, remoteService, environmentService);
+		await window.initialize();
+		const scope = StorageScope.APPLICATION;
+
+		// A value that waits to be written
+		window.store('stored', 'old', scope, StorageTarget.MACHINE);
+		await window.writeThrough('stored', 'new', scope, StorageTarget.MACHINE);
+
+		// A removal that waits to be written
+		await window.writeThrough('removed', 'old', scope, StorageTarget.MACHINE);
+		window.remove('removed', scope);
+		await window.writeThrough('removed', 'new', scope, StorageTarget.MACHINE);
+
+		// The value cannot be written through: what waited is written as if nothing had happened
+		window.store('failed', 'old', scope, StorageTarget.MACHINE);
+		failWriteThrough = true;
+		const error = await window.writeThrough('failed', 'new', scope, StorageTarget.MACHINE).then(() => undefined, error => error.message);
+		failWriteThrough = false;
+
+		await timeout(1000); // everything that waited is written by now
+		const keys = ['stored', 'removed', 'failed'];
+		const result = {
+			mainProcess: keys.map(key => storageMainService.applicationStorage.get(key)),
+			window: keys.map(key => window.get(key, scope)),
+			error
+		};
+		window.dispose(); // an open window flushes its storage periodically, which would never end with faked timers
+
+		deepStrictEqual(result, { mainProcess: ['new', 'new', 'old'], window: ['new', 'new', 'old'], error: 'failed' });
+	}));
+
 	test('storage closed onWillShutdown', async function () {
 		const lifecycleMainService = new TestLifecycleMainService();
 		const storageMainService = createStorageService(lifecycleMainService);
