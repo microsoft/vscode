@@ -123,10 +123,7 @@ export function validateCopilotModelResponse(request: IAgentModelResponseRequest
 	if (request.toolMode === ModelToolMode.Required) {
 		throw new AgentModelResponseInvalidError('The Copilot agent can\'t make the model call a tool, so it rejects toolMode required');
 	}
-	// The runtime has no output cap for Copilot models, and the host may only lower the client's.
-	if (request.maxOutputTokens !== undefined) {
-		throw new AgentModelResponseInvalidError('The Copilot agent can\'t cap a model\'s output, so it rejects maxOutputTokens');
-	}
+	// `maxOutputTokens` is a hint, and the runtime has no output cap for Copilot models, so it's ignored.
 	const unsupported = Object.keys(request.model.config ?? {}).find(key => key !== ThinkingLevelConfigKey && key !== CopilotReasoningEffortConfigKey);
 	if (unsupported !== undefined) {
 		throw new AgentModelResponseInvalidError(`The Copilot agent can't apply model.config.${unsupported} to a model response`);

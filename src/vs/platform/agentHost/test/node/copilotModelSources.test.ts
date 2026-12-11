@@ -637,7 +637,7 @@ suite('CopilotCompletionSessions', () => {
 				binaryToolResult: reject({ ...request, messages: binaryResult }),
 				// The runtime runs no turn without a user message (github/copilot-agent-runtime#36669).
 				noUserMessage: reject({ ...request, messages: request.messages.slice(0, 2) }),
-				// The runtime can't cap a Copilot model's output, and the host may only lower the client's cap.
+				// `maxOutputTokens` is a hint; the runtime can't cap a Copilot model's output, so it's ignored.
 				maxOutputTokens: reject({ ...request, maxOutputTokens: 32 }),
 				unsupportedConfig: reject({ ...request, model: { id: 'gpt-4o-mini', config: { contextSize: 128000 } } }),
 			}, {
@@ -646,7 +646,7 @@ suite('CopilotCompletionSessions', () => {
 				required: 'rejected',
 				binaryToolResult: 'rejected',
 				noUserMessage: 'rejected',
-				maxOutputTokens: 'rejected',
+				maxOutputTokens: 'accepted',
 				unsupportedConfig: 'rejected',
 			});
 		});
