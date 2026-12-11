@@ -120,6 +120,7 @@ function prepareDebPackage(arch: string) {
 
 		const postinst = gulp.src('resources/linux/debian/postinst.template', { base: '.' })
 			.pipe(replace('@@COPILOT_LINK_HELPER@@', () => copilotLinkHelper))
+			.pipe(replace('@@APT_SOURCE_HELPER@@', () => readFileSync(path.join(root, 'resources/linux/debian/apt-source.sh'), 'utf8')))
 			.pipe(replace('@@NAME@@', product.applicationName))
 			.pipe(replace('@@ARCHITECTURE@@', debArch))
 			.pipe(rename('DEBIAN/postinst'));
