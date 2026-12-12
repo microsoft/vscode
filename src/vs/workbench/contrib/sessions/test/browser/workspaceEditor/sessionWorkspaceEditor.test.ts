@@ -825,11 +825,7 @@ suite('SessionWorkspaceEditor', () => {
 		const empty = footer();
 		typeName('Draft');
 		const blue = container.querySelector<HTMLElement>('.appearance-swatch[aria-label="Blue"]')!;
-		blue.focus();
-		if (!mainWindow.document.hasFocus()) {
-			// An unfocused test window moves focus without the focus event that selects the swatch
-			blue.dispatchEvent(new FocusEvent('focus'));
-		}
+		blue.click();
 		const changed = footer();
 		button('Reset to Default').focus();
 		button('Reset to Default').click();

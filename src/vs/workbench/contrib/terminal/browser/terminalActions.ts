@@ -492,8 +492,15 @@ export function registerTerminalAppearanceActions(): IDisposable {
 		run: (c, accessor, args, args2) => {
 			const appearanceCustomization = accessor.get(ITerminalAppearanceCustomization);
 			if (appearanceCustomization.enabled) {
-				const instances = getSelectedViewInstances2(accessor, args2 ?? args) ?? getSelectedViewInstances(accessor) ?? (c.groupService.activeInstance ? [c.groupService.activeInstance] : []);
-				appearanceCustomization.show(instances);
+				const selection = getSelectedViewInstances2(accessor, args2 ?? args);
+				if (selection) {
+					appearanceCustomization.show(selection);
+				} else {
+					const instance = getResourceOrActiveInstance(c, args);
+					if (instance) {
+						appearanceCustomization.show([instance]);
+					}
+				}
 			}
 		}
 	}));

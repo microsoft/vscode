@@ -495,6 +495,7 @@ suite('AppearanceCustomization', () => {
 		host.style.setProperty('--vscode-focusBorder', 'rgb(0, 0, 255)');
 		host.style.setProperty('--vscode-strokeThickness', '1px');
 		mount();
+		expand('icon');
 		const paint = (element: HTMLElement) => {
 			const style = dom.getWindow(element).getComputedStyle(element);
 			return [style.outlineStyle, style.outlineWidth, style.outlineOffset, style.boxShadow, style.borderTopWidth];
@@ -505,7 +506,6 @@ suite('AppearanceCustomization', () => {
 			host.classList.add(theme);
 			swatches()[1].focus();
 			const preset = { focusVisible: swatches()[1].matches(':focus-visible'), boundary: paint(swatches()[1]) };
-			expand('icon');
 			const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 			input.focus();
 			press(input, 'ArrowDown', 40);

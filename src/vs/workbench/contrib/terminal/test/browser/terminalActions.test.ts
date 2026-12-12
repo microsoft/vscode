@@ -148,18 +148,18 @@ suite('terminalActions', () => {
 			});
 		});
 
-		test('aliases open the requested row for the clicked or selected terminals', async () => {
+		test('appearance commands target the active terminal, clicked tab, or explicit selection', async () => {
 			const instantiationService = store.add(new TestInstantiationService());
 			const active = createTerminal(Codicon.terminal);
 			const clicked = createTerminal(Codicon.tools, undefined, 2);
 			const calls: { instances: readonly ITerminalInstance[]; control?: string }[] = [];
 			instantiationService.stub(ITerminalService, {
 				activeInstance: active,
-				getInstanceFromResource: () => clicked,
+				getInstanceFromResource: resource => resource === clicked.resource ? clicked : undefined,
 				getInstanceFromId: id => id === 1 ? active : clicked,
 			});
 			instantiationService.stub(ITerminalConfigurationService, {});
-			instantiationService.stub(ITerminalGroupService, {});
+			instantiationService.stub(ITerminalGroupService, { activeInstance: clicked });
 			instantiationService.stub(ITerminalInstanceService, {});
 			instantiationService.stub(ITerminalEditorService, {});
 			instantiationService.stub(ITerminalEditingService, {});
@@ -178,10 +178,14 @@ suite('terminalActions', () => {
 			for (const id of [TerminalCommandId.ChangeIconActiveTab, TerminalCommandId.ChangeColorActiveTab]) {
 				await instantiationService.invokeFunction(CommandsRegistry.getCommand(id)!.handler, context[0], context);
 			}
-			await instantiationService.invokeFunction(CommandsRegistry.getCommand(TerminalCommandId.EditTab)!.handler, context[0], context);
+			const editTab = CommandsRegistry.getCommand(TerminalCommandId.EditTab)!.handler;
+			await instantiationService.invokeFunction(editTab);
+			await instantiationService.invokeFunction(editTab, clicked.resource);
+			await instantiationService.invokeFunction(editTab, context[0], context);
 			deepStrictEqual(calls, [
 				{ instances: [clicked], control: 'icon' }, { instances: [clicked], control: 'color' },
 				{ instances: [active, clicked], control: 'icon' }, { instances: [active, clicked], control: 'color' },
+				{ instances: [active], control: undefined }, { instances: [clicked], control: undefined },
 				{ instances: [active, clicked], control: undefined },
 			]);
 		});
