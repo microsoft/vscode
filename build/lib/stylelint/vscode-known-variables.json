@@ -1054,6 +1054,7 @@
 		"--session-indent-guides-below-indented",
 		"--session-indent-guides-below-width",
 		"--session-indent-guides-indented",
+		"--session-tree-indent-delta",
 		"--editor-font-size",
 		"--getting-started-focus-outline-radius",
 		"--background-dark",

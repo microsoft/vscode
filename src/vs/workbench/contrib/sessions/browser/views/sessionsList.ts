@@ -29,6 +29,7 @@ import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
+import { clamp } from '../../../../../base/common/numbers.js';
 import { disposableTimeout } from '../../../../../base/common/async.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, isDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, IObservable, IReader, ITransaction, autorun, derived, derivedOpts, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, runOnChange, transaction } from '../../../../../base/common/observable.js';
@@ -131,6 +132,10 @@ import { Radio } from '../../../../../base/browser/ui/radio/radio.js';
 const $ = DOM.$;
 
 const SESSION_SECTION_FOCUS_FROM_POINTER_CLASS = 'session-section-focus-from-pointer';
+
+const TREE_INDENT_SETTING = 'workbench.tree.indent';
+/** The default of `workbench.tree.indent`, at which the list's hierarchy steps keep their designed sizes. */
+const DEFAULT_TREE_INDENT = 8;
 
 /** The commands whose keybindings a group's context menu shows for its actions, see {@link NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID}. */
 const groupActionShortcuts: ReadonlyMap<string, string> = new Map([
@@ -1165,7 +1170,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			if (e.affectsConfiguration(SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING) || e.affectsConfiguration(SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING) || e.affectsConfiguration(SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING) || e.affectsConfiguration(SESSIONS_LIST_INBOX_TABS_SETTING) || e.affectsConfiguration(ChatSessionArchiveActionWordingSettingId)) {
 				this.update();
 			}
-			if (e.affectsConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING)) {
+			if (e.affectsConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING) || e.affectsConfiguration(TREE_INDENT_SETTING)) {
 				this.updateIndentItems();
 			}
 			if (e.affectsConfiguration(SESSIONS_LIST_CANVASES_SECTION_SETTING)) {
@@ -1768,6 +1773,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.focusedChatCanMoveUpContext = SessionChatItemCanMoveUpContext.bindTo(listContextKeyService);
 		this.focusedChatCanMoveDownContext = SessionChatItemCanMoveDownContext.bindTo(listContextKeyService);
 		this.tree.updateOptions({ indent: 0, defaultIndent: 0, expandOnDoubleClick: false });
+		// Row CSS owns the hierarchy indent, including `workbench.tree.indent`. Keep the tree from also padding twisties away from their titles.
+		treeDisposables.add(this.tree.onDidUpdateOptions(options => {
+			if (options.indent !== 0) {
+				this.tree.updateOptions({ indent: 0 });
+			}
+		}));
 		this.stickyShowMoreContainer = DOM.append(this.listContainer, $('.sessions-list-sticky-show-more'));
 		this.stickyShowMoreContainer.hidden = true;
 		this.stickyShowMoreButton = this._register(new Button(this.stickyShowMoreContainer, getButtonStyles({
@@ -3470,6 +3481,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	private updateIndentItems(): void {
 		this.listContainer.classList.toggle('indent-items', this.configurationService.getValue<boolean>(SESSIONS_LIST_INDENT_ITEMS_SETTING) === true);
+		// Each hierarchy step grows or shrinks with `workbench.tree.indent`, as tree levels do, relative to its default.
+		const treeIndent = this.configurationService.getValue<unknown>(TREE_INDENT_SETTING);
+		const delta = typeof treeIndent === 'number' && Number.isFinite(treeIndent) ? clamp(treeIndent, 4, 40) - DEFAULT_TREE_INDENT : 0;
+		for (const container of [this.listContainer, this.options.navigationContainer]) {
+			container?.style.setProperty('--session-tree-indent-delta', `${delta}px`);
+		}
 	}
 
 	focus(): void {
