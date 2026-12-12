@@ -30,6 +30,8 @@ export interface IResolvedMultiDiffSource {
 	readonly resources: IValueWithChangeEvent<readonly MultiDiffEditorItem[]>;
 	readonly label?: IValueWithChangeEvent<string>;
 	readonly contextKeys?: Record<string, ContextKeyValue>;
+	/** Updates the resources of a source that does not track changes on its own. */
+	refresh?(): Promise<void>;
 }
 
 export class MultiDiffEditorItem {

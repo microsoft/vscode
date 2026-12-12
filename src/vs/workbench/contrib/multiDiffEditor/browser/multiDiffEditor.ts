@@ -170,6 +170,9 @@ export class MultiDiffEditor extends AbstractEditorWithViewState<IMultiDiffEdito
 		this._inputResourceOrder.value = fileListResourceOrder && input.showFileList
 			? autorun(reader => input.setResourceOrder(fileListResourceOrder.read(reader)))
 			: undefined;
+		if (options?.forceReload) {
+			await input.reload();
+		}
 		const viewModel = await input.getViewModel();
 		if (token.isCancellationRequested) {
 			return; // another input was set meanwhile
