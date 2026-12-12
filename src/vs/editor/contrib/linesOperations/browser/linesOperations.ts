@@ -48,20 +48,27 @@ abstract class AbstractCopyLinesAction extends EditorAction {
 		selections.sort((a, b) => Range.compareRangesUsingStarts(a.selection, b.selection));
 
 		// Remove selections that would result in copying the same line
+		// A selection that ends at column 1 of a line doesn't copy that line (see CopyLinesCommand)
+		const lastCopiedLine = (s: Selection) => s.startLineNumber < s.endLineNumber && s.endColumn === 1 ? s.endLineNumber - 1 : s.endLineNumber;
 		let prev = selections[0];
 		for (let i = 1; i < selections.length; i++) {
 			const curr = selections[i];
-			if (prev.selection.endLineNumber === curr.selection.startLineNumber) {
-				// these two selections would copy the same line
-				if (prev.index < curr.index) {
+			if (lastCopiedLine(prev.selection) === curr.selection.startLineNumber) {
+				// these two selections would copy the same line, so ignore the one that copies only that line
+				// if both copy more lines, keep both rather than lose lines
+				const prevCopiesOnlySharedLine = prev.selection.startLineNumber === curr.selection.startLineNumber;
+				const currCopiesOnlySharedLine = lastCopiedLine(curr.selection) === curr.selection.startLineNumber;
+				if (currCopiesOnlySharedLine && (!prevCopiesOnlySharedLine || prev.index < curr.index)) {
 					// prev wins
 					curr.ignore = true;
-				} else {
+					continue;
+				}
+				if (prevCopiesOnlySharedLine) {
 					// curr wins
 					prev.ignore = true;
-					prev = curr;
 				}
 			}
+			prev = curr;
 		}
 
 		const commands: ICommand[] = [];
@@ -75,7 +82,7 @@ abstract class AbstractCopyLinesAction extends EditorAction {
 	}
 }
 
-class CopyLinesUpAction extends AbstractCopyLinesAction {
+export class CopyLinesUpAction extends AbstractCopyLinesAction {
 	constructor() {
 		super(false, {
 			id: 'editor.action.copyLinesUpAction',
@@ -98,7 +105,7 @@ class CopyLinesUpAction extends AbstractCopyLinesAction {
 	}
 }
 
-class CopyLinesDownAction extends AbstractCopyLinesAction {
+export class CopyLinesDownAction extends AbstractCopyLinesAction {
 	constructor() {
 		super(true, {
 			id: 'editor.action.copyLinesDownAction',
