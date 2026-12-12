@@ -38,6 +38,15 @@ function isBinaryTextFileOperationError(error: unknown): error is TextFileOperat
 		&& error.textFileOperationResult === TextFileOperationResult.FILE_IS_BINARY;
 }
 
+/**
+ * The resolved {@link IResolvedMultiDiffSource} of an input with its values as observables.
+ */
+interface IResolvedSource {
+	readonly source: IResolvedMultiDiffSource | undefined;
+	readonly resources: IObservable<readonly MultiDiffEditorItem[]>;
+	readonly label: IObservable<string> | undefined;
+}
+
 export class MultiDiffEditorInput extends EditorInput implements ILanguageSupport {
 	public static fromResourceMultiDiffEditorInput(input: IResourceMultiDiffEditorInput, instantiationService: IInstantiationService): MultiDiffEditorInput {
 		if (!input.multiDiffSource && !input.resources) {
@@ -107,37 +116,8 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 	) {
 		super();
 		this._name = '';
-		this._viewModel = new LazyStatefulPromise(async () => {
-			const store = new DisposableStore();
-			try {
-				const model = store.add(await this._createModel());
-				if (this._store.isDisposed) {
-					throw new CancellationError();
-				}
-
-				const vm = store.add(this._instantiationService.createInstance(MultiDiffEditorViewModel, model));
-				await raceTimeout(vm.waitForDiffOr1s(), 1000);
-				if (this._store.isDisposed) {
-					throw new CancellationError();
-				}
-
-				this._register(store);
-				return vm;
-			} catch (error) {
-				store.dispose();
-				throw error;
-			}
-		});
-		this._resolvedSource = new ObservableLazyPromise(async () => {
-			const source: IResolvedMultiDiffSource | undefined = this.initialResources
-				? { resources: ValueWithChangeEvent.const(this.initialResources) }
-				: await this._multiDiffSourceResolverService.resolve(this.multiDiffSource);
-			return {
-				source,
-				resources: source ? observableFromValueWithChangeEvent(this, source.resources) : constObservable([]),
-				label: source?.label ? observableFromValueWithChangeEvent(this, source.label) : undefined,
-			};
-		});
+		this._viewModel = this._createViewModel();
+		this._resolvedSource = this._createResolvedSource();
 		this.resources = derived(this, reader => this._resolvedSource.cachedPromiseResult.read(reader)?.data?.resources.read(reader));
 		this.textFileServiceOnDidChange = new FastEventDispatcher<ITextFileEditorModel, URI>(
 			this._textFileService.files.onDidChangeDirty,
@@ -212,7 +192,31 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 		return this._viewModel.getPromise();
 	}
 
-	private readonly _viewModel;
+	private readonly _viewModel: LazyStatefulPromise<MultiDiffEditorViewModel>;
+
+	private _createViewModel(): LazyStatefulPromise<MultiDiffEditorViewModel> {
+		return new LazyStatefulPromise(async () => {
+			const store = new DisposableStore();
+			try {
+				const model = store.add(await this._createModel());
+				if (this._store.isDisposed) {
+					throw new CancellationError();
+				}
+
+				const vm = store.add(this._instantiationService.createInstance(MultiDiffEditorViewModel, model));
+				await raceTimeout(vm.waitForDiffOr1s(), 1000);
+				if (this._store.isDisposed) {
+					throw new CancellationError();
+				}
+
+				this._register(store);
+				return vm;
+			} catch (error) {
+				store.dispose();
+				throw error;
+			}
+		});
+	}
 
 	private readonly _resourceOrder = observableValue<((resources: readonly MultiDiffEditorItem[]) => readonly MultiDiffEditorItem[]) | undefined>(this, undefined);
 
@@ -341,7 +345,20 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 		return result;
 	}
 
-	private readonly _resolvedSource;
+	private readonly _resolvedSource: ObservableLazyPromise<IResolvedSource>;
+
+	private _createResolvedSource(): ObservableLazyPromise<IResolvedSource> {
+		return new ObservableLazyPromise(async () => {
+			const source: IResolvedMultiDiffSource | undefined = this.initialResources
+				? { resources: ValueWithChangeEvent.const(this.initialResources) }
+				: await this._multiDiffSourceResolverService.resolve(this.multiDiffSource);
+			return {
+				source,
+				resources: source ? observableFromValueWithChangeEvent(this, source.resources) : constObservable([]),
+				label: source?.label ? observableFromValueWithChangeEvent(this, source.label) : undefined,
+			};
+		});
+	}
 
 	override matches(otherInput: EditorInput | IUntypedEditorInput): boolean {
 		if (super.matches(otherInput)) {
