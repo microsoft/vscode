@@ -6651,6 +6651,27 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
+	for (const discard of ['deleteNewSession', 'clearSessionConfig'] as const) {
+		test(`drafts discarded by ${discard} release their Agent Merge observables`, () => {
+			const provider = createProvider(disposables, agentHost);
+			const sessionTypeId = provider.sessionTypes[0].id;
+			const discarded = provider.createNewSession(URI.parse('file:///home/user/discarded'), sessionTypeId);
+			const live = provider.createNewSession(URI.parse('file:///home/user/live'), sessionTypeId);
+			const discardedChat = discarded.mainChat.get().resource;
+			const discardedObservable = provider.getAgentMergeClientStateObservable(discarded.sessionId);
+			const discardedChatObservable = provider.getAgentMergeClientStateObservable(discarded.sessionId, discardedChat);
+			const liveObservable = provider.getAgentMergeClientStateObservable(live.sessionId);
+
+			provider[discard](discarded.sessionId);
+
+			assert.deepStrictEqual({
+				discarded: provider.getAgentMergeClientStateObservable(discarded.sessionId) === discardedObservable,
+				discardedChat: provider.getAgentMergeClientStateObservable(discarded.sessionId, discardedChat) === discardedChatObservable,
+				live: provider.getAgentMergeClientStateObservable(live.sessionId) === liveObservable,
+			}, { discarded: false, discardedChat: false, live: true });
+		});
+	}
+
 	test('a NewSession disposed before its state advertises a default chat never subscribes to it', async () => {
 		const provider = createProvider(disposables, agentHost);
 		const sessionTypeId = provider.sessionTypes[0].id;
