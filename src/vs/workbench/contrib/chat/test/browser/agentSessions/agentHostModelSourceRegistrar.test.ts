@@ -283,6 +283,9 @@ function createLanguageModelServices(models: IFakeLanguageModels, onDidChangeGro
 		override lookupLanguageModel(identifier: string): ILanguageModelChatMetadata | undefined {
 			return models.metadata.get(identifier);
 		}
+		override getLanguageModelIds(): string[] {
+			return [...models.metadata.keys()];
+		}
 		override async resolveLanguageModelsProviderGroupApiKey(vendor: string, group: string): Promise<string | undefined> {
 			await models.keyGate;
 			return models.keys.get(`${vendor}/${group}`);
@@ -887,6 +890,56 @@ suite('AgentHostModelSourceRegistrar', () => {
 			relayed: false,
 			turnedOff: false,
 			olderHost: [false, true],
+		});
+	});
+
+	test('tells why a remote host doesn\'t have each BYOK model it doesn\'t get or declined', async () => {
+		const languageModels = (): IFakeLanguageModels => ({
+			groups: [
+				{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }, { id: 'streamless', url: PUBLIC_URL, streaming: false }] },
+				{ name: 'Grok', vendor: 'xai', apiKey: 'sk-in-settings' },
+				// Signs in with a Microsoft account, whose token never goes to the remote host's own machine or network.
+				{ name: 'Foundry', vendor: 'azure', models: [{ id: 'gpt-4o', url: 'https://r.openai.azure.com' }, { id: 'proxy', url: 'http://localhost:4000/v1/chat/completions' }] },
+			],
+			metadata: new Map([
+				['customendpoint/Example/public', metadataOf('customendpoint', 'public')],
+				['customendpoint/Example/private', metadataOf('customendpoint', 'private')],
+				['customendpoint/Example/streamless', metadataOf('customendpoint', 'streamless')],
+				['xai/Grok/grok-4', metadataOf('xai', 'grok-4')],
+				['azure/Foundry/gpt-4o', metadataOf('azure', 'gpt-4o')],
+				['azure/Foundry/proxy', metadataOf('azure', 'proxy')],
+				// Only the window's bridge serves models of another provider.
+				['other/Other/model', metadataOf('other', 'model')],
+				// Neither Copilot's own models nor a host's copies are BYOK models of this window.
+				['copilot/gpt', metadataOf('copilot', 'gpt', { isBYOK: false })],
+				['other/Other/copy', metadataOf('other', 'copy', { targetChatSessionType: 'remote-host-copilot' })],
+			]),
+			resolvedVendors: new Set(['customendpoint', 'xai', 'azure', 'other', 'copilot']),
+			keys: new Map([['customendpoint/Example', 'key-1']]),
+		});
+		const microsoft = () => ({ accounts: ['work@example.test'], preference: 'work@example.test' });
+		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: languageModels(), microsoft: microsoft() });
+		const local = createRegistrar({ languageModels: languageModels(), microsoft: microsoft() });
+		const turnedOff = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: languageModels(), enabled: false });
+		await timeout(0);
+		const unavailable = ({ statusService }: ReturnType<typeof createRegistrar>) => Object.fromEntries(statusService.getUnavailableModels('host'));
+		const whileServing = unavailable(remote);
+		// The host declines the group, as a host that can't read its definition does.
+		remote.root.report({ kind: ModelSourceStatus.Error, error: { errorType: 'invalidDefinition', message: 'Declined' } });
+
+		// A remote host gets the model at a private endpoint of a group with a key.
+		const reasons = {
+			'customendpoint/Example/streamless': 'streaming',
+			'xai/Grok/grok-4': 'apiKeyNotInSecretStorage',
+			'azure/Foundry/proxy': 'privateEndpoint',
+			'other/Other/model': 'otherProvider',
+		};
+		assert.deepStrictEqual({ whileServing, declined: unavailable(remote), local: unavailable(local), turnedOff: unavailable(turnedOff) }, {
+			whileServing: reasons,
+			declined: { ...reasons, 'customendpoint/Example/public': 'hostDeclined', 'customendpoint/Example/private': 'hostDeclined' },
+			// This window serves the local host the models it doesn't have itself.
+			local: {},
+			turnedOff: {},
 		});
 	});
 
