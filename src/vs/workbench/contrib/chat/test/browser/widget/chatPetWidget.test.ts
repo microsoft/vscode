@@ -6,6 +6,7 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { IContextMenuDelegate } from '../../../../../../base/browser/contextmenu.js';
+import { EventType as TouchEventType, Gesture } from '../../../../../../base/browser/touch.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { timeout } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
@@ -2150,6 +2151,53 @@ suite('ChatPetWidget', () => {
 			initialLeft,
 			currentLeft: initialLeft - 24,
 		});
+	});
+
+	test('a touch hold opens the pet menu once without activating the pet; the next tap still works', async () => {
+		sinon.stub(Gesture, 'isTouchDevice').returns(true);
+		const { button, widget, getContextMenu } = createHostTransitionHarness(true, 'teleport', undefined, undefined, undefined, true);
+		await waitForPetAnimation(() => button.dataset.state === 'idle');
+		const clock = sinon.useFakeTimers({ toFake: ['Date'] });
+		const touch = { identifier: 1, target: button, pageX: 24, pageY: 24 };
+		const list = (items: typeof touch[]) => Object.assign(items, { item: (i: number) => items[i] });
+		const dispatchTouch = (type: 'touchstart' | 'touchend') => {
+			const down = type === 'touchstart';
+			button.dispatchEvent(new mainWindow.PointerEvent(down ? 'pointerdown' : 'pointerup', { pointerType: 'touch', pointerId: 1, button: 0, buttons: down ? 1 : 0, bubbles: true }));
+			button.dispatchEvent(Object.assign(new mainWindow.Event(type, { bubbles: true, cancelable: true }), {
+				targetTouches: list(down ? [touch] : []), changedTouches: list([touch]),
+			}));
+		};
+		const press = (duration: number) => {
+			dispatchTouch('touchstart');
+			clock.tick(duration);
+			dispatchTouch('touchend');
+		};
+		press(1000);
+		const menu = getContextMenu();
+		assert.ok(menu);
+		const offersAchievements = menu.getActions().some(action => action.id === 'chat.pet.achievements');
+		menu.onHide?.(true);
+		button.dispatchEvent(new mainWindow.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+		button.dispatchEvent(new mainWindow.MouseEvent('click', { bubbles: true, detail: 1 }));
+		const holdActivated = !!widget.jumpGame;
+		press(50);
+		assert.deepStrictEqual({
+			openedOnce: getContextMenu() === menu,
+			offersAchievements,
+			holdActivated,
+			nextTapActivated: !!widget.jumpGame,
+		}, { openedOnce: true, offersAchievements: true, holdActivated: false, nextTapActivated: true });
+	});
+
+	test('a touch drag does not also open the pet menu on release', () => {
+		const { button, getContextMenu } = createHostTransitionHarness(true);
+		sinon.stub(button, 'setPointerCapture').throws(new Error('Synthetic pointer events do not establish pointer capture'));
+		button.dispatchEvent(new mainWindow.PointerEvent('pointerdown', { pointerType: 'touch', pointerId: 1, button: 0, buttons: 1, bubbles: true }));
+		mainWindow.dispatchEvent(new mainWindow.PointerEvent('pointermove', { pointerType: 'touch', pointerId: 1, buttons: 1, clientX: 10 }));
+		const dragged = button.classList.contains('dragging');
+		mainWindow.dispatchEvent(new mainWindow.PointerEvent('pointerup', { pointerType: 'touch', pointerId: 1 }));
+		button.dispatchEvent(new mainWindow.Event(TouchEventType.Contextmenu, { cancelable: true }));
+		assert.deepStrictEqual({ dragged, menu: getContextMenu() }, { dragged: true, menu: undefined });
 	});
 
 	test('always offers Change Color without revealing the slash command', async () => {

@@ -9,6 +9,7 @@ import * as dom from '../../../../../base/browser/dom.js';
 import { GlobalPointerMoveMonitor } from '../../../../../base/browser/globalPointerMoveMonitor.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
+import { EventType as TouchEventType } from '../../../../../base/browser/touch.js';
 import { triggerConfettiAnimation } from '../../../../../base/browser/ui/animations/animations.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
@@ -1356,6 +1357,7 @@ export class ChatPetWidget extends Disposable {
 	private readonly _animationVisibility = new Map<Element, boolean>();
 	private readonly _onDidChangeAnimationVisibility = this._register(new Emitter<void>());
 	private readonly _dragMonitor = this._register(new GlobalPointerMoveMonitor());
+	private _touchPress: 'pending' | 'consumed' | undefined;
 	private readonly _idleExpired = observableValue(this, false);
 	private readonly _confirmationAttentionExpired = observableValue(this, false);
 	private readonly _transientState = observableValue<ChatPetState | undefined>(this, undefined);
@@ -1612,17 +1614,30 @@ export class ChatPetWidget extends Disposable {
 		};
 		this._register(dom.addDisposableListener(this._button.element, 'transitionend', onTransitionComplete));
 		this._register(dom.addDisposableListener(this._button.element, 'transitioncancel', onTransitionComplete));
-		this._register(dom.addDisposableListener(this._button.element, dom.EventType.POINTER_DOWN, event => this._startDrag(event)));
+		this._register(dom.addDisposableListener(this._button.element, dom.EventType.POINTER_DOWN, event => {
+			this._touchPress = event.pointerType === 'touch' ? 'pending' : undefined;
+			this._startDrag(event);
+		}));
 		this._register(dom.addDisposableListener(this._button.element, dom.EventType.KEY_DOWN, event => this._onKeyDown(event)));
-		this._register(dom.addDisposableListener(this._button.element, dom.EventType.CONTEXT_MENU, event => {
+		const onContextMenu = (event: MouseEvent) => {
 			if (!this._enabled) {
 				return;
 			}
+			dom.EventHelper.stop(event, true);
+			// A browser contextmenu and the Button's hold gesture can describe the same press.
+			if (this._touchPress === 'consumed') {
+				return;
+			}
+			if (this._touchPress === 'pending' || event.type === TouchEventType.Contextmenu) {
+				this._touchPress = 'consumed';
+				this._dragMonitor.stopMonitoring(false);
+			}
 			this._stopJumpGame('restore');
 			this._dismissBounceResult();
-			dom.EventHelper.stop(event, true);
 			this._showContextMenu(event);
-		}));
+		};
+		this._register(dom.addDisposableListener(this._button.element, dom.EventType.CONTEXT_MENU, onContextMenu));
+		this._register(dom.addDisposableListener(this._button.element, TouchEventType.Contextmenu, onContextMenu));
 		this._register(autorun(reader => {
 			const currentHost = this._host.read(reader);
 			reader.store.add(currentHost.inputChanged(() => {
@@ -1635,6 +1650,9 @@ export class ChatPetWidget extends Disposable {
 
 		this._register(this._button.onDidClick(e => {
 			dom.EventHelper.stop(e, true);
+			if (this._touchPress === 'consumed' && (e.type === TouchEventType.Tap || (dom.isMouseEvent(e) && e.detail > 0))) {
+				return;
+			}
 			if (this._isDragging.get() || this._jumpGameActive.get()) {
 				return;
 			}
@@ -2378,6 +2396,9 @@ export class ChatPetWidget extends Disposable {
 
 			if (!didDrag) {
 				didDrag = true;
+				if (event.pointerType === 'touch') {
+					this._touchPress = 'consumed';
+				}
 				this._button.element.classList.remove('entering');
 				this._endSurfaceJump();
 				this._button.element.classList.add('dragging');
@@ -2867,6 +2888,7 @@ export class ChatPetWidget extends Disposable {
 			return;
 		}
 		if (!this._isDragging.get()) {
+			this._touchPress = undefined;
 			this._dragMonitor.stopMonitoring(false);
 		}
 		const hasPointerInteraction = this._isDragging.get() || this._dragMonitor.isMonitoring();
