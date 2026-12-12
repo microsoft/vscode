@@ -11,7 +11,7 @@ import { IIdentityProvider, IListRenderer, IListVirtualDelegate, NotSelectableGr
 import { ITreeRenderer } from '../../../../base/browser/ui/tree/tree.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { IterativePagedModel } from '../../../../base/common/paging.js';
-import { testWithNativeKeys } from '../../../../base/test/browser/nativeKeyboard.js';
+import { nativeTabVisits, testWithNativeKeys } from '../../../../base/test/browser/nativeKeyboard.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IListService, WorkbenchList, WorkbenchObjectTree, WorkbenchPagedList } from '../../../../platform/list/browser/listService.js';
@@ -41,6 +41,41 @@ suite('List commands', () => {
 		return { instantiationService, listService, runCommand };
 	}
 
+	testWithNativeKeys('appending rows after Tab preserves selection navigation', async pressKey => {
+		const { instantiationService, listService, runCommand } = createServices();
+		const panel = document.body.appendChild($('div'));
+		store.add(toDisposable(() => panel.remove()));
+		const linkRenderer = { ...renderer, renderTemplate: (container: HTMLElement) => container.appendChild($('a', { href: '#' }, 'Code')) };
+		const list: WorkbenchList<number> = listService.lastFocusedList = store.add(instantiationService.createInstance(WorkbenchList<number>, 'test', panel, delegate, [linkRenderer], { selectionNavigation: true }));
+		list.layout(100, 300);
+		list.splice(0, 0, [0, 1, 2]);
+		list.setFocus([0]);
+		list.setSelection([0]);
+		const opened: number[] = [];
+		store.add(list.onDidOpen(e => opened.push(e.element!)));
+		store.add(addDisposableListener(panel, 'keydown', event => {
+			if (event.key === 'ArrowDown') {
+				runCommand('list.focusDown');
+			}
+		}));
+		const links = panel.querySelectorAll('a');
+		const visitsLinks = await nativeTabVisits(pressKey, $('a', { href: '#' }, 'Code'));
+		links[0].focus();
+		if (visitsLinks) {
+			await pressKey('Tab');
+		} else {
+			links[1].focus();
+		}
+		assert.strictEqual(document.activeElement, links[1]);
+		list.splice(3, 0, [3]);
+		assert.deepStrictEqual(list.getFocus(), [1]);
+		assert.deepStrictEqual(list.getSelection(), [0]);
+		assert.deepStrictEqual(opened, []);
+		await pressKey('ArrowDown');
+		assert.deepStrictEqual(list.getSelection(), [2]);
+		assert.deepStrictEqual(opened, [2]);
+	});
+
 	testWithNativeKeys('Down can focus the next page placeholder without reading an unresolved item', async pressKey => {
 		const { instantiationService, listService, runCommand } = createServices();
 		const panel = document.body.appendChild($('div'));
@@ -48,24 +83,29 @@ suite('List commands', () => {
 		const pagedRenderer = { ...renderer, renderPlaceholder: () => { } };
 		const list = listService.lastFocusedList = store.add(instantiationService.createInstance(WorkbenchPagedList<number>, 'test', panel, delegate, [pagedRenderer], { selectionNavigation: true }));
 		list.layout(80, 300);
-		const model = new IterativePagedModel({ firstPage: { items: [0], hasMore: true }, getNextPage: () => new Promise<never>(() => { }) });
+		const model = new IterativePagedModel({ firstPage: { items: [0, 1], hasMore: true }, getNextPage: () => new Promise<never>(() => { }) });
 		const get = spy(model, 'get');
 		list.model = model;
 		store.add(addDisposableListener(panel, 'keydown', event => {
 			if (event.key === 'ArrowDown') {
 				runCommand('list.focusDown');
+			} else if (event.key === 'Home') {
+				runCommand('list.focusFirst');
 			}
 		}));
 
-		for (const selection of [[], [0]]) {
-			list.setFocus([0]);
+		for (const selection of [[], [1]]) {
+			list.setFocus([1]);
 			list.setSelection(selection);
 			list.domFocus();
 			await pressKey('ArrowDown');
-			assert.deepStrictEqual(list.getFocus(), [1]);
+			assert.deepStrictEqual(list.getFocus(), [2]);
 			assert.deepStrictEqual(list.getSelection(), selection);
+			await pressKey('Home');
+			assert.deepStrictEqual(list.getFocus(), [0]);
+			assert.deepStrictEqual(list.getSelection(), selection.length ? [0] : []);
 		}
-		assert.strictEqual(get.calledWith(1), false);
+		assert.strictEqual(get.calledWith(2), false);
 	});
 
 	test('Shift+Arrow starts a new tree selection when the focus moved away from the selection', () => {

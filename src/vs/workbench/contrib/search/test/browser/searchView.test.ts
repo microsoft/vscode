@@ -5,12 +5,58 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
+import { $ } from '../../../../../base/browser/dom.js';
+import { ObjectTree } from '../../../../../base/browser/ui/tree/objectTree.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { nativeTabVisits, testWithNativeKeys } from '../../../../../base/test/browser/nativeKeyboard.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ISearchComplete, ISearchProgressItem, ITextQuery, SemanticSearchBehavior } from '../../../../services/search/common/search.js';
 import { SearchView } from '../../browser/searchView.js';
+
+suite('Search View - match focus', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	testWithNativeKeys('Tab between selected match actions preserves the editor', async pressKey => {
+		const panel = document.body.appendChild($('div'));
+		store.add(toDisposable(() => panel.remove()));
+		const matches = [0, 1, 2].map(index => ({ id: () => `MATCH_${index}` }));
+		const tree = store.add(new ObjectTree<typeof matches[number]>('test', panel,
+			{ getHeight: () => 20, getTemplateId: () => 'match' },
+			[{
+				templateId: 'match',
+				renderTemplate: container => container.appendChild($('a', { role: 'button', tabindex: 0 }, 'Remove')),
+				renderElement: () => { },
+				disposeTemplate: () => { }
+			}]));
+		tree.layout(100, 300);
+		tree.setChildren(null, matches.map(element => ({ element })));
+		tree.setSelection(matches);
+		tree.setFocus([matches[0]]);
+		const onFocus = sinon.spy();
+		const view = Object.assign(Object.create(SearchView.prototype), { tree, onFocus, _register: store.add.bind(store) });
+		view.registerMatchFocusListener();
+
+		const actions = panel.querySelectorAll<HTMLElement>('a[role=button]');
+		const visitsActions = await nativeTabVisits(pressKey, $('a', { role: 'button', tabindex: 0 }, 'Remove'));
+		actions[0].focus();
+		if (visitsActions) {
+			await pressKey('Tab');
+		} else {
+			actions[1].focus();
+		}
+		assert.strictEqual(document.activeElement, actions[1]);
+		assert.deepStrictEqual(tree.getFocus(), [matches[1]]);
+		assert.deepStrictEqual(tree.getSelection(), matches);
+		actions[0].focus();
+		await timeout(100);
+		assert.strictEqual(onFocus.callCount, 0);
+		tree.setFocus([matches[2]], new KeyboardEvent('keydown'));
+		assert.ok(onFocus.calledOnceWithExactly(matches[2], true));
+	});
+});
 
 suite('Search View - keyword suggestions', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();

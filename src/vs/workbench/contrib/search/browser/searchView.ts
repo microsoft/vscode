@@ -38,7 +38,7 @@ import { FileChangesEvent, FileChangeType, IFileService } from '../../../../plat
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
-import { getSelectionKeyboardEvent, WorkbenchCompressibleAsyncDataTree } from '../../../../platform/list/browser/listService.js';
+import { getSelectionKeyboardEvent, isListActionFocusChange, WorkbenchCompressibleAsyncDataTree } from '../../../../platform/list/browser/listService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IOpenerService, withSelection } from '../../../../platform/opener/common/opener.js';
 import { IProgress, IProgressService, IProgressStep } from '../../../../platform/progress/common/progress.js';
@@ -1076,13 +1076,7 @@ export class SearchView extends ViewPane {
 			}
 		}));
 
-		this._register(Event.debounce(this.tree.onDidChangeFocus, (last, event) => event, DEBOUNCE_DELAY, true)(() => {
-			const selection = this.tree.getSelection();
-			const focus = this.tree.getFocus()[0];
-			if (selection.length > 1 && isSearchTreeMatch(focus)) {
-				this.onFocus(focus, true);
-			}
-		}));
+		this.registerMatchFocusListener();
 
 		this._register(Event.any<any>(this.tree.onDidFocus, this.tree.onDidChangeFocus)(() => {
 			const focus = this.tree.getFocus()[0];
@@ -2296,6 +2290,19 @@ export class SearchView extends ViewPane {
 		// Untitled files will return a false positive for getContributedNotebookTypes.
 		// Since untitled files are already open, then untitled notebooks should return NotebookMatch results.
 		return isIMatchInNotebook(match) || (uri.scheme !== network.Schemas.untitled && this.notebookService.getContributedNotebookTypes(uri).length > 0);
+	}
+
+	private registerMatchFocusListener(): void {
+		this._register(Event.debounce(this.tree.onDidChangeFocus, (last, event) => event, DEBOUNCE_DELAY, true)(event => {
+			if (isListActionFocusChange(event.browserEvent)) {
+				return;
+			}
+			const selection = this.tree.getSelection();
+			const focus = this.tree.getFocus()[0];
+			if (selection.length > 1 && isSearchTreeMatch(focus)) {
+				this.onFocus(focus, true);
+			}
+		}));
 	}
 
 	private onFocus(lineMatch: ISearchTreeMatch, preserveFocus?: boolean, sideBySide?: boolean, pinned?: boolean): Promise<any> {

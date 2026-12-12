@@ -32,6 +32,8 @@ export interface IListRenderer<T, TTemplateData> {
 }
 
 export interface IListEvent<T> {
+	/** The list recomputed the indexes in response to a model splice. */
+	readonly isSplice?: boolean;
 	readonly elements: readonly T[];
 	readonly indexes: readonly number[];
 	readonly browserEvent?: UIEvent;

@@ -33,6 +33,7 @@ import { IMouseWheelEvent, StandardMouseEvent } from '../../mouseEvent.js';
 import { autorun, constObservable, IObservable } from '../../../common/observable.js';
 
 interface ITraitChangeEvent {
+	isSplice?: boolean;
 	indexes: number[];
 	browserEvent?: UIEvent;
 }
@@ -157,7 +158,7 @@ class Trait<T> implements ISpliceable<boolean>, IDisposable {
 		}
 
 		this.renderer.splice(start, deleteCount, elements.length);
-		this._set(sortedIndexes, sortedIndexes);
+		this._set(sortedIndexes, sortedIndexes, undefined, true);
 	}
 
 	renderIndex(index: number, container: HTMLElement): void {
@@ -178,7 +179,7 @@ class Trait<T> implements ISpliceable<boolean>, IDisposable {
 		return this._set(indexes, [...indexes].sort(numericSort), browserEvent);
 	}
 
-	private _set(indexes: number[], sortedIndexes: number[], browserEvent?: UIEvent): number[] {
+	private _set(indexes: number[], sortedIndexes: number[], browserEvent?: UIEvent, isSplice = false): number[] {
 		const result = this.indexes;
 		const sortedResult = this.sortedIndexes;
 
@@ -188,7 +189,7 @@ class Trait<T> implements ISpliceable<boolean>, IDisposable {
 		const toRender = disjunction(sortedResult, indexes);
 		this.renderer.renderIndexes(toRender);
 
-		this._onChange.fire({ indexes, browserEvent });
+		this._onChange.fire({ indexes, browserEvent, isSplice });
 		return result;
 	}
 
@@ -2123,8 +2124,8 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 		this.view.delegateScrollFromMouseWheelEvent(browserEvent);
 	}
 
-	private toListEvent({ indexes, browserEvent }: ITraitChangeEvent) {
-		return { indexes, elements: indexes.map(i => this.view.element(i)), browserEvent };
+	private toListEvent(event: ITraitChangeEvent) {
+		return { ...event, elements: event.indexes.map(i => this.view.element(i)) };
 	}
 
 	private _onFocusChange(): void {
