@@ -7,7 +7,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IFontTokenOptions } from '../../../../../platform/theme/common/themeService.js';
 import { EDITOR_FONT_DEFAULTS } from '../../../../common/config/fontInfo.js';
-import { FontStyle } from '../../../../common/encodedTokenAttributes.js';
+import { ColorId, FontStyle, MetadataConsts, TokenMetadata } from '../../../../common/encodedTokenAttributes.js';
 import { ColorMap, ExternalThemeTrieElement, ParsedTokenThemeRule, ThemeTrieElementRule, TokenTheme, classNameForFontTokenDecorations, generateTokensCSSForFontMap, parseTokenTheme, strcmp } from '../../../../common/languages/supports/tokenization.js';
 
 suite('Token font CSS', () => {
@@ -50,6 +50,15 @@ suite('Token font CSS', () => {
 			'{font-family: serif;}',
 			'{font-family: sans-serif;}',
 		]);
+	});
+});
+
+suite('Token background class names', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('only tokens with a background of their own get background classes', () => {
+		const classNames = [ColorId.None, ColorId.DefaultBackground, 3].map(background => TokenMetadata.getClassNameFromMetadata(background << MetadataConsts.BACKGROUND_OFFSET));
+		assert.deepStrictEqual(classNames, ['mtk0', 'mtk0', 'mtk0 mtkbg mtkbg3']);
 	});
 });
 

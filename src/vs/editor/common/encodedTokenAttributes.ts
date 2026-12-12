@@ -128,8 +128,9 @@ export class TokenMetadata {
 		let className = 'mtk' + foreground;
 
 		const fontStyle = this.getFontStyle(metadata);
-		if (background) {
-			className += ' mtkbg' + background;
+		// Skip the default background, because tokens without a background of their own carry it
+		if (background !== ColorId.None && background !== ColorId.DefaultBackground) {
+			className += ' mtkbg mtkbg' + background;
 		}
 		if (fontStyle & FontStyle.Italic) {
 			className += ' mtki';
