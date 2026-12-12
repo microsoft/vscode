@@ -15,6 +15,7 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
+import { EditorOption } from '../../../../../../editor/common/config/editorOptions.js';
 import { LineRange } from '../../../../../../editor/common/core/ranges/lineRange.js';
 import { DetailedLineRangeMapping } from '../../../../../../editor/common/diff/rangeMapping.js';
 import { createCodeEditorServices } from '../../../../../../editor/test/browser/testCodeEditor.js';
@@ -70,7 +71,7 @@ suite('ChatEditingCodeEditorIntegration', () => {
 		await menuRegistered;
 	});
 
-	function createIntegration(actionViewItems?: MenuEntryActionViewItem[]) {
+	function createIntegration(actionViewItems?: MenuEntryActionViewItem[], content?: { originalLines: string[]; changes: DetailedLineRangeMapping[] }) {
 		const container = mainWindow.document.createElement('div');
 		mainWindow.document.body.appendChild(container);
 		disposables.add(toDisposable(() => container.remove()));
@@ -125,7 +126,7 @@ suite('ChatEditingCodeEditorIntegration', () => {
 		instantiationService.stub(IMenuService, menuService);
 
 		const lines = Array.from({ length: 20 }, (_, i) => `line ${i}`);
-		const originalModel = disposables.add(createTextModel(lines.join('\n')));
+		const originalModel = disposables.add(createTextModel((content?.originalLines ?? lines).join('\n')));
 		const modifiedModel = disposables.add(createTextModel(lines.join('\n')));
 		const editor = disposables.add(instantiationService.createInstance(CodeEditorWidget, container, {
 			dimension: { width: 600, height: 400 },
@@ -133,7 +134,7 @@ suite('ChatEditingCodeEditorIntegration', () => {
 		}, { contributions: [] }));
 		editor.setModel(modifiedModel);
 
-		const changes = [3, 8, 13].map(line => new DetailedLineRangeMapping(new LineRange(line, line + 1), new LineRange(line, line + 1), undefined));
+		const changes = content?.changes ?? [3, 8, 13].map(line => new DetailedLineRangeMapping(new LineRange(line, line + 1), new LineRange(line, line + 1), undefined));
 		const diff: IDocumentDiff2 = {
 			originalModel,
 			modifiedModel,
@@ -479,6 +480,34 @@ suite('ChatEditingCodeEditorIntegration', () => {
 
 		assert.deepStrictEqual(result, { menus: 1, sameToolbar: true });
 	}));
+
+	test('extends the horizontal scroll width to the end of a long deleted line', () => {
+		const lines = Array.from({ length: 20 }, (_, i) => `line ${i}`);
+		const deletedLine = 'x'.repeat(500);
+		const { editor, integration, diffInfo, diff } = createIntegration(undefined, {
+			originalLines: [...lines.slice(0, 2), deletedLine, ...lines.slice(2)],
+			changes: [new DetailedLineRangeMapping(new LineRange(3, 4), new LineRange(3, 3), undefined)],
+		});
+		const deletedLineWidth = deletedLine.length * editor.getOption(EditorOption.fontInfo).typicalHalfwidthCharacterWidth;
+		const scrollToDeletedLineEnd = () => {
+			editor.render(true);
+			editor.setScrollLeft(deletedLineWidth);
+			return {
+				coversDeletedLine: editor.getScrollWidth() >= deletedLineWidth,
+				scrolledPastViewport: editor.getScrollLeft() > 0,
+			};
+		};
+
+		const withPreview = scrollToDeletedLineEnd();
+		diffInfo.set({ ...diff, changes: [], identical: true }, undefined);
+		const withoutPreview = scrollToDeletedLineEnd();
+		integration.dispose();
+
+		assert.deepStrictEqual({ withPreview, withoutPreview }, {
+			withPreview: { coversDeletedLine: true, scrolledPastViewport: true },
+			withoutPreview: { coversDeletedLine: false, scrolledPastViewport: false },
+		});
+	});
 
 	test('can dispose the integration while a toolbar action is running', () => runWithFakedTimers({}, async () => {
 		const actionViewItems: MenuEntryActionViewItem[] = [];
