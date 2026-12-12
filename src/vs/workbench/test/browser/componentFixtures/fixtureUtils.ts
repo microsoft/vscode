@@ -265,6 +265,10 @@ class NullStorageService implements IStorageService {
 		return Promise.resolve();
 	}
 
+	writeThrough(_key: string, _value: string | undefined, _scope: StorageScope, _target: StorageTarget): Promise<void> {
+		return Promise.resolve();
+	}
+
 	optimize(_scope: StorageScope): Promise<void> {
 		return Promise.resolve();
 	}

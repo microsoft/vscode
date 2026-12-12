@@ -178,6 +178,18 @@ export function createSuite<T extends IStorageService>(params: { setup: () => Pr
 		strictEqual(storageValueChangeEvent?.key, 'test.remove');
 	}
 
+	test('writeThrough stores and removes a value', async () => {
+		const read: Array<string | undefined> = [];
+		for (const scope of [StorageScope.WORKSPACE, StorageScope.PROFILE, StorageScope.APPLICATION]) {
+			await storageService.writeThrough('test.writeThrough', 'value', scope, StorageTarget.MACHINE);
+			read.push(storageService.get('test.writeThrough', scope));
+			await storageService.writeThrough('test.writeThrough', undefined, scope, StorageTarget.MACHINE);
+			read.push(storageService.get('test.writeThrough', scope));
+		}
+
+		deepStrictEqual(read, ['value', undefined, 'value', undefined, 'value', undefined]);
+	});
+
 	test('Keys (in-memory)', () => {
 		let storageTargetEvent: IStorageTargetChangeEvent | undefined = undefined;
 		storageService.onDidChangeTarget(e => storageTargetEvent = e, undefined, disposables);

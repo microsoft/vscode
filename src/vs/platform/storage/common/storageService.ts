@@ -10,8 +10,8 @@ import { joinPath } from '../../../base/common/resources.js';
 import { IStorage, Storage } from '../../../base/parts/storage/common/storage.js';
 import { IEnvironmentService } from '../../environment/common/environment.js';
 import { IRemoteService } from '../../ipc/common/services.js';
-import { AbstractStorageService, isProfileUsingDefaultStorage, StorageScope, WillSaveStateReason } from './storage.js';
-import { ApplicationStorageDatabaseClient, ApplicationSharedStorageDatabaseClient, ProfileStorageDatabaseClient, WorkspaceStorageDatabaseClient } from './storageIpc.js';
+import { AbstractStorageService, isProfileUsingDefaultStorage, StorageScope, StorageTarget, WillSaveStateReason } from './storage.js';
+import { ApplicationStorageDatabaseClient, ApplicationSharedStorageDatabaseClient, IBaseSerializableStorageRequest, ISerializableUpdateRequest, ProfileStorageDatabaseClient, WorkspaceStorageDatabaseClient } from './storageIpc.js';
 import { isUserDataProfile, IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
 import { IAnyWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 
@@ -136,6 +136,47 @@ export class RemoteStorageService extends AbstractStorageService {
 				return this.profileStorage;
 			default:
 				return this.workspaceStorage;
+		}
+	}
+
+	override async writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
+
+		// This window reads the value right away, as with any value it stores
+		this.store(key, value, scope, target);
+
+		const request = this.getStorageRequest(scope);
+		if (!request) {
+			return; // only this window uses the storage
+		}
+
+		// The value is sent on its own, and the process that owns the storage
+		// is asked to tell the windows right away. If that fails, the value is
+		// written with the other changes of this window, like any stored value.
+		const update: ISerializableUpdateRequest = { ...request, announce: true };
+		if (value === undefined) {
+			update.delete = [key];
+		} else {
+			update.insert = [[key, value]];
+		}
+		await this.remoteService.getChannel('storage').call('updateItems', update);
+
+		// Storing the value has also added it to the changes of this window that
+		// wait to be written. Those are written once there was no new change for
+		// a while, and the value would then replace what another window has
+		// stored meanwhile.
+		this.getStorage(scope)?.discardPending(key, value);
+	}
+
+	private getStorageRequest(scope: StorageScope): IBaseSerializableStorageRequest | undefined {
+		switch (scope) {
+			case StorageScope.APPLICATION_SHARED:
+				return { profile: undefined, workspace: undefined, applicationShared: true };
+			case StorageScope.APPLICATION:
+				return { profile: undefined, workspace: undefined };
+			case StorageScope.PROFILE:
+				return { profile: isProfileUsingDefaultStorage(this.profileStorageProfile) ? undefined : this.profileStorageProfile, workspace: undefined };
+			default:
+				return undefined;
 		}
 	}
 

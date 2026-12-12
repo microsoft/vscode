@@ -227,6 +227,24 @@ export interface IStorageService {
 	 * to the underlying storage have been flushed.
 	 */
 	flush(reason?: WillSaveStateReason): Promise<void>;
+
+	/**
+	 * Store a value under the given key like `store`, or remove the key
+	 * when the value is `undefined`, for callers that need other windows
+	 * to read the value as soon as it is stored.
+	 *
+	 * Where other windows share the storage, the value is written on its
+	 * own, ahead of the other changes of this window that wait to be
+	 * written, and the other windows are told about it right away. For a
+	 * storage that only this window uses, this is the same as `store`.
+	 *
+	 * @returns a `Promise` that can be awaited on when the value has
+	 * reached the underlying storage and the other windows that share
+	 * the storage have been told about it. If the value cannot be written
+	 * on its own, the promise rejects and the value is written with the
+	 * other changes of this window, like a value stored with `store`.
+	 */
+	writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void>;
 }
 
 export const enum StorageScope {
@@ -662,6 +680,10 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 				]);
 				break;
 		}
+	}
+
+	async writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
+		this.store(key, value, scope, target);
 	}
 
 	async log(): Promise<void> {
