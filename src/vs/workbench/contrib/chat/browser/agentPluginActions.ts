@@ -311,7 +311,7 @@ export function getAgentHostPluginEnablementActions(agentHostCustomizations: IAg
 				...scopeAction,
 				id: `agentPlugin.runtime.scope.${workspaceScope ? 'global' : 'workspace'}`,
 				scope: workspaceScope ? 'global' : 'workspace',
-				label: workspaceScope ? localize('runtimePluginScopeGlobal', "Use Global Enablement") : localize('runtimePluginScopeWorkspace', "Manage Enablement for This Workspace"),
+				label: workspaceScope ? localize('runtimePluginScopeGlobal', "Use Global Enablement") : localize('runtimePluginScopeWorkspace', "Use Workspace Enablement"),
 				tooltip: scopeAction.tooltip ?? (workspaceScope
 					? localize('runtimePluginScopeGlobalDescription', "Remove the workspace override and follow global enablement. This may change whether the plugin is enabled.")
 					: localize('runtimePluginScopeWorkspaceDescription', "Change enablement only for this workspace. The current activation is preserved.")),

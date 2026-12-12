@@ -496,11 +496,11 @@ suite('AgentPluginActions', () => {
 		}
 		assert.deepStrictEqual({ results, calls: calls.map(call => call.slice(2)) }, {
 			results: [
-				{ checked: true, scope: 'global', label: 'Manage Enablement for This Workspace', available: true },
-				{ checked: false, scope: 'global', label: 'Manage Enablement for This Workspace', available: true },
+				{ checked: true, scope: 'global', label: 'Use Workspace Enablement', available: true },
+				{ checked: false, scope: 'global', label: 'Use Workspace Enablement', available: true },
 				{ checked: true, scope: 'workspace', label: 'Use Global Enablement', available: true },
 				{ checked: false, scope: 'workspace', label: 'Use Global Enablement', available: true },
-				{ checked: true, scope: 'global', label: 'Manage Enablement for This Workspace', available: false },
+				{ checked: true, scope: 'global', label: 'Use Workspace Enablement', available: false },
 			],
 			calls: [
 				['repository', true], ['global', false],
