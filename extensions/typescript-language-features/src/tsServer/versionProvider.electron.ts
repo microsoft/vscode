@@ -116,6 +116,7 @@ export class DiskTypeScriptVersionProvider implements ITypeScriptVersionProvider
 		const workspacePath = RelativeWorkspacePathResolver.asAbsoluteWorkspacePath(tsdkPathSetting);
 		if (workspacePath !== undefined) {
 			const serverPath = path.join(workspacePath, 'tsserver.js');
+			// eslint-disable-next-line local/code-no-sync-fs -- loadVersionsFromSetting backs the synchronous version getters; same probe getTypeScriptVersion already makes on this path.
 			if (fs.existsSync(serverPath)) {
 				return [
 					new TypeScriptVersion(source,
