@@ -12,7 +12,7 @@ import { ResourceMap } from '../../../base/common/map.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
 import { ExtensionIdentifier, IExtensionDescription } from '../../../platform/extensions/common/extensions.js';
 import { ILogService } from '../../../platform/log/common/log.js';
-import { ExtHostNotebookKernelsShape, ICellExecuteUpdateDto, IMainContext, INotebookKernelDto2, MainContext, MainThreadNotebookKernelsShape, NotebookOutputDto, VariablesResult } from './extHost.protocol.js';
+import { ExtHostNotebookKernelsShape, ICellExecuteUpdateDto, IMainContext, INotebookKernelDto2, INotebookKernelSourceActionsDto, MainContext, MainThreadNotebookKernelsShape, NotebookOutputDto, VariablesResult } from './extHost.protocol.js';
 import { ApiCommand, ApiCommandArgument, ApiCommandResult, ExtHostCommands } from './extHostCommands.js';
 import { IExtHostInitDataService } from './extHostInitDataService.js';
 import { ExtHostNotebookController } from './extHostNotebook.js';
@@ -20,7 +20,6 @@ import { ExtHostCell, ExtHostNotebookDocument } from './extHostNotebookDocument.
 import * as extHostTypeConverters from './extHostTypeConverters.js';
 import { NotebookCellOutput, NotebookControllerAffinity2, NotebookVariablesRequestKind } from './extHostTypes.js';
 import { asWebviewUri } from '../../contrib/webview/common/webview.js';
-import { INotebookKernelSourceAction } from '../../contrib/notebook/common/notebookCommon.js';
 import { CellExecutionUpdateType } from '../../contrib/notebook/common/notebookExecutionService.js';
 import { checkProposedApiEnabled } from '../../services/extensions/common/extensions.js';
 import { SerializableObjectWithBuffers } from '../../services/extensions/common/proxyIdentifier.js';
@@ -51,6 +50,8 @@ export class ExtHostNotebookKernels implements ExtHostNotebookKernelsShape {
 
 	private _kernelSourceActionProviders = new Map<number, vscode.NotebookKernelSourceActionProvider>();
 	private _kernelSourceActionProviderHandlePool: number = 0;
+	private readonly _kernelSourceActionCommands = new Map<number, DisposableStore>();
+	private _kernelSourceActionCacheIdPool: number = 0;
 
 	private readonly _kernelData = new Map<number, IKernelData>();
 	private _handlePool: number = 0;
@@ -357,14 +358,31 @@ export class ExtHostNotebookKernels implements ExtHostNotebookKernelsShape {
 		};
 	}
 
-	async $provideKernelSourceActions(handle: number, token: CancellationToken): Promise<INotebookKernelSourceAction[]> {
+	async $provideKernelSourceActions(handle: number, token: CancellationToken): Promise<INotebookKernelSourceActionsDto> {
 		const provider = this._kernelSourceActionProviders.get(handle);
-		if (provider) {
-			const disposables = new DisposableStore();
-			const ret = await provider.provideNotebookKernelSourceActions(token);
-			return (ret ?? []).map(item => extHostTypeConverters.NotebookKernelSourceAction.from(item, this._commands.converter, disposables));
+		if (!provider) {
+			return { actions: [] };
 		}
-		return [];
+		const ret = await provider.provideNotebookKernelSourceActions(token);
+		if (this._kernelSourceActionProviders.get(handle) !== provider) {
+			// The provider was unregistered while providing
+			return { actions: [] };
+		}
+		const commands = new DisposableStore();
+		try {
+			const actions = (ret ?? []).map(item => extHostTypeConverters.NotebookKernelSourceAction.from(item, this._commands.converter, commands));
+			const cacheId = this._kernelSourceActionCacheIdPool++;
+			this._kernelSourceActionCommands.set(cacheId, commands);
+			return { cacheId, actions };
+		} catch (err) {
+			commands.dispose();
+			throw err;
+		}
+	}
+
+	$releaseKernelSourceActions(cacheId: number): void {
+		this._kernelSourceActionCommands.get(cacheId)?.dispose();
+		this._kernelSourceActionCommands.delete(cacheId);
 	}
 
 	$acceptNotebookAssociation(handle: number, uri: UriComponents, value: boolean): void {

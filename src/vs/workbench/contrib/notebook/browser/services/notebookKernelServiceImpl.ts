@@ -4,9 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Event, Emitter } from '../../../../../base/common/event.js';
-import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { INotebookKernelSourceAction, INotebookTextModel } from '../../common/notebookCommon.js';
-import { INotebookKernel, ISelectedNotebooksChangeEvent, INotebookKernelMatchResult, INotebookKernelService, INotebookTextModelLike, ISourceAction, INotebookSourceActionChangeEvent, INotebookKernelDetectionTask, IKernelSourceActionProvider } from '../../common/notebookKernelService.js';
+import { Disposable, DisposableMap, DisposableStore, dispose, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { INotebookTextModel } from '../../common/notebookCommon.js';
+import { INotebookKernel, ISelectedNotebooksChangeEvent, INotebookKernelMatchResult, INotebookKernelService, INotebookTextModelLike, ISourceAction, INotebookSourceActionChangeEvent, INotebookKernelDetectionTask, IKernelSourceActionProvider, INotebookKernelSourceActionList } from '../../common/notebookKernelService.js';
 import { LRUCache, ResourceMap } from '../../../../../base/common/map.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -390,6 +390,7 @@ export class NotebookKernelService extends Disposable implements INotebookKernel
 			if (idx >= 0) {
 				providers.splice(idx, 1);
 				this._kernelSourceActionProviders.set(viewType, providers);
+				this._onDidChangeSourceActions.fire({ viewType: viewType });
 			}
 
 			eventEmitterDisposable?.dispose();
@@ -399,12 +400,19 @@ export class NotebookKernelService extends Disposable implements INotebookKernel
 	/**
 	 * Get kernel source actions from providers
 	 */
-	getKernelSourceActions2(notebook: INotebookTextModelLike): Promise<INotebookKernelSourceAction[]> {
+	async getKernelSourceActions2(notebook: INotebookTextModelLike): Promise<INotebookKernelSourceActionList> {
 		const viewType = notebook.notebookType;
 		const providers = this._kernelSourceActionProviders.get(viewType) ?? [];
-		const promises = providers.map(provider => provider.provideKernelSourceActions());
-		return Promise.all(promises).then(actions => {
-			return actions.reduce((a, b) => a.concat(b), []);
-		});
+		const results = await Promise.allSettled(providers.map(provider => provider.provideKernelSourceActions()));
+		const lists = results.filter(result => result.status === 'fulfilled').map(result => result.value);
+		const rejected = results.find(result => result.status === 'rejected');
+		if (rejected) {
+			dispose(lists);
+			throw rejected.reason;
+		}
+		return {
+			actions: lists.flatMap(list => list.actions),
+			dispose: () => dispose(lists),
+		};
 	}
 }

@@ -179,6 +179,37 @@ suite('NotebookKernelService', () => {
 			assert.strictEqual(event2.newKernel, dotnetKernel.id);
 		}
 	});
+
+	test('fires onDidChangeSourceActions when a kernel source action provider is removed', function () {
+		const viewTypes: string[] = [];
+		disposables.add(kernelService.onDidChangeSourceActions(e => viewTypes.push(e.viewType)));
+		const registration = kernelService.registerKernelSourceActionProvider('test', { viewType: 'test', provideKernelSourceActions: async () => ({ actions: [], dispose: () => { } }) });
+		registration.dispose();
+		assert.deepStrictEqual(viewTypes, ['test', 'test']);
+	});
+
+	test('combines kernel source actions and releases them together', async function () {
+		const released: string[] = [];
+		let fail = false;
+		const provider = (label: string) => ({
+			viewType: 'test',
+			provideKernelSourceActions: async () => {
+				if (fail && label === 'b') {
+					throw new Error('failed');
+				}
+				return { actions: [{ label }], dispose: () => released.push(label) };
+			},
+		});
+		disposables.add(kernelService.registerKernelSourceActionProvider('test', provider('a')));
+		disposables.add(kernelService.registerKernelSourceActionProvider('test', provider('b')));
+		const notebook = { uri: URI.parse('test:///notebook'), notebookType: 'test' };
+		const list = await kernelService.getKernelSourceActions2(notebook);
+		const labels = list.actions.map(action => action.label);
+		list.dispose();
+		fail = true;
+		const error = await kernelService.getKernelSourceActions2(notebook).then(() => undefined, (err: Error) => err.message);
+		assert.deepStrictEqual({ labels, error, released }, { labels: ['a', 'b'], error: 'failed', released: ['a', 'b', 'a'] });
+	});
 });
 
 class TestNotebookKernel implements INotebookKernel {
