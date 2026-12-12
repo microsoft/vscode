@@ -38,10 +38,11 @@ suite('UserDataProfileService (Common)', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let testObject: UserDataProfilesService;
 	let environmentService: TestEnvironmentService;
+	let fileService: FileService;
 
 	setup(async () => {
 		const logService = new NullLogService();
-		const fileService = disposables.add(new FileService(logService));
+		fileService = disposables.add(new FileService(logService));
 		const fileSystemProvider = disposables.add(new InMemoryFileSystemProvider());
 		disposables.add(fileService.registerProvider(ROOT.scheme, fileSystemProvider));
 		disposables.add(fileService.registerProvider(Schemas.vscodeUserData, fileSystemProvider));
@@ -61,6 +62,76 @@ suite('UserDataProfileService (Common)', () => {
 		assert.strictEqual(testObject.defaultProfile.snippetsHome.toString(), joinPath(environmentService.userRoamingDataHome, 'snippets').toString());
 		assert.strictEqual(testObject.defaultProfile.tasksResource.toString(), joinPath(environmentService.userRoamingDataHome, 'tasks.json').toString());
 		assert.strictEqual(testObject.defaultProfile.extensionsResource.toString(), joinPath(environmentService.userRoamingDataHome, 'extensions.json').toString());
+	});
+
+	test('removes profile directory when profile creation fails', async () => {
+		let createdLocation: URI | undefined;
+		const listener = testObject.onWillCreateProfile(e => {
+			createdLocation = e.profile.location;
+			e.join(Promise.reject(new Error('profile storage failure')));
+		});
+
+		try {
+			await assert.rejects(
+				testObject.createNamedProfile('failing-profile'),
+				/profile storage failure/
+			);
+		} finally {
+			listener.dispose();
+		}
+
+		assert.ok(createdLocation);
+		assert.strictEqual(await fileService.exists(createdLocation), false);
+		assert.strictEqual(testObject.profiles.length, 1);
+	});
+
+	test('removes profile directory when profile is removed', async () => {
+		const profile = await testObject.createNamedProfile('removed-profile');
+		assert.strictEqual(await fileService.exists(profile.location), true);
+
+		await testObject.removeProfile(profile);
+
+		assert.strictEqual(await fileService.exists(profile.location), false);
+		assert.strictEqual(testObject.profiles.length, 1);
+	});
+
+	test('keeps profile directory when profile is in use', async () => {
+		const profile = await testObject.createNamedProfile('in-use-profile');
+		await testObject.setProfileForWorkspace({ id: 'window-1' }, profile);
+
+		await testObject.removeProfile(profile);
+
+		assert.strictEqual(await fileService.exists(profile.location), true);
+		assert.strictEqual(testObject.profiles.length, 1);
+	});
+
+	test('keeps profile directory when profile is associated while being removed', async () => {
+		const profile = await testObject.createNamedProfile('associated-during-removal');
+		let resolveRemoval: (() => void) | undefined;
+		const removal = new Promise<void>(resolve => { resolveRemoval = resolve; });
+		const listener = testObject.onWillRemoveProfile(e => e.join(removal));
+
+		try {
+			const removePromise = testObject.removeProfile(profile);
+			const workspace = URI.file('/workspace1');
+			await testObject.setProfileForWorkspace({ id: workspace.path, uri: workspace }, profile);
+			resolveRemoval!();
+			await removePromise;
+		} finally {
+			listener.dispose();
+		}
+
+		assert.strictEqual(await fileService.exists(profile.location), true);
+		assert.strictEqual(testObject.profiles.length, 1);
+	});
+
+	test('keeps transient profile directory when profile is removed', async () => {
+		const profile = await testObject.createTransientProfile();
+
+		await testObject.removeProfile(profile);
+
+		assert.strictEqual(await fileService.exists(profile.location), true);
+		assert.strictEqual(testObject.profiles.length, 1);
 	});
 
 	test('profiles always include default profile', () => {
