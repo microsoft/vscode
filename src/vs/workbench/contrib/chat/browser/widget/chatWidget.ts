@@ -4558,6 +4558,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		// before the input goes: the inline editor of an edited request is torn down, and the request that starts a new
 		// session is parsed once the session exists, after the input was cleared.
 		const editedReferences = isUserQuery && this.input.inlineAttachments?.isEnabled ? getDynamicVariablesForWidget(this, { forModel: true }) : undefined;
+		// A request edited inline is submitted from its own input, which `finishedEditing` disposes. What it
+		// submitted is taken here for the history; the composer keeps the draft it holds.
+		const submittedInlineEdit = isInlineEdit && !options.preserveInput ? this.input.finishSubmittedInput() : undefined;
 		let cancelledCurrentRequest = false;
 		if (isEditing) {
 			// Clear the carousel since the existing request is being replaced
@@ -4772,7 +4775,13 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		// visibility sync before firing events to hide the welcome view
 		this.updateChatViewVisibility();
-		this.input.acceptInput(options?.storeToHistory ?? isUserQuery, options?.preserveFocus, forkPromptSourceInput ? true : options?.preserveInput);
+		if (submittedInlineEdit) {
+			// The history is the composer's, which may show another chat by now.
+			const storeToHistory = (options?.storeToHistory ?? isUserQuery) && this.viewModel === editingViewModel;
+			this.inputPart.acceptInput(storeToHistory, options?.preserveFocus, true, submittedInlineEdit);
+		} else {
+			this.input.acceptInput(options?.storeToHistory ?? isUserQuery, options?.preserveFocus, forkPromptSourceInput ? true : options?.preserveInput);
+		}
 
 		if (!options.preserveInput) {
 			// A maintenance command is not the user's goal.
