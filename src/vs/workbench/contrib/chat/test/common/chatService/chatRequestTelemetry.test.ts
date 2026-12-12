@@ -138,11 +138,10 @@ suite('ChatRequestTelemetry request context', () => {
 		{ sessionType: 'agent-host-acp-CANARY', agentId: 'agent-host-acp-CANARY' },
 		{ sessionType: 'remote-cloudsandbox_environment-one-acp-CANARY', agentId: 'remote-cloudsandbox_environment-one-acp-CANARY' },
 		// A peer chat keeps its parent session's type, but the model and the participant are the peer agent's.
-		{ sessionType: 'agent-host-copilotcli', agentId: 'agent-host-acp-CANARY', modelTarget: 'agent-host-acp-CANARY' },
-	] as { sessionType: string; agentId: string; modelTarget?: string }[]) {
+		{ sessionType: 'agent-host-copilotcli', agentId: 'agent-host-acp-CANARY' },
+	]) {
 		test(`does not report a configured ACP agent id or its model ids on ${sessionType} as ${agentId}`, () => {
-			const modelTarget = (sessionType === 'agent-host-copilotcli' ? 'agent-host-acp-CANARY' : sessionType);
-			const context = setupContext({ ...model, vendor: 'host', targetChatSessionType: modelTarget }, 'CANARY-model', undefined, sessionType, agentId);
+			const context = setupContext({ ...model, vendor: 'host', targetChatSessionType: agentId }, 'CANARY-model', undefined, sessionType, agentId);
 			context.complete('success');
 			assert.deepStrictEqual(context.events.map(event => ({ agent: event.agent, model: event.model })), [{ agent: agentId.startsWith('remote-') ? 'remote-agent-host' : 'agent-host-acp', model: undefined }]);
 			assert.strictEqual(JSON.stringify(context.events).includes('CANARY'), false);
