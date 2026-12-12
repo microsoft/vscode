@@ -18,6 +18,7 @@ import { defaultButtonStyles, defaultInputBoxStyles } from '../../../platform/th
 import { asCssVariable } from '../../../platform/theme/common/colorUtils.js';
 import { editorBackground } from '../../../platform/theme/common/colors/editorColors.js';
 import { inputBackground } from '../../../platform/theme/common/colors/inputColors.js';
+import { isHighContrast } from '../../../platform/theme/common/theme.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { getAppearanceIconKind, normalizeHexColor } from '../../common/appearanceCustomization/appearanceValue.js';
 import { AppearanceCustomization, IEmbeddedAppearance } from './appearanceCustomization.js';
@@ -75,12 +76,19 @@ export class AppearanceEditorWidget extends Disposable {
 			ariaLabel: options.nameAriaLabel,
 		}));
 		this.nameInput.element.classList.add('appearance-editor-name-field');
+		this.nameInput.inputElement.readOnly = !options.appearance.capabilities.name || options.appearance.name?.state === 'disabled';
 		this.iconPreview = DOM.$('.appearance-editor-icon', { 'aria-hidden': 'true' });
 		DOM.prepend(this.nameInput.element, this.iconPreview);
 		this._register(this.nameInput.onDidChange(value => options.onNameChange(value)));
 		this._register(DOM.addStandardDisposableListener(this.nameInput.inputElement, DOM.EventType.KEY_DOWN, event => {
+			if (event.browserEvent.isComposing || event.browserEvent.keyCode === 229) {
+				return;
+			}
 			if (event.equals(KeyCode.Enter)) {
 				options.onSubmit();
+			} else if (event.equals(KeyCode.DownArrow)) {
+				DOM.EventHelper.stop(event, true);
+				this.appearance.focus('color');
 			}
 		}));
 
@@ -147,9 +155,7 @@ export class AppearanceEditorWidget extends Disposable {
 		const icon = typeof state.icon === 'string' ? state.icon : undefined;
 		const kind = getAppearanceIconKind(icon);
 		const glyph = kind === 'emoji' ? DOM.$('span', undefined, icon!) : renderIcon(kind === 'codicon' ? ThemeIcon.fromId(icon!) : this.options.defaultIcon);
-		const color = typeof state.color === 'string' ? (this.options.resolveColor ? this.options.resolveColor(state.color) : normalizeHexColor(state.color) ?? asCssVariable(state.color)) ?? '' : '';
-		glyph.style.color = kind === 'emoji' ? '' : color;
-		DOM.append(this.iconPreview, glyph);
+		const color = typeof state.color === 'string' ? normalizeHexColor(state.color) ?? asCssVariable(state.color) : '';
 		const theme = this.themeService.getColorTheme();
 		const value = typeof state.color === 'string' ? normalizeHexColor(state.color) : undefined;
 		const foreground = value ? Color.fromHex(value) : typeof state.color === 'string' ? theme.getColor(state.color) : undefined;
@@ -159,7 +165,11 @@ export class AppearanceEditorWidget extends Disposable {
 			background = background.makeOpaque(editor);
 		}
 		const textColor = foreground && background ? foreground.makeOpaque(background) : undefined;
-		this.nameInput.inputElement.style.color = textColor && background && textColor.getContrastRatio(background) < 4.5 ? '' : color;
+		const nameColor = textColor && background && textColor.getContrastRatio(background) < 4.5 ? background.ensureConstrast(textColor, 4.5).toString() : color;
+		const previewColor = isHighContrast(theme.type) && typeof state.color === 'string' && this.options.resolveColor ? this.options.resolveColor(state.color) ?? '' : nameColor;
+		glyph.style.color = kind === 'emoji' ? '' : previewColor;
+		DOM.append(this.iconPreview, glyph);
+		this.nameInput.inputElement.style.color = previewColor;
 	}
 
 	focus(): void {

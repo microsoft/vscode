@@ -20,15 +20,18 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
+import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService, CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyValue, IContext } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { InstantiationService } from '../../../../../platform/instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { TerminalLocation, TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
+import { TerminalContextKeys } from '../../common/terminalContextKey.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { IConfigurationResolverService } from '../../../../services/configurationResolver/common/configurationResolver.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
@@ -109,16 +112,16 @@ suite('terminalActions', () => {
 			});
 		});
 
-		test('an editor tab context menu shows the rows for its clicked terminal and keeps the commands without one', () => {
+		test('an editor tab context menu edits its clicked terminal and keeps the commands without one', () => {
 			const instantiationService = store.add(new TestInstantiationService());
 			const calls: string[] = [];
 			const customization: { enabled: boolean; createMenuActions: ITerminalAppearanceCustomization['createMenuActions'] } = {
 				enabled: true,
-				createMenuActions: (instances, focusTarget, entryPoint, anchor) => {
-					calls.push(`${instances.map(instance => instance.instanceId).join()} ${entryPoint} ${focusTarget.className} ${JSON.stringify(anchor)}`);
+				createMenuActions: (instances, focusTarget, entryPoint) => {
+					calls.push(`${instances.map(instance => instance.instanceId).join()} ${entryPoint} ${focusTarget.className}`);
 					return [store.add(new Action('color')), store.add(new Action('icon'))].map(action => {
 						const dispose = action.dispose.bind(action);
-						return Object.assign(action, { dispose: () => { calls.push(`dispose ${action.id}`); dispose(); } }) as unknown as MenuContentAction;
+						return Object.assign(action, { dispose: () => { calls.push(`dispose ${action.id}`); dispose(); } });
 					});
 				}
 			};
@@ -139,24 +142,24 @@ suite('terminalActions', () => {
 			const withoutAppearanceItems = adapter.adapt({ editor: editorFor(createTerminal(Codicon.tools, undefined, 4)), actions, tab: $('div.tab'), anchor: $('div.anchor'), fromKeyboard: false });
 			deepStrictEqual({ pointerIds, calls, withoutInstance, withoutAppearanceItems }, {
 				pointerIds: ['contributed', '---', 'color', 'icon'],
-				calls: ['2 pointerContext tab undefined', 'dispose color', 'dispose icon', '3 keyboardContext tab {"x":10,"y":20}', 'dispose color', 'dispose icon'],
+				calls: ['2 pointerContext tab', 'dispose color', 'dispose icon', '3 keyboardContext tab', 'dispose color', 'dispose icon'],
 				withoutInstance: undefined,
 				withoutAppearanceItems: undefined,
 			});
 		});
 
-		test('aliases open the requested row for the clicked or selected terminals', async () => {
+		test('appearance commands target the active terminal, clicked tab, or explicit selection', async () => {
 			const instantiationService = store.add(new TestInstantiationService());
 			const active = createTerminal(Codicon.terminal);
 			const clicked = createTerminal(Codicon.tools, undefined, 2);
 			const calls: { instances: readonly ITerminalInstance[]; control?: string }[] = [];
 			instantiationService.stub(ITerminalService, {
 				activeInstance: active,
-				getInstanceFromResource: () => clicked,
+				getInstanceFromResource: resource => resource === clicked.resource ? clicked : undefined,
 				getInstanceFromId: id => id === 1 ? active : clicked,
 			});
 			instantiationService.stub(ITerminalConfigurationService, {});
-			instantiationService.stub(ITerminalGroupService, {});
+			instantiationService.stub(ITerminalGroupService, { activeInstance: clicked });
 			instantiationService.stub(ITerminalInstanceService, {});
 			instantiationService.stub(ITerminalEditorService, {});
 			instantiationService.stub(ITerminalEditingService, {});
@@ -175,10 +178,45 @@ suite('terminalActions', () => {
 			for (const id of [TerminalCommandId.ChangeIconActiveTab, TerminalCommandId.ChangeColorActiveTab]) {
 				await instantiationService.invokeFunction(CommandsRegistry.getCommand(id)!.handler, context[0], context);
 			}
+			const editTab = CommandsRegistry.getCommand(TerminalCommandId.EditTab)!.handler;
+			await instantiationService.invokeFunction(editTab);
+			await instantiationService.invokeFunction(editTab, clicked.resource);
+			await instantiationService.invokeFunction(editTab, context[0], context);
 			deepStrictEqual(calls, [
 				{ instances: [clicked], control: 'icon' }, { instances: [clicked], control: 'color' },
 				{ instances: [active, clicked], control: 'icon' }, { instances: [active, clicked], control: 'color' },
+				{ instances: [active], control: undefined }, { instances: [clicked], control: undefined },
+				{ instances: [active, clicked], control: undefined },
 			]);
+		});
+
+		test('the command palette exposes only the matching appearance entry point', () => {
+			store.add(registerTerminalAppearanceActions());
+			const commandIds = new Set<string>([TerminalCommandId.ChangeColor, TerminalCommandId.ChangeIcon, TerminalCommandId.EditTab]);
+			const entries = MenuRegistry.getMenuItems(MenuId.CommandPalette)
+				.filter(isIMenuItem)
+				.filter(item => commandIds.has(item.command.id));
+			const visibleCommands = (enabled: boolean, hasTerminals: boolean) => {
+				const context: IContext = {
+					getValue: <T extends ContextKeyValue = ContextKeyValue>(key: string): T | undefined => {
+						const value = key === `config.${AppearanceCustomizationSettings.ENABLED}` ? enabled : key === TerminalContextKeys.isOpen.key ? hasTerminals : true;
+						return value as T;
+					}
+				};
+				return entries
+					.filter(item => item.when?.evaluate(context))
+					.map(item => item.command.id)
+					.sort();
+			};
+			deepStrictEqual({
+				disabled: visibleCommands(false, true),
+				enabledWithoutTerminals: visibleCommands(true, false),
+				enabledWithTerminals: visibleCommands(true, true),
+			}, {
+				disabled: [TerminalCommandId.ChangeColor, TerminalCommandId.ChangeIcon].sort(),
+				enabledWithoutTerminals: [],
+				enabledWithTerminals: [TerminalCommandId.EditTab],
+			});
 		});
 
 		test('without the appearance items, the commands open the Change Icon... and Change Color... quick picks', async () => {
@@ -260,28 +298,16 @@ suite('terminalActions', () => {
 			]);
 		});
 
-		test('resetting one property keeps the other and the name for every selected terminal', async () => {
+		test('resetting appearance clears both properties and keeps the name for every selected terminal', async () => {
 			const profileIcon = URI.file('/profile.svg');
 			const terminals = [createTerminal(Codicon.tools, 'terminal.ansiRed'), createTerminal(profileIcon, 'terminal.ansiBlue')];
 			const result = options(terminals);
-			const state = () => terminals.map(terminal => ({ icon: terminal.icon, color: terminal.color, title: terminal.title }));
-			result.resetProperty('color');
+			result.reset();
 			await timeout(0);
-			const afterColorReset = state();
-			result.apply({ icon: 'terminal-bash', color: 'terminal.ansiGreen' });
-			await timeout(0);
-			result.resetProperty('icon');
-			await timeout(0);
-			deepStrictEqual({ afterColorReset, afterIconReset: state() }, {
-				afterColorReset: [
-					{ icon: Codicon.tools, color: undefined, title: 'Build' },
-					{ icon: profileIcon, color: undefined, title: 'Build' },
-				],
-				afterIconReset: [
-					{ icon: undefined, color: 'terminal.ansiGreen', title: 'Build' },
-					{ icon: undefined, color: 'terminal.ansiGreen', title: 'Build' },
-				],
-			});
+			deepStrictEqual(terminals.map(terminal => ({ icon: terminal.icon, color: terminal.color, title: terminal.title })), [
+				{ icon: undefined, color: undefined, title: 'Build' },
+				{ icon: undefined, color: undefined, title: 'Build' },
+			]);
 		});
 		test('equal URI icons are not mixed', () => {
 			const uri = URI.file('/profile.svg');

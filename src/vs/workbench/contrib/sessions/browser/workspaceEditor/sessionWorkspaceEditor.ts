@@ -955,11 +955,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		});
 	}
 
-	/**
-	 * Shows a group's color and icon choices inline, while appearance customization is enabled: the same choices as the
-	 * sessions list's Appearance menu, which change the draft, saved with the name on Save. Otherwise, the buttons in the
-	 * Name field open the icon picker and the colors in popups.
-	 */
+	/** Uses the shared appearance form when enabled, or the legacy independent pickers otherwise. */
 	private renderAppearance(): void {
 		const inline = this.isGroup && this.configurationService.getValue(AppearanceCustomizationSettings.ENABLED) === true;
 		const focusInAppearance = DOM.isAncestorOfActiveElement(this.appearanceRow) || DOM.isAncestorOfActiveElement(this.appearanceFooter);
@@ -1012,14 +1008,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 					reset: () => {
 						this.model.setColor(undefined);
 						this.model.setIcon(undefined);
-						changed();
-					},
-					resetProperty: property => {
-						if (property === 'color') {
-							this.model.setColor(undefined);
-						} else {
-							this.model.setIcon(undefined);
-						}
 						changed();
 					},
 				},

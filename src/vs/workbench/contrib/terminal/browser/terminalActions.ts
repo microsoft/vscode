@@ -67,11 +67,10 @@ import { ITerminalQuickPickItem } from './terminalProfileQuickpick.js';
 import { TerminalTabList } from './terminalTabsList.js';
 import { LayoutModeContext, ResourceContextKey } from '../../../common/contextkeys.js';
 import { SeparatorSelectOption } from '../../../../base/browser/ui/selectBox/selectBox.js';
-import { AppearanceCustomization, AppearanceCustomizationControl, AppearanceCustomizationProperty, IAppearanceCustomizationSummary, IAppearanceMenuOptions, mixedAppearanceValue } from '../../../browser/appearanceCustomization/appearanceCustomization.js';
+import { AppearanceCustomizationControl, AppearanceCustomizationProperty, IAppearanceCustomizationOptions, IAppearanceCustomizationSummary, mixedAppearanceValue } from '../../../browser/appearanceCustomization/appearanceCustomization.js';
 import { AppearanceCustomizationEnabledContext, AppearanceCustomizationSettings } from '../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { APPEARANCE_OTHER_COLORS, APPEARANCE_PRESET_COLORS } from '../../../common/appearanceCustomization/appearanceValue.js';
 import { isEditorCommandsContext } from '../../../common/editor.js';
-import { IAnchor } from '../../../../base/browser/ui/contextview/contextview.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { logAppearanceCustomizationClosed } from '../../../browser/appearanceCustomization/appearanceCustomizationTelemetry.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -116,31 +115,27 @@ export interface ITerminalAppearanceCustomization {
 	readonly _serviceBrand: undefined;
 	/** Whether terminal tabs offer the appearance items; otherwise they keep the Change Color... and Change Icon... quick picks. */
 	readonly enabled: boolean;
-	/** The appearance items (one Appearance item, or Change Color and Change Icon) replacing the Change Color... and Change Icon... items of a terminal tab context menu. The caller disposes them when the menu hides. */
-	createMenuActions(instances: readonly ITerminalInstance[], focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext', anchor?: HTMLElement | IAnchor): Action[];
+	/** The Edit Tab action replacing the independent appearance pickers. The caller disposes it when the menu hides. */
+	createMenuActions(instances: readonly ITerminalInstance[], focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext'): Action[];
 	show(instances: readonly ITerminalInstance[], initialControl?: AppearanceCustomizationControl, fromMenu?: boolean): void;
 }
 
 export class TerminalAppearanceCustomization extends Disposable implements ITerminalAppearanceCustomization {
 	declare readonly _serviceBrand: undefined;
-	private readonly _customization: AppearanceCustomization;
-
 	constructor(
-		@IInstantiationService instantiationService: IInstantiationService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@INotificationService private readonly _notificationService: INotificationService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@IEditorService private readonly _editorService: IEditorService,
 	) {
 		super();
-		this._customization = this._register(instantiationService.createInstance(AppearanceCustomization));
 	}
 
 	get enabled(): boolean {
-		return this._customization.enabled;
+		return this._configurationService.getValue(AppearanceCustomizationSettings.ENABLED) === true;
 	}
 
-	createMenuActions(instances: readonly ITerminalInstance[], focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext', anchor?: HTMLElement | IAnchor): Action[] {
+	createMenuActions(instances: readonly ITerminalInstance[], focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext'): Action[] {
 		return [new Action('appearanceCustomization.appearance', localize('editTerminalTab', "Edit Tab..."), undefined, true, () =>
 			this._open(instances, focusTarget, entryPoint))];
 	}
@@ -205,17 +200,13 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 		}), { pinned: true });
 	}
 
-	private _getOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', inContextMenu = false): IAppearanceMenuOptions {
-		return getTerminalAppearanceOptions(instances, anchor, this._configurationService.getValue<string>(TerminalSettingId.TabsDefaultIcon), entryPoint, error => this._notificationService.error(error), summary => {
-			// Rows in a context menu report on every menu close; only report menus where the rows were used.
-			if (!inContextMenu || isAppearanceCustomizationEngaged(summary)) {
-				logAppearanceCustomizationClosed(this._telemetryService, instances[0].target === TerminalLocation.Editor ? 'terminalEditor' : 'terminalPanel', entryPoint, summary);
-			}
-		});
+	private _getOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext' | 'command'): IAppearanceCustomizationOptions {
+		return getTerminalAppearanceOptions(instances, anchor, this._configurationService.getValue<string>(TerminalSettingId.TabsDefaultIcon), entryPoint, error => this._notificationService.error(error), summary =>
+			logAppearanceCustomizationClosed(this._telemetryService, instances[0].target === TerminalLocation.Editor ? 'terminalEditor' : 'terminalPanel', entryPoint, summary));
 	}
 }
 
-export function getTerminalAppearanceOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, defaultIcon: string, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', onError: (error: Error) => void, onClose: (summary: IAppearanceCustomizationSummary) => void): IAppearanceMenuOptions {
+export function getTerminalAppearanceOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, defaultIcon: string, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', onError: (error: Error) => void, onClose: (summary: IAppearanceCustomizationSummary) => void): IAppearanceCustomizationOptions {
 	const instance = instances[0];
 	const commonValue = (values: (string | undefined)[]) => values.every(value => value === values[0]) ? values[0] : mixedAppearanceValue;
 	const iconValue = (terminal: ITerminalInstance) => {
@@ -244,7 +235,6 @@ export function getTerminalAppearanceOptions(instances: readonly ITerminalInstan
 		initialInteractionCount: entryPoint === 'command' ? 0 : 1,
 		apply: patch => { apply(patch).catch(onError); },
 		reset: () => { apply({}, ['icon', 'color']).catch(onError); },
-		resetProperty: property => { apply({}, [property]).catch(onError); },
 		onClose,
 	};
 }
@@ -258,11 +248,6 @@ async function applyTerminalAppearance(instances: readonly ITerminalInstance[], 
 			await terminal.changeColor(reset.includes('color') ? undefined : patch.color, true);
 		}
 	}));
-}
-
-/** Whether the rows of a context menu were used, as opposed to the menu closing for another reason. */
-function isAppearanceCustomizationEngaged(summary: IAppearanceCustomizationSummary): boolean {
-	return summary.hadChanges || summary.pointerInteractionCount + summary.keyboardInteractionCount > 0;
 }
 
 export const switchTerminalShowTabsTitle = localize('showTerminalTabs', "Show Tabs");
@@ -495,13 +480,37 @@ function getTerminalServices(accessor: ServicesAccessor): ITerminalServicesColle
 
 export function registerTerminalAppearanceActions(): IDisposable {
 	const store = new DisposableStore();
+	const enabledPrecondition = ContextKeyExpr.and(sharedWhenClause.terminalAvailable_and_opened, AppearanceCustomizationEnabledContext);
+	const disabledPrecondition = ContextKeyExpr.and(sharedWhenClause.terminalAvailable, AppearanceCustomizationEnabledContext.negate());
+	store.add(registerTerminalAction({
+		id: TerminalCommandId.EditTab,
+		title: localize2('editTerminalTabCommand', "Edit Tab..."),
+		f1: false,
+		precondition: enabledPrecondition,
+		menu: { id: MenuId.CommandPalette, when: enabledPrecondition },
+		run: (c, accessor, args, args2) => {
+			const appearanceCustomization = accessor.get(ITerminalAppearanceCustomization);
+			if (appearanceCustomization.enabled) {
+				const selection = getSelectedViewInstances2(accessor, args2 ?? args);
+				if (selection) {
+					appearanceCustomization.show(selection);
+				} else {
+					const instance = getResourceOrActiveInstance(c, args);
+					if (instance) {
+						appearanceCustomization.show([instance]);
+					}
+				}
+			}
+		}
+	}));
 	for (const [id, activeTabId, title, initialControl] of [
 		[TerminalCommandId.ChangeIcon, TerminalCommandId.ChangeIconActiveTab, terminalStrings.changeIcon, 'icon'],
 		[TerminalCommandId.ChangeColor, TerminalCommandId.ChangeColorActiveTab, terminalStrings.changeColor, 'color'],
 	] as const) {
 		store.add(registerTerminalAction({
-			id, title,
+			id, title, f1: false,
 			precondition: sharedWhenClause.terminalAvailable,
+			menu: { id: MenuId.CommandPalette, when: disabledPrecondition },
 			run: async (c, accessor, args, args2) => {
 				const instance = getResourceOrActiveInstance(c, args);
 				const appearanceCustomization = accessor.get(ITerminalAppearanceCustomization);
@@ -573,12 +582,12 @@ class TerminalEditorTabContextMenuAdapter implements IEditorTabContextMenuAdapte
 		@ITerminalAppearanceCustomization private readonly _appearanceCustomization: ITerminalAppearanceCustomization,
 	) { }
 
-	adapt({ editor, actions, tab, anchor, fromKeyboard }: IEditorTabContextMenuContext): IEditorTabContextMenuActions | undefined {
+	adapt({ editor, actions, tab, fromKeyboard }: IEditorTabContextMenuContext): IEditorTabContextMenuActions | undefined {
 		const instance = editor instanceof TerminalEditorInput ? editor.terminalInstance : undefined;
 		if (!instance || !this._appearanceCustomization.enabled) {
 			return undefined;
 		}
-		const items = this._appearanceCustomization.createMenuActions([instance], tab, fromKeyboard ? 'keyboardContext' : 'pointerContext', isHTMLElement(anchor) ? undefined : { x: anchor.posx, y: anchor.posy });
+		const items = this._appearanceCustomization.createMenuActions([instance], tab, fromKeyboard ? 'keyboardContext' : 'pointerContext');
 		return { actions: withTerminalAppearanceActions(actions, items), dispose: () => dispose(items) };
 	}
 }

@@ -45,7 +45,7 @@ import { CommandsRegistry, ICommandService } from '../../../../../platform/comma
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
-import { AppearanceCustomization } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomization.js';
+import { AppearanceEditorInput } from '../../../../../workbench/browser/appearanceCustomization/appearanceEditor.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { HoverService } from '../../../../../platform/hover/browser/hoverService.js';
@@ -7212,15 +7212,14 @@ suite('Sessions - SessionsList', () => {
 			[SessionsGrouping.Repository, 'repository:microsoft/vscode', 'vscode', true],
 			[SessionsGrouping.Environment, 'environment:host', 'My Host', false],
 		] as const) {
-			test(`${grouping} headers support independent appearance and per-property reset while nested`, () => {
-				const createRows = sinon.spy(AppearanceCustomization.prototype, 'createMenuActions');
-				disposables.add(toDisposable(() => createRows.restore()));
+			test(`${grouping} headers edit independent appearance while nested without renaming`, async () => {
 				const parent: ISessionGroup = { id: 'parent', name: 'Parent', createdAt: 1 };
-				const { rowOf, contextMenus } = render([repositorySession('Session', 'host', 1)], {
+				const { harness, rowOf, contextMenus } = render([repositorySession('Session', 'host', 1)], {
 					groups: [parent],
 					sectionMemberships: new Map([[sectionId, parent.id]]),
 					sectionAppearances: new Map([[sectionId, { icon: 'rocket', color: 'terminal.ansiCyan' }]]),
 				}, connected, grouping);
+				const openEditor = sinon.stub(harness.instantiationService.get(IEditorService), 'openEditor').resolves(undefined);
 				const snapshot = () => {
 					const header = rowOf(label).querySelector<HTMLElement>('.session-section-icon')!;
 					return { icon: header.className, color: header.style.color };
@@ -7228,20 +7227,23 @@ suite('Sessions - SessionsList', () => {
 				const before = snapshot();
 				rowOf(label).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
 				const actions = contextMenus.at(-1)!;
-				const getOptions = createRows.lastCall.args[0];
-				getOptions().resetProperty('color');
+				await actions.find(action => action.id === 'sessions.editGroupAction')!.run();
+				const input = openEditor.firstCall.args[0];
+				assert.ok(input instanceof AppearanceEditorInput);
+				disposables.add(input);
+				await input.options.save({ name: 'Ignored rename', icon: 'rocket', color: undefined, submitting: false, canSubmit: true }, true);
 				const colorReset = snapshot();
-				getOptions().resetProperty('icon');
+				await input.options.save({ name: label, icon: undefined, color: undefined, submitting: false, canSubmit: true }, false);
 				assert.deepStrictEqual({
 					before,
-					appearanceActions: actions.filter(action => action.id.startsWith('appearanceCustomization.')).map(action => ({ id: action.id, enabled: action.enabled })),
+					appearanceActions: actions.filter(action => action.id === 'sessions.editGroupAction' || action.id.startsWith('appearanceCustomization.') || action.id === 'sessions.renameGroupAction').map(action => action.label),
+					name: input.options.appearance.name,
 					colorReset,
 					after: snapshot(),
 				}, {
 					before: { icon: 'session-section-icon codicon codicon-rocket', color: 'var(--session-group-label-foreground, var(--vscode-terminal-ansiCyan))' },
-					appearanceActions: [
-						{ id: 'appearanceCustomization.appearance', enabled: true },
-					],
+					appearanceActions: ['Edit Group...'],
+					name: { value: label, state: 'disabled', emptyValue: label },
 					colorReset: { icon: 'session-section-icon codicon codicon-rocket', color: '' },
 					after: { icon: `session-section-icon codicon codicon-${grouping === SessionsGrouping.Workspace ? 'folder' : grouping === SessionsGrouping.Repository ? 'repo' : 'remote'}`, color: '' },
 				});

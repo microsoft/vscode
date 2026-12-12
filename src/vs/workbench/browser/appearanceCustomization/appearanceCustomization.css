@@ -9,7 +9,7 @@
 .appearance-panel .appearance-preset-group {
 	display: flex;
 	align-items: center;
-	gap: var(--vscode-spacing-size20, 2px);
+	gap: var(--vscode-spacing-size40, 4px);
 	min-width: max-content;
 }
 
@@ -65,7 +65,6 @@
 .appearance-choice[aria-checked='true'],
 .appearance-panel .icon-select-box .icon-container.current {
 	background: var(--vscode-inputOption-activeBackground);
-	box-shadow: inset 0 0 0 var(--vscode-strokeThickness) var(--vscode-inputOption-activeBorder);
 }
 
 .appearance-panel .icon-select-box .icon-select-icons-container > .icon-container.focused:not(.current, :hover) {
@@ -73,62 +72,20 @@
 	background: transparent;
 }
 
-/* The panel, hosted by the menu like a submenu */
+/* Appearance choices share their host form's surface and inset. */
 
 .appearance-panel {
 	box-sizing: border-box;
 	display: flex;
 	flex-direction: column;
 	max-width: 100vw;
-	max-height: 100vh;
-	overflow: auto;
 	scroll-padding: var(--vscode-spacing-size40, 4px);
-	padding: var(--vscode-spacing-size40) 0;
-	color: var(--vscode-menu-foreground);
-	background: var(--vscode-menu-background);
-	border: var(--vscode-strokeThickness) solid var(--vscode-menu-border, transparent);
-	border-radius: var(--vscode-cornerRadius-large);
-	box-shadow: var(--vscode-shadow-lg);
+	padding: 0;
+	color: inherit;
 	font-size: var(--vscode-fontSize-body1);
 	text-align: start;
 	white-space: normal;
 	cursor: default;
-}
-
-/* Frosted flyouts clear the inherited menu background, so the panel paints the menu's glass itself; standalone panels get it from their menu container. */
-@supports (backdrop-filter: blur(12px)) and (background-color: color-mix(in srgb, black 92%, transparent)) {
-	@media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
-		.monaco-workbench.modern-ui-frosted-glass:not(.hc-black):not(.hc-light) .monaco-submenu.monaco-menu-content > .appearance-panel {
-			background: var(--modern-ui-glass-menu-background);
-			backdrop-filter: blur(12px);
-		}
-	}
-}
-
-/* Ten presets wide: the presets, Reset to Default and More of each row */
-.appearance-panel.appearance-combined-panel {
-	width: 348px;
-	border-radius: var(--vscode-cornerRadius-medium);
-}
-
-/*
- * Embedded in a host's form, such as the Group editor: part of the host's surface, which it shows through, with no
- * surface of its own, as wide as the host's fields
- */
-.appearance-panel.appearance-combined-panel.embedded {
-	width: auto;
-	max-height: none;
-	overflow: visible;
-	padding: 0;
-	color: inherit;
-	background: transparent;
-	border: none;
-	border-radius: 0;
-	box-shadow: none;
-}
-
-.appearance-panel.appearance-combined-panel.embedded > :not(.appearance-icon-search) {
-	margin-inline: 0;
 }
 
 .appearance-panel.embedded .appearance-presets {
@@ -151,6 +108,12 @@
 
 .appearance-panel.embedded .appearance-row-label {
 	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.appearance-panel.embedded .appearance-row-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
 }
 
 .appearance-panel.embedded .appearance-more {
@@ -228,20 +191,8 @@
 	padding: var(--vscode-spacing-size40) 0 var(--vscode-spacing-size160);
 }
 
-.appearance-panel.appearance-combined-panel.embedded > .appearance-color-section {
-	padding: var(--vscode-spacing-size80) 0 0;
-}
-
-.appearance-panel.embedded .appearance-icons {
-	margin-inline: -15px;
-}
-
 .appearance-panel.embedded.disabled {
 	opacity: 0.5;
-}
-
-.appearance-combined-panel > .appearance-swatches {
-	margin-bottom: var(--vscode-spacing-size20, 2px);
 }
 
 .monaco-workbench .appearance-panel.appearance-combined-panel:focus,
@@ -250,40 +201,24 @@
 	outline: none;
 }
 
-/* Outrank the context menu's focus reset, including its vertical action bar */
-.appearance-panel :focus-visible,
-.context-view.monaco-menu-container .monaco-action-bar.vertical .appearance-panel :focus-visible,
-.context-view.monaco-menu-container .monaco-menu-content .appearance-panel :focus-visible {
+.appearance-panel :focus-visible {
 	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px));
 }
 
 /* Candidates own an outer focus boundary; selection is only the bottom marker. */
 .appearance-panel .appearance-choice:focus-visible,
-.context-view.monaco-menu-container .monaco-menu-content .appearance-panel .appearance-choice:focus-visible,
 .appearance-panel .icon-select-box .icon-select-icons-container:focus-visible > .icon-container.focused {
 	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
-	outline-offset: 0;
+	outline-offset: var(--vscode-strokeThickness, 1px);
 }
 
-.appearance-panel > :not(.appearance-icon-search),
 .appearance-panel .appearance-icon-search > :not(.appearance-icons) {
 	margin-inline: var(--vscode-spacing-size40);
 }
 
-/* The combined panel's expanded section spans the panel below a full-width divider */
-.appearance-panel.appearance-combined-panel > :is(.appearance-divider, .appearance-section) {
-	margin-inline: 0;
-}
-
-.appearance-panel.appearance-combined-panel > .appearance-divider {
-	flex: none;
-	margin-block: var(--vscode-spacing-size20);
-	border-top: var(--vscode-strokeThickness) solid var(--vscode-menu-separatorBackground);
-}
-
 .appearance-panel.appearance-combined-panel > .appearance-color-section {
-	padding: var(--vscode-spacing-size40);
+	padding: var(--vscode-spacing-size80) 0 0;
 }
 
 .appearance-panel.appearance-combined-panel > .appearance-icon-section {
@@ -319,8 +254,7 @@
 	margin-top: var(--vscode-spacing-size80);
 }
 
-.appearance-panel .appearance-hex-header,
-.appearance-panel .appearance-hex-input {
+.appearance-panel .appearance-hex-header {
 	box-sizing: border-box;
 	height: var(--vscode-spacing-size240, 24px);
 	font: inherit;
@@ -356,10 +290,7 @@
 
 /* Outside the fill, so the outline contrasts with any color */
 .monaco-workbench .appearance-panel .appearance-hex-header:focus-visible,
-.monaco-workbench .appearance-panel .appearance-hex-input:focus,
-.appearance-panel .appearance-picker [role='slider']:focus-visible,
-.context-view.monaco-menu-container .monaco-menu-content .appearance-panel .appearance-hex-header:focus-visible,
-.context-view.monaco-menu-container .monaco-menu-content .appearance-panel .appearance-hex-input:focus {
+.appearance-panel .appearance-picker [role='slider']:focus-visible {
 	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
 	outline-offset: var(--vscode-strokeThickness, 1px);
 }
@@ -370,16 +301,11 @@
 	white-space: nowrap;
 }
 
-.appearance-panel .appearance-hex-input {
+.appearance-panel .appearance-hex-input-container {
 	min-width: 0;
-	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size60);
-	color: var(--vscode-input-foreground);
-	background: var(--vscode-input-background);
-	border: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
-	border-radius: var(--vscode-cornerRadius-xSmall);
 }
 
-.appearance-panel .appearance-color-editor:not(.editing) > .appearance-hex-input,
+.appearance-panel .appearance-color-editor:not(.editing) > .appearance-hex-input-container,
 .appearance-panel .appearance-color-editor.editing > .appearance-hex-header {
 	display: none;
 }
@@ -422,7 +348,7 @@
 /* IconSelectBox insets its search and grid by 15px; pull it out so they align with the panel's other content */
 .appearance-panel .appearance-icons {
 	min-height: 0;
-	margin-inline: calc(var(--vscode-spacing-size40) - 15px);
+	margin-inline: -15px;
 }
 
 /* Below the divider, the search starts as far down as the hex color: IconSelectBox adds 10px above it */
@@ -434,11 +360,6 @@
 	margin-top: 0;
 }
 
-.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel:not(.embedded) {
-	border-color: var(--vscode-contrastBorder);
-	box-shadow: none;
-}
-
 .monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice, .icon-container):not([aria-disabled='true'], :focus-visible):is(:hover, .hovered) {
 	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
@@ -447,7 +368,7 @@
 
 .monaco-workbench:is(.hc-black, .hc-light) .appearance-panel .icon-select-box .icon-select-icons-container:focus-visible > .icon-container.focused {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-	outline-offset: 0;
+	outline-offset: var(--vscode-strokeThickness, 1px);
 }
 
 .monaco-workbench:is(.hc-black, .hc-light) .appearance-panel .appearance-hex-header {
