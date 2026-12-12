@@ -59,4 +59,27 @@ suite('ChatConfigHintRefresher', () => {
 			errors: ['offline', 'offline'],
 		});
 	});
+
+	test('retries only the resource whose refresh failed when the same hint is delivered again', async () => {
+		const refreshed: string[] = [];
+		let failChat = true;
+		const refresher = store.add(new ChatConfigHintRefresher(async resource => {
+			refreshed.push(resource.toString());
+			if (failChat && resource.toString() === chat) {
+				throw new Error('offline');
+			}
+		}, () => { }));
+
+		refresher.handleSessionMeta(session, hint('1'));
+		await timeout(0);
+		const first = refreshed.splice(0);
+		failChat = false;
+		refresher.handleSessionMeta(session, hint('1'));
+		await timeout(0);
+		const redelivered = refreshed.splice(0);
+		refresher.handleSessionMeta(session, hint('1'));
+		await timeout(0);
+
+		assert.deepStrictEqual({ first, redelivered, afterSuccess: refreshed }, { first: [session, chat], redelivered: [chat], afterSuccess: [] });
+	});
 });

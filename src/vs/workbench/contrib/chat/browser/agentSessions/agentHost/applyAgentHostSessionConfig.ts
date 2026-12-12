@@ -274,7 +274,8 @@ export async function applyAgentHostSessionConfigChange(
  */
 export class ChatConfigHintRefresher extends Disposable {
 
-	private readonly _lastRevisions = new Map<string, string>();
+	/** The revision each resource last refreshed to successfully, or is refreshing to; a failed refresh clears it so the hint can retry. */
+	private readonly _refreshed = new Map<string, string>();
 	private readonly _refreshes = this._register(new ThrottlerByKey<string>());
 
 	constructor(
@@ -284,15 +285,23 @@ export class ChatConfigHintRefresher extends Disposable {
 		super();
 	}
 
-	/** Refreshes the session and the hinted chat when `meta` carries a revision this session has not seen. */
+	/** Refreshes the session and the hinted chat when `meta` carries a revision they have not refreshed to. */
 	handleSessionMeta(session: string, meta: Record<string, unknown> | undefined): void {
 		const hint = readChatConfigRevision(meta);
-		if (!hint || hint.revision === this._lastRevisions.get(session)) {
+		if (!hint) {
 			return;
 		}
-		this._lastRevisions.set(session, hint.revision);
 		for (const resource of [session, hint.chat]) {
-			this._refreshes.queue(resource, () => this._refresh(URI.parse(resource))).catch(this._onError);
+			if (this._refreshed.get(resource) === hint.revision) {
+				continue;
+			}
+			this._refreshed.set(resource, hint.revision);
+			this._refreshes.queue(resource, () => this._refresh(URI.parse(resource))).catch(error => {
+				if (this._refreshed.get(resource) === hint.revision) {
+					this._refreshed.delete(resource);
+				}
+				this._onError(error);
+			});
 		}
 	}
 }
