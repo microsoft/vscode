@@ -149,6 +149,13 @@
       }
     },
     "views": {
+      "explorer": [
+        {
+          "id": "test.treeDeepNesting",
+          "name": "test-tree-deep-nesting",
+          "when": "test.treeDeepNesting.visible"
+        }
+      ],
       "remote": [
         {
           "id": "test.treeId",
