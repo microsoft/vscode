@@ -501,14 +501,15 @@ export class FindModel extends Disposable {
 	}
 
 	private _updateCurrentMatch(findMatches: CellFindMatchWithIndex[], currentMatchesPosition: number) {
-		this._currentMatch = currentMatchesPosition % findMatches.length;
+		const matchesCount = findMatches.reduce((count, cell) => count + cell.length, 0);
+		this._currentMatch = currentMatchesPosition % matchesCount;
 		this.set(findMatches, false);
 		const nextIndex = this._findMatchesStarts!.getIndexOf(this._currentMatch);
 		this.highlightCurrentFindMatchDecoration(nextIndex.index, nextIndex.remainder);
 
 		this._state.changeMatchInfo(
 			this._currentMatch,
-			this._findMatches.reduce((p, c) => p + c.length, 0),
+			matchesCount,
 			undefined
 		);
 	}
