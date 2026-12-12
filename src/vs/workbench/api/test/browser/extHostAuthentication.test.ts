@@ -220,6 +220,43 @@ suite('DynamicAuthProvider', () => {
 		});
 	});
 
+	test('limits the refresh window for short-lived tokens', async () => {
+		for (const { lifetime, age, expectedRefreshes } of [
+			{ lifetime: 60, age: 1, expectedRefreshes: 0 },
+			{ lifetime: 300, age: 1, expectedRefreshes: 0 },
+			{ lifetime: 300, age: 180, expectedRefreshes: 1 },
+			{ lifetime: 3600, age: 3240, expectedRefreshes: 0 },
+			{ lifetime: 3600, age: 3301, expectedRefreshes: 1 },
+		]) {
+			let refreshes = 0;
+			const provider = createProvider({
+				...servers.nonMicrosoft,
+				resource,
+				initialTokens: [{
+					access_token: jwt({ sub: 'account' }),
+					token_type: 'Bearer',
+					scope: '',
+					expires_in: lifetime,
+					refresh_token: 'refresh-token',
+					created_at: Date.now() - age * 1000,
+				}],
+				fetcher: async () => {
+					refreshes++;
+					return Response.json({
+						access_token: jwt({ sub: 'account', jti: 'new' }),
+						token_type: 'Bearer',
+						expires_in: lifetime,
+						refresh_token: 'new-refresh',
+					});
+				},
+			});
+
+			const sessions = await provider.getSessions([], { silent: true } satisfies IAuthenticationProviderSessionOptions);
+			assert.strictEqual(refreshes, expectedRefreshes, `lifetime=${lifetime}s, age=${age}s`);
+			assert.strictEqual(sessions.length, 1);
+		}
+	});
+
 	test('refresh sends scope without resource for Microsoft auth, and resource without scope otherwise', async () => {
 		const results: Record<string, { body: Record<string, string>; scopes: (readonly string[])[] }> = {};
 		for (const [name, server] of Object.entries(servers)) {

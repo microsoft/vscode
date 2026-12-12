@@ -601,8 +601,9 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 				if (token && token.expires_in) {
 					const now = Date.now();
 					const expiresInMS = token.expires_in * 1000;
-					// Check if the token is about to expire in 5 minutes or if it is expired
-					if (now > token.created_at + expiresInMS - (5 * 60 * 1000)) {
+					// Cap the refresh window at half the lifetime so fresh short-lived tokens remain usable.
+					const refreshWindow = Math.min(5 * 60 * 1000, expiresInMS / 2);
+					if (now > token.created_at + expiresInMS - refreshWindow) {
 						this._logger.info(`Token for session ${session.id} is about to expire, refreshing...`);
 						removedTokens.push(token);
 						if (!token.refresh_token) {
