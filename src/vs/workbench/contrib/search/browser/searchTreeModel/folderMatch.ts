@@ -332,15 +332,15 @@ export class FolderMatchImpl extends Disposable implements ISearchTreeFolderMatc
 
 	async bindNotebookEditorWidget(editor: NotebookEditorWidget, resource: URI) {
 		const fileMatch = this._fileMatches.get(resource);
-		if (isNotebookFileMatch(fileMatch)) {
-			if (fileMatch) {
+		if (fileMatch) {
+			if (isNotebookFileMatch(fileMatch)) {
 				fileMatch.bindNotebookEditorWidget(editor);
 				await fileMatch.updateMatchesForEditorWidget();
-			} else {
-				const folderMatches = this.folderMatchesIterator();
-				for (const elem of folderMatches) {
-					await elem.bindNotebookEditorWidget(editor, resource);
-				}
+			}
+		} else {
+			const folderMatches = this.folderMatchesIterator();
+			for (const elem of folderMatches) {
+				await elem.bindNotebookEditorWidget(editor, resource);
 			}
 		}
 	}
@@ -401,14 +401,14 @@ export class FolderMatchImpl extends Disposable implements ISearchTreeFolderMatc
 	unbindNotebookEditorWidget(editor: NotebookEditorWidget, resource: URI) {
 		const fileMatch = this._fileMatches.get(resource);
 
-		if (isNotebookFileMatch(fileMatch)) {
-			if (fileMatch) {
+		if (fileMatch) {
+			if (isNotebookFileMatch(fileMatch)) {
 				fileMatch.unbindNotebookEditorWidget(editor);
-			} else {
-				const folderMatches = this.folderMatchesIterator();
-				for (const elem of folderMatches) {
-					elem.unbindNotebookEditorWidget(editor, resource);
-				}
+			}
+		} else {
+			const folderMatches = this.folderMatchesIterator();
+			for (const elem of folderMatches) {
+				elem.unbindNotebookEditorWidget(editor, resource);
 			}
 		}
 
