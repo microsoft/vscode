@@ -92,6 +92,7 @@ import { IFocusedSessionHostService, ISessionHost, SessionHostKind, ISessionHost
 import { stubSessionHosts } from '../../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { MobilePermissionPicker } from '../../../../../../workbench/contrib/sessions/providers/copilotChatSessions/browser/mobilePermissionPicker.js';
 import { MobileAgentHostModePicker } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/mobile/mobileAgentHostModePicker.js';
+import { MobileChatPhoneInputPresenterContribution as FullSessionsPhonePresenterContribution } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/mobile/mobileChatPhoneInputPresenter.js';
 import { AgentHostPermissionPickerDelegate } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostPermissionPickerDelegate.js';
 import { AgentHostSessionConfigPickerContribution } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostSessionConfigPicker.js';
 import { IChatViewFactory } from '../../../../../../workbench/contrib/sessions/browser/chatViewFactory.js';
@@ -201,6 +202,8 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 				type: 'object', properties: {
 					mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan', 'autopilot'], enumLabels: ['Interactive', 'Plan', 'Autopilot'], default: 'interactive', sessionMutable: true },
 					approvalMode: { type: 'string', title: 'Approvals', enum: ['manual', 'assisted', 'allow-all'], default: 'manual', sessionMutable: true },
+					customToggle: { type: 'boolean', title: 'Custom Toggle', default: false, sessionMutable: true },
+					customChoice: { type: 'string', title: 'Custom Choice', enum: ['a', 'b'], sessionMutable: true },
 					...(options.sandbox ? { [SessionConfigKey.SandboxEnabled]: { type: 'string' as const, title: 'Sandbox', enum: ['on', 'off'], default: 'off', sessionMutable: true } } : {}),
 					...(options.worktreeFolders ? { [SessionConfigKey.WorktreeFolders]: { type: 'string' as const, title: 'Worktree Folders', enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'], default: 'primary', sessionMutable: false } } : {}),
 				}
@@ -290,7 +293,7 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 				},
 			})],
 			[ILifecycleService, store.add(new TestLifecycleService())],
-			[IManagedSettingsService, upcastPartial<IManagedSettingsService>({ onDidChangeManagedSettings: Event.None })],
+			[IManagedSettingsService, upcastPartial<IManagedSettingsService>({ onDidChangeManagedSettings: Event.None, getManagedSettings: () => ({}) })],
 			[IAgentHostService, upcastPartial<IAgentHostService>({})],
 			[IAgentHostModelRouterStatusService, AgentHostModelRouterStatusService],
 			[IAgentHostModelSourceStatusService, AgentHostModelSourceStatusService],
@@ -628,6 +631,78 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 					title: 'Configure Session', sheets: 1, desktop: 0,
 					sections: ['Agent Mode', 'Model', 'Reasoning', 'Context Window', 'Approvals'],
 					focused: true,
+				});
+			});
+		});
+	}
+
+	for (const control of ['mode', 'permissions'] as const) {
+		function renderChip(harness: ReturnType<typeof createHarness>) {
+			const host = dom.append(harness.container, dom.$('div'));
+			store.add(control === 'mode'
+				? harness.instantiationService.createInstance(MobileAgentHostModePicker, harness.inputSource)
+				: harness.instantiationService.createInstance(MobilePermissionPicker, store.add(harness.instantiationService.createInstance(AgentHostPermissionPickerDelegate, harness.inputSource)))
+			).render(host);
+			return host.querySelector<HTMLElement>('.action-label')!;
+		}
+
+		test(`${control} pill opens Configure Session while settings load and enables them once they arrive`, async () => {
+			await runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const harness = createHarness(2, { approvals: true });
+				harness.resolving.set(true, undefined);
+				const trigger = renderChip(harness);
+				const readSheet = () => ({
+					loading: !!harness.currentSheet()?.querySelector('.mobile-picker-sheet-item[aria-disabled="true"] .codicon-loading'),
+					disabled: ['Plan', 'Allow all'].map(label => harness.row(label).disabled),
+				});
+				const chip = { ariaDisabled: trigger.ariaDisabled, pointerEvents: mainWindow.getComputedStyle(trigger).pointerEvents };
+				trigger.dispatchEvent(new mainWindow.Event(TouchEventType.Tap, { bubbles: true }));
+				const openedByTap = !!harness.currentSheet();
+				harness.close();
+				await timeout(500);
+				trigger.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+				const whileLoading = readSheet();
+				harness.row('Plan').click();
+				harness.row('Allow all').click();
+				harness.resolving.set(false, undefined);
+				const loaded = readSheet();
+				harness.close();
+				await timeout(500);
+				assert.deepStrictEqual({ chip, openedByTap, whileLoading, loaded, writes: harness.configWrites }, {
+					chip: { ariaDisabled: 'false', pointerEvents: 'auto' }, openedByTap: true,
+					whileLoading: { loading: true, disabled: [true, true] },
+					loaded: { loading: false, disabled: [false, false] }, writes: [],
+				});
+			});
+		});
+
+		test(`the full Sessions phone ${control} picker stays disabled until settings arrive`, async () => {
+			await runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const harness = createHarness(2, { approvals: true });
+				harness.resolving.set(true, undefined);
+				const trigger = renderChip(harness);
+				const state = () => ({ ariaDisabled: trigger.ariaDisabled, pointerEvents: mainWindow.getComputedStyle(trigger).pointerEvents, open: !!harness.currentSheet() });
+				const unified = state();
+				harness.instantiationService.stub(IFocusedSessionHostService, { focusedHost: constObservable(harness.instantiationService.get(ISessionHost)) });
+				store.add(harness.instantiationService.createInstance(FullSessionsPhonePresenterContribution));
+				const pressEnter = () => trigger.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+				trigger.click();
+				pressEnter();
+				const whileLoading = state();
+
+				harness.resolving.set(false, undefined);
+				pressEnter();
+				const loaded = state();
+				if (control === 'mode') {
+					harness.row('Plan').click();
+				}
+				harness.close();
+				await timeout(500);
+				assert.deepStrictEqual({ unified, whileLoading, loaded, writes: harness.configWrites }, {
+					unified: { ariaDisabled: 'false', pointerEvents: 'auto', open: false },
+					whileLoading: { ariaDisabled: 'true', pointerEvents: 'none', open: false },
+					loaded: { ariaDisabled: 'false', pointerEvents: 'auto', open: true },
+					writes: control === 'mode' ? [{ key: 'mode', value: 'plan' }] : [],
 				});
 			});
 		});
@@ -1058,8 +1133,9 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			assert.deepStrictEqual({
 				worktreeFoldersSection: sections.includes('Worktree Folders'),
 				worktreeFoldersRows: labels.filter(label => label === 'Main Folder' || label === 'All Folders'),
+				unrecognizedSections: sections.filter(title => title === 'Custom Toggle' || title === 'Custom Choice'),
 				approvalsShown: labels.includes('Allow all'),
-			}, { worktreeFoldersSection: false, worktreeFoldersRows: [], approvalsShown: true });
+			}, { worktreeFoldersSection: false, worktreeFoldersRows: [], unrecognizedSections: [], approvalsShown: true });
 		});
 	}
 

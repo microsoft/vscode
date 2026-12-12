@@ -11,7 +11,7 @@ import { isErrorWithActions, toErrorMessage } from '../../../../base/common/erro
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { IArtifactModel } from '../../../../platform/artifactIntegrations/common/artifactIntegration.js';
-import { derived, IObservable, ISettableObservable, observableValue, recomputeInitiallyAndOnChange, waitForState } from '../../../../base/common/observable.js';
+import { derived, IObservable, IReader, ISettableObservable, observableValue, recomputeInitiallyAndOnChange, waitForState } from '../../../../base/common/observable.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { URI } from '../../../../base/common/uri.js';
 import { hasKey } from '../../../../base/common/types.js';
@@ -32,6 +32,7 @@ import { getCanvasDefinitionInstanceId } from '../../canvases/common/canvas.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { localize } from '../../../../nls.js';
+import { getRequestedSessionFolders } from '../common/sessionFolders.js';
 
 /** Storage key for the last session type used to create a quick chat. */
 const LAST_USED_QUICK_CHAT_SESSION_TYPE_STORAGE_KEY = 'sessions.quickChat.lastUsedSessionType';
@@ -473,10 +474,10 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		return undefined;
 	}
 
-	getSessionForChatResource(resource: URI): { session: ISession; chat: IChat } | undefined {
+	getSessionForChatResource(resource: URI, reader?: IReader): { session: ISession; chat: IChat } | undefined {
 		// The first request can use a chat before its provider publishes the session.
 		for (const session of [...this._getAllSessions(), ...this.getInFlightNewSessionRequests()]) {
-			const chat = getSessionChatOfResource(session, resource, this.uriIdentityService.extUri);
+			const chat = getSessionChatOfResource(session, resource, this.uriIdentityService.extUri, reader);
 			if (chat) {
 				return { session, chat };
 			}
@@ -725,8 +726,8 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	 * callers can enforce provider-specific trust without resolving it again.
 	 */
 	private _resolveProviderForNewSession(folderUri: URI, options?: ICreateNewSessionOptions): { provider: ISessionsProvider; sessionTypeId: string; workspace: ISessionWorkspace } {
-		const defaultFolder = options?.folders ? options.folders[0] : options?.workspaceConfig?.folders[0];
-		if ((options?.folders || options?.workspaceConfig) && (!defaultFolder || !this.uriIdentityService.extUri.isEqual(defaultFolder, folderUri))) {
+		const defaultFolder = getRequestedSessionFolders(folderUri, options?.folders, options?.workspaceConfig?.folders)[0];
+		if (!defaultFolder || !this.uriIdentityService.extUri.isEqual(defaultFolder, folderUri)) {
 			throw new Error(`The session folder ${folderUri.toString()} is not the default folder of the session's folders.`);
 		}
 		const providers = this.sessionsProvidersService.getProviders();
@@ -1307,7 +1308,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	async createAndSendNewChatRequest(folderUri: URI, options: NewSessionRequestOptions, createOptions?: ICreateNewSessionOptions, token: CancellationToken = CancellationToken.None): Promise<ISession | undefined> {
 		const { provider, sessionTypeId, workspace } = this._resolveProviderForNewSession(folderUri, createOptions);
 		if (workspace.requiresWorkspaceTrust) {
-			for (const folder of createOptions?.folders ?? createOptions?.workspaceConfig?.folders ?? [folderUri]) {
+			for (const folder of getRequestedSessionFolders(folderUri, createOptions?.folders, createOptions?.workspaceConfig?.folders)) {
 				const trustInfo = await this.workspaceTrustManagementService.getUriTrustInfo(folder);
 				if (!trustInfo.trusted) {
 					throw new WorkspaceNotTrustedError();

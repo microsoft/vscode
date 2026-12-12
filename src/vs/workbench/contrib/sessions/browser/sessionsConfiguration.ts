@@ -11,13 +11,19 @@ import { PolicyCategory } from '../../../../base/common/policy.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { SESSIONS_LIST_CANVASES_SECTION_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING } from './views/sessionsListCommon.js';
 import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../platform/chat/common/sessionArchiveActions.js';
-import { AutomationSessionsListMode, ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING, USE_WORKTREE_SETTING } from '../common/sessionConfig.js';
+import { AutomationSessionsListMode, ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING, USE_WORKTREE_SETTING } from '../common/sessionConfig.js';
 import { IStringDictionary } from '../../../../base/common/collections.js';
 import product from '../../../../platform/product/common/product.js';
 import { COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING, NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING, NEW_SESSION_WELCOME_GRAPHIC_SETTING, NEW_SESSION_WELCOME_GRAPHICS, NEW_SESSION_WELCOME_MESSAGES_SETTING, NEW_SESSION_WELCOME_NAME_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../common/chatConstants.js';
 
 /** The settings of the sessions list, of the sessions it opens and of its New Session composer. */
 export const sessionsListConfigurationProperties = {
+	[SESSIONS_LIST_INBOX_TABS_SETTING]: {
+		type: 'boolean',
+		tags: ['experimental'],
+		markdownDescription: localize('sessions.list.inboxTabs.enabled', "Shows Inbox, Working, On Hold, and Acknowledged as tabs above the Sessions list instead of collapsible categories in Inbox Mode (`#sessions.list.inboxEnabled#`). Pinned sessions, drafts, and archived sessions keep their own sections."),
+		default: false,
+	},
 	[SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING]: {
 		type: 'boolean',
 		tags: ['experimental'],
@@ -60,7 +66,7 @@ export const sessionsListConfigurationProperties = {
 	[SESSIONS_LIST_NEEDS_YOU_SETTING]: {
 		type: 'boolean',
 		tags: ['experimental', 'advanced'],
-		markdownDescription: localize('sessions.list.needsYou.enabled', "Asks a Copilot decision model whether the last message of each recently finished session needs you, such as a question or a request to review that the agent didn't ask with a question prompt. Such sessions show the same icon as sessions waiting for your input, and their hover says why. In Inbox Mode (`#sessions.list.inboxEnabled#`), they are also listed above other finished sessions, but below sessions with notifications. Sends each session's title and last message to the decision model with your Copilot account."),
+		markdownDescription: localize('sessions.list.needsYou.enabled', "Asks a Copilot decision model whether the last response of each recently finished session ends with a question for you that the agent didn't ask with a question prompt. Such sessions show the same icon as sessions waiting for your input, and their hover says why. In Inbox Mode (`#sessions.list.inboxEnabled#`), they are also listed above other finished sessions, but below sessions with notifications. Sends each session's title and last message to the decision model with your Copilot account."),
 		default: false,
 		// Application-wide, like the host permission it mirrors to, which reads only global layers. Mirrored to the ambient
 		// host, which is the one the sessions list asks, also in a remote editor window.
@@ -92,7 +98,7 @@ export const sessionsListConfigurationProperties = {
 	[SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING]: {
 		type: 'boolean',
 		tags: ['experimental'],
-		markdownDescription: localize('sessions.list.inboxPrioritiesHint.enabled', "In Inbox Mode, while `#sessions.list.inboxPriorities.enabled#` is on and `~/.copilot/inbox.md` lists no priorities, shows a row at the top of Inbox that opens the file so you can write them."),
+		markdownDescription: localize('sessions.list.inboxPrioritiesHint.enabled', "In Inbox Mode, while `#sessions.list.inboxPriorities.enabled#` is on and `~/.copilot/inbox.md` lists no priorities, shows a notification at the top of Inbox with an action to open the file so you can write them."),
 		default: false,
 		experiment: { mode: 'auto' },
 	},

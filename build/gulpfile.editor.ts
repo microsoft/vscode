@@ -84,7 +84,7 @@ const compileEditorESMTask = task.define('compile-editor-esm', () => {
 		srcPipe
 			.pipe(compile())
 			.pipe(i18n.processNlsFiles({
-				out,
+				languageDirectory: path.join(root, '..', 'vscode-loc', 'i18n'),
 				fileHeader: BUNDLED_FILE_HEADER,
 				languages: [...i18n.defaultLanguages, ...i18n.extraLanguages],
 			}))

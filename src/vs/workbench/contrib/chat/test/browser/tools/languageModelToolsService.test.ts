@@ -30,7 +30,7 @@ import { IExtensionService } from '../../../../../services/extensions/common/ext
 import { LanguageModelToolsService } from '../../../browser/tools/languageModelToolsService.js';
 import { IChatToolRiskAssessmentService, IToolRiskAssessment, ToolRiskLevel, ToolRiskPromptKind } from '../../../browser/tools/chatToolRiskAssessmentService.js';
 import { ChatModel, IChatModel } from '../../../common/model/chatModel.js';
-import { IChatService, IChatProgress, IChatInfoMessage, IChatToolInputInvocationData, IChatToolInvocation, ToolConfirmKind } from '../../../common/chatService/chatService.js';
+import { ConfirmedReason, IChatService, IChatProgress, IChatInfoMessage, IChatToolInputInvocationData, IChatToolInvocation, ToolConfirmKind, ToolDeniedReason } from '../../../common/chatService/chatService.js';
 import { ChatConfiguration, ChatPermissionLevel } from '../../../common/constants.js';
 import { SpecedToolAliases, isToolResultInputOutputDetails, isToolSet, IToolData, IToolImpl, IToolInvocation, ToolDataSource, IToolResult, IToolResultTextPart, ToolAndToolSetEnablementMap } from '../../../common/tools/languageModelToolsService.js';
 import { MockChatService } from '../../common/chatService/mockChatService.js';
@@ -893,6 +893,65 @@ suite('LanguageModelToolsService', () => {
 			kind: 'text',
 			value: 'The user chose to skip the tool call, they want to proceed without running it'
 		}]);
+	});
+
+	test('tells the tool instead of invoking it when the confirmation of its prepared call is declined', async () => {
+		const calls: ({ invoked: string } | { declined: string; reason: ToolDeniedReason } | { cancelled: string })[] = [];
+		const tool = registerToolForTest(service, store, 'testToolConfirmationDeclined', {
+			prepareToolInvocation: async () => ({ confirmationMessages: { title: 'Confirm', message: 'Go?' } }),
+			invoke: async invocation => {
+				calls.push({ invoked: invocation.callId });
+				return { content: [{ kind: 'text', value: 'ran' }] };
+			},
+			handleConfirmationDenied: (invocation, reason) => { calls.push({ declined: invocation.callId, reason }); },
+		});
+		const sessionId = 'sessionId-confirmation-declined';
+		const capture: { invocation?: any } = {};
+		stubGetSession(chatService, sessionId, { requestId: 'requestId-confirmation-declined', capture });
+		const invoke = (dto: IToolInvocation) => service.invokeTool(dto, async () => 0, CancellationToken.None).then(undefined, error => {
+			if (isCancellationError(error)) {
+				calls.push({ cancelled: dto.callId });
+			}
+		});
+		const confirmInChat = async (callId: string, reason: ConfirmedReason) => {
+			capture.invocation = undefined;
+			const promise = invoke(tool.makeDto({ x: 1 }, { sessionId }, callId));
+			IChatToolInvocation.confirmWith(await waitForPublishedInvocation(capture), reason);
+			await promise;
+		};
+		await confirmInChat('approved', { type: ToolConfirmKind.UserAction });
+		await confirmInChat('skipped', { type: ToolConfirmKind.Skipped, source: 'user' });
+		await confirmInChat('denied', { type: ToolConfirmKind.Denied, source: 'user' });
+		// Without a chat, a dialog asks for the confirmation, which the test dialog service declines.
+		await invoke(tool.makeDto({ x: 1 }, undefined, 'dialog'));
+		assert.deepStrictEqual(calls, [
+			{ invoked: 'approved' },
+			{ declined: 'skipped', reason: { type: ToolConfirmKind.Skipped, source: 'user' } },
+			{ declined: 'denied', reason: { type: ToolConfirmKind.Denied, source: 'user' } },
+			{ cancelled: 'denied' },
+			{ declined: 'dialog', reason: { type: ToolConfirmKind.Denied, source: 'user' } },
+			{ cancelled: 'dialog' },
+		]);
+	});
+
+	test('does not attribute a declined dialog to the user when the call was cancelled while the dialog was open', async () => {
+		const cts = store.add(new CancellationTokenSource());
+		const { service } = createTestToolsService(store, {
+			dialogService: new class extends TestDialogService {
+				override async confirm(): Promise<IConfirmationResult> {
+					cts.cancel();
+					return { confirmed: false };
+				}
+			},
+		});
+		const reasons: ToolDeniedReason[] = [];
+		const tool = registerToolForTest(service, store, 'testToolDialogCancelled', {
+			prepareToolInvocation: async () => ({ confirmationMessages: { title: 'Confirm', message: 'Go?' } }),
+			invoke: async () => ({ content: [{ kind: 'text', value: 'ran' }] }),
+			handleConfirmationDenied: (_invocation, reason) => { reasons.push(reason); },
+		});
+		const cancelled = await service.invokeTool(tool.makeDto({ x: 1 }), async () => 0, cts.token).then(() => false, isCancellationError);
+		assert.deepStrictEqual({ cancelled, reasons }, { cancelled: true, reasons: [{ type: ToolConfirmKind.Denied }] });
 	});
 
 	test('cancel tool call', async () => {

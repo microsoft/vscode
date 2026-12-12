@@ -6408,15 +6408,42 @@ suite('SessionsManagementService', () => {
 			// As an editor window trusts a workspace: its saved file with its folders, not an untitled one's
 			savedWorkspace: await open(true, undefined, { uri: URI.file('/ab.code-workspace'), name: 'ab', folders: [alpha, beta] }),
 			untitledWorkspace: await open(true, undefined, { uri: URI.file('/untitled-workspaces/1/workspace.code-workspace'), name: 'ab', folders: [alpha, beta] }),
+			// The Agents window wrote it itself, so only its folders are asked for
+			ownedWorkspace: await open(true, undefined, { uri: URI.file('/AgentsWorkspaces/1/AB.code-workspace'), name: 'AB', folders: [alpha, beta] }),
 			oneFolder: await open(true, undefined),
 			declined: await open(false, [alpha, beta]),
 		}, {
 			folders: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
 			savedWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: '/ab.code-workspace', messages: true }], trustDeclined: false, created: true },
 			untitledWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
+			ownedWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
 			oneFolder: { requests: [{ uris: ['/alpha'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
 			declined: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: true, created: false },
 		});
+	});
+
+	test('openNewSession asks to trust the explicit folders over the workspace configuration\'s, as given, with its saved file', async () => {
+		const [alpha, beta, gamma] = ['/alpha', '/beta', '/gamma'].map(path => URI.file(path));
+		const workspace: ISessionWorkspace = {
+			uri: alpha, label: 'alpha', icon: Codicon.folder,
+			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
+			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+		};
+		const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+		const provider = new class extends TestSessionsProvider {
+			constructor() { super(session); }
+			override resolveWorkspace(): ISessionWorkspace { return workspace; }
+		};
+		const requests: { uri: string; uris: string[] | undefined; workspaceFile: string | undefined }[] = [];
+		const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+			override async requestResourcesTrust(options: ResourceTrustRequestOptions) {
+				requests.push({ uri: options.uri.path, uris: options.uris?.map(uri => uri.path), workspaceFile: options.workspaceFile?.path });
+				return true;
+			}
+		};
+		const { view } = createSessionsManagementService(session, disposables, provider, undefined, trustRequest);
+		await view.openNewSession({ folderUri: alpha, folders: [alpha, gamma, gamma], workspaceConfig: { uri: URI.file('/ab.code-workspace'), name: 'ab', folders: [alpha, beta] } });
+		assert.deepStrictEqual(requests, [{ uri: '/alpha', uris: ['/alpha', '/gamma', '/gamma'], workspaceFile: '/ab.code-workspace' }]);
 	});
 
 	test('openNewSession with promptForTrust: false reports trustRequired without prompting when any folder or saved workspace file is untrusted', async () => {
@@ -6452,10 +6479,12 @@ suite('SessionsManagementService', () => {
 			partiallyTrustedFolders: await run([alpha], { folders: [alpha, beta] }),
 			untrustedWorkspaceFile: await run([alpha, beta], { workspaceConfig: { uri: savedFile, name: 'ab', folders: [alpha, beta] } }),
 			fullyTrusted: await run([alpha, beta, savedFile], { workspaceConfig: { uri: savedFile, name: 'ab', folders: [alpha, beta] } }),
+			untrustedOwnedWorkspaceFile: await run([alpha, beta], { workspaceConfig: { uri: URI.file('/AgentsWorkspaces/1/AB.code-workspace'), name: 'AB', folders: [alpha, beta] } }),
 		}, {
 			untrustedFolder: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
 			partiallyTrustedFolders: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
 			untrustedWorkspaceFile: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			untrustedOwnedWorkspaceFile: { prompts: 0, trustDeclined: false, trustRequired: undefined, created: true },
 			fullyTrusted: { prompts: 0, trustDeclined: false, trustRequired: undefined, created: true },
 		});
 	});

@@ -1,0 +1,163 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { Event } from '../../../../../base/common/event.js';
+import { IDisposable } from '../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
+import type { ITextModel } from '../../../../../editor/common/model.js';
+import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
+
+export interface IActiveChatSession {
+	readonly resource: URI;
+	readonly windowFocused: boolean;
+	readonly inputFocused: boolean;
+}
+
+export interface IChatInputSuggestionQuestionAnswer {
+	readonly selectedOptions?: readonly string[];
+	readonly freeform?: string;
+}
+
+export interface IChatInputSuggestion {
+	readonly id: string;
+	readonly text?: string;
+	readonly answer?: {
+		readonly questionId?: string;
+		readonly reviewId?: string;
+		readonly selectedOptions?: readonly string[];
+		readonly freeform?: string;
+		/** One per question of the carousel, in its order. Takes the place of `selectedOptions` and `freeform`. */
+		readonly questions?: readonly IChatInputSuggestionQuestionAnswer[];
+		/** For a plan review: whether the suggestion approves the plan or asks for changes. */
+		readonly decision?: 'approve' | 'reject';
+		/** For a plan review: the action an approval takes in place of the review's selected one, by action id. */
+		readonly approveInstead?: Readonly<Record<string, string>>;
+	};
+}
+
+/**
+ * The part of a suggested answer for the question at `index` of a carousel of `count` questions. Without
+ * per-question answers, the picks go to whichever question has an option of that label, and the words only
+ * to a carousel of one question, since they can't be told apart.
+ */
+export function suggestedAnswerForQuestion(answer: IChatInputSuggestion['answer'], index: number, count: number): IChatInputSuggestionQuestionAnswer | undefined {
+	if (!answer) {
+		return undefined;
+	}
+	if (answer.questions) {
+		return answer.questions[index];
+	}
+	return { selectedOptions: answer.selectedOptions, ...(count <= 1 ? { freeform: answer.freeform } : {}) };
+}
+
+export type ChatInputSuggestionState = 'shown' | 'accepted' | 'rejected';
+
+export interface IChatInputSuggestionEvent {
+	readonly id: string;
+	readonly session: URI;
+	readonly state: ChatInputSuggestionState;
+}
+
+export interface IChatRequestSubmission {
+	readonly session: URI;
+	readonly requestId?: string;
+	readonly text: string;
+	readonly kind: 'send' | 'steer' | 'queue' | 'answer' | 'planDecision';
+	readonly fromSuggestion?: { readonly id: string };
+}
+
+export interface IChatInputAnswerSurface extends IDisposable {
+	readonly answer: IChatInputSuggestion['answer'];
+	readonly onDidChangeAnswer: Event<void>;
+	reportInteraction(state: 'shown' | 'accepted'): void;
+	/** With each question's own answer, in order, when there are several. */
+	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string }[]): void;
+	/** Offers the question at `index` of the carousel's `count` its suggested words in the answer box of `model`. */
+	bindAnswerBox(model: ITextModel, index: number, count: number): IDisposable;
+	/** Tells that question `index`'s answer box has focus, or with `focused` false that it lost it or went away, which clears the focus only while it is still that question's. */
+	focusAnswer(index: number, focused?: boolean): void;
+}
+
+export const IChatInputSuggestionService = createDecorator<IChatInputSuggestionService>('chatInputSuggestionService');
+
+export interface IChatInputSuggestionService {
+	readonly _serviceBrand: undefined;
+	setSuggestion(session: URI, suggestion: IChatInputSuggestion | undefined): void;
+	getSuggestion(session: URI): IChatInputSuggestion | undefined;
+	/** The id of the composer reply the user took with Tab and still holds. */
+	getTakenSuggestion(session: URI): string | undefined;
+	readonly onDidChangeSuggestions: Event<URI>;
+	readonly onDidChangeSuggestionState: Event<IChatInputSuggestionEvent>;
+	readonly onDidSubmitRequest: Event<IChatRequestSubmission>;
+	claimAnswerSurface(session: URI, kind: 'answer' | 'planDecision', requestId: string | undefined): IChatInputAnswerSurface;
+	/** The carousel question whose answer box has focus in the session, as its surface tells. */
+	getFocusedAnswer(session: URI): { readonly requestId: string; readonly question: number } | undefined;
+	readonly onDidChangeFocusedAnswer: Event<URI>;
+}
+
+export interface IChatSessionAttention {
+	readonly icon: ThemeIcon;
+	readonly tooltip: string;
+}
+
+export interface IChatSessionNotification {
+	readonly body: string;
+}
+
+export const IChatSessionAttentionService = createDecorator<IChatSessionAttentionService>('chatSessionAttentionService');
+export interface IChatSessionAttentionService {
+	readonly _serviceBrand: undefined;
+	/** Fires with the session whose attention mark changed. */
+	readonly onDidChangeAttention: Event<URI>;
+	setAttention(session: URI, attention: IChatSessionAttention | undefined): void;
+	/** The mark of the first of `resources` that has one. */
+	getAttention(...resources: (URI | undefined)[]): IChatSessionAttention | undefined;
+	notify(session: URI, notification: IChatSessionNotification): Promise<void>;
+	registerSessionOpener(opener: (session: URI) => Promise<void>): IDisposable;
+	clear(): void;
+}
+
+export interface IChatSuggestedRequest {
+	readonly id: string;
+	readonly session: URI;
+	readonly text: string;
+	readonly label: string;
+	readonly warning?: string;
+	readonly requestMetadata?: Record<string, unknown>;
+	readonly createdAt: number;
+}
+
+export type ChatSuggestedRequestOutcome = 'steered' | 'queued' | 'sent' | 'discarded' | 'expired';
+
+export interface IChatSuggestedRequestResolution {
+	readonly draft: IChatSuggestedRequest;
+	readonly outcome: ChatSuggestedRequestOutcome;
+	readonly reason?: string;
+}
+
+export const IChatSuggestedRequestService = createDecorator<IChatSuggestedRequestService>('chatSuggestedRequestService');
+
+export interface IChatSuggestedRequestService {
+	readonly _serviceBrand: undefined;
+	setSuggestedRequest(draft: IChatSuggestedRequest): void;
+	resolveSuggestedRequest(id: string, outcome: ChatSuggestedRequestOutcome, details?: { reason?: string }): void;
+	getSuggestedRequests(session: URI): readonly IChatSuggestedRequest[];
+	getSuggestedRequest(id: string): IChatSuggestedRequest | undefined;
+	readonly onDidChangeSuggestedRequests: Event<URI>;
+	readonly onDidChangeSuggestedRequestState: Event<{ readonly draft: IChatSuggestedRequest; readonly state: 'shown' | 'editing' }>;
+	readonly onDidResolveSuggestedRequest: Event<IChatSuggestedRequestResolution>;
+	reportSuggestedRequestShown(id: string): void;
+	takeForEditing(id: string, inputUri: URI): IChatSuggestedRequest | undefined;
+	releaseInput(inputUri: URI): void;
+	editingSuggestedRequest(session: URI, inputUri?: URI): IChatSuggestedRequest | undefined;
+}
+
+export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';
+export const NextActionPredictionNotificationsSettingId = 'chat.nextActionPrediction.notifications.enabled';
+export const NextActionPredictionHarnessAnswerQuestionsSettingId = 'chat.nextActionPrediction.harness.answerQuestions';
+export const NextActionPredictionHarnessApplySteersSettingId = 'chat.nextActionPrediction.harness.applySteers';
+
+export const NextActionPredictionWorkIqSettingId = 'chat.nextActionPrediction.workiq.enabled';

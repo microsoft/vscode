@@ -12,7 +12,7 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { editorRuler, ghostTextForeground } from '../../../../../editor/common/core/editorColorRegistry.js';
 import { IExtensionResourceLoaderService } from '../../../../../platform/extensionResourceLoader/common/extensionResourceLoader.js';
-import { editorFindMatchHighlightBorder, listHoverBackground, minimapFindMatch, overviewRulerFindMatchForeground, quickInputBackground, quickInputListFocusBackground, quickInputListFocusForeground, quickInputListFocusHighlightForeground, quickInputListFocusIconForeground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { editorBackground, editorFindMatch, editorFindMatchForeground, editorFindMatchHighlight, editorFindMatchHighlightBorder, editorFindMatchHighlightForeground, listHoverBackground, minimapFindMatch, overviewRulerFindMatchForeground, quickInputBackground, quickInputListFocusBackground, quickInputListFocusForeground, quickInputListFocusHighlightForeground, quickInputListFocusIconForeground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { ACTIVITY_BAR_BADGE_BACKGROUND, BANNER_BACKGROUND, BANNER_FOREGROUND, BANNER_ICON_FOREGROUND, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, STATUS_BAR_ERROR_ITEM_BACKGROUND, STATUS_BAR_ERROR_ITEM_FOREGROUND, STATUS_BAR_ERROR_ITEM_HOVER_BACKGROUND, STATUS_BAR_ERROR_ITEM_HOVER_FOREGROUND, STATUS_BAR_ITEM_COMPACT_HOVER_BACKGROUND, STATUS_BAR_REMOTE_ITEM_BACKGROUND, STATUS_BAR_REMOTE_ITEM_FOREGROUND, STATUS_BAR_REMOTE_ITEM_HOVER_BACKGROUND, STATUS_BAR_REMOTE_ITEM_HOVER_FOREGROUND, TAB_BORDER, TAB_DIVIDER, TAB_INACTIVE_FOREGROUND } from '../../../../common/theme.js';
 import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
 import { resolveTabDividerBorderCustomization } from '../../../../services/themes/common/tabDividerColor.js';
@@ -242,6 +242,35 @@ suite('Default theme colors', () => {
 			};
 		}), themes.map(() => ({ matchesRuler: true, opacity: 0.8, visibleFullLine: true })));
 	});
+
+	for (const { file, selector } of [
+		{ file: 'hc_black.json', selector: 'hc-black' },
+		{ file: 'hc_light.json', selector: 'hc-light' },
+	] as const) {
+		test(`${selector} find match fills distinguish the current match and keep text readable`, async () => {
+			const theme = await loadDefaultTheme(file, selector);
+			const background = theme.getColor(editorBackground)!;
+			const current = theme.getColor(editorFindMatch)?.makeOpaque(background);
+			const other = theme.getColor(editorFindMatchHighlight)?.makeOpaque(background);
+			const currentForeground = theme.getColor(editorFindMatchForeground);
+			const otherForeground = theme.getColor(editorFindMatchHighlightForeground);
+			const stackedCurrent = other && theme.getColor(editorFindMatch)?.makeOpaque(other);
+			const syntaxForegrounds = ['constant.regexp', 'string'].map(scope => getTokenForeground(theme, scope));
+			const border = theme.getColor(editorFindMatchHighlightBorder)!;
+
+			assert.deepStrictEqual({
+				currentVisible: current !== undefined && current.getContrastRatio(background) >= 3,
+				otherVisible: other !== undefined && other.getContrastRatio(background) >= 1.5 && border.getContrastRatio(other) >= 3,
+				currentStandsOut: current !== undefined && other !== undefined && current.getContrastRatio(background) > other.getContrastRatio(background),
+				syntaxTextReadable: syntaxForegrounds.every(tokenForeground => tokenForeground !== undefined && current !== undefined && other !== undefined
+					&& (currentForeground ?? Color.fromHex(tokenForeground)).getContrastRatio(current) >= 4.5
+					&& (otherForeground ?? Color.fromHex(tokenForeground)).getContrastRatio(other) >= 4.5),
+				matchTextReadable: current !== undefined && other !== undefined && currentForeground !== undefined && otherForeground !== undefined
+					&& currentForeground.getContrastRatio(current) >= 4.5 && otherForeground.getContrastRatio(other) >= 4.5,
+				overlappingMatchTextReadable: stackedCurrent !== undefined && currentForeground !== undefined && currentForeground.getContrastRatio(stackedCurrent) >= 4.5,
+			}, { currentVisible: true, otherVisible: true, currentStandsOut: true, syntaxTextReadable: true, matchTextReadable: true, overlappingMatchTextReadable: true });
+		});
+	}
 
 	test('high-contrast minimap find markers use the editor match border', async () => {
 		const themes = await Promise.all([

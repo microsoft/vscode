@@ -49,7 +49,6 @@
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
-    "@types/node": "24.x",
-    "mocha": "^10.8.2"
+    "@types/node": "24.x"
   }
 }

@@ -830,6 +830,38 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		}
 	}
 
+	/**
+	 * Applies a change of the layout state that a setting made. Until the workbench grid exists, as a window starts, only the state
+	 * changes: the parts render and the grid is created as the state says, and the parts that the changes touch do not exist yet.
+	 */
+	private onDidChangeLayoutState(change: ILayoutStateChangeEvent<StorageKeyType>): void {
+		if (!this.workbenchGrid) {
+			return;
+		}
+
+		if (change.key === LayoutStateKeys.ACTIVITYBAR_HIDDEN) {
+			this.setActivityBarHidden(change.value as boolean);
+		}
+
+		if (change.key === LayoutStateKeys.STATUSBAR_HIDDEN) {
+			this.setStatusBarHidden(change.value as boolean);
+		}
+
+		if (change.key === LayoutStateKeys.SIDEBAR_POSITON) {
+			this.setSideBarPosition(change.value as Position);
+		}
+
+		if (change.key === LayoutStateKeys.PANEL_POSITION) {
+			this.setPanelPosition(change.value as Position);
+		}
+
+		if (change.key === LayoutStateKeys.PANEL_ALIGNMENT) {
+			this.setPanelAlignment(change.value as PanelAlignment);
+		}
+
+		this.doUpdateLayoutConfiguration();
+	}
+
 	private initLayoutState(lifecycleService: ILifecycleService, fileService: IFileService): void {
 		this._mainContainerDimension = getClientArea(this.parent, this.contextService.getWorkbenchState() === WorkbenchState.EMPTY ? DEFAULT_EMPTY_WINDOW_DIMENSIONS : DEFAULT_WORKSPACE_WINDOW_DIMENSIONS); // running with fallback to ensure no error is thrown (https://github.com/microsoft/vscode/issues/240242)
 
@@ -839,29 +871,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			resetLayout: Boolean(this.layoutOptions?.resetLayout)
 		});
 
-		this._register(this.stateModel.onDidChangeState(change => {
-			if (change.key === LayoutStateKeys.ACTIVITYBAR_HIDDEN) {
-				this.setActivityBarHidden(change.value as boolean);
-			}
-
-			if (change.key === LayoutStateKeys.STATUSBAR_HIDDEN) {
-				this.setStatusBarHidden(change.value as boolean);
-			}
-
-			if (change.key === LayoutStateKeys.SIDEBAR_POSITON) {
-				this.setSideBarPosition(change.value as Position);
-			}
-
-			if (change.key === LayoutStateKeys.PANEL_POSITION) {
-				this.setPanelPosition(change.value as Position);
-			}
-
-			if (change.key === LayoutStateKeys.PANEL_ALIGNMENT) {
-				this.setPanelAlignment(change.value as PanelAlignment);
-			}
-
-			this.doUpdateLayoutConfiguration();
-		}));
+		this._register(this.stateModel.onDidChangeState(change => this.onDidChangeLayoutState(change)));
 
 		// Layout Initialization State
 		const initialEditorsState = this.getInitialEditorsState();

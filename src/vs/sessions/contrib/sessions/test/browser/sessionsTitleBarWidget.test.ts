@@ -45,6 +45,8 @@ import { BlockedSessionReason, IBlockedSession } from '../../../../../workbench/
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IApprovedSession } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListRenderers.js';
 import { SHOW_SESSIONS_PICKER_COMMAND_ID } from '../../browser/sessionsActions.js';
+import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 
 suite('SessionsTitleBarWidget', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -215,6 +217,7 @@ suite('SessionsTitleBarWidget', () => {
 				onDidShowContextMenu: onDidShowContextMenu.event,
 				onDidHideContextMenu: onDidHideContextMenu.event,
 			}),
+			upcastPartial<ISessionWorkspacesService>({ enabled: constObservable(false) }),
 		));
 		const container = targetWindow.document.createElement('div');
 		targetWindow.document.body.append(container);
@@ -1100,5 +1103,253 @@ suite('SessionsTitleBarWidget', () => {
 		const expected = { display: 'block', textOverflow: 'ellipsis', overflows: true, verticallyCentered: true };
 		const expectedIcon = { display: 'flex', fontSize: '12px' };
 		assert.deepStrictEqual({ labels, icons }, { labels: [{ ...expected }, { ...expected }], icons: [{ ...expectedIcon }, { ...expectedIcon }] });
+	});
+
+	suite('workspace name in command center', () => {
+		type SessionChat = NonNullable<ReturnType<ISessionHost['chat']['get']>>;
+		type SessionWorkspace = NonNullable<ReturnType<SessionChat['workspace']['get']>>;
+		type SessionWorkspaceConfig = NonNullable<SessionWorkspace['workspaceConfig']>;
+		type RecentWorkspace = ReturnType<ISessionWorkspacesService['workspaces']['get']>[number];
+
+		const alpha = URI.file('/src/alpha');
+		const beta = URI.file('/src/beta');
+		const productFile = URI.file('/workspaces/Product.code-workspace');
+		const renamedFile = URI.file('/workspaces/Platform.code-workspace');
+
+		function makeSessionWorkspace(
+			folders: readonly { readonly uri: URI; readonly name: string; readonly workTreeUri?: URI; readonly branchName?: string }[],
+			workspaceConfig?: SessionWorkspaceConfig,
+		): SessionWorkspace {
+			const [first] = folders;
+			return {
+				uri: first.uri,
+				label: first.name,
+				icon: Codicon.repo,
+				requiresWorkspaceTrust: false,
+				isVirtualWorkspace: false,
+				workspaceConfig,
+				folders: folders.map(folder => ({
+					root: folder.uri,
+					workingDirectory: folder.workTreeUri ?? folder.uri,
+					name: folder.name,
+					description: undefined,
+					gitRepository: folder.workTreeUri
+						? { uri: folder.uri, workTreeUri: folder.workTreeUri, baseBranchName: 'main', branchName: folder.branchName ?? 'feature/work', gitHubInfo: constObservable(undefined) }
+						: undefined,
+				})),
+			};
+		}
+
+		function createWorkspaceTitleHarness(initialWorkspaces: readonly RecentWorkspace[] = [], enabled = true) {
+			const workspacesService = new TestSessionWorkspacesService(initialWorkspaces, enabled);
+			const hostSession = observableValue<ISession | undefined>('hostSession', undefined);
+			const hostChat = observableValue<SessionChat | undefined>('hostChat', undefined);
+			const sessionActionFeedback = disposables.add(new SessionActionFeedback());
+			const layoutContainer = mainWindow.document.createElement('div');
+			mainWindow.document.body.append(layoutContainer);
+			disposables.add(toDisposable(() => layoutContainer.remove()));
+			const widget = disposables.add(new SessionsTitleBarWidget(
+				new SubmenuItemAction({
+					submenu: AgentsWindowMenus.TitleBarSessionTitle,
+					title: 'Show Sessions',
+				}, undefined, []),
+				undefined,
+				sessionActionFeedback,
+				upcastPartial<BlockedSessionsIndicatorModel>({
+					onDidRequestBlink: Event.None,
+					blockedSessions: constObservable([]),
+					unacknowledgedBlockedSessions: constObservable([]),
+					reminderSessions: constObservable([]),
+					attentionSessionCount: constObservable(0),
+					requiresInputKind: constObservable(undefined),
+					consumePendingBlink: () => false,
+					getRequiresInputLabel: count => `${count} session requires input`,
+				}),
+				upcastPartial<ISessionsManagementService>({
+					onDidChangeSessions: Event.None,
+					onDidChangeSessionTypes: Event.None,
+				}),
+				upcastPartial<ISessionsService>({
+					activePane: constObservable(undefined),
+					getRecentlyOpenedSessions: () => ({ recent: [], other: [] }),
+					openSession: async () => { },
+				}),
+				upcastPartial<ISessionHost>({
+					kind: SessionHostKind.MainWindow,
+					session: hostSession,
+					chat: hostChat,
+				}),
+				upcastPartial<ISessionsProvidersService>({
+					onDidChangeProviders: Event.None,
+				}),
+				upcastPartial<ICommandService>({
+					executeCommand: async () => { },
+				}),
+				new TestContextViewService(),
+				upcastPartial<IWorkbenchLayoutService>({
+					getContainer: () => layoutContainer,
+					onDidLayoutContainer: Event.None,
+				}),
+				upcastPartial<IInstantiationService>({}),
+				new MockContextKeyService(),
+				upcastPartial<IQuickInputService>({
+					onShow: Event.None,
+					currentQuickInput: undefined,
+				}),
+				upcastPartial<IHoverService>({
+					hideHover: () => { },
+					setupDelayedHover: () => Disposable.None,
+					setupManagedHover: () => ({ ...Disposable.None, show: () => { }, hide: () => { }, update: () => { } }),
+				}),
+				upcastPartial<IBrowserWorkbenchEnvironmentService>({}),
+				upcastPartial<IChatWindowService>({}),
+				upcastPartial<IAccessibilityService>({
+					isMotionReduced: () => false,
+				}),
+				upcastPartial<IContextMenuService>({
+					onDidShowContextMenu: Event.None,
+					onDidHideContextMenu: Event.None,
+				}),
+				workspacesService,
+			));
+			const container = mainWindow.document.createElement('div');
+			mainWindow.document.body.append(container);
+			disposables.add(toDisposable(() => container.remove()));
+			widget.render(container);
+
+			function setActiveWorkspace(workspace: SessionWorkspace | undefined) {
+				const chat = workspace ? upcastPartial<SessionChat>({ workspace: constObservable(workspace) }) : undefined;
+				const session = workspace ? upcastPartial<ISession>({
+					sessionId: 'active',
+					resource: URI.parse('test:/active'),
+					workspace: constObservable(workspace),
+					isQuickChat: constObservable(false),
+				}) : undefined;
+				transaction(tx => {
+					hostSession.set(session, tx);
+					hostChat.set(chat, tx);
+				});
+			}
+
+			function readCommandCenter() {
+				return {
+					label: container.querySelector('.agent-sessions-titlebar-workspace')?.textContent ?? undefined,
+					branch: container.querySelector('.agent-sessions-titlebar-branch')?.textContent ?? undefined,
+					ariaLabel: container.getAttribute('aria-label'),
+				};
+			}
+
+			return { workspacesService, setActiveWorkspace, readCommandCenter };
+		}
+
+		test('shows the owned workspace name instead of the first folder name in the command center', () => {
+			const harness = createWorkspaceTitleHarness([
+				{ uri: productFile, name: 'Product', folders: [alpha, beta], owned: true },
+			]);
+			const worktree = URI.file('/src/alpha.worktrees/task');
+
+			harness.setActiveWorkspace(makeSessionWorkspace(
+				[{ uri: alpha, name: 'alpha', workTreeUri: worktree, branchName: 'feature/workspace-title' }, { uri: beta, name: 'beta' }],
+				{ uri: productFile, name: 'Product', folders: [alpha, beta] },
+			));
+			const ownedWithWorktree = harness.readCommandCenter();
+
+			harness.setActiveWorkspace(makeSessionWorkspace([{ uri: alpha, name: 'alpha' }]));
+			const plainFolder = harness.readCommandCenter();
+
+			assert.deepStrictEqual({ ownedWithWorktree, plainFolder }, {
+				ownedWithWorktree: {
+					label: 'Product',
+					branch: 'feature/workspace-title',
+					ariaLabel: 'Show Sessions: Product, branch feature/workspace-title',
+				},
+				plainFolder: {
+					label: 'alpha',
+					branch: undefined,
+					ariaLabel: 'Show Sessions: alpha',
+				},
+			});
+		});
+
+		test('updates the command center label reactively when an owned workspace is renamed', () => {
+			const harness = createWorkspaceTitleHarness([
+				{ uri: productFile, name: 'Product', folders: [alpha, beta], owned: true },
+			]);
+			harness.setActiveWorkspace(makeSessionWorkspace(
+				[{ uri: alpha, name: 'alpha' }, { uri: beta, name: 'beta' }],
+				{ uri: productFile, name: 'Product', folders: [alpha, beta] },
+			));
+
+			const initial = harness.readCommandCenter();
+			harness.workspacesService.managedWorkspaces.set([
+				{ uri: productFile, name: 'Core Platform', folders: [alpha, beta], owned: true },
+			], undefined);
+			const renamedInPlace = harness.readCommandCenter();
+
+			harness.workspacesService.managedWorkspaces.set([
+				{ uri: renamedFile, name: 'Sessions Platform', folders: [alpha, beta], owned: true, previousUris: [productFile] },
+			], undefined);
+			const renamedToNewUri = harness.readCommandCenter();
+
+			assert.deepStrictEqual({ initial, renamedInPlace, renamedToNewUri }, {
+				initial: { label: 'Product', branch: undefined, ariaLabel: 'Show Sessions: Product' },
+				renamedInPlace: { label: 'Core Platform', branch: undefined, ariaLabel: 'Show Sessions: Core Platform' },
+				renamedToNewUri: { label: 'Sessions Platform', branch: undefined, ariaLabel: 'Show Sessions: Sessions Platform' },
+			});
+		});
+
+		test('falls back to the folder label for an untitled multi-root workspace or when workspaces are disabled', () => {
+			const harness = createWorkspaceTitleHarness([
+				{ uri: productFile, name: 'Product', folders: [alpha, beta], owned: true },
+			]);
+
+			harness.setActiveWorkspace(makeSessionWorkspace([{ uri: alpha, name: 'alpha' }, { uri: beta, name: 'beta' }]));
+			const untitledMultiRoot = harness.readCommandCenter();
+
+			harness.setActiveWorkspace(makeSessionWorkspace(
+				[{ uri: alpha, name: 'alpha' }, { uri: beta, name: 'beta' }],
+				{ uri: productFile, name: 'Product', folders: [alpha, beta] },
+			));
+			const whileEnabled = harness.readCommandCenter();
+
+			harness.workspacesService.enabled.set(false, undefined);
+			const whileDisabled = harness.readCommandCenter();
+
+			harness.workspacesService.enabled.set(true, undefined);
+			const reenabled = harness.readCommandCenter();
+
+			assert.deepStrictEqual({ untitledMultiRoot, whileEnabled, whileDisabled, reenabled }, {
+				untitledMultiRoot: { label: 'alpha', branch: undefined, ariaLabel: 'Show Sessions: alpha' },
+				whileEnabled: { label: 'Product', branch: undefined, ariaLabel: 'Show Sessions: Product' },
+				whileDisabled: { label: 'alpha', branch: undefined, ariaLabel: 'Show Sessions: alpha' },
+				reenabled: { label: 'Product', branch: undefined, ariaLabel: 'Show Sessions: Product' },
+			});
+		});
+
+		test('falls back gracefully when the active session workspace is removed from the catalogue', () => {
+			const harness = createWorkspaceTitleHarness([
+				{ uri: renamedFile, name: 'Platform', folders: [alpha, beta], owned: true, previousUris: [productFile] },
+			]);
+			harness.setActiveWorkspace(makeSessionWorkspace(
+				[{ uri: alpha, name: 'alpha' }, { uri: beta, name: 'beta' }],
+				{ uri: productFile, name: 'Product', folders: [alpha, beta] },
+			));
+
+			const beforeRemoval = harness.readCommandCenter();
+			harness.workspacesService.managedWorkspaces.set([], undefined);
+			const afterRemovalWithRecordedName = harness.readCommandCenter();
+
+			harness.setActiveWorkspace(makeSessionWorkspace(
+				[{ uri: alpha, name: 'alpha' }, { uri: beta, name: 'beta' }],
+				{ uri: productFile, name: '', folders: [alpha, beta] },
+			));
+			const afterRemovalWithoutRecordedName = harness.readCommandCenter();
+
+			assert.deepStrictEqual({ beforeRemoval, afterRemovalWithRecordedName, afterRemovalWithoutRecordedName }, {
+				beforeRemoval: { label: 'Platform', branch: undefined, ariaLabel: 'Show Sessions: Platform' },
+				afterRemovalWithRecordedName: { label: 'Product', branch: undefined, ariaLabel: 'Show Sessions: Product' },
+				afterRemovalWithoutRecordedName: { label: 'alpha', branch: undefined, ariaLabel: 'Show Sessions: alpha' },
+			});
+		});
 	});
 });

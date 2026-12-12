@@ -2146,6 +2146,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 			this.connectedTabLabels = connected;
 			this.forEachTab((editor, index, tab, widget, label) => this.redrawTabLabel(editor, index, tab, widget, label));
 		}
+		this.updateFitTabMaxWidth(this.groupsView.partOptions.wrapTabs);
 		this.layoutFitTabsWithoutReservedActions();
 
 		// Always first layout tabs with wrapping support even if wrapping
@@ -2199,6 +2200,36 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 			const width = widths[index];
 			tab.style.setProperty('--tab-sizing-fit-width', `${width}px`);
 			tab.classList.remove('tab-action-sizing-rest');
+		}
+	}
+
+	private updateFitTabMaxWidth(wrapping: boolean): void {
+		const tabsContainer = this.tabsContainer;
+		if (!tabsContainer) {
+			return;
+		}
+
+		let availableWidth = tabsContainer.offsetWidth;
+		if (!wrapping) {
+			const stickyAddTabWidth = this.parent.closest('.modern-ui-tabs') ? this.addTabContainer?.offsetWidth ?? 0 : 0;
+			availableWidth -= stickyAddTabWidth;
+
+			let stickyTabsWidth = 0;
+			const stickyTabWidth = this.getStickyTabWidth(this.groupsView.partOptions.pinnedTabSizing);
+			for (let tabIndex = 0; tabIndex < this.tabsModel.stickyCount; tabIndex++) {
+				const tab = this.getTabAtIndex(tabIndex);
+				stickyTabsWidth += this.connectedTabLabels && stickyTabWidth > 0 && tab ? tab.offsetWidth : stickyTabWidth;
+			}
+
+			availableWidth -= stickyTabsWidth;
+			if (this.tabsModel.stickyCount > 0 && availableWidth < MultiEditorTabsControl.TAB_WIDTH.fit) {
+				availableWidth += stickyTabsWidth;
+			}
+		}
+
+		const maxWidth = `${Math.max(0, availableWidth)}px`;
+		if (tabsContainer.style.getPropertyValue('--tab-sizing-fit-available-width') !== maxWidth) {
+			tabsContainer.style.setProperty('--tab-sizing-fit-available-width', maxWidth);
 		}
 	}
 
@@ -2280,6 +2311,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 			// Remove old css classes that are not needed anymore
 			for (const tab of tabsContainer.children) {
 				tab.classList.remove('last-in-row');
+				if (isHTMLElement(tab)) {
+					tab.style.removeProperty('flex-basis');
+				}
 			}
 		}
 
@@ -2372,6 +2406,8 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 			// crucial for performance because changing the class on a
 			// tab can result in layouts of the rendering engine.
 			const tabs = new Map<HTMLElement, boolean /* last in row */>();
+			const legacyFitWidths = new Map<HTMLElement, string>();
+			const legacyFit = this.groupsView.partOptions.tabSizing === 'fit' && !this.parent.closest('.modern-ui-tabs');
 
 			let currentTabsPosY: number | undefined = undefined;
 			let lastTab: HTMLElement | undefined = undefined;
@@ -2381,6 +2417,9 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 				}
 				const tab = child as HTMLElement;
 				const tabPosY = tab.offsetTop;
+				if (legacyFit && !tab.classList.contains('sticky-compact') && !tab.classList.contains('sticky-shrink')) {
+					legacyFitWidths.set(tab, getWindow(tab).getComputedStyle(tab).width);
+				}
 
 				// Marks a new or the first row of tabs
 				if (tabPosY !== currentTabsPosY) {
@@ -2403,6 +2442,11 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 			}
 
 			for (const [tab, lastInRow] of tabs) {
+				const width = legacyFitWidths.get(tab);
+				if (lastInRow && width) {
+					// Keep the capped base size when row-end growth lifts the maximum width.
+					tab.style.flexBasis = width;
+				}
 				tab.classList.toggle('last-in-row', lastInRow);
 			}
 		}
@@ -2489,6 +2533,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 
 	private doLayoutTabsNonWrapping(options?: IMultiEditorTabsControlLayoutOptions): void {
 		const [tabsContainer, tabsScrollbar] = assertReturnsAllDefined(this.tabsContainer, this.tabsScrollbar);
+		this.updateFitTabMaxWidth(false);
 
 		//
 		// Synopsis

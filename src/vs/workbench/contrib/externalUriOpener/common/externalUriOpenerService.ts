@@ -188,6 +188,7 @@ export class ExternalUriOpenerService extends Disposable implements IExternalUri
 				fromUserGesture: true,
 				allowContributedOpeners: false,
 				...(ctx.viewColumn === ViewColumn.Beside ? { openToSide: true } : undefined),
+				...(ctx.openInModal ? { openInModal: true } : undefined),
 				...(ctx.sourceWindowId !== undefined ? { sourceWindowId: ctx.sourceWindowId } : undefined),
 			});
 		}

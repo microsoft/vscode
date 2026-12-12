@@ -2364,9 +2364,77 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	max-width: 100%;
 }
 
-.monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item:not(.label-only, .chat-submit-button-label-only) .codicon,
-.monaco-workbench .interactive-session .chat-input-toolbars .action-label .codicon {
+.monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item:not(.label-only, .chat-submit-button-label-only, .chat-send-button) .codicon,
+.monaco-workbench .interactive-session .chat-input-toolbars .action-label:not(:where(.chat-send-button .action-label)) .codicon {
 	color: var(--vscode-icon-foreground) !important;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button:not(.disabled) {
+	background-color: var(--vscode-button-background);
+
+	&:is(:hover, .hovered, :focus-within) {
+		background-color: var(--vscode-button-hoverBackground);
+	}
+
+	.action-label {
+		background: transparent;
+		color: var(--vscode-button-foreground);
+	}
+
+	.action-label .codicon {
+		color: var(--vscode-button-foreground);
+	}
+
+	> .action-container.chat-submit-button.labeled {
+		background-color: transparent;
+	}
+
+	> .dropdown-action-container {
+		border-left: var(--vscode-strokeThickness) solid var(--vscode-button-separator, transparent);
+	}
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .dropdown-action-container {
+	box-sizing: border-box;
+	flex: 0 0 var(--chat-input-control-height);
+	height: var(--chat-input-control-height);
+
+	.action-label {
+		box-sizing: border-box;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+		height: 100%;
+		margin-left: 0;
+		padding: 0;
+	}
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container:not(.labeled) {
+	box-sizing: border-box;
+	flex: 0 0 var(--chat-input-control-height);
+	width: var(--chat-input-control-height);
+	height: var(--chat-input-control-height);
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .action-container:not(.labeled) > .action-label {
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	padding: 0;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button.disabled {
+	background-color: transparent;
+}
+
+.interactive-session .chat-input-toolbars > .chat-execute-toolbar .monaco-action-bar .chat-send-button > .dropdown-action-container.disabled .action-label {
+	opacity: 0.4;
+	pointer-events: none;
 }
 
 .monaco-workbench .interactive-session .chat-input-toolbars .monaco-action-bar .action-item.disabled .codicon,
@@ -5673,6 +5741,56 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	.interactive-item-container.scheduled-request .scheduled-request-time > time {
 		transition: none;
 	}
+}
+
+.interactive-item-container.suggested-request {
+	.value > .rendered-markdown {
+		border: 1px dashed var(--vscode-focusBorder);
+		color: var(--vscode-descriptionForeground);
+	}
+
+	.suggested-request-header {
+		display: flex;
+		align-items: center;
+		gap: var(--vscode-spacing-size40);
+		font-size: var(--vscode-chat-font-size-body-xs);
+	}
+
+	.suggested-request-actions {
+		margin-inline-start: auto;
+	}
+
+	.suggested-request-warning {
+		color: var(--vscode-editorWarning-foreground);
+		font-size: 12px;
+	}
+
+	.suggested-request-text {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+}
+
+.interactive-item-container.suggested-request .suggested-request-header > .codicon-sparkle,
+.interactive-item-container .chat-request-steered-by-assistant > .codicon-sparkle {
+	color: var(--vscode-focusBorder);
+	font-size: 12px;
+}
+
+.interactive-item-container .chat-request-steered-by-assistant {
+	align-self: flex-end;
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	margin-block-end: var(--vscode-spacing-size20);
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
+	font-size: var(--vscode-fontSize-label2);
+	color: var(--vscode-descriptionForeground);
+}
+
+/* The editor's own placeholder yields to ghost text in the empty input, as the placeholder decoration does. */
+.monaco-editor.chat-input-ghost-text .editorPlaceholder {
+	visibility: hidden;
 }
 
 /* Outline removal except for HC themes */

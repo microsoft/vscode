@@ -102,7 +102,7 @@ export interface IChatPhoneInputPresenter {
 
 	/** `true` when an impl is registered AND it reports phone layout. */
 	readonly enabled: IObservable<boolean>;
-	readonly supportsUnifiedConfiguration?: boolean;
+	readonly supportsUnifiedConfiguration?: IObservable<boolean>;
 	createActionViewItem?(action: IAction, mode: IModePickerDelegate, model: IModelPickerDelegate): IActionViewItem | undefined;
 	registerSessionModelPicker(picker: IChatPhoneSessionModelPicker): IDisposable;
 	getSessionModelPicker(context: IChatPhoneInputSessionContext): IChatPhoneSessionModelPicker | undefined;
@@ -136,10 +136,10 @@ class ChatPhoneInputPresenterService extends Disposable implements IChatPhoneInp
 		return impl ? impl.enabled.read(reader) : false;
 	});
 
-	get supportsUnifiedConfiguration(): boolean {
-		const impl = this._impl.get();
-		return !!impl?.enabled.get() && impl.supportsUnifiedConfiguration === true;
-	}
+	readonly supportsUnifiedConfiguration = derived(this, reader => {
+		const impl = this._impl.read(reader);
+		return impl?.supportsUnifiedConfiguration === true && impl.enabled.read(reader);
+	});
 
 	createActionViewItem(action: IAction, mode: IModePickerDelegate, model: IModelPickerDelegate): IActionViewItem | undefined {
 		const impl = this._impl.get();

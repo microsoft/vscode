@@ -7,8 +7,9 @@ import { Event } from '../../../../base/common/event.js';
 import { localize } from '../../../../nls.js';
 import { ContextKeyExpr, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { LayoutSettings } from '../../../services/layout/browser/layoutService.js';
 
-export const NAMED_LAYOUTS_ENABLED_SETTING = 'workbench.namedLayouts.enabled';
+export const NAMED_LAYOUTS_ENABLED_SETTING: string = LayoutSettings.NAMED_LAYOUTS;
 
 export const NamedLayoutsEnabledContext = ContextKeyExpr.equals(`config.${NAMED_LAYOUTS_ENABLED_SETTING}`, true);
 
@@ -31,8 +32,8 @@ export const INamedLayoutsService = createDecorator<INamedLayoutsService>('named
  * Named layouts are arrangements of the side bars, the panel and the editor groups of the main window,
  * with the view containers pinned to the bars of the side bars and the panel, that a window can switch
  * between. Changes made while a named layout is active belong to that layout: they are saved into it
- * when the window switches to another layout, when it closes, and on {@link saveLayout}, and the pinned
- * view containers as they change. While a named layout is active, pinning a view container changes
+ * periodically while the window is idle, when the window switches to another layout, when it closes, and
+ * on {@link saveLayout}, and the pinned view containers as they change. While a named layout is active, pinning a view container changes
  * neither the other windows of the profile nor the profile. A window that starts with a named layout
  * active applies the layout as it is stored, as other windows can have changed it. The default layout
  * is the window's own layout while no named layout is active, with the pinned view containers of the

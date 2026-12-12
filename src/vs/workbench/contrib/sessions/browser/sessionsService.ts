@@ -18,10 +18,9 @@ import { createDecorator, IInstantiationService } from '../../../../platform/ins
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
-import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { getSessionFoldersTrustMessages, isSessionWorkspaceFileTrustRequired } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
-import { localize } from '../../../../nls.js';
 import { ChatInteractivity, ChatOriginKind, IChat, ISession, isSessionCreated, SessionStatus } from '../../../services/sessions/common/session.js';
 import { ICreateNewChatInSessionOptions, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, IRecentlyOpenedSessions, ISessionsChangeEvent, ISessionsManagementService, IToggleSessionStickinessEvent } from '../common/sessionsManagement.js';
 import { IChatMovedEvent } from '../common/sessionsProvider.js';
@@ -42,6 +41,7 @@ import { setHostSessionContextKeys } from '../common/sessionContextKeys.js';
 import { ISessionChangesStatsCache } from '../../../services/sessions/common/sessionChangesStatsCache.js';
 import { ISessionOpenTelemetryAttempt, ISessionOpenTelemetryService, SessionOpenSource } from './sessionOpenTelemetryService.js';
 import { isAgentHostProvider } from '../common/agentHostSessionsProvider.js';
+import { getRequestedSessionFolders } from '../common/sessionFolders.js';
 import { Direction } from '../../../../base/browser/ui/grid/grid.js';
 import { ISessionGridState, evenSessionGrid, isSessionGridState, projectSessionGrid } from '../../../browser/parts/sessions/sessionGridState.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
@@ -175,6 +175,23 @@ export interface IOpenNewSessionResult {
 	 * creating one fails.
 	 */
 	readonly created?: boolean;
+}
+
+/**
+ * The trust request for a new session in `folderUri`, made before the session is created. The agent works in every
+ * folder of the session, not only its first, so it lists all of them. It also lists the session's saved workspace file,
+ * as an editor window trusts a workspace with its folders, unless the Agents window wrote that file itself (see
+ * {@link isSessionWorkspaceFileTrustRequired}); an untitled workspace's file is left out too. The dialog asks for those
+ * not yet trusted, all together, and its message fits how many it shows.
+ */
+export function getNewSessionTrustRequest(folderUri: URI, options: Pick<IOpenNewSessionOptions, 'folders' | 'workspaceConfig'> | undefined, environmentService: IWorkbenchEnvironmentService): ResourceTrustRequestOptions & { readonly uris: readonly URI[] } {
+	const workspaceFile = options?.workspaceConfig?.uri;
+	return {
+		uri: folderUri,
+		uris: getRequestedSessionFolders(folderUri, options?.folders, options?.workspaceConfig?.folders),
+		workspaceFile: workspaceFile && isSessionWorkspaceFileTrustRequired(workspaceFile, environmentService) ? workspaceFile : undefined,
+		...getSessionFoldersTrustMessages(),
+	};
 }
 
 /** Options for {@link ISessionsService.closeChat}. */
@@ -2282,13 +2299,9 @@ export class SessionsService extends Disposable implements ISessionsService {
 			// reflects the workspace that is actually about to be created.
 			const resolved = this.sessionsManagementService.resolveWorkspace(folderUri, options?.providerId);
 			if (resolved?.workspace.requiresWorkspaceTrust) {
-				// The agent works in every folder of the session, not only its first: those not yet trusted are asked for together
-				const folders = options?.folders ?? options?.workspaceConfig?.folders ?? [folderUri];
-				// As an editor window trusts a workspace: its folders and its saved workspace file, together
-				const workspaceFile = options?.workspaceConfig?.uri;
-				const savedWorkspaceFile = workspaceFile && isSavedWorkspace(workspaceFile, this.environmentService) ? workspaceFile : undefined;
+				const trustRequest = getNewSessionTrustRequest(folderUri, options, this.environmentService);
 				if (options?.promptForTrust === false) {
-					const urisToCheck = savedWorkspaceFile ? [...folders, savedWorkspaceFile] : folders;
+					const urisToCheck = trustRequest.workspaceFile ? [...trustRequest.uris, trustRequest.workspaceFile] : trustRequest.uris;
 					const trustInfos = await Promise.all(urisToCheck.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri)));
 					if (token.isCancellationRequested) {
 						return { session: undefined, trustDeclined: false };
@@ -2298,12 +2311,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 					}
 				} else {
 					const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
-						uri: folderUri,
-						uris: folders,
-						workspaceFile: savedWorkspaceFile,
-						// The dialog says the one it shows: those of the folders not yet trusted as it is shown
-						message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
-						pluralMessage: localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders."),
+						...trustRequest,
 						remoteHostLabel: this.sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
 					});
 					if (token.isCancellationRequested) {

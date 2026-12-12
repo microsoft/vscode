@@ -71,14 +71,14 @@ export function setup(options?: { skipSuite: boolean }) {
 
 		it('createWithProfile command should create a split terminal with a profile', async () => {
 			await terminal.runCommand(TerminalCommandId.Show);
-			await terminal.runCommandWithValue(TerminalCommandIdWithValue.NewWithProfile, undefined, true);
+			await terminal.runCommandWithValue(TerminalCommandIdWithValue.NewWithProfile, undefined, { altKey: true });
 			await terminal.assertTerminalGroups([[{}, {}]]);
 		});
 
 		it('createWithProfile command should create a split terminal with a contributed profile', async () => {
 			await terminal.runCommand(TerminalCommandId.Show);
 			await terminal.assertSingleTab({});
-			await terminal.runCommandWithValue(TerminalCommandIdWithValue.NewWithProfile, CONTRIBUTED_PROFILE_NAME, true);
+			await terminal.runCommandWithValue(TerminalCommandIdWithValue.NewWithProfile, CONTRIBUTED_PROFILE_NAME, { altKey: true });
 			await terminal.assertTerminalGroups([[{ name: ANY_PROFILE_NAME }, { name: CONTRIBUTED_PROFILE_NAME }]]);
 		});
 	});
