@@ -2053,6 +2053,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this._register(this.findController.onDidChangeOpenState(open => {
 			searchOpenContext.set(open);
 			this.findOpen.set(open, undefined);
+			if (!open) {
+				// Typing in find moves focus to the first match; put focus back on the open session so Enter doesn't open that match.
+				this.syncActiveChatSelection(this._mainWindowShown.get());
+			}
 			this._onDidChangeFindOpenState.fire(open);
 		}));
 
