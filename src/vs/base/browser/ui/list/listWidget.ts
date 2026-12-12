@@ -648,21 +648,14 @@ class DOMFocusController<T> implements IDisposable {
 		private list: List<T>,
 		private view: IListView<T>
 	) {
-		this.disposables.add(addDisposableListener(view.domNode, 'focusin', e => {
-			if (getListEventControlType(e) === 'action') {
-				this.focusActionRow(e);
-			}
-		}));
+		this.disposables.add(addDisposableListener(view.domNode, 'focusin', e => this.focusActionRow(e)));
 		this.disposables.add(addDisposableListener(view.domNode, 'keydown', e => {
-			if (getListEventControlType(e) !== 'action') {
-				return;
-			}
 			// Moving between controls in the same shadow root does not bubble focusin to the list.
 			if (!e.defaultPrevented && isHTMLElement(e.target) && e.target.shadowRoot) {
 				this.focusActionRow(e);
 			}
 			// Leave activation to the control before the event reaches workbench keybindings.
-			if (isControlActivationKey(e)) {
+			if (isControlActivationKey(e) && getListEventControlType(e) === 'action') {
 				e.stopPropagation();
 			}
 		}));
@@ -676,6 +669,11 @@ class DOMFocusController<T> implements IDisposable {
 	}
 
 	private focusActionRow(e: FocusEvent | KeyboardEvent): void {
+		const target = e.composedPath()[0] ?? e.target;
+		const control = getListControlType(target);
+		if (control !== 'action' && !(control === undefined && isHTMLElement(target) && target.matches('[role=button], [role=link]'))) {
+			return;
+		}
 		const owner = e.composedPath().find(element => isHTMLElement(element) && element.classList.contains('monaco-list'));
 		if (owner !== this.view.domNode || !isHTMLElement(e.target)) {
 			return;

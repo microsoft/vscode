@@ -184,6 +184,20 @@ suite('ListWidget', function () {
 		assert.strictEqual(document.activeElement, list.getHTMLElement());
 	});
 
+	for (const role of ['button', 'link']) {
+		testWithNativeKeys(`Down from a tabbable ARIA ${role} continues from its row`, async pressKey => {
+			const start = $('input');
+			const action = $('span', { role, tabindex: 0 }, 'Show');
+			const list = createListWithRows([start], [action], []);
+			start.focus();
+			await pressKey('Tab');
+			assert.strictEqual(document.activeElement, action);
+			await pressKey('ArrowDown');
+			assert.deepStrictEqual(list.getFocus(), [2]);
+			assert.strictEqual(document.activeElement, list.getHTMLElement());
+		});
+	}
+
 	testWithNativeKeys('editing a row allows typing and Enter without selecting the row', async pressKey => {
 		const editor = $('div', { contenteditable: 'true' });
 		const list = createListWithRows([editor]);
