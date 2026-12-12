@@ -4,11 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ChildProcess, spawn, SpawnOptions, StdioOptions } from 'child_process';
-import { chmodSync, existsSync, readFileSync, statSync, truncateSync, unlinkSync } from 'fs';
+import { unlinkSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { startProfiling, ProfilingSession, Target } from '../../base/node/profiling.js';
 import { Event } from '../../base/common/event.js';
-import { isAbsolute, resolve, join, dirname } from '../../base/common/path.js';
+import { resolve, join, dirname } from '../../base/common/path.js';
 import { IProcessEnvironment, isMacintosh, isWindows } from '../../base/common/platform.js';
 import { randomPort } from '../../base/common/ports.js';
 import { whenDeleted, writeFileSync } from '../../base/node/pfs.js';
@@ -18,6 +18,7 @@ import { NativeParsedArgs } from '../../platform/environment/common/argv.js';
 import { buildHelpMessage, buildStdinMessage, buildVersionMessage, NATIVE_CLI_COMMANDS, OPTIONS } from '../../platform/environment/node/argv.js';
 import { addArg, parseCLIProcessArgv } from '../../platform/environment/node/argvHelper.js';
 import { combineUriFlags } from './cliArgs.js';
+import { readFileWriteArguments, validateFileWriteArguments, writeFileElevated } from './cliFileWrite.js';
 import { getStdinFilePath, hasStdinWithoutTty, readFromStdin, stdinDataListener } from '../../platform/environment/node/stdin.js';
 import { createWaitMarkerFileSync } from '../../platform/environment/node/wait.js';
 import product from '../../platform/product/common/product.js';
@@ -146,20 +147,7 @@ export async function main(argv: string[]): Promise<void> {
 
 	// Write File
 	else if (args['file-write']) {
-		const argsFile = args._[0];
-		if (!argsFile || !isAbsolute(argsFile) || !existsSync(argsFile) || !statSync(argsFile).isFile()) {
-			throw new Error('Using --file-write with invalid arguments.');
-		}
-
-		let source: string | undefined;
-		let target: string | undefined;
-		try {
-			const argsContents: { source: string; target: string } = JSON.parse(readFileSync(argsFile, 'utf8'));
-			source = argsContents.source;
-			target = argsContents.target;
-		} catch (error) {
-			throw new Error('Using --file-write with invalid arguments.');
-		}
+		const { source, target } = readFileWriteArguments(args._[0]);
 
 		// Windows: set the paths as allowed UNC paths given
 		// they are explicitly provided by the user as arguments
@@ -172,47 +160,10 @@ export async function main(argv: string[]): Promise<void> {
 		}
 
 		// Validate
-		if (
-			!source || !target || source === target ||				// make sure source and target are provided and are not the same
-			!isAbsolute(source) || !isAbsolute(target) ||			// make sure both source and target are absolute paths
-			!existsSync(source) || !statSync(source).isFile() ||	// make sure source exists as file
-			!existsSync(target) || !statSync(target).isFile()		// make sure target exists as file
-		) {
-			throw new Error('Using --file-write with invalid arguments.');
-		}
+		const fileWriteArguments = validateFileWriteArguments(source, target);
 
 		try {
-
-			// Check for readonly status and chmod if so if we are told so
-			let targetMode = 0;
-			let restoreMode = false;
-			if (args['file-chmod']) {
-				targetMode = statSync(target).mode;
-				if (!(targetMode & 0o200 /* File mode indicating writable by owner */)) {
-					chmodSync(target, targetMode | 0o200);
-					restoreMode = true;
-				}
-			}
-
-			// Write source to target
-			const data = readFileSync(source);
-			if (isWindows) {
-				// On Windows we use a different strategy of saving the file
-				// by first truncating the file and then writing with r+ mode.
-				// This helps to save hidden files on Windows
-				// (see https://github.com/microsoft/vscode/issues/931) and
-				// prevent removing alternate data streams
-				// (see https://github.com/microsoft/vscode/issues/6363)
-				truncateSync(target, 0);
-				writeFileSync(target, data, { flag: 'r+' });
-			} else {
-				writeFileSync(target, data);
-			}
-
-			// Restore previous mode as needed
-			if (restoreMode) {
-				chmodSync(target, targetMode);
-			}
+			writeFileElevated(fileWriteArguments, { unlock: !!args['file-chmod'] });
 		} catch (error) {
 			error.message = `Error using --file-write: ${error.message}`;
 			throw error;
