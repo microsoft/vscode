@@ -45,15 +45,6 @@
 	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size240) var(--vscode-spacing-size40) var(--vscode-spacing-size80);
 }
 
-.scheduled-chat-time-field input {
-	color-scheme: light;
-}
-
-.vs-dark .scheduled-chat-time-field input,
-.hc-black .scheduled-chat-time-field input {
-	color-scheme: dark;
-}
-
 .scheduled-chat-calendar {
 	display: flex;
 	flex-direction: column;

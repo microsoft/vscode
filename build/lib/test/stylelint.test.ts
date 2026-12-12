@@ -81,9 +81,48 @@ suite('stylelint', () => {
 			'does-not-exist/**/*.css',
 		]), /No CSS files matched the requested path/);
 	});
+
+	test('restricts workbench color schemes without blocking standalone styles', async () => {
+		const css = '.component { & input { color-scheme: dark; } }';
+		const errors = await Promise.all([
+			getStylelintErrors('src/vs/workbench/browser/component.css', css),
+			getStylelintErrors('src/vs/sessions/browser/component.css', css),
+			getStylelintErrors('src/vs/workbench/browser/standalone.css', `/* stylelint-disable workbench-color-scheme */\n${css}`),
+			getStylelintErrors('src/vs/editor/browser/component.css', css),
+			getStylelintErrors('extensions/example/media/example.css', css),
+			getStylelintErrors('src/vs/workbench/test/browser/component.css', css),
+		]);
+		assert.deepStrictEqual(errors.map(messages => messages.some(message => message.includes('inherit color-scheme'))), [true, true, false, false, false, false]);
+	});
+
+	test('rejects hardcoded scrollbar colors in nested workbench styles', async () => {
+		const examples = [
+			'.x::-webkit-scrollbar-thumb { background: var(--vscode-scrollbarSlider-background, transparent); &:hover { background: white; } }',
+			'.x:is(.a, .b)::-webkit-scrollbar-thumb { @media (forced-colors: none) { background: white; } }',
+			'.x { & > span { color: red; } scrollbar-color: var(--vscode-scrollbarSlider-background) white; }',
+			'.x { scrollbar-color: var(--vscode-scrollbarSlider-background, white) transparent; }',
+			'.x::-webkit-scrollbar-thumb { background: var(--vscode-scrollbarSlider-background) white; }',
+			'.x::-webkit-scrollbar-thumb { background: var(--unrelated-color); }',
+			'.x::-webkit-scrollbar-track { background: none; }',
+			'.x { scrollbar-color: var(--vscode-scrollbarSlider-background, transparent) transparent; }',
+			'.x::-webkit-scrollbar-track { background: var(--vscode-editor-background); }',
+		];
+		const errors = await Promise.all(examples.map(css => getStylelintErrors('src/vs/workbench/browser/component.css', css)));
+		assert.deepStrictEqual(errors.map(messages => messages.some(message => message.includes('Native scrollbar colors'))), [true, true, true, true, true, true, false, false, false]);
+		const exceptions = await Promise.all([
+			getStylelintErrors('extensions/example/media/example.css', examples[0]),
+			getStylelintErrors('src/vs/workbench/browser/standalone.css', `/* stylelint-disable native-scrollbar-color */\n${examples[0]}`),
+		]);
+		assert.deepStrictEqual(exceptions.map(messages => messages.some(message => message.includes('Native scrollbar colors'))), [false, false]);
+	});
 });
 
 function hasClassAttributeSubstringError(relative: string): Promise<boolean> {
+	return getStylelintErrors(relative, '.a[class*=x] {}')
+		.then(errors => errors.some(message => message.includes('Class attribute substring selectors')));
+}
+
+function getStylelintErrors(relative: string, contents: string): Promise<string[]> {
 	return new Promise((resolve, reject) => {
 		const errors: string[] = [];
 		const stream = gulpstylelint((message, isError) => {
@@ -93,10 +132,10 @@ function hasClassAttributeSubstringError(relative: string): Promise<boolean> {
 		}, false, false);
 		stream.on('data', () => undefined);
 		stream.once('error', reject);
-		stream.once('end', () => resolve(errors.some(message => message.includes('Class attribute substring selectors'))));
+		stream.once('end', () => resolve(errors));
 		Readable.from([{
 			relative,
-			contents: Buffer.from('.a[class*=x] {}'),
+			contents: Buffer.from(contents),
 		}]).pipe(stream);
 	});
 }

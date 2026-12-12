@@ -3,6 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+/* Preserve the issue reporter's existing scrollbar fallbacks. */
+/* stylelint-disable native-scrollbar-color */
+
 .issue-reporter-wizard {
 	position: relative;
 	display: flex;
