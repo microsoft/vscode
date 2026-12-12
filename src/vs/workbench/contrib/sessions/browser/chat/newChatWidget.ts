@@ -350,6 +350,7 @@ export class NewChatWidget extends Disposable {
 	private readonly _isQuickChatComposer: IObservable<boolean>;
 	private readonly _isWorkspacePickerQuickChat: IObservable<boolean>;
 	private readonly _workspaceOptOutTarget: IObservable<ICreateNewSessionOptions | undefined>;
+	private readonly _hostQuickChatTarget?: IObservable<{ readonly providerId: string } | undefined>;
 	private readonly _workspaceOptOutEnabled: IObservable<boolean>;
 	private readonly _compareAgentsEnabled: IObservable<boolean>;
 	private readonly _showWelcomePhrases: IObservable<boolean>;
@@ -517,7 +518,15 @@ export class NewChatWidget extends Disposable {
 				&& previous.providerIds.length === selected.providerIds.length && previous.providerIds.every((id, index) => id === selected.providerIds[index])
 				? previous : selected;
 		});
-		this._workspaceOptOutTarget = derived(this, reader => {
+		const hostCreationProviderId = observableFromEvent(this, this.agentHostFilterService.onDidChange, () => isWeb ? this.agentHostFilterService.selectedHost?.sessionCreationProviderId : undefined);
+		if (options.newSessionPresentation.useHostQuickChatTarget && !this._inEditorWindowHost && !this._draftHost) {
+			this._hostQuickChatTarget = derived(this, reader => {
+				sessionTypesChanged.read(reader);
+				const providerId = hostCreationProviderId.read(reader);
+				return providerId && this.sessionsManagementService.isQuickChatTargetAvailable({ providerId }) ? { providerId } : undefined;
+			});
+		}
+		this._workspaceOptOutTarget = this._hostQuickChatTarget ?? derived(this, reader => {
 			sessionTypesChanged.read(reader);
 			return this._getWorkspaceOptOutTarget(this._environment.read(reader), this._session.read(reader));
 		});
@@ -665,6 +674,10 @@ export class NewChatWidget extends Disposable {
 			if (session.loading.read(reader)) {
 				return false;
 			}
+			if (this._hostQuickChatTarget && session.isQuickChat?.read(reader)
+				&& this._hostQuickChatTarget.read(reader)?.providerId !== session.providerId) {
+				return false;
+			}
 			const environment = this._environment.read(reader);
 			if (environment) {
 				providersChanged.read(reader);
@@ -686,14 +699,17 @@ export class NewChatWidget extends Disposable {
 			return session?.loading.read(reader) ?? false;
 		});
 		const hasFeedback = derived(this, reader => this._feedbackItems.read(reader).length > 0);
-		const canSubmitWithoutSession = derived(this, reader => !this._environment.read(reader) && !this._session.read(reader));
+		const canSubmitWithoutSession = derived(this, reader => {
+			comparisonWorkspaceChanged.read(reader);
+			return !this._environment.read(reader) && !this._session.read(reader)
+				&& (!!this._workspacePicker.selectedFolderUri || !this._hostQuickChatTarget?.read(reader));
+		});
 		const deferredNotificationsEnabled = observableFromEvent(
 			this,
 			this._usage.onDidChangeCreatedSessionCount(this._store),
 			() => this._hasEnoughSessionsForFirstRunNotices(),
 		);
 
-		const hostCreationProviderId = observableFromEvent(this, this.agentHostFilterService.onDidChange, () => isWeb ? this.agentHostFilterService.selectedHost?.sessionCreationProviderId : undefined);
 		const creationProviderId = derived(this, reader => {
 			const environment = this._environment.read(reader);
 			return environment?.providerIds.length === 1 ? environment.providerIds[0] : hostCreationProviderId.read(reader);
@@ -1285,8 +1301,7 @@ export class NewChatWidget extends Disposable {
 
 		// Quick chat composer: retain the picker only when it created the
 		// workspace-less draft, so the user can switch back to a workspace.
-		// Quick chats are only created on desktop (the local agent host), so
-		// leave the web empty-state gate's key management untouched.
+		// On web the empty-state gate owns picker visibility.
 		this._register(autorun(reader => {
 			const isQuickChat = this._isQuickChatComposer.read(reader);
 			const isWorkspacePickerQuickChat = this._isWorkspacePickerQuickChat.read(reader);
@@ -2477,7 +2492,7 @@ export class NewChatWidget extends Disposable {
 		if (this._draftHost?.requestedTarget?.get() || this._inEditorWindow) {
 			return;
 		}
-		if (this._workspaceSelectionCleared && !this._workspacePicker.isNoWorkspaceSelected()) {
+		if (!this._hostQuickChatTarget && this._workspaceSelectionCleared && !this._workspacePicker.isNoWorkspaceSelected()) {
 			return;
 		}
 		if (this._environment.get() && this._pickedEnvironment.get() && !this._workspacePicker.isNoWorkspaceSelected()) {
@@ -2492,11 +2507,17 @@ export class NewChatWidget extends Disposable {
 		try {
 			await waitForState(this.sessionsService.initialRestoreComplete, complete => complete, undefined, cancellation.token);
 			if (!this._workspacePicker.isNoWorkspaceSelected()
+				&& (!this._hostQuickChatTarget || this._workspacePicker.isRestoringSelection)
 				&& !await this._workspacePicker.whenWorkspaceRestored(cancellation.token)) {
 				return;
 			}
 			if (cancellation.token.isCancellationRequested || (this._detached ? this._session.get() : this._paneSession.get())
 				|| this._newSessionCreation.value || this._workspacePicker.selectedFolderUri) {
+				return;
+			}
+			if (this._hostQuickChatTarget) {
+				// The Cloud group lists existing environments, but only its creation provider starts a new chat.
+				this._createdSessionId = this._openQuickChat(undefined, true)?.sessionId;
 				return;
 			}
 			const environment = this._environment.get();
@@ -2914,6 +2935,13 @@ export class NewChatWidget extends Disposable {
 	}
 
 	private _openQuickChat(options?: ICreateNewSessionOptions, preserveNavigation?: boolean): ISession | undefined {
+		if (this._hostQuickChatTarget) {
+			const target = this._hostQuickChatTarget.get();
+			if (!target || (options?.providerId && options.providerId !== target.providerId)) {
+				return undefined;
+			}
+			return this._createQuickChat({ ...options, ...target }, preserveNavigation);
+		}
 		const environment = this._environment.get();
 		if (!options && environment) {
 			options = this._workspaceOptOutTarget.get();
@@ -3069,6 +3097,7 @@ export class NewChatWidget extends Disposable {
 			},
 			icon: selectsRepository ? Codicon.repo : Codicon.folder,
 			reflectsWorkspace: true,
+			optional: this._hostQuickChatTarget?.map(Boolean),
 			clearable: derived(this, reader => canOptOut.read(reader) && this._workspaceOptOutEnabled.read(reader)),
 			attachesContext: false,
 		};
@@ -3687,6 +3716,10 @@ export class NewChatWidget extends Disposable {
 			// Checked once more after the last wait, with nothing awaited until it is sent: the draft, or its replacement, in the
 			// folder validated in this round
 			if (this._isCurrentSendTarget(reconciled, selectionId, folderUri)) {
+				if (this._hostQuickChatTarget && reconciled.isQuickChat?.get()
+					&& (folderUri || this._hostQuickChatTarget.get()?.providerId !== reconciled.providerId)) {
+					return false;
+				}
 				session = reconciled;
 				break;
 			}
@@ -4421,7 +4454,7 @@ export class NewChatWidget extends Disposable {
 	 */
 	private async _onWorkspaceSelected(folderUri: URI | undefined, userPick?: IPreferredSessionType, background?: boolean, draftOptions?: ICreateNewSessionOptions): Promise<IOpenNewSessionResult | undefined> {
 		this._workspaceSelectionCleared = !folderUri && this._workspaceOptOutEnabled.get();
-		const workspaceOptOutTarget = this._workspaceSelectionCleared ? this._workspaceOptOutTarget.get() : undefined;
+		const workspaceOptOutTarget = this._workspaceSelectionCleared && !this._hostQuickChatTarget ? this._workspaceOptOutTarget.get() : undefined;
 		// Cancel any in-flight upgrade for a previous selection.
 		this._pendingPreferredUpgrade.clear();
 		if (!folderUri || !this._preferredDevContainerFolderUri || !this.uriIdentityService.extUri.isEqual(this._preferredDevContainerFolderUri, folderUri)) {
@@ -4451,7 +4484,7 @@ export class NewChatWidget extends Disposable {
 			} else {
 				this.sessionsService.unsetNewSession();
 			}
-			if (!this._workspaceOptOutEnabled.get()) {
+			if (this._hostQuickChatTarget || !this._workspaceOptOutEnabled.get()) {
 				void this._restoreNoWorkspaceDraft();
 			}
 			return;
@@ -4501,10 +4534,20 @@ export class NewChatWidget extends Disposable {
 		return this._newChatInput.sendQuery(text);
 	}
 
-	submitInput(): Promise<boolean> {
+	async submitInput(): Promise<boolean> {
 		if (!this._session.get()) {
-			this._workspacePicker.showPicker();
-			return Promise.resolve(false);
+			const target = this._hostQuickChatTarget?.get();
+			if (!target || this._workspacePicker.selectedFolderUri) {
+				this._workspacePicker.showPicker();
+				return false;
+			}
+			const selectionId = this._workspacePicker.selectionId;
+			await this._restoreNoWorkspaceDraft();
+			const draft = this._session.get();
+			if (!draft?.isQuickChat?.get() || draft.providerId !== target.providerId || this._hostQuickChatTarget?.get()?.providerId !== target.providerId
+				|| this._workspacePicker.selectionId !== selectionId || this._workspacePicker.selectedFolderUri) {
+				return false;
+			}
 		}
 		return this._newChatInput.submit();
 	}
