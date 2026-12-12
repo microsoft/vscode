@@ -36,6 +36,7 @@ import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.
 import type { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import type { IAgentHostGitHubEnvironmentRegistration, IAgentHostMcpAuthenticationRequest } from './agentHostExtensionProtocol.js';
 import type { IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
+import type { IPolicyHelperState } from './meta/agentPolicyHelperMeta.js';
 import type { AgentHostDevTunnelErrorReason, IAgentHostDevTunnel, IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from './agentHostSavedChat.js';
@@ -1091,6 +1092,10 @@ export interface IAgentHostManagementService {
 	reconcileDetachedWorktrees(scope: string, activeHandles: readonly string[]): Promise<void>;
 	/** Local-only bridge for refreshing live Copilot sessions after Connector membership or authorization changes. */
 	refreshCopilotConnectorSessions(forceConnectorName?: string): Promise<void>;
+	/** Local-only bridge for Policy Helper failure and diagnostics, which stay off protocol state. */
+	getPolicyHelperState(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
+	/** Local-only bridge to trigger a fresh Policy Helper evaluation for a live session. */
+	recheckPolicyHelper(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
 	/**
 	 * Whether shutting down now leaves no working chat interrupted, as the host continues all of them once it has
 	 * started again. `turnIds` are the turns the client started and still considers running; each must have reached the
@@ -1253,6 +1258,8 @@ export interface IAgentService {
 	/** See {@link IAgentHostManagementService.willResumeWorkingChatsAfterShutdown}. */
 	willResumeWorkingChatsAfterShutdown?(turnIds: readonly string[], restart: boolean): Promise<boolean>;
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
+	getPolicyHelperState?(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
+	recheckPolicyHelper?(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
 	uninstallPlugin?(provider: AgentProvider, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void>;
 	setPluginEnabled?(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
 	listAgentExtensions?(session?: URI, chat?: URI): Promise<IAgentExtensionInventory>;
@@ -2008,6 +2015,10 @@ export interface IAgentHostService extends IAgentConnection {
 
 	/** Lists persisted plugins through the owning Agent Host provider. */
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
+	/** Fetch the Policy Helper failure and diagnostics of a local session. Helper text and URLs stay off protocol state. */
+	getPolicyHelperState?(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
+	/** Trigger a fresh Policy Helper evaluation for a local session and return its sanitized state. */
+	recheckPolicyHelper?(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined>;
 	uninstallPlugin?(provider: AgentProvider, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void>;
 	setPluginEnabled?(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
 	/** Installs a plugin through the owning Agent Host provider. */

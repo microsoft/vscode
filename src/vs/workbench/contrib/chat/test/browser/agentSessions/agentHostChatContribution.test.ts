@@ -74,6 +74,7 @@ import { TERMINAL_AUTO_APPROVE_SETTING_ID, URL_AUTO_APPROVE_SETTING_ID } from '.
 import { permissionGrantOptionId, PermissionGrantScope } from '../../../../../../platform/agentHost/common/permissionRules.js';
 import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH } from '../../../../../../platform/agentHost/common/sandboxPathGrant.js';
 import { readAgentPermissionResponseMeta } from '../../../../../../platform/agentHost/common/meta/agentPermissionResponseMeta.js';
+import { withSessionPolicyHelperRevision, type IPolicyHelperState } from '../../../../../../platform/agentHost/common/meta/agentPolicyHelperMeta.js';
 import { withMcpServerConnectorNameMeta } from '../../../../../../platform/agentHost/common/meta/mcpCustomizationMeta.js';
 import { AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { ChatHookFilesLocationsSettingId, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
@@ -178,8 +179,9 @@ import { IWorkbenchEnvironmentService } from '../../../../../services/environmen
 import { IWorkingCopyService } from '../../../../../services/workingCopy/common/workingCopyService.js';
 import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
 import { NullWorkbenchAssignmentService } from '../../../../../services/assignment/test/common/nullAssignmentService.js';
+import { PolicyHelperNoticeEnabledSettingId } from '../../../browser/copilotPolicyHelperConfiguration.js';
 import { ChatInputModelSelectionController } from '../../../browser/widget/input/chatInputModelSelectionController.js';
-import { IChatInputNotificationService, type IChatInputNotification } from '../../../browser/widget/input/chatInputNotificationService.js';
+import { ChatInputNotificationSeverity, IChatInputNotificationService, type IChatInputNotification } from '../../../browser/widget/input/chatInputNotificationService.js';
 import { ChatModelConfigurationStore } from '../../../browser/widget/input/chatModelConfigurationStore.js';
 import { ICustomizationHarnessService, IHarnessDescriptor } from '../../../common/customizationHarnessService.js';
 import { IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
@@ -3199,6 +3201,179 @@ suite('AgentHostChatContribution', () => {
 			assert.ok(sent.action.type === ActionType.ChatTurnStarted);
 			await finish();
 			assert.deepStrictEqual(sent.action.message.model, { id: 'other-model' });
+		});
+
+		test('local copilotcli sessions project Policy Helper revision metadata to a chat input notice and clear it', async () => {
+			const { instantiationService, agentHostService } = createTestServices(disposables, undefined, undefined, undefined, undefined, false, undefined, {
+				[PolicyHelperNoticeEnabledSettingId]: true,
+			});
+			instantiationService.stub(ICustomizationHarnessService, {
+				activeSessionResource: constObservable(URI.parse('agent-host-copilotcli:/policy-session')),
+				registerExternalHarness: () => toDisposable(() => { }),
+			});
+			const notifications = new Map<string, IChatInputNotification>();
+			const notificationService = instantiationService.get(IChatInputNotificationService);
+			notificationService.setNotification = notice => notifications.set(notice.id, notice);
+			notificationService.deleteNotification = id => { notifications.delete(id); };
+
+			const providers = new Map<string, IChatSessionContentProvider>();
+			instantiationService.stub(IChatSessionsService, 'registerChatSessionContentProvider', (type: string, provider: IChatSessionContentProvider) => {
+				providers.set(type, provider);
+				return toDisposable(() => providers.delete(type));
+			});
+
+			const fetchCalls: { provider: string; session: string }[] = [];
+			let currentState: IPolicyHelperState = {
+				failure: {
+					level: 'error',
+					helpUrl: 'https://docs.example.com/policy-helper',
+				},
+				diagnostics: [],
+				canRecheck: false,
+			};
+			let fetchSettled = new DeferredPromise<void>();
+			const host: IAgentHostService = agentHostService;
+			host.getPolicyHelperState = async (provider, session) => {
+				fetchCalls.push({ provider, session: session.toString() });
+				const result = currentState;
+				fetchSettled.complete();
+				return result;
+			};
+
+			disposables.add(instantiationService.createInstance(AgentHostContribution));
+			agentHostService.setRootState({
+				agents: [
+					{ provider: 'copilotcli', displayName: 'Copilot', description: 'test', models: [] },
+					{ provider: 'codex', displayName: 'Codex', description: 'test', models: [] },
+				],
+				activeSessions: 0,
+			});
+
+			const copilotHandler = providers.get('agent-host-copilotcli');
+			const codexHandler = providers.get('agent-host-codex');
+			assert.ok(copilotHandler instanceof AgentHostSessionHandler);
+			assert.ok(codexHandler instanceof AgentHostSessionHandler);
+
+			const now = '2026-09-30T12:00:00.000Z';
+			const wireMetaRev1: Record<string, unknown> = JSON.parse(JSON.stringify(withSessionPolicyHelperRevision(undefined, 'rev-1')));
+			const copilotBackend = AgentSession.uri('copilotcli', 'policy-session');
+			agentHostService.seedSessionMetadata(copilotBackend, 'copilotcli');
+			agentHostService.sessionStates.set(copilotBackend.toString(), {
+				...createSessionState({ resource: copilotBackend.toString(), provider: 'copilotcli', title: 'Policy', status: SessionStatus.Idle, createdAt: now, modifiedAt: now }),
+				lifecycle: SessionLifecycle.Ready,
+				_meta: wireMetaRev1,
+			});
+
+			const copilotResource = URI.parse('agent-host-copilotcli:/policy-session');
+			disposables.add(await copilotHandler.provideChatSessionContent(copilotResource, CancellationToken.None));
+			await fetchSettled.p;
+			await timeout(0);
+
+			const afterInitial = [...notifications.values()].map(n => ({
+				severity: n.severity,
+				message: n.message,
+				description: n.description,
+				actions: n.actions?.map(a => a.label),
+			}));
+
+			// Peer chats sharing the same owning session do not inherit the default chat's Policy Helper notice.
+			const peerChatUri = URI.parse('ahp-chat:/copilotcli/peer-1');
+			agentHostService.sessionStates.set(copilotBackend.toString(), {
+				...agentHostService.sessionStates.get(copilotBackend.toString())!,
+				chats: [{ resource: peerChatUri.toString(), title: 'Peer', status: SessionStatus.Idle, modifiedAt: now }],
+			});
+			disposables.add(await copilotHandler.provideChatSessionContent(copilotResource.with({ fragment: 'peer-1' }), CancellationToken.None));
+			await timeout(0);
+			const afterPeerOpenCount = notifications.size;
+
+			fetchSettled = new DeferredPromise<void>();
+			currentState = { diagnostics: [], canRecheck: false };
+			const wireMetaRev2: Record<string, unknown> = JSON.parse(JSON.stringify(withSessionPolicyHelperRevision(undefined, 'rev-2')));
+			agentHostService.fireAction({
+				channel: copilotBackend.toString(),
+				action: { type: ActionType.SessionMetaChanged, _meta: wireMetaRev2 },
+				serverSeq: 2,
+				origin: undefined,
+			});
+			await fetchSettled.p;
+			await timeout(0);
+			const afterClearCount = notifications.size;
+
+			const codexBackend = AgentSession.uri('codex', 'codex-policy-session');
+			agentHostService.seedSessionMetadata(codexBackend, 'codex');
+			agentHostService.sessionStates.set(codexBackend.toString(), {
+				...createSessionState({ resource: codexBackend.toString(), provider: 'codex', title: 'Codex', status: SessionStatus.Idle, createdAt: now, modifiedAt: now }),
+				lifecycle: SessionLifecycle.Ready,
+				_meta: wireMetaRev1,
+			});
+			disposables.add(await codexHandler.provideChatSessionContent(URI.parse('agent-host-codex:/codex-policy-session'), CancellationToken.None));
+			await timeout(0);
+
+			assert.deepStrictEqual({ fetchCalls, afterInitial, afterPeerOpenCount, afterClearCount, finalNoticeCount: notifications.size }, {
+				fetchCalls: [
+					{ provider: 'copilotcli', session: copilotBackend.toString() },
+					{ provider: 'copilotcli', session: copilotBackend.toString() },
+				],
+				afterInitial: [{
+					severity: ChatInputNotificationSeverity.Error,
+					message: 'Managed policy could not be determined',
+					description: 'Customization is locked until managed policy can be confirmed.',
+					actions: ['Learn More'],
+				}],
+				afterPeerOpenCount: 1,
+				afterClearCount: 0,
+				finalNoticeCount: 0,
+			});
+		});
+
+		test('remote agent host sessions ignore Policy Helper revision metadata', async () => {
+			const { instantiationService, agentHostService } = createTestServices(disposables, undefined, undefined, undefined, undefined, false, undefined, {
+				[PolicyHelperNoticeEnabledSettingId]: true,
+			});
+			instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: false, remoteAuthority: 'wsl+Ubuntu' });
+			instantiationService.stub(ICustomizationHarnessService, {
+				activeSessionResource: constObservable(URI.parse('agent-host-copilotcli:/remote-policy-session')),
+				registerExternalHarness: () => toDisposable(() => { }),
+			});
+			const notifications = new Map<string, IChatInputNotification>();
+			const notificationService = instantiationService.get(IChatInputNotificationService);
+			notificationService.setNotification = notice => notifications.set(notice.id, notice);
+
+			const providers = new Map<string, IChatSessionContentProvider>();
+			instantiationService.stub(IChatSessionsService, 'registerChatSessionContentProvider', (type: string, provider: IChatSessionContentProvider) => {
+				providers.set(type, provider);
+				return toDisposable(() => providers.delete(type));
+			});
+
+			let fetchCount = 0;
+			const host: IAgentHostService = agentHostService;
+			host.getPolicyHelperState = async () => {
+				fetchCount++;
+				return { failure: { level: 'error' }, diagnostics: [], canRecheck: false };
+			};
+
+			disposables.add(instantiationService.createInstance(AgentHostContribution));
+			agentHostService.setRootState({
+				agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: 'test', models: [] }],
+				activeSessions: 0,
+			});
+
+			const copilotHandler = providers.get('agent-host-copilotcli');
+			assert.ok(copilotHandler instanceof AgentHostSessionHandler);
+
+			const now = '2026-09-30T12:00:00.000Z';
+			const backend = AgentSession.uri('copilotcli', 'remote-policy-session');
+			agentHostService.seedSessionMetadata(backend, 'copilotcli');
+			agentHostService.sessionStates.set(backend.toString(), {
+				...createSessionState({ resource: backend.toString(), provider: 'copilotcli', title: 'Remote', status: SessionStatus.Idle, createdAt: now, modifiedAt: now }),
+				lifecycle: SessionLifecycle.Ready,
+				_meta: JSON.parse(JSON.stringify(withSessionPolicyHelperRevision(undefined, 'rev-1'))),
+			});
+
+			disposables.add(await copilotHandler.provideChatSessionContent(URI.parse('agent-host-copilotcli:/remote-policy-session'), CancellationToken.None));
+			await timeout(0);
+
+			assert.deepStrictEqual({ fetchCount, noticeCount: notifications.size }, { fetchCount: 0, noticeCount: 0 });
 		});
 	});
 

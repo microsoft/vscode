@@ -836,6 +836,14 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return client;
 	}
 
+	getPolicyHelperState(provider: string, session: URI) {
+		return this._getManagementService().getPolicyHelperState(provider, session);
+	}
+
+	recheckPolicyHelper(provider: string, session: URI) {
+		return this._getManagementService().recheckPolicyHelper(provider, session);
+	}
+
 	async uninstallPlugin(provider: string, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void> {
 		const client = await this._getPluginManagementClient();
 		return client.uninstallPlugin!(provider, request, session, chat);

@@ -95,6 +95,7 @@ import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri
 import { buildDefaultChatUri, buildChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputResponseKind, buildSubagentChatUri, buildSubagentSessionUri, CustomizationLoadStatus, MessageKind, readSessionEhcliAdoptable, readSessionWorkspaceless, ResponsePartKind, ToolCallCancellationReason, ToolCallStatus, ToolResultContentType, TurnState, customizationId, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_EHCLI_LAST_TURN_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, type ClientPluginCustomization, type Customization, type PluginCustomization, type ToolCallResult, type Turn, RuleCustomization } from '../../common/state/sessionState.js';
 import { ChatInteractivity, ChatOriginKind, CustomizationEnablementKind, CustomizationType, McpServerStatus, SessionStatus, ToolCallContributorKind, type AgentSelection, type McpServerCustomization, type ModelSelection, type ProtectedResourceMetadata, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { readChatInputState } from '../../common/meta/agentHostChatInputState.js';
+import type { IPolicyHelperState } from '../../common/meta/agentPolicyHelperMeta.js';
 import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import { ActionType, AuthRequiredReason, type ChatAction, type SessionAction } from '../../common/state/sessionActions.js';
 
@@ -7042,6 +7043,93 @@ suite('CopilotAgent', () => {
 					whileInitializing: { outcome: unconfirmed, registered: false, destroyed: 1 },
 					whileRegistering: { outcome: unconfirmed, registered: true, destroyed: 1 },
 				});
+			} finally {
+				await disposeAgent(agent);
+			}
+		});
+
+		test('returns policy helper state for live registered sessions, pending default chats, and unknown sessions', async () => {
+			const { agent } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]) });
+			const internals = agent as unknown as {
+				_initializeAndRegisterSession(session: CopilotAgentSession, register: () => void): Promise<void>;
+			};
+			const pendingSessionUri = AgentSession.uri('copilotcli', 'pending-policy-helper-diag');
+			const defaultChat = defaultChatUri(pendingSessionUri);
+			const sideChatUri = URI.parse(buildChatUri(pendingSessionUri, 'side-chat'));
+			const expectedState: IPolicyHelperState = {
+				failure: { level: 'warning', helpUrl: 'https://contoso.com/policy' },
+				diagnostics: [{
+					code: 'POLICY_WARN',
+					severity: 'warning',
+					message: 'Disk encryption required.',
+				}],
+				canRecheck: true,
+			};
+
+			let duringDefaultInit: IPolicyHelperState | undefined;
+			let duringDefaultRecheck: IPolicyHelperState | undefined;
+			let duringSideInit: IPolicyHelperState | undefined;
+			let afterDisposedPending: IPolicyHelperState | undefined;
+
+			const makePendingSession = (chatUri: URI, isDefaultChat: boolean, isDisposed: () => boolean, onInitialize: () => Promise<void>) => ({
+				sessionId: 'pending-policy-helper-diag',
+				resourceUri: chatUri,
+				ownerSessionUri: pendingSessionUri,
+				ownerRef: { ...fixedChatOwnerRef(pendingSessionUri), isDefaultChat: () => isDefaultChat },
+				get isDisposed() { return isDisposed(); },
+				policyHelperState: expectedState,
+				recheckPolicyHelper: async () => expectedState,
+				canvasRuntimeEnabled: false,
+				onDidChangeRuntimePlugins: Event.None,
+				onDidReloadRuntimeContributions: Event.None,
+				workspacelessFolder: undefined,
+				createdWorktree: undefined,
+				extensionLaunchDirectories: [],
+				setExtensionLaunchAdmission: (value: ICopilotProjectExtensionLaunchAdmission) => { disposables.add(value); },
+				initializeSession: onInitialize,
+				dispose: () => { },
+			} as unknown as CopilotAgentSession);
+
+			try {
+				const liveSessionUri = AgentSession.uri('copilotcli', 'live-policy-helper-session');
+				const liveState: IPolicyHelperState = { diagnostics: [{ code: 'LIVE', severity: 'info', message: 'Live policy active.' }], canRecheck: true };
+				const recheckedLiveState: IPolicyHelperState = { diagnostics: [], canRecheck: true };
+				let liveRecheckCalls = 0;
+				setLiveChatStub(agent, 'live-policy-helper-session', {
+					sessionId: 'live-policy-helper-session',
+					resourceUri: liveSessionUri,
+					ownerSessionUri: liveSessionUri,
+					ownerRef: fixedChatOwnerRef(liveSessionUri),
+					policyHelperState: liveState,
+					recheckPolicyHelper: async () => {
+						liveRecheckCalls++;
+						return recheckedLiveState;
+					},
+					dispose: () => { },
+				}, liveSessionUri);
+				const fromLiveRegistered = await agent.getPolicyHelperState(liveSessionUri);
+				const recheckLive = await agent.recheckPolicyHelper(liveSessionUri);
+				const fromUnknownSession = await agent.getPolicyHelperState(AgentSession.uri('copilotcli', 'missing-session'));
+				const recheckUnknownSession = await agent.recheckPolicyHelper(AgentSession.uri('copilotcli', 'missing-session'));
+
+				let disposed = false;
+				const defaultPending = makePendingSession(defaultChat, true, () => disposed, async () => {
+					duringDefaultInit = await agent.getPolicyHelperState(pendingSessionUri);
+					duringDefaultRecheck = await agent.recheckPolicyHelper(pendingSessionUri);
+					disposed = true;
+					afterDisposedPending = await agent.getPolicyHelperState(pendingSessionUri);
+				});
+				await internals._initializeAndRegisterSession(defaultPending, () => { });
+
+				const sidePending = makePendingSession(sideChatUri, false, () => false, async () => {
+					duringSideInit = await agent.getPolicyHelperState(pendingSessionUri);
+				});
+				await internals._initializeAndRegisterSession(sidePending, () => { });
+
+				assert.deepStrictEqual(
+					{ fromLiveRegistered, recheckLive, liveRecheckCalls, fromUnknownSession, recheckUnknownSession, duringDefaultInit, duringDefaultRecheck, afterDisposedPending, duringSideInit },
+					{ fromLiveRegistered: liveState, recheckLive: recheckedLiveState, liveRecheckCalls: 1, fromUnknownSession: undefined, recheckUnknownSession: undefined, duringDefaultInit: expectedState, duringDefaultRecheck: expectedState, afterDisposedPending: undefined, duringSideInit: undefined },
+				);
 			} finally {
 				await disposeAgent(agent);
 			}

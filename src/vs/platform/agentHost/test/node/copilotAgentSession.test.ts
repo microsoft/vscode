@@ -563,10 +563,26 @@ class MockCopilotSession {
 
 	currentModel: Awaited<ReturnType<CopilotSession['rpc']['model']['getCurrent']>> = {};
 	currentModelGate: Promise<void> | undefined;
+	recheckPolicyHelperCalls = 0;
+	recheckPolicyHelperHandler: (() => Promise<unknown>) | undefined;
 
 	readonly rpc = {
 		managedSettings: {
 			get: async () => (await createUnmanagedCopilotSettings().resolve({})).resolved,
+			recheckPolicyHelper: async () => {
+				this.recheckPolicyHelperCalls++;
+				if (this.recheckPolicyHelperHandler) {
+					return this.recheckPolicyHelperHandler();
+				}
+				return {
+					source: 'none',
+					serverManaged: false,
+					deviceManaged: false,
+					managedKeys: [],
+					bypassPermissionsDisabled: false,
+					failClosed: false,
+				};
+			},
 		},
 		nextActionPrediction: {
 			reportInteraction: async () => { },
@@ -8067,6 +8083,219 @@ suite('CopilotAgentSession', () => {
 		}, {
 			infos: ['[Copilot:test-session-1] Managed settings resolved: source=server, managedKeys=permissions, bypassPermissionsDisabled=true, failClosed=false'],
 			warnings: ['[Copilot:test-session-1] Managed settings enforced: action=bypass_permissions_blocked, setting=permissions.disableBypassPermissionsMode, escalation=allow_all, failClosed=false, message=Bypass permissions mode is disabled by enterprise policy.'],
+		});
+	});
+
+	test('keeps Policy Helper failure and diagnostics off session metadata and tracks revision transitions', async () => {
+		const { session, runtime, stateManager } = await createAgentSession(disposables);
+		const fire = (payload: Record<string, unknown>) => runtime.onSessionEvent?.({
+			type: 'session.managed_settings_resolved', id: 'policy', timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
+			data: {
+				source: 'policyHelper', serverManaged: false, deviceManaged: true, managedKeys: [], bypassPermissionsDisabled: false, failClosed: false,
+				...payload,
+			} as unknown as SessionEventPayload<'session.managed_settings_resolved'>['data'],
+		});
+		const marker = () => stateManager.getSessionSummary(session.sessionUri.toString())?._meta?.['vscode.policyHelper'] as { revision?: string } | undefined;
+
+		const capabilities = { structuredFailure: true, recheck: true, diagnostics: true };
+		const failurePayload = {
+			category: 'helper',
+			failureMode: 'ignore',
+			severity: 'warning',
+			reason: 'timeout',
+			message: 'secret failure text',
+			previousPolicyRetained: true,
+			helpLink: { url: 'https://secret.contoso.com/failure' },
+		};
+		const diagnosticPayload = [{ code: 'proxy', message: 'secret helper text', helpLink: { url: 'https://secret.contoso.com/diag' } }];
+
+		fire({ policyHelperCapabilities: capabilities, policyHelperFailure: failurePayload, policyHelperDiagnostics: diagnosticPayload });
+		const firstMarker = marker();
+		const serializedMarker = JSON.stringify(firstMarker);
+		const firstState = session.policyHelperState;
+
+		// Repeating identical state keeps the same revision UUID (no redundant client IPC).
+		fire({ policyHelperCapabilities: capabilities, policyHelperFailure: failurePayload, policyHelperDiagnostics: diagnosticPayload });
+		const repeatedRevisionSame = marker()?.revision === firstMarker?.revision;
+
+		// Untrusted payload (missing capabilities) preserves active failure and diagnostics.
+		fire({ policyHelperFailure: null, policyHelperDiagnostics: [] });
+		const afterUntrustedState = session.policyHelperState;
+		const afterUntrustedRevisionSame = marker()?.revision === firstMarker?.revision;
+
+		// Trusted clear removes both failure and diagnostics along with the revision marker.
+		fire({ policyHelperCapabilities: capabilities, policyHelperFailure: null, policyHelperDiagnostics: undefined });
+		assert.deepStrictEqual({
+			firstState,
+			markerHasSecretOrUrl: serializedMarker.includes('secret') || serializedMarker.includes('contoso'),
+			hasRevision: typeof firstMarker?.revision === 'string',
+			repeatedRevisionSame,
+			afterUntrustedState,
+			afterUntrustedRevisionSame,
+			clearedState: session.policyHelperState,
+			clearedMarker: marker(),
+		}, {
+			firstState: {
+				failure: { level: 'warning', helpUrl: 'https://secret.contoso.com/failure' },
+				diagnostics: [{ code: 'proxy', severity: 'warning', message: 'secret helper text', helpLink: { url: 'https://secret.contoso.com/diag' } }],
+				canRecheck: true,
+			},
+			markerHasSecretOrUrl: false,
+			hasRevision: true,
+			repeatedRevisionSame: true,
+			afterUntrustedState: firstState,
+			afterUntrustedRevisionSame: true,
+			clearedState: { diagnostics: [], canRecheck: true },
+			clearedMarker: undefined,
+		});
+	});
+
+	test('recheckPolicyHelper calls SDK RPC, coalesces concurrent calls, preserves unchanged revision, and observes updated snapshots', async () => {
+		const { session, mockSession, runtime, stateManager } = await createAgentSession(disposables);
+		const marker = () => stateManager.getSessionSummary(session.sessionUri.toString())?._meta?.['vscode.policyHelper'] as { revision?: string } | undefined;
+		const capabilities = { structuredFailure: true, recheck: true, diagnostics: true };
+		const initialPayload = {
+			source: 'policyHelper',
+			serverManaged: false,
+			deviceManaged: true,
+			managedKeys: [],
+			bypassPermissionsDisabled: false,
+			failClosed: false,
+			policyHelperCapabilities: capabilities,
+			policyHelperDiagnostics: [{ code: 'proxy', severity: 'warning', message: 'Check proxy.' }],
+		};
+
+		runtime.onSessionEvent?.({
+			type: 'session.managed_settings_resolved', id: 'policy-init', timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
+			data: initialPayload as unknown as SessionEventPayload<'session.managed_settings_resolved'>['data'],
+		});
+		const initialRevision = marker()?.revision;
+
+		// Concurrent recheck calls coalesce to a single RPC and preserve the revision when state is unchanged.
+		const gate = new DeferredPromise<unknown>();
+		mockSession.recheckPolicyHelperHandler = () => gate.p;
+		const [firstRecheck, secondRecheck] = [session.recheckPolicyHelper(), session.recheckPolicyHelper()];
+		gate.complete(initialPayload);
+		const [firstResult, secondResult] = await Promise.all([firstRecheck, secondRecheck]);
+		const unchangedRevision = marker()?.revision;
+
+		// Recheck returning a resolved snapshot clears the notice and revision cleanly, and a subsequent matching event stays a no-op.
+		const resolvedPayload = {
+			source: 'policyHelper',
+			serverManaged: false,
+			deviceManaged: true,
+			managedKeys: [],
+			bypassPermissionsDisabled: false,
+			failClosed: false,
+			policyHelperCapabilities: { structuredFailure: true, recheck: false, diagnostics: true },
+			policyHelperFailure: null,
+			policyHelperDiagnostics: [],
+		};
+		mockSession.recheckPolicyHelperHandler = async () => resolvedPayload;
+		const clearedResult = await session.recheckPolicyHelper();
+		const clearedMarkerAfterRpc = marker();
+		runtime.onSessionEvent?.({
+			type: 'session.managed_settings_resolved', id: 'policy-after-rpc', timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
+			data: resolvedPayload as unknown as SessionEventPayload<'session.managed_settings_resolved'>['data'],
+		});
+
+		assert.deepStrictEqual({
+			rpcCalls: mockSession.recheckPolicyHelperCalls,
+			firstResult,
+			secondResult,
+			unchangedRevisionSame: unchangedRevision === initialRevision,
+			clearedResult,
+			clearedMarkerAfterRpc,
+			markerAfterEvent: marker(),
+		}, {
+			rpcCalls: 2,
+			firstResult: {
+				diagnostics: [{ code: 'proxy', severity: 'warning', message: 'Check proxy.' }],
+				canRecheck: true,
+			},
+			secondResult: {
+				diagnostics: [{ code: 'proxy', severity: 'warning', message: 'Check proxy.' }],
+				canRecheck: true,
+			},
+			unchangedRevisionSame: true,
+			clearedResult: { diagnostics: [], canRecheck: false },
+			clearedMarkerAfterRpc: undefined,
+			markerAfterEvent: undefined,
+		});
+	});
+
+	test('publishes Policy Helper revision for distinct default-chat URIs and syncs after late registration or meta restore', async () => {
+		const ownerUri = URI.parse('ahp-session:/policy-helper-owner');
+		const chatUri = URI.parse('ahp-chat:/policy-helper-default');
+		let isDefault = false;
+		const ownerChange = disposables.add(new Emitter<{ readonly previous: URI; readonly current: URI }>());
+		const { session, runtime, stateManager } = await createAgentSession(disposables, {
+			sessionUri: ownerUri,
+			chatChannelUri: chatUri,
+			resource: chatUri,
+			owner: {
+				get: () => ownerUri,
+				getSubagentChatUriFormat: () => 'shaped',
+				isDefaultChat: () => isDefault,
+				onDidChange: ownerChange.event,
+			},
+		});
+		// Simulate pre-restore state where the session summary does not exist yet.
+		stateManager.removeSession(ownerUri.toString());
+		runtime.onSessionEvent?.({
+			type: 'session.managed_settings_resolved', id: 'policy-early', timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
+			data: {
+				source: 'policyHelper', serverManaged: false, deviceManaged: true, managedKeys: [], bypassPermissionsDisabled: false, failClosed: false,
+				policyHelperCapabilities: { structuredFailure: true, recheck: true, diagnostics: true },
+				policyHelperFailure: {
+					category: 'helper',
+					failureMode: 'ignore',
+					severity: 'warning',
+					reason: 'timeout',
+					message: 'Helper timed out',
+					previousPolicyRetained: false,
+				},
+				policyHelperDiagnostics: [{ code: 'proxy', severity: 'info', message: 'Proxy enabled' }],
+			} as unknown as SessionEventPayload<'session.managed_settings_resolved'>['data'],
+		});
+
+		// Peer chat (isDefault = false) does not publish when the session is created.
+		const now = new Date().toISOString();
+		stateManager.createSession({
+			resource: ownerUri.toString(),
+			provider: 'copilot',
+			title: 'Restored',
+			status: SessionStatus.Idle,
+			createdAt: now,
+			modifiedAt: now,
+			defaultChat: chatUri.toString(),
+		}, { emitNotification: false });
+		const asPeer = stateManager.getSessionSummary(ownerUri.toString())?._meta?.['vscode.policyHelper'];
+
+		// Once recognized as the session's default chat, observed revision syncs and survives persisted _meta restoration.
+		isDefault = true;
+		ownerChange.fire({ previous: ownerUri, current: ownerUri });
+		stateManager.setSessionMeta(ownerUri.toString(), { 'vscode.other': true });
+		await Promise.resolve();
+		const afterRestoreMeta = stateManager.getSessionSummary(ownerUri.toString())?._meta;
+		session.dispose();
+		const afterDisposeMeta = stateManager.getSessionSummary(ownerUri.toString())?._meta;
+		assert.deepStrictEqual({
+			asPeer,
+			hasOther: afterRestoreMeta?.['vscode.other'],
+			hasRevision: typeof (afterRestoreMeta?.['vscode.policyHelper'] as { revision?: unknown } | undefined)?.revision === 'string',
+			afterDisposeMeta,
+			state: session.policyHelperState,
+		}, {
+			asPeer: undefined,
+			hasOther: true,
+			hasRevision: true,
+			afterDisposeMeta: { 'vscode.other': true },
+			state: {
+				failure: { level: 'warning' },
+				diagnostics: [{ code: 'proxy', severity: 'info', message: 'Proxy enabled' }],
+				canRecheck: true,
+			},
 		});
 	});
 

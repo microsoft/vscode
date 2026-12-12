@@ -80,6 +80,7 @@ import { buildCopilotBuiltinAgentsContainer, COPILOT_BUILTIN_AGENT_NAMES_BY_URI,
 import { buildCopilotBuiltinSkillsContainer } from './copilotBuiltinSkills.js';
 import { AGENT_HOST_FILE_SCHEME, IAgentPluginManager, ISyncedCustomization } from '../../common/agentPluginManager.js';
 import { withCustomizationSourceUri } from '../../common/meta/agentCustomizationMeta.js';
+import type { IPolicyHelperState } from '../../common/meta/agentPolicyHelperMeta.js';
 import type { IAgentChatInputResponseMeta } from '../../common/meta/agentChatInputResponseMeta.js';
 import { decodeProviderData, encodeProviderData, type IPersistedChat } from '../agentChatBackings.js';
 import { type IAgentPluginInstallation, type IAgentTelemetryContext, type AgentCanvasDefinitionSnapshot, AgentChatOperationContext, type AgentProvider, AgentSession, fixedChatOwnerRef, getChatSurfaceOptions, type IAgentChatOwnerRef, isAgentChatDefaultChat, resolveSessionBackedStorage, AgentSignal, AuthenticateParams, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatAdoptionResult, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentExtensionConsentRequest, type IAgentChatCanvasWatchHost, IAgentChatConfigCompletionsParams, IAgentChatContext, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, type IAgentChatReleaseOptions, IAgentChatSessionSettings, IAgentChatDataChange, IAgentChatMetadata, IAgentChats, IAgentLegacyChat, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDescriptor, IAgentDiscoveredChat, type IAgentExtensionInfo, type IAgentExtensionInventory, IAgentListedChat, IAgentHostManagedSettingsSnapshot, IAgentHostNetworkEndpoint, IAgentKnownSessionsFilter, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPluginUpdateCheck, type IAgentPluginUpdateResult, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IMcpNotification, isAgentExtensionEnabledAndSettled, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage, type IAgentChatSessionEvent, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentTurnModelRequest, type IAgentTurnModelResolution, type IAgentChatHistoryChange, type IAgentPrewarmClaim, type IAgentWarmChatSelection, type IAgentModelSource, type IAgentModelSourceDescription, AgentModelSourceUnavailableError, type IAgentCompletionRequest, type IAgentCompletionResult, type IAgentUtilityModelCompletionResult, AgentModelResponseError, type AgentModelResponseOutputAction, type IAgentModelResponseRequest } from '../../common/agent.js';
@@ -3593,6 +3594,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	getMcpServerOwners(session: URI): ReadonlyMap<string, string> | undefined {
 		return this._findSessionChat(session)?.mcpServerOwners();
+	}
+
+	async getPolicyHelperState(session: URI): Promise<IPolicyHelperState | undefined> {
+		return this._findLiveOrPendingSessionChat(session)?.policyHelperState;
+	}
+
+	async recheckPolicyHelper(session: URI): Promise<IPolicyHelperState | undefined> {
+		return await this._findLiveOrPendingSessionChat(session)?.recheckPolicyHelper();
 	}
 
 	async refreshConnectorSessions(forceConnectorName?: string): Promise<void> {
@@ -7880,6 +7889,20 @@ export class CopilotAgent extends Disposable implements IAgent {
 			const chat = entry.chatSession;
 			if (isEqual(chat.ownerSessionUri, session) && isAgentChatDefaultChat({ resource: chat.resourceUri, owner: chat.ownerRef })) {
 				return chat;
+			}
+		}
+		return undefined;
+	}
+
+	/** Includes sessions still initializing, which may publish diagnostics revisions before registration completes. */
+	private _findLiveOrPendingSessionChat(session: URI): CopilotAgentSession | undefined {
+		const live = this._findSessionChat(session);
+		if (live) {
+			return live;
+		}
+		for (const pending of this._sessionsPendingRegistration) {
+			if (!pending.isDisposed && isEqual(pending.ownerSessionUri, session) && isAgentChatDefaultChat({ resource: pending.resourceUri, owner: pending.ownerRef })) {
+				return pending;
 			}
 		}
 		return undefined;

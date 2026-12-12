@@ -192,6 +192,7 @@ import { observableConfigValue } from '../../../../../../platform/observable/com
 import { AgentHostSnapshotController } from './agentHostSnapshotController.js';
 import { AgentHostResponseFileChangesProvider, resolveTurnChangesetUri } from './agentHostResponseFileChanges.js';
 import type { AgentHostPromptCacheNotification } from './agentHostPromptCacheNotification.js';
+import type { AgentHostPolicyHelperNotification } from './agentHostPolicyHelperNotification.js';
 import { AgentHostChatInputState, codexWriterLockMessage } from './agentHostChatInputState.js';
 import { readChatInputState } from '../../../../../../platform/agentHost/common/meta/agentHostChatInputState.js';
 import { AgentHostSandboxNotification } from './agentHostSandboxNotification.js';
@@ -857,6 +858,7 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 	private readonly _onDidChangeCanvasDefinitions = this._register(new Emitter<void>());
 	private readonly _canvasDefinitionsTracking = this._register(new MutableDisposable<IDisposable>());
 	private readonly _promptCacheTracking = this._register(new MutableDisposable<IDisposable>());
+	private readonly _policyHelperTracking = this._register(new MutableDisposable<IDisposable>());
 	private readonly _sandboxNotification = this._register(new MutableDisposable<AgentHostSandboxNotification>());
 	private readonly _subagentTurnStores = this._register(new DisposableMap<string, DisposableStore>());
 
@@ -941,12 +943,13 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 		private _historyTurns: readonly Turn[],
 		readonly historyLoadError: IChatSession['historyLoadError'],
 		readonly title: string | undefined,
-		backendSession: URI,
+		private readonly _backendSession: URI,
 		toLanguageModelId: (rawModelId: string) => string | undefined,
 		sessionSubscription: IAgentSubscription<SessionState> | undefined,
 		chatSubscription: IAgentSubscription<ChatState> | undefined,
 		canvases: { readonly provider: AgentHostCanvasCollection; readonly available: IObservable<boolean> } | undefined,
 		private readonly _promptCacheNotification: AgentHostPromptCacheNotification | undefined,
+		private readonly _policyHelperNotification: AgentHostPolicyHelperNotification | undefined,
 		refreshChat: (() => Promise<void>) | undefined,
 		private readonly _fetchTurns: IAgentConnection['fetchTurns'],
 		private readonly _forkSession: NonNullable<IChatSession['forkSession']>,
@@ -1007,7 +1010,7 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 				const session = this._sessionState.read(reader).read(reader);
 				const chat = this._chatState.read(reader).read(reader);
 				return !this._disposed.read(reader) && canvases.available.read(reader) && session?.lifecycle === SessionLifecycle.Ready && chat
-					? { providerId: canvases.provider.providerId, session: backendSession, chat: URI.parse(chat.resource, true) }
+					? { providerId: canvases.provider.providerId, session: this._backendSession, chat: URI.parse(chat.resource, true) }
 					: undefined;
 			});
 			this.canvasContext = derived(this, reader => {
@@ -1057,6 +1060,9 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 			: undefined;
 		this._promptCacheTracking.clear();
 		this._promptCacheTracking.value = sessionSubscription ? this._promptCacheNotification?.trackSession(this.sessionResource, sessionSubscription) : undefined;
+		this._policyHelperTracking.clear();
+		const isDefaultChat = !this.sessionResource.fragment && !new URLSearchParams(this.sessionResource.query).has(CHAT_SUBAGENT_RESOURCE_QUERY_PARAM);
+		this._policyHelperTracking.value = sessionSubscription && isDefaultChat ? this._policyHelperNotification?.trackSession(this.sessionResource, this._backendSession, sessionSubscription) : undefined;
 		this._sandboxNotification.clear();
 		if (sessionSubscription) {
 			this._sandboxNotification.value = this._instantiationService.createInstance(AgentHostSandboxNotification, this.sessionResource, sessionSubscription);
@@ -1241,6 +1247,7 @@ export interface IAgentHostSessionHandlerConfig {
 	 */
 	readonly resolveAuthentication?: (protectedResources: ProtectedResourceMetadata[]) => Promise<boolean>;
 	readonly promptCacheNotification?: AgentHostPromptCacheNotification;
+	readonly policyHelperNotification?: AgentHostPolicyHelperNotification;
 }
 
 /**
@@ -2176,6 +2183,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				chatSubscription,
 				this._canvases,
 				this._config.promptCacheNotification,
+				this._config.policyHelperNotification,
 				this._config.connection.refreshSubscription
 					? () => {
 						const chat = this._getChatURIOrDefault(sessionResource, resolvedSession);

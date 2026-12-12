@@ -64,7 +64,7 @@ import { copilotConnectorsScope } from '../../../github/common/connectors/connec
 import { createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { measureAgentProviderOperation } from '../../common/agentHostProviderTiming.js';
 import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
-import { AgentApprovalRequirement, type AgentCanvasDefinitionSnapshot, isUserPermissionDecision, AgentModelSourceUnavailableError, AgentSession, type IAgentChatOwnerRef, type IAgentExtensionInfo, type IAgentManagedPluginRetryEntry, COPILOT_CLI_AGENT_PROVIDER_ID, AgentSignal, AgentWorkingDirectoryChangedError, AuthenticateParams, IMcpNotification, subagentChatTitle, type AgentCanvasExtensionSource, type AgentCanvasOpenFailure, type AgentExtensionStatus, type AgentSubagentTaskModelSource, type AgentTurnProviderCallState, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, AgentExtensionConsentOption, type IAgentExtensionConsentRequest, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage } from '../../common/agent.js';
+import { AgentApprovalRequirement, type AgentCanvasDefinitionSnapshot, isUserPermissionDecision, AgentModelSourceUnavailableError, AgentSession, type IAgentChatOwnerRef, type IAgentExtensionInfo, type IAgentManagedPluginRetryEntry, COPILOT_CLI_AGENT_PROVIDER_ID, AgentSignal, AgentWorkingDirectoryChangedError, AuthenticateParams, IMcpNotification, isAgentChatDefaultChat, subagentChatTitle, type AgentCanvasExtensionSource, type AgentCanvasOpenFailure, type AgentExtensionStatus, type AgentSubagentTaskModelSource, type AgentTurnProviderCallState, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, AgentExtensionConsentOption, type IAgentExtensionConsentRequest, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage } from '../../common/agent.js';
 import { isReasoningEffortLevel } from '../../common/reasoningEffort.js';
 import { CopilotReasoningTiming } from './copilotReasoningTiming.js';
 import { agentModelConfigurationMetaKey, IAgentRuntimeModelConfiguration, readAgentRuntimeModelConfiguration } from '../../common/meta/agentModelConfigurationMeta.js';
@@ -106,6 +106,7 @@ import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, NON_DEFERRED_CLIENT_TOOL_NAMES, RUNT
 import { ActiveClientToolSet, structuralToolsEqual } from '../activeClientState.js';
 import { IAgentHostClientConnectionService } from '../agentHostClientConnectionService.js';
 import { readCanvasIcon, withCanvasIcon } from '../../common/meta/agentCanvasIconMeta.js';
+import { hasManagedSettingsPolicyHelperRecheckCapability, parseManagedSettingsPolicyHelperDiagnostics, parseManagedSettingsPolicyHelperFailure, readSessionPolicyHelperRevision, withSessionPolicyHelperRevision, type IManagedSettingsPolicyHelperData, type IPolicyHelperState } from '../../common/meta/agentPolicyHelperMeta.js';
 import { CopilotCanvasIconLoader } from './copilotCanvasIcons.js';
 import { AgentHostTelemetryReporter, toInitiatorTelemetry, type CanvasHostOpenOutcome, type IAgentHostEventClassification, type IAgentHostEventTelemetry, type ICanvasExtensionsReadyEvent, type ICanvasHostOpenEvent } from '../agentHostTelemetryReporter.js';
 import { AgentHostRepoInfoTelemetry, resolveRepoInfoRemote } from '../agentHostRepoInfoTelemetry.js';
@@ -2666,6 +2667,10 @@ export class CopilotAgentSession extends Disposable {
 	private _managedPluginActivity: string | undefined;
 	/** Shown while launching this session waits on slow managed settings. */
 	private _managedSettingsActivity: string | undefined;
+	private _policyHelperState: IPolicyHelperState = { diagnostics: [], canRecheck: false };
+	private _policyHelperRevision: string | undefined;
+	private _hasObservedPolicyHelperState = false;
+	private _inFlightPolicyHelperRecheck: Promise<IPolicyHelperState | undefined> | undefined;
 	/** Last chat activity this session published for its launch and admission waits. */
 	private _publishedWaitActivity: string | undefined;
 	/** Plugin preparation failure reported while no turn was waiting; shown in the next sent turn. */
@@ -2775,6 +2780,21 @@ export class CopilotAgentSession extends Disposable {
 		this.turnInteractionCorrelation = new TurnInteractionCorrelation(this.sessionId, this._telemetryService);
 		this._register(toDisposable(() => this.turnInteractionCorrelation.clear()));
 		this._owner = options.owner;
+		this._register(this._owner.onDidChange(() => this._syncPolicyHelperMeta()));
+		this._register(this._stateManager.onDidRegisterChat(e => {
+			if (e.session === this._ownerSessionUri.toString()) {
+				this._syncPolicyHelperMeta();
+			}
+		}));
+		this._register(this._stateManager.onDidEmitEnvelope(envelope => {
+			if (envelope.action.type === ActionType.SessionMetaChanged && envelope.channel === this._ownerSessionUri.toString()) {
+				queueMicrotask(() => {
+					if (!this._store.isDisposed) {
+						this._syncPolicyHelperMeta();
+					}
+				});
+			}
+		}));
 		this._getSessionPathRoots = options.getSessionPathRoots ?? (() => []);
 		this.launchOwner = options.owner.get();
 		this._controlPlaneRpcTimeoutMs = options.controlPlaneRpcTimeoutMs ?? CONTROL_PLANE_RPC_TIMEOUT_MS;
@@ -7114,6 +7134,7 @@ export class CopilotAgentSession extends Disposable {
 						if (current && isEqual(this.resourceUri, this._ownerSessionUri) && !equals(current.availableApprovalModes, availableApprovalModes)) {
 							this._configurationService.updateSessionConfig(owner, { availableApprovalModes });
 						}
+						this._observePolicyHelperManagedSettings(event.data);
 						void this._managedSettingsResolved.complete();
 					}
 					if (this._launchMcpRestartObserver === launch && event.type === 'session.mcp_server_status_changed') {
@@ -9426,6 +9447,7 @@ export class CopilotAgentSession extends Disposable {
 	 */
 	override dispose(): void {
 		this._clearCanvasProjection();
+		this._clearPolicyHelperMeta();
 		this._lifetimeCts.cancel();
 		this._invalidateMappedEvents();
 		this._settleIdleWaiters(false);
@@ -15401,6 +15423,94 @@ export class CopilotAgentSession extends Disposable {
 	private _setManagedSettingsActivity(activity: string | undefined): void {
 		this._managedSettingsActivity = activity;
 		this._publishWaitActivity();
+	}
+
+	/**
+	 * Records structured Policy Helper failure and diagnostics from a
+	 * `session.managed_settings_resolved` event and projects a text-free
+	 * revision marker onto the owning session once it is registered as its
+	 * default chat.
+	 */
+	private _observePolicyHelperManagedSettings(data: IManagedSettingsPolicyHelperData): void {
+		const parsedFailure = parseManagedSettingsPolicyHelperFailure(data);
+		const parsedDiagnostics = parseManagedSettingsPolicyHelperDiagnostics(data);
+		if (!parsedFailure && !parsedDiagnostics) {
+			return;
+		}
+		const failure = parsedFailure ? parsedFailure.failure : this._policyHelperState.failure;
+		const diagnostics = parsedDiagnostics ? parsedDiagnostics.diagnostics : this._policyHelperState.diagnostics;
+		const canRecheck = hasManagedSettingsPolicyHelperRecheckCapability(data);
+		const nextState: IPolicyHelperState = failure ? { failure, diagnostics, canRecheck } : { diagnostics, canRecheck };
+		this._hasObservedPolicyHelperState = true;
+		if (!equals(nextState, this._policyHelperState)) {
+			this._policyHelperState = nextState;
+			this._policyHelperRevision = nextState.failure || nextState.diagnostics.length > 0 ? generateUuid() : undefined;
+		}
+		this._syncPolicyHelperMeta();
+	}
+
+	/**
+	 * Runs a fresh Policy Helper evaluation for this session and folds the
+	 * returned snapshot into the observed Policy Helper state.
+	 */
+	async recheckPolicyHelper(): Promise<IPolicyHelperState | undefined> {
+		if (this.isDisposed) {
+			return undefined;
+		}
+		if (this._inFlightPolicyHelperRecheck) {
+			return this._inFlightPolicyHelperRecheck;
+		}
+		const wrapper = this._wrapper;
+		const recheck = wrapper?.session.rpc.managedSettings?.recheckPolicyHelper;
+		if (!wrapper || !recheck) {
+			return undefined;
+		}
+		const recheckPromise = (async (): Promise<IPolicyHelperState | undefined> => {
+			const snapshot = await recheck();
+			if (this.isDisposed || this._wrapper !== wrapper) {
+				return undefined;
+			}
+			this._observePolicyHelperManagedSettings(snapshot);
+			return this._policyHelperState;
+		})();
+		this._inFlightPolicyHelperRecheck = recheckPromise;
+		try {
+			return await recheckPromise;
+		} finally {
+			if (this._inFlightPolicyHelperRecheck === recheckPromise) {
+				this._inFlightPolicyHelperRecheck = undefined;
+			}
+		}
+	}
+
+	private _syncPolicyHelperMeta(): void {
+		if (!this._hasObservedPolicyHelperState || !isAgentChatDefaultChat({ resource: this.resourceUri, owner: this._owner })) {
+			return;
+		}
+		const owner = this._ownerSessionUri.toString();
+		const summary = this._stateManager.getSessionSummary(owner);
+		if (!summary) {
+			return;
+		}
+		if (this._policyHelperRevision !== readSessionPolicyHelperRevision(summary)) {
+			this._stateManager.setSessionMeta(owner, withSessionPolicyHelperRevision(summary._meta, this._policyHelperRevision));
+		}
+	}
+
+	private _clearPolicyHelperMeta(): void {
+		if (!this._policyHelperRevision || !isAgentChatDefaultChat({ resource: this.resourceUri, owner: this._owner })) {
+			return;
+		}
+		const owner = this._ownerSessionUri.toString();
+		const summary = this._stateManager.getSessionSummary(owner);
+		if (summary && readSessionPolicyHelperRevision(summary) === this._policyHelperRevision) {
+			this._stateManager.setSessionMeta(owner, withSessionPolicyHelperRevision(summary._meta, undefined));
+		}
+	}
+
+	/** The sanitized Policy Helper failure and diagnostics of the last managed settings resolution. */
+	get policyHelperState(): IPolicyHelperState {
+		return this._policyHelperState;
 	}
 
 	private _publishWaitActivity(): void {

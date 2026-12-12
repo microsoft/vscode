@@ -122,6 +122,14 @@
 .chat-input-notification-widget .chat-input-notification-description {
 	color: var(--vscode-descriptionForeground);
 	flex: 1 1 auto;
+	max-height: calc(var(--chat-input-notification-line-height) * 6);
+	overflow-y: auto;
+}
+
+.chat-input-notification-widget .chat-input-notification-description:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+	border-radius: var(--vscode-cornerRadius-xSmall);
 }
 
 /* Actions container */
