@@ -1866,9 +1866,11 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 		resolveConfigurationOwner: session => session,
 		getSessionSandboxPolicy: () => options?.sandboxPolicy,
 		getSessionSandboxPaths: () => sessionSandboxPaths,
-		setSessionSandboxPaths: (session, paths) => {
+		setSessionSandboxPaths: (session, paths, excludeChat) => {
 			sessionSandboxPaths = paths;
-			sessionConfigEmitter.fire({ session, config: { [SESSION_SANDBOX_PATHS_CHANGED]: paths }, origin: undefined });
+			if (excludeChat !== chatChannelUri.toString()) {
+				sessionConfigEmitter.fire({ session, config: { [SESSION_SANDBOX_PATHS_CHANGED]: paths }, origin: undefined });
+			}
 		},
 		getSessionSandboxEnabled: () => sandboxEnabled,
 		setSessionSandboxPolicy: () => { },
@@ -19506,6 +19508,58 @@ suite('CopilotAgentSession', () => {
 					mentionsDeniedImage: true,
 					mentionsDeniedDirty: true,
 					mentionsSnapshotReadonlyNote: false,
+				});
+			});
+
+			test(`sandbox persists denied snapshot paths across host restart and session resume on ${platform} (#353150)`, async () => {
+				const deniedImage = URI.file('/confidential/diagram.png');
+				const deniedImageSnap = URI.file('/session-data/test-session-1/attachments/id-1/diagram.png');
+				const nativePath = (uri: URI) => platform === 'win32' ? uri.path.replace(/\//g, '\\') : uri.path;
+				const persistedMetadata = new Map<string, string>();
+				const sharedStateStore = new class extends mock<IAgentHostSessionStateStore>() {
+					override async readWithoutImport(): Promise<ReadonlyMap<string, string>> { return new Map(persistedMetadata); }
+					override async update(_session: URI, key: string, updater: (previous: string | undefined) => string | null): Promise<number> {
+						const value = updater(persistedMetadata.get(key));
+						if (value === null) {
+							persistedMetadata.delete(key);
+						} else {
+							persistedMetadata.set(key, value);
+						}
+						return 1;
+					}
+				}();
+				const sharedOptions = {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					sandboxPathStateStore: sharedStateStore,
+					rootValues: {
+						[AgentHostSandboxConfigKey.Sandbox]: {
+							[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+							[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/confidential'] },
+						},
+					},
+					realpath: (path: string) => Promise.resolve(path),
+					fileContents: {
+						[deniedImageSnap.toString()]: 'secret-png',
+					},
+				};
+
+				const firstRun = await createAgentSession(disposables, sharedOptions);
+				await firstRun.session.send('inspect this', [
+					{ type: MessageAttachmentKind.Resource, uri: deniedImageSnap.toString(), label: 'diagram.png', displayKind: 'image', _meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(deniedImage) } },
+				], 'turn-1');
+
+				const resumedRun = await createAgentSession(disposables, { ...sharedOptions, resume: true });
+				await resumedRun.session.send('re-attached copy without source meta', [
+					{ type: MessageAttachmentKind.Resource, uri: deniedImageSnap.toString(), label: 'diagram.png', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/png') },
+				], 'turn-2');
+
+				assert.deepStrictEqual({
+					resumedLaunchDeniedPaths: (resumedRun.mockSession.sandboxConfigUpdates[0] as SandboxConfig).userPolicy?.filesystem?.deniedPaths,
+					reattachedCopyAttachments: (resumedRun.mockSession.sendRequests[0] as MessageOptions).attachments,
+				}, {
+					resumedLaunchDeniedPaths: [nativePath(URI.file('/confidential')), nativePath(deniedImageSnap)],
+					reattachedCopyAttachments: [{ type: 'file', path: deniedImageSnap.fsPath, displayName: 'diagram.png' }],
 				});
 			});
 

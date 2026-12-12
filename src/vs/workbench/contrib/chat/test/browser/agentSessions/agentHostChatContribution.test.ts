@@ -19179,11 +19179,15 @@ suite('AgentHostChatContribution', () => {
 				const clientHostImage = kind.toClient(hostImage);
 				const hostDirtyFile = URI.file('/home/u/Desktop/notes.txt');
 				const clientHostDirtyFile = kind.toClient(hostDirtyFile);
+				const uncImage = URI.from({ scheme: Schemas.file, authority: 'server', path: '/share/secret.png' });
+				const uncDirtyFile = URI.from({ scheme: Schemas.file, authority: 'server', path: '/share/secret.txt' });
 				const untitledUri = URI.from({ scheme: Schemas.untitled, path: '/Untitled-1' });
 				const otherHostImage = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+other', path: '/other/shot.png' });
 
 				modelService.setModelContent(clientHostDirtyFile, 'dirty host text');
 				workingCopyService.setDirty(clientHostDirtyFile, true);
+				modelService.setModelContent(uncDirtyFile, 'dirty unc text');
+				workingCopyService.setDirty(uncDirtyFile, true);
 				modelService.setModelContent(untitledUri, 'untitled text');
 
 				const variables: IChatRequestVariableEntry[] = [
@@ -19191,7 +19195,9 @@ suite('AgentHostChatContribution', () => {
 					upcastPartial({ kind: 'image', id: 'pasted-img', name: 'Pasted Image', value: pngBytes, isPasted: true, references: [{ reference: clientHostImage, kind: 'reference' }] }),
 					upcastPartial({ kind: 'image', id: 'screenshot-img', name: 'Screenshot', value: pngBytes }),
 					upcastPartial({ kind: 'image', id: 'other-host-img', name: 'other.png', value: pngBytes, references: [{ reference: otherHostImage, kind: 'reference' }] }),
+					upcastPartial({ kind: 'image', id: 'unc-img', name: 'secret.png', value: pngBytes, references: [{ reference: uncImage, kind: 'reference' }] }),
 					upcastPartial({ kind: 'file', id: 'dirty-file', name: 'notes.txt', value: clientHostDirtyFile }),
+					upcastPartial({ kind: 'file', id: 'dirty-unc-file', name: 'secret.txt', value: uncDirtyFile }),
 					upcastPartial({ kind: 'file', id: 'untitled-file', name: 'Untitled-1', value: untitledUri }),
 				];
 				if (kind.name !== 'local') {
@@ -19213,7 +19219,9 @@ suite('AgentHostChatContribution', () => {
 						{ label: 'Pasted Image', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined },
 						{ label: 'Screenshot', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined },
 						{ label: 'other.png', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined },
+						{ label: 'secret.png', type: MessageAttachmentKind.EmbeddedResource, _meta: kind.name === 'local' ? toAttachmentSourceUriMeta(uncImage) : undefined },
 						{ label: 'notes.txt', type: MessageAttachmentKind.EmbeddedResource, _meta: toAttachmentSourceUriMeta(hostDirtyFile) },
+						{ label: 'secret.txt', type: MessageAttachmentKind.EmbeddedResource, _meta: kind.name === 'local' ? toAttachmentSourceUriMeta(uncDirtyFile) : undefined },
 						{ label: 'Untitled-1', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined },
 						...(kind.name !== 'local' ? [{ label: 'laptop.png', type: MessageAttachmentKind.EmbeddedResource, _meta: undefined }] : []),
 					],
@@ -20771,6 +20779,43 @@ suite('AgentHostChatContribution', () => {
 					{ type: MessageAttachmentKind.Resource, uri: URI.file('/source/nested/secondary.ts').toString(), label: 'secondary.ts', displayKind: 'document' },
 					{ type: MessageAttachmentKind.Resource, uri: URI.file('/outside.ts').toString(), label: 'outside.ts', displayKind: 'document' },
 				]);
+			}));
+
+			test(`preserves original non-rebased sourceUri metadata for embedded images and dirty files in a worktree session (${kind.name}) (#353150)`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const requestedDir = kind.toClient(URI.file('/source'));
+				const { sessionHandler, agentHostService, chatAgentService, modelService, workingCopyService } = createContribution(disposables, {
+					provider: 'copilotcli',
+					workingDirectoryResolver: { resolve: () => requestedDir },
+					workspaceFolders: [requestedDir],
+				});
+				agentHostService.resourceUris = kind.resourceUris;
+				agentHostService.nextResolvedWorkingDirectory = URI.file('/worktree');
+				const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+				const sourceImage = URI.file('/source/private.png');
+				const sourceDirtyFile = URI.file('/source/dirty.txt');
+				const clientSourceDirtyFile = kind.toClient(sourceDirtyFile);
+				modelService.setModelContent(clientSourceDirtyFile, 'unsaved edits');
+				workingCopyService.setDirty(clientSourceDirtyFile, true);
+
+				const { turnPromise, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+					variables: {
+						variables: [
+							upcastPartial({ kind: 'image', id: 'src-img', name: 'private.png', value: pngBytes, references: [{ reference: kind.toClient(sourceImage), kind: 'reference' }] }),
+							upcastPartial({ kind: 'file', id: 'src-dirty', name: 'dirty.txt', value: clientSourceDirtyFile }),
+						],
+					},
+				});
+				fire(chatTurnComplete(turnId, 0));
+				await turnPromise;
+
+				const turnAction = agentHostService.turnActions[0].action as ITurnStartedAction;
+				assert.deepStrictEqual(
+					turnAction.message.attachments?.map(attachment => ({ label: attachment.label, type: attachment.type, _meta: attachment._meta })),
+					[
+						{ label: 'private.png', type: MessageAttachmentKind.EmbeddedResource, _meta: toAttachmentSourceUriMeta(sourceImage) },
+						{ label: 'dirty.txt', type: MessageAttachmentKind.EmbeddedResource, _meta: toAttachmentSourceUriMeta(sourceDirtyFile) },
+					],
+				);
 			}));
 		}
 

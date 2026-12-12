@@ -8894,15 +8894,17 @@ export class CopilotAgentSession extends Disposable {
 			return undefined;
 		}
 		if (attachment.type === MessageAttachmentKind.EmbeddedResource) {
-			const sourceUri = readAttachmentSourceUri(attachment);
-			if (sourceUri) {
-				const blockedSourcePath = await this._sandbox.getBlockedSourcePath(sourceUri, this._realpath);
-				if (blockedSourcePath) {
-					const sourcePath = this._sdkAttachmentPath(sourceUri);
-					return {
-						sdkAttachment: { type: 'file' as const, path: sourcePath, displayName: attachment.label ?? sourcePath },
-						blockedSourcePath,
-					};
+			if (this._sandbox.isEnabled()) {
+				const sourceUri = readAttachmentSourceUri(attachment);
+				if (sourceUri) {
+					const blockedSourcePath = await this._sandbox.getBlockedSourcePath(sourceUri, this._realpath);
+					if (blockedSourcePath) {
+						const sourcePath = this._sdkAttachmentPath(sourceUri);
+						return {
+							sdkAttachment: { type: 'file' as const, path: sourcePath, displayName: attachment.label ?? sourcePath },
+							blockedSourcePath,
+						};
+					}
 				}
 			}
 			return { sdkAttachment: { type: 'blob' as const, data: attachment.data, mimeType: attachment.contentType, displayName: attachment.label } };
@@ -8918,14 +8920,14 @@ export class CopilotAgentSession extends Disposable {
 		// When a host snapshot originated from a real host file (such as an attached disk image or a
 		// dirty saved editor), enforce the sandbox policy on that backing file path so client-embedded
 		// files cannot bypass managed `readonlyPaths` or `deniedPaths` (#353150).
-		if (isSnapshot) {
+		if (isSnapshot && this._sandbox.isEnabled()) {
 			const sourceUri = readAttachmentSourceUri(attachment);
 			if (sourceUri) {
 				const blockedSourcePath = await this._sandbox.getBlockedSourcePath(sourceUri, this._realpath);
 				if (blockedSourcePath) {
 					let sandboxConfigDirty = false;
 					if (!this._sandbox.isPathUnreadable(uri) && await this._isWithinSessionAttachmentDirectory(uri)) {
-						sandboxConfigDirty = this._sandbox.addDeniedSnapshotPath(uri);
+						sandboxConfigDirty = await this._sandbox.addDeniedSnapshotPath(uri);
 					}
 					const sourcePath = this._sdkAttachmentPath(sourceUri);
 					return {
@@ -9007,7 +9009,7 @@ export class CopilotAgentSession extends Disposable {
 	 * unreadable on disk, or outside inline size/MIME limits.
 	 */
 	private async _tryInlineHostSnapshot(attachment: MessageResourceAttachment, uri: URI, displayName: string): Promise<CopilotSdkAttachment | undefined> {
-		if (attachment.displayKind === 'directory' || !this._sandbox.isPathUnreadable(uri) || !(await this._isWithinSessionAttachmentDirectory(uri))) {
+		if (attachment.displayKind === 'directory' || this._sandbox.isDeniedSnapshotPath(uri) || !this._sandbox.isPathUnreadable(uri) || !(await this._isWithinSessionAttachmentDirectory(uri))) {
 			return undefined;
 		}
 		const metaContentType = normalizeAttachmentMimeType(readHostSnapshotAttachmentMeta(attachment)?.contentType);

@@ -52,15 +52,18 @@ suite('Scheduled chat request', () => {
 		const dirty = URI.file('/workspace/dirty.ts');
 		const untitled = URI.parse('untitled:Untitled-1');
 		const diskImage = URI.file('/home/u/Desktop/shot.png');
+		const selectionRange = new Range(1, 1, 2, 1);
 		const message = await captureScheduledChatRequest({
 			inputText: 'review',
 			attachments: [
 				{ kind: 'file', id: '0', name: dirty.path, value: dirty },
 				{ kind: 'file', id: '1', name: untitled.path, value: untitled },
-				{ kind: 'image', id: '2', name: 'shot.png', value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png', references: [{ reference: diskImage, kind: 'reference' }] },
-				{ kind: 'image', id: '3', name: 'Pasted Image', value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png', isPasted: true, references: [{ reference: diskImage, kind: 'reference' }] },
+				{ kind: 'file', id: '2', name: 'dirty selection', value: { uri: dirty, range: selectionRange } },
+				{ kind: 'file', id: '3', name: 'untitled selection', value: { uri: untitled, range: selectionRange } },
+				{ kind: 'image', id: '4', name: 'shot.png', value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png', references: [{ reference: diskImage, kind: 'reference' }] },
+				{ kind: 'image', id: '5', name: 'Pasted Image', value: new Uint8Array([0x89, 0x50, 0x4E, 0x47]), mimeType: 'image/png', isPasted: true, references: [{ reference: diskImage, kind: 'reference' }] },
 			],
-		}, async uri => uri.toString() === dirty.toString() ? 'unsaved changes' : 'new buffer', async () => { throw new Error('Unexpected disk read'); }, uri => uri.toString() === dirty.toString());
+		}, async (uri, range) => range ? (uri.toString() === dirty.toString() ? 'dirty selection text' : 'untitled selection text') : (uri.toString() === dirty.toString() ? 'unsaved changes' : 'new buffer'), async () => { throw new Error('Unexpected disk read'); }, uri => uri.toString() === dirty.toString());
 		assert.deepStrictEqual(
 			message.attachments?.map(attachment => ({
 				content: attachment.type === MessageAttachmentKind.EmbeddedResource && attachment.contentType === 'text/plain' ? decodeBase64(attachment.data).toString() : attachment.displayKind,
@@ -69,6 +72,8 @@ suite('Scheduled chat request', () => {
 			[
 				{ content: 'unsaved changes', _meta: toAttachmentSourceUriMeta(dirty) },
 				{ content: 'new buffer', _meta: undefined },
+				{ content: 'dirty selection text', _meta: toAttachmentSourceUriMeta(dirty) },
+				{ content: 'untitled selection text', _meta: undefined },
 				{ content: 'image', _meta: toAttachmentSourceUriMeta(diskImage) },
 				{ content: 'image', _meta: undefined },
 			],
