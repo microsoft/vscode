@@ -1010,14 +1010,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 						this.model.setIcon(undefined);
 						changed();
 					},
-					resetProperty: property => {
-						if (property === 'color') {
-							this.model.setColor(undefined);
-						} else {
-							this.model.setIcon(undefined);
-						}
-						changed();
-					},
 				},
 				onNameChange: name => {
 					this.model.setName(name);

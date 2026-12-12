@@ -298,28 +298,16 @@ suite('terminalActions', () => {
 			]);
 		});
 
-		test('resetting one property keeps the other and the name for every selected terminal', async () => {
+		test('resetting appearance clears both properties and keeps the name for every selected terminal', async () => {
 			const profileIcon = URI.file('/profile.svg');
 			const terminals = [createTerminal(Codicon.tools, 'terminal.ansiRed'), createTerminal(profileIcon, 'terminal.ansiBlue')];
 			const result = options(terminals);
-			const state = () => terminals.map(terminal => ({ icon: terminal.icon, color: terminal.color, title: terminal.title }));
-			result.resetProperty('color');
+			result.reset();
 			await timeout(0);
-			const afterColorReset = state();
-			result.apply({ icon: 'terminal-bash', color: 'terminal.ansiGreen' });
-			await timeout(0);
-			result.resetProperty('icon');
-			await timeout(0);
-			deepStrictEqual({ afterColorReset, afterIconReset: state() }, {
-				afterColorReset: [
-					{ icon: Codicon.tools, color: undefined, title: 'Build' },
-					{ icon: profileIcon, color: undefined, title: 'Build' },
-				],
-				afterIconReset: [
-					{ icon: undefined, color: 'terminal.ansiGreen', title: 'Build' },
-					{ icon: undefined, color: 'terminal.ansiGreen', title: 'Build' },
-				],
-			});
+			deepStrictEqual(terminals.map(terminal => ({ icon: terminal.icon, color: terminal.color, title: terminal.title })), [
+				{ icon: undefined, color: undefined, title: 'Build' },
+				{ icon: undefined, color: undefined, title: 'Build' },
+			]);
 		});
 		test('equal URI icons are not mixed', () => {
 			const uri = URI.file('/profile.svg');

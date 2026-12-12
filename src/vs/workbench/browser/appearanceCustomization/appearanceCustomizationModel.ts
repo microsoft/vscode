@@ -59,8 +59,6 @@ export interface IAppearanceCustomizationOptions {
 		readonly customColor: boolean;
 		readonly emoji: boolean;
 	};
-	/** Shows per-property reset actions in the embedded editor. */
-	readonly showPropertyResetActions?: boolean;
 	/** The theme colors offered as presets, in order; session groups, workspaces and terminals pass `APPEARANCE_PRESET_COLORS`. */
 	readonly palette: readonly IAppearanceColor[];
 	/**
@@ -74,8 +72,6 @@ export interface IAppearanceCustomizationOptions {
 	readonly apply: (patch: IAppearanceCustomizationPatch) => void;
 	/** Clears icon and color together. */
 	readonly reset: () => void;
-	/** Clears only one appearance property, leaving the other property and the name unchanged. */
-	readonly resetProperty?: (property: AppearanceCustomizationProperty) => void;
 	readonly onClose: (summary: IAppearanceCustomizationSummary) => void;
 }
 

@@ -35,7 +35,7 @@ import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { TestColorTheme, TestThemeService } from '../../../platform/theme/test/common/testThemeService.js';
 import { AppearanceCustomization } from '../../browser/appearanceCustomization/appearanceCustomization.js';
 import { AppearanceCustomizationModel, AppearanceCustomizationProperty, IAppearanceCustomizationOptions, IAppearanceCustomizationPatch, IAppearanceCustomizationSummary, mixedAppearanceValue } from '../../browser/appearanceCustomization/appearanceCustomizationModel.js';
-import { AppearanceCombinedPanel, getAppearanceAccessibleContent, IAppearanceEmojiPicker } from '../../browser/appearanceCustomization/appearanceCustomizationWidget.js';
+import { AppearanceCombinedPanel, IAppearanceEmojiPicker } from '../../browser/appearanceCustomization/appearanceCustomizationWidget.js';
 import { AppearanceEditor, AppearanceEditorInput } from '../../browser/appearanceCustomization/appearanceEditor.js';
 import { IEditorGroup } from '../../services/editor/common/editorGroupsService.js';
 import { getPickableIcons } from '../../services/userDataProfile/browser/iconPicker.js';
@@ -45,29 +45,6 @@ suite('AppearanceCustomization', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const palette = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'].map(name => ({ id: `terminal.ansi${name}`, label: name }));
 	const otherColors = palette.map(color => ({ id: color.id.replace('terminal.ansi', 'terminal.ansiBright'), label: `Bright ${color.label}` }));
-
-	test('accessible help matches the reset actions available in each editor', () => {
-		const { options } = setup();
-		const pickerModel = new AppearanceCustomizationModel(options);
-		const embeddedModel = new AppearanceCustomizationModel({ ...options, showPropertyResetActions: true });
-		store.add(toDisposable(() => {
-			pickerModel.close();
-			embeddedModel.close();
-		}));
-		const pickerHelp = getAppearanceAccessibleContent(pickerModel, AccessibleViewType.Help);
-		const embeddedHelp = getAppearanceAccessibleContent(embeddedModel, AccessibleViewType.Help);
-		assert.deepStrictEqual({
-			pickerMentionsIndividualResets: pickerHelp.includes('Reset Color and Reset Icon'),
-			pickerMentionsResetAll: pickerHelp.includes('Reset to Default clears both color and icon'),
-			embeddedMentionsIndividualResets: embeddedHelp.includes('Reset Color and Reset Icon'),
-			embeddedMentionsResetAll: embeddedHelp.includes('Reset to Default clears both'),
-		}, {
-			pickerMentionsIndividualResets: false,
-			pickerMentionsResetAll: true,
-			embeddedMentionsIndividualResets: true,
-			embeddedMentionsResetAll: true,
-		});
-	});
 
 	test('shared editor retains a failed draft and reports only saved changes', async () => {
 		const { host, options, services, summaries, providers, theme } = setup({
@@ -109,32 +86,13 @@ suite('AppearanceCustomization', () => {
 		name.focus();
 		press(name, 'F1', 112, { altKey: true });
 		const help = providers[0];
-		assert.ok(help.provideContent().includes('Use Tab to move through the form'));
+		assert.ok(help.provideContent().includes('Reset to Default clears both color and icon'));
 		help.onClose();
 		await Promise.resolve();
 		help.dispose();
 		name.value = 'Updated';
 		name.dispatchEvent(new Event('input'));
 		host.querySelector<HTMLElement>('.appearance-swatch[aria-label="Red"]')!.click();
-		const resetColor = host.querySelector<HTMLElement>('.appearance-reset-property[aria-label="Reset Color to Default"]')!;
-		const resetIcon = host.querySelector<HTMLElement>('.appearance-reset-property[aria-label="Reset Icon to Default"]')!;
-		resetColor.focus();
-		movingFocus(() => press(resetColor, 'Enter', 13));
-		const afterColorReset = {
-			iconRetained: host.querySelector('.appearance-icon-preset[aria-label="beaker"]')?.getAttribute('aria-checked') === 'true',
-			colorResetDisabled: resetColor.getAttribute('aria-disabled') === 'true',
-			iconResetEnabled: resetIcon.getAttribute('aria-disabled') === 'false',
-			focusOnColorPreset: dom.getActiveElement()?.classList.contains('appearance-swatch') ?? false,
-		};
-		host.querySelector<HTMLElement>('.appearance-swatch[aria-label="Red"]')!.click();
-		resetIcon.focus();
-		movingFocus(() => press(resetIcon, 'Enter', 13));
-		const afterIconReset = {
-			iconResetDisabled: resetIcon.getAttribute('aria-disabled') === 'true',
-			colorResetEnabled: resetColor.getAttribute('aria-disabled') === 'false',
-			colorRetained: host.querySelector('.appearance-swatch[aria-label="Red"]')?.getAttribute('aria-checked') === 'true',
-			focusOnIconPreset: dom.getActiveElement()?.classList.contains('appearance-icon-preset') ?? false,
-		};
 		theme.setTheme(new TestColorTheme({ 'input.background': '#ffffff', 'terminal.ansiRed': '#ff0000' }, ColorScheme.LIGHT));
 		const lightNameColor = Color.Format.CSS.parse(name.style.color)!;
 		theme.setTheme(new TestColorTheme({ 'input.background': '#000000', 'terminal.ansiRed': '#ff0000' }, ColorScheme.DARK));
@@ -142,6 +100,10 @@ suite('AppearanceCustomization', () => {
 		name.focus();
 		press(name, 'ArrowDown', 40);
 		const enteredColors = dom.getActiveElement()?.getAttribute('role') === 'radio';
+		const resetActions = Array.from(host.querySelectorAll<HTMLElement>('.monaco-button'))
+			.filter(button => button.textContent?.startsWith('Reset'));
+		const resetLabels = resetActions.map(button => button.textContent);
+		resetActions.find(button => button.textContent === 'Reset to Default')!.click();
 		const save = () => Array.from(host.querySelectorAll<HTMLElement>('.appearance-editor-footer .monaco-button')).find(button => button.textContent === 'Save')!;
 		save().click();
 		await timeout(0);
@@ -149,31 +111,20 @@ suite('AppearanceCustomization', () => {
 		save().click();
 		await timeout(0);
 		assert.deepStrictEqual({
-			afterColorReset, afterIconReset,
+			resetLabels,
 			lightNameReadable: lightNameColor.getContrastRatio(Color.white) >= 4.5,
 			lightNameStillRed: lightNameColor.rgba.r > 0 && lightNameColor.rgba.g === 0 && lightNameColor.rgba.b === 0,
 			darkNameColor, enteredColors, afterFailure, saved, closed: !editor.input, changedParts: summaries[0]?.changedParts,
 		}, {
-			afterColorReset: {
-				iconRetained: true,
-				colorResetDisabled: true,
-				iconResetEnabled: true,
-				focusOnColorPreset: true,
-			},
-			afterIconReset: {
-				iconResetDisabled: true,
-				colorResetEnabled: true,
-				colorRetained: true,
-				focusOnIconPreset: true,
-			},
+			resetLabels: ['Reset to Default'],
 			lightNameReadable: true,
 			lightNameStillRed: true,
 			darkNameColor: 'var(--vscode-terminal-ansiRed)',
 			enteredColors: true,
 			afterFailure: { name: 'Updated', open: true, errors: ['Error: Save failed'] },
-			saved: ['Updated:undefined:terminal.ansiRed'],
+			saved: ['Updated:undefined:undefined'],
 			closed: true,
-			changedParts: ['name', 'icon'],
+			changedParts: ['name', 'icon', 'color'],
 		});
 	});
 
@@ -243,7 +194,6 @@ suite('AppearanceCustomization', () => {
 			otherColors,
 			apply: patch => patches.push(patch),
 			reset: () => resets.push('all'),
-			resetProperty: property => resets.push(property),
 			onClose: summary => summaries.push(summary),
 			...overrides,
 		};
@@ -344,13 +294,12 @@ suite('AppearanceCustomization', () => {
 			presetsHidden: query<HTMLElement>('.appearance-icon-presets .appearance-preset-group')!.style.display === 'none',
 			gridHeight: query<HTMLElement>('.appearance-icons .icon-select-box-container > .monaco-scrollable-element')?.style.height,
 			resets: queryAll('.appearance-reset').length,
-			propertyResetButtons: queryAll('.appearance-reset-property').length,
 			disclosureChecked: iconMore.hasAttribute('aria-checked'),
 			escapePrevented: escape.defaultPrevented,
 			connected: embedded.domNode.isConnected,
 		}, {
 			alignedPresets: true, colorOrder: true, downToHex: true, visibleStop: true, downToSearch: true, upToDisclosure: true,
-			presetsHidden: true, gridHeight: '216px', resets: 0, propertyResetButtons: 0, disclosureChecked: false, escapePrevented: false, connected: true,
+			presetsHidden: true, gridHeight: '216px', resets: 0, disclosureChecked: false, escapePrevented: false, connected: true,
 		});
 	});
 

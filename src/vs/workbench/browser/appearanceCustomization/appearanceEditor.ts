@@ -158,10 +158,8 @@ export class AppearanceEditor extends EditorPane {
 			formAccessibility: true,
 			appearance: {
 				...input.options.appearance,
-				showPropertyResetActions: true,
 				apply: patch => change(patch),
 				reset: () => change({ icon: undefined, color: undefined }),
-				resetProperty: property => change({ [property]: undefined }),
 			},
 			onNameChange: name => {
 				if (!updating) {

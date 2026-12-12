@@ -17,18 +17,6 @@ import { localize } from '../../../../nls.js';
 import { ScrollbarVisibility } from '../../../common/scrollable.js';
 import { KeyCode } from '../../../common/keyCodes.js';
 import { HoverStyle, IHoverDelegate2, IHoverLifecycleOptions } from '../hover/hover.js';
-import { Codicon } from '../../../common/codicons.js';
-
-const compactCodiconIds = new Set(Object.values(Codicon).filter(icon => icon.id.endsWith('-compact')).map(icon => icon.id));
-// The font normalizes these smaller SVG viewports to the same em square as 16px glyphs.
-const smallCodiconSizes = new Map<string, number>([
-	[Codicon.collectionSmall.id, 10],
-	[Codicon.vmSmall.id, 10],
-	[Codicon.cloudSmall.id, 10],
-	[Codicon.worktreeSmall.id, 10],
-	[Codicon.addSmall.id, 12],
-	[Codicon.removeSmall.id, 11],
-]);
 
 export interface IIconSelectBoxOptions {
 	readonly icons: ThemeIcon[];
@@ -41,7 +29,7 @@ export interface IIconSelectBoxOptions {
 	readonly tooltip?: string;
 	readonly hoverDelegate?: Pick<IHoverDelegate2, 'setupDelayedHover'>;
 	readonly hoverLifecycleOptions?: IHoverLifecycleOptions;
-	/** Width and height of each icon option in pixels, independent of its glyph size. Defaults to 36. */
+	/** Width and height of each icon option in pixels. Defaults to 36. */
 	readonly iconSize?: number;
 	/** Minimum spacing between icon options, with half that space at the grid edges. Defaults to zero. */
 	readonly iconGap?: number;
@@ -257,13 +245,7 @@ export class IconSelectBox extends Disposable {
 				if (text) {
 					dom.append(iconContainer, dom.$('span.icon-select-text', undefined, text.text)).ariaHidden = 'true';
 				} else {
-					const glyph = dom.append(iconContainer, dom.$(ThemeIcon.asCSSSelector(icon)));
-					glyph.ariaHidden = 'true';
-					const id = icon.id.split('~', 1)[0];
-					const size = compactCodiconIds.has(id) ? 12 : smallCodiconSizes.get(id);
-					if (size !== undefined) {
-						glyph.style.fontSize = `${size}px`;
-					}
+					dom.append(iconContainer, dom.$(ThemeIcon.asCSSSelector(icon))).ariaHidden = 'true';
 				}
 				renderedIcons.push({ ...item, element: iconContainer });
 

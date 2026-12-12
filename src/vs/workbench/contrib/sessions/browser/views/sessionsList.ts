@@ -5538,7 +5538,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 						appearance: { icon: appearance?.icon, color: appearance?.color },
 						apply: patch => this._sessionGroupsService.setSectionAppearance(section.id, patch),
 						reset: () => this._sessionGroupsService.setSectionAppearance(section.id, { icon: undefined, color: undefined }),
-						resetProperty: property => this._sessionGroupsService.setSectionAppearance(section.id, { [property]: undefined }),
 					};
 				}, anchor, this.environmentService.isSessionsWindow ? 'agentsSection' : 'editorSection', entryPoint) : this.getGroupAppearanceActions(
 					this._sessionGroupsService.getSectionAppearance(section.id),
@@ -5595,7 +5594,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		});
 	}
 
-	private getEditGroupActions(getTarget: () => Pick<IAppearanceCustomizationOptions, 'targetLabel' | 'appearance' | 'apply' | 'reset' | 'resetProperty' | 'name'> & { readonly defaultIcon: ThemeIcon }, anchor: ITreeContextMenuEvent<SessionListItem>['anchor'], surface: 'agentsGroup' | 'agentsSection' | 'editorGroup' | 'editorSection', entryPoint: 'pointerContext' | 'keyboardContext'): IAction[] {
+	private getEditGroupActions(getTarget: () => Pick<IAppearanceCustomizationOptions, 'targetLabel' | 'appearance' | 'apply' | 'reset' | 'name'> & { readonly defaultIcon: ThemeIcon }, anchor: ITreeContextMenuEvent<SessionListItem>['anchor'], surface: 'agentsGroup' | 'agentsSection' | 'editorGroup' | 'editorSection', entryPoint: 'pointerContext' | 'keyboardContext'): IAction[] {
 		return [toAction({
 			id: 'sessions.editGroupAction',
 			label: localize('editGroupAction', "Edit Group..."),
@@ -5742,7 +5741,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 						this._sessionGroupsService.setGroupAppearance(group.id, patch);
 					},
 					reset: () => this._sessionGroupsService.setGroupAppearance(group.id, { icon: undefined, color: undefined }),
-					resetProperty: property => this._sessionGroupsService.setGroupAppearance(group.id, { [property]: undefined }),
 				};
 			}, anchor, this.environmentService.isSessionsWindow ? 'agentsGroup' : 'editorGroup', entryPoint);
 			groups.push(['4_manage', [

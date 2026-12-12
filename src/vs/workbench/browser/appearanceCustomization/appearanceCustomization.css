@@ -116,10 +116,6 @@
 	gap: var(--vscode-spacing-size40);
 }
 
-.appearance-panel.embedded .appearance-reset-property {
-	width: auto;
-}
-
 .appearance-panel.embedded .appearance-more {
 	width: auto;
 	height: var(--vscode-spacing-size240);

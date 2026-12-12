@@ -6,7 +6,6 @@
 import * as dom from '../../../base/browser/dom.js';
 import { PixelRatio } from '../../../base/browser/pixelRatio.js';
 import { status } from '../../../base/browser/ui/aria/aria.js';
-import { Button } from '../../../base/browser/ui/button/button.js';
 import { HoverStyle } from '../../../base/browser/ui/hover/hover.js';
 import { renderIcon } from '../../../base/browser/ui/iconLabel/iconLabels.js';
 import { IconSelectBox, IIconSelectBoxOptions } from '../../../base/browser/ui/icons/iconSelectBox.js';
@@ -25,7 +24,7 @@ import { AccessibleViewType } from '../../../platform/accessibility/browser/acce
 import { IContextKeyService, RawContextKey } from '../../../platform/contextkey/common/contextkey.js';
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../platform/keybinding/common/keybindingsRegistry.js';
-import { defaultButtonStyles, defaultInputBoxStyles } from '../../../platform/theme/browser/defaultStyles.js';
+import { defaultInputBoxStyles } from '../../../platform/theme/browser/defaultStyles.js';
 import { asCssVariable } from '../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { getAppearanceIconKind, normalizeHexColor, toSingleEmoji } from '../../common/appearanceCustomization/appearanceValue.js';
@@ -657,8 +656,6 @@ export class AppearanceCombinedPanel extends Disposable {
 	private readonly groupId = generateUuid();
 	private readonly colorRow: AppearancePresetRow;
 	private readonly iconRow: AppearancePresetRow;
-	private resetColorButton: Button | undefined;
-	private resetIconButton: Button | undefined;
 	private readonly colorSection: HTMLElement | undefined;
 	private readonly colorMore: HTMLButtonElement | undefined;
 	private readonly iconSection: HTMLElement;
@@ -721,10 +718,6 @@ export class AppearanceCombinedPanel extends Disposable {
 				model.apply({ icon: icon.id });
 			}), icon);
 		}
-		if (model.options.showPropertyResetActions && model.options.resetProperty) {
-			this.resetColorButton = this.createPropertyResetButton(this.colorRow, 'color');
-			this.resetIconButton = this.createPropertyResetButton(this.iconRow, 'icon');
-		}
 		if (model.options.capabilities.customColor) {
 			const label = localize('moreColors', "More Colors");
 			this.colorSection = this.createSection('appearance-color-section', label);
@@ -740,22 +733,6 @@ export class AppearanceCombinedPanel extends Disposable {
 
 	private createSection(className: string, label: string): HTMLElement {
 		return dom.append(this.domNode, dom.$(`.appearance-section.${className}`, { id: generateUuid(), role: 'group', 'aria-label': label }));
-	}
-
-	private createPropertyResetButton(row: AppearancePresetRow, property: AppearanceCustomizationProperty): Button {
-		const propertyLabel = property === 'color' ? localize('color', "Color") : localize('icon', "Icon");
-		const title = localize('appearanceResetProperty', "Reset {0} to Default", propertyLabel);
-		const button = this._register(new Button(row.actions, {
-			...defaultButtonStyles,
-			secondary: true,
-			small: true,
-			title,
-			ariaLabel: title,
-		}));
-		button.label = localize('appearanceResetPropertyLabel', "Reset {0}", propertyLabel);
-		button.element.classList.add('appearance-reset-property');
-		this._register(button.onDidClick(event => this.resetProperty(property, event)));
-		return button;
 	}
 
 	private createMore(row: AppearancePresetRow, property: AppearanceCustomizationProperty, section: HTMLElement, label: string, hover: string): HTMLButtonElement {
@@ -851,28 +828,8 @@ export class AppearanceCombinedPanel extends Disposable {
 		describe(this.iconRow.group, model.icon === mixedAppearanceValue ? localize('mixedIcons', "The selected items use different icons.") : undefined);
 		this.colorRow.update();
 		this.iconRow.update();
-		if (this.resetColorButton) {
-			this.resetColorButton.enabled = model.color !== undefined;
-		}
-		if (this.resetIconButton) {
-			this.resetIconButton.enabled = model.icon !== undefined;
-		}
 		this.editor?.update();
 		this.search?.update();
-	}
-
-	private resetProperty(property: AppearanceCustomizationProperty, event: globalThis.Event | undefined): void {
-		const reset = this.model.options.resetProperty;
-		if (!reset) {
-			return;
-		}
-		this.model.interact(event);
-		reset(property);
-		this.model.sync({
-			icon: property === 'icon' ? undefined : this.model.icon,
-			color: property === 'color' ? undefined : this.model.color,
-		});
-		this.focusRow(property);
 	}
 
 	setAccessibleViewOpen(open: boolean): void {
@@ -922,9 +879,7 @@ export function getAppearanceAccessibleContent(model: AppearanceCustomizationMod
 		const { customColor, emoji } = model.options.capabilities;
 		return [
 			localize('appearanceHelp', "Change the color and icon of this item."),
-			model.options.showPropertyResetActions
-				? localize('appearanceFormHelpWithPropertyReset', "Use Tab to move through the form, and the arrow keys within a preset row or icon grid to select a choice in the draft. Save or Create applies it. More Icons expands the icon search. Reset Color and Reset Icon clear their respective properties; Reset to Default clears both.")
-				: localize('appearanceFormHelp', "Use Tab to move through the form, and the arrow keys within a preset row or icon grid to select a choice in the draft. Save or Create applies it. More Icons expands the icon search. Reset to Default clears both color and icon."),
+			localize('appearanceFormHelp', "Use Tab to move through the form, and the arrow keys within a preset row or icon grid to select a choice in the draft. Save or Create applies it. More Icons expands the icon search. Reset to Default clears both color and icon."),
 			...customColor ? [localize('appearanceFormColorHelp', "More Colors expands the color picker. Press Enter or F2 on the hex color to edit it, then Enter to apply or Escape to cancel. Tab reaches the color field: Left and Right change saturation, Up and Down change brightness. The next Tab stop adjusts hue with the arrow keys.")] : [],
 			...emoji ? [localize('appearanceFormIconHelp', "Enter one emoji in the icon search to use it immediately. With an emoji, the color applies to the label.")] : [],
 		].join('\n');

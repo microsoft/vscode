@@ -206,7 +206,7 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 	}
 }
 
-export function getTerminalAppearanceOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, defaultIcon: string, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', onError: (error: Error) => void, onClose: (summary: IAppearanceCustomizationSummary) => void): IAppearanceCustomizationOptions & Required<Pick<IAppearanceCustomizationOptions, 'resetProperty'>> {
+export function getTerminalAppearanceOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, defaultIcon: string, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', onError: (error: Error) => void, onClose: (summary: IAppearanceCustomizationSummary) => void): IAppearanceCustomizationOptions {
 	const instance = instances[0];
 	const commonValue = (values: (string | undefined)[]) => values.every(value => value === values[0]) ? values[0] : mixedAppearanceValue;
 	const iconValue = (terminal: ITerminalInstance) => {
@@ -235,7 +235,6 @@ export function getTerminalAppearanceOptions(instances: readonly ITerminalInstan
 		initialInteractionCount: entryPoint === 'command' ? 0 : 1,
 		apply: patch => { apply(patch).catch(onError); },
 		reset: () => { apply({}, ['icon', 'color']).catch(onError); },
-		resetProperty: property => { apply({}, [property]).catch(onError); },
 		onClose,
 	};
 }

@@ -988,7 +988,7 @@ suite('Sessions list context menus', () => {
 
 	for (const isSessionsWindow of [true, false]) {
 		for (const grouped of [true, false]) {
-			test(`Edit Group for a ${grouped ? 'group' : 'section'} in the ${isSessionsWindow ? 'Agents' : 'editor'} window saves appearance and resets one property at a time`, async () => {
+			test(`Edit Group for a ${grouped ? 'group' : 'section'} in the ${isSessionsWindow ? 'Agents' : 'editor'} window saves and clears both appearance properties`, async () => {
 				const session = createTestSession('Session', { workspaceLabel: 'Workspace' }).session;
 				const harness = createListHarness(disposables, [session]);
 				const { instantiationService, store } = harness;
@@ -1050,10 +1050,8 @@ suite('Sessions list context menus', () => {
 					return { icon: icon ? 'rocket' : undefined, color: icon?.style.color || undefined };
 				};
 				const applied = appearance();
-				await input.options.save({ name: 'Renamed', icon: 'rocket', color: undefined, submitting: false, canSubmit: true }, false);
-				const colorReset = appearance();
 				await input.options.save({ name: 'Renamed', icon: undefined, color: undefined, submitting: false, canSubmit: true }, false);
-				const iconReset = appearance();
+				const reset = appearance();
 				const summary = {
 					hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 200,
 					interactionCount: 1, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false,
@@ -1064,8 +1062,7 @@ suite('Sessions list context menus', () => {
 				assert.deepStrictEqual({
 					opening,
 					applied,
-					colorReset,
-					iconReset,
+					reset,
 					sectionRename: !grouped && actions.some(action => action.id === 'sessions.renameGroupAction'),
 					group: groupsService.getGroup(group.id)?.name,
 					newSession: actions.some(action => action.id === 'sessionsView.newSessionInGroup'),
@@ -1079,8 +1076,7 @@ suite('Sessions list context menus', () => {
 						initialInteractionCount: 1,
 					},
 					applied: { icon: 'rocket', color: grouped ? 'terminal.ansiGreen' : 'var(--session-group-label-foreground, var(--vscode-terminal-ansiGreen))' },
-					colorReset: { icon: 'rocket', color: undefined },
-					iconReset: { icon: undefined, color: undefined },
+					reset: { icon: undefined, color: undefined },
 					sectionRename: false,
 					group: grouped ? 'Renamed' : 'Builds',
 					newSession: false,
