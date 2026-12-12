@@ -1343,7 +1343,7 @@ type RepositoryState = {
 	loadMore: boolean | string;
 };
 
-class SCMHistoryViewModel extends Disposable {
+export class SCMHistoryViewModel extends Disposable {
 	readonly viewMode: ISettableObservable<ViewMode>;
 
 	/**
@@ -1433,7 +1433,8 @@ class SCMHistoryViewModel extends Disposable {
 			return;
 		}
 
-		const filterState = this._repositoryFilterState.get(getProviderKey(repository.provider)) ?? 'auto';
+		const defaultFilter = this._scmViewService.graphDefaultHistoryFilterConfig.get();
+		const filterState = this._repositoryFilterState.get(getProviderKey(repository.provider)) ?? defaultFilter;
 		if (filterState === 'all' || filterState === 'auto') {
 			return filterState;
 		}
@@ -1561,11 +1562,7 @@ class SCMHistoryViewModel extends Disposable {
 			return;
 		}
 
-		if (filter !== 'auto') {
-			this._repositoryFilterState.set(getProviderKey(repository.provider), filter);
-		} else {
-			this._repositoryFilterState.delete(getProviderKey(repository.provider));
-		}
+		this._repositoryFilterState.set(getProviderKey(repository.provider), filter);
 		this._saveHistoryItemsFilterState();
 
 		this.onDidChangeHistoryItemsFilter.trigger(undefined);
@@ -1626,18 +1623,14 @@ class SCMHistoryViewModel extends Disposable {
 
 	private async _resolveHistoryItemFilter(repository: ISCMRepository, historyProvider: ISCMHistoryProvider): Promise<ISCMHistoryItemRef[]> {
 		const historyItemRefs: ISCMHistoryItemRef[] = [];
-		const historyItemsFilter = this._repositoryFilterState.get(getProviderKey(repository.provider)) ?? 'auto';
+		const historyItemsFilter = this._repositoryFilterState.get(getProviderKey(repository.provider)) ?? this._scmViewService.graphDefaultHistoryFilterConfig.get();
 
 		switch (historyItemsFilter) {
 			case 'all':
 				historyItemRefs.push(...(await historyProvider.provideHistoryItemRefs() ?? []));
 				break;
 			case 'auto':
-				historyItemRefs.push(...[
-					historyProvider.historyItemRef.get(),
-					historyProvider.historyItemRemoteRef.get(),
-					historyProvider.historyItemBaseRef.get(),
-				].filter(ref => !!ref));
+				historyItemRefs.push(...this._getAutoHistoryItemRefs(historyProvider));
 				break;
 			default: {
 				// Get the latest revisions for the history items references in the filer
@@ -1645,13 +1638,9 @@ class SCMHistoryViewModel extends Disposable {
 					.filter(ref => historyItemsFilter.some(filter => filter === ref.id));
 
 				if (refs.length === 0) {
-					// Reset the filter
-					historyItemRefs.push(...[
-						historyProvider.historyItemRef.get(),
-						historyProvider.historyItemRemoteRef.get(),
-						historyProvider.historyItemBaseRef.get(),
-					].filter(ref => !!ref));
+					// Reset the filter to the configured default
 					this._repositoryFilterState.delete(getProviderKey(repository.provider));
+					historyItemRefs.push(...await this._resolveConfiguredDefaultHistoryItemFilter(historyProvider));
 				} else {
 					// Update filter
 					historyItemRefs.push(...refs);
@@ -1665,6 +1654,22 @@ class SCMHistoryViewModel extends Disposable {
 		}
 
 		return historyItemRefs;
+	}
+
+	private _getAutoHistoryItemRefs(historyProvider: ISCMHistoryProvider): ISCMHistoryItemRef[] {
+		return [
+			historyProvider.historyItemRef.get(),
+			historyProvider.historyItemRemoteRef.get(),
+			historyProvider.historyItemBaseRef.get(),
+		].filter(ref => !!ref);
+	}
+
+	private async _resolveConfiguredDefaultHistoryItemFilter(historyProvider: ISCMHistoryProvider): Promise<ISCMHistoryItemRef[]> {
+		if (this._scmViewService.graphDefaultHistoryFilterConfig.get() === 'all') {
+			return await historyProvider.provideHistoryItemRefs() ?? [];
+		}
+
+		return this._getAutoHistoryItemRefs(historyProvider);
 	}
 
 	private _loadHistoryItemsFilterState() {
@@ -1979,6 +1984,15 @@ export class SCMHistoryViewPane extends ViewPane {
 			this._treeViewModel = this.instantiationService.createInstance(SCMHistoryViewModel);
 			store.add(this._treeViewModel);
 
+			// Subscribe before the initial load so a settings change while the first
+			// history request is pending is not missed. The initial load will use the
+			// latest value if the tree input has not been set yet.
+			store.add(runOnChange(this._scmViewService.graphDefaultHistoryFilterConfig, async () => {
+				if (this._tree.getInput() === this._treeViewModel) {
+					await this.refresh();
+				}
+			}));
+
 			// Wait for first repository to be initialized
 			const firstRepositoryInitialized = derived(this, reader => {
 				const repository = this._treeViewModel.repository.read(reader);
@@ -2164,8 +2178,7 @@ export class SCMHistoryViewPane extends ViewPane {
 			return;
 		}
 
-		this._treeViewModel.clearRepositoryState();
-		await this._updateChildren();
+		await this._updateChildren(true);
 
 		if (token.isCancellationRequested) {
 			return;
@@ -2477,10 +2490,13 @@ export class SCMHistoryViewPane extends ViewPane {
 		});
 	}
 
-	private _updateChildren(): Promise<void> {
+	private _updateChildren(clearRepositoryState = false): Promise<void> {
 		return this._updateChildrenThrottler.queue(
 			() => this._treeOperationSequencer.queue(
 				async () => {
+					if (clearRepositoryState) {
+						this._treeViewModel.clearRepositoryState();
+					}
 					await this._progressService.withProgress({ location: this.id, delay: 100 },
 						async () => {
 							await this._tree.updateChildren(undefined, undefined, undefined, {

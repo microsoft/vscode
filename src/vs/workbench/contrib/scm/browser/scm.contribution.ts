@@ -385,6 +385,16 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			tags: ['experimental']
 		},
+		'scm.graph.defaultHistoryFilter': {
+			type: 'string',
+			enum: ['auto', 'all'],
+			enumDescriptions: [
+				localize('scm.graph.defaultHistoryFilter.auto', "Show the current, remote, and base history item references."),
+				localize('scm.graph.defaultHistoryFilter.all', "Show all history item references.")
+			],
+			description: localize('scm.graph.defaultHistoryFilter', "Controls the default history item references shown in the Source Control Graph view. This is used when a repository does not have a history item reference filter selected."),
+			default: 'auto'
+		},
 		'scm.graph.pageOnScroll': {
 			type: 'boolean',
 			description: localize('scm.graph.pageOnScroll', "Controls whether the Source Control Graph view will load the next page of items when you scroll to the end of the list."),
