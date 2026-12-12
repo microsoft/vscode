@@ -359,7 +359,11 @@ export interface IDragAndDropContributionRegistry {
 interface IDragAndDropContribution {
 	readonly dataFormatKey: string;
 	getEditorInputs(data: string): IDraggedResourceEditorInput[];
-	setData(resources: IResourceStat[], event: DragMouseEvent | DragEvent): void;
+	/**
+	 * @param options.disableStandardTransfer the drag is not meant to transfer the
+	 * resources as files or text, for example when dragging an editor into a new window.
+	 */
+	setData(resources: IResourceStat[], event: DragMouseEvent | DragEvent, options?: { disableStandardTransfer: boolean }): void;
 }
 
 class DragAndDropContributionRegistry implements IDragAndDropContributionRegistry {
