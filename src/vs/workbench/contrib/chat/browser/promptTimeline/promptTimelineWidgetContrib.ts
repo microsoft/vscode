@@ -53,20 +53,12 @@ export function isStickyPromptHeaderShown(widget: IChatWidget, configurationServ
 		&& configurationService.getValue<boolean>(ChatConfiguration.ExperimentalStickyScrollEnabled) === false;
 }
 
-/**
- * Which rail a widget shows, from `sessions.chatTimeline.display`. Outside the Agents window any
- * enabled style shows the gutter: the ruler's content reservation is built for the Agents window's
- * centered session view.
- */
-export function getPromptTimelineRailStyle(widget: IChatWidget, configurationService: IConfigurationService, isSessionsWindow: boolean): PromptTimelineRailStyle {
+/** Which rail a widget shows, from `sessions.chatTimeline.display`. */
+export function getPromptTimelineRailStyle(widget: IChatWidget, configurationService: IConfigurationService): PromptTimelineRailStyle {
 	if (!supportsPromptTimeline(widget)) {
 		return 'off';
 	}
-	const style = configurationService.getValue<PromptTimelineRailStyle>(PROMPT_TIMELINE_DISPLAY_SETTING);
-	if (isSessionsWindow) {
-		return style;
-	}
-	return style === 'ruler' || style === 'gutter' ? 'gutter' : 'off';
+	return configurationService.getValue<PromptTimelineRailStyle>(PROMPT_TIMELINE_DISPLAY_SETTING);
 }
 
 /**
@@ -107,7 +99,7 @@ export class PromptTimelineWidgetContrib extends Disposable implements IChatWidg
 	/** (Re)builds the timeline to match the current settings, or tears it down if no surface is enabled. */
 	private _update(): void {
 		this._enablement.clear();
-		const railStyle = getPromptTimelineRailStyle(this.widget, this.configurationService, this.environmentService.isSessionsWindow);
+		const railStyle = getPromptTimelineRailStyle(this.widget, this.configurationService);
 		const stickyEnabled = isStickyPromptHeaderShown(this.widget, this.configurationService);
 		if (railStyle !== 'off' || stickyEnabled) {
 			this._createFeature(railStyle, stickyEnabled);
