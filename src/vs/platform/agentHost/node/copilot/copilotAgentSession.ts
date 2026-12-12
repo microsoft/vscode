@@ -258,6 +258,7 @@ type GitHubCredentialsUpdateResult = Awaited<ReturnType<CopilotSession['rpc']['g
 type McpAuthHandler = NonNullable<NonNullable<CreateSessionOptions['mcp']>['onAuthRequest']>;
 type McpAuthRequest = Parameters<McpAuthHandler>[0];
 type McpAuthResult = Awaited<ReturnType<McpAuthHandler>>;
+type ModelChangeOptions = NonNullable<Parameters<CopilotSession['setModel']>[1]>;
 type UserMcpServers = Awaited<ReturnType<CopilotClient['rpc']['mcp']['config']['list']>>['servers'];
 type CopilotSdkExecutionOutcome<T> = { readonly kind: 'executed'; readonly value: T } | { readonly kind: 'skipped' };
 
@@ -2536,6 +2537,12 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _modelConfigurationRefresh = this._register(new Throttler());
 	private _requestedModel: ModelSelection | undefined;
 	private _appliedModelSelection: ModelSelection | undefined;
+	/**
+	 * What {@link setModel} last sent the runtime. Clients re-send their selection with every turn, and the runtime
+	 * treats every model change as a switch that forgets the model it routed to (such as the sticky route of an Auto
+	 * model), so an identical change isn't sent again.
+	 */
+	private _appliedModelChange: { readonly model: string; readonly options: ModelChangeOptions; readonly requested: ModelSelection } | undefined;
 	/** The model {@link setModel} is switching to, while it withdraws the previous model's provider. */
 	private _switchingToModel: string | undefined;
 	/** Whether the runtime deselected {@link _switchingToModel} before {@link setModel} returned. */
@@ -5749,6 +5756,7 @@ export class CopilotAgentSession extends Disposable {
 			this._mcpAwaitingOAuthReconnect.clear();
 			this._lastAppliedAgent = this._launchPlan.kind === 'create' ? this._launchPlan.resolvedAgentName ?? null : undefined;
 			this._registeredByokConfig = wrapper.launchByokConfig;
+			this._appliedModelChange = undefined;
 			// The launcher leaves a registered source's model unselected when its provider can't be registered, and a
 			// resumed session restores the runtime's journaled selection, which may predate the source's withdrawal or
 			// be on the launcher's placeholder for an unavailable source. Either way the model is selected again before
@@ -9557,11 +9565,25 @@ export class CopilotAgentSession extends Disposable {
 			const name = this._launchPlan.availableModels?.().find(candidate => candidate.id === model)?.name ?? model.slice(model.indexOf('/') + 1);
 			throw new AgentModelSourceUnavailableError(localize('copilotAgentSession.modelSourceUnavailable', "The model {0} is unavailable. Check that its provider is still configured and has a valid API key, or choose another model.", name));
 		}
-		this._logService.info(`[Copilot:${this.sessionId}] Changing model to: ${model}`);
 		// The runtime keeps a session's reasoning summary across model changes, so leaving a model that omits it
 		// restores the runtime's default.
 		const omitReasoningSummary = omitsReasoningSummary(model, this._registeredByokConfig);
 		const reasoningSummary = omitReasoningSummary ? 'none' : this._reasoningSummaryOmitted ? 'detailed' : undefined;
+		const options: ModelChangeOptions = {
+			reasoningEffort: reasoningEffort ?? getModelSourceDefaultReasoningEffort(model, this._registeredByokConfig),
+			contextTier,
+			...(autoTier !== undefined ? { autoTier } : {}),
+			...(reasoningSummary ? { reasoningSummary } : {}),
+		};
+		const change = { model, options, requested: requested ?? { id: model } };
+		// Checked after the model source's registration above, so a withdrawn source still fails here.
+		if (this._appliedModelSelection && !this._requestedModelDeselected && !this._switchTargetDeselected && equals(this._appliedModelChange, change)) {
+			this._logService.trace(`[Copilot:${this.sessionId}] Model ${model} is already selected with the same options`);
+			this.refreshModelConfiguration();
+			return;
+		}
+		this._logService.info(`[Copilot:${this.sessionId}] Changing model to: ${model}`);
+		this._appliedModelChange = undefined;
 		try {
 			if (isAutoModel(model) && contextTier === 'default') {
 				const result = await this._awaitControlPlaneRpc('session.options.update', this._wrapper.session.rpc.options.update({
@@ -9573,17 +9595,13 @@ export class CopilotAgentSession extends Disposable {
 					throw new Error('The runtime did not reset the context tier.');
 				}
 			}
-			await this._awaitControlPlaneRpc('session.setModel', this._wrapper.session.setModel(model, {
-				reasoningEffort: reasoningEffort ?? getModelSourceDefaultReasoningEffort(model, this._registeredByokConfig),
-				contextTier,
-				...(autoTier !== undefined ? { autoTier } : {}),
-				...(reasoningSummary ? { reasoningSummary } : {}),
-			}));
+			await this._awaitControlPlaneRpc('session.setModel', this._wrapper.session.setModel(model, change.options));
 			this._reasoningSummaryOmitted = omitReasoningSummary;
-			this._requestedModel = requested ?? { id: model };
+			this._requestedModel = change.requested;
 			// Its source may have been withdrawn while the runtime switched to it.
 			this._requestedModelDeselected = this._switchTargetDeselected;
 			this._appliedModelSelection = this._requestedModelDeselected ? undefined : this._requestedModel;
+			this._appliedModelChange = this._appliedModelSelection ? change : undefined;
 		} finally {
 			this.refreshModelConfiguration();
 		}

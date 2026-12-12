@@ -4872,6 +4872,40 @@ suite('CopilotAgent', () => {
 		}, { failed: true, restarted: 1, stopped: 1, models: [[], ['model-x']] });
 	});
 
+	test('changeModel does not re-send an unchanged model change, so the runtime keeps its routing', async () => {
+		const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/copilot-unchanged-model-`);
+		const sessionId = 'unchanged-model';
+		const session = AgentSession.uri('copilotcli', sessionId);
+		const chat = defaultChatUri(session);
+		const context = exactChatContext(session, chat, session);
+		const client = new TestCopilotClient([sdkSession(sessionId, workingDirectory)]);
+		const runtimes: MockCopilotSession[] = [];
+		client.createSession = async () => {
+			const runtime = new MockCopilotSession(sessionId);
+			runtimes.push(runtime);
+			return runtime as unknown as CopilotSession;
+		};
+		const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: client, sessionDataService: disposables.add(new TestSessionDataService()) });
+		afterTest(async () => {
+			await disposeAgent(agent);
+			await fs.rm(workingDirectory, { recursive: true, force: true });
+		});
+		await agent.authenticate('https://api.github.com', 'token');
+		await agent.refreshModels();
+		await provisionSession(agent, { session, workingDirectories: [URI.file(workingDirectory)] });
+		await agent.chats.prepareTurn!(chat, 'turn-1', [URI.file(workingDirectory)], context);
+
+		await agent.chats.changeModel(chat, { id: 'model-x' }, context);
+		await agent.chats.changeModel(chat, { id: 'model-x' }, context);
+		// An override changes what the runtime runs without changing the client's selection.
+		configurationService.updateRootConfig({ [CopilotCliConfigKey.ModelCapabilityOverrides]: { 'model-x': { reasoningEffort: 'high' } } });
+		await agent.chats.changeModel(chat, { id: 'model-x' }, context);
+		await agent.chats.changeModel(chat, { id: 'model-x' }, context);
+		await agent.chats.changeModel(chat, { id: 'model-y' }, context);
+
+		assert.deepStrictEqual(runtimes.map(runtime => runtime.setModelCalls.map(([model, options]) => [model, options?.reasoningEffort])), [[['model-x', undefined], ['model-x', 'high'], ['model-y', undefined]]]);
+	});
+
 	test('a chat on a bridged BYOK model moves to its registered model source, which alone is registered on the session', async () => {
 		const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/copilot-model-source-`);
 		const sessionId = 'model-source';
@@ -4928,6 +4962,41 @@ suite('CopilotAgent', () => {
 			listedWhileDraining: false,
 			reselect: 'modelSourceUnavailable',
 		});
+	});
+
+	test('re-sending the selection of a model source whose credential was revoked fails rather than running on it', async () => {
+		const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/copilot-revoked-source-`);
+		const sessionId = 'revoked-source';
+		const session = AgentSession.uri('copilotcli', sessionId);
+		const chat = defaultChatUri(session);
+		const context = exactChatContext(session, chat, session);
+		const client = new TestCopilotClient([sdkSession(sessionId, workingDirectory)]);
+		const runtimes: MockCopilotSession[] = [];
+		client.createSession = async () => {
+			const runtime = new MockCopilotSession(sessionId);
+			runtimes.push(runtime);
+			return runtime as unknown as CopilotSession;
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client, sessionDataService: disposables.add(new TestSessionDataService()) });
+		afterTest(async () => {
+			await disposeAgent(agent);
+			await fs.rm(workingDirectory, { recursive: true, force: true });
+		});
+		await agent.authenticate('https://api.github.com', 'token');
+		await agent.refreshModels();
+		const endpoint = { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' } as const;
+		const source = (credential: string | undefined) => ({ id: 'vscode.byok/copilotcli/customendpoint/Example', format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, credential, definition: { requiresCredential: true, models: [{ id: 'gpt-x', endpoint }] } });
+		agent.setModelSources([source('key-1')]);
+		const sourceModel = agent.models.get().find(model => model.modelSourceId === 'vscode.byok/copilotcli/customendpoint/Example')!;
+		await provisionSession(agent, { session, workingDirectories: [URI.file(workingDirectory)] });
+		await agent.chats.prepareTurn!(chat, 'turn-1', [URI.file(workingDirectory)], context);
+		await agent.chats.changeModel(chat, { id: sourceModel.id }, context);
+
+		// Revoking the credential withdraws the source from the session without draining it.
+		agent.setModelSources([source(undefined)]);
+		const reselect = await agent.chats.changeModel(chat, { id: sourceModel.id }, context).then(() => 'selected', (error: Error) => getErrorCode(error));
+
+		assert.deepStrictEqual({ setModelCalls: runtimes.map(runtime => runtime.setModelCalls.map(([model]) => model)), reselect }, { setModelCalls: [[sourceModel.id]], reselect: 'modelSourceUnavailable' });
 	});
 
 	test('a model router a client registers as a model source is listed under its own model id, after the host\'s routers', async () => {
