@@ -520,9 +520,10 @@ function isAbsolutePathForPlatform(path: string, os: OperatingSystem): boolean {
 }
 
 /**
- * Expands runtime sandbox policy path syntax (`~`, escaped `$$`, `${VAR}`, `$VAR`, and Windows
- * `%VAR%`) in a single pass so escaped `$$` produces a literal `$` without triggering variable
- * expansion.
+ * Expands runtime sandbox policy path syntax (`~`, escaped `$$`, `${VAR}`, `${VAR:-default}`, and
+ * `$VAR`) in a single pass so escaped `$$` produces a literal `$` without triggering variable
+ * expansion. Windows `%VAR%` syntax is intentionally not expanded, matching the Copilot runtime's
+ * policy resolver (so concrete filenames like `%USERNAME%.png` remain literal).
  */
 function expandSandboxPolicyPath(value: string, os: OperatingSystem, env?: Readonly<Record<string, string | undefined>>): string {
 	const envSource = env ?? process.env;
@@ -561,20 +562,25 @@ function expandSandboxPolicyPath(value: string, os: OperatingSystem, env?: Reado
 		return undefined;
 	};
 
-	const pattern = os === OperatingSystem.Windows
-		? /\$\$|\$\{(?<braced>[A-Za-z_][A-Za-z0-9_]*)\}|\$(?<bare>[A-Za-z_][A-Za-z0-9_]*)|%(?<percent>[A-Za-z_][A-Za-z0-9_]*)%/g
-		: /\$\$|\$\{(?<braced>[A-Za-z_][A-Za-z0-9_]*)\}|\$(?<bare>[A-Za-z_][A-Za-z0-9_]*)/g;
+	const pattern = /\$\$|\$\{(?<braced>[A-Za-z_][A-Za-z0-9_]*)(?::-(?<fallback>[^}]*))?\}|\$(?<bare>[A-Za-z_][A-Za-z0-9_]*)/g;
 
 	const expandedVars = value.replace(pattern, (match, ...args) => {
 		if (match === '$$') {
 			return '$';
 		}
-		const groups = args[args.length - 1] as { braced?: string; bare?: string; percent?: string } | undefined;
-		const name = groups?.braced ?? groups?.bare ?? groups?.percent;
+		const groups = args[args.length - 1] as { braced?: string; fallback?: string; bare?: string } | undefined;
+		const name = groups?.braced ?? groups?.bare;
 		if (!name) {
 			return match;
 		}
-		return lookupEnv(name) ?? match;
+		const resolved = lookupEnv(name);
+		if (resolved !== undefined) {
+			return resolved;
+		}
+		if (groups?.fallback !== undefined && groups.fallback.length > 0) {
+			return groups.fallback;
+		}
+		return match;
 	});
 
 	const normalized = normalizeSandboxFileSystemPath(expandedVars, os);

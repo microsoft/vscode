@@ -696,8 +696,8 @@ export class CopilotSessionSandbox extends Disposable {
 	}
 
 	/** Serializes configuration pushes with request-bound grants and session opt-outs. */
-	applyConfig(failOnError = true, requestedSelection?: 'on' | 'off' | 'default', recorder?: IAgentProviderSendStageRecorder): Promise<void> {
-		return measureAgentProviderOperation(recorder, 'sandbox', () => this._updateConfig(failOnError, requestedSelection, recorder), this._configSequencer);
+	applyConfig(failOnError = true, requestedSelection?: 'on' | 'off' | 'default', recorder?: IAgentProviderSendStageRecorder, rejectPolicyConflicts = false): Promise<void> {
+		return measureAgentProviderOperation(recorder, 'sandbox', () => this._updateConfig(failOnError, requestedSelection, recorder, undefined, true, false, rejectPolicyConflicts), this._configSequencer);
 	}
 
 	/** Captures request attribution before permission synchronization can yield. */
@@ -740,7 +740,7 @@ export class CopilotSessionSandbox extends Disposable {
 		return (policy?.enabled === true && policy.allowBypass === true) || this._disabledForSession;
 	}
 
-	private async _updateConfig(failOnError: boolean, requestedSelection: 'on' | 'off' | 'default' | undefined, recorder?: IAgentProviderSendStageRecorder, session = this._options.getSession() ?? this._launchSession, reportMutation = true, isResume = false): Promise<void> {
+	private async _updateConfig(failOnError: boolean, requestedSelection: 'on' | 'off' | 'default' | undefined, recorder?: IAgentProviderSendStageRecorder, session = this._options.getSession() ?? this._launchSession, reportMutation = true, isResume = false, rejectPolicyConflicts = false): Promise<void> {
 		if (this._store.isDisposed || this._options.isSessionClosed?.(session)) {
 			return;
 		}
@@ -753,6 +753,9 @@ export class CopilotSessionSandbox extends Disposable {
 		// Saving settings must not replace the live policy before the runtime accepts the pending grant.
 		if (this._pendingPathGrants.size && requestedSelection === undefined && !isResume) {
 			this._configUpdateDeferred = true;
+			if (rejectPolicyConflicts && failOnError) {
+				throw new Error('Cannot apply required sandbox restriction while a path grant is pending');
+			}
 			return;
 		}
 		const base = this._computeConfig();
@@ -784,12 +787,15 @@ export class CopilotSessionSandbox extends Disposable {
 			}
 			if (!unchanged) {
 				const sandboxSource = readChatSandboxSource(this._configurationService.getChatConfigValues(target));
-				const result = await measureAgentProviderOperation(recorder, 'sandboxRpc', () => applySandboxConfig(session, sandboxConfig, this._options.sessionId, this._logService, isResume || requestedSelection !== undefined, () => !!this._options.isSessionClosed?.(session), sandboxSource));
+				const result = await measureAgentProviderOperation(recorder, 'sandboxRpc', () => applySandboxConfig(session, sandboxConfig, this._options.sessionId, this._logService, isResume || requestedSelection !== undefined || rejectPolicyConflicts, () => !!this._options.isSessionClosed?.(session), sandboxSource));
 				if (this._store.isDisposed || this._options.isSessionClosed?.(session)) {
 					return;
 				}
 				if (!result.applied) {
 					this._configurationService.reportChatSandboxConflict(target, result.message);
+					if (rejectPolicyConflicts && failOnError) {
+						throw new Error(result.message);
+					}
 					return;
 				}
 			}

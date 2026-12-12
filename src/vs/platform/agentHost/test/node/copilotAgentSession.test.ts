@@ -1497,6 +1497,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	rootValues?: Record<string, unknown>;
 	fileContents?: Record<string, string>;
 	fileReadErrors?: readonly string[];
+	fileDeleteErrors?: readonly string[];
 	fileWriteError?: Error;
 	shellInitWriteFailures?: number;
 	fileAtomicWrite?: boolean;
@@ -1799,6 +1800,9 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			return { resource } as Awaited<ReturnType<IFileService['writeFile']>>;
 		},
 		del: async (resource: URI, delOptions?: { recursive?: boolean }) => {
+			if (options?.fileDeleteErrors?.includes(resource.toString()) || options?.fileDeleteErrors?.includes(resource.fsPath)) {
+				throw new Error('delete failed');
+			}
 			if (resource.path.includes('/agentHost/shellInit/')) {
 				mockSession.operationLog.push('file.delete:shellInit');
 			}
@@ -19405,7 +19409,7 @@ suite('CopilotAgentSession', () => {
 
 				const nativePath = (uri: URI) => platform === 'win32' ? uri.path.replace(/\//g, '\\') : uri.path;
 
-				const { session, mockSession } = await createAgentSession(disposables, {
+				const { session, mockSession, storedFileContents } = await createAgentSession(disposables, {
 					platform,
 					workingDirectory: URI.file('/workspace'),
 					sessionDataService: createFileSessionDataService(),
@@ -19446,6 +19450,15 @@ suite('CopilotAgentSession', () => {
 					mentionsBlockedDirtySelection: additionalContext.includes(`- ${nativePath(desktopDirtySelection)}`),
 					mentionsSnapshotReadonlyNote: additionalContext.includes('read-only snapshots'),
 					deniedPaths: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig).userPolicy?.filesystem?.deniedPaths,
+					deletedBlockedSnapshots: [
+						!storedFileContents.has(desktopImageSnap.toString()),
+						!storedFileContents.has(desktopDirtySnap.toString()),
+						!storedFileContents.has(desktopDirtySelSnap.toString()),
+					],
+					keptAllowedSnapshots: [
+						storedFileContents.has(allowedImageSnap.toString()),
+						storedFileContents.has(pastedImageSnap.toString()),
+					],
 				}, {
 					attachments: [
 						{ type: 'file', path: desktopImage.fsPath, displayName: 'shot.png' },
@@ -19460,7 +19473,9 @@ suite('CopilotAgentSession', () => {
 					mentionsBlockedDirtyFile: true,
 					mentionsBlockedDirtySelection: true,
 					mentionsSnapshotReadonlyNote: false,
-					deniedPaths: undefined,
+					deniedPaths: [nativePath(desktopImageSnap), nativePath(desktopDirtySnap), nativePath(desktopDirtySelSnap)],
+					deletedBlockedSnapshots: [true, true, true],
+					keptAllowedSnapshots: [true, true],
 				});
 			});
 
@@ -19552,14 +19567,27 @@ suite('CopilotAgentSession', () => {
 				const resumedRun = await createAgentSession(disposables, { ...sharedOptions, resume: true });
 				await resumedRun.session.send('re-attached copy without source meta', [
 					{ type: MessageAttachmentKind.Resource, uri: deniedImageSnap.toString(), label: 'diagram.png', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/png') },
+					{
+						type: MessageAttachmentKind.Resource,
+						uri: deniedImageSnap.toString(),
+						label: 'diagram.png',
+						displayKind: 'selection',
+						selection: { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 6 } } },
+						_meta: toHostSnapshotAttachmentMeta('text/plain'),
+					},
 				], 'turn-2');
 
 				assert.deepStrictEqual({
+					deletedOnFirstRun: !firstRun.storedFileContents.has(deniedImageSnap.toString()),
 					resumedLaunchDeniedPaths: (resumedRun.mockSession.sandboxConfigUpdates[0] as SandboxConfig).userPolicy?.filesystem?.deniedPaths,
 					reattachedCopyAttachments: (resumedRun.mockSession.sendRequests[0] as MessageOptions).attachments,
 				}, {
+					deletedOnFirstRun: true,
 					resumedLaunchDeniedPaths: [nativePath(URI.file('/confidential')), nativePath(deniedImageSnap)],
-					reattachedCopyAttachments: [{ type: 'file', path: deniedImageSnap.fsPath, displayName: 'diagram.png' }],
+					reattachedCopyAttachments: [
+						{ type: 'file', path: deniedImageSnap.fsPath, displayName: 'diagram.png' },
+						{ type: 'file', path: deniedImageSnap.fsPath, displayName: 'diagram.png' },
+					],
 				});
 			});
 
@@ -20263,6 +20291,53 @@ suite('CopilotAgentSession', () => {
 				mentionsBlockedSource: true,
 				mentionsSnapshotPath: false,
 				deniedPaths: ['/confidential', '/session-data/test-session-1/attachments/id/shot.png'],
+			});
+		});
+
+		test('aborts active turn and skips steering send when blocked snapshot deletion and sandbox denial update both fail (#353150)', async () => {
+			const deniedImage = URI.file('/confidential/shot.png');
+			const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/shot.png');
+			const { session, mockSession } = await createAgentSession(disposables, {
+				platform: 'linux',
+				sessionDataService: createFileSessionDataService(),
+				rootValues: {
+					[AgentHostSandboxConfigKey.Sandbox]: {
+						[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+						[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/confidential'] },
+					},
+				},
+				realpath: path => Promise.resolve(path),
+				fileContents: { [snapshotUri.toString()]: 'secret-png' },
+				fileDeleteErrors: [snapshotUri.toString()],
+			});
+
+			await session.send('running turn', undefined, 'turn-1');
+			mockSession.sendRequests.length = 0;
+			let abortCalls = 0;
+			mockSession.abort = async () => { abortCalls++; };
+			mockSession.rpc.options.update = async () => { throw new Error('sandbox update failed'); };
+
+			await session.sendSteering({
+				id: 'steer-blocked-fail-closed',
+				message: {
+					text: 'look at this',
+					origin: { kind: MessageKind.User },
+					attachments: [{
+						type: MessageAttachmentKind.Resource,
+						uri: snapshotUri.toString(),
+						label: 'shot.png',
+						displayKind: 'image',
+						_meta: { ...toHostSnapshotAttachmentMeta('image/png'), ...toAttachmentSourceUriMeta(deniedImage) },
+					}],
+				},
+			});
+
+			assert.deepStrictEqual({
+				steeringSent: mockSession.sendRequests.length,
+				abortCalls,
+			}, {
+				steeringSent: 0,
+				abortCalls: 1,
 			});
 		});
 
