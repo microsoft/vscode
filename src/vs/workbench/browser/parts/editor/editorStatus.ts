@@ -1107,6 +1107,12 @@ class ShowCurrentMarkerInStatusbarContribution extends Disposable {
 	}
 }
 
+export function resolveLanguageId(languageIdentifier: string, languageService: Pick<ILanguageService, 'isRegisteredLanguageId' | 'getLanguageIdByLanguageName'>): string {
+	return languageService.isRegisteredLanguageId(languageIdentifier)
+		? languageIdentifier
+		: languageService.getLanguageIdByLanguageName(languageIdentifier) ?? languageIdentifier;
+}
+
 export class ChangeLanguageAction extends Action2 {
 
 	static readonly ID = 'workbench.action.editor.changeLanguageMode';
@@ -1125,7 +1131,7 @@ export class ChangeLanguageAction extends Action2 {
 				description: localize('changeLanguageMode.description', "Change the language mode of the active text editor."),
 				args: [
 					{
-						name: localize('changeLanguageMode.arg.name', "The name of the language mode to change to."),
+						name: localize('changeLanguageMode.arg.name', "The language identifier to change to."),
 						constraint: (value: unknown) => typeof value === 'string',
 					}
 				]
@@ -1133,7 +1139,7 @@ export class ChangeLanguageAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, languageMode?: string): Promise<void> {
+	override async run(accessor: ServicesAccessor, languageIdentifier?: string): Promise<void> {
 		const quickInputService = accessor.get(IQuickInputService);
 		const editorService = accessor.get(IEditorService);
 		const languageService = accessor.get(ILanguageService);
@@ -1218,7 +1224,8 @@ export class ChangeLanguageAction extends Action2 {
 			picks.unshift(autoDetectLanguage);
 		}
 
-		const pick = typeof languageMode === 'string' ? { id: languageMode, label: languageService.getLanguageName(languageMode) ?? languageMode } : await quickInputService.pick(picks, { placeHolder: localize('pickLanguage', "Select Language Mode"), matchOnDescription: true });
+		const languageId = typeof languageIdentifier === 'string' ? resolveLanguageId(languageIdentifier, languageService) : undefined;
+		const pick = languageId !== undefined ? { id: languageId, label: languageService.getLanguageName(languageId) ?? languageId } : await quickInputService.pick(picks, { placeHolder: localize('pickLanguage', "Select Language Mode"), matchOnDescription: true });
 		if (!pick) {
 			return;
 		}
@@ -1272,7 +1279,7 @@ export class ChangeLanguageAction extends Action2 {
 					if (resource) {
 						// fire and forget to not slow things down
 						languageDetectionService.detectLanguage(resource).then(detectedLanguageId => {
-							const chosenLanguageId = languageService.getLanguageIdByLanguageName(pick.label) || 'unknown';
+							const chosenLanguageId = pick.id ?? 'unknown';
 							if (detectedLanguageId === currentLanguageId && currentLanguageId !== chosenLanguageId) {
 								// If they didn't choose the detected language (which should also be the active language if automatic detection is enabled)
 								// then the automatic language detection was likely wrong and the user is correcting it. In this case, we want telemetry.
@@ -1280,7 +1287,7 @@ export class ChangeLanguageAction extends Action2 {
 								const modelPreference = configurationService.getValue<boolean>('workbench.editor.preferHistoryBasedLanguageDetection') ? 'history' : 'classic';
 								telemetryService.publicLog2<IAutomaticLanguageDetectionLikelyWrongData, AutomaticLanguageDetectionLikelyWrongClassification>(AutomaticLanguageDetectionLikelyWrongId, {
 									currentLanguageId: currentLanguageName ?? 'unknown',
-									nextLanguageId: pick.label,
+									nextLanguageId: chosenLanguageId,
 									lineCount: textModel?.getLineCount() ?? -1,
 									modelPreference,
 								});
