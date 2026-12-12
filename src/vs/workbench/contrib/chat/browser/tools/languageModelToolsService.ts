@@ -1456,6 +1456,11 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 			if (Object.prototype.hasOwnProperty.call(eligibilityConfig, fullReferenceName)) {
 				return eligibilityConfig[fullReferenceName];
 			}
+			// The setting suggests unqualified names, but extension tools are qualified by their
+			// extension id. Only honor a restriction, so a short name never widens auto-approval.
+			if (toolData.source.type === 'extension' && toolData.toolReferenceName && eligibilityConfig[toolData.toolReferenceName] === false) {
+				return false;
+			}
 			// Back compat with legacy names
 			if (toolData.legacyToolReferenceFullNames) {
 				for (const legacyName of toolData.legacyToolReferenceFullNames) {

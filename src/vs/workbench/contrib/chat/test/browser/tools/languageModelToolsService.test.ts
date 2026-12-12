@@ -3598,6 +3598,41 @@ suite('LanguageModelToolsService', () => {
 		assert.strictEqual(result.content[0].value, 'tool requires confirmation');
 	});
 
+	test('eligibleForAutoApproval restricts an extension tool by its unqualified name', async () => {
+		const { service: testService, chatService: testChatService } = createTestToolsService(store, {
+			configureServices: config => {
+				config.setUserConfiguration(ChatConfiguration.EligibleForAutoApproval, {
+					'extToolName': false
+				});
+			}
+		});
+
+		const extensionTool = registerToolForTest(testService, store, 'extensionTool', {
+			prepareToolInvocation: async () => ({}),
+			invoke: async () => ({ content: [{ kind: 'text', value: 'tool requires confirmation' }] })
+		}, {
+			toolReferenceName: 'extToolName',
+			source: { type: 'extension', label: 'My Extension', extensionId: new ExtensionIdentifier('my.extension') }
+		});
+
+		const sessionId = 'test-extension-short-name';
+		const capture: { invocation?: any } = {};
+		stubGetSession(testChatService, sessionId, { requestId: 'req1', capture });
+
+		const promise = testService.invokeTool(
+			extensionTool.makeDto({ test: 1 }, { sessionId }),
+			async () => 0,
+			CancellationToken.None
+		);
+		const published = await waitForPublishedInvocation(capture);
+		assert.ok(published?.confirmationMessages, 'tool should require confirmation');
+		assert.strictEqual(published?.confirmationMessages?.allowAutoConfirm, false, 'should not allow auto confirm');
+
+		IChatToolInvocation.confirmWith(published, { type: ToolConfirmKind.UserAction });
+		const result = await promise;
+		assert.strictEqual(result.content[0].value, 'tool requires confirmation');
+	});
+
 	test('eligibleForAutoApproval with multiple legacy names', async () => {
 		// Test that any of the legacy names can be used in the configuration
 		const { service: testService, chatService: testChatService } = createTestToolsService(store, {
