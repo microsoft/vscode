@@ -26,6 +26,7 @@ import { Range } from '../../../../../../../editor/common/core/range.js';
 import { SymbolKind, SymbolTag } from '../../../../../../../editor/common/languages.js';
 import { ILinkPresentation, ILinkPresentationService } from '../../../../../../../platform/dataChannel/common/dataChannel.js';
 import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
+import { IClipboardService } from '../../../../../../../platform/clipboard/common/clipboardService.js';
 import { NullHoverService } from '../../../../../../../platform/hover/test/browser/nullHoverService.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -867,6 +868,81 @@ suite('ChatMarkdownContentPart', () => {
 		assert.strictEqual(renderedCodeBlocks.length, 0);
 		assert.ok(part.domNode.textContent?.includes('Hello, world!'));
 	});
+
+	test('adds a Copy button to outermost response quotes that copies their Markdown', async () => {
+		const copied: string[] = [];
+		instantiationService.stub(IClipboardService, upcastPartial<IClipboardService>({ writeText: async text => { copied.push(text); } }));
+		const quoteMarkdown = [
+			'Here is a draft:',
+			'',
+			'> Thanks for the **report**, see [the docs][docs].',
+			'>',
+			'> > Original text',
+			'>',
+			'> - Which agent?',
+			'',
+			'- Reply:',
+			'  > In a list',
+			'',
+			'> ```js',
+			'> open(docs)',
+			'',
+			'[docs]: https://example.com/docs "Docs"',
+		].join('\n');
+		const part = createMarkdownPart(quoteMarkdown, undefined, false, false, { copyQuotes: true });
+		// Only owners that opt in get buttons, so tool confirmations and other parts that render response Markdown don't
+		const notOptedInPart = createMarkdownPart(quoteMarkdown);
+		// A raw HTML quote has no Markdown to copy, also when it wraps a Markdown quote
+		const rawHtmlParts = ['<blockquote>Raw</blockquote>\n\n> Markdown', '<blockquote>Raw\n\n> Markdown\n\n</blockquote>']
+			.map(markdown => createMarkdownPart(markdown, undefined, false, true, { copyQuotes: true }));
+
+		const buttons = Array.from(part.domNode.querySelectorAll<HTMLElement>('.chat-markdown-quote-toolbar .action-label'));
+		buttons.forEach(button => button.click());
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			labels: buttons.map(button => button.getAttribute('aria-label')),
+			copied,
+			notOptedInButtons: notOptedInPart.domNode.querySelectorAll('.chat-markdown-quote-toolbar').length,
+			rawHtmlButtons: rawHtmlParts.map(rawHtmlPart => rawHtmlPart.domNode.querySelectorAll('.chat-markdown-quote-toolbar').length),
+		}, {
+			labels: ['Copied', 'Copied', 'Copied'],
+			// The link definitions don't end up in the code of a quote whose fence is never closed
+			copied: ['Thanks for the **report**, see [the docs](https://example.com/docs "Docs").\n\n> Original text\n\n- Which agent?', 'In a list', '```js\nopen(docs)'],
+			notOptedInButtons: 0,
+			rawHtmlButtons: [0, 0],
+		});
+	});
+
+	for (const incremental of [false, true]) {
+		test(`moves focus to the quote Copy button that replaces the focused one when a streaming response renders again (incremental=${incremental})`, async () => {
+			const configService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			configService.setUserConfiguration(ChatConfiguration.IncrementalRendering, incremental);
+			configService.setUserConfiguration(ChatConfiguration.IncrementalRenderingBuffering, 'off');
+			const markdown = 'Drafts:\n\n> First reply\n\n> Second reply';
+			const part = createMarkdownPart(markdown, createRenderContext(false), true, false, { copyQuotes: true });
+			mainWindow.document.body.appendChild(part.domNode);
+			store.add(toDisposable(() => part.domNode.remove()));
+
+			const focused = part.domNode.querySelectorAll<HTMLElement>('.chat-markdown-quote-toolbar .action-label')[1];
+			focused.focus();
+			const updated = part.tryIncrementalUpdate({ kind: 'markdownContent', content: new MarkdownString(`${markdown}\n\nShould I post one?`) });
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+
+			const buttons = Array.from(part.domNode.querySelectorAll<HTMLElement>('.chat-markdown-quote-toolbar .action-label'));
+			assert.deepStrictEqual({
+				updated,
+				rendered: part.domNode.textContent?.includes('Should I post one?'),
+				replaced: !focused.isConnected,
+				focusedButton: buttons.indexOf(mainWindow.document.activeElement as HTMLElement),
+			}, {
+				updated: true,
+				rendered: true,
+				replaced: true,
+				focusedButton: 1,
+			});
+		});
+	}
 
 	suite('Math', () => {
 		setup(async () => {
