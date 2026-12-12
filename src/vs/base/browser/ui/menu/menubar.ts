@@ -944,11 +944,11 @@ export class MenuBar extends Disposable {
 	}
 
 	private onModifierKeyToggled(modifierKeyStatus: DOM.IModifierKeyStatus): void {
-		const allModifiersReleased = !modifierKeyStatus.altKey && !modifierKeyStatus.ctrlKey && !modifierKeyStatus.shiftKey && !modifierKeyStatus.metaKey;
-
-		if (this.options.visibility === 'hidden') {
+		if (this.options.visibility === 'hidden' || (modifierKeyStatus.event && modifierKeyStatus.event.currentTarget !== DOM.getWindow(this.container))) {
 			return;
 		}
+
+		const allModifiersReleased = !modifierKeyStatus.altKey && !modifierKeyStatus.ctrlKey && !modifierKeyStatus.shiftKey && !modifierKeyStatus.metaKey;
 
 		// Prevent alt-key default if the menu is not hidden and we use alt to focus
 		if (modifierKeyStatus.event && this.shouldAltKeyFocus) {
