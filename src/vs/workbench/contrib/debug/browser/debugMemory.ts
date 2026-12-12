@@ -164,7 +164,7 @@ export class DebugMemoryFileSystemProvider extends Disposable implements IFileSy
 			throw createFileSystemProviderError(`No file with that descriptor open`, FileSystemProviderErrorCode.Unavailable);
 		}
 
-		const ranges = await memory.region.read(pos, length);
+		const ranges = await memory.region.read(pos, pos + length);
 		let readSoFar = 0;
 		for (const range of ranges) {
 			switch (range.type) {
