@@ -808,7 +808,7 @@ export function inspectSetting(key: string, target: SettingsTarget, languageFilt
 	if (overrideIdentifiers) {
 		// The setting we're looking at has language overrides.
 		for (const overrideIdentifier of overrideIdentifiers) {
-			inspectedLanguageOverrides.set(overrideIdentifier, configurationService.inspect(key, { overrideIdentifier }));
+			inspectedLanguageOverrides.set(overrideIdentifier, configurationService.inspect(key, { ...inspectOverrides, overrideIdentifier }));
 		}
 
 		// For all language filters, see if there's an override for that filter.
