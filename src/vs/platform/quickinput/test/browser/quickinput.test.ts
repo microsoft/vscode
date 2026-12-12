@@ -1205,6 +1205,25 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		assert.strictEqual(quickpick.scrollTop, 0);
 	});
 
+	test('double-clicking an item toggle changes it twice without accepting the item', () => {
+		const quickpick = store.add(controller.createQuickPick());
+		const button = { iconClass: 'codicon codicon-check', tooltip: 'Toggle', toggle: { checked: false } };
+		quickpick.items = [{ label: 'item', buttons: [button] }];
+		const checkedStates: boolean[] = [];
+		let accepted = false;
+		store.add(quickpick.onDidTriggerItemButton(() => checkedStates.push(button.toggle.checked)));
+		store.add(quickpick.onDidAccept(() => accepted = true));
+		quickpick.show();
+
+		const toggle = fixture.querySelector('.quick-input-list-entry-action-bar .monaco-custom-toggle');
+		assert.ok(toggle);
+		toggle.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+		toggle.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+		toggle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+		assert.deepStrictEqual(checkedStates, [true, false]);
+		assert.strictEqual(accepted, false);
+	});
+
 	test('selectedItems - verify previous selectedItems does not hang over to next set of items', async () => {
 		const quickpick = store.add(controller.createQuickPick());
 		quickpick.items = [{ label: 'step 1' }];
