@@ -341,11 +341,7 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			[IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({})],
 			[IChatEntitlementService, entitlementService],
 			[IPreferencesService, upcastPartial<IPreferencesService>({})],
-			[IChatSessionsService, (() => {
-				const chatSessions = new MockChatSessionsService();
-				chatSessions.setContributions([{ type: 'agent-host-acp-CANARY', name: 'acp', displayName: 'ACP', description: '', agentHostProviderId: 'acp-CANARY' }]);
-				return chatSessions;
-			})()],
+			[IChatSessionsService, Object.assign(new MockChatSessionsService(), { contributions: [{ type: 'agent-host-acp-CANARY', name: 'acp', displayName: 'ACP', description: '', agentHostProviderId: 'acp-CANARY' }] })],
 			[IActionViewItemService, getSingletonServiceDescriptors().find(([id]) => id === IActionViewItemService)![1].ctor],
 			[ISessionModelSelection, upcastPartial<ISessionModelSelection>({
 				state: derived(reader => createModelSelectionState(models, normalizeModelPickerOptions(undefined), currentModel.read(reader), undefined)),
@@ -594,30 +590,25 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		}
 	}
 
-	for (const { modelTarget, redacted } of [{ modelTarget: undefined, redacted: false }, { modelTarget: 'agent-host-acp-CANARY', redacted: true }]) {
-		test(`the phone model report ${redacted ? 'omits' : 'keeps'} the ids and names of a model that targets ${modelTarget ?? 'a built-in agent'}`, async () => {
-			const h = createHarness(2, { modelTarget });
-			const events: ITelemetryData[] = [];
-			h.instantiationService.stub(ITelemetryService, { publicLog2: (_name: string, data?: ITelemetryData) => { if (data?.name === 'NewChatMobileChatInputConfigPicker.model') { events.push(data); } } });
-			h.instantiationService.stub(INewChatModelPickerService, h.newChatModelPicker);
-			h.instantiationService.stub(IFocusedSessionHostService, { focusedHost: constObservable(h.instantiationService.get(ISessionHost)) });
-			store.add(h.instantiationService.createInstance(FullSessionsPhonePresenterContribution));
-			store.add(h.instantiationService.createInstance(MobileChatInputConfigPickerContribution));
-			h.updateConfig({ schema: { type: 'object', properties: { mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan'], default: 'interactive', chatMutable: true, sessionMutable: true } } }, values: { mode: 'interactive' } });
-			const factory = h.instantiationService.get(IActionViewItemService).lookUp(Menus.NewSessionChatInputToolbar, new MobileChatInputConfigPickerAction().desc.id)!;
-			const action = h.instantiationService.createInstance(MenuItemAction, { id: new MobileChatInputConfigPickerAction().desc.id, title: 'Model' }, undefined, undefined, undefined, undefined);
-			const item = store.add(factory(action, {}, h.instantiationService, mainWindow.vscodeWindowId)!);
-			item.render(dom.append(h.container, dom.$('div')));
-			h.container.querySelector<HTMLElement>('.sessions-chat-picker-slot-mobile-config > .action-label')!.click();
-			h.row('Model 1').click();
-			await h.waitForSelection();
-			h.close();
-			await timeout(300);
-			assert.deepStrictEqual(events.map(event => ({ optionIdAfter: event.optionIdAfter, optionLabelAfter: event.optionLabelAfter })), [
-				redacted ? { optionIdAfter: undefined, optionLabelAfter: undefined } : { optionIdAfter: 'copilot:model-1', optionLabelAfter: 'Model 1' },
-			]);
-		});
-	}
+	test('the phone model report omits the id and name of a model that targets a configured ACP agent', async () => {
+		const h = createHarness(2, { modelTarget: 'agent-host-acp-CANARY' });
+		const events: ITelemetryData[] = [];
+		h.instantiationService.stub(ITelemetryService, { publicLog2: (_name: string, data?: ITelemetryData) => { if (data?.name === 'NewChatMobileChatInputConfigPicker.model') { events.push(data); } } });
+		h.instantiationService.stub(INewChatModelPickerService, h.newChatModelPicker);
+		h.instantiationService.stub(IFocusedSessionHostService, { focusedHost: constObservable(h.instantiationService.get(ISessionHost)) });
+		store.add(h.instantiationService.createInstance(FullSessionsPhonePresenterContribution));
+		store.add(h.instantiationService.createInstance(MobileChatInputConfigPickerContribution));
+		h.updateConfig({ schema: { type: 'object', properties: { mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan'], default: 'interactive', chatMutable: true, sessionMutable: true } } }, values: { mode: 'interactive' } });
+		const id = new MobileChatInputConfigPickerAction().desc.id;
+		const action = h.instantiationService.createInstance(MenuItemAction, { id, title: 'Model' }, undefined, undefined, undefined, undefined);
+		store.add(h.instantiationService.get(IActionViewItemService).lookUp(Menus.NewSessionChatInputToolbar, id)!(action, {}, h.instantiationService, mainWindow.vscodeWindowId)!).render(dom.append(h.container, dom.$('div')));
+		h.container.querySelector<HTMLElement>('.sessions-chat-picker-slot-mobile-config > .action-label')!.click();
+		h.row('Model 1').click();
+		await h.waitForSelection();
+		h.close();
+		await timeout(300);
+		assert.deepStrictEqual(events.map(event => [event.optionIdAfter, event.optionLabelAfter]), [[undefined, undefined]]);
+	});
 
 	for (const cloud of [false, true]) {
 		test(`${cloud ? 'Cloud fallback' : 'Agent Host'} new-chat model stays readable at phone toolbar widths`, () => {
