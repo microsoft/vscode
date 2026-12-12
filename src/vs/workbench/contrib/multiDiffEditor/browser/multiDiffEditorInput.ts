@@ -254,6 +254,8 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 		}));
 	}
 
+	private readonly _disposalToken = cancelOnDispose(this._store);
+
 	private _viewModel: LazyStatefulPromise<MultiDiffEditorViewModel>;
 
 	private _createViewModel(): LazyStatefulPromise<MultiDiffEditorViewModel> {
@@ -417,7 +419,7 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 			this._isSourceRequested = true;
 			const source: IResolvedMultiDiffSource | undefined = this.initialResources
 				? { resources: ValueWithChangeEvent.const(this.initialResources) }
-				: await this._multiDiffSourceResolverService.resolve(this.multiDiffSource);
+				: await this._multiDiffSourceResolverService.resolve(this.multiDiffSource, this._disposalToken);
 			return {
 				source,
 				resources: source ? observableFromValueWithChangeEvent(this, source.resources) : constObservable([]),

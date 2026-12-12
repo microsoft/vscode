@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, raceCancellationError, timeout } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { CancellationError, errorHandler, setUnexpectedErrorHandler } from '../../../../../base/common/errors.js';
 import { Emitter, Event, ValueWithChangeEvent } from '../../../../../base/common/event.js';
 import { IReference, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -67,6 +68,39 @@ suite('MultiDiffEditorInput', () => {
 			'Current Turn Changes (0 files)',
 			'Last Turn Changes (0 files)',
 		]);
+	});
+
+	test('cancels resolving the source when the input is disposed', async () => {
+		const token = new DeferredPromise<CancellationToken>();
+		const sourceResolverService = new class extends mock<IMultiDiffSourceResolverService>() {
+			override async resolve(_uri: URI, resolveToken: CancellationToken): Promise<never> {
+				token.complete(resolveToken);
+				return raceCancellationError(new Promise<never>(() => { }), resolveToken);
+			}
+		}();
+		const textFileService = new class extends mock<ITextFileService>() {
+			override readonly files = new class extends mock<ITextFileEditorModelManager>() {
+				override readonly onDidChangeDirty = Event.None;
+			}();
+		}();
+		const input = disposables.add(new MultiDiffEditorInput(
+			URI.parse('multi-diff-editor:test'),
+			'Test',
+			undefined,
+			false,
+			new class extends mock<ITextModelService>() { }(),
+			new class extends mock<ITextResourceConfigurationService>() { }(),
+			createCodeEditorServices(disposables),
+			sourceResolverService,
+			textFileService,
+		));
+
+		const viewModel = assert.rejects(input.getViewModel(), new CancellationError());
+		const { isCancellationRequested } = await token.p;
+		input.dispose();
+		await viewModel;
+
+		assert.deepStrictEqual([isCancellationRequested, (await token.p).isCancellationRequested], [false, true]);
 	});
 
 	suite('reload', () => {

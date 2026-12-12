@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore, IReference, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, observableFromValueWithChangeEvent, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -93,7 +94,7 @@ suite('PullRequestChangesMultiDiffSourceResolver', () => {
 		const { resolver, resolverService } = createResolver(gitHubService);
 		const source = createPullRequestChangesEditorInput(pullRequest).multiDiffSource!;
 
-		const resolved = (await resolverService.resolve(source))!;
+		const resolved = (await resolverService.resolve(source, CancellationToken.None))!;
 		const resources = observableFromValueWithChangeEvent(undefined, resolved.resources);
 		const label = observableFromValueWithChangeEvent(undefined, resolved.label!);
 		const observing = new DisposableStore();
@@ -158,7 +159,7 @@ suite('PullRequestChangesMultiDiffSourceResolver', () => {
 		const gitHubService = new TestGitHubService(() => changes);
 		gitHubService.livePullRequest.set(upcastPartial<IGitHubPullRequest>({ headSha: 'head', baseRef: 'main' }), undefined);
 		const { resolverService } = createResolver(gitHubService);
-		const resolved = (await resolverService.resolve(createPullRequestChangesEditorInput(pullRequest).multiDiffSource!))!;
+		const resolved = (await resolverService.resolve(createPullRequestChangesEditorInput(pullRequest).multiDiffSource!, CancellationToken.None))!;
 		const resources = observableFromValueWithChangeEvent(undefined, resolved.resources);
 		const observing = store.add(autorun(reader => resources.read(reader)));
 
@@ -190,7 +191,7 @@ suite('PullRequestChangesMultiDiffSourceResolver', () => {
 		]) {
 			const { resolverService } = createResolver(new TestGitHubService(getChanges));
 			try {
-				await resolverService.resolve(createPullRequestChangesEditorInput(pullRequest).multiDiffSource!);
+				await resolverService.resolve(createPullRequestChangesEditorInput(pullRequest).multiDiffSource!, CancellationToken.None);
 				results.push('resolved');
 			} catch (error) {
 				results.push({ message: error instanceof Error ? error.message : error, forceMessage: isEditorOpenError(error) && error.forceMessage });

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { BugIndicatingError } from '../../../../base/common/errors.js';
 import { IValueWithChangeEvent } from '../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -17,13 +18,19 @@ export interface IMultiDiffSourceResolverService {
 
 	registerResolver(resolver: IMultiDiffSourceResolver): IDisposable;
 
-	resolve(uri: URI): Promise<IResolvedMultiDiffSource | undefined>;
+	/**
+	 * @param token Cancelled when the source is no longer needed, also after it was resolved.
+	 */
+	resolve(uri: URI, token: CancellationToken): Promise<IResolvedMultiDiffSource | undefined>;
 }
 
 export interface IMultiDiffSourceResolver {
 	canHandleUri(uri: URI): boolean;
 
-	resolveDiffSource(uri: URI): Promise<IResolvedMultiDiffSource>;
+	/**
+	 * @param token Cancelled when the source is no longer needed, also after it was resolved.
+	 */
+	resolveDiffSource(uri: URI, token: CancellationToken): Promise<IResolvedMultiDiffSource>;
 }
 
 export interface IResolvedMultiDiffSource {
@@ -68,10 +75,10 @@ export class MultiDiffSourceResolverService implements IMultiDiffSourceResolverS
 		return toDisposable(() => this._resolvers.delete(resolver));
 	}
 
-	resolve(uri: URI): Promise<IResolvedMultiDiffSource | undefined> {
+	resolve(uri: URI, token: CancellationToken): Promise<IResolvedMultiDiffSource | undefined> {
 		for (const resolver of this._resolvers) {
 			if (resolver.canHandleUri(uri)) {
-				return resolver.resolveDiffSource(uri);
+				return resolver.resolveDiffSource(uri, token);
 			}
 		}
 		return Promise.resolve(undefined);
