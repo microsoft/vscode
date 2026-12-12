@@ -218,6 +218,7 @@ export class BreakpointWidget extends ZoneWidget implements IPrivateBreakpointWi
 			{ text: nls.localize('triggeredBy', "Wait for Breakpoint") },
 		] satisfies ISelectOptionItem[], this.context, this.contextViewService, defaultSelectBoxStyles, { ariaLabel: nls.localize('breakpointType', 'Breakpoint Type'), useCustomDrawn: !hasNativeContextMenu(this._configurationService) }));
 		this.selectContainer = $('.breakpoint-select-container');
+		this.registerEscapeToClose(this.selectContainer);
 		selectBox.render(dom.append(container, this.selectContainer));
 		this.store.add(selectBox.onDidSelect(e => {
 			this.rememberInput();
@@ -244,6 +245,22 @@ export class BreakpointWidget extends ZoneWidget implements IPrivateBreakpointWi
 		setTimeout(() => this.focusInput(), 150);
 	}
 
+	/**
+	  * The Escape editor command only fires while a text input has focus, so select boxes in the
+	  * widget need their own handler, otherwise the widget cannot be cancelled once they are focused.
+	  */
+	private registerEscapeToClose(element: HTMLElement): void {
+		this.store.add(dom.addDisposableListener(element, dom.EventType.KEY_DOWN, e => {
+			const event = new StandardKeyboardEvent(e);
+			if (event.equals(KeyCode.Escape)) {
+				event.preventDefault();
+				event.stopPropagation();
+				this.close(false);
+			}
+		}));
+	}
+
+
 	private createModesInput(container: HTMLElement) {
 		const modes = this.debugService.getModel().getBreakpointModes('source');
 		if (modes.length <= 1) {
@@ -266,6 +283,7 @@ export class BreakpointWidget extends ZoneWidget implements IPrivateBreakpointWi
 		}));
 
 		const modeWrapper = $('.select-mode-container');
+		this.registerEscapeToClose(modeWrapper);
 		const selectionWrapper = $('.select-box-container');
 		dom.append(modeWrapper, selectionWrapper);
 		sb.render(selectionWrapper);
@@ -299,12 +317,7 @@ export class BreakpointWidget extends ZoneWidget implements IPrivateBreakpointWi
 			}
 		}));
 		this.selectBreakpointContainer = $('.select-breakpoint-container');
-		this.store.add(dom.addDisposableListener(this.selectBreakpointContainer, dom.EventType.KEY_DOWN, e => {
-			const event = new StandardKeyboardEvent(e);
-			if (event.equals(KeyCode.Escape)) {
-				this.close(false);
-			}
-		}));
+		this.registerEscapeToClose(this.selectBreakpointContainer);
 
 		const selectionWrapper = $('.select-box-container');
 		dom.append(this.selectBreakpointContainer, selectionWrapper);
