@@ -351,6 +351,8 @@ export class ChatRequestTelemetry {
 	private isComplete = false;
 	private readonly requestStartCopilotSku: string | undefined;
 	private readonly selectedModelSource: ChatProviderInvokedEvent['selectedModelSource'];
+	/** The agent behind the selected model, which a peer chat takes from its own agent and not from the session. */
+	private readonly modelProvider: string | undefined;
 
 	constructor(private readonly opts: {
 		agent: IChatAgentData;
@@ -376,9 +378,10 @@ export class ChatRequestTelemetry {
 		this.requestStartCopilotSku = chatEntitlementService.sku;
 		const selectedModel = opts.options?.userSelectedModelId;
 		const metadata = selectedModel ? languageModelsService.lookupLanguageModel(selectedModel) : undefined;
-		const modelProvider = metadata?.targetChatSessionType
+		this.modelProvider = metadata?.targetChatSessionType
 			? getAgentHostProviderForTelemetry(metadata.targetChatSessionType, chatSessionsService)
 			: undefined;
+		const modelProvider = this.modelProvider;
 		this.selectedModelSource = !metadata ? 'unknown'
 			: isByokModel(metadata) ? 'byok'
 				: metadata.vendor === COPILOT_VENDOR_ID || isCopilotAgentHostProvider(modelProvider) ? 'copilot'
@@ -411,7 +414,7 @@ export class ChatRequestTelemetry {
 			result,
 			requestType,
 			requestId: request.id,
-			agent: isRemoteAgentHostSessionType(agentId) ? 'remote-agent-host' : agentId,
+			agent: isRemoteAgentHostSessionType(agentId) ? 'remote-agent-host' : getAgentHostSessionTypeForTelemetry(agentId),
 			agentExtensionId: detectedAgent?.extensionId.value ?? this.opts.agent.extensionId.value,
 			slashCommand: this.opts.agentSlashCommandPart ? this.opts.agentSlashCommandPart.command.name : this.opts.commandPart?.slashCommand.command,
 			chatSessionId: getChatSessionIdForTelemetry(this.opts.sessionResource),
@@ -422,7 +425,7 @@ export class ChatRequestTelemetry {
 			numCodeBlocks: getCodeBlocks(request.response?.response.toString() ?? '').length,
 			attachmentKinds: this.attachmentKindsForTelemetry(request.variableData),
 			// A configured peer supplies its own model ids, which can name a private deployment.
-			model: provider === ACP_TELEMETRY_PROVIDER ? undefined : this.resolveModelId(this.opts.options?.userSelectedModelId),
+			model: provider === ACP_TELEMETRY_PROVIDER || this.modelProvider === ACP_TELEMETRY_PROVIDER ? undefined : this.resolveModelId(this.opts.options?.userSelectedModelId),
 			requestStartCopilotSku: this.requestStartCopilotSku,
 			selectedModelSource: this.selectedModelSource,
 			permissionLevel: this.opts.options?.modeInfo?.kind === ChatModeKind.Ask ? undefined : this.opts.options?.modeInfo?.permissionLevel,

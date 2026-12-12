@@ -23,7 +23,7 @@ import { NullLanguageModelsService } from '../languageModels.js';
 suite('ChatRequestTelemetry request context', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setupContext(metadata?: ILanguageModelChatMetadata, selectedModelId: string | undefined = 'selected', entitlement: { sku?: string } = { sku: 'free_limited_copilot' }, sessionType = 'vscode-chat-session') {
+	function setupContext(metadata?: ILanguageModelChatMetadata, selectedModelId: string | undefined = 'selected', entitlement: { sku?: string } = { sku: 'free_limited_copilot' }, sessionType = 'vscode-chat-session', agentId = 'test') {
 		const events: Record<string, unknown>[] = [];
 		let currentMetadata = metadata;
 		let sku = entitlement.sku;
@@ -57,7 +57,7 @@ suite('ChatRequestTelemetry request context', () => {
 		});
 		const telemetry = instantiationService.createInstance(ChatRequestTelemetry, {
 			agent: new class extends mock<IChatAgentData>() {
-				override id = 'test';
+				override id = agentId;
 				override extensionId = new ExtensionIdentifier('test.extension');
 			}(),
 			agentSlashCommandPart: undefined,
@@ -134,11 +134,17 @@ suite('ChatRequestTelemetry request context', () => {
 		});
 	}
 
-	for (const sessionType of ['agent-host-acp-CANARY', 'remote-cloudsandbox_environment-one-acp-CANARY']) {
-		test(`does not report a configured ACP agent id or its model ids on ${sessionType}`, () => {
-			const context = setupContext({ ...model, vendor: 'host', targetChatSessionType: sessionType }, 'CANARY-model', undefined, sessionType);
+	for (const { sessionType, agentId } of [
+		{ sessionType: 'agent-host-acp-CANARY', agentId: 'agent-host-acp-CANARY' },
+		{ sessionType: 'remote-cloudsandbox_environment-one-acp-CANARY', agentId: 'remote-cloudsandbox_environment-one-acp-CANARY' },
+		// A peer chat keeps its parent session's type, but the model and the participant are the peer agent's.
+		{ sessionType: 'agent-host-copilotcli', agentId: 'agent-host-acp-CANARY', modelTarget: 'agent-host-acp-CANARY' },
+	] as { sessionType: string; agentId: string; modelTarget?: string }[]) {
+		test(`does not report a configured ACP agent id or its model ids on ${sessionType} as ${agentId}`, () => {
+			const modelTarget = (sessionType === 'agent-host-copilotcli' ? 'agent-host-acp-CANARY' : sessionType);
+			const context = setupContext({ ...model, vendor: 'host', targetChatSessionType: modelTarget }, 'CANARY-model', undefined, sessionType, agentId);
 			context.complete('success');
-			assert.deepStrictEqual(context.events.map(event => ({ provider: event.provider, model: event.model })), [{ provider: 'acp', model: undefined }]);
+			assert.deepStrictEqual(context.events.map(event => ({ agent: event.agent, model: event.model })), [{ agent: agentId.startsWith('remote-') ? 'remote-agent-host' : 'agent-host-acp', model: undefined }]);
 			assert.strictEqual(JSON.stringify(context.events).includes('CANARY'), false);
 		});
 	}
