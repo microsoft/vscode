@@ -233,7 +233,6 @@ export class CopilotAccountService extends Disposable implements ICopilotAccount
 		}
 		await raceCancellationError(session.rpc.account.setActive({ accountId: expected.accountId }), token);
 		const active = await raceCancellationError(readActiveAccount(session), token);
-		// TODO: Compare the account name too once github/copilot-agent-runtime#35781 gives a Microsoft 365 account a stable one.
 		if (active.accountId !== expected.accountId || !sameService(active, expected)) {
 			throw new ProtocolError(AhpErrorCodes.AuthRequired, localize('copilot.conversationAccountMismatch', "The runtime did not select the chosen Copilot account for this conversation."));
 		}
