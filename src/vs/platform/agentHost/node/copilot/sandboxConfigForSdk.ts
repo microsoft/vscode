@@ -6,6 +6,7 @@
 import { homedir } from 'os';
 import { posix, win32 } from '../../../../base/common/path.js';
 import { OperatingSystem } from '../../../../base/common/platform.js';
+import { normalizePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { AgentSandboxEnabledValue, type IAgentSandboxMaskedCredentials, normalizeSandboxFileSystemPath } from '../../../sandbox/common/settings.js';
 import { AgentHostSandboxKey, type ISandboxConfigValue } from '../../common/sandboxConfigSchema.js';
@@ -140,6 +141,7 @@ export function buildSandboxConfigForSdk(
 	attachedPaths?: ISandboxAttachedPaths,
 	extensionHome?: URI,
 	additionalWorkingDirectories?: readonly string[],
+	extraDeniedPaths?: readonly string[],
 ): SandboxConfig | undefined {
 	const enabledRaw = sandbox?.[AgentHostSandboxKey.Enabled];
 	if (enabledRaw !== AgentSandboxEnabledValue.On) {
@@ -148,10 +150,31 @@ export function buildSandboxConfigForSdk(
 
 	const os = toOperatingSystem(platform);
 	const { denied, readonly, readwrite } = resolveUserPaths(sandbox, os, getExtensionSandboxDefaults(platform, extensionHome), managedPolicy, additionalWorkingDirectories);
+	for (const path of extraDeniedPaths ?? []) {
+		const raw = normalizeSandboxFileSystemPath(path, os);
+		const p = escapeSandboxPolicyPath(normalizePathForPlatform(raw, os));
+		const comparable = normalizeComparableConcretePath(raw, os);
+		if (![...denied].some(existing => normalizeComparablePolicyPath(existing, os) === comparable)) {
+			denied.add(p);
+		}
+		for (const existing of readonly) {
+			if (normalizeComparablePolicyPath(existing, os) === comparable) {
+				readonly.delete(existing);
+			}
+		}
+		for (const existing of readwrite) {
+			if (normalizeComparablePolicyPath(existing, os) === comparable) {
+				readwrite.delete(existing);
+			}
+		}
+	}
 	// User denies win over host-generated read grants; existing read/write grants are preserved.
 	for (const path of managedPolicy?.readonlyPaths !== undefined ? [] : extraReadonlyPaths ?? []) {
 		const p = normalizeSandboxFileSystemPath(path, os);
-		if (!denied.has(p) && !readonly.has(p) && !readwrite.has(p)) {
+		const comparable = normalizeComparableConcretePath(p, os);
+		if (![...denied].some(existing => normalizeComparablePolicyPath(existing, os) === comparable)
+			&& ![...readonly].some(existing => normalizeComparablePolicyPath(existing, os) === comparable)
+			&& ![...readwrite].some(existing => normalizeComparablePolicyPath(existing, os) === comparable)) {
 			readonly.add(p);
 		}
 	}
@@ -258,6 +281,118 @@ export function resolveAttachedPathGrants(
 	return partitionAttachedPaths(os, sandbox, resolveUserPaths(sandbox, os, getExtensionSandboxDefaults(platform, extensionHome), managedPolicy), managedPolicy, attachedPaths);
 }
 
+/**
+ * Checks whether the effective sandbox policy blocks reading `sourceUri` (or its canonical symlink
+ * target). Returns the normalized blocked path for `sourceUri` when blocked, or `undefined` when
+ * readable or when sandboxing is off.
+ *
+ * When a readable root (such as `/var/folders/...` on macOS) itself passes through a symlink, that
+ * root is canonicalized alongside `sourceUri` so legitimate files inside symlinked roots stay
+ * readable while symlinks escaping to a denied or non-allowlisted target are blocked.
+ */
+export async function resolveBlockedSourcePath(
+	platform: NodeJS.Platform,
+	sandbox: ISandboxConfigValue | undefined,
+	managedPolicy: ISessionSandboxPolicy | undefined,
+	attachedPaths: ISandboxAttachedPaths | undefined,
+	sourceUri: URI,
+	resolveRealPath: (path: string) => Promise<string>,
+	extensionHome?: URI,
+	env?: Readonly<Record<string, string | undefined>>,
+): Promise<string | undefined> {
+	if (sandbox?.[AgentHostSandboxKey.Enabled] !== AgentSandboxEnabledValue.On) {
+		return undefined;
+	}
+	const os = toOperatingSystem(platform);
+	const userPaths = resolveUserPaths(
+		sandbox,
+		os,
+		getExtensionSandboxDefaults(platform, extensionHome),
+		managedPolicy,
+		attachedPaths?.additionalWorkingDirectories,
+		env,
+	);
+	const sourcePath = normalizePathForPlatform(normalizeSandboxFileSystemPath(toSandboxFileSystemPath(normalizePath(sourceUri), platform), os), os);
+
+	const primaryWorkingDirectories = attachedPaths?.workingDirectory && (sandbox?.[AgentHostSandboxKey.AddCurrentWorkingDirectory] ?? true)
+		? [normalizeSandboxFileSystemPath(attachedPaths.workingDirectory, os)]
+		: [];
+	const expandedReadableRoots = [
+		...[...userPaths.readonly, ...userPaths.readwrite].map(root => expandSandboxPolicyPath(root, os, env)),
+		...primaryWorkingDirectories,
+	];
+	const expandedDeniedRoots = [...userPaths.denied].map(denied => expandSandboxPolicyPath(denied, os, env));
+
+	if (expandedDeniedRoots.some(denied => isConcretePathEqualOrInside(sourcePath, denied, os))) {
+		return sourcePath;
+	}
+	const lexicalContainingRoots = expandedReadableRoots.filter(root => isConcretePathEqualOrInside(sourcePath, root, os));
+	if (lexicalContainingRoots.length === 0 && managedPolicy?.readonlyPaths !== undefined) {
+		return sourcePath;
+	}
+
+	let canonicalRaw: string;
+	try {
+		canonicalRaw = await resolveRealPath(sourceUri.fsPath);
+	} catch {
+		return sourcePath;
+	}
+	const canonicalPath = normalizePathForPlatform(normalizeSandboxFileSystemPath(toSandboxFileSystemPath(normalizePath(URI.file(canonicalRaw)), platform), os), os);
+	const sameAsSource = normalizeComparableConcretePath(canonicalPath, os) === normalizeComparableConcretePath(sourcePath, os);
+
+	if (!sameAsSource && expandedDeniedRoots.some(denied => isConcretePathEqualOrInside(canonicalPath, denied, os))) {
+		return sourcePath;
+	}
+	for (const expandedDenied of expandedDeniedRoots) {
+		if (!isAbsolutePathForPlatform(expandedDenied, os)) {
+			continue;
+		}
+		try {
+			const canonicalDenied = await resolveRealPath(URI.file(expandedDenied).fsPath);
+			const canonicalDeniedPath = normalizePathForPlatform(normalizeSandboxFileSystemPath(toSandboxFileSystemPath(normalizePath(URI.file(canonicalDenied)), platform), os), os);
+			if (isConcretePathEqualOrInside(canonicalPath, canonicalDeniedPath, os)) {
+				return sourcePath;
+			}
+		} catch {
+			// Denied path may not exist on disk; lexical check above still applies.
+		}
+	}
+
+	if (sameAsSource || managedPolicy?.readonlyPaths === undefined) {
+		return undefined;
+	}
+	if (expandedReadableRoots.some(root => isConcretePathEqualOrInside(canonicalPath, root, os))) {
+		return undefined;
+	}
+	for (const expandedRoot of lexicalContainingRoots) {
+		if (!isAbsolutePathForPlatform(expandedRoot, os)) {
+			continue;
+		}
+		try {
+			const canonicalRoot = await resolveRealPath(URI.file(expandedRoot).fsPath);
+			const canonicalRootPath = normalizePathForPlatform(normalizeSandboxFileSystemPath(toSandboxFileSystemPath(normalizePath(URI.file(canonicalRoot)), platform), os), os);
+			if (isConcretePathEqualOrInside(canonicalPath, canonicalRootPath, os)) {
+				return undefined;
+			}
+		} catch {
+			// Unresolvable root cannot confirm canonical containment.
+		}
+	}
+	return sourcePath;
+}
+
+/** Whether concrete `path` equals or is inside any policy entry in `policyPaths`. */
+export function isPathInSandboxPolicyList(
+	platform: NodeJS.Platform,
+	path: string,
+	policyPaths: readonly string[],
+	env?: Readonly<Record<string, string | undefined>>,
+): boolean {
+	const os = toOperatingSystem(platform);
+	const comparablePath = normalizeComparableConcretePath(normalizeSandboxFileSystemPath(path, os), os);
+	return policyPaths.some(entry => isComparableEqualOrInside(comparablePath, normalizeComparablePolicyPath(entry, os, env), os));
+}
+
 interface IResolvedUserPaths {
 	readonly denied: Set<string>;
 	readonly readonly: Set<string>;
@@ -282,6 +417,7 @@ function resolveUserPaths(
 	extensionReadwritePaths: readonly string[],
 	managedPolicy: ISessionSandboxPolicy | undefined,
 	additionalWorkingDirectories?: readonly string[],
+	env?: Readonly<Record<string, string | undefined>>,
 ): IResolvedUserPaths {
 	const fs = sandbox?.[AgentHostSandboxKey.UserConfiguredPaths];
 	const denied = new Set((fs?.deniedPaths ?? []).map(path => normalizeSandboxFileSystemPath(path, os)));
@@ -302,7 +438,11 @@ function resolveUserPaths(
 	if (managedPolicy?.readwritePaths === undefined) {
 		for (const path of extensionReadwritePaths) {
 			const p = normalizeSandboxFileSystemPath(path, os);
-			if (![...denied, ...readonly].some(root => isEqualOrInside(p, root, os) || isEqualOrInside(root, p, os))) {
+			const comparableP = normalizeComparableConcretePath(p, os);
+			if (![...denied, ...readonly].some(root => {
+				const comparableRoot = normalizeComparablePolicyPath(root, os, env);
+				return isComparableEqualOrInside(comparableP, comparableRoot, os) || isComparableEqualOrInside(comparableRoot, comparableP, os);
+			})) {
 				readwrite.add(p);
 			}
 		}
@@ -310,9 +450,11 @@ function resolveUserPaths(
 			if (!path) {
 				continue;
 			}
-			const p = escapeSandboxPolicyPath(normalizePathForPlatform(normalizeSandboxFileSystemPath(path, os), os));
-			if (![...denied, ...readonly].some(root => isEqualOrInside(p, root, os))
-				&& ![...readwrite].some(existing => normalizeComparablePath(p, os) === normalizeComparablePath(existing, os))) {
+			const raw = normalizeSandboxFileSystemPath(path, os);
+			const p = escapeSandboxPolicyPath(normalizePathForPlatform(raw, os));
+			const comparableP = normalizeComparableConcretePath(raw, os);
+			if (![...denied, ...readonly].some(root => isComparableEqualOrInside(comparableP, normalizeComparablePolicyPath(root, os, env), os))
+				&& ![...readwrite].some(existing => comparableP === normalizeComparablePolicyPath(existing, os, env))) {
 				readwrite.add(p);
 			}
 		}
@@ -326,6 +468,7 @@ function partitionAttachedPaths(
 	userPaths: IResolvedUserPaths,
 	managedPolicy: ISessionSandboxPolicy | undefined,
 	attachedPaths: ISandboxAttachedPaths | undefined,
+	env?: Readonly<Record<string, string | undefined>>,
 ): ISandboxAttachedPathGrants {
 	const granted: string[] = [];
 	const blocked: string[] = [];
@@ -336,15 +479,17 @@ function partitionAttachedPaths(
 	const workingDirectories = [
 		...(attachedPaths.workingDirectory && (sandbox?.[AgentHostSandboxKey.AddCurrentWorkingDirectory] ?? true) ? [attachedPaths.workingDirectory] : []),
 		...attachedPaths.additionalWorkingDirectories ?? [],
-	].map(path => normalizeSandboxFileSystemPath(path, os));
-	const writable = [...userPaths.readwrite, ...workingDirectories];
-	const readable = [...userPaths.readonly, ...writable];
+	].map(path => normalizeComparableConcretePath(normalizeSandboxFileSystemPath(path, os), os));
+	const comparableDenied = [...userPaths.denied].map(path => normalizeComparablePolicyPath(path, os, env));
+	const comparableWritable = [...[...userPaths.readwrite].map(path => normalizeComparablePolicyPath(path, os, env)), ...workingDirectories];
+	const comparableReadable = [...[...userPaths.readonly].map(path => normalizeComparablePolicyPath(path, os, env)), ...comparableWritable];
 	for (const path of new Set(attachedPaths.paths.map(path => normalizePathForPlatform(normalizeSandboxFileSystemPath(path, os), os)))) {
-		if ([...userPaths.denied].some(denied => isEqualOrInside(path, denied, os))) {
+		const comparablePath = normalizeComparableConcretePath(path, os);
+		if (comparableDenied.some(denied => isComparableEqualOrInside(comparablePath, denied, os))) {
 			blocked.push(path);
-		} else if (readable.some(root => isEqualOrInside(path, root, os))) {
+		} else if (comparableReadable.some(root => isComparableEqualOrInside(comparablePath, root, os))) {
 			continue;
-		} else if (writable.some(root => isEqualOrInside(root, path, os))) {
+		} else if (comparableWritable.some(root => isComparableEqualOrInside(root, comparablePath, os))) {
 			containsWritable.push(path);
 		} else if (managedPolicy?.readonlyPaths !== undefined) {
 			blocked.push(path);
@@ -370,20 +515,97 @@ function normalizePathForPlatform(path: string, os: OperatingSystem): string {
 	return result;
 }
 
-/** Normalizes a path for comparison under `os`, expanding a leading `~` to the Agent Host user's home. */
-function normalizeComparablePath(value: string, os: OperatingSystem): string {
+function isAbsolutePathForPlatform(path: string, os: OperatingSystem): boolean {
+	return os === OperatingSystem.Windows ? win32.isAbsolute(path) : posix.isAbsolute(path);
+}
+
+/**
+ * Expands runtime sandbox policy path syntax (`~`, escaped `$$`, `${VAR}`, `$VAR`, and Windows
+ * `%VAR%`) in a single pass so escaped `$$` produces a literal `$` without triggering variable
+ * expansion.
+ */
+function expandSandboxPolicyPath(value: string, os: OperatingSystem, env?: Readonly<Record<string, string | undefined>>): string {
+	const envSource = env ?? process.env;
+	const findEnv = (name: string): string | undefined => {
+		const direct = envSource[name];
+		if (direct !== undefined) {
+			return direct;
+		}
+		if (os === OperatingSystem.Windows) {
+			const upper = name.toUpperCase();
+			for (const [key, val] of Object.entries(envSource)) {
+				if (key.toUpperCase() === upper && val !== undefined) {
+					return val;
+				}
+			}
+		}
+		return undefined;
+	};
+	const lookupEnv = (name: string): string | undefined => {
+		const found = findEnv(name);
+		if (found !== undefined && found.length > 0) {
+			return found;
+		}
+		if (os === OperatingSystem.Windows) {
+			const upper = name.toUpperCase();
+			if (upper === 'HOME') {
+				const userProfile = findEnv('USERPROFILE');
+				return userProfile !== undefined && userProfile.length > 0 ? userProfile : homedir();
+			}
+			if (upper === 'USERPROFILE') {
+				return homedir();
+			}
+		} else if (name === 'HOME') {
+			return homedir();
+		}
+		return undefined;
+	};
+
+	const pattern = os === OperatingSystem.Windows
+		? /\$\$|\$\{(?<braced>[A-Za-z_][A-Za-z0-9_]*)\}|\$(?<bare>[A-Za-z_][A-Za-z0-9_]*)|%(?<percent>[A-Za-z_][A-Za-z0-9_]*)%/g
+		: /\$\$|\$\{(?<braced>[A-Za-z_][A-Za-z0-9_]*)\}|\$(?<bare>[A-Za-z_][A-Za-z0-9_]*)/g;
+
+	const expandedVars = value.replace(pattern, (match, ...args) => {
+		if (match === '$$') {
+			return '$';
+		}
+		const groups = args[args.length - 1] as { braced?: string; bare?: string; percent?: string } | undefined;
+		const name = groups?.braced ?? groups?.bare ?? groups?.percent;
+		if (!name) {
+			return match;
+		}
+		return lookupEnv(name) ?? match;
+	});
+
+	const normalized = normalizeSandboxFileSystemPath(expandedVars, os);
 	const separator = os === OperatingSystem.Windows ? '\\' : '/';
-	const expanded = value === '~' || value.startsWith(`~${separator}`) ? normalizeSandboxFileSystemPath(homedir(), os) + value.slice(1) : value;
-	const result = normalizePathForPlatform(expanded, os);
+	if (normalized === '~' || normalized.startsWith(`~${separator}`)) {
+		const home = env ? (lookupEnv('HOME') ?? homedir()) : homedir();
+		return normalizeSandboxFileSystemPath(home, os) + normalized.slice(1);
+	}
+	return normalized;
+}
+
+/** Normalizes a concrete filesystem path for comparison under `os` without expanding policy variables. */
+function normalizeComparableConcretePath(value: string, os: OperatingSystem): string {
+	const result = normalizePathForPlatform(value, os);
 	return os === OperatingSystem.Linux ? result : result.toLowerCase();
 }
 
-/** Whether `path` is `root` or inside it; `~` refers to the Agent Host user's home. */
-function isEqualOrInside(path: string, root: string, os: OperatingSystem): boolean {
+/** Expands policy syntax and normalizes a sandbox policy path for comparison under `os`. */
+function normalizeComparablePolicyPath(value: string, os: OperatingSystem, env?: Readonly<Record<string, string | undefined>>): string {
+	return normalizeComparableConcretePath(expandSandboxPolicyPath(value, os, env), os);
+}
+
+/** Whether already-normalized comparable `path` equals or is inside `root`. */
+function isComparableEqualOrInside(path: string, root: string, os: OperatingSystem): boolean {
 	const separator = os === OperatingSystem.Windows ? '\\' : '/';
-	const p = normalizeComparablePath(path, os);
-	const r = normalizeComparablePath(root, os);
-	return p === r || p.startsWith(r.endsWith(separator) ? r : r + separator);
+	return path === root || path.startsWith(root.endsWith(separator) ? root : root + separator);
+}
+
+/** Whether concrete `path` equals or is inside concrete `root`. */
+function isConcretePathEqualOrInside(path: string, root: string, os: OperatingSystem): boolean {
+	return isComparableEqualOrInside(normalizeComparableConcretePath(path, os), normalizeComparableConcretePath(root, os), os);
 }
 
 /**
