@@ -546,13 +546,20 @@ export class McpHTTPHandle extends Disposable {
 	private async _attachStreamableBackchannel() {
 		let lastEventId: string | undefined;
 		let canReconnectAt: number | undefined;
+		let reconnectionTime: number | undefined;
+		let lastAttemptFailed = false;
 		for (let retry = 0; !this._store.isDisposed; retry++) {
-			if (canReconnectAt !== undefined) {
+			const backoffDelay = Math.min(retry * 1000, 30_000);
+			if (lastAttemptFailed) {
+				await timeout(Math.max(reconnectionTime ?? 0, backoffDelay), this._cts.token);
+				canReconnectAt = undefined;
+			} else if (canReconnectAt !== undefined) {
 				await timeout(Math.max(0, canReconnectAt - Date.now()), this._cts.token);
 				canReconnectAt = undefined;
 			} else {
-				await timeout(Math.min(retry * 1000, 30_000), this._cts.token);
+				await timeout(backoffDelay, this._cts.token);
 			}
+			lastAttemptFailed = false;
 
 			let res: CommonResponse;
 			try {
@@ -581,6 +588,7 @@ export class McpHTTPHandle extends Disposable {
 				);
 			} catch (e) {
 				this._log(LogLevel.Info, `Error connecting to ${this._launch.uri} for async notifications, will retry`);
+				lastAttemptFailed = true;
 				continue;
 			}
 
@@ -593,16 +601,15 @@ export class McpHTTPHandle extends Disposable {
 			// spamming servers that (incorrectly) don't return one from this endpoint.
 			if (res.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
 				retry = 0;
+			} else {
+				lastAttemptFailed = true;
 			}
 
 			const parser = new SSEParser(event => {
-				if (event.retry) {
-					canReconnectAt = Date.now() + event.retry;
-				}
 				if (event.type === 'message' && event.data) {
 					this._proxy.$onDidReceiveMessage(this._id, event.data);
 				}
-				if (event.id) {
+				if (event.id !== undefined) {
 					lastEventId = event.id;
 				}
 			});
@@ -611,6 +618,20 @@ export class McpHTTPHandle extends Disposable {
 				await this._doSSE(parser, res);
 			} catch (e) {
 				this._log(LogLevel.Info, `Error reading from async stream, we will reconnect: ${e}`);
+				lastAttemptFailed = true;
+			}
+
+			const parserLastEventId = parser.getLastEventId();
+			if (parserLastEventId !== undefined) {
+				lastEventId = parserLastEventId;
+			}
+
+			const parserReconnectionTime = parser.getReconnectionTime();
+			if (parserReconnectionTime !== undefined) {
+				reconnectionTime = parserReconnectionTime;
+			}
+			if (!lastAttemptFailed && reconnectionTime !== undefined) {
+				canReconnectAt = Date.now() + reconnectionTime;
 			}
 		}
 	}
