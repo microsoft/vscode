@@ -82,7 +82,7 @@ import { IWorkbenchEnvironmentService } from '../../../../../services/environmen
 import { ILifecycleService, WillShutdownJoinerOrder } from '../../../../../services/lifecycle/common/lifecycle.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
 import { AgentHostSandboxConfigKey } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
-import { getAgentHostApprovalDefault, getChatDefaultConfiguration, resolveInitialAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
+import { getAgentHostApprovalDefault, getAgentHostProviderPermissionDefaults, getAgentHostProviderPermissionDefaultSettingId, getChatDefaultConfiguration, resolveInitialAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
 import { AgentHostSandboxSource } from '../../../../../services/agentHost/common/agentHostSandboxSource.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
@@ -129,7 +129,7 @@ export interface IAgentHostUntitledProvisionalSessionService {
 	 * Returns `undefined` in the Agents window, where the sessions provider owns
 	 * the initial config supplied on the request.
 	 */
-	getInitialSessionConfig(): Record<string, unknown> | undefined;
+	getInitialSessionConfig(provider?: string): Record<string, unknown> | undefined;
 
 	/** Resolves a trusted new editor chat's initial picker configuration before its widget is shown. */
 	prepareSessionConfig(sessionResource: URI, token?: CancellationToken): Promise<void>;
@@ -688,8 +688,8 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		this._sessionCreationMetadata.delete(sessionResource);
 	}
 
-	getInitialSessionConfig(): Record<string, unknown> | undefined {
-		return this._getInitialConfig();
+	getInitialSessionConfig(provider?: string): Record<string, unknown> | undefined {
+		return this._getInitialConfig(undefined, provider);
 	}
 
 	async prepareSessionConfig(sessionResource: URI, token = CancellationToken.None): Promise<void> {
@@ -751,7 +751,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			return undefined;
 		}
 		const entry = this._entries.get(sessionResource);
-		const config = entry ? entry.config : this._getInitialConfig(sessionResource);
+		const config = entry && !this._canRefreshInitialPermissions(entry) ? entry.config : this._getInitialConfig(sessionResource);
 		const workingDirectory = entry ? entry.workingDirectory : this._newSessionFolderService.resolveNewSessionPrimary(sessionResource);
 		if (!equals(prepared.config, config) || !isEqual(prepared.workingDirectory, workingDirectory)
 			|| !this._isCurrentConfigConnection(sessionResource, prepared.resolution)) {
@@ -815,6 +815,9 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 	private _ensureEntry(sessionResource: URI, provider: string, workingDirectory: URI | undefined): IEntry | undefined {
 		const existing = this._entries.get(sessionResource);
 		if (existing) {
+			if (this._canRefreshInitialPermissions(existing)) {
+				existing.config = this._getInitialConfig(sessionResource) ?? {};
+			}
 			return existing;
 		}
 		if (this._retired.has(sessionResource)) {
@@ -823,6 +826,10 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		const entry = this._createEntry(provider, { ...(this._getInitialConfig(sessionResource) ?? {}) }, 0, workingDirectory);
 		this._entries.set(sessionResource, entry);
 		return entry;
+	}
+
+	private _canRefreshInitialPermissions(entry: IEntry): boolean {
+		return !entry.generation && entry.configVersion === 0 && getAgentHostProviderPermissionDefaultSettingId(entry.provider) !== undefined;
 	}
 
 	private _createEntry(provider: string, config: Record<string, unknown>, configVersion: number, workingDirectory: URI | undefined, resolvedConfig?: ResolveSessionConfigResult): IEntry {
@@ -1551,12 +1558,14 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 	 * Skipped entirely in the Agents window, where the sessions provider
 	 * supplies config via `request.agentHostSessionConfig` instead.
 	 */
-	private _getInitialConfig(sessionResource?: URI): Record<string, unknown> | undefined {
+	private _getInitialConfig(sessionResource?: URI, provider = sessionResource && getLocalAgentHostSessionProvider(sessionResource)): Record<string, unknown> | undefined {
 		if (this._environmentService.isSessionsWindow) {
 			return undefined;
 		}
-		const config: Record<string, unknown> = { [SessionConfigKey.Isolation]: sessionResource && this._newSessionFolderService.isNewWorktree(sessionResource) ? 'worktree' : 'folder' };
-		const provider = sessionResource && getLocalAgentHostSessionProvider(sessionResource);
+		const config: Record<string, unknown> = {
+			[SessionConfigKey.Isolation]: sessionResource && this._newSessionFolderService.isNewWorktree(sessionResource) ? 'worktree' : 'folder',
+			...getAgentHostProviderPermissionDefaults(this._configurationService, provider),
+		};
 		const root = this._agentHostService.rootState.value;
 		if (provider === COPILOT_CLI_AGENT_PROVIDER_ID && root && !(root instanceof Error) && root.config?.schema.properties[AgentHostSandboxConfigKey.SandboxBySource]) {
 			const sandboxSource = this._sandboxSource.getSourceId(this._agentHostService.clientConnectionKind);

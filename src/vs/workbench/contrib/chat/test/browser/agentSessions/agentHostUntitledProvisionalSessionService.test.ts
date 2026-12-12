@@ -23,7 +23,7 @@ import { IConfigurationService, IConfigurationValue } from '../../../../../../pl
 import { ChatConfiguration, ChatModeKind } from '../../../common/constants.js';
 import type { ILanguageModelChatMetadata } from '../../../common/languageModels.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
-import { AgentHostPrewarmSessionsSettingId, IAgentCreateSessionConfig, IAgentHostService, IAgentResolveSessionConfigParams } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostClaudeDefaultPermissionModeSettingId, AgentHostCodexDefaultPermissionsPresetSettingId, AgentHostPrewarmSessionsSettingId, IAgentCreateSessionConfig, IAgentHostService, IAgentResolveSessionConfigParams } from '../../../../../../platform/agentHost/common/agentService.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService, IAgentHostSessionResolution } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { ActionType, type ActionEnvelope } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
@@ -1991,6 +1991,48 @@ suite('AgentHostUntitledProvisionalSessionService', () => {
 			overlay: undefined,
 			requests: [{ provider: 'copilotcli', workingDirectory: folder, config: resolved.values }],
 			created: [],
+		});
+	});
+
+	for (const { provider, setting, property, value } of [
+		{ provider: 'claude', setting: AgentHostClaudeDefaultPermissionModeSettingId, property: 'permissionMode', value: 'auto' },
+		{ provider: 'codex', setting: AgentHostCodexDefaultPermissionsPresetSettingId, property: 'codex.permissionsPreset', value: 'auto-review' },
+	]) {
+		test(`uses the configured ${provider} permission default for workspace-less editor chats`, async () => {
+			const ui = URI.parse(`agent-host-${provider}:/untitled-permission-default`);
+			await configurationService.setUserConfiguration(setting, value);
+			const expected = { isolation: 'folder', [property]: value };
+			agentHost.resolveQueue = [{ schema: makeSchema(true), values: expected }];
+
+			await provisional.prepareSessionConfig(ui);
+			await provisional.getOrCreate(ui, provider, undefined);
+			const direct = provisional.getInitialSessionConfig(provider);
+			legacyApprovalRestricted = true;
+
+			assert.deepStrictEqual({
+				picker: agentHost.resolveCalls[0]?.config,
+				creation: agentHost.createCalls[0]?.config,
+				direct,
+				restricted: provisional.getInitialSessionConfig(provider),
+			}, { picker: expected, creation: expected, direct: expected, restricted: { isolation: 'folder' } });
+		});
+	}
+
+	test('refreshes a changed permission default after untouched provisional creation fails', async () => {
+		const ui = URI.parse('agent-host-codex:/untitled-permission-retry');
+		const property = 'codex.permissionsPreset';
+		await configurationService.setUserConfiguration(AgentHostCodexDefaultPermissionsPresetSettingId, 'full-access');
+		agentHost.resolveQueue = [{ schema: makeSchema(true), values: { isolation: 'folder', [property]: 'full-access' } }];
+		await provisional.prepareSessionConfig(ui);
+		agentHost.failNextCreate = true;
+		await provisional.getOrCreate(ui, 'codex', undefined);
+
+		await configurationService.setUserConfiguration(AgentHostCodexDefaultPermissionsPresetSettingId, 'auto-review');
+		const prepared = provisional.getPreparedSessionConfig(ui);
+		await provisional.getOrCreate(ui, 'codex', undefined);
+		assert.deepStrictEqual({ prepared, attempts: agentHost.createCalls.map(call => call.config?.[property]) }, {
+			prepared: undefined,
+			attempts: ['full-access', 'auto-review'],
 		});
 	});
 

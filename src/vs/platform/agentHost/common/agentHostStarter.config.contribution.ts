@@ -23,8 +23,10 @@ import {
 	AgentHostBrowserUseEnabledSettingId,
 	AgentHostMcpToolRoutingEnabledSettingId,
 	AgentHostClaudeAgentEnabledSettingId,
+	AgentHostClaudeDefaultPermissionModeSettingId,
 	AgentHostCodexAgentBinaryArgsSettingId,
 	AgentHostCodexAgentEnabledSettingId,
+	AgentHostCodexDefaultPermissionsPresetSettingId,
 	AgentHostCodexAgentSdkRootSettingId,
 	AgentHostCodexAgentCodexHomeSettingId,
 	AgentHostMarkdownPlanRichLinksEnabledSettingId,
@@ -73,6 +75,8 @@ import {
 } from './agentHostSchema.js';
 import { AgentMergeConfigKey, AgentMergeSettingId, AGENT_MERGE_SETTING_TAG } from './agentMerge.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from './agentHostChatProviders.js';
+import { CLAUDE_PERMISSION_MODES } from './claudeSessionConfigKeys.js';
+import { CODEX_DEFAULT_PERMISSIONS_PRESET, CODEX_PERMISSIONS_PRESET_LABELS, CODEX_PERMISSIONS_PRESETS } from './codexSessionConfigKeys.js';
 import { artifactToolsConfigurationProperties } from './artifactToolsConfiguration.js';
 import { workPresentationConfigurationProperties } from './workPresentationConfiguration.js';
 import { computerUseConfigurationProperties } from './computerUseConfiguration.js';
@@ -484,6 +488,21 @@ configurationRegistry.registerConfiguration({
 					}
 				}
 			},
+		},
+		[AgentHostClaudeDefaultPermissionModeSettingId]: {
+			type: 'string',
+			enum: [...CLAUDE_PERMISSION_MODES],
+			default: 'default',
+			scope: ConfigurationScope.APPLICATION_MACHINE,
+			description: nls.localize('chat.agentHost.claudeAgent.defaultPermissionMode', "Sets the starting permission mode for new Claude Agent Host sessions. The Agents window uses your last choice when one is saved."),
+		},
+		[AgentHostCodexDefaultPermissionsPresetSettingId]: {
+			type: 'string',
+			enum: [...CODEX_PERMISSIONS_PRESETS],
+			enumItemLabels: CODEX_PERMISSIONS_PRESETS.map(preset => CODEX_PERMISSIONS_PRESET_LABELS[preset]),
+			default: CODEX_DEFAULT_PERMISSIONS_PRESET,
+			scope: ConfigurationScope.APPLICATION_MACHINE,
+			description: nls.localize('chat.agentHost.codexAgent.defaultPermissionsPreset', "Sets the starting permissions preset for new Codex Agent Host sessions. The Agents window uses your last choice when one is saved."),
 		},
 		[AgentHostCodexAgentSdkRootSettingId]: {
 			type: 'string',

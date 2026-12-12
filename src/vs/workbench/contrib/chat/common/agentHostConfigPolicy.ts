@@ -7,7 +7,9 @@ import { IPolicyData } from '../../../../base/common/defaultAccount.js';
 import { isObject } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
-import { IAgentConnection } from '../../../../platform/agentHost/common/agentService.js';
+import { AgentHostClaudeDefaultPermissionModeSettingId, AgentHostCodexDefaultPermissionsPresetSettingId, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, IAgentConnection } from '../../../../platform/agentHost/common/agentService.js';
+import { ClaudeSessionConfigKey, narrowClaudePermissionMode } from '../../../../platform/agentHost/common/claudeSessionConfigKeys.js';
+import { CODEX_DEFAULT_PERMISSIONS_PRESET, CodexSessionConfigKey, narrowCodexPermissionsPreset } from '../../../../platform/agentHost/common/codexSessionConfigKeys.js';
 import { getAvailableSessionApprovalValues, getSessionApprovalProperty, writeSessionApprovalLevel } from '../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { SessionConfigKey } from '../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { ResolveSessionConfigResult, SessionConfigSchema } from '../../../../platform/agentHost/common/state/protocol/commands.js';
@@ -27,6 +29,35 @@ export function getAgentHostApprovalDefault(configurationService: IConfiguration
 	const configured = [inspected.policyValue, inspected.memoryValue, inspected.workspaceFolderValue, inspected.workspaceValue, inspected.userRemoteValue,
 	inspected.userLocalValue, inspected.userValue, inspected.applicationValue].find(value => value?.approvals !== undefined);
 	return getChatPermissionLevelFromDefaultConfiguration(configured?.approvals);
+}
+
+export function getAgentHostProviderPermissionDefaultSettingId(provider: string | undefined): string | undefined {
+	switch (provider) {
+		case CLAUDE_AGENT_PROVIDER_ID: return AgentHostClaudeDefaultPermissionModeSettingId;
+		case CODEX_AGENT_PROVIDER_ID: return AgentHostCodexDefaultPermissionsPresetSettingId;
+		default: return undefined;
+	}
+}
+
+/** Startup defaults for providers with their own permission configuration. */
+export function getAgentHostProviderPermissionDefaults(configurationService: IConfigurationService, provider: string | undefined): Record<string, string> | undefined {
+	const setting = getAgentHostProviderPermissionDefaultSettingId(provider);
+	if (!setting) {
+		return undefined;
+	}
+	const configured = configurationService.getValue(setting);
+	if (provider === CLAUDE_AGENT_PROVIDER_ID) {
+		const mode = narrowClaudePermissionMode(configured);
+		if (mode && mode !== 'default' && (mode === 'plan' || !isAutoApprovePolicyRestricted(configurationService))) {
+			return { [ClaudeSessionConfigKey.PermissionMode]: mode };
+		}
+	} else if (provider === CODEX_AGENT_PROVIDER_ID) {
+		const preset = narrowCodexPermissionsPreset(configured);
+		if (preset && preset !== CODEX_DEFAULT_PERMISSIONS_PRESET && !isAutoApprovePolicyRestricted(configurationService)) {
+			return { [CodexSessionConfigKey.PermissionsPreset]: preset };
+		}
+	}
+	return undefined;
 }
 
 /**
