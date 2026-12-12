@@ -2309,7 +2309,7 @@
     "@vscode/web-editors": "^0.0.2-150",
     "dompurify": "^3.5.0",
     "highlight.js": "^11.8.0",
-    "katex": "^0.16.47",
+    "katex": "^0.19.1",
     "markdown-it": "^14.3.3",
     "morphdom": "^2.7.7",
     "picomatch": "^2.3.2",
