@@ -152,9 +152,11 @@ export function getNestedStatusSummary(chats: readonly IChat[], reader: IReader 
 	return { total: chats.length, counts, ranked, unacknowledged, top: unacknowledged[0] };
 }
 
-export function getNestedStatusLabel(category: NestedStatusCategory, count: number): string {
+export function getNestedStatusLabel(category: NestedStatusCategory, count: number, unit: 'chat' | 'session' = 'chat'): string {
 	switch (category) {
-		case NestedStatusCategory.NeedsInput: return localize('nestedStatusNeedsInput', "{0} inputs needed", count);
+		case NestedStatusCategory.NeedsInput: return unit === 'session'
+			? localize('nestedStatusSessionsNeedInput', "{0} sessions need input", count)
+			: localize({ key: 'nestedStatusNeedsInput', comment: ['{0} is the number of chats with the status "Needs input". This is a compact status label, not a sentence.'] }, "{0} needs input", count);
 		case NestedStatusCategory.Failed: return localize('nestedStatusFailed', "{0} failed", count);
 		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusPullRequestAttention', "{0} PRs need attention", count);
 		case NestedStatusCategory.Unread: return localize('nestedStatusUnread', "{0} ready to review", count);
@@ -435,9 +437,7 @@ export function getComparisonGroupSummary(comparison: ISessionComparison, sessio
 	const working = statuses.filter(status => status === SessionStatus.InProgress).length;
 	const finished = statuses.filter(status => status === SessionStatus.Completed || status === SessionStatus.Error).length;
 	if (needsInput > 0) {
-		return needsInput === 1
-			? localize('comparisonGroup.oneAttemptNeedsInput', "Comparison · 1 attempt needs attention")
-			: localize('comparisonGroup.attemptsNeedInput', "Comparison · {0} attempts need attention", needsInput);
+		return localize('comparisonGroup.attemptsNeedInput', "Comparison · {0} attempts need input", needsInput);
 	}
 	if (working > 0) {
 		return working === 1
@@ -451,7 +451,7 @@ export function getComparisonGroupSummary(comparison: ISessionComparison, sessio
 		const session = sessions.find(session => isEqual(session.resource, judge.sessionResource));
 		const judgeStatus = judge.chatResource ? getSessionComparisonChat(judge, session, reader)?.status.read(reader) : session?.status.read(reader);
 		if (judgeStatus === SessionStatus.NeedsInput) {
-			return localize('comparisonGroup.judgeNeedsInput', "Comparison · Judge needs attention");
+			return localize('comparisonGroup.judgeNeedsInput', "Comparison · Judge needs input");
 		}
 		if (judgeStatus === SessionStatus.Untitled || judgeStatus === SessionStatus.InProgress) {
 			return localize('comparisonGroup.reviewing', "Comparison · Reviewing attempts");
