@@ -1117,7 +1117,9 @@ export class QuickInputController extends Disposable {
 				style.height = '';
 			} else {
 				style.top = `${this.viewState?.top !== undefined ? Math.round(this.dimension!.height * this.viewState.top) : this.titleBarOffset}px`;
-				style.left = `${Math.round((this.dimension!.width * (this.viewState?.left ?? 0.5 /* center */)) - (width / 2))}px`;
+				const containerWidth = this.dimension!.width;
+				const preferredLeft = Math.round(containerWidth * (this.viewState?.left ?? 0.5 /* center */) - width / 2);
+				style.left = `${Math.max(0, Math.min(preferredLeft, containerWidth - width))}px`;
 				style.right = '';
 				style.bottom = '';
 				style.height = '';
