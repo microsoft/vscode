@@ -9,7 +9,7 @@ import { IAgentNetworkFilterService } from '../../../../../platform/networkFilte
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { CountTokensCallback, IToolData, IToolImpl, IToolInvocation, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IBrowserViewWorkbenchService } from '../../common/browserView.js';
-import { getBrowserPagesContext } from './browserToolHelpers.js';
+import { getBrowserPagesContext, getChatResource } from './browserToolHelpers.js';
 
 export const ListBrowserPagesToolData: IToolData = {
 	id: 'list_browser_pages',
@@ -36,7 +36,7 @@ export class ListBrowserPagesTool implements IToolImpl {
 	) { }
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, _token: CancellationToken): Promise<IToolResult> {
-		const activeSessionId = invocation.context?.sessionResource.toString();
+		const activeSessionId = getChatResource(invocation)?.toString();
 		const value = getBrowserPagesContext(
 			this.editorService,
 			this.browserViewService,
@@ -44,7 +44,8 @@ export class ListBrowserPagesTool implements IToolImpl {
 			{
 				activeSessionId,
 				sandboxSessionId: invocation.context?.sandboxNetworkRestrictions?.sandboxEnabled ? activeSessionId : undefined,
-				canPromptUser: activeSessionId !== undefined && !invocation.context?.sandboxNetworkRestrictions?.sandboxEnabled,
+				// Only a call rendered in a chat can show the share prompt.
+				canPromptUser: !!invocation.context && !invocation.context.sandboxNetworkRestrictions?.sandboxEnabled,
 			},
 		);
 		return {

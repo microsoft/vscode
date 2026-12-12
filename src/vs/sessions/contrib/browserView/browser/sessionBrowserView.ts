@@ -6,6 +6,7 @@
 import { Disposable, DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
+import { getAgentHostSessionResource } from '../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
 import { IBrowserViewWorkbenchService } from '../../../../workbench/contrib/browserView/common/browserView.js';
 import { BrowserEditorInput } from '../../../../workbench/contrib/browserView/common/browserEditorInput.js';
@@ -164,5 +165,7 @@ export function resolveBrowserOwnerSession(sessionsManagementService: ISessionsM
 	} catch {
 		return undefined;
 	}
-	return { resource, session: sessionsManagementService.getSessionForChatResource(resource)?.session ?? sessionsManagementService.getSession(resource) };
+	const resolve = (chat: URI) => sessionsManagementService.getSessionForChatResource(chat)?.session ?? sessionsManagementService.getSession(chat);
+	// A subagent's chat is not one of its session's chats, but it belongs to that session.
+	return { resource, session: resolve(resource) ?? resolve(getAgentHostSessionResource(resource)) };
 }

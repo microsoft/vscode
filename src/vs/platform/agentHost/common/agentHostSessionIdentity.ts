@@ -15,8 +15,13 @@ export const CHAT_SUBAGENT_RESOURCE_QUERY_PARAM = 'subagentChatResource';
 
 /** Removes workbench chat selectors without rewriting the session's authority or other query fields. */
 export function getAgentHostSessionResource(resource: URI): URI {
+	return removeSubagentChatSelector(resource).with({ fragment: '' });
+}
+
+/** Removes the subagent chat selector query parameter, keeping the chat's fragment. */
+export function removeSubagentChatSelector(resource: URI): URI {
 	const query = resource.query.split('&').filter(part => !part.startsWith(`${CHAT_SUBAGENT_RESOURCE_QUERY_PARAM}=`)).join('&');
-	return resource.with({ query, fragment: '' });
+	return resource.with({ query });
 }
 
 /** Unmarked conforming hosts use AHP addressing; only a positively identified older native host needs legacy creation. */

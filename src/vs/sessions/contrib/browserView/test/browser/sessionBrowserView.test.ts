@@ -137,6 +137,22 @@ suite('SessionBrowserViewController', () => {
 		});
 	});
 
+	test('opens a background session\'s agent pages, including its subagents\', only once that session is active', () => {
+		const { second, mainSession, handler, input } = setup();
+		const page = input();
+		const owners = [
+			second.mainChat.get().resource,
+			second.mainChat.get().resource.with({ fragment: 'subagent/task' }),
+			second.mainChat.get().resource.with({ query: 'subagentChatResource=ahp-chat%3A%2F%2Fsubagent', fragment: 'subagent/task' }),
+		].map(resource => resource.toString());
+		const shouldOpen = () => owners.map(sessionId => handler.shouldOpenEditor(page, { type: 'agent', sessionId }, {}));
+		const inBackground = shouldOpen();
+		mainSession.set(second, undefined);
+		assert.deepStrictEqual({ inBackground, active: shouldOpen() }, {
+			inBackground: [false, false, false], active: [true, true, true],
+		});
+	});
+
 	test('filters contextual pages by the focused chat window unless a session is explicit', () => {
 		const { first, second, mainSession, focusedSession, filter, input } = setup();
 		const firstPage = input({ type: 'agent', sessionId: first.mainChat.get().resource.toString() });
