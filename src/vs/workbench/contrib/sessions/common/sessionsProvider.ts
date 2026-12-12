@@ -27,6 +27,11 @@ import { AutomationUnavailableReasonCode, IAutomationProviderConfiguration, IAut
 import { ChatModelSource, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionCreationReference, ISessionEnvironment, ISessionWorkspaceConfig, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, type SessionCanvasDefinitionSnapshot } from '../../../services/sessions/common/session.js';
 import type { ICanvasOpenOptions } from '../../../common/canvasReference.js';
 
+/** Identity captured before a confirmed permanent deletion. */
+export interface ISessionDeletion {
+	readonly sessionId: string;
+}
+
 /**
  * Event fired when sessions change within a provider.
  */
@@ -57,6 +62,8 @@ export interface ISessionChangeEvent {
 	readonly added: readonly ISession[];
 	readonly removed: readonly ISession[];
 	readonly changed: readonly ISession[];
+	/** Sessions whose permanent deletion was confirmed, whereas `removed` may only mean hidden. Wrappers that re-project events must forward it; the Mission Control task catalog does not yet. */
+	readonly deleted?: readonly ISessionDeletion[];
 }
 
 /** Creation context to inherit instead of an existing session's execution workspace and backend. */
