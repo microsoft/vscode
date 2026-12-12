@@ -246,6 +246,7 @@ jobs:
             compile-extension:json-language-features-client \
             compile-extension:json-language-features-server \
             compile-extension:markdown-language-features \
+            compile-extension:merge-conflict \
             compile-extension-media \
             compile-extension:microsoft-authentication \
             compile-extension:typescript-language-features \
