@@ -303,11 +303,13 @@ suite('Sessions - SessionsList', () => {
 				assert.deepStrictEqual([collapsed, state()], Array(2).fill({ visible: true, clickable: true, clearOfTitle: true }));
 			});
 
-			test(`indents session titles below the workspace and chats below their parent (compact: ${compact})`, () => {
+			function renderWorkspaceList(compact: boolean) {
 				const parent = buildTestSession({ id: 'parent', title: 'Parent', workspace: 'project', chats: [{ id: 'peer', title: 'Peer' }] });
 				const sibling = buildTestSession({ id: 'sibling', title: 'Sibling', workspace: 'project' });
 				const harness = createNestedStatusHarness([parent.session, sibling.session]);
-				(harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
+				const configuration = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+				configuration.setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
+				configuration.setUserConfiguration('workbench.tree.renderIndentGuides', 'always');
 				const container = harness.createContainer(400, 500);
 				for (const size of [2, 6, 8, 10, 12, 16, 36]) {
 					container.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
@@ -322,11 +324,36 @@ suite('Sessions - SessionsList', () => {
 				list.layout(500, 400);
 				const left = (label: string) => [...container.querySelectorAll('.session-section-label, .session-title, .session-chat-title')]
 					.find(element => element.textContent === label)!.getBoundingClientRect().left;
+				return { container, configuration, left };
+			}
+
+			test(`indents session titles below the workspace and chats below their parent (compact: ${compact})`, () => {
+				const { left } = renderWorkspaceList(compact);
 				assert.deepStrictEqual({
 					belowWorkspace: left('Sibling') > left('project'),
 					siblingsAligned: left('Sibling') === left('Parent'),
 					chatStepPastParent: left('Peer') - left('Parent'),
 				}, { belowWorkspace: true, siblingsAligned: true, chatStepPastParent: 12 });
+			});
+
+			test(`grows each step with workbench.tree.indent, as tree levels do, without padding the tree (compact: ${compact})`, () => {
+				const { container, configuration, left } = renderWorkspaceList(compact);
+				const layout = () => ({
+					sessionStep: left('Parent') - left('project'),
+					chatStep: left('Peer') - left('Parent'),
+					treePadding: [...container.querySelectorAll<HTMLElement>('.monaco-tl-twistie')].map(twistie => parseFloat(twistie.style.paddingLeft || '0')).filter(padding => padding !== 0),
+					// Rows whose indent box reveals more guides than their hierarchy draws show stray lines.
+					rowsWithStrayGuides: [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].filter(row => {
+						const indent = row.querySelector<HTMLElement>('.monaco-tl-indent')!;
+						const right = indent.getBoundingClientRect().right;
+						const shown = [...indent.querySelectorAll<HTMLElement>('.indent-guide')].filter(guide => guide.getBoundingClientRect().left < right).length;
+						return shown > Number(row.style.getPropertyValue('--session-indent-guides-indented') || 0);
+					}).map(row => row.getAttribute('aria-label')),
+				});
+				const before = layout();
+				configuration.setUserConfiguration('workbench.tree.indent', 20);
+				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === 'workbench.tree.indent' }));
+				assert.deepStrictEqual([before.rowsWithStrayGuides, layout()], [[], { sessionStep: before.sessionStep + 12, chatStep: before.chatStep + 12, treePadding: [], rowsWithStrayGuides: [] }]);
 			});
 		}
 
@@ -9297,7 +9324,7 @@ suite('Sessions - SessionsList', () => {
 					const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
 					configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, true);
 					configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, true);
-					configuration.setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, indentItems);
+					configuration.setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
 					configuration.setUserConfiguration('workbench.tree.renderIndentGuides', 'always');
 					instantiationService.stub(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
 						override readonly decisions = constObservable(new Map());

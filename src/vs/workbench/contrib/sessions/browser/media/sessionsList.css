@@ -1165,7 +1165,7 @@
 	}
 
 	&::after {
-		width: calc(var(--vscode-spacing-size120) + var(--vscode-spacing-size100));
+		width: calc(var(--vscode-spacing-size120) + var(--vscode-spacing-size100) + var(--session-tree-indent-delta, 0px));
 	}
 }
 
@@ -1582,7 +1582,7 @@
 	position: relative;
 	overflow: visible;
 	min-width: 0;
-	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120) var(--vscode-spacing-size80) var(--vscode-spacing-size360);
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120) var(--vscode-spacing-size80) calc(var(--vscode-spacing-size360) + var(--session-tree-indent-delta, 0px));
 	color: var(--vscode-foreground);
 	font-size: var(--vscode-fontSize-body1);
 	font-weight: var(--vscode-fontWeight-regular);
@@ -1604,7 +1604,7 @@
 		top: 0;
 		height: var(--vscode-spacing-size160);
 		left: var(--vscode-spacing-size200);
-		width: var(--vscode-spacing-size120);
+		width: calc(var(--vscode-spacing-size120) + var(--session-tree-indent-delta, 0px));
 		border-left: var(--vscode-strokeThickness) solid var(--vscode-tree-inactiveIndentGuidesStroke);
 		border-bottom: var(--vscode-strokeThickness) solid var(--vscode-tree-inactiveIndentGuidesStroke);
 		border-bottom-left-radius: var(--vscode-cornerRadius-small);
@@ -1781,7 +1781,7 @@
 }
 
 .sessions-list-control.compact .session-chat-item {
-	padding: var(--vscode-spacing-size60) var(--vscode-spacing-size120) var(--vscode-spacing-size60) var(--vscode-spacing-size360);
+	padding: var(--vscode-spacing-size60) var(--vscode-spacing-size120) var(--vscode-spacing-size60) calc(var(--vscode-spacing-size360) + var(--session-tree-indent-delta, 0px));
 
 	&.standalone {
 		padding-left: var(--vscode-spacing-size120);
@@ -2115,15 +2115,18 @@
  * parent's label does; the group's sessions and rows line up with its header.
  */
 :is(.sessions-list-control, .agent-sessions-navigation-container) {
-	--session-group-indent: calc(var(--vscode-codiconFontSize, 16px) + var(--vscode-spacing-size60));
+	--session-group-indent: calc(var(--vscode-codiconFontSize, 16px) + var(--vscode-spacing-size60) + var(--session-tree-indent-delta, 0px));
 
 	/*
 	 * `sessions.list.indentItems` steps every row within a section in by one
 	 * level, and nested custom groups by the same level, so the list reads as a
 	 * hierarchy below its section headers.
+	 *
+	 * `--session-tree-indent-delta` follows `workbench.tree.indent`, so every
+	 * step grows or shrinks by as much as a tree level does.
 	 */
 	&.indent-items {
-		--session-group-indent: calc(var(--vscode-spacing-size160) + var(--vscode-spacing-size20));
+		--session-group-indent: calc(var(--vscode-spacing-size160) + var(--vscode-spacing-size20) + var(--session-tree-indent-delta, 0px));
 	}
 }
 
@@ -2174,7 +2177,12 @@
 .sessions-list-control .monaco-list-row > .monaco-tl-row > .monaco-tl-indent {
 	display: flex;
 	left: calc(var(--vscode-spacing-size100) + var(--vscode-codiconFontSize, 16px) / 2);
-	width: calc(var(--session-indent-guides, 0) * var(--session-group-indent, 0px));
+	/*
+	 * Overrides the tree's inline width, which `workbench.tree.indent` changes leave
+	 * stale because the list resets the tree's indent to 0. A wider box would reveal
+	 * guides of levels the row doesn't step in by.
+	 */
+	width: calc(var(--session-indent-guides, 0) * var(--session-group-indent, 0px)) !important;
 	overflow: hidden;
 
 	> .indent-guide {
@@ -2185,7 +2193,7 @@
 }
 
 .sessions-list-control.indent-items .monaco-list-row > .monaco-tl-row > .monaco-tl-indent {
-	width: calc(var(--session-indent-guides-indented, 0) * var(--session-group-indent, 0px));
+	width: calc(var(--session-indent-guides-indented, 0) * var(--session-group-indent, 0px)) !important;
 }
 
 /* Only the active header's guide uses its color; inactive and session hierarchy guides stay neutral. */
@@ -2439,7 +2447,7 @@
 
 	.session-chat-item {
 		--session-chat-base-height: 44px;
-		padding: 0 var(--vscode-spacing-size120) 0 var(--vscode-spacing-size360);
+		padding: 0 var(--vscode-spacing-size120) 0 calc(var(--vscode-spacing-size360) + var(--session-tree-indent-delta, 0px));
 		font-size: var(--vscode-fontSize-body1);
 
 		&.session-comparison-chat::before,
