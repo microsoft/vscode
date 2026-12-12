@@ -6,12 +6,14 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { DeferredPromise, raceCancellationError, timeout } from '../../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { IDefaultAccount, IEntitlementsData } from '../../../../../../base/common/defaultAccount.js';
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
+import { Schemas } from '../../../../../../base/common/network.js';
+import { autorun, constObservable, derived } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -40,6 +42,9 @@ import { MenuId } from '../../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { FileChangesEvent, FileChangeType, FileOperationError, FileOperationResult, IFileContent, IFileService, IFileStatWithMetadata } from '../../../../../../platform/files/common/files.js';
+import { createInMemoryFileService } from '../../../../../../platform/files/test/common/inMemoryFileService.js';
+import { ILocalGitRemote, ILocalGitService, NullLocalGitService } from '../../../../../../platform/git/common/localGitService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService, NotificationMessage } from '../../../../../../platform/notification/common/notification.js';
@@ -57,7 +62,6 @@ import { IWorkbenchEnvironmentService } from '../../../../../services/environmen
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IViewsService } from '../../../../../services/views/common/viewsService.js';
 import { IPowerService } from '../../../../../services/power/common/powerService.js';
-import { GitRemote, GitRepositoryState, IGitRepository, IGitService } from '../../../../git/common/gitService.js';
 import { ISCMProvider, ISCMRepository, ISCMService } from '../../../../scm/common/scm.js';
 import { IAgentHostImportConversationStore } from '../../../browser/agentSessions/agentHost/agentHostImportConversationStore.js';
 import { IAgentHostNewSessionFolderService } from '../../../browser/agentSessions/agentHost/agentHostNewSessionFolderService.js';
@@ -118,22 +122,21 @@ const otherDiscovered: ICloudSandboxDiscoveredSession = {
 	repoName: 'other/project',
 };
 
-function repository(remotes: readonly (string | Pick<GitRemote, 'name' | 'fetchUrl'>)[], rootUri = workspaceFolder): IGitRepository {
-	return new class extends mock<IGitRepository>() {
-		override readonly rootUri = rootUri;
-		override readonly state = observableValue<GitRepositoryState>(this, {
-			remotes: remotes.map((remote, index) => typeof remote === 'string'
-				? { name: `remote-${index}`, fetchUrl: remote, isReadOnly: false }
-				: { ...remote, isReadOnly: false }),
-			mergeChanges: [], indexChanges: [], workingTreeChanges: [], untrackedChanges: [],
-		});
-		override updateState(state: GitRepositoryState): void {
-			this.state.set(state, undefined);
-		}
-	}();
+interface ITestRepository {
+	readonly rootUri: URI;
+	remotes: readonly ILocalGitRemote[];
 }
 
-function scmRepository(repository: IGitRepository): ISCMRepository {
+function repository(remotes: readonly (string | ILocalGitRemote)[], rootUri = workspaceFolder): ITestRepository {
+	return {
+		rootUri,
+		remotes: remotes.map((remote, index) => typeof remote === 'string'
+			? { name: `remote-${index}`, fetchUrl: remote }
+			: remote),
+	};
+}
+
+function scmRepository(repository: ITestRepository): ISCMRepository {
 	return upcastPartial<ISCMRepository>({ provider: upcastPartial<ISCMProvider>({ providerId: 'git', rootUri: repository.rootUri }) });
 }
 
@@ -231,9 +234,11 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 	readonly resolveSession?: (taskId: string) => Promise<ICloudSandboxDiscoveredSession>;
 	readonly storageService?: IStorageService;
 	readonly workspaceFolders?: readonly URI[];
-	readonly repositories?: readonly IGitRepository[];
-	readonly scmRepositories?: readonly IGitRepository[];
-	readonly openRepository?: (root: URI, token?: CancellationToken) => Promise<IGitRepository | undefined>;
+	readonly repositories?: readonly ITestRepository[];
+	readonly scmRepositories?: readonly ITestRepository[];
+	readonly localGitService?: ILocalGitService;
+	readonly fileService?: IFileService;
+	readonly resolveRepository?: (root: URI, operationId: string) => Promise<ITestRepository | undefined>;
 	readonly connect?: (options: ICloudSandboxConnectOptions, token: CancellationToken) => Promise<void>;
 	readonly getSessionHistory?: (token: CancellationToken) => Promise<IReplayedTaskHistory>;
 	readonly deleteTask?: (taskId: string, token: CancellationToken) => Promise<void>;
@@ -334,7 +339,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 			workingDirectories: [URI.file('/remote/project')],
 		}] as IAgentSessionMetadata[],
 	};
-	const scmRepositories = new Map<IGitRepository, ISCMRepository>((options?.scmRepositories ?? state.repositories).map(repository => [repository, scmRepository(repository)]));
+	const scmRepositories = new Map<ITestRepository, ISCMRepository>((options?.scmRepositories ?? state.repositories).map(repository => [repository, scmRepository(repository)]));
 	const rootState: RootState = { agents: [{ provider: CLOUD_SANDBOX_AGENT_PROVIDER, displayName: 'Copilot', description: '', models: [...options?.hostModels ?? []] }] };
 	const connection = new class extends mock<IAgentConnection>() {
 		override readonly clientId = 'editor-client';
@@ -645,10 +650,70 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 			return testIWorkspace({ id: 'editor-workspace', folders: state.workspaceFolders });
 		}
 	}());
-	instantiationService.stub(IGitService, new class extends mock<IGitService>() {
-		override get repositories() { return options?.openRepository ? [] : state.repositories; }
-		override async openRepository(root: URI, token?: CancellationToken) {
-			return options?.openRepository ? options.openRepository(root, token) : state.repositories.find(repository => extUriBiasedIgnorePathCase.isEqual(repository.rootUri, root));
+	const resolvedRepositories = new Map<string, ITestRepository>();
+	const cancelledGitOperations = new Set<string>();
+	instantiationService.stub(ILocalGitService, options?.localGitService ?? new class extends mock<ILocalGitService>() {
+		override async getRepositoryRoot(operationId: string, dirPath: string): Promise<string | undefined> {
+			const dirUri = URI.file(dirPath);
+			const repo = options?.resolveRepository
+				? await options.resolveRepository(dirUri, operationId)
+				: state.repositories.find(candidate => extUriBiasedIgnorePathCase.isEqualOrParent(dirUri, candidate.rootUri));
+			if (repo) {
+				resolvedRepositories.set(extUriBiasedIgnorePathCase.getComparisonKey(repo.rootUri), repo);
+				return repo.rootUri.fsPath;
+			}
+			return undefined;
+		}
+		override async getFetchRemotes(_operationId: string, repoPath: string): Promise<readonly ILocalGitRemote[]> {
+			const rootUri = URI.file(repoPath);
+			const repo = state.repositories.find(candidate => extUriBiasedIgnorePathCase.isEqual(candidate.rootUri, rootUri))
+				?? resolvedRepositories.get(extUriBiasedIgnorePathCase.getComparisonKey(rootUri));
+			return repo ? [...repo.remotes] : [];
+		}
+		override async cancel(operationId: string): Promise<void> {
+			cancelledGitOperations.add(operationId);
+		}
+	}());
+	const fileWatchers = new Map<string, Set<Emitter<FileChangesEvent>>>();
+	instantiationService.stub(IFileService, options?.fileService ?? new class extends mock<IFileService>() {
+		override hasProvider(resource: URI): boolean {
+			return resource.scheme === Schemas.file;
+		}
+		override async stat(resource: URI): Promise<IFileStatWithMetadata> {
+			const allRepos = [...state.repositories, ...resolvedRepositories.values()];
+			if (allRepos.some(repo => extUriBiasedIgnorePathCase.isEqual(URI.joinPath(repo.rootUri, '.git'), resource))) {
+				return upcastPartial<IFileStatWithMetadata>({ isDirectory: true, resource });
+			}
+			throw new FileOperationError('File not found', FileOperationResult.FILE_NOT_FOUND);
+		}
+		override async readFile(resource: URI): Promise<IFileContent> {
+			const allRepos = [...state.repositories, ...resolvedRepositories.values()];
+			const repo = allRepos.find(candidate => extUriBiasedIgnorePathCase.isEqual(URI.joinPath(candidate.rootUri, '.git', 'config'), resource));
+			if (repo) {
+				const content = repo.remotes.map(remote => `[remote "${remote.name}"]\n\turl = ${remote.fetchUrl}\n`).join('');
+				return upcastPartial<IFileContent>({ resource, value: VSBuffer.fromString(content) });
+			}
+			throw new FileOperationError('File not found', FileOperationResult.FILE_NOT_FOUND);
+		}
+		override createWatcher(resource: URI) {
+			const key = extUriBiasedIgnorePathCase.getComparisonKey(resource);
+			const emitter = new Emitter<FileChangesEvent>();
+			let set = fileWatchers.get(key);
+			if (!set) {
+				set = new Set();
+				fileWatchers.set(key, set);
+			}
+			set.add(emitter);
+			return {
+				onDidChange: emitter.event,
+				dispose: () => {
+					set.delete(emitter);
+					if (set.size === 0) {
+						fileWatchers.delete(key);
+					}
+					emitter.dispose();
+				},
+			};
 		}
 	}());
 	instantiationService.stub(ISCMService, new class extends mock<ISCMService>() {
@@ -686,7 +751,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		contribution.pickRepository = options.pickRepository;
 	}
 	return {
-		instantiationService, contribution, controllers, contributions, contentProviders, optionGroups, sessionOptions, catalogLoads, languageModelVendors, customizations, progressMessages, progressCommands, agents, aliases, sends, completed, chatSessionsService, state, calls, policies, notifications, errorNotifications, resolvers, sentimentChanged, accountChanged, authenticationPending, initialRefreshes, connectionsChanged, focusChanged, discoveryModes, discoveryTriggers, discoveryRequests, networkCalls, viewVisibilityChanged, workspaceTrust, preparation, allocations, reservationRequests,
+		instantiationService, contribution, controllers, contributions, contentProviders, optionGroups, sessionOptions, catalogLoads, languageModelVendors, customizations, progressMessages, progressCommands, agents, aliases, sends, completed, chatSessionsService, state, calls, policies, notifications, errorNotifications, resolvers, sentimentChanged, accountChanged, authenticationPending, initialRefreshes, connectionsChanged, focusChanged, discoveryModes, discoveryTriggers, discoveryRequests, networkCalls, viewVisibilityChanged, workspaceTrust, preparation, allocations, reservationRequests, cancelledGitOperations,
 		setChatVisible: async (visible: boolean) => {
 			state.chatVisible = visible;
 			viewVisibilityChanged.fire({ id: ChatViewId, visible });
@@ -814,7 +879,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 			state.workspaceFolders = folders.map(toWorkspaceFolder);
 			workspaceFoldersChanged.fire({ added: state.workspaceFolders, removed, changed: [] });
 		},
-		addRepository: (repository: IGitRepository) => {
+		addRepository: (repository: ITestRepository) => {
 			if (!state.repositories.includes(repository)) {
 				state.repositories.push(repository);
 			}
@@ -822,12 +887,27 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 			scmRepositories.set(repository, scm);
 			repositoryAdded.fire(scm);
 		},
-		removeRepository: (repository: IGitRepository) => {
+		removeRepository: (repository: ITestRepository) => {
 			state.repositories = state.repositories.filter(candidate => candidate !== repository);
+			resolvedRepositories.delete(extUriBiasedIgnorePathCase.getComparisonKey(repository.rootUri));
 			const scm = scmRepositories.get(repository);
 			scmRepositories.delete(repository);
 			if (scm) {
 				repositoryRemoved.fire(scm);
+			}
+		},
+		fireFileChange: (watchedUri: URI, changedUri: URI = watchedUri, type: FileChangeType = FileChangeType.UPDATED) => {
+			const event = new FileChangesEvent([{ resource: changedUri, type }], false);
+			for (const emitter of fileWatchers.get(extUriBiasedIgnorePathCase.getComparisonKey(watchedUri)) ?? []) {
+				emitter.fire(event);
+			}
+		},
+		updateRepositoryRemotes: (repo: ITestRepository, remotes: readonly ILocalGitRemote[]) => {
+			repo.remotes = [...remotes];
+			const configUri = URI.joinPath(repo.rootUri, '.git', 'config');
+			const event = new FileChangesEvent([{ resource: configUri, type: FileChangeType.UPDATED }], false);
+			for (const emitter of fileWatchers.get(extUriBiasedIgnorePathCase.getComparisonKey(configUri)) ?? []) {
+				emitter.fire(event);
 			}
 		},
 		setEnabled: async (key: string, enabled: boolean) => {
@@ -2582,11 +2662,11 @@ suite('Editor cloud sandbox discovery', () => {
 	}
 
 	test('editor waits for repository resolution before reserving the tracked origin', async () => {
-		const resolving = new DeferredPromise<IGitRepository | undefined>();
+		const resolving = new DeferredPromise<ITestRepository | undefined>();
 		const h = createHarness(store, {
 			repositories: [],
 			listSessions: async () => ({ kind: 'complete', sessions: [] }),
-			openRepository: () => resolving.p,
+			resolveRepository: () => resolving.p,
 		});
 		await h.workspaceTrust.setWorkspaceTrust(true);
 		await h.refresh();
@@ -2624,10 +2704,8 @@ suite('Editor cloud sandbox discovery', () => {
 					h.chatSessionsService.setSessionOption(URI.from({ scheme: CLOUD_SANDBOX_SESSION_TYPE, path: '/untitled-draft' }), CLOUD_SANDBOX_REPOSITORY_OPTION_GROUP, 'other/project');
 					break;
 				case 'tracked remote':
-					h.state.repositories[0].updateState({
-						...h.state.repositories[0].state.get(),
-						remotes: [{ name: 'origin', fetchUrl: 'https://github.com/other/project.git', isReadOnly: false }],
-					});
+					h.updateRepositoryRemotes(h.state.repositories[0], [{ name: 'origin', fetchUrl: 'https://github.com/other/project.git' }]);
+					await timeout(0);
 					break;
 				case 'workspace removed':
 					h.setWorkspaceFolders([]);
@@ -3159,7 +3237,7 @@ suite('Editor cloud sandbox discovery', () => {
 			const h = createHarness(store, {
 				workspaceFolders: [folder],
 				scmRepositories: [],
-				openRepository: async root => {
+				resolveRepository: async root => {
 					opened.push(root.toString());
 					return repository(['https://github.com/example/project.git']);
 				},
@@ -3177,7 +3255,7 @@ suite('Editor cloud sandbox discovery', () => {
 	test('rejects a repository outside the workspace returned by Git', async () => {
 		const h = createHarness(store, {
 			scmRepositories: [],
-			openRepository: async () => repository(['https://github.com/example/project.git'], URI.file('/unrelated')),
+			resolveRepository: async () => repository(['https://github.com/example/project.git'], URI.file('/unrelated')),
 		});
 		await h.refresh();
 		assert.deepStrictEqual({ items: h.items(), warnings: h.calls.repositoryErrors }, {
@@ -3192,7 +3270,7 @@ suite('Editor cloud sandbox discovery', () => {
 		let lookups = 0;
 		const h = createHarness(store, {
 			repositories: [],
-			openRepository: async () => {
+			resolveRepository: async () => {
 				lookups++;
 				return resolved ? available : undefined;
 			},
@@ -3205,6 +3283,33 @@ suite('Editor cloud sandbox discovery', () => {
 		await added;
 		assert.deepStrictEqual({ before, after: h.items().map(item => item.resource.path), lookups, scans: h.calls.discovered }, {
 			before: [], after: ['/original-task'], lookups: 2, scans: 1,
+		});
+	});
+
+	test('resolves remote workspace folder remotes from .git/config when local git is unavailable', async () => {
+		const remoteFolder = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/remote/project' });
+		const fileService = createInMemoryFileService(store, 'vscode-remote');
+		await fileService.createFolder(URI.joinPath(remoteFolder, '.git'));
+		await fileService.createFolder(URI.joinPath(remoteFolder, 'src'));
+		await fileService.writeFile(URI.joinPath(remoteFolder, '.git', 'config'), VSBuffer.fromString('[remote "origin"]\n\turl = https://github.com/example/project.git\n'));
+		const h = createHarness(store, {
+			workspaceFolders: [URI.joinPath(remoteFolder, 'src')],
+			repositories: [],
+			scmRepositories: [],
+			localGitService: new NullLocalGitService(),
+			fileService,
+		});
+		const added = Event.toPromise(Event.filter(h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!.onDidChangeChatSessionItems, delta => !!delta.addedOrUpdated?.length));
+		await h.refresh();
+		await added;
+		assert.deepStrictEqual({
+			items: h.items().map(item => item.resource.path),
+			repositoryOptions: h.repositoryOptions(),
+			errors: h.calls.repositoryErrors,
+		}, {
+			items: ['/original-task'],
+			repositoryOptions: [],
+			errors: [],
 		});
 	});
 
@@ -3236,16 +3341,21 @@ suite('Editor cloud sandbox discovery', () => {
 	test('repository discovery, remote changes, and removal update the scoped list', async () => {
 		const h = createHarness(store, { repositories: [] });
 		await h.refresh();
+		const controller = h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!;
 		const before = h.items().map(item => item.resource.path);
 		const localRepository = repository(['https://github.com/example/project.git']);
-		const addedEvent = Event.toPromise(Event.filter(h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!.onDidChangeChatSessionItems, delta => !!delta.addedOrUpdated?.length));
+		const addedEvent = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.addedOrUpdated?.length));
 		h.addRepository(localRepository);
 		await addedEvent;
 		const added = h.items().map(item => item.resource.path);
-		const originalState = localRepository.state.get();
-		localRepository.updateState({ ...originalState, remotes: [{ name: 'origin', fetchUrl: 'https://github.com/other/project.git', isReadOnly: false }] });
+		const originalRemotes = [...localRepository.remotes];
+		const removedEvent = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.removed?.length));
+		h.updateRepositoryRemotes(localRepository, [{ name: 'origin', fetchUrl: 'https://github.com/other/project.git' }]);
+		await removedEvent;
 		const changed = h.items().map(item => item.resource.path);
-		localRepository.updateState(originalState);
+		const restoredEvent = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.addedOrUpdated?.length));
+		h.updateRepositoryRemotes(localRepository, originalRemotes);
+		await restoredEvent;
 		const restored = h.items().map(item => item.resource.path);
 		h.removeRepository(localRepository);
 		assert.deepStrictEqual({ before, added, changed, restored, removed: h.items(), scans: h.calls.discovered, connected: h.calls.connected }, {
@@ -3253,17 +3363,31 @@ suite('Editor cloud sandbox discovery', () => {
 		});
 	});
 
-	test('ignores Git status changes that do not change repository scope', async () => {
-		const h = createHarness(store);
+	test('ignores unrelated file and config changes that do not change repository scope', async () => {
+		let lookups = 0;
+		const localRepository = repository(['https://github.com/example/project.git']);
+		const h = createHarness(store, {
+			repositories: [localRepository],
+			resolveRepository: async () => {
+				lookups++;
+				return localRepository;
+			},
+		});
 		await h.refresh();
+		const lookupsAfterInitial = lookups;
 		const deltas: IChatSessionItemsDelta[] = [];
 		store.add(h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!.onDidChangeChatSessionItems(delta => deltas.push(delta)));
-		const localRepository = h.state.repositories[0];
-		localRepository.updateState({
-			...localRepository.state.get(),
-			indexChanges: [{ uri: URI.joinPath(workspaceFolder, 'file.ts'), originalUri: undefined, modifiedUri: undefined }],
+		const configUri = URI.joinPath(workspaceFolder, '.git', 'config');
+		h.fireFileChange(configUri, URI.joinPath(workspaceFolder, '.git', 'index'));
+		await timeout(0);
+		const lookupsAfterUnrelated = lookups;
+		h.fireFileChange(configUri);
+		await timeout(0);
+		assert.deepStrictEqual({ deltas, lookupsAfterUnrelated, lookupsAfterConfigChange: lookups }, {
+			deltas: [],
+			lookupsAfterUnrelated: lookupsAfterInitial,
+			lookupsAfterConfigChange: lookupsAfterInitial + 1,
 		});
-		assert.deepStrictEqual(deltas, []);
 	});
 
 	test('refreshes discovery repository scope without accepting older metadata', async () => {
@@ -3285,19 +3409,19 @@ suite('Editor cloud sandbox discovery', () => {
 
 	test('cancels queued per-folder repository lookups once SCM registers the repository containing them', async () => {
 		const folders = [workspaceFolder, URI.joinPath(workspaceFolder, 'src'), URI.joinPath(workspaceFolder, 'test')];
-		const lookups: { readonly root: string; readonly token: CancellationToken | undefined }[] = [];
+		const lookups: { readonly root: string; readonly operationId: string }[] = [];
 		const h = createHarness(store, {
 			workspaceFolders: folders,
 			repositories: [],
 			scmRepositories: [],
-			openRepository: (root, token) => {
-				lookups.push({ root: root.path, token });
-				return new DeferredPromise<IGitRepository | undefined>().p;
+			resolveRepository: (root, operationId) => {
+				lookups.push({ root: root.path, operationId });
+				return new DeferredPromise<ITestRepository | undefined>().p;
 			},
 		});
 		await h.refresh();
 		h.addRepository(repository(['https://github.com/example/project.git']));
-		assert.deepStrictEqual(lookups.map(({ root, token }) => ({ root, cancelled: token?.isCancellationRequested })), [
+		assert.deepStrictEqual(lookups.map(({ root, operationId }) => ({ root, cancelled: h.cancelledGitOperations.has(operationId) })), [
 			{ root: '/local/project', cancelled: true },
 			{ root: '/local/project/src', cancelled: true },
 			{ root: '/local/project/test', cancelled: true },
@@ -3306,8 +3430,8 @@ suite('Editor cloud sandbox discovery', () => {
 	});
 
 	test('a repository lookup completing after a workspace change does not restore unrelated rows', async () => {
-		const pending = new DeferredPromise<IGitRepository | undefined>();
-		const h = createHarness(store, { openRepository: () => pending.p });
+		const pending = new DeferredPromise<ITestRepository | undefined>();
+		const h = createHarness(store, { resolveRepository: () => pending.p });
 		await h.refresh();
 		h.setWorkspaceFolders([URI.file('/local/unrelated')]);
 		await pending.complete(repository(['https://github.com/example/project.git']));
@@ -3316,7 +3440,7 @@ suite('Editor cloud sandbox discovery', () => {
 	});
 
 	test('repository lookup failures are logged and do not expose all projects', async () => {
-		const h = createHarness(store, { openRepository: async () => { throw new Error('Git unavailable'); } });
+		const h = createHarness(store, { resolveRepository: async () => { throw new Error('Git unavailable'); } });
 		await h.refresh();
 		assert.deepStrictEqual({ items: h.items(), errors: h.calls.repositoryErrors }, {
 			items: [], errors: ['[CloudSandbox] Failed to resolve workspace repository'],
