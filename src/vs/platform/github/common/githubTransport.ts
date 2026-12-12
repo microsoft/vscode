@@ -51,8 +51,12 @@ export interface IGitHubTransport {
 	invalidateAccount(account: AccountHandle, reason?: unknown): void;
 }
 
+/**
+ * Whether GitHub refused a credential that an organization's SAML single sign-on has not authorized.
+ * GitHub words this in two ways, and Git output can carry either.
+ */
 export function isSamlEnforcementError(message: string): boolean {
-	return message.toLowerCase().includes('saml enforcement');
+	return /saml enforcement|enabled or enforced saml sso/i.test(message);
 }
 
 export interface GitHubRestRequest extends GitHubRequestOptions {

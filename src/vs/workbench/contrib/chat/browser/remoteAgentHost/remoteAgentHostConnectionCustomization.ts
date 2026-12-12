@@ -15,7 +15,7 @@ import { IAgentHostAuthenticateRequest } from '../agentSessions/agentHost/agentH
 import { IChatSessionContentProvider } from '../../common/chatSessionsService.js';
 
 export async function authenticateWithConnectionCustomization(
-	connection: IAgentConnection,
+	connection: Pick<IAgentConnection, 'authenticate'>,
 	request: IAgentHostAuthenticateRequest,
 	customization: IRemoteAgentHostConnectionCustomization | undefined,
 	isCurrent: () => boolean,

@@ -39,6 +39,7 @@ import { detectLibcSync } from '../../../../base/node/libc.js';
 import { localize } from '../../../../nls.js';
 import { IParsedAgent, IParsedPlugin, IParsedRule, parsePlugin, PluginFormat, type IMcpServerDefinition } from '../../../agentPlugins/common/pluginParsers.js';
 import { IFileService } from '../../../files/common/files.js';
+import { isSamlEnforcementError } from '../../../github/common/githubTransport.js';
 import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
 import { ILogService, LogLevel } from '../../../log/common/log.js';
 import type { IMcpServerConfiguration } from '../../../mcp/common/mcpPlatformTypes.js';
@@ -4227,15 +4228,35 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	async addPluginMarketplace(session: URI | undefined, source: string, chat?: URI): Promise<IAgentPluginMarketplace> {
 		const liveSession = this._findPluginOperationSession(session, chat);
-		const result = liveSession
-			? await liveSession.addPluginMarketplace(source)
-			: await this._retryAfterClosedConnection('addPluginMarketplace', client => this._pluginMutations.run('add marketplace', () => client.rpc.plugins.marketplaces.add({ source })));
+		let result: { readonly name: string };
+		try {
+			result = liveSession
+				? await liveSession.addPluginMarketplace(source)
+				: await this._retryAfterClosedConnection('addPluginMarketplace', client => this._pluginMutations.run('add marketplace', () => client.rpc.plugins.marketplaces.add({ source })));
+		} catch (error) {
+			throw this._toMarketplaceSignInRequired(error);
+		}
 		const marketplaces = await this.listPluginMarketplaces(session, chat);
 		const marketplace = marketplaces.find(marketplace => marketplace.name === result.name);
 		if (!marketplace) {
 			throw new Error(`Added plugin marketplace '${result.name}' was not present in the refreshed marketplace inventory.`);
 		}
 		return marketplace;
+	}
+
+	/**
+	 * Lets a client offer a new GitHub sign-in when an organization's single sign-on refused the one in use.
+	 * A Microsoft account's GitHub credential is the runtime's own, which signing in to GitHub does not replace.
+	 */
+	private _toMarketplaceSignInRequired(error: unknown): unknown {
+		if (!isSamlEnforcementError(getErrorMessage(error)) || isMicrosoftCopilotAccountContext(this._accountService.state.get())) {
+			return error;
+		}
+		return new ProtocolError(
+			AhpErrorCodes.AuthRequired,
+			localize('copilot.addPluginMarketplace.singleSignOnRequired', "GitHub refused access because your GitHub sign-in isn't authorized for the organization's single sign-on."),
+			{ resources: [this._gitHubEndpointService.getCopilotResource()] },
+		);
 	}
 
 	async browsePluginMarketplace(session: URI | undefined, name: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceItem[]> {

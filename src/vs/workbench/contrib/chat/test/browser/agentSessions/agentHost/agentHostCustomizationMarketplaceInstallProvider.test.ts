@@ -10,20 +10,32 @@ import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
-import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationConfigurationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentPluginInstallation, IAgentPluginInstallRequest } from '../../../../../../../platform/agentHost/common/agent.js';
+import { AuthenticateParams, IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationConfigurationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentPluginInstallation, IAgentPluginInstallRequest } from '../../../../../../../platform/agentHost/common/agent.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostService, type IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { createAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
+import { AhpErrorCodes, ProtocolError } from '../../../../../../../platform/agentHost/common/state/sessionProtocol.js';
+import { ICommandService } from '../../../../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { CustomizationMarketplaceRecoveryGroup } from '../../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { CustomizationMarketplaceSources } from '../../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
-import { IDialogService } from '../../../../../../../platform/dialogs/common/dialogs.js';
+import { IDefaultAccountService } from '../../../../../../../platform/defaultAccount/common/defaultAccount.js';
+import { IConfirmation, IDialogService } from '../../../../../../../platform/dialogs/common/dialogs.js';
+import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
+import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { IMcpGalleryManifest, IMcpGalleryManifestService } from '../../../../../../../platform/mcp/common/mcpGalleryManifest.js';
 import { IGalleryMcpServer, IMcpGalleryService, McpGalleryResolveStatus } from '../../../../../../../platform/mcp/common/mcpManagement.js';
 import { type IMcpServerConfiguration, McpServerType } from '../../../../../../../platform/mcp/common/mcpPlatformTypes.js';
+import { ITelemetryService } from '../../../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { AuthenticationSession, IAuthenticationService } from '../../../../../../services/authentication/common/authentication.js';
+import { CHAT_SETUP_ACTION_ID } from '../../../../browser/actions/chatActions.js';
 import { AgentHostCustomizationMarketplaceInstallProvider, type IAgentHostCustomizationMarketplaceTarget } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
 import { IAgentHostCustomizationService } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { ICustomizationInstallationConfigurationService } from '../../../../browser/agentSessions/agentHost/customizationInstallationConfigurationService.js';
+import { IRemoteAgentHostConnectionCustomizationService } from '../../../../browser/remoteAgentHost/remoteAgentHostConnectionCustomization.js';
 import { getCopilotCliPluginSourceId } from '../../../../common/plugins/copilotCliPluginInstallation.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../../platform/workspace/common/workspaceTrust.js';
 
@@ -37,6 +49,8 @@ interface ITestProviderOptions {
 	readonly resolveRegistryServers?: IMcpGalleryService['resolveMcpServersFromGallery'];
 	/** Fires when the MCP registry is replaced by another. */
 	readonly onDidChangeRegistry?: Event<IMcpGalleryManifest | null>;
+	/** Creates the sign-in for credentials a host refused; by default the provider cannot sign in. */
+	readonly instantiationService?: IInstantiationService;
 }
 
 /** Creates a provider with optional configuration and workspace trust fakes. */
@@ -74,6 +88,7 @@ function createTestProvider(
 		new class extends mock<IMcpGalleryManifestService>() {
 			override readonly onDidChangeMcpGalleryManifest = options.onDidChangeRegistry ?? Event.None;
 		}(),
+		options.instantiationService ?? new class extends mock<IInstantiationService>() { }(),
 	);
 }
 
@@ -171,6 +186,108 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 			changes: ['marketplaces', 'customizations'],
 		});
 	});
+
+	for (const remote of [false, true]) {
+		test(`offers to sign in again for the credentials a ${remote ? 'remote' : 'local'} host refused a marketplace for, then adds it again`, async () => {
+			// A conforming host names its own resource; nothing here is specific to GitHub.
+			const resource = { resource: 'https://api.example.test', authorization_servers: ['https://auth.example.test'], scopes_supported: ['read'] };
+			const refusal = 'Not authorized for single sign-on.';
+			const address = 'remote.example.test:8081';
+			let sessionToken = 'old-token';
+			let hostToken = sessionToken;
+			const forwarded: string[] = [];
+			const adds: string[] = [];
+			const host = new class extends mock<IAgentHostService>() {
+				override readonly onAgentHostStart = Event.None;
+				override readonly onAgentHostExit = Event.None;
+				override async authenticate(params: AuthenticateParams) {
+					forwarded.push(params.token);
+					hostToken = params.token;
+					return { authenticated: true };
+				}
+				override async addPluginMarketplace(_provider: string, _session: URI | undefined, source: string) {
+					adds.push(`${source}:${hostToken}`);
+					if (source === 'no/resources') {
+						throw new ProtocolError(AhpErrorCodes.AuthRequired, 'No usable resource.', { resources: [{ scopes_supported: ['read'] }] });
+					}
+					if (hostToken !== 'new-token') {
+						throw new ProtocolError(AhpErrorCodes.AuthRequired, refusal, { resources: [resource] });
+					}
+					return { name: 'catalog', source, isDefault: false, managed: false, available: true };
+				}
+			}();
+			const confirmations: IConfirmation[] = [];
+			const answers = [false, true, true];
+			// Closing the product sign-in reports no result; completing it replaces the account's session.
+			const signIns = [undefined, { success: true, dialogSkipped: false }];
+			const prompts: string[] = [];
+			const customizationLookups: string[] = [];
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+				override async executeCommand<R>(commandId: string): Promise<R | undefined> {
+					prompts.push(commandId);
+					const result = signIns.shift();
+					if (result) {
+						sessionToken = 'new-token';
+					}
+					return result as R | undefined;
+				}
+			}());
+			instantiationService.stub(IAuthenticationService, new class extends mock<IAuthenticationService>() {
+				override async getOrActivateProviderIdForServer() { return 'provider-1'; }
+				override async getSessions(): Promise<readonly AuthenticationSession[]> {
+					return [{ id: 'session', scopes: ['read'], accessToken: sessionToken, account: { id: 'account', label: 'Account' } }];
+				}
+			}());
+			instantiationService.stub(IDefaultAccountService, new class extends mock<IDefaultAccountService>() {
+				override readonly currentDefaultAccount = null;
+			}());
+			instantiationService.stub(ILogService, new NullLogService());
+			instantiationService.stub(ITelemetryService, NullTelemetryService);
+			instantiationService.stub(IConfigurationService, new TestConfigurationService());
+			instantiationService.stub(IRemoteAgentHostConnectionCustomizationService, new class extends mock<IRemoteAgentHostConnectionCustomizationService>() {
+				override get(address: string) {
+					customizationLookups.push(address);
+					return undefined;
+				}
+			}());
+			const provider = store.add(createTestProvider(
+				'copilotcli',
+				async () => true,
+				remote ? new class extends mock<IAgentHostService>() { }() : host,
+				new class extends mock<IAgentHostConnectionsService>() { }(),
+				new class extends mock<IAgentHostCustomizationService>() {
+					override readonly onDidChangeCustomizations = Event.None;
+				}(),
+				new class extends mock<IDialogService>() {
+					override async confirm(confirmation: IConfirmation) {
+						confirmations.push(confirmation);
+						return { confirmed: answers.shift() === true };
+					}
+				}(),
+				new NullLogService(),
+				{ instantiationService, ...(remote ? { target: { connection: host, address, connectionAuthority: 'remote', onDidChange: Event.None } } : {}) },
+			));
+			let changes = 0;
+			store.add(provider.onDidChangeMarketplaces(() => changes++));
+
+			const outcomes: string[] = [];
+			// A refusal that names nothing to sign in to, a declined offer, a closed sign-in, then a completed sign-in.
+			for (const source of ['no/resources', 'owner/repo', 'owner/repo', 'owner/repo']) {
+				outcomes.push(await provider.add(undefined, source).then(marketplace => marketplace.name, error => error.message));
+			}
+
+			assert.deepStrictEqual({ outcomes, offers: confirmations.map(confirmation => confirmation.detail), prompts, forwarded, adds, customizationLookups, changes }, {
+				outcomes: ['No usable resource.', refusal, refusal, 'catalog'],
+				offers: [refusal, refusal, refusal],
+				prompts: [CHAT_SETUP_ACTION_ID, CHAT_SETUP_ACTION_ID],
+				forwarded: ['new-token'],
+				adds: ['no/resources:old-token', 'owner/repo:old-token', 'owner/repo:old-token', 'owner/repo:old-token', 'owner/repo:new-token'],
+				customizationLookups: remote ? [address, address] : [],
+				changes: 1,
+			});
+		});
+	}
 
 	test('routes saved feeds through the owning session and preserves SDK identities and authentication recovery', async () => {
 		const requests: { session: string; request: IAgentCustomizationMarketplaceSearchRequest }[] = [];
@@ -1816,7 +1933,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				override async confirm() { return { confirmed: true }; }
 			}(),
 			new NullLogService(),
-			{ target: { connection, connectionAuthority: 'remote-host', onDidChange: Event.None } },
+			{ target: { connection, address: 'remote-host', connectionAuthority: 'remote-host', onDidChange: Event.None } },
 		));
 		const page = await provider.getFeed(frontend, 'feed', CancellationToken.None);
 		await provider.install(frontend, { ...page.items[0], sourceId: 'catalog' }, CancellationToken.None);
@@ -1892,7 +2009,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				}(),
 				new class extends mock<IDialogService>() { }(),
 				new NullLogService(),
-				{ target: { connection, connectionAuthority: authority, onDidChange: hostChanges.event } },
+				{ target: { connection, address: authority, connectionAuthority: authority, onDidChange: hostChanges.event } },
 			));
 			let marketplaceChanges = 0;
 			store.add(provider.onDidChangeMarketplaces(() => marketplaceChanges++));
