@@ -251,13 +251,17 @@ import { ChatExpNotificationContribution } from './expNotification/chatExpNotifi
 import { ChatQuotaNotificationContribution } from './chatQuotaNotification.js';
 import { ChatRepoInfoContribution } from './chatRepoInfo.js';
 import { ChatSetupContribution, ChatTeardownContribution } from './chatSetup/chatSetupContributions.js';
-import { ChatEntitlementSimulationContribution, SimulateChatEntitlementAction } from './chatSetup/chatEntitlementSimulation.js';
+import { ChatEntitlementSimulationContribution, SimulateChatEntitlementAction, SimulateOutOfCreditsAction } from './chatSetup/chatEntitlementSimulation.js';
 import { ChatMicrosoftSignInProbeContribution, ChatMicrosoftSignInProbeService, IChatMicrosoftSignInProbeService } from './chatSetup/chatSetupMicrosoftProbe.js';
 import { ChatSessionOptionSlashCommandsContribution, ChatSlashCommandsContribution } from './chatSlashCommands.js';
 import { BtwSlashCommandContribution } from './btwSlashCommand.js';
 import { EditorSideChatProviderContribution } from './chatSideChatProvider.js';
 import { AskSelectionInSideChatAction, EditorResponseSelectionSideChatContribution } from './responseSelectionSideChatController.js';
 import { ChatStatusBarEntry } from './chatStatus/chatStatusEntry.js';
+import { AccountsPanelContribution } from './chatStatus/accountsPanel.js';
+import { CopilotHomeContribution } from './chatStatus/copilotHome.js';
+import { ChatViewStatusContribution } from './chatStatus/chatViewStatus.js';
+import { InlineSuggestionsStatusBarEntry } from './chatStatus/inlineSuggestionsStatusEntry.js';
 import { CodexStatusBarEntry } from './chatStatus/codexStatusEntry.js';
 import { ChatTipService, IChatTipService } from './chatTipService.js';
 import { ChatWindowNotifier } from './chatWindowNotifier.js';
@@ -2546,6 +2550,19 @@ configurationRegistry.registerConfiguration({
 			description: nls.localize('chat.titleBar.signIn.enabled', "Controls whether the Copilot Sign In button is shown in the title bar when signed out. When disabled, the Sign In affordance falls back to the status bar."),
 			default: true,
 		},
+		[ChatConfiguration.CopilotEntryPoint]: {
+			type: 'string',
+			enum: ['statusBar', 'accountsPanel', 'activityBar'],
+			enumDescriptions: [
+				nls.localize('chat.experimental.copilotEntryPoint.statusBar', "Show Copilot's plan and usage in the Copilot status bar item, together with the inline suggestion settings."),
+				nls.localize('chat.experimental.copilotEntryPoint.accountsPanel', "Show Copilot's plan and usage at the top of an Accounts panel, which the Accounts item opens in place of the Accounts menu."),
+				nls.localize('chat.experimental.copilotEntryPoint.activityBar', "Show Copilot's plan and usage from a Copilot item in the activity bar, between Accounts and Manage."),
+			],
+			default: 'statusBar',
+			tags: ['experimental'],
+			experiment: { mode: 'startup' },
+			description: nls.localize('chat.experimental.copilotEntryPoint', "Controls where Copilot's plan and usage open from. Away from the status bar, inline suggestions get a status bar item of their own, and Session Sync and the Codebase Semantic Index show from the Chat view's title."),
+		},
 		[ChatConfiguration.WelcomePageSignInEnabled]: {
 			type: 'boolean',
 			description: nls.localize('chat.welcomePage.signIn.enabled', "Controls whether the Welcome page shows a GitHub sign-in button instead of the Agents window button when signed out."),
@@ -3518,6 +3535,7 @@ registerWorkbenchContribution2(ChatGettingStartedContribution.ID, ChatGettingSta
 registerWorkbenchContribution2(ChatSetupContribution.ID, ChatSetupContribution, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(ChatEntitlementSimulationContribution.ID, ChatEntitlementSimulationContribution, WorkbenchPhase.AfterRestored);
 registerAction2(SimulateChatEntitlementAction);
+registerAction2(SimulateOutOfCreditsAction);
 registerWorkbenchContribution2(ChatMicrosoftSignInProbeContribution.ID, ChatMicrosoftSignInProbeContribution, WorkbenchPhase.Eventually);
 registerWorkbenchContribution2(ChatQuotaNotificationContribution.ID, ChatQuotaNotificationContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(ChatPromoNotificationContribution.ID, ChatPromoNotificationContribution, WorkbenchPhase.AfterRestored);
@@ -3525,6 +3543,10 @@ registerWorkbenchContribution2(ChatExpNotificationContribution.ID, ChatExpNotifi
 registerWorkbenchContribution2(HasByokModelsContribution.ID, HasByokModelsContribution, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(ChatTeardownContribution.ID, ChatTeardownContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(ChatStatusBarEntry.ID, ChatStatusBarEntry, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2(AccountsPanelContribution.ID, AccountsPanelContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2(CopilotHomeContribution.ID, CopilotHomeContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2(ChatViewStatusContribution.ID, ChatViewStatusContribution, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(InlineSuggestionsStatusBarEntry.ID, InlineSuggestionsStatusBarEntry, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(CodexStatusBarEntry.ID, CodexStatusBarEntry, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(BuiltinToolsContribution.ID, BuiltinToolsContribution, WorkbenchPhase.Eventually);
 registerWorkbenchContribution2(ClientToolSetsContribution.ID, ClientToolSetsContribution, WorkbenchPhase.Eventually);

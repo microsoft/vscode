@@ -27,7 +27,8 @@ import { ChatEntitlement, IChatEntitlementService } from '../../../../services/c
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ChatStatusDashboard, IChatStatusDashboardOptions } from '../../../chat/browser/chatStatus/chatStatusDashboard.js';
-import { IChatStatusItemService } from '../../../chat/browser/chatStatus/chatStatusItemService.js';
+import { ChatStatusEntry, IChatStatusItemService } from '../../../chat/browser/chatStatus/chatStatusItemService.js';
+import { getInlineSuggestionsDashboardOptions } from '../../../chat/browser/chatStatus/inlineSuggestionsStatusEntry.js';
 
 interface IQuotaConfig {
 	percentRemaining: number;
@@ -254,6 +255,7 @@ suite('ChatStatusDashboard', () => {
 		defaultAccountService?: IDefaultAccountService;
 		openerService?: IOpenerService;
 		notificationService?: INotificationService;
+		entries?: ChatStatusEntry[];
 		commandService?: ICommandService;
 		telemetryService?: ITelemetryService;
 	} = {}): ChatStatusDashboard {
@@ -264,9 +266,10 @@ suite('ChatStatusDashboard', () => {
 		instantiationService.stub(IChatStatusItemService, {
 			_serviceBrand: undefined,
 			onDidChange: Event.None,
+			onDidChangeEntries: Event.None,
 			setOrUpdateEntry: () => { },
 			deleteEntry: () => { },
-			getEntries: () => [],
+			getEntries: () => options.entries ?? [],
 		});
 		instantiationService.stub(IInlineCompletionsService, {
 			_serviceBrand: undefined,
@@ -346,6 +349,50 @@ suite('ChatStatusDashboard', () => {
 			});
 		});
 	}
+
+	test('the inline suggestions dashboard has only their settings, without the plan or any contributed status', () => {
+		const entries: ChatStatusEntry[] = [
+			{ id: 'copilot.workspaceIndexStatus', label: 'Codebase Semantic Index', description: 'Ready', detail: undefined, tooltip: undefined },
+			{ id: 'copilot.sessionSyncStatus', label: 'Session Sync', description: 'Enabled', detail: undefined, tooltip: undefined },
+			{ id: 'copilot.otelStatus', label: 'Monitoring', description: 'Off', detail: undefined, tooltip: undefined },
+		];
+		const entitlementService = createEntitlementService({
+			entitlement: ChatEntitlement.ProPlus,
+			premiumChat: { percentRemaining: 50, unlimited: false },
+		});
+
+		const dashboard = createDashboard(entitlementService, {
+			entries,
+			activeTextEditorLanguageId: 'typescript',
+			dashboardOptions: getInlineSuggestionsDashboardOptions(),
+		});
+
+		assert.deepStrictEqual({
+			headers: Array.from(dashboard.element.querySelectorAll('.header .header-label'), element => element.textContent),
+			usage: getQuotaLabels(dashboard.element),
+			inlineSuggestionSettings: dashboard.element.querySelectorAll('.settings .setting').length,
+			entries: Array.from(dashboard.element.querySelectorAll('.contributed-section .collapsible-label'), element => element.textContent),
+		}, {
+			headers: ['Inline Suggestions'],
+			usage: [],
+			inlineSuggestionSettings: 3,
+			entries: [],
+		});
+	});
+
+	test('shows the contributed entries it is asked to put first in that order, then the others as they came', () => {
+		const entries: ChatStatusEntry[] = [
+			{ id: 'copilot.otelStatus', label: 'Monitoring', description: 'Off', detail: undefined, tooltip: undefined },
+			{ id: 'copilot.workspaceIndexStatus', label: 'Codebase Semantic Index', description: 'Ready', detail: undefined, tooltip: undefined },
+			{ id: 'copilot.sessionSyncStatus', label: 'Session Sync', description: 'Enabled', detail: undefined, tooltip: undefined },
+		];
+		const dashboard = createDashboard(createEntitlementService({ entitlement: ChatEntitlement.ProPlus }), {
+			entries,
+			dashboardOptions: { disableUsage: true, disableSetup: true, disableInlineSuggestionsSettings: true, disableModelSelection: true, disableProviderOptions: true, disableCompletionsSnooze: true, contributedEntryOrder: ['copilot.sessionSyncStatus', 'copilot.workspaceIndexStatus'] },
+		});
+
+		assert.deepStrictEqual(Array.from(dashboard.element.querySelectorAll('.contributed-section .collapsible-label'), element => element.textContent), ['Session Sync', 'Codebase Semantic Index', 'Monitoring']);
+	});
 
 	test('preserves inline suggestion language setting state across writes', async () => {
 		const defaultChat = product.defaultChatAgent;

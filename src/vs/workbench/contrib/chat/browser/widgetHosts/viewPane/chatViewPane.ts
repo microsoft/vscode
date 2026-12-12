@@ -24,6 +24,7 @@ import { ScrollbarVisibility } from '../../../../../../base/common/scrollable.js
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { ChatCustomizationsActionViewItem, ChatCustomizationsHover } from '../../aiCustomization/chatCustomizationsHover.js';
+import { ChatViewStatusActionViewItem, SHOW_CHAT_VIEW_STATUS_COMMAND_ID } from '../../chatStatus/chatViewStatus.js';
 import { MenuWorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
 import { MenuId, MenuItemAction } from '../../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
@@ -1342,6 +1343,9 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 	override createActionViewItem(action: IAction, options?: IDropdownMenuActionViewItemOptions): IActionViewItem | undefined {
 		if (action.id === AICustomizationManagementCommands.OpenEditor && action instanceof MenuItemAction) {
 			return this.instantiationService.createInstance(ChatCustomizationsActionViewItem, action, options, this.instantiationService.createInstance(ChatCustomizationsHover), 'chatToolbar', this.customizationMigrationsAvailable, false, undefined);
+		}
+		if (action.id === SHOW_CHAT_VIEW_STATUS_COMMAND_ID && action instanceof MenuItemAction) {
+			return this.instantiationService.createInstance(ChatViewStatusActionViewItem, action, options);
 		}
 		return this.sessionsControl?.createActionViewItem?.(action, options, this.titleFitsWidths()) ?? super.createActionViewItem(action, options);
 	}

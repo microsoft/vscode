@@ -24,8 +24,9 @@ import { ChatAgentLocation } from '../../common/constants.js';
 import { CHAT_WELCOME_ACTIVE_REQUESTS, CHAT_WELCOME_SETTING_ID, ChatWelcomeTreatment, getPlanFacts, getPlanListParts, IPlanFact, IPlanSummary, PlanNudgeId, PlanNudgeSurface, shouldShowPlanInChatWelcome } from '../../common/planAwareness/chatPlanAwareness.js';
 import { AgentSessionProviders, AgentSessionTarget } from '../agentSessions/agentSessions.js';
 import { IChatWidget } from '../chat.js';
-import { SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID } from '../chatStatus/chatStatus.js';
+import { isCopilotStatusBarItemReplaced, SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID } from '../chatStatus/chatStatus.js';
 import { ChatStatusDashboard } from '../chatStatus/chatStatusDashboard.js';
+import { getCopilotPlanDashboardOptions } from '../chatStatus/copilotHome.js';
 import { chatWelcomeContentRegistry, IChatWelcomeContentContext, IChatWelcomeContentContribution } from '../viewsWelcome/chatWelcomeContent.js';
 import { IChatPlanAwarenessService, PlanNudgeAction } from './chatPlanAwarenessService.js';
 
@@ -161,7 +162,7 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 					type: 'button',
 					'aria-label': localize('planAwareness.welcome.usage', "{0}. Show Copilot Usage", fact.emphasis),
 				}, fact.emphasis));
-				store.add(dom.addDisposableListener(button, dom.EventType.CLICK, () => this.showCopilotDashboard(button)));
+				store.add(dom.addDisposableListener(button, dom.EventType.CLICK, e => this.showCopilotDashboard(button, e.detail === 0)));
 			}
 		} else {
 			// Each name opens its picker, and the separators between them stay text
@@ -184,17 +185,20 @@ export class ChatPlanWelcome extends Disposable implements IWorkbenchContributio
 	}
 
 	/**
-	 * Shows the Copilot dashboard of the status bar, which tells how much of the
-	 * plan the user used. Next to the clicked text when the status bar does not
-	 * show the Copilot entry.
+	 * Shows the Copilot dashboard of the status bar, or Copilot's home while the
+	 * entry point setting puts the plan in the activity bar, which tells how much
+	 * of the plan the user used. Next to the clicked text when neither shows.
+	 * `fromKeyboard` tells whether Enter or Space pressed the text, rather than a click or a tap.
 	 */
-	private async showCopilotDashboard(target: HTMLElement): Promise<void> {
+	private async showCopilotDashboard(target: HTMLElement, fromKeyboard: boolean): Promise<void> {
 		this.planAwarenessService.recordAction(PlanNudgeId.ChatWelcome, PlanNudgeSurface.ChatWelcome, PlanNudgeAction.Usage);
-		if (await this.commandService.executeCommand<boolean>(SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID)) {
+		if (await this.commandService.executeCommand<boolean>(SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID, fromKeyboard)) {
 			return;
 		}
 		const store = this.dashboard.value = new DisposableStore();
-		const content = ChatStatusDashboard.instantiateInContents(this.instantiationService, store, undefined);
+		// Away from the status bar, the plan shows without the inline suggestion settings, which have an item of their own
+		const options = isCopilotStatusBarItemReplaced(this.configurationService) ? getCopilotPlanDashboardOptions() : undefined;
+		const content = ChatStatusDashboard.instantiateInContents(this.instantiationService, store, options);
 		this.hoverService.showInstantHover({
 			content,
 			target,

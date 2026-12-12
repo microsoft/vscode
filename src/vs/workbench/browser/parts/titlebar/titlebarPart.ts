@@ -34,10 +34,10 @@ import { Categories } from '../../../../platform/action/common/actionCommonCateg
 import { HiddenItemStrategy, MenuWorkbenchToolBar, WorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { ACCOUNTS_ACTIVITY_ID, GLOBAL_ACTIVITY_ID } from '../../../common/activity.js';
-import { AccountsActivityActionViewItem, isAccountsActionVisible, SimpleAccountActivityActionViewItem, SimpleGlobalActivityActionViewItem } from '../globalCompositeBar.js';
+import { AccountsActivityActionViewItem, GlobalActivityBarItems, isAccountsActionVisible, SimpleAccountActivityActionViewItem, SimpleGlobalActivityActionViewItem, SimpleGlobalActivityBarItemViewItem } from '../globalCompositeBar.js';
 import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
 import { IEditorGroupsContainer, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
-import { ActionRunner, IAction, Separator } from '../../../../base/common/actions.js';
+import { ActionRunner, IAction, Separator, toAction } from '../../../../base/common/actions.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ActionsOrientation, IActionViewItem, prepareActions } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { EDITOR_CORE_NAVIGATION_COMMANDS } from '../editor/editorCommands.js';
@@ -698,6 +698,10 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 			if (action.id === ACCOUNTS_ACTIVITY_ID) {
 				return this.instantiationService.createInstance(SimpleAccountActivityActionViewItem, { position: () => HoverPosition.BELOW }, options);
 			}
+			const item = GlobalActivityBarItems.getItem(action.id);
+			if (item) {
+				return this.instantiationService.createInstance(SimpleGlobalActivityBarItemViewItem, item, { position: () => HoverPosition.BELOW }, options);
+			}
 		}
 
 		// --- Editor Actions
@@ -732,7 +736,11 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 			orientation: ActionsOrientation.HORIZONTAL,
 			ariaLabel: localize('ariaLabelTitleActions', "Title actions"),
 			getKeyBinding: action => this.getKeybinding(action),
-			overflowBehavior: { maxItems: 12, exempted: [ACCOUNTS_ACTIVITY_ID, GLOBAL_ACTIVITY_ID, ...EDITOR_CORE_NAVIGATION_COMMANDS] },
+			overflowBehavior: {
+				maxItems: 12,
+				// Read on every update, so that items added to the global activity bar later never overflow
+				get exempted() { return [ACCOUNTS_ACTIVITY_ID, GLOBAL_ACTIVITY_ID, ...GlobalActivityBarItems.getItems().map(item => item.id), ...EDITOR_CORE_NAVIGATION_COMMANDS]; }
+			},
 			anchorAlignmentProvider: () => AnchorAlignment.RIGHT,
 			dropdownMenuClassName: WORKBENCH_MENU_MOTION_CLASS,
 			dropdownMenuCloseAnimation: workbenchMenuCloseAnimation,
@@ -810,6 +818,10 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 					actions.primary.push(ACCOUNTS_ACTIVITY_TILE_ACTION);
 				}
 
+				for (const item of GlobalActivityBarItems.getItems()) {
+					actions.primary.push(toAction({ id: item.id, label: item.name, run: () => { } }));
+				}
+
 				actions.primary.push(GLOBAL_ACTIVITY_TITLE_ACTION);
 			}
 
@@ -865,6 +877,7 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
 			this.activityToolbarDisposables.clear();
 			if (this.activityActionsEnabled) {
 				this.activityToolbarDisposables.add(this.storageService.onDidChangeValue(StorageScope.PROFILE, AccountsActivityActionViewItem.ACCOUNTS_VISIBILITY_PREFERENCE_KEY, this._store)(() => updateToolBarActions()));
+				this.activityToolbarDisposables.add(GlobalActivityBarItems.onDidChangeItems(() => updateToolBarActions()));
 			}
 		}
 
