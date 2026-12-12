@@ -964,4 +964,216 @@ suite('IndexTreeModel', () => {
 
 		disposable.dispose();
 	});
+
+	test('closes the child iterators in progress when creating a node throws', () => {
+		const closed: number[] = [];
+		const children = function* (level: number): Iterable<ITreeElement<number>> {
+			try {
+				yield { element: level + 1, children: level < 3 ? children(level + 1) : undefined };
+				yield { element: level + 100 };
+			} finally {
+				closed.push(level);
+			}
+		};
+
+		const model = new IndexTreeModel<number>('test', -1, {
+			filter: {
+				filter: element => {
+					if (element === 4) {
+						throw new Error('filter failed');
+					}
+					return TreeVisibility.Visible;
+				}
+			}
+		});
+
+		assert.throws(() => model.splice([0], 0, [{ element: 0, children: children(0) }]), /filter failed/);
+		assert.deepStrictEqual(closed, [3, 2, 1, 0]);
+	});
+
+	test('keeps the original error, and closes the other child iterators in progress, when an iterator or closing one throws', () => {
+		const closed: string[] = [];
+		const children = (name: string, elements: ITreeElement<string>[], { throwOnNext, throwOnReturn }: { throwOnNext?: number; throwOnReturn?: boolean } = {}): Iterable<ITreeElement<string>> => ({
+			[Symbol.iterator]: () => {
+				let index = 0;
+				return {
+					next: () => {
+						if (index === throwOnNext) {
+							throw new Error(`${name} next failed`);
+						}
+						return index < elements.length ? { done: false, value: elements[index++] } : { done: true, value: undefined };
+					},
+					return: () => {
+						closed.push(name);
+						if (throwOnReturn) {
+							throw new Error(`${name} return failed`);
+						}
+						return { done: true, value: undefined };
+					},
+				};
+			},
+		});
+		const splice = (treeElement: ITreeElement<string>, failingElement?: string) => {
+			closed.length = 0;
+			const model = new IndexTreeModel<string>('test', 'root', {
+				filter: {
+					filter: element => {
+						if (element === failingElement) {
+							throw new Error(`${element} filter failed`);
+						}
+						return TreeVisibility.Visible;
+					}
+				}
+			});
+
+			try {
+				model.splice([0], 0, [treeElement]);
+				return { error: undefined, closed: [...closed] };
+			} catch (error) {
+				return { error: error instanceof Error ? error.message : String(error), closed: [...closed] };
+			}
+		};
+
+		// Like `for...of`, which doesn't close an iterator whose `next()` threw
+		const nextThrew = splice({ element: 'a', children: children('a', [{ element: 'b', children: children('b', [{ element: 'c' }, { element: 'd' }], { throwOnNext: 1 }) }]) });
+		// Like `for...of`, which keeps the original error when closing an iterator throws too
+		const returnThrew = splice({ element: 'a', children: children('a', [{ element: 'b', children: children('b', [{ element: 'c' }], { throwOnReturn: true }) }]) }, 'c');
+
+		assert.deepStrictEqual({ nextThrew, returnThrew }, {
+			nextThrew: { error: 'b next failed', closed: ['a'] },
+			returnThrew: { error: 'c filter failed', closed: ['b', 'a'] },
+		});
+	});
+
+	test('fires onDidChangeRenderNodeCount for each node whose rendered rows change', () => {
+		const list: ITreeNode<string>[] = [];
+		let query = '';
+		const model = new IndexTreeModel<string>('test', 'root', {
+			filter: { filter: element => element.includes(query) ? TreeVisibility.Visible : TreeVisibility.Recurse }
+		});
+		const store = new DisposableStore();
+		const events: string[] = [];
+		store.add(bindListToModel(list, model));
+		store.add(model.onDidChangeRenderNodeCount(node => events.push(`${node.element}: ${model.getListRenderCount(model.getNodeLocation(node))}`)));
+		const record = (change: () => void) => {
+			events.length = 0;
+			change();
+			return { rows: toArray(list), events: [...events] };
+		};
+
+		model.splice([0], 0, [
+			{ element: 'a', children: [{ element: 'aa', children: [{ element: 'aaa' }, { element: 'aab' }] }, { element: 'ab' }] },
+			{ element: 'b' },
+		]);
+
+		const collapsed = record(() => model.setCollapsed([0], true));
+		const expanded = record(() => model.setCollapsed([0], false));
+		const filtered = record(() => {
+			query = 'aab';
+			model.refilter();
+		});
+		store.dispose();
+
+		// Like the Problems view, which shows the count of each file on its row, these are the counts of rendered rows
+		assert.deepStrictEqual({ collapsed, expanded, filtered }, {
+			collapsed: { rows: ['a', 'b'], events: ['a: 1', 'root: 2'] },
+			expanded: { rows: ['a', 'aa', 'aaa', 'aab', 'ab', 'b'], events: ['aaa: 1', 'aab: 1', 'aa: 3', 'ab: 1', 'a: 5', 'root: 6'] },
+			filtered: { rows: ['a', 'aa', 'aab'], events: ['aaa: 0', 'aab: 1', 'aa: 2', 'ab: 0', 'a: 3', 'b: 0', 'root: 3'] },
+		});
+	});
+
+	test('filters new nodes with the visibility of their parent, and does not render the children of hidden ones', () => {
+		const list: ITreeNode<string>[] = [];
+		const filtered: [string, TreeVisibility][] = [];
+		const visibility = new Map([['hidden', TreeVisibility.Hidden], ['shown/hidden', TreeVisibility.Hidden], ['shown/recurse', TreeVisibility.Recurse]]);
+		const model = new IndexTreeModel<string>('test', 'root', {
+			filter: {
+				// Like a filter that hides a folder, but not the files in it
+				filter: (element, parentVisibility) => {
+					filtered.push([element, parentVisibility]);
+					return visibility.get(element) ?? TreeVisibility.Visible;
+				}
+			}
+		});
+		const disposable = bindListToModel(list, model);
+
+		model.splice([0], 0, [
+			{ element: 'hidden', children: [{ element: 'hidden/child' }] },
+			{
+				element: 'shown', children: [
+					{ element: 'shown/hidden', children: [{ element: 'shown/hidden/child' }] },
+					{ element: 'shown/recurse', children: [{ element: 'shown/recurse/child' }] },
+				]
+			},
+		]);
+		disposable.dispose();
+
+		assert.deepStrictEqual({ rows: toArray(list), filtered }, {
+			rows: ['shown', 'shown/recurse', 'shown/recurse/child'],
+			filtered: [
+				['hidden', TreeVisibility.Visible],
+				['hidden/child', TreeVisibility.Hidden],
+				['shown', TreeVisibility.Visible],
+				['shown/hidden', TreeVisibility.Visible],
+				['shown/hidden/child', TreeVisibility.Hidden],
+				['shown/recurse', TreeVisibility.Visible],
+				['shown/recurse/child', TreeVisibility.Recurse],
+			],
+		});
+	});
+
+	test('makes parents collapsible unless allowNonCollapsibleParents is set, and never makes the root collapsible', () => {
+		const result = [false, true].map(allowNonCollapsibleParents => {
+			const list: ITreeNode<string>[] = [];
+			const model = new IndexTreeModel<string>('test', 'root', { allowNonCollapsibleParents });
+			const disposable = bindListToModel(list, model);
+
+			model.splice([0], 0, [
+				{ element: 'a', collapsible: false, children: [{ element: 'aa' }] },
+				{ element: 'b', collapsible: true, children: [{ element: 'ba' }] },
+			]);
+			const collapsible = [model.isCollapsible([0]), model.isCollapsible([1])];
+			const collapsedA = model.setCollapsed([0], true);
+			const rootMadeCollapsible = model.setCollapsible([], true);
+			disposable.dispose();
+
+			return { collapsible, collapsedA, rootMadeCollapsible, rows: toArray(list) };
+		});
+
+		assert.deepStrictEqual(result, [
+			{ collapsible: [true, true], collapsedA: true, rootMadeCollapsible: false, rows: ['a', 'b', 'ba'] },
+			{ collapsible: [false, true], collapsedA: false, rootMadeCollapsible: false, rows: ['a', 'aa', 'b', 'ba'] },
+		]);
+	});
+
+	test('looks up nodes by their location, and rejects invalid locations', () => {
+		const model = new IndexTreeModel<string>('test', 'root');
+		model.splice([0], 0, [
+			{ element: 'a', children: [{ element: 'aa' }, { element: 'ab', children: [{ element: 'aba' }, { element: 'abb' }] }] },
+			{ element: 'b', children: [{ element: 'ba' }, { element: 'bb' }] },
+		]);
+		const errorOf = (lookUp: () => void) => {
+			try {
+				lookUp();
+				return undefined;
+			} catch (error) {
+				return error instanceof Error ? error.message : String(error);
+			}
+		};
+
+		assert.deepStrictEqual({
+			has: [[0], [0, 1, 1], [-1], [3], [0, 5], [0, 1, 4]].map(location => model.has(location)),
+			lastElementAncestor: [[], [0], [0, 1], [1, 0]].map(location => model.getLastElementAncestor(location)),
+			invalidLocations: [
+				() => model.getNode([3]),
+				() => model.getNode([0, 5]),
+				() => model.getListIndex([3]),
+				() => model.splice([0, 5], 0, [{ element: 'x' }]),
+			].map(errorOf),
+		}, {
+			has: [true, true, false, false, false, false],
+			lastElementAncestor: ['bb', 'abb', 'abb', undefined],
+			invalidLocations: Array(4).fill('TreeError [test] Invalid tree location'),
+		});
+	});
 });
