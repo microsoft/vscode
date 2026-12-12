@@ -1372,7 +1372,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const chatRenderer = instantiationService.createInstance(SessionChatItemRenderer, rowConfig, {
 			onDidDoubleClickRename: item => this.preservePendingOpenFocus(item.session, item.chat),
 			onDidFinishRename: () => this.tree.domFocus(),
-			getSummaryHoverOptions: item => withSessionsListHoverPresentation(createSessionSummaryHover(
+			getSummaryHoverOptions: (item, target) => withSessionsListHoverPresentation(target, createSessionSummaryHover(
 				item.session,
 				getChatSummaryHoverData(item.session, item.chat, this._sessionsProvidersService, this.openerService, this.labelService, getCreatorHoverData(item.session, this._sessionsManagementService, this.agentHostConnectionsService, this.openerService), this.isCompact()),
 				this.openerService,
