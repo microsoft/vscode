@@ -1122,8 +1122,9 @@ export function parseLsFiles(raw: string): LsFilesElement[] {
  * containing the `gitdir` file when the worktree uses relative paths (git >= 2.48).
  */
 export function getWorktreePathFromGitdir(worktreeGitDirPath: string, gitdirContent: string): string {
-	// Remove '/.git' suffix
-	const worktreePath = gitdirContent.replace(/\/.git.*$/, '');
+	// Remove the trailing '/.git' (the worktree's `.git` file). Only the last segment is removed,
+	// so folders such as `_git` or `.github` higher up in the path are kept.
+	const worktreePath = gitdirContent.replace(/[\\/]\.git$/, '');
 	return path.isAbsolute(worktreePath) ? worktreePath : path.resolve(worktreeGitDirPath, worktreePath);
 }
 

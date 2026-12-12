@@ -854,6 +854,20 @@ suite('git', () => {
 				path.resolve('/worktrees/feature')
 			]);
 		});
+
+		test('keeps folders whose name looks like .git higher up in the path', function () {
+			const worktreeGitDirPath = path.resolve('/repo/.git/worktrees/feature');
+
+			assert.deepStrictEqual([
+				getWorktreePathFromGitdir(worktreeGitDirPath, '/src/dev.azure.com/org/project/_git/repo-feature/.git'),
+				getWorktreePathFromGitdir(worktreeGitDirPath, '/src/repo/.github/worktrees/feature/.git'),
+				getWorktreePathFromGitdir(worktreeGitDirPath, '/src/agit/feature/.git')
+			], [
+				'/src/dev.azure.com/org/project/_git/repo-feature',
+				'/src/repo/.github/worktrees/feature',
+				'/src/agit/feature'
+			]);
+		});
 	});
 
 	suite('parseCoAuthors', () => {
