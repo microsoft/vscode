@@ -240,6 +240,12 @@
         "category": "Markdown"
       },
       {
+        "command": "markdown.validateWorkspaceLinks",
+        "title": "%markdown.validateWorkspaceLinks%",
+        "category": "Markdown",
+        "enablement": "workspaceFolderCount != 0"
+      },
+      {
         "command": "markdown.reopenAsPreview",
         "title": "%markdown.reopenAsPreview.title%",
         "category": "Markdown",
@@ -783,6 +789,11 @@
         {
           "command": "markdown.findAllFileReferences",
           "when": "resourceLangId =~ /^(markdown|prompt|instructions|chatagent|skill)$/",
+          "group": "4_search"
+        },
+        {
+          "command": "markdown.validateWorkspaceLinks",
+          "when": "explorerResourceIsFolder",
           "group": "4_search"
         }
       ],
@@ -2316,6 +2327,7 @@
     "vscode-languageclient": "^9.0.1",
     "vscode-languageserver-textdocument": "^1.0.11",
     "vscode-markdown-languageserver": "0.5.0",
+    "vscode-markdown-languageservice": "0.5.0",
     "vscode-uri": "^3.0.3",
     "yaml": "^2.8.3"
   },
@@ -2333,7 +2345,6 @@
     "lodash.throttle": "^4.1.1",
     "playwright": "^1.61.1",
     "vscode-languageserver-types": "^3.17.2",
-    "vscode-markdown-languageservice": "0.5.0",
     "zod": "4.4.3"
   },
   "repository": {
