@@ -1010,8 +1010,18 @@ export class ChatEditingSession extends Disposable implements IChatEditingSessio
 			} else {
 				entry = await this._getOrCreateModifiedFileEntry(snapshotEntry.resource, NotExistBehavior.Abort, snapshotEntry.telemetryInfo);
 				if (entry) {
-					const restoreToDisk = snapshotEntry.state === ModifiedFileEntryState.Modified;
-					await entry.restoreFromSnapshot(snapshotEntry, restoreToDisk);
+					const isDiverged = entry instanceof ChatEditingModifiedDocumentEntry && entry.hasDiskDivergedFromSnapshot(snapshotEntry);
+					if (isDiverged) {
+						// File on disk changed externally — do not restore stale
+						// snapshot state.  Rejecting a restored snapshot that
+						// carries the old original baseline would overwrite the
+						// newer external content.  Dispose the entry instead.
+						entry.dispose();
+						entry = undefined;
+					} else {
+						const restoreToDisk = snapshotEntry.state === ModifiedFileEntryState.Modified;
+						await entry.restoreFromSnapshot(snapshotEntry, restoreToDisk);
+					}
 				}
 			}
 
