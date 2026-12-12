@@ -656,12 +656,17 @@ interface IInlineRenameValueState {
 	wasFocused?: boolean;
 }
 
-export function withSessionsListHoverPresentation(hover: Pick<IDelayedHoverOptions, 'content' | 'onDidShow' | 'onDidHide'>): IDelayedHoverOptions {
+export function withSessionsListHoverPresentation(target: HTMLElement, hover: Pick<IDelayedHoverOptions, 'content' | 'onDidShow' | 'onDidHide'>): IDelayedHoverOptions {
+	const { left, right } = target.getBoundingClientRect();
+	const rightSpace = target.ownerDocument.documentElement.clientWidth - right;
+	const position = left <= 0 && rightSpace <= 0
+		? { hoverPosition: HoverPosition.BELOW }
+		: { hoverPosition: left > rightSpace ? HoverPosition.LEFT : HoverPosition.RIGHT, forcePosition: true };
 	return {
 		...hover,
 		additionalClasses: ['sessions-list-hover'],
 		appearance: { showPointer: true },
-		position: { hoverPosition: HoverPosition.RIGHT, forcePosition: true },
+		position,
 		persistence: { hideOnHover: false },
 	};
 }
@@ -688,7 +693,7 @@ export function getCreatorHoverData(
 export interface ISessionChatItemRendererOptions {
 	readonly onDidDoubleClickRename: (item: ISessionChatItem) => void;
 	readonly onDidFinishRename: () => void;
-	readonly getSummaryHoverOptions: (item: ISessionChatItem) => IDelayedHoverOptions;
+	readonly getSummaryHoverOptions: (item: ISessionChatItem, target: HTMLElement) => IDelayedHoverOptions;
 	readonly onDidChangeUpdatedAt: () => void;
 	readonly activeGuideSessionIds?: IObservable<ReadonlySet<string>>;
 	readonly getGroupDepth?: (item: ISessionChatItem) => number;
@@ -993,7 +998,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 			const showGuides = !element.standalone && (this.options.activeGuideSessionIds?.read(reader) ?? EMPTY_GUIDE_SESSION_IDS).has(element.session.sessionId);
 			template.container.classList.toggle('session-hierarchy-guides-visible', showGuides);
 		}));
-		const chatHover = () => this.options.getSummaryHoverOptions(element);
+		const chatHover = () => this.options.getSummaryHoverOptions(element, template.container);
 		template.elementDisposables.add(this.rowConfig.nestedStatus
 			? this.rowConfig.nestedStatus.registerRowHover(element, template.container, chatHover)
 			: this.hoverService.setupDelayedHover(template.container, chatHover, { groupId: 'sessions-list' }));
@@ -1797,7 +1802,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				if (inboxReason && DOM.isHTMLElement(hover.content)) {
 					DOM.append(hover.content, $('.session-summary-hover-section', undefined, inboxReason));
 				}
-				const presentedHover = withSessionsListHoverPresentation(hover);
+				const presentedHover = withSessionsListHoverPresentation(template.container, hover);
 				if (!this.rowConfig.nestedStatus) {
 					return {
 						...presentedHover,
@@ -2929,7 +2934,7 @@ function registerNestedHeaderHover(template: ISessionHeaderTemplate, element: IS
 		const headerHover = reader.store.add(trackRowHover(template.container, element, hoverService));
 		reader.store.add(nestedStatus.registerRowHover(element, template.container, () => {
 			const content = $('.session-summary-hover');
-			return withSessionsListHoverPresentation({
+			return withSessionsListHoverPresentation(template.container, {
 				content,
 				onDidShow: () => {
 					const store = headerHover.onDidShow();
@@ -3443,7 +3448,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				row?.removeAttribute('aria-current');
 			}
 		}));
-		template.elementDisposables.add(this.hoverService.setupDelayedHover(template.container, () => withSessionsListHoverPresentation({
+		template.elementDisposables.add(this.hoverService.setupDelayedHover(template.container, () => withSessionsListHoverPresentation(template.container, {
 			content: getPinnedCanvasDescription(entry, undefined),
 		})));
 	}
@@ -3603,7 +3608,7 @@ export class SessionGroupRenderer implements ITreeRenderer<SessionListItem, Fuzz
 			template.elementDisposables.add(autorun(reader => {
 				template.description.textContent = comparison.summary(reader);
 			}));
-			template.elementDisposables.add(this.hoverService.setupDelayedHover(template.container, () => withSessionsListHoverPresentation({
+			template.elementDisposables.add(this.hoverService.setupDelayedHover(template.container, () => withSessionsListHoverPresentation(template.container, {
 				content: comparison.configuration,
 			}), { groupId: 'sessions-list' }));
 		} else {
