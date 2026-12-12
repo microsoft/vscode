@@ -18,7 +18,7 @@ import { DisposableStore, toDisposable } from '../../../../../base/common/lifecy
 import { provideDecorations } from '../../browser/views/explorerDecorationsProvider.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
-import { TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { TestEditorInput, TestEditorService, TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -33,6 +33,7 @@ import { WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { IEditorResolverService } from '../../../../services/editor/common/editorResolverService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IExplorerService } from '../../browser/files.js';
 import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../browser/labels.js';
 import { hasKey } from '../../../../../base/common/types.js';
@@ -233,6 +234,8 @@ suite('Files - ExplorerView', () => {
 		let refreshGate: DeferredPromise<void> | undefined;
 		let contextService: SwitchingContextService;
 		let uriIdentityService: IUriIdentityService;
+		let editorService: TestEditorService;
+		let revealRequests: { resource: URI; reveal: boolean | string | undefined }[];
 
 		setup(async () => {
 			const createItem = (path: string, isDirectory = false) => new ExplorerItem(URI.file(path), fileService, configService, NullFilesConfigurationService, undefined, isDirectory);
@@ -248,6 +251,7 @@ suite('Files - ExplorerView', () => {
 			menu = undefined;
 			menuShown = ds.add(new Emitter<void>());
 			opened = [];
+			revealRequests = [];
 			controllers = new Map();
 			refreshGate = undefined;
 
@@ -269,7 +273,10 @@ suite('Files - ExplorerView', () => {
 				findClosestRoot: () => root,
 				isEditable: () => false,
 				getEditable: () => undefined,
+				select: async (resource, reveal) => { revealRequests.push({ resource, reveal }); },
 			});
+			editorService = ds.add(new TestEditorService());
+			instantiationService.stub(IEditorService, editorService);
 			instantiationService.stub(IClipboardService, new TestClipboardService());
 			instantiationService.stub(IWorkspaceFolderLocationService, new class extends mock<IWorkspaceFolderLocationService>() { override readonly onDidChangeLocation = Event.None; });
 			instantiationService.stub(IContextMenuService, {
@@ -347,6 +354,25 @@ suite('Files - ExplorerView', () => {
 				dispose: () => { },
 			});
 			view.renderForTesting(container);
+		});
+
+		test('honors focusNoScroll when reopening and focusing Explorer', async () => {
+			editorService.activeEditor = ds.add(new TestEditorInput(target.resource, 'testExplorerEditor'));
+			view.setVisible(true);
+			await view.lastTreeInput;
+			assert.deepStrictEqual(revealRequests, []);
+			view.setVisible(false);
+			view.autoReveal = 'focusNoScroll';
+			view.setVisible(true);
+			await view.lastTreeInput;
+			assert.deepStrictEqual(revealRequests, [{ resource: target.resource, reveal: 'focusNoScroll' }]);
+
+			tree.layout(22, 400);
+			tree.setFocus([target]);
+			tree.scrollTop = 0;
+			assert.strictEqual(tree.getRelativeTop(target), null);
+			view.focus();
+			assert.strictEqual(tree.scrollTop, 0);
 		});
 
 		test('shows the roots or the single folder when only the workbench state changes, as when a window shows another workspace of the same folder', async () => {
