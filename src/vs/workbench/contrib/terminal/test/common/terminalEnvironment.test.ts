@@ -7,8 +7,8 @@ import { deepStrictEqual, strictEqual } from 'assert';
 import { IStringDictionary } from '../../../../../base/common/collections.js';
 import { isWindows, OperatingSystem } from '../../../../../base/common/platform.js';
 import { URI as Uri } from '../../../../../base/common/uri.js';
-import { addTerminalEnvironmentKeys, createTerminalEnvironment, getUriLabelForShell, getCwd, getLangEnvVariable, getWorkspaceForTerminal, mergeEnvironments, preparePathForShell, shouldSetLangEnvVariable } from '../../common/terminalEnvironment.js';
-import { GeneralShellType, PosixShellType, WindowsShellType } from '../../../../../platform/terminal/common/terminal.js';
+import { addTerminalEnvironmentKeys, createTerminalEnvironment, getUriLabelForShell, getCwd, getInheritedCwd, getLangEnvVariable, getWorkspaceForTerminal, mergeEnvironments, preparePathForShell, shouldSetLangEnvVariable } from '../../common/terminalEnvironment.js';
+import { GeneralShellType, PosixShellType, TitleEventSource, WindowsShellType } from '../../../../../platform/terminal/common/terminal.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestContextService, TestHistoryService } from '../../../../test/common/workbenchTestServices.js';
 import { testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
@@ -35,6 +35,33 @@ const wslPathBackend = {
 
 suite('Workbench - TerminalEnvironment', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	suite('getInheritedCwd', () => {
+		const cwd = '/home/a folder';
+		const executable = 'C:\\Windows\\System32\\wsl.exe';
+		const backend = { getWslPath: async (path: string, direction: string, distro?: string) => `${direction}:${distro ?? 'default'}:${path}` };
+
+		test('converts the reported path in the parent distribution, not one named by a guest command', async () => {
+			deepStrictEqual(await Promise.all([
+				getInheritedCwd(cwd, { executable, args: ['--user', 'dev', '-d', 'Second Distro', '--exec', 'bash'] }, OperatingSystem.Windows, backend),
+				getInheritedCwd(cwd, { executable, args: ['--exec', 'bash', '-d', 'not-a-distro'] }, OperatingSystem.Windows, backend),
+			]), [`unix-to-win:Second Distro:${cwd}`, `unix-to-win:default:${cwd}`]);
+		});
+
+		test('preserves host paths, non-WSL shells, Linux terminals and unidentified distributions', async () => {
+			deepStrictEqual(await Promise.all([
+				getInheritedCwd('C:\\work', { executable }, OperatingSystem.Windows, backend),
+				getInheritedCwd(cwd, { executable: 'bash.exe' }, OperatingSystem.Windows, backend),
+				getInheritedCwd(cwd, { executable }, OperatingSystem.Linux, backend),
+				getInheritedCwd(cwd, { executable, args: ['--system'] }, OperatingSystem.Windows, backend),
+			]), ['C:\\work', cwd, cwd, cwd]);
+		});
+
+		test('does not use the current default WSL profile to convert a restored terminal cwd', async () => {
+			const attachPersistentProcess = { id: 1, pid: 42, title: 'Debian', titleSource: TitleEventSource.Process, cwd, shellIntegrationNonce: '' };
+			strictEqual(await getInheritedCwd(cwd, { attachPersistentProcess, executable, args: ['-d', 'Ubuntu'] }, OperatingSystem.Windows, backend), cwd);
+		});
+	});
 
 	suite('addTerminalEnvironmentKeys', () => {
 		test('should set expected variables', () => {

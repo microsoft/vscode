@@ -6,6 +6,8 @@
 import { deepStrictEqual, fail, strictEqual } from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -13,7 +15,7 @@ import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.j
 import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
 import { TerminalLocation, TitleEventSource, type IShellLaunchConfig, type ITerminalBackend, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
+import { ITerminalEditorService, ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
 import { TerminalService } from '../../browser/terminalService.js';
 import { TERMINAL_CONFIG_SECTION } from '../../common/terminal.js';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
@@ -36,7 +38,8 @@ suite('Workbench - TerminalService', () => {
 			terminal: {
 				integrated: {
 					confirmOnKill: 'never',
-					enablePersistentSessions: true
+					enablePersistentSessions: true,
+					splitCwd: 'inherited'
 				}
 			}
 		});
@@ -83,6 +86,29 @@ suite('Workbench - TerminalService', () => {
 				strictEqual(disposalEmitters[i].hasListeners(), false);
 			}
 		});
+	});
+
+	test('passes the inherited cwd to a split without reusing the wrong file authority', async () => {
+		const share = URI.file('//wsl.localhost/Ubuntu/home/user');
+		const otherShare = URI.file('//other/share/work');
+		const remote = URI.from({ scheme: Schemas.vscodeRemote, authority: 'wsl+Ubuntu', path: '/work' });
+		const splitCwds: IShellLaunchConfig['cwd'][] = [];
+		instantiationService.stub(ITerminalInstanceService, 'convertProfileToShellLaunchConfig', () => ({}));
+		instantiationService.stub(ITerminalEditorService, 'splitInstance', async (parent: ITerminalInstance, config: IShellLaunchConfig) => {
+			splitCwds.push(config.cwd);
+			return parent;
+		});
+		terminalService.registerProcessSupport(true);
+
+		for (const [cwd, reported] of [[URI.file('/work'), share.fsPath], [otherShare, share.fsPath], [otherShare, ''], [remote, '/home/user']] as const) {
+			const parent = new class extends mock<ITerminalInstance>() {
+				override readonly target = TerminalLocation.Editor;
+				override readonly shellLaunchConfig = { cwd };
+				override async getSpeculativeCwd() { return reported; }
+			}();
+			await terminalService.createTerminal({ config: {}, location: { parentTerminal: parent }, skipContributedProfileCheck: true });
+		}
+		deepStrictEqual(splitCwds.map(cwd => cwd?.toString()), [share, share, otherShare, remote.with({ path: '/home/user' })].map(cwd => cwd.toString()));
 	});
 
 	test('applies the default cwd only to visible local terminals', async () => {
