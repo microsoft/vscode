@@ -31,6 +31,14 @@ declare module 'vscode' {
 		 * The token the host requires to accept a connection, if any.
 		 */
 		readonly connectionToken?: string;
+
+		/**
+		 * Whether the host's `file:` resources are on the file system of the machine that the editor runs on, for
+		 * example because the host runs on the same machine. Editor windows then list only the host's sessions
+		 * that work in their workspace folders, and start new sessions in their workspace folder. Otherwise they
+		 * list all of its sessions and let the host choose where new sessions work.
+		 */
+		readonly sharesFileSystem?: boolean;
 	}
 
 	export namespace chat {

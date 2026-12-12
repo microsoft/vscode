@@ -21,6 +21,8 @@ export interface IExtensionRemoteAgentHost {
 	/** WebSocket address of the host, without its connection token. */
 	readonly address: string;
 	readonly connectionToken?: string;
+	/** Whether the host's `file:` resources are on this machine's file system. */
+	readonly sharesFileSystem?: boolean;
 }
 
 export const IExtensionRemoteAgentHostsService = createDecorator<IExtensionRemoteAgentHostsService>('extensionRemoteAgentHostsService');
@@ -65,6 +67,7 @@ export function toExtensionRemoteAgentHostEntry(host: IExtensionRemoteAgentHost)
 	return {
 		name: host.name,
 		connectionToken: host.connectionToken,
+		...(host.sharesFileSystem ? { sharesFileSystem: true } : {}),
 		connection: {
 			type: RemoteAgentHostEntryType.Extension,
 			address: host.address,
