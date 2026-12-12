@@ -10,6 +10,7 @@ import { Action } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import Severity from '../../../../../base/common/severity.js';
 import { mock, upcastDeepPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MenuItemAction } from '../../../../../platform/actions/common/actions.js';
@@ -29,7 +30,9 @@ suite('Single terminal tab layout', () => {
 		const instance = new class extends mock<ITerminalInstance>() {
 			override title = 'zsh';
 			override readonly icon = Codicon.terminal;
-			override readonly statusList = upcastDeepPartial<ITerminalInstance['statusList']>({ primary: undefined });
+			override readonly statusList = upcastDeepPartial<ITerminalInstance['statusList']>({
+				primary: { id: 'test-status', severity: Severity.Warning, icon: Codicon.warning }
+			});
 		};
 		const groupService = new TestTerminalGroupService();
 		groupService.activeInstance = instance;
@@ -54,19 +57,26 @@ suite('Single terminal tab layout', () => {
 		}));
 		actionBar.push([action, ...['New', 'Split', 'Kill'].map(name => store.add(new Action(name, name)))]);
 		const label = container.querySelector<HTMLElement>('.single-terminal-tab')!;
+		const text = () => label.querySelector<HTMLElement>('.single-terminal-tab-text')!;
 		const items = [...container.querySelectorAll<HTMLElement>('.action-item')];
 		const actionWidths = items.slice(1).map(item => item.getBoundingClientRect().width);
 		const checkLayout = (truncated: boolean) => {
 			const bounds = container.getBoundingClientRect();
 			assert.deepStrictEqual({
-				truncated: label.scrollWidth > label.clientWidth,
-				ellipsis: getWindow(label).getComputedStyle(label).textOverflow,
+				truncated: text().scrollWidth > text().clientWidth,
+				ellipsis: getWindow(label).getComputedStyle(text()).textOverflow,
+				iconCount: label.querySelectorAll(':scope > .codicon').length,
+				iconsFit: [...label.querySelectorAll<HTMLElement>(':scope > .codicon')].every(icon => {
+					const rect = icon.getBoundingClientRect();
+					const bounds = label.getBoundingClientRect();
+					return rect.width === 16 && rect.left >= bounds.left && rect.right <= bounds.right;
+				}),
 				actionWidths: items.slice(1).map(item => item.getBoundingClientRect().width),
 				actionsFit: items.slice(1).every(item => {
 					const rect = item.getBoundingClientRect();
 					return rect.left >= label.getBoundingClientRect().right && rect.right <= bounds.right;
 				})
-			}, { truncated, ellipsis: 'ellipsis', actionWidths, actionsFit: true });
+			}, { truncated, ellipsis: 'ellipsis', iconCount: 2, iconsFit: true, actionWidths, actionsFit: true });
 		};
 		checkLayout(false);
 		instance.title = 'C:\\Users\\developer\\AppData\\Local\\Temp\\remote-session\\workspace\\Investigate terminal header actions and long Windows paths';
