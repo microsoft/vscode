@@ -53,15 +53,21 @@ export class MobileAgentHostModePicker extends AgentHostModePicker {
 		}));
 	}
 
+	private _usesPhoneSheet(): boolean {
+		// The phone sheet presents semantic VS Code modes; native IDs use the schema-backed list.
+		return this._phonePresenter.enabled.get() && this._getActiveContext()?.property === this._property;
+	}
+
 	protected override _isTriggerDisabled(): boolean {
-		return !this._phonePresenter.supportsUnifiedConfiguration?.get() && super._isTriggerDisabled();
+		// Only the unified sheet has model choices that remain usable while modes are loading.
+		return super._isTriggerDisabled() && !(this._phonePresenter.supportsUnifiedConfiguration?.get() && this._usesPhoneSheet());
 	}
 
 	protected override _showPicker(anchor = this._triggerElement, onHide?: () => void, listOptions?: IActionListOptions): boolean {
 		if (!anchor || this._phoneSheetOpen || this._isTriggerDisabled()) {
 			return false;
 		}
-		if (this._phonePresenter.enabled.get()) {
+		if (this._usesPhoneSheet()) {
 			this._phoneSheetOpen = true;
 			this._phonePresenter.showCombinedModeAndModelSheet(anchor, {
 				kind: 'session',

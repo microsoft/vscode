@@ -890,6 +890,9 @@ export const CLAUDE_AGENT_PROVIDER_ID = 'claude' as const;
 /** Well-known agent provider id for the Codex agent-host backend. */
 export const CODEX_AGENT_PROVIDER_ID = 'codex' as const;
 
+/** Prefix of the providers registered for user-configured Agent Client Protocol agents (`acp-<id>`). */
+export const ACP_AGENT_PROVIDER_PREFIX = 'acp-';
+
 /** Well-known agent provider id for the Copilot CLI agent-host backend. */
 export const COPILOT_CLI_AGENT_PROVIDER_ID = 'copilotcli' as const;
 
@@ -1367,6 +1370,8 @@ export interface IAgentCreateChatOptions {
 	readonly activeClient?: SessionActiveClient;
 	/** Defer creating the provider SDK backing until the chat's first send. */
 	readonly deferBacking?: boolean;
+	/** The creation folder is provisional: the client can select a worktree on first send. */
+	readonly isolationPending?: boolean;
 	/** Existing conversation turns to import into this chat. */
 	readonly importConversation?: IAgentCreateSessionConfig['importConversation'];
 	/**
@@ -2788,6 +2793,8 @@ export interface IAgent {
 
 	/** Resolve provider-owned chat configuration; host-owned worktree fields are omitted. */
 	resolveChatConfig(params: IAgentResolveChatConfigParams): Promise<ResolveSessionConfigResult>;
+	/** Refines draft configuration with choices negotiated for this specific backing chat. */
+	getBoundChatConfig?(chat: URI, base: ResolveSessionConfigResult | undefined): ResolveSessionConfigResult | undefined;
 
 	/** Select provider-owned configuration inherited by a newly created chat. */
 	getInheritedChatConfig(config: Readonly<Record<string, unknown>>): Record<string, unknown> | undefined;

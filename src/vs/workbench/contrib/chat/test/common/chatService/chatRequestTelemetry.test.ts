@@ -23,7 +23,7 @@ import { NullLanguageModelsService } from '../languageModels.js';
 suite('ChatRequestTelemetry request context', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setupContext(metadata?: ILanguageModelChatMetadata, selectedModelId: string | undefined = 'selected', entitlement: { sku?: string } = { sku: 'free_limited_copilot' }) {
+	function setupContext(metadata?: ILanguageModelChatMetadata, selectedModelId: string | undefined = 'selected', entitlement: { sku?: string } = { sku: 'free_limited_copilot' }, sessionType = 'vscode-chat-session', agentId = 'test') {
 		const events: Record<string, unknown>[] = [];
 		let currentMetadata = metadata;
 		let sku = entitlement.sku;
@@ -33,7 +33,9 @@ suite('ChatRequestTelemetry request context', () => {
 				const provider = sessionType === 'agent-host-copilotcli' ? 'copilotcli'
 					: sessionType === 'remote-cloudsandbox_environment-one-copilot' ? 'copilot'
 						: sessionType === 'agent-host-claude' ? 'claude'
-							: sessionType === 'agent-host-unresolved' ? 'unknown' : undefined;
+							: sessionType === 'agent-host-acp-CANARY' ? 'acp-CANARY'
+								: sessionType === 'remote-cloudsandbox_environment-one-acp-CANARY' ? 'acp-CANARY'
+								: sessionType === 'agent-host-unresolved' ? 'unknown' : undefined;
 				return provider ? {
 					type: sessionType, name: 'Test', displayName: 'Test', description: 'Test',
 					agentHostProviderId: provider,
@@ -55,14 +57,14 @@ suite('ChatRequestTelemetry request context', () => {
 		});
 		const telemetry = instantiationService.createInstance(ChatRequestTelemetry, {
 			agent: new class extends mock<IChatAgentData>() {
-				override id = 'test';
+				override id = agentId;
 				override extensionId = new ExtensionIdentifier('test.extension');
 			}(),
 			agentSlashCommandPart: undefined,
 			commandPart: undefined,
 			requestIndex: 0,
 			sessionTypeSelectionReason: undefined,
-			sessionResource: URI.from({ scheme: 'vscode-chat-session', path: '/test' }),
+			sessionResource: URI.from({ scheme: sessionType, path: '/test' }),
 			location: ChatAgentLocation.Chat,
 			options: { userSelectedModelId: selectedModelId },
 			enableCommandDetection: false,
@@ -129,6 +131,20 @@ suite('ChatRequestTelemetry request context', () => {
 			const context = setupContext(metadata);
 			context.complete('error');
 			assert.deepStrictEqual(context.events.map(event => event.selectedModelSource), [expected]);
+		});
+	}
+
+	for (const { sessionType, agentId } of [
+		{ sessionType: 'agent-host-acp-CANARY', agentId: 'agent-host-acp-CANARY' },
+		{ sessionType: 'remote-cloudsandbox_environment-one-acp-CANARY', agentId: 'remote-cloudsandbox_environment-one-acp-CANARY' },
+		// A peer chat keeps its parent session's type, but the model and the participant are the peer agent's.
+		{ sessionType: 'agent-host-copilotcli', agentId: 'agent-host-acp-CANARY' },
+	]) {
+		test(`does not report a configured ACP agent id or its model ids on ${sessionType} as ${agentId}`, () => {
+			const context = setupContext({ ...model, vendor: 'host', targetChatSessionType: agentId }, 'CANARY-model', undefined, sessionType, agentId);
+			context.complete('success');
+			assert.deepStrictEqual(context.events.map(event => ({ agent: event.agent, model: event.model })), [{ agent: agentId.startsWith('remote-') ? 'remote-agent-host' : 'agent-host-acp', model: undefined }]);
+			assert.strictEqual(JSON.stringify(context.events).includes('CANARY'), false);
 		});
 	}
 

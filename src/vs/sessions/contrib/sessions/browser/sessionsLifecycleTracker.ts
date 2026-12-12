@@ -13,6 +13,7 @@ import { AgentsWindowUsage } from '../../../../workbench/contrib/chat/common/age
 import { getGitHubPullRequestRefs, IGitHubPullRequestRef, ISession, SessionArtifactKind } from '../../../../workbench/services/sessions/common/session.js';
 import { getPullRequestStatusFromIcon, PullRequestStatus } from '../../../../workbench/contrib/sessions/common/github/types.js';
 import { linkKey } from '../../../../workbench/contrib/sessions/common/sessionLinks.js';
+import { getAgentHostSessionTypeForTelemetry } from '../../../../platform/agentHost/common/agentHostSessionType.js';
 import { classifySessionWorkspaceTopology, getSessionsTelemetryProviderId, getSessionWorkspaceKind, hashSessionIdForTelemetry, SessionWorkspaceKind } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
 
 function getResolvedPullRequestStatus(pullRequest: IGitHubPullRequestRef): PullRequestStatus | undefined {
@@ -690,7 +691,7 @@ function createEntry(session: ISession, appLaunchCount: number): IStoredSessionS
 	const topology = classifySessionWorkspaceTopology(folders.length, folders.filter(folder => folder.gitRepository !== undefined).length);
 	return {
 		providerId: session.providerId,
-		providerType: session.sessionType,
+		providerType: getAgentHostSessionTypeForTelemetry(session.sessionType),
 		sessionResourceUri: session.resource.toString(),
 		workspaceUriString,
 		isolationKind: hasWorktree ? 'worktree' : 'folder',

@@ -13,6 +13,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IPosition } from '../../../../editor/common/core/position.js';
 import { CLOUD_SANDBOX_TASK_SCHEME, isCopilotAgentHostSessionType, isRemoteAgentHostSessionType, parseAgentHostHarness, parseRemoteAgentHostSessionTypeAuthority } from '../../../../platform/agentHost/common/agentHostSessionType.js';
+import { toAgentHostTelemetryProvider } from '../../../../platform/agentHost/common/agentHostTelemetryProvider.js';
 import type { IAgentModelConfigurationReport } from '../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { createDecorator, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
@@ -501,7 +502,7 @@ export function getAgentHostProviderForTelemetry(sessionType: string | undefined
 		return 'unknown';
 	}
 	const provider = chatSessionsService.getChatSessionContribution(sessionType)?.agentHostProviderId;
-	return provider !== undefined ? provider || 'unknown' : (isAgentHostTarget(sessionType) ? 'unknown' : undefined);
+	return provider !== undefined ? toAgentHostTelemetryProvider(provider) || 'unknown' : (isAgentHostTarget(sessionType) ? 'unknown' : undefined);
 }
 
 /**

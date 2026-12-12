@@ -53,7 +53,7 @@ import { createInMemoryFileService } from '../../../files/test/common/inMemoryFi
 import { AgentPermissionKind, AgentChatMigrationDeferred, AgentSession, type AgentChatMigrationResult, type AuthenticateParams, type IAgentResolveChatConfigParams, AgentWorkingDirectoryChangedError, GITHUB_COPILOT_PROTECTED_RESOURCE, GITHUB_REPO_PROTECTED_RESOURCE, SubagentChatSignal, resolveAgentChatContext, resolveAgentChatOrigin, resolveSessionBackedStorage, type IAgent, type IAgentAdoptedWorktree, type IAgentChatAdoptionResult, type IAgentChatCanvasWatchHost, type IAgentChatContext, type IAgentChatDataChange, type IAgentChatMetadata, type IAgentChatMetadataOptions, type IAgentChats, type IAgentCreateChatForkSource, type IAgentCreateChatOptions, type IAgentCreateChatRequestOptions, type IAgentCapabilities, type IAgentCreateChatResult, type IAgentCreateSessionConfig, type IAgentCreateSessionResult, type IAgentDescriptor, type IAgentDiscoveredChat, type IAgentListedChat, type IAgentLegacyChat, type IAgentMaterializeChatEvent, type IAgentSessionMetadata, type IAgentSpawnChatEvent, fixedChatOwnerRef, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentChatHistoryChange, type IAgentWarmChatSelection } from '../../common/agent.js';
 import { AgentHostPrewarmSessionsSettingId, IConnectionTrackerService } from '../../common/agentService.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
-import { AgentHostActiveAgentTitleGenerationConfigKey, AgentHostWorkPresentationConfigKey, platformRootSchema, platformSessionSchema, AgentHostDeferredTitleGenerationConfigKey, AgentHostTitleGenerationConfigKey, AgentHostAutoArchiveMergedSessionsAfterDaysConfigKey, AgentHostAutoDeleteArchivedMergedSessionsAfterDaysConfigKey, AgentHostArtifactIntegrationsConfigKey, AgentHostArtifactToolsConfigKey, AgentHostAutoAttachPullRequestsConfigKey, AgentHostChatResourcesConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostExternalSessionsMode, AgentHostPrewarmSessionsConfigKey, AgentHostShowExternalSessionsConfigKey, AgentHostWorkspaceTrustConfigKey, AgentHostGitTurnCheckpointsConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostAcpEnabledConfigKey, AgentHostActiveAgentTitleGenerationConfigKey, AgentHostWorkPresentationConfigKey, platformRootSchema, platformSessionSchema, AgentHostDeferredTitleGenerationConfigKey, AgentHostTitleGenerationConfigKey, AgentHostAutoArchiveMergedSessionsAfterDaysConfigKey, AgentHostAutoDeleteArchivedMergedSessionsAfterDaysConfigKey, AgentHostArtifactIntegrationsConfigKey, AgentHostArtifactToolsConfigKey, AgentHostAutoAttachPullRequestsConfigKey, AgentHostChatResourcesConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostExternalSessionsMode, AgentHostPrewarmSessionsConfigKey, AgentHostShowExternalSessionsConfigKey, AgentHostWorkspaceTrustConfigKey, AgentHostGitTurnCheckpointsConfigKey } from '../../common/agentHostSchema.js';
 import { resolveTitleGenerationStrategy } from '../../common/titleGenerationConfiguration.js';
 import { buildAnnotationsUri } from '../../common/annotationsUri.js';
 import { buildCanvasUri } from '../../common/canvasUri.js';
@@ -4810,6 +4810,13 @@ suite('AgentService (node dispatcher)', () => {
 			config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main' },
 		});
 
+		const minted = await localService.createSession({
+			legacyChatUris: false,
+			provider: 'codex',
+			workingDirectories: [workingDirectory],
+			config: { [SessionConfigKey.Isolation]: 'worktree' },
+		});
+
 		const failedSession = AgentSession.uri('codex', 'failed-before-create');
 		failCreate = true;
 		await assert.rejects(localService.createSession({
@@ -4824,13 +4831,32 @@ suite('AgentService (node dispatcher)', () => {
 			pendingDuringCreate,
 			providerCreateConfigs,
 			pendingAfterCreate: isWorkingDirectoryPending(localService, session.toString()),
+			mintedPending: isWorkingDirectoryPending(localService, minted),
 			pendingAfterFailure: isWorkingDirectoryPending(localService, failedSession.toString()),
 		}, {
-			pendingDuringCreate: [true, true],
-			providerCreateConfigs: [{}, {}],
+			pendingDuringCreate: [true, true, true],
+			providerCreateConfigs: [{}, {}, {}],
+			mintedPending: true,
 			pendingAfterCreate: true,
 			pendingAfterFailure: false,
 		});
+		failCreate = false;
+		await localService.createSession({ legacyChatUris: false, provider: 'codex', session: failedSession, workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'folder' } });
+		assert.strictEqual(pendingDuringCreate.at(-1), false);
+
+		const store = getTestSessionStateStore(localService);
+		const writeMetadata = store.writeMetadata.bind(store);
+		let failedRegistration: URI | undefined;
+		store.writeMetadata = async (resource, chat, values, flush) => {
+			if (values[SESSION_INITIATOR_METADATA_KEY]) {
+				failedRegistration = resource;
+				throw new Error('metadata failed after provider creation');
+			}
+			return writeMetadata(resource, chat, values, flush);
+		};
+		await assert.rejects(localService.createSession({ legacyChatUris: false, provider: 'codex', workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'worktree' } }), /metadata failed after provider creation/);
+		assert.ok(failedRegistration);
+		assert.strictEqual(isWorkingDirectoryPending(localService, failedRegistration), false);
 	});
 
 	test('createSession rejects virtual working directories without the provider opt-in', async () => {
@@ -8431,7 +8457,7 @@ suite('AgentService (node dispatcher)', () => {
 			// Writes that keep the chat's approvals keep the mode reported for them.
 			state.addChat(session, peer, peer, { config: { values: { autoApprove: 'assisted', effectiveApprovalMode: 'assisted' } } });
 			state.addChat(session, subagent, peer, { origin: { kind: ChatOriginKind.Tool, chat: peer, toolCallId: 'tc' } });
-			const attempts: [string, ChatConfigChangedAction][] = [
+			const attempts: [string, ChatConfigChangedAction | SessionAction][] = [
 				[peer, { type: ActionType.ChatConfigChanged, config: { autoApprove: 'assisted' } }],
 				[peer, { type: ActionType.ChatConfigChanged, config: { isolation: 'worktree' } }],
 				[peer, { type: ActionType.ChatConfigChanged, config: { effectiveApprovalMode: 'autoApprove' } }],
@@ -10099,6 +10125,41 @@ suite('AgentService (node dispatcher)', () => {
 				existing: [buildDefaultChatUri(existing)],
 				providerCreates: 1,
 			});
+		});
+
+		test('enforces ACP host enablement after registration and after an in-flight policy lookup', async () => {
+			const config = getConfigurationService(service);
+			const setEnabled = (enabled: boolean) => config.updateRootConfig({ [AgentHostAcpEnabledConfigKey]: enabled });
+			setEnabled(true);
+			const first = disposables.add(new class extends MockAgent {
+				override async createChat(): Promise<void> { }
+			}('acp-first'));
+			const second = disposables.add(new MockAgent('acp-second'));
+			registerTestAgentProvider(service, first);
+			registerTestAgentProvider(service, second);
+			const create = (provider: string) => service.createSession({ legacyChatUris: true, provider });
+			const session = await create(first.id);
+			const started = new DeferredPromise<void>();
+			const allowed = new DeferredPromise<ReadonlySet<string>>();
+			const policy = getTestAgentHostManagedSettingsService(service);
+			const source = policy.setSource(async () => {
+				started.complete();
+				return { deniedHarnesses: await allowed.p };
+			});
+			disposables.add(source);
+			const creation = create(second.id);
+			await started.p;
+			setEnabled(false);
+			await allowed.complete(new Set());
+			await assert.rejects(creation, /disabled/);
+			const peer = URI.parse(buildChatUri(session, 'peer'));
+			await assert.rejects(service.createChat(session, peer), /disabled/);
+			assert.deepStrictEqual([first, second].map(agent => agent.chatContexts.filter(c => c.boundary === 'createChat').length), [1, 0]);
+			setEnabled(true);
+			await service.createChat(session, peer);
+			source.dispose();
+			disposables.add(policy.setSource(async () => ({ deniedHarnesses: new Set(['acp']) })));
+			await assert.rejects(create(second.id), /managed settings do not allow new chats/);
 		});
 
 		test('new third-party sessions fail closed if policy is stale or unavailable without querying for other providers', async () => {

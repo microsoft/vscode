@@ -4575,10 +4575,10 @@ suite('CopilotAgent', () => {
 			requestsAfterReapplyingToken,
 		}, {
 			beforeCreation: { starts: 0, requests: 0 },
-			device: ['claude'],
-			refreshing: ['claude'],
-			account: ['codex'],
-			current: ['codex'],
+			device: ['claude', 'acp'],
+			refreshing: ['claude', 'acp'],
+			account: ['codex', 'acp'],
+			current: ['codex', 'acp'],
 			stops: 0,
 			tokens: [undefined, 'new-token'],
 			requestsAfterReapplyingToken: 0,
@@ -4598,7 +4598,7 @@ suite('CopilotAgent', () => {
 		const { deniedHarnesses: before } = await managedSettingsService.resolve();
 		policy.settings = { vscode: { allowedHarnesses: ['claude'] } };
 		const { deniedHarnesses: after } = await managedSettingsService.resolve();
-		assert.deepStrictEqual({ before: [...before], after: [...after] }, { before: [], after: ['codex'] });
+		assert.deepStrictEqual({ before: [...before], after: [...after] }, { before: [], after: ['codex', 'acp'] });
 	});
 
 	test('host harness policy follows a restarted client once policy is in use', async () => {
@@ -4617,7 +4617,7 @@ suite('CopilotAgent', () => {
 		// Start the replacement client for an unrelated reason; the advertised policy must follow it.
 		await agent.getManagedSettingsDiagnostics();
 		const { deniedHarnesses: after } = await waitForState(managedSettingsService.policy, policy => policy.deniedHarnesses.has('codex'));
-		assert.deepStrictEqual({ before: [...before], after: [...after] }, { before: ['claude'], after: ['codex'] });
+		assert.deepStrictEqual({ before: [...before], after: [...after] }, { before: ['claude', 'acp'], after: ['codex', 'acp'] });
 	});
 
 	test('host harness governance ignores device keys VS Code does not read', async () => {
@@ -4636,7 +4636,7 @@ suite('CopilotAgent', () => {
 		governed = true;
 		await agent.authenticate('https://api.github.com', 'governed-token');
 		const { deniedHarnesses: withServer } = await waitForState(managedSettingsService.policy, policy => policy.deniedHarnesses.size > 0);
-		assert.deepStrictEqual({ deviceOnly: [...deviceOnly], withServer: [...withServer] }, { deviceOnly: [], withServer: ['claude', 'codex'] });
+		assert.deepStrictEqual({ deviceOnly: [...deviceOnly], withServer: [...withServer] }, { deviceOnly: [], withServer: ['claude', 'codex', 'acp'] });
 	});
 
 	test('managed settings keep eager config resolution pending and apply restrictive approval modes', async () => {

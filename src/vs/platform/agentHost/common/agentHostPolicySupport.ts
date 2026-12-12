@@ -147,6 +147,7 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 	// host's managed-settings check for third-party harness availability.
 	Claude3PIntegration: { status: 'notApplicable' },
 	Codex3PIntegration: { status: 'notApplicable' },
+	AcpAgents3PIntegration: { status: 'notApplicable' },
 	// Directly controls Copilot's custom-shell creation.
 	ChatAgentHostCustomTerminalTool: { status: 'enforced' },
 	// For the local Copilot Agent Host, explicit false clears destinations and DB activation.

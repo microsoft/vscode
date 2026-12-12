@@ -43,7 +43,7 @@ import { MCP_RESOURCE_SCHEME, TOOL_RESULT_RESOURCE_SCHEME } from '../common/mcpR
 import { SESSION_DB_SCHEME } from '../common/sessionDbUri.js';
 import { getPersistedSessionConfigValues, getSessionPullRequestUrl, omitTransientSessionConfigValues, SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { AgentHostSandboxConfigKey, mergeSandboxBySourceUpdate, type ISandboxConfigValue, type ISandboxSourceEntry } from '../common/sandboxConfigSchema.js';
-import { filterChatConfigValues, getSessionApprovalProperty, getValidChatConfigValues, toOwnChatConfig, validateChatConfigWrite, validateSessionConfigWrite } from '../common/sessionConfigProperties.js';
+import { chatMutableSchema, filterChatConfigValues, getSessionApprovalProperty, getValidChatConfigValues, toOwnChatConfig, validateChatConfigWrite, validateSessionConfigWrite } from '../common/sessionConfigProperties.js';
 import type { IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
 import { buildAnnotationsUri, isAhpAnnotationsChannel, parseAnnotationsUri } from '../common/annotationsUri.js';
 import { changesetSession, hasChangesetPath, parseChangesetUri } from '../common/changesetUri.js';
@@ -98,6 +98,7 @@ import { AgentSessionRegistry, IRegisteredSession, IStoredRegisteredSession } fr
 import { IAgentHostSessionStateStore, type ISessionStateChatMove, type ISessionStateWorktreeListChanges, readSessionBaseBranch, SessionStateDeletedError, SessionStateMirrorFlush, sessionStatePatch, type SessionStateValuesPrefetch } from '../common/agentHostSessionStateStore.js';
 import { getSessionStateValueKey } from './agentHostSessionStateMirror.js';
 import { IAgentHostGitService, META_DIFF_BASE_BRANCH, resolveDefaultBaseBranchRef, tryResolvePrimaryWorktreeRoot } from '../common/agentHostGitService.js';
+import { hasPendingDraftIsolation } from '../common/meta/agentHostDraftIsolation.js';
 import { getChatsInUse } from './agentHostChatsInUse.js';
 import { getFolderOnlyAgentMergeRoots, resolveAgentMergeOwningChat, resolveBranchChangesetScopeForOwner, resolveBranchChangesetScopeForSource, resolveChangesetOwnerScope, resolveGitHubStateFolder } from './agentHostBranchChangesetScope.js';
 import { IAgentHostSubscriptionService, resolveAgentHostSession } from '../common/agentHostSubscriptionService.js';
@@ -145,7 +146,7 @@ import { AgentHostSessionsV2CandidateResolution, AgentHostSessionsV2MigrationSer
 import type { IIsolatableFolders } from './shared/sessionIsolationTools.js';
 import { detachedWorktreeRecordUri, getPullRequestSessionBranchName, IAgentHostWorktreeIsolation, type IPullRequestClones, type IPullRequestRepository, type IRecordedWorktree, type IWorktreeHandOver, WORKTREE_META_REPOSITORY_ROOT, worktreeProjectFromRepositoryRoot } from './shared/worktreeIsolation.js';
 import { IAgentHostProviderService } from './agentHostProviderService.js';
-import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
+import { harnessPolicyId, IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
 import { findMcpServerName } from './shared/mcpCustomizationController.js';
 import type { IAgentHostSessionLifecycleCandidate } from './agentHostSessionLifecycle.js';
 import { IAgentHostCheckpointService } from '../common/agentHostCheckpointService.js';
@@ -176,7 +177,7 @@ import { IAgentHostOTelService } from '../common/otel/agentHostOTelService.js';
 import { AgentHostAuthenticationService, SESSION_CREDENTIAL_PRINCIPAL_KEY } from './agentHostAuthenticationService.js';
 import { updateAgentHostTelemetryLevelFromConfig } from './agentHostTelemetryService.js';
 import type { IAgentHostCopilotSkuClassification, IAgentHostCopilotSkuTelemetry } from './agentHostTelemetryReporter.js';
-import { AgentHostArtifactToolsConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostChatResourcesConfigKey, AgentHostCodexEnabledConfigKey, AgentHostEditTelemetryEnabledConfigKey, AgentHostExternalSessionsMode, AgentHostSessionModelOptionsConfigKey, AgentHostShowExternalSessionsConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
+import { AgentHostAcpEnabledConfigKey, AgentHostArtifactToolsConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostChatResourcesConfigKey, AgentHostCodexEnabledConfigKey, AgentHostEditTelemetryEnabledConfigKey, AgentHostExternalSessionsMode, AgentHostSessionModelOptionsConfigKey, AgentHostShowExternalSessionsConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
 import { supersedeTitleGenerationStrategyForLegacyUpdate } from '../common/titleGenerationConfiguration.js';
 import { IAgentHostChangesetService, CHANGES_SUMMARY_METADATA_KEYS, getChatChangesSummaryMetadataKey, META_CHANGES_SUMMARY } from '../common/agentHostChangesetService.js';
 import { GIT_DB_METADATA_KEYS, IAgentHostGitStateService, META_GIT_DATA_STATE, META_GIT_STATE, META_GITHUB_DATA_STATE, META_GITHUB_STATE, META_SOURCE_CONTROL_STATE } from '../common/agentHostGitStateService.js';
@@ -3333,18 +3334,23 @@ export class AgentService extends Disposable implements IAgentService {
 
 	/**
 	 * Whether a registered agent is denied by managed settings or disabled by host configuration.
-	 * Codex stays registered after its mirrored `codexAgentEnabled` is turned off.
+	 * ACP and Codex providers may stay registered after their mirrored enablement is turned off.
 	 */
 	private _isAgentDisabledOnHost(provider: AgentProvider): boolean {
-		return this._managedSettingsService.policy.get().deniedHarnesses.has(provider) || this._isAgentDisabledInHostConfig(provider);
+		return this._managedSettingsService.policy.get().deniedHarnesses.has(harnessPolicyId(provider)) || this._isAgentDisabledInHostConfig(provider);
 	}
 
 	private _isAgentDisabledInHostConfig(provider: AgentProvider): boolean {
-		return provider === CODEX_AGENT_PROVIDER_ID && this._configurationService.getRootValue(platformRootSchema, AgentHostCodexEnabledConfigKey) === false;
+		return this._isAcpDisabledInHostConfig(provider)
+			|| (provider === CODEX_AGENT_PROVIDER_ID && this._configurationService.getRootValue(platformRootSchema, AgentHostCodexEnabledConfigKey) === false);
+	}
+
+	private _isAcpDisabledInHostConfig(provider: AgentProvider): boolean {
+		return harnessPolicyId(provider) === 'acp' && this._configurationService.getRootValue(platformRootSchema, AgentHostAcpEnabledConfigKey) !== true;
 	}
 
 	private async _assertHarnessCreationPolicy(provider: AgentProvider): Promise<void> {
-		if (provider !== CLAUDE_AGENT_PROVIDER_ID && provider !== CODEX_AGENT_PROVIDER_ID) {
+		if (provider !== CLAUDE_AGENT_PROVIDER_ID && provider !== CODEX_AGENT_PROVIDER_ID && harnessPolicyId(provider) !== 'acp') {
 			return;
 		}
 		let deniedHarnesses: ReadonlySet<AgentProvider>;
@@ -3353,8 +3359,11 @@ export class AgentService extends Disposable implements IAgentService {
 		} catch {
 			throw new AgentPolicyError(localize('agentHost.harnessPolicy.unavailable', "Unable to verify your organization's managed settings for '{0}'. Please try again.", provider));
 		}
-		if (deniedHarnesses.has(provider)) {
+		if (deniedHarnesses.has(harnessPolicyId(provider))) {
 			throw new ProtocolError(AhpErrorCodes.PermissionDenied, localize('agentHost.harnessPolicy.denied', "Your organization's managed settings do not allow new chats with '{0}'.", provider));
+		}
+		if (this._isAcpDisabledInHostConfig(provider)) {
+			throw new ProtocolError(AhpErrorCodes.PermissionDenied, localize('agentHost.acp.disabled', "ACP agents are disabled on this host."));
 		}
 	}
 
@@ -7145,7 +7154,7 @@ export class AgentService extends Disposable implements IAgentService {
 		// client-chosen worktree session pending first prevents that prewarm from
 		// materializing in the picked folder before the host creates the worktree.
 		const initializeSideEffects = this._sideEffects.initialize();
-		const sessionConfig = await this._resolveCreatedSessionConfig(provider, config);
+		let sessionConfig = await this._resolveCreatedSessionConfig(provider, config);
 		const agentMergeEnabled = isAnyAgentMergeEnabled(sessionConfig?.values, config?.workingDirectories?.[0] ? getWorkingDirectoryKey(config.workingDirectories[0].toString()) : undefined);
 		// A pull request session always gets a worktree, and fails rather than
 		// falling back to the folder when its working directory is not a repository.
@@ -7157,6 +7166,9 @@ export class AgentService extends Disposable implements IAgentService {
 			this._createProviderSession(provider, config, deferWorktreeCreation, agentMergeEnabled, sessionConfig, seed),
 		]);
 		const session = created.session;
+		if (provider.getBoundChatConfig) {
+			sessionConfig = provider.getBoundChatConfig(created.defaultChat, sessionConfig);
+		}
 		const isIdleProvisional = created.provisional === true && !config?.importConversation;
 		this._logService.trace(`[AgentService] createSession: initialization complete`);
 		const creationReference = readSessionCreationReference(config?._meta);
@@ -7176,7 +7188,7 @@ export class AgentService extends Disposable implements IAgentService {
 					this._invalidateSessionList();
 				}
 			} catch (err) {
-				await this._rollbackProviderSession(provider, session, created.defaultChat);
+				await this._rollbackProviderSession(provider, session, created.defaultChat, deferWorktreeCreation && isIdleProvisional);
 				throw err;
 			}
 		} else {
@@ -7221,7 +7233,7 @@ export class AgentService extends Disposable implements IAgentService {
 					this._invalidateSessionList();
 				}
 			} catch (err) {
-				await this._rollbackProviderSession(provider, session, created.defaultChat);
+				await this._rollbackProviderSession(provider, session, created.defaultChat, deferWorktreeCreation && isIdleProvisional);
 				throw err;
 			}
 		}
@@ -8533,8 +8545,11 @@ export class AgentService extends Disposable implements IAgentService {
 						[customChatTitleSourceMetadataKey(chat.toString())]: selectedTitleSource ?? AGENT_HOST_TITLE_SOURCE_AUTO,
 					}, catalogChats);
 					// A fork or side chat's copied values are persisted before it is announced; a failure fails the creation.
-					const initialConfig = configSeed.values;
-					if (Object.keys(initialConfig).length > 0 || ownConfigSchema !== undefined) {
+					const baseSchema = ownConfigSchema ?? sessionState.config?.schema;
+					const boundConfig = provider.getBoundChatConfig?.(chat, { schema: baseSchema ?? { type: 'object', properties: {} }, values: configSeed.values });
+					const chatSchema = boundConfig ? chatMutableSchema(boundConfig.schema) : ownConfigSchema;
+					const initialConfig = boundConfig ? filterChatConfigValues(chatSchema, boundConfig.values) : configSeed.values;
+					if (Object.keys(initialConfig).length > 0 || chatSchema !== undefined) {
 						await this._sessionStateStore.chatRows.setChatConfig(session, chat, initialConfig);
 					}
 					this._stateManager.addChat(sessionKey, chat.toString(), creationTimeChatStorageResource(sessionKey, chat.toString(), this._defaultChat(sessionKey)), {
@@ -8545,8 +8560,8 @@ export class AgentService extends Disposable implements IAgentService {
 						...(peerChatOrigin !== undefined ? { origin: peerChatOrigin } : {}),
 						...(createResult?.inheritedTurnId !== undefined ? { inheritedTurnId: createResult.inheritedTurnId } : {}),
 						...(createOptions?.workingDirectories !== undefined ? { workingDirectories: createOptions.workingDirectories.map(directory => directory.toString()) } : {}),
-						...(ownConfigSchema !== undefined
-							? { config: { schema: ownConfigSchema, values: initialConfig }, configSchema: ownConfigSchema }
+						...(chatSchema !== undefined
+							? { config: { schema: chatSchema, values: initialConfig }, configSchema: chatSchema }
 							: Object.keys(initialConfig).length > 0 ? { config: { values: initialConfig } } : {}),
 					});
 					// The registered chat owns its values from here on.
@@ -11096,12 +11111,13 @@ export class AgentService extends Disposable implements IAgentService {
 	}
 
 	private async _createProviderSession(provider: IAgent, config: IAgentServiceCreateSessionConfig | undefined, deferWorktreeCreation: boolean, agentMergeEnabled: boolean, resolved: SessionConfigState | undefined, seed: MutableDisposable<IDisposable>): Promise<IAgentCreateSessionResult & { readonly defaultChat: URI }> {
-		const requestedSessionId = deferWorktreeCreation && config?.session ? AgentSession.id(config.session) : undefined;
-		if (requestedSessionId) {
-			this._worktree.notePending(requestedSessionId);
+		const session = config?.session ?? await this._mintSessionUri(provider, config);
+		const pendingId = deferWorktreeCreation ? AgentSession.id(session) : undefined;
+		if (pendingId !== undefined) {
+			this._worktree.notePending(pendingId);
 		}
 
-		const session = config?.session ?? await this._mintSessionUri(provider, config);
+		let retainPending = false;
 		let created: (IAgentCreateSessionResult & { readonly defaultChat: URI }) | undefined;
 		try {
 			if (config?.credentials) {
@@ -11121,7 +11137,7 @@ export class AgentService extends Disposable implements IAgentService {
 			// No catalog records the minted default chat yet; the session state store imports it as the default chat.
 			this._sessionStateStore.noteCreatedSession(session, defaultChatUri);
 			const boundConfig: IAgentCreateSessionConfig = { ...(providerConfig ?? {}), session };
-			const context = this._chatContext(session, defaultChatUri, this._newDefaultChatStorageResource(session, defaultChatUri));
+			const context = createAgentChatCreationContext(this._stateManager, this._authService, session, defaultChatUri, this._newDefaultChatStorageResource(session, defaultChatUri), this._sessionStateStore.peek(session), boundConfig.workingDirectories ?? []);
 			if (resolved && (resolved.values[SessionConfigKey.SandboxSource] !== undefined || resolved.values[SessionConfigKey.SandboxEnabled] !== undefined)) {
 				// An eager provider may resolve the chat's sandbox config before the session state is published.
 				seed.value = this._configurationService.seedChatConfig(defaultChatUri.toString(), resolved.values, resolved.schema);
@@ -11135,10 +11151,8 @@ export class AgentService extends Disposable implements IAgentService {
 				...(result?.provisional ? { provisional: true } : {}),
 				...(result ? { chat: result } : {}),
 			};
-			if (deferWorktreeCreation && created.provisional) {
-				this._worktree.notePending(AgentSession.id(created.session));
-			}
 			await this._persistDefaultChatBacking(created);
+			retainPending = created.provisional === true;
 			return created;
 		} catch (err) {
 			if (created) {
@@ -11148,9 +11162,8 @@ export class AgentService extends Disposable implements IAgentService {
 			}
 			throw err;
 		} finally {
-			const returnedPendingSessionId = created?.provisional ? AgentSession.id(created.session) : undefined;
-			if (requestedSessionId && requestedSessionId !== returnedPendingSessionId) {
-				this._worktree.clearPending(requestedSessionId);
+			if (pendingId !== undefined && !retainPending) {
+				this._worktree.clearPending(pendingId);
 			}
 		}
 	}
@@ -11160,12 +11173,15 @@ export class AgentService extends Disposable implements IAgentService {
 	 * only provisions the default chat, so rollback disposes that one chat and
 	 * the caller rethrows the original error.
 	 */
-	private async _rollbackProviderSession(provider: IAgent, session: URI, defaultChatUri: URI): Promise<void> {
+	private async _rollbackProviderSession(provider: IAgent, session: URI, defaultChatUri: URI, releasePendingWorktree = false): Promise<void> {
 		try {
 			await provider.chats.disposeChat(defaultChatUri, this._chatContext(session, defaultChatUri, this._newDefaultChatStorageResource(session, defaultChatUri)));
 		} catch (disposeError) {
 			this._logService.error(disposeError, `[AgentService] Failed to roll back default chat of provider session ${session.toString()}`);
 		} finally {
+			if (releasePendingWorktree) {
+				this._worktree.clearPending(AgentSession.id(session));
+			}
 			this._titleController.clearSession(session.toString(), [defaultChatUri.toString()]);
 		}
 	}
@@ -11604,6 +11620,7 @@ export class AgentService extends Disposable implements IAgentService {
 			...(config.config ? { config: config.config } : {}),
 			...(config.activeClient ? { activeClient: config.activeClient } : {}),
 			...(!config.importConversation ? { deferBacking: true } : {}),
+			...(hasPendingDraftIsolation(config) ? { isolationPending: true } : {}),
 			...(config.importConversation ? { importConversation: config.importConversation } : {}),
 		};
 	}
@@ -16403,7 +16420,7 @@ export class AgentService extends Disposable implements IAgentService {
 		const restoredConfigValues = meta.workingDirectories?.length
 			? { [SessionConfigKey.Isolation]: 'folder', ...persistedConfigValues }
 			: persistedConfigValues;
-		const [restoredConfig, restoredCustomizations] = await Promise.all([
+		const [draftConfig, restoredCustomizations] = await Promise.all([
 			this._resolveCreatedSessionConfig(agent, {
 				workingDirectories: meta.workingDirectories,
 				config: restoredConfigValues,
@@ -16415,6 +16432,7 @@ export class AgentService extends Disposable implements IAgentService {
 			}) : undefined,
 			...promises
 		]);
+		const restoredConfig = agent.getBoundChatConfig?.(defaultChatUri, draftConfig) ?? draftConfig;
 		if (load.kind === 'dataForMove') {
 			if (restoredConfig) {
 				this._configurationService.restoreSessionConfig(sessionStr, restoredConfig);

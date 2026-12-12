@@ -526,6 +526,39 @@ export type AgentHostByokUtilityModelDefault = typeof AgentHostByokUtilityModelD
  */
 export const AgentHostCodexEnabledConfigKey = 'codexAgentEnabled';
 
+/**
+ * Root config key forwarded from the renderer carrying
+ * `chat.agentHost.acpAgents`: the Agent Client Protocol agents the host
+ * registers a provider for. Additions take effect immediately; removals on the
+ * next agent host restart.
+ */
+export const AgentHostAcpAgentsConfigKey = 'acpAgents';
+
+/**
+ * Root config key forwarded from the renderer carrying the policy-aware value of
+ * `chat.agentHost.acpAgent.enabled`. ACP providers register only while it is `true`.
+ */
+export const AgentHostAcpEnabledConfigKey = 'acpAgentEnabled';
+
+/** Optional draft choices, validated against the peer when the chat is created. */
+export interface IAcpModeHint {
+	readonly id: string;
+	readonly name: string;
+	readonly role?: 'interactive' | 'plan';
+}
+
+/** One user-configured Agent Client Protocol agent. */
+export interface IAgentHostAcpAgentConfig {
+	/** Stable identifier; the provider id becomes `acp-<id>`. */
+	readonly id: string;
+	readonly displayName?: string;
+	/** Executable spawned without a shell. */
+	readonly command: string;
+	readonly args?: readonly string[];
+	readonly env?: Readonly<Record<string, string>>;
+	readonly modes?: readonly IAcpModeHint[];
+}
+
 /** Root config key carrying the effective edit auto-approve patterns. */
 export const AgentHostEditAutoApprovePatternsConfigKey = 'editAutoApprovePatterns';
 
@@ -1018,6 +1051,20 @@ export const platformRootSchema = createSchema({
 		title: localize('agentHost.config.codexAgentEnabled.title', "Codex Agent"),
 		description: localize('agentHost.config.codexAgentEnabled.description', "Whether the Codex provider is enabled."),
 		default: false,
+	}),
+	[AgentHostAcpEnabledConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.acpAgentEnabled.title', "ACP Agents Enabled"),
+		description: localize('agentHost.config.acpAgentEnabled.description', "Whether Agent Client Protocol providers are enabled."),
+		default: false,
+	}),
+	[AgentHostAcpAgentsConfigKey]: schemaProperty<readonly IAgentHostAcpAgentConfig[]>({
+		type: 'array',
+		title: localize('agentHost.config.acpAgents.title', "ACP Agents"),
+		description: localize('agentHost.config.acpAgents.description', "Agent Client Protocol agents to register as providers."),
+		// Entries are validated where the providers are registered (`validateAcpAgentConfigs`).
+		items: { type: 'object', title: localize('agentHost.config.acpAgents.item', "ACP Agent") },
+		default: [],
 	}),
 	[AgentHostTerminalAutoApproveEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',

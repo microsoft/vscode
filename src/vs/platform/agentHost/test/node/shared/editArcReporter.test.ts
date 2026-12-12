@@ -630,6 +630,7 @@ function createConfigurationService(enabled: boolean, disposables: DisposableSto
 		getChatConfigValues: () => undefined,
 		getChatConfigState: () => undefined,
 		getChatOwnConfigValues: () => ({}),
+		refreshChatConfig: () => { },
 		updateChatConfig: () => { },
 		seedChatConfig: () => ({ values: {}, dispose: () => { } }),
 		completeChatConfigs: () => { },

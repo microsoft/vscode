@@ -31,10 +31,13 @@ import { type IAgentHostSessionsProvider, isAgentHostProvider } from '../../../.
 import { IChat, ISession } from '../../../../../../services/sessions/common/session.js';
 import { ISessionsProvidersService } from '../../../../browser/sessionsProvidersService.js';
 import { IFocusedSessionHostService, ISessionChatSource, ISessionHost } from '../../../../../../services/sessions/browser/sessionHost.js';
-import { isWellKnownModeSchema } from '../agentHostPermissionPickerDelegate.js';
+import { getModePickerState } from '../agentHostModePickerState.js';
 import { getAgentHostModeIcon } from '../agentHostModeIcon.js';
 import { INewChatModelPickerService } from '../../../../browser/chat/newChatModelPicker.js';
 import { ISessionModelSelection } from '../../../../browser/chat/sessionModelSelection.js';
+import { isAcpAgentHostSessionType } from '../../../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { ACP_TELEMETRY_PROVIDER } from '../../../../../../../platform/agentHost/common/agentHostTelemetryProvider.js';
+import { getAgentHostProviderForTelemetry, IChatSessionsService } from '../../../../../chat/common/chatSessionsService.js';
 import { reportNewChatPickerClosed } from '../../../../browser/newChatPickerTelemetry.js';
 import { createChatPhoneInputSessionContext, createChatPhoneInputTarget, matchesChatPhoneInputTarget } from '../../../../browser/chatPhoneInputContext.js';
 
@@ -44,6 +47,7 @@ interface IMobileConfigContext {
 	readonly provider: IAgentHostSessionsProvider;
 	readonly session: ISession;
 	readonly chat: IChat;
+	readonly modeKey: string | undefined;
 	readonly modeItems: readonly { value: string; label: string; description?: string }[];
 	readonly currentMode: string | undefined;
 	readonly modelItems: readonly ILanguageModelChatMetadataAndIdentifier[];
@@ -89,6 +93,7 @@ class MobileChatInputConfigPicker extends Disposable {
 		@ISessionModelSelection private readonly _selectionModel: ISessionModelSelection,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 		@IChatPetService private readonly _chatPetService: IChatPetService,
+		@IChatSessionsService private readonly _chatSessionsService: IChatSessionsService,
 	) {
 		super();
 		this._session = source.session;
@@ -192,18 +197,7 @@ class MobileChatInputConfigPicker extends Disposable {
 
 		// Mode (optional — agent may not advertise a well-known schema)
 		const config = provider.getSessionConfig(session.sessionId, chat.resource);
-		const modeSchema = config?.schema.properties[SessionConfigKey.Mode];
-		const modeItems = (modeSchema && isWellKnownModeSchema(modeSchema))
-			? (modeSchema.enum ?? []).map((value, index) => ({
-				value: String(value),
-				label: modeSchema.enumLabels?.[index] ?? String(value),
-				description: modeSchema.enumDescriptions?.[index],
-			}))
-			: [];
-		const rawCurrentMode = config?.values[SessionConfigKey.Mode] ?? modeSchema?.default;
-		const currentMode = (typeof rawCurrentMode === 'string' && modeItems.some(i => i.value === rawCurrentMode))
-			? rawCurrentMode
-			: modeItems[0]?.value;
+		const mode = getModePickerState(config);
 
 		// Model
 		const selectionState = this._selectionModel.state.get();
@@ -211,7 +205,7 @@ class MobileChatInputConfigPicker extends Disposable {
 		const currentModelId = selectionState.currentModel?.identifier;
 		const showAutoModel = selectionState.options.showAutoModel;
 
-		return { provider, session, chat, modeItems, currentMode, modelItems, currentModelId, showAutoModel };
+		return { provider, session, chat, modeKey: mode?.key, modeItems: mode?.items ?? [], currentMode: mode?.current, modelItems, currentModelId, showAutoModel };
 	}
 
 	private _updateTrigger(): void {
@@ -238,7 +232,7 @@ class MobileChatInputConfigPicker extends Disposable {
 
 		// Leading icon: the current mode's icon if a mode is selected,
 		// otherwise nothing.
-		const modeIcon = ctx.currentMode ? getAgentHostModeIcon(ctx.currentMode) : undefined;
+		const modeIcon = ctx.modeKey === SessionConfigKey.Mode && ctx.currentMode ? getAgentHostModeIcon(ctx.currentMode) : undefined;
 		const unified = this._phonePresenter.supportsUnifiedConfiguration?.get();
 		this._triggerElement.classList.toggle('chat-phone-input-chip', !!unified);
 		if (!unified && modeIcon) {
@@ -335,7 +329,7 @@ class MobileChatInputConfigPicker extends Disposable {
 						optionIdAfter: afterMode,
 						optionLabelBefore: beforeModeItem?.label ?? beforeMode,
 						optionLabelAfter: afterModeItem?.label ?? afterMode,
-						isPII: false,
+						isPII: true,
 					});
 				}
 				if (beforeCtx.modelItems.length > 0) {
@@ -348,7 +342,9 @@ class MobileChatInputConfigPicker extends Disposable {
 						optionIdAfter: afterModelId,
 						optionLabelBefore: beforeModel?.metadata.name,
 						optionLabelAfter: afterModel?.metadata.name,
-						isPII: false,
+						// A configured peer supplies its own model ids and names, which can identify a private deployment.
+						// A peer chat keeps its session's type, so the model's own agent decides as well.
+						isPII: isAcpAgentHostSessionType(afterCtx.session.sessionType) || getAgentHostProviderForTelemetry(afterModel?.metadata.targetChatSessionType, this._chatSessionsService) === ACP_TELEMETRY_PROVIDER,
 					});
 				}
 			}

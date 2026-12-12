@@ -33,6 +33,7 @@ import { AgentSession, type AgentProvider, AuthenticateParams, AuthenticateResul
 import { AgentMergeSessionOverrides, AgentMergeSessionState, readAgentMergeFolderState, readAgentMergeFolderStates } from '../../../../../../platform/agentHost/common/agentMerge.js';
 import { readAgentSdkSetupInfos } from '../../../../../../platform/agentHost/common/agentSdkSetup.js';
 import { AgentHostPrewarmSessionsSettingId, type IAgentCanvasInfo, IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
+import { withPendingDraftIsolation } from '../../../../../../platform/agentHost/common/meta/agentHostDraftIsolation.js';
 import { readSessionArtifacts } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
 import { fromAgentHostUri, identityAgentHostResourceUriMapper, type AgentHostUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import type { IAgentHostManagedWorktree } from '../../../../../../platform/agentHost/common/agentHostWorktreeCleanup.js';
@@ -90,7 +91,7 @@ import { AgentHostDownloadProgress } from '../../../../chat/browser/agentSession
 import { composeSessionActiveClient, IAgentCustomizationScope, IAgentHostActiveClientService } from '../../../../chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { IAgentHostMcpAppToolsService } from '../../../../chat/browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
 import type { IAgentHostSessionCreation } from '../../../../chat/browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
-import { getAgentHostEffectiveChatConfig, hostAppliesSessionConfigToDefaultChat, hostPublishesCompleteChatConfig } from '../../../../chat/browser/agentSessions/agentHost/applyAgentHostSessionConfig.js';
+import { ChatConfigHintRefresher, getAgentHostEffectiveChatConfig, hostAppliesSessionConfigToDefaultChat, hostPublishesCompleteChatConfig } from '../../../../chat/browser/agentSessions/agentHost/applyAgentHostSessionConfig.js';
 import { AgentHostBackgroundShellOutputs } from '../../../../chat/browser/agentSessions/agentHost/agentHostBackgroundShells.js';
 import { IChatWidgetService } from '../../../../chat/browser/chat.js';
 import { AgentHostCanvas } from '../../../../canvases/common/agentHostCanvas.js';
@@ -4583,13 +4584,16 @@ class NewSession extends Disposable {
 				this._connection = connection;
 				const activeClient = this._activeClientScope.activeClient(connection.clientId, connection.resourceUris).get();
 				createdWithActiveClient = activeClient;
+				// Even without pre-warming, a Folder draft can switch to Worktree before Send.
+				// An unresolved workspace schema might still offer both choices.
+				const isolationPending = !!this.workspaceUri && (!this._hasResolvedConfig || this._getIsolationProperty()?.schema.enum?.includes('worktree'));
 				const createdSession = await connection.createSession({
 					provider: this.agentProvider,
 					session: backendUri,
 					...(this._selectedModelId ? { model: this.getSelectedModel() } : {}),
 					workingDirectories: this.workingDirectories.length ? [...this.workingDirectories] : undefined,
 					config: eagerConfig,
-					_meta: this._initialMetadata,
+					_meta: isolationPending ? withPendingDraftIsolation(this._initialMetadata) : this._initialMetadata,
 					// MCP-style opt-in: offer to receive `progress` for any
 					// long-running bring-up (chiefly the lazy first-use SDK
 					// download, which fires later at first-message
@@ -5098,6 +5102,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	readonly onDidMoveChat: Event<IChatMovedEvent> = this._chatMoveTracker.onDidMoveChat;
 	/** Cache of adapted sessions, keyed by exact backend resource. */
 	protected readonly _sessionCache = new ChatMoveTrackingSessionCache(this._chatMoveTracker);
+	private readonly _chatConfigHints = this._register(new ChatConfigHintRefresher(
+		resource => this.connection?.refreshSubscription?.(resource) ?? Promise.resolve(),
+		error => this._logService.trace('Failed to refresh chat configuration', error)));
 
 	protected _refreshSessionWorkspaces(): void {
 		const changed: ISession[] = [];
@@ -7163,8 +7170,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		// Only properties the session's schema lets a chat set are a chat's own, so a host without them reads as the session.
 		// Until the chat's values arrive this is the session's config, and isSessionConfigResolving reports it.
-		const own = config && hasChatConfigProperties(config.schema) ? this._getChatOwnConfigValues(sessionId, chat) : undefined;
-		return config && own ? getAgentHostEffectiveChatConfig(config, own, completeValues) : config;
+		const own = this._getChatOwnConfigValues(sessionId, chat);
+		return config && own ? getAgentHostEffectiveChatConfig(config, own, completeValues, true) : config;
 	}
 
 	/** Whether a running session's chat is backed by an agent other than the session's. */
@@ -7226,12 +7233,12 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			const ref = connection.getSubscription(StateComponents.Chat, URI.parse(backendChat), 'BaseAgentHostSessionsProvider.chatConfig');
 			const initial = ref.object.value;
 			const resolving = observableValue(this, initial === undefined);
-			let values = initial instanceof Error ? undefined : initial?.config?.values;
+			let config = initial instanceof Error ? undefined : initial?.config;
 			const store = new DisposableStore();
 			store.add(ref);
 			store.add(ref.object.onDidChange(state => {
-				if (resolving.get() || state.config?.values !== values) {
-					values = state.config?.values;
+				if (resolving.get() || state.config !== config) {
+					config = state.config;
 					resolving.set(false, undefined);
 					this._onDidChangeSessionConfig.fire(sessionId);
 				}
@@ -7316,7 +7323,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			if (!state.config || !state.chats.some(summary => summary.resource === backendChat)) {
 				throw new Error(localize('agentHost.chatConfigUnavailable', "Could not resolve the originating chat's configuration. Please try again."));
 			}
-			if (hasChatConfigProperties(state.config.schema) || this._chatUsesOwnAgent(sessionId, chat)) {
+			if (hasChatConfigProperties(state.config.schema) || backendChat !== state.defaultChat || this._chatUsesOwnAgent(sessionId, chat)) {
 				for (const resource of this._getChatConfigChain(sessionId, chat)) {
 					this._chatConfigReferences.add(resource);
 					lease.add(toDisposable(() => {
@@ -7407,8 +7414,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		// before its state is subscribed, which happens once it is active in a visible session, and again
 		// once the subscription is released (idle or reconnect) until it is acquired again.
 		const config = this._runningSessionConfigs.get(sessionId);
-		const ownAgent = this._chatUsesOwnAgent(sessionId, chat);
-		const chain = (config && hasChatConfigProperties(config.schema)) || ownAgent ? this._getChatConfigChain(sessionId, chat) : [];
+		const state = this._lastSessionStates.get(sessionId);
+		const sibling = state && this.getBackendChatResource(chat)?.toString() !== state.defaultChat;
+		const chain = (config && hasChatConfigProperties(config.schema)) || sibling || this._chatUsesOwnAgent(sessionId, chat) ? this._getChatConfigChain(sessionId, chat) : [];
 		if (chain.length === 0) {
 			return constObservable(false);
 		}
@@ -7524,8 +7532,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			return;
 		}
 
-		// A chat on another agent than its session's owns its whole config; session-schema keys never apply to it.
-		if (this._chatUsesOwnAgent(sessionId, chat)) {
+		// A sibling may negotiate its own choices even on the same agent.
+		const ownSchema = this._getChatOwnConfigValues(sessionId, chat)?.schema;
+		if (this._chatUsesOwnAgent(sessionId, chat) || (ownSchema && (isChatConfigProperty(ownSchema, property) || isChatConfigProperty(runningConfig.schema, property)))) {
 			const ownSchemaConfig = this.getSessionConfig(sessionId, chat);
 			if (!ownSchemaConfig || !isChatConfigProperty(ownSchemaConfig.schema, property)) {
 				throw new Error(`Chat configuration '${property}' is not writable.`);
@@ -7913,13 +7922,17 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const seq = (this._runningSessionConfigResolveSeq.get(sessionId) ?? 0) + 1;
 		this._runningSessionConfigResolveSeq.set(sessionId, seq);
 		try {
-			const resolved = await connection.resolveSessionConfig({
+			let resolved = await connection.resolveSessionConfig({
 				provider: cached.agentProvider,
 				workingDirectory: cached.workspace.get()?.folders[0]?.root,
 				config: filterSessionConfigValues(schema, values),
 			});
 			if (this._runningSessionConfigResolveSeq.get(sessionId) !== seq) {
 				return;
+			}
+			const bound = this._lastSessionStates.get(sessionId)?.config;
+			if (bound) {
+				resolved = withBoundChatProperties(resolved, bound);
 			}
 			const sandboxEnabled = this._runningSessionConfigs.get(sessionId)?.values[SessionConfigKey.SandboxEnabled];
 			this._runningSessionConfigs.set(sessionId, sandboxEnabled === undefined ? resolved : {
@@ -10719,7 +10732,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				continue;
 			}
 			const chatResource = chat?.resource ?? session.mainChat.read(reader).resource;
-			if (!(hasChatConfigProperties(config.schema) || this._chatUsesOwnAgent(session.sessionId, chatResource))) {
+			const backendChat = this.getBackendChatResource(chatResource)?.toString();
+			if (backendChat === this._lastSessionStates.get(session.sessionId)?.defaultChat && !hasChatConfigProperties(config.schema) && !this._chatUsesOwnAgent(session.sessionId, chatResource)) {
 				continue;
 			}
 			// The chat and, for a subagent, the chats that spawned it; only chats the session's catalog lists,
@@ -11330,7 +11344,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (!stateConfig) {
 			return;
 		}
-		if (Object.keys(stateConfig.schema.properties).length === 0) {
+		if (!this._runningSessionConfigs.has(sessionId) && Object.keys(stateConfig.schema.properties).length === 0) {
 			return;
 		}
 		const existing = this._runningSessionConfigs.get(sessionId);
@@ -11361,6 +11375,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				},
 			};
 		}
+		seeded = withBoundChatProperties(seeded, stateConfig);
 		if (existing && resolvedConfigsEqual(existing, seeded)) {
 			const rawId = this._sessionKeyFromChatId(sessionId);
 			const cached = rawId ? this._sessionCache.get(rawId) : undefined;
@@ -12235,6 +12250,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	private _handleSessionMetaChanged(session: string, meta: Record<string, unknown> | undefined): void {
 		const rawId = session;
 		const cached = this._sessionCache.get(rawId);
+		if (cached) {
+			this._chatConfigHints.handleSessionMeta(session, meta);
+		}
 		if (cached?.setMeta(meta)) {
 			this._onDidChangeSessions.fire({ added: [], removed: [], changed: [cached] });
 		}
@@ -12249,4 +12267,27 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 * override to translate remote diff URIs into agent-host URIs.
 	 */
 	protected _diffUriMapper(): AgentHostUriMapper | undefined { return undefined; }
+}
+
+/** The provider's draft resolver has no bound chat. Its chat properties must not replace a live catalog. */
+function withBoundChatProperties(resolved: ResolveSessionConfigResult, bound: ResolveSessionConfigResult): ResolveSessionConfigResult {
+	const properties = { ...resolved.schema.properties };
+	const values = { ...resolved.values };
+	for (const [key, property] of Object.entries(properties)) {
+		if (property.chatMutable && !bound.schema.properties[key]) {
+			delete properties[key];
+			delete values[key];
+		}
+	}
+	for (const [key, property] of Object.entries(bound.schema.properties)) {
+		if (property.chatMutable) {
+			properties[key] = property;
+			if (Object.hasOwn(bound.values, key)) {
+				values[key] = bound.values[key];
+			} else {
+				delete values[key];
+			}
+		}
+	}
+	return { schema: { ...resolved.schema, properties }, values };
 }

@@ -22,6 +22,9 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
+import { MenuService } from '../../../../../../platform/actions/common/menuService.js';
+import '../../browser/mobile/mobileChatInputConfigPicker.contribution.js';
+import { MenuWorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
 import { IActionViewItemService } from '../../../../../../platform/actions/browser/actionViewItemService.js';
 import { IMenuService, MenuId, MenuItemAction } from '../../../../../../platform/actions/common/actions.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
@@ -44,7 +47,7 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { IStorageService, InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
-import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
+import { ITelemetryData, ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { IUpdateService } from '../../../../../../platform/update/common/update.js';
@@ -131,11 +134,17 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		readonly sandbox?: boolean;
 		readonly worktreeFolders?: boolean;
 		readonly unpublishedDraft?: boolean;
+		/** The session type the models target, for a peer chat whose agent differs from its session's. */
+		readonly modelTarget?: string;
 		readonly inputHostKind?: SessionHostKind.Composer | SessionHostKind.AutomationDialog;
 	} = {}) {
 		const container = dom.append(mainWindow.document.body, dom.$('div.phone-layout'));
 		store.add(toDisposable(() => container.remove()));
-		const contextKeys = new MockContextKeyService();
+		const contextKeys = new class extends MockContextKeyService {
+			override contextMatchesRules(rules: Parameters<MockContextKeyService['contextMatchesRules']>[0]): boolean {
+				return !rules || rules.evaluate({ getValue: key => this.getContextKeyValue(key) });
+			}
+		}();
 		contextKeys.createKey('sessionsIsPhoneLayout', true);
 		const models: ILanguageModelChatMetadataAndIdentifier[] = Array.from({ length: modelCount }, (_, index) => ({
 			identifier: `copilot:model-${index}`,
@@ -149,6 +158,7 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 				maxInputTokens: 264000,
 				maxOutputTokens: 64000,
 				isDefaultForLocation: {},
+				targetChatSessionType: options.modelTarget,
 				configurationSchema: {
 					properties: {
 						effort: { type: 'string', title: 'Reasoning', group: 'navigation', enum: ['low', 'high'], enumItemLabels: ['Low', 'High'], default: 'low' },
@@ -175,7 +185,7 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		let context: IChatPhoneInputSessionContext = {
 			providerId: options.cloud ? 'cloud-draft-creation' : LOCAL_AGENT_HOST_PROVIDER_ID,
 			sessionId: 'session-one',
-			sessionType: options.sandbox ? 'copilotcli' : 'test',
+			sessionType: options.sandbox || options.modelTarget ? 'copilotcli' : 'test',
 			chatResource: URI.parse('chat:/one'),
 			modelId: models[0].identifier,
 		};
@@ -219,11 +229,16 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			getCreateSessionConfig: () => options.cloud || options.unpublishedDraft ? config?.values : undefined,
 			isSessionConfigResolving: () => resolving,
 			onDidChangeSessionConfig: configChanged.event,
-			setSessionConfigValue: async (_id: string, chat: URI, key: string, value: unknown) => {
+			setSessionConfigValue: async (id: string, chat: URI, key: string, value: unknown) => {
+				assert.strictEqual(id, context.sessionId);
 				assert.ok(extUri.isEqual(chat, context.chatResource));
 				if (configSaveBarrier) {
 					resolving.set(true, undefined);
-					await configSaveBarrier.p;
+					try {
+						await configSaveBarrier.p;
+					} finally {
+						resolving.set(false, undefined);
+					}
 				}
 				configWrites.push({ key, value });
 				if (config) {
@@ -239,6 +254,7 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		};
 		const provider = upcastPartial<IAgentHostSessionsProvider>({
 			...configProvider,
+			usesCombinedNewSessionConfigPicker: !options.cloud,
 			id: context.providerId,
 			sessionConfig: configProvider,
 			getModelsSnapshot: () => upcastPartial<ISessionModelsSnapshot>({ models }),
@@ -325,7 +341,7 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			[IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({})],
 			[IChatEntitlementService, entitlementService],
 			[IPreferencesService, upcastPartial<IPreferencesService>({})],
-			[IChatSessionsService, new MockChatSessionsService()],
+			[IChatSessionsService, Object.assign(new MockChatSessionsService(), { contributions: [{ type: 'agent-host-acp-CANARY', name: 'acp', displayName: 'ACP', description: '', agentHostProviderId: 'acp-CANARY' }] })],
 			[IActionViewItemService, getSingletonServiceDescriptors().find(([id]) => id === IActionViewItemService)![1].ctor],
 			[ISessionModelSelection, upcastPartial<ISessionModelSelection>({
 				state: derived(reader => createModelSelectionState(models, normalizeModelPickerOptions(undefined), currentModel.read(reader), undefined)),
@@ -404,7 +420,7 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			inputSession, inputSource,
 			unregisterInputHost: () => inputHostRegistration.dispose(),
 			models, resolving, agentWrites,
-			holdConfigSave: (barrier: DeferredPromise<void>) => { configSaveBarrier = barrier; },
+			holdConfigSave: (barrier: DeferredPromise<void> | undefined) => { configSaveBarrier = barrier; },
 			updateConfig: (next: ResolveSessionConfigResult) => { config = next; configChanged.fire(context.sessionId); },
 			restrictPermissions: () => { policyRestricted = true; },
 			waitForSelection: async () => {
@@ -454,6 +470,145 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			});
 		}
 	}
+
+	for (const fullSessions of [false, true]) {
+		test(`a stale native mode row cannot write to a replaced catalog or another chat (full=${fullSessions})`, async () => {
+			const h = createHarness(2, { unpublishedDraft: true });
+			if (fullSessions) {
+				h.instantiationService.stub(IFocusedSessionHostService, { focusedHost: constObservable(h.instantiationService.get(ISessionHost)) });
+				store.add(h.instantiationService.createInstance(FullSessionsPhonePresenterContribution));
+			}
+			const publish = (key: string, readOnly = false) => h.updateConfig({
+				schema: {
+					type: 'object', properties: {
+						[key]: { type: 'string', title: 'Mode', enum: ['interactive', 'autopilot'], enumLabels: ['Read', 'Edit'], readOnly },
+					}
+				}, values: { [key]: 'interactive' },
+			});
+			for (const change of ['key', 'withdraw', 'readOnly', 'chat']) {
+				publish(SessionConfigKey.AcpMode);
+				const closed = h.open(h.session);
+				const stale = h.row('Edit');
+				assert.ok(!stale.disabled);
+				assert.ok(!stale.querySelector('.codicon-rocket'), 'a native autopilot ID has no semantic icon');
+				if (change === 'key') {
+					publish(SessionConfigKey.Mode);
+				} else if (change === 'withdraw') {
+					h.updateConfig({ schema: { type: 'object', properties: {} }, values: {} });
+				} else if (change === 'readOnly') {
+					publish(SessionConfigKey.AcpMode, true);
+				} else {
+					h.switchChat();
+				}
+				stale.click();
+				await h.waitForSelection();
+				h.close();
+				await closed;
+				assert.deepStrictEqual(h.configWrites, [], change);
+			}
+		});
+		for (const native of [false, true]) {
+			test(`registered phone draft toolbar applies advertised modes privately (full=${fullSessions}, native=${native})`, async () => {
+				const h = createHarness(2, { unpublishedDraft: true });
+				const { instantiationService } = h;
+				if (native) {
+					h.models.length = 0; // A mode-only catalog must still make the combined toolbar button available.
+				}
+				const events: unknown[] = [];
+				instantiationService.stub(ITelemetryService, {
+					publicLog2: (_name: string, data?: ITelemetryData) => {
+						if (data?.name === 'NewChatMobileChatInputConfigPicker.mode') {
+							events.push(data);
+						}
+					}
+				});
+				instantiationService.stub(INewChatModelPickerService, h.newChatModelPicker);
+				instantiationService.stub(IFocusedSessionHostService, { focusedHost: constObservable(instantiationService.get(ISessionHost)) });
+				if (fullSessions) {
+					store.add(instantiationService.createInstance(FullSessionsPhonePresenterContribution));
+				}
+				store.add(instantiationService.createInstance(MobileChatInputConfigPickerContribution));
+				instantiationService.get(IContextKeyService).createKey('chatIsEnabled', true);
+				instantiationService.set(IMenuService, store.add(instantiationService.createInstance(MenuService)));
+				instantiationService.stub(IContextMenuService, {});
+				const key = native ? SessionConfigKey.AcpMode : SessionConfigKey.Mode;
+				const values = native ? ['read-v1', 'edit-v2'] : ['interactive', 'plan'];
+				h.updateConfig({
+					schema: {
+						type: 'object', properties: {
+							[key]: { type: 'string', title: 'Mode', enum: values, enumLabels: ['Private review', 'Edit files'], chatMutable: true, sessionMutable: true },
+						}
+					}, values: { [key]: values[0] }
+				});
+				const toolbar = dom.append(h.container, dom.$('div'));
+				store.add(instantiationService.createInstance(MenuWorkbenchToolBar, toolbar, Menus.NewSessionChatInputToolbar, {}));
+				const triggers = toolbar.querySelectorAll<HTMLElement>('.sessions-chat-picker-slot-mobile-config > .action-label');
+				assert.strictEqual(triggers.length, 1);
+				triggers[0].click();
+				try {
+					if (fullSessions && !native) {
+						h.row('Model 1').click();
+						await h.waitForSelection();
+					}
+					if (native) {
+						h.resolving.set(true, undefined);
+						assert.strictEqual(h.row('Edit files').disabled, true);
+						h.resolving.set(false, undefined);
+						assert.strictEqual(h.row('Edit files').disabled, false);
+						const barrier = new DeferredPromise<void>();
+						h.holdConfigSave(barrier);
+						h.row('Edit files').click();
+						assert.strictEqual(h.row('Edit files').disabled, true);
+						await barrier.error(new Error('Refused mode'));
+						await h.waitForSelection();
+						assert.strictEqual(h.row('Private review').getAttribute('aria-current'), 'true');
+						assert.match(String(h.errors.at(-1)), /Refused mode/);
+						assert.deepStrictEqual(h.configWrites, []);
+						h.holdConfigSave(undefined);
+					}
+					h.row('Edit files').click();
+					await h.waitForSelection();
+					if (fullSessions && !native) {
+						assert.strictEqual(h.row('Model 1').getAttribute('aria-current'), 'true');
+					}
+				} finally {
+					h.close();
+					await timeout(300);
+				}
+				assert.deepStrictEqual(h.configWrites, [{ key, value: values[1] }]);
+				triggers[0].click();
+				try {
+					assert.strictEqual(h.row('Edit files').getAttribute('aria-current'), 'true');
+				} finally {
+					h.close();
+					await timeout(300);
+				}
+				assert.deepStrictEqual(JSON.parse(JSON.stringify(events)), [true, false].map(selectionChanged => ({
+					id: 'NewChatMobileChatInputConfigPicker', name: 'NewChatMobileChatInputConfigPicker.mode', selectionChanged,
+				})));
+			});
+		}
+	}
+
+	test('the phone model report omits the id and name of a model that targets a configured ACP agent', async () => {
+		const h = createHarness(2, { modelTarget: 'agent-host-acp-CANARY' });
+		const events: ITelemetryData[] = [];
+		h.instantiationService.stub(ITelemetryService, { publicLog2: (_name: string, data?: ITelemetryData) => { if (data?.name === 'NewChatMobileChatInputConfigPicker.model') { events.push(data); } } });
+		h.instantiationService.stub(INewChatModelPickerService, h.newChatModelPicker);
+		h.instantiationService.stub(IFocusedSessionHostService, { focusedHost: constObservable(h.instantiationService.get(ISessionHost)) });
+		store.add(h.instantiationService.createInstance(FullSessionsPhonePresenterContribution));
+		store.add(h.instantiationService.createInstance(MobileChatInputConfigPickerContribution));
+		h.updateConfig({ schema: { type: 'object', properties: { mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan'], default: 'interactive', chatMutable: true, sessionMutable: true } } }, values: { mode: 'interactive' } });
+		const id = new MobileChatInputConfigPickerAction().desc.id;
+		const action = h.instantiationService.createInstance(MenuItemAction, { id, title: 'Model' }, undefined, undefined, undefined, undefined);
+		store.add(h.instantiationService.get(IActionViewItemService).lookUp(Menus.NewSessionChatInputToolbar, id)!(action, {}, h.instantiationService, mainWindow.vscodeWindowId)!).render(dom.append(h.container, dom.$('div')));
+		h.container.querySelector<HTMLElement>('.sessions-chat-picker-slot-mobile-config > .action-label')!.click();
+		h.row('Model 1').click();
+		await h.waitForSelection();
+		h.close();
+		await timeout(300);
+		assert.deepStrictEqual(events.map(event => [event.optionIdAfter, event.optionLabelAfter]), [[undefined, undefined]]);
+	});
 
 	for (const cloud of [false, true]) {
 		test(`${cloud ? 'Cloud fallback' : 'Agent Host'} new-chat model stays readable at phone toolbar widths`, () => {
@@ -635,6 +790,33 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			});
 		});
 	}
+
+	test('native mode choices stay disabled while resolving even with the unified phone presenter', () => {
+		const harness = createHarness();
+		const picker = store.add(harness.instantiationService.createInstance(MobileAgentHostModePicker, harness.inputSource));
+		harness.updateConfig({
+			schema: {
+				type: 'object', properties: {
+					[SessionConfigKey.AcpMode]: { type: 'string', title: 'Mode', enum: ['inspect', 'edit'], enumLabels: ['Inspect', 'Edit'], sessionMutable: true },
+				}
+			},
+			values: { [SessionConfigKey.AcpMode]: 'inspect' },
+		});
+		let openedNativePicker = false;
+		picker.setPickerPresenter(async () => { openedNativePicker = true; });
+		harness.resolving.set(true, undefined);
+		const trigger = picker.render(dom.append(harness.container, dom.$('div')));
+		assert.strictEqual(trigger.textContent, 'Inspect');
+		assert.strictEqual(trigger.ariaDisabled, 'true');
+		assert.strictEqual(picker.showPicker(trigger), false);
+		assert.strictEqual(openedNativePicker, false);
+
+		harness.resolving.set(false, undefined);
+		assert.strictEqual(trigger.ariaDisabled, 'false');
+		assert.strictEqual(picker.showPicker(trigger), true);
+		assert.strictEqual(openedNativePicker, true);
+		assert.ok(!harness.currentSheet());
+	});
 
 	for (const control of ['mode', 'permissions'] as const) {
 		function renderChip(harness: ReturnType<typeof createHarness>) {

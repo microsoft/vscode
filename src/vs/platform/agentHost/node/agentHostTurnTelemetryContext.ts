@@ -11,6 +11,7 @@ import { COPILOT_HYDRA_FUSION_MAX_MODEL_ID, isCopilotHydraFusionModelId } from '
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import type { SessionConfigState, URI as ProtocolURI, ModelSelection } from '../common/state/sessionState.js';
 import { URI } from '../../../base/common/uri.js';
+import { isCodeOwnedAgentProvider } from '../common/agentHostTelemetryProvider.js';
 import { refineModelSelectionKindForLocalModels, type AgentHostModelSelectionKind, type AgentHostModelTelemetryKind } from './agentHostTelemetryReporter.js';
 import { getCodexAccountTelemetryData } from './codex/codexAccountTelemetry.js';
 
@@ -92,7 +93,10 @@ function getModelSelectionKind(provider: string, modelId: string | undefined, ef
 export function getModelTelemetryContext(agent: IAgent, modelId: string): { model: string; modelTelemetryKind: AgentHostModelTelemetryKind } {
 	const model = agent.models.get().find(model => model.id === modelId);
 	let modelTelemetryKind: AgentHostModelTelemetryKind;
-	if (modelId === 'auto') {
+	if (!isCodeOwnedAgentProvider(agent.id)) {
+		// A configured peer supplies its own model ids, which can name a private deployment.
+		modelTelemetryKind = 'unknown';
+	} else if (modelId === 'auto') {
 		modelTelemetryKind = 'trusted';
 	} else if (model === undefined) {
 		modelTelemetryKind = 'unknown';

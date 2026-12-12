@@ -23,7 +23,7 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { isSessionConfigWritable } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
-import { SessionConfigPropertySchema } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
+import { SessionConfigPropertySchema, SessionConfigSchema } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { getSessionConfigProvider } from '../../../common/agentHostSessionsProvider.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
@@ -34,6 +34,7 @@ import { reportNewChatPickerClosed } from '../../../browser/newChatPickerTelemet
 import { ChatPetAchievementIds, didExplicitlyEnableChatPetAutopilot } from '../../../../chat/browser/chatPetAchievements.js';
 import { IChatPetService } from '../../../../chat/browser/chatPetService.js';
 import { getAgentHostModeIcon } from './agentHostModeIcon.js';
+import { getModePickerProperty } from './agentHostModePickerState.js';
 import { AgentHostPermissionPickerDelegate, isWellKnownModeSchema } from './agentHostPermissionPickerDelegate.js';
 import { PermissionPicker } from '../../copilotChatSessions/browser/permissionPicker.js';
 import { AGENT_HOST_PERMISSIONS_SETTINGS_QUERY, createModePickerModeItems, createModePickerPermissionsItems, getModePermissionsPickerAccessibilityProvider, getModePermissionsPickerOptions, getModePickerAriaLabel, IModePickerTrigger, MODE_PERMISSIONS_PICKER_OPEN_ATTRIBUTE, renderModePickerTrigger } from '../../../../chat/browser/agentSessions/agentHost/agentHostModePickerPresentation.js';
@@ -156,6 +157,11 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 		}
 	}
 
+	protected _getProperty(schema: SessionConfigSchema): string | undefined {
+		const property = schema.properties[this._property];
+		return property && this._isWellKnownSchema(property) ? this._property : undefined;
+	}
+
 	protected abstract _isWellKnownSchema(schema: SessionConfigPropertySchema): boolean;
 	protected abstract _getTriggerIcon(value: string | undefined): ThemeIcon | undefined;
 	protected abstract _getActionItemIcon(item: IAgentHostSessionEnumPickerItem, currentValue: string): ThemeIcon | undefined;
@@ -168,12 +174,12 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 	protected _handleFooterActionItem(_item: IAgentHostSessionEnumPickerItem): boolean { return false; }
 	protected _onDidSelectValue(_previousValue: string, _selectedValue: string, _chat: URI): void { }
 
-	protected _getActionItems(items: readonly IAgentHostSessionEnumPickerItem[], currentValue: string): IActionListItem<IAgentHostSessionEnumPickerItem | IAction>[] {
+	protected _getActionItems(items: readonly IAgentHostSessionEnumPickerItem[], currentValue: string, native: boolean): IActionListItem<IAgentHostSessionEnumPickerItem | IAction>[] {
 		return items.map(item => ({
 			kind: ActionListItemKind.Action,
 			label: item.label,
 			detail: item.description,
-			group: { title: '', icon: this._getActionItemIcon(item, currentValue) },
+			group: { title: '', icon: native ? undefined : this._getActionItemIcon(item, currentValue) },
 			item: { ...item, id: item.value, checked: item.value === currentValue },
 		}));
 	}
@@ -208,7 +214,7 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 		return this._showPicker(anchor, onHide);
 	}
 
-	protected _getActiveContext(): { provider: ISessionConfigProvider; sessionId: string; chat: URI; currentValue: string; items: readonly IAgentHostSessionEnumPickerItem[]; tooltip: string } | undefined {
+	protected _getActiveContext(): { provider: ISessionConfigProvider; sessionId: string; chat: URI; property: string; currentValue: string; items: readonly IAgentHostSessionEnumPickerItem[]; tooltip: string } | undefined {
 		const session = this._session.get();
 		const chat = this._chat.get()?.resource;
 		if (!session || !chat) {
@@ -220,8 +226,12 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 			return undefined;
 		}
 		const config = rawProvider.getSessionConfig(session.sessionId, chat);
-		const schema = config?.schema.properties[this._property];
-		if (!schema || !this._isWellKnownSchema(schema) || !isSessionConfigWritable(schema, rawProvider.getCreateSessionConfig(session.sessionId) !== undefined)) {
+		const property = config && this._getProperty(config.schema);
+		if (!config || property === undefined) {
+			return undefined;
+		}
+		const schema = config.schema.properties[property];
+		if (!isSessionConfigWritable(schema, rawProvider.getCreateSessionConfig(session.sessionId) !== undefined)) {
 			return undefined;
 		}
 		const enumValues = (schema.enum ?? []).map(value => String(value));
@@ -232,9 +242,9 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 			label: enumLabels[index] ?? value,
 			description: enumDescriptions[index],
 		}));
-		const rawCurrent = config?.values[this._property] ?? schema.default;
+		const rawCurrent = config.values[property] ?? schema.default;
 		const currentValue = typeof rawCurrent === 'string' && enumValues.includes(rawCurrent) ? rawCurrent : enumValues[0] ?? '';
-		return { provider: rawProvider, sessionId: session.sessionId, chat, currentValue, items, tooltip: schema.description ?? schema.title ?? '' };
+		return { provider: rawProvider, sessionId: session.sessionId, chat, property, currentValue, items, tooltip: schema.description ?? schema.title ?? '' };
 	}
 
 	protected _updateTrigger(): void {
@@ -259,7 +269,7 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 
 		const item = ctx.items.find(i => i.value === ctx.currentValue);
 		const label = item?.label ?? ctx.currentValue;
-		const icon = this._getTriggerIcon(ctx.currentValue);
+		const icon = ctx.property === this._property ? this._getTriggerIcon(ctx.currentValue) : undefined;
 
 		const disabled = this._isTriggerDisabled();
 		this._slotElement.classList.toggle('resolving', disabled);
@@ -317,7 +327,8 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 			return true;
 		}
 
-		const actionItems = this._getActionItems(ctx.items, ctx.currentValue);
+		const native = ctx.property !== this._property;
+		const actionItems = this._getActionItems(ctx.items, ctx.currentValue, native);
 		actionItems.push(...this._getFooterActionItems());
 		const ariaTarget = this._triggerElement?.contains(anchor) ? anchor : this._triggerElement;
 		const combinedTrigger = this._triggerElement?.classList.contains('agent-host-mode-permissions-trigger') ? this._triggerElement : undefined;
@@ -332,7 +343,9 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 				if (this._handleFooterActionItem(item)) {
 					return;
 				}
-				if (!ctx.items.some(candidate => candidate.value === item.value)) {
+				const current = this._getActiveContext();
+				if (!current || current.provider !== ctx.provider || current.sessionId !== ctx.sessionId || current.chat.toString() !== ctx.chat.toString()
+					|| current.property !== ctx.property || !current.items.some(candidate => candidate.value === item.value)) {
 					return;
 				}
 				const previousItem = ctx.items.find(i => i.value === ctx.currentValue);
@@ -342,11 +355,17 @@ export abstract class AgentHostSessionEnumPicker extends Disposable {
 					optionIdAfter: item.value,
 					optionLabelBefore: previousItem?.label ?? ctx.currentValue,
 					optionLabelAfter: item.label,
-					isPII: false,
+					// Even standardized mode IDs can carry peer- or user-supplied labels.
+					isPII: this._property === SessionConfigKey.Mode,
 				});
-				ctx.provider.setSessionConfigValue(ctx.sessionId, ctx.chat, this._property, item.value)
-					.then(() => this._onDidSelectValue(ctx.currentValue, item.value, ctx.chat))
-					.catch(onUnexpectedError);
+				try {
+					await ctx.provider.setSessionConfigValue(ctx.sessionId, ctx.chat, ctx.property, item.value);
+					if (!native) {
+						await this._onDidSelectValue(ctx.currentValue, item.value, ctx.chat);
+					}
+				} catch (error) {
+					onUnexpectedError(error);
+				}
 			},
 			onHide: () => {
 				this._pickerVisible = false;
@@ -477,8 +496,8 @@ export class AgentHostModePicker extends AgentHostSessionEnumPicker {
 		] : [];
 	}
 
-	protected override _getActionItems(items: readonly IAgentHostSessionEnumPickerItem[], currentValue: string): IActionListItem<IAgentHostSessionEnumPickerItem | IAction>[] {
-		return createModePickerModeItems(super._getActionItems(items, currentValue), this._permissionDelegate.isModePickerCombined.get());
+	protected override _getActionItems(items: readonly IAgentHostSessionEnumPickerItem[], currentValue: string, native: boolean): IActionListItem<IAgentHostSessionEnumPickerItem | IAction>[] {
+		return createModePickerModeItems(super._getActionItems(items, currentValue, native), this._permissionDelegate.isModePickerCombined.get());
 	}
 
 	protected override _watchActionItems(items: readonly IActionListItem<IAgentHostSessionEnumPickerItem | IAction>[]): IDisposable {
@@ -502,6 +521,10 @@ export class AgentHostModePicker extends AgentHostSessionEnumPicker {
 		return this._permissionDelegate.isModePickerCombined.get()
 			? getModePermissionsPickerOptions(false, this._getActiveContext()?.currentValue)
 			: { minWidth: 260 };
+	}
+
+	protected override _getProperty(schema: SessionConfigSchema): string | undefined {
+		return getModePickerProperty(schema)?.key;
 	}
 
 	protected _isWellKnownSchema(schema: SessionConfigPropertySchema): boolean {

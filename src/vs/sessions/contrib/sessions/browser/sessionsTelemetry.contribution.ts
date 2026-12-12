@@ -11,6 +11,7 @@ import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { AGENT_HOST_COMMIT_CHANGESET_OPERATION_ID, AGENT_HOST_MERGE_CHANGESET_OPERATION_ID, AGENT_HOST_SYNC_CHANGESET_OPERATION_ID, AgentHostCreatePullRequestOperationId, AgentHostPullRequestOperationId } from '../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
+import { getAgentHostSessionTypeForTelemetry } from '../../../../platform/agentHost/common/agentHostSessionType.js';
 import { readPullRequestChatMeta, readPullRequestOperationMeta } from '../../../../platform/agentHost/common/meta/agentPullRequestOperationMeta.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -774,7 +775,7 @@ export class SessionsTelemetryContribution extends Disposable implements IWorkbe
 			copilotSku: getSessionsTelemetryCopilotSku(this._chatEntitlementService),
 			agentSessionId: hashSessionIdForTelemetry(session.sessionId),
 			providerId: getSessionsTelemetryProviderId(session.providerId),
-			providerType: session.sessionType,
+			providerType: getAgentHostSessionTypeForTelemetry(session.sessionType),
 			chatCount: session.chats.get().length,
 			isExternal: session.isExternal?.get() ?? false,
 		};
