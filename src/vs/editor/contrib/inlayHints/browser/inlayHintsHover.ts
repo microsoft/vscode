@@ -28,7 +28,7 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { HoverStartSource } from '../../hover/browser/hoverOperation.js';
 import { IMarkdownRendererService } from '../../../../platform/markdown/browser/markdownRenderer.js';
 
-class InlayHintsHoverAnchor extends HoverForeignElementAnchor {
+export class InlayHintsHoverAnchor extends HoverForeignElementAnchor {
 	constructor(
 		readonly part: RenderedInlayHintLabelPart,
 		owner: InlayHintsHover,
@@ -36,6 +36,10 @@ class InlayHintsHoverAnchor extends HoverForeignElementAnchor {
 		initialMousePosY: number | undefined
 	) {
 		super(10, owner, part.item.anchor.range, initialMousePosX, initialMousePosY, true);
+	}
+
+	override equals(other: HoverAnchor): boolean {
+		return other instanceof InlayHintsHoverAnchor && other.part.item === this.part.item && other.part.index === this.part.index;
 	}
 }
 
