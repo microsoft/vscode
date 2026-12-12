@@ -437,9 +437,16 @@ export class PtyService extends Disposable implements IPtyService {
 	}
 
 	@traceRpc
-	async start(id: number): Promise<ITerminalLaunchError | ITerminalLaunchResult | undefined> {
+	async start(id: number, remoteConnectionId?: number): Promise<ITerminalLaunchError | ITerminalLaunchResult | undefined> {
 		const pty = this._ptys.get(id);
-		return pty ? pty.start() : { message: `Could not find pty with id "${id}"` };
+		return pty ? pty.start(remoteConnectionId) : { message: `Could not find pty with id "${id}"` };
+	}
+
+	@traceRpc
+	async releaseRemoteConnection(remoteConnectionId: number): Promise<void> {
+		for (const pty of this._ptys.values()) {
+			pty.releaseRemoteConnection(remoteConnectionId);
+		}
 	}
 
 	@traceRpc
@@ -484,8 +491,8 @@ export class PtyService extends Disposable implements IPtyService {
 		return this._throwIfNoPty(id).getCwd();
 	}
 	@traceRpc
-	async acknowledgeDataEvent(id: number, charCount: number): Promise<void> {
-		return this._throwIfNoPty(id).acknowledgeDataEvent(charCount);
+	async acknowledgeDataEvent(id: number, charCount: number, remoteConnectionId?: number): Promise<void> {
+		return this._throwIfNoPty(id).acknowledgeDataEvent(charCount, remoteConnectionId);
 	}
 	@traceRpc
 	async setUnicodeVersion(id: number, version: '6' | '11'): Promise<void> {
@@ -707,7 +714,7 @@ const enum InteractionState {
 	Session = 'Session'
 }
 
-class PersistentTerminalProcess extends Disposable {
+export class PersistentTerminalProcess extends Disposable {
 
 	private readonly _bufferer: TerminalDataBufferer;
 
@@ -737,6 +744,9 @@ class PersistentTerminalProcess extends Disposable {
 	readonly onDidChangeProperty = this._onDidChangeProperty.event;
 
 	private _inReplay = false;
+	private _remoteConnection?: { id: number; disconnected: boolean };
+	private _pendingReplayData?: string[];
+	private _replayAfterDisconnect?: Promise<void>;
 
 	private _pid = -1;
 	private _cwd = '';
@@ -839,11 +849,37 @@ class PersistentTerminalProcess extends Disposable {
 		}));
 
 		// Data buffering to reduce the amount of messages going to the renderer
-		this._bufferer = new TerminalDataBufferer((_, data) => this._onProcessData.fire(data));
+		this._bufferer = new TerminalDataBufferer((_, data) => this._handleData(data));
 		this._register(this._bufferer.startBuffering(this._persistentProcessId, this._terminalProcess.onProcessData));
+	}
 
-		// Data recording for reconnect
-		this._register(this.onProcessData(e => this._serializer.handleData(e)));
+	private _handleData(data: string): void {
+		if (this._pendingReplayData) {
+			this._pendingReplayData.push(data);
+			return;
+		}
+		const connection = this._remoteConnection;
+		if (connection?.disconnected) {
+			const length = data.length;
+			this._serializer.handleData(data, () => {
+				if (this._remoteConnection === connection && !this._store.isDisposed) {
+					this._terminalProcess.acknowledgeDataEvent(length);
+				}
+			});
+		} else {
+			this._serializer.handleData(data);
+			this._onProcessData.fire(data);
+		}
+	}
+
+	releaseRemoteConnection(id: number): void {
+		if (this.shouldPersistTerminal && this._remoteConnection?.id === id && !this._remoteConnection.disconnected) {
+			this._bufferer.flushBuffer(this._persistentProcessId);
+			this._remoteConnection.disconnected = true;
+			if (!this._pendingReplayData) {
+				this._terminalProcess.clearUnacknowledgedChars();
+			}
+		}
 	}
 
 	async attach(): Promise<void> {
@@ -878,7 +914,12 @@ class PersistentTerminalProcess extends Disposable {
 		}
 	}
 
-	async start(): Promise<ITerminalLaunchError | ITerminalLaunchResult | undefined> {
+	async start(remoteConnectionId?: number): Promise<ITerminalLaunchError | ITerminalLaunchResult | undefined> {
+		const wasDisconnected = this._remoteConnection?.disconnected;
+		if (wasDisconnected) {
+			this._bufferer.flushBuffer(this._persistentProcessId);
+		}
+		this._remoteConnection = remoteConnectionId === undefined ? undefined : { id: remoteConnectionId, disconnected: false };
 		if (!this._isStarted) {
 			const result = await this._terminalProcess.start();
 			if (result && hasKey(result, { message: true })) {
@@ -903,9 +944,31 @@ class PersistentTerminalProcess extends Disposable {
 		this._onProcessReady.fire({ pid: this._pid, cwd: this._cwd, windowsPty: this._terminalProcess.getWindowsPty() });
 		this._onDidChangeProperty.fire({ type: ProcessPropertyType.Title, value: this._terminalProcess.currentTitle });
 		this._onDidChangeProperty.fire({ type: ProcessPropertyType.ShellType, value: this._terminalProcess.shellType });
-		this.triggerReplay();
+		if (wasDisconnected || this._replayAfterDisconnect) {
+			await (this._replayAfterDisconnect ??= this._replayHeadlessOutput());
+		} else {
+			this.triggerReplay();
+		}
 		return undefined;
 	}
+
+	private async _replayHeadlessOutput(): Promise<void> {
+		// Keep new writes behind the snapshot and under normal PTY backpressure until the replay is sent.
+		const pending: string[] = [];
+		this._pendingReplayData = pending;
+		this._terminalProcess.clearUnacknowledgedChars();
+		try {
+			await new Promise<void>(resolve => this._serializer.handleData('', resolve));
+			await this.triggerReplay();
+		} finally {
+			this._pendingReplayData = undefined;
+			this._replayAfterDisconnect = undefined;
+			for (const data of pending) {
+				this._handleData(data);
+			}
+		}
+	}
+
 	shutdown(immediate: boolean): void {
 		return this._terminalProcess.shutdown(immediate);
 	}
@@ -954,8 +1017,8 @@ class PersistentTerminalProcess extends Disposable {
 		this._serializer.setNextCommandId?.(commandLine, commandId);
 	}
 
-	acknowledgeDataEvent(charCount: number): void {
-		if (this._inReplay) {
+	acknowledgeDataEvent(charCount: number, remoteConnectionId?: number): void {
+		if (this._inReplay || this._remoteConnection?.id !== remoteConnectionId || this._remoteConnection?.disconnected || this._pendingReplayData) {
 			return;
 		}
 		return this._terminalProcess.acknowledgeDataEvent(charCount);
@@ -978,7 +1041,9 @@ class PersistentTerminalProcess extends Disposable {
 		}
 		this._logService.info(`Persistent process "${this._persistentProcessId}": Replaying ${dataLength} chars and ${ev.events.length} size events`);
 		this._onProcessReplay.fire(ev);
-		this._terminalProcess.clearUnacknowledgedChars();
+		if (!this._pendingReplayData) {
+			this._terminalProcess.clearUnacknowledgedChars();
+		}
 		this._onPersistentProcessReady.fire();
 	}
 
@@ -1089,8 +1154,8 @@ export class XtermSerializer implements ITerminalSerializer {
 		this._rawReviveBuffer = undefined;
 	}
 
-	handleData(data: string): void {
-		this._xterm.write(data);
+	handleData(data: string, callback?: () => void): void {
+		this._xterm.write(data, callback);
 	}
 
 	handleResize(cols: number, rows: number): void {
@@ -1190,7 +1255,7 @@ function printTime(ms: number): string {
 }
 
 interface ITerminalSerializer {
-	handleData(data: string): void;
+	handleData(data: string, callback?: () => void): void;
 	freeRawReviveBuffer(): void;
 	handleResize(cols: number, rows: number): void;
 	clearBuffer(): void;

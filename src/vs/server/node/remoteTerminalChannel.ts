@@ -89,6 +89,8 @@ class CustomVariableResolver extends AbstractVariableResolverService {
 
 export class RemoteTerminalChannel extends Disposable implements IServerChannel<RemoteAgentConnectionContext> {
 
+	private readonly _connectionIds = new WeakMap<RemoteAgentConnectionContext, number>();
+	private _lastConnectionId = 0;
 	private _lastReqId = 0;
 	private readonly _pendingCommands = new Map<number, {
 		resolve: (value: unknown) => void;
@@ -128,10 +130,17 @@ export class RemoteTerminalChannel extends Disposable implements IServerChannel<
 			case RemoteTerminalChannelRequest.OrphanQuestionReply: return this._ptyHostService.orphanQuestionReply.apply(this._ptyHostService, args);
 			case RemoteTerminalChannelRequest.AcceptPtyHostResolvedVariables: return this._ptyHostService.acceptPtyHostResolvedVariables.apply(this._ptyHostService, args);
 
-			case RemoteTerminalChannelRequest.Start: return this._ptyHostService.start.apply(this._ptyHostService, args);
+			case RemoteTerminalChannelRequest.Start: {
+				let connectionId = this._connectionIds.get(ctx);
+				if (connectionId === undefined) {
+					connectionId = ++this._lastConnectionId;
+					this._connectionIds.set(ctx, connectionId);
+				}
+				return this._ptyHostService.start(args[0], connectionId);
+			}
 			case RemoteTerminalChannelRequest.Input: return this._ptyHostService.input.apply(this._ptyHostService, args);
 			case RemoteTerminalChannelRequest.SendSignal: return this._ptyHostService.sendSignal.apply(this._ptyHostService, args);
-			case RemoteTerminalChannelRequest.AcknowledgeDataEvent: return this._ptyHostService.acknowledgeDataEvent.apply(this._ptyHostService, args);
+			case RemoteTerminalChannelRequest.AcknowledgeDataEvent: return this._ptyHostService.acknowledgeDataEvent(args[0], args[1], this._connectionIds.get(ctx));
 			case RemoteTerminalChannelRequest.Shutdown: return this._ptyHostService.shutdown.apply(this._ptyHostService, args);
 			case RemoteTerminalChannelRequest.Resize: return this._ptyHostService.resize.apply(this._ptyHostService, args);
 			case RemoteTerminalChannelRequest.ClearBuffer: return this._ptyHostService.clearBuffer.apply(this._ptyHostService, args);
@@ -167,6 +176,14 @@ export class RemoteTerminalChannel extends Disposable implements IServerChannel<
 
 		// @ts-expect-error Assert command is the `never` type to ensure all messages are handled
 		throw new Error(`IPC Command ${command} not found`);
+	}
+
+	async releaseConnection(ctx: RemoteAgentConnectionContext): Promise<void> {
+		const connectionId = this._connectionIds.get(ctx);
+		if (connectionId !== undefined) {
+			this._connectionIds.delete(ctx);
+			await this._ptyHostService.releaseRemoteConnection(connectionId);
+		}
 	}
 
 	listen<T>(_: unknown, event: RemoteTerminalChannelEvent, _arg: unknown): Event<T> {
