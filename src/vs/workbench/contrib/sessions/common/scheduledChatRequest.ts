@@ -43,7 +43,15 @@ export async function captureScheduledChatRequest(
 			if (entry.value.uri.scheme !== Schemas.untitled) {
 				assertLocalResource(entry.value.uri);
 			}
-			attachments.push({ ...common, type: MessageAttachmentKind.EmbeddedResource, displayKind: 'selection', contentType: 'text/plain', data: encodeBase64(VSBuffer.fromString(await readSelection(entry.value.uri, entry.value.range))) });
+			const sourceMeta = entry.value.uri.scheme === Schemas.file ? toAttachmentSourceUriMeta(entry.value.uri) : undefined;
+			attachments.push({
+				...common,
+				...(sourceMeta ? { _meta: { ...entry._meta, ...sourceMeta } } : {}),
+				type: MessageAttachmentKind.EmbeddedResource,
+				displayKind: 'selection',
+				contentType: 'text/plain',
+				data: encodeBase64(VSBuffer.fromString(await readSelection(entry.value.uri, entry.value.range))),
+			});
 		} else if ((entry.kind === 'file' || entry.kind === 'directory' || entry.kind === 'promptFile') && URI.isUri(entry.value)) {
 			if (entry.kind !== 'directory' && (entry.value.scheme === Schemas.untitled || isDirty(entry.value))) {
 				const sourceMeta = entry.value.scheme === Schemas.file ? toAttachmentSourceUriMeta(entry.value) : undefined;

@@ -42,7 +42,7 @@ import { CopilotSandboxDiagnostics } from './copilotSandboxDiagnostics.js';
 import { CopilotSandboxCertificateDiagnostics } from './copilotSandboxCertificateDiagnostics.js';
 import { applySandboxConfig } from './copilotSessionLauncher.js';
 import type { ShellManager } from './copilotShellTools.js';
-import { buildSandboxConfigForSdk, resolveAttachedPathGrants, resolveBlockedSourcePath, toSandboxFileSystemPath, type ISandboxAttachedPathGrants, type ISandboxAttachedPaths, type SandboxConfig } from './sandboxConfigForSdk.js';
+import { buildSandboxConfigForSdk, isPathInSandboxPolicyList, resolveAttachedPathGrants, resolveBlockedSourcePath, toSandboxFileSystemPath, type ISandboxAttachedPathGrants, type ISandboxAttachedPaths, type SandboxConfig } from './sandboxConfigForSdk.js';
 
 /** A config change of the chat this SDK session runs. */
 interface ISandboxConfigChange {
@@ -470,6 +470,15 @@ export class CopilotSessionSandbox extends Disposable {
 		return this._getSessionDataDirectories().map(dir => normalizePath(URI.joinPath(dir, SESSION_ATTACHMENTS_DIRNAME)));
 	}
 
+	/** Whether sandboxing is active for this chat's effective configuration. */
+	isEnabled(): boolean {
+		if (this._disabledForSession) {
+			return false;
+		}
+		const target = this._target();
+		return getSessionSandboxConfig(this._configurationService, target, this._options.platform, this._getWorkspacePaths())[AgentHostSandboxKey.Enabled] === AgentSandboxEnabledValue.On;
+	}
+
 	/**
 	 * Whether the effective sandbox policy blocks reading `uri` (for example because a managed
 	 * `readonlyPaths` list excludes the session attachments directory, or `deniedPaths` covers it).
@@ -501,18 +510,36 @@ export class CopilotSessionSandbox extends Disposable {
 		return resolveBlockedSourcePath(this._options.platform, sandbox, policy, this._attachedPathsFor([]), sourceUri, resolveRealPath, this._extensionHome);
 	}
 
-	/**
-	 * Denies a snapshot file path inside the session attachments directory for the life of this
-	 * SDK session so sandboxed tools cannot read a copy of a blocked backing source file when
-	 * `attachments/` is otherwise readable. Returns whether the path was newly added.
-	 */
-	addDeniedSnapshotPath(uri: URI): boolean {
+	/** Whether `uri` is a host snapshot copy previously denied because its backing source file was blocked. */
+	isDeniedSnapshotPath(uri: URI): boolean {
 		const normalized = normalizePath(uri);
-		const key = normalized.toString();
-		if (this._deniedSnapshotPaths.has(key)) {
+		if (this._deniedSnapshotPaths.has(normalized.toString())) {
+			return true;
+		}
+		const persisted = this._configurationService.getSessionSandboxPaths(this._options.ownerSession.toString())?.deniedPaths;
+		if (!persisted?.length) {
 			return false;
 		}
-		this._deniedSnapshotPaths.set(key, normalized);
+		return isPathInSandboxPolicyList(this._options.platform, toSandboxFileSystemPath(normalized, this._options.platform), persisted);
+	}
+
+	/**
+	 * Denies a snapshot file path inside the session attachments directory and persists the denial
+	 * in session sandbox metadata so resumed sessions after a host restart also keep the copy
+	 * unreadable when `attachments/` is otherwise readable. Returns whether the path was newly added.
+	 */
+	async addDeniedSnapshotPath(uri: URI): Promise<boolean> {
+		const normalized = normalizePath(uri);
+		if (this.isDeniedSnapshotPath(normalized)) {
+			return false;
+		}
+		this._deniedSnapshotPaths.set(normalized.toString(), normalized);
+		const path = toSandboxFileSystemPath(normalized, this._options.platform);
+		try {
+			await this._sessionPaths.denyPath(this._options.ownerSession, path, this._options.chat.toString());
+		} catch (error) {
+			this._logService.error(error, `[Copilot:${this._options.sessionId}] Failed to persist denied snapshot path`);
+		}
 		return true;
 	}
 
