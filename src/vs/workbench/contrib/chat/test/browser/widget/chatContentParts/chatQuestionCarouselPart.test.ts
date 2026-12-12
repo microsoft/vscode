@@ -16,6 +16,8 @@ import { URI } from '../../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { ICodeEditor } from '../../../../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../../../../editor/browser/services/codeEditorService.js';
+import { ContentHoverController } from '../../../../../../../editor/contrib/hover/browser/contentHoverController.js';
+import '../../../../../../../editor/contrib/hover/browser/hoverContribution.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { ChatQuestionCarouselPart, IChatQuestionCarouselOptions } from '../../../../browser/widget/chatContentParts/chatQuestionCarouselPart.js';
 import { IChatQuestionAnswerValue, IChatQuestionCarousel } from '../../../../common/chatService/chatService.js';
@@ -2971,6 +2973,13 @@ suite('ChatQuestionCarouselPart', () => {
 			submit();
 			assert.strictEqual(submittedAnswers?.get('q1'), 'greet.rs');
 			assert.deepStrictEqual(submittedAnswers?.get('q2'), { selectedValue: undefined, freeformValue: 'jest, as the other repos use' });
+		});
+
+		test('an answer box shows its suggested words\' toolbar, with Accept, in a hover, as the chat input does', () => {
+			const s = stubSuggestions({ freeform: 'greet.rs' });
+			createWidget(createPendingCarousel([{ id: 'q1', type: 'text', title: 'Script name' }]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			const answerBox = codeEditorService.listCodeEditors().find(e => e.getModel()?.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME);
+			assert.ok(answerBox && ContentHoverController.get(answerBox));
 		});
 
 		test('a text question sends what the user typed, not the suggested words', () => {
