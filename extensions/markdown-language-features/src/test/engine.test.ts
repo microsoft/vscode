@@ -27,6 +27,12 @@ suite('markdown.engine', () => {
 			const engine = createNewMarkdownEngine();
 			assert.strictEqual((await engine.render(input)).html, output);
 		});
+
+		test('Gives every heading a unique id, also when a heading text ends with a number', async () => {
+			const engine = createNewMarkdownEngine();
+			const html = (await engine.render('# Foo\n# Foo\n# Foo 1\n# Foo')).html;
+			assert.deepStrictEqual([...html.matchAll(/ id="([^"]*)"/g)].map(match => match[1]), ['foo', 'foo-1', 'foo-1-1', 'foo-2']);
+		});
 	});
 
 	suite('image-caching', () => {
