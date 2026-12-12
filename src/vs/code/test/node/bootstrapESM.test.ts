@@ -93,6 +93,12 @@ const { createPackage, uncache } = nodeRequire('asar') as {
 		await mkdir(packageRoot, { recursive: true });
 		await writeFile(join(packageRoot, 'package.json'), '{"name":"cache-test","type":"module","exports":"./index.js"}');
 		await writeFile(join(packageRoot, 'index.js'), 'export const value = 1;');
+		await writeFile(join(packageRoot, 'private.js'), 'export const value = "private";');
+
+		const stalePackage = join(packagedAppRoot, 'node_modules', 'cache-test');
+		await mkdir(stalePackage, { recursive: true });
+		await writeFile(join(stalePackage, 'package.json'), '{"name":"cache-test","type":"module","exports":{"./private.js":"./private.js"}}');
+		await writeFile(join(stalePackage, 'private.js'), 'export const value = "stale";');
 
 		const collisionPackageRoot = join(archiveSource, 'cache-collision');
 		await mkdir(collisionPackageRoot, { recursive: true });
@@ -109,9 +115,11 @@ const { createPackage, uncache } = nodeRequire('asar') as {
 
 		// Extracting a newer Linux tarball over an old one can leave loose packages next to the archive.
 		const extensionRoot = join(packagedAppRoot, 'extensions', 'example');
+		const nestedImporter = join(packagedAppRoot, 'node_modules', '@test', 'dependency', 'node_modules', 'consumer');
 		for (const [directory, value] of [
 			[join(archiveSource, '@test', 'dependency'), 'archive'],
 			[join(packagedAppRoot, 'node_modules', '@test', 'dependency'), 'stale'],
+			[join(nestedImporter, 'node_modules', '@test', 'dependency'), 'nested'],
 			[join(extensionRoot, 'node_modules', '@test', 'dependency'), 'extension'],
 			[join(packagedAppRoot, 'node_modules', 'loose-only'), 'loose'],
 		]) {
@@ -120,11 +128,14 @@ const { createPackage, uncache } = nodeRequire('asar') as {
 			await writeFile(join(directory, 'index.cjs'), `exports.value = '${value}';`);
 		}
 		await writeFile(join(extensionRoot, 'index.mjs'), `export { value } from '@test/dependency';`);
+		await writeFile(join(nestedImporter, 'index.mjs'), `export { value } from '@test/dependency';`);
 		await writeFile(join(packagedOutRoot, 'precedence.mjs'), `
 			import { value as app } from '@test/dependency';
 			import { value as extension } from '../extensions/example/index.mjs';
+			import { value as nested } from '../node_modules/@test/dependency/node_modules/consumer/index.mjs';
 			import { value as loose } from 'loose-only';
-			process.stdout.write(JSON.stringify({ app, extension, loose }));
+			const subpath = await import('cache-test/private.js').then(module => module.value, error => error.code);
+			process.stdout.write(JSON.stringify({ app, extension, nested, loose, subpath }));
 		`);
 
 		packagedArchivePath = join(packagedAppRoot, 'node_modules.asar');
@@ -219,7 +230,7 @@ const { createPackage, uncache } = nodeRequire('asar') as {
 		});
 	}
 
-	test('prefers archived packages over stale app dependencies but preserves closer and loose-only packages', async () => {
+	test('honors archived exports and preserves closer and loose-only dependencies', async () => {
 		const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
 		delete env['NODE_OPTIONS'];
 		delete env['VSCODE_DEV'];
@@ -230,7 +241,13 @@ const { createPackage, uncache } = nodeRequire('asar') as {
 			join(dirname(packagedBootstrapPath), 'precedence.mjs')
 		], { env });
 
-		assert.deepStrictEqual(JSON.parse(stdout), { app: 'archive', extension: 'extension', loose: 'loose' });
+		assert.deepStrictEqual(JSON.parse(stdout), {
+			app: 'archive',
+			extension: 'extension',
+			nested: 'nested',
+			loose: 'loose',
+			subpath: 'ERR_PACKAGE_PATH_NOT_EXPORTED'
+		});
 	});
 
 	test('caches identical packaged ESM archive resolutions', async () => {

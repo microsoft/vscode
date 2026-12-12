@@ -90,6 +90,7 @@ function enableASARSupport(): void {
 	const appRoot = dirname(import.meta.dirname);
 	const resourcesPath = process.env['VSCODE_DEV'] ? undefined : normalizeDriveLetter(appRoot);
 	const asarPath = normalizeDriveLetter(join(appRoot, 'node_modules.asar'));
+	const nodeModulesSegment = `${sep}node_modules${sep}`;
 	// Root require.resolve() inside the archive; the leading './' below avoids a node_modules walk.
 	const asarRequire = resourcesPath ? createRequire(join(asarPath, 'x.js')) : undefined;
 	trace?.(`tracing enabled (node ${process.versions.node}); resourcesPath=${resourcesPath}`);
@@ -149,10 +150,11 @@ function enableASARSupport(): void {
 					if (defaultResult) {
 						let resolvedPath: string | undefined;
 						try { resolvedPath = normalizeDriveLetter(fileURLToPath(defaultResult.url)); } catch { resolvedPath = undefined; }
-						if (resolvedPath && !resolvedPath.startsWith(resourcesPath)) {
+						if (resolvedPath && !resolvedPath.startsWith(resourcesPath + sep)) {
 							trace?.(`  default -> ${defaultResult.url} (outside app, reject)`);
 							defaultResult = undefined;
-						} else if (!resolvedPath?.startsWith(join(resourcesPath, 'node_modules', packageName) + sep)) {
+						} else if (resolvedPath?.lastIndexOf(nodeModulesSegment) !== resourcesPath.length) {
+							// Only the application's own node_modules competes with the archive, not a nested copy.
 							trace?.(`  default -> ${defaultResult.url} (in app, ACCEPT)`);
 							return defaultResult;
 						}
@@ -188,6 +190,9 @@ function enableASARSupport(): void {
 						trace?.(`  self-ref -> ${selfRef.url} (outside archive, reject)`);
 					} catch (error) {
 						trace?.(`  self-ref -> <throw> (${error instanceof Error ? error.message : String(error)})`);
+						if (error?.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') {
+							throw error;
+						}
 					}
 					// Packages without exports do not self-reference; resolve directly without allowing an escape.
 					const resolved = asarRequire.resolve(`./${specifier}`);
