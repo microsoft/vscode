@@ -17,6 +17,7 @@ import { debounce } from '../../../../base/common/decorators.js';
 import { BugIndicatingError, onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
+import { toSlashes } from '../../../../base/common/extpath.js';
 import { ISeparator, normalizeDriveLetter, template, tildify } from '../../../../base/common/labels.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, ImmortalReference, MutableDisposable, dispose, toDisposable, type IReference } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -2837,10 +2838,12 @@ export class TerminalLabelComputer extends Disposable {
 		const promptInputModel = commandDetection?.promptInputModel;
 		const nonTaskSpinner = type === 'Task' ? '' : ' $(loading~spin)';
 
-		let cwd = instance.cwd || instance.initialCwd || '';
+		const rawCwd = instance.cwd || instance.initialCwd || '';
 		const os = instance.os ?? OS;
-		cwd = tildify(cwd, instance.userHome || '', os);
-		if (os !== OperatingSystem.Windows && cwd && instance.userHome && cwd === instance.userHome) {
+		const homeFsPath = instance.userHome || '';
+		const userHome = isWindows && os !== OperatingSystem.Windows ? toSlashes(homeFsPath) : homeFsPath;
+		let cwd = tildify(rawCwd, userHome, os);
+		if (os !== OperatingSystem.Windows && cwd && cwd === userHome) {
 			cwd = '~';
 		}
 
@@ -2883,10 +2886,7 @@ export class TerminalLabelComputer extends Disposable {
 
 		// Only set cwdFolder if detection is on
 		if (templateProperties.cwd && detection && (!instance.shellLaunchConfig.isFeatureTerminal || labelType === TerminalLabelType.Title)) {
-			const cwdUri = URI.from({
-				scheme: instance.workspaceFolder?.uri.scheme || Schemas.file,
-				path: instance.cwd ? path.resolve(instance.cwd) : undefined
-			});
+			const pathLib = os === OperatingSystem.Windows ? path.win32 : path.posix;
 			// Multi-root workspaces always show cwdFolder to disambiguate them, otherwise only show
 			// when it differs from the workspace folder in which it was launched from
 			let showCwd = false;
@@ -2894,10 +2894,12 @@ export class TerminalLabelComputer extends Disposable {
 				showCwd = true;
 			} else if (instance.workspaceFolder?.uri) {
 				const caseSensitive = this._fileService.hasCapability(instance.workspaceFolder.uri, FileSystemProviderCapabilities.PathCaseSensitive);
-				showCwd = cwdUri.fsPath.localeCompare(instance.workspaceFolder.uri.fsPath, undefined, { sensitivity: caseSensitive ? 'case' : 'base' }) !== 0;
+				const folderPath = os === OperatingSystem.Windows ? instance.workspaceFolder.uri.fsPath : instance.workspaceFolder.uri.path;
+				showCwd = pathLib.resolve(rawCwd).localeCompare(pathLib.resolve(folderPath), undefined, { sensitivity: caseSensitive ? 'case' : 'base' }) !== 0;
 			}
 			if (showCwd) {
-				templateProperties.cwdFolder = path.basename(templateProperties.cwd);
+				const isUserHome = os !== OperatingSystem.Windows && userHome && pathLib.relative(userHome, rawCwd) === '';
+				templateProperties.cwdFolder = isUserHome ? '~' : pathLib.basename(rawCwd);
 			}
 		}
 
