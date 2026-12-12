@@ -167,6 +167,31 @@ suite('Workbench - MCP - ResourceFilesystem', () => {
 		]);
 	});
 
+	test('readdir returns root directory contents', async () => {
+		transport.setResponder('resources/read', msg => {
+			const request = msg as { id: string | number; params: { uri: string } };
+			assert.strictEqual(request.params.uri, 'file://prompts/');
+			return {
+				id: request.id,
+				jsonrpc: '2.0',
+				result: {
+					contents: [
+						{ uri: 'file://prompts/prompt-1.md', text: 'foo1' },
+						{ uri: 'file://prompts/prompt-2.md', text: 'foo2' },
+						{ uri: 'file://prompts/subdir/prompt-3.md', text: 'foo3' },
+					],
+				} satisfies MCP.ReadResourceResult
+			};
+		});
+
+		const dirEntries = await fs.readdir(URI.parse('mcp-resource://746573742D736572766572/file/prompts/'));
+		assert.deepStrictEqual(dirEntries, [
+			['prompt-1.md', FileType.File],
+			['prompt-2.md', FileType.File],
+			['subdir', FileType.Directory],
+		]);
+	});
+
 	test('readdir throws when reading a file as directory', async () => {
 		transport.setResponder('resources/read', msg => {
 			const request = msg as { id: string | number; params: { uri: string } };
