@@ -3051,8 +3051,20 @@ export class Repository {
 				}
 			} else if (HEAD.commit) {
 				// Tag || Commit
-				const tags = await this.getRefs({ pattern: 'refs/tags' });
-				const tag = tags.find(tag => tag.commit === HEAD!.commit);
+				const tags = (await this.getRefs({ pattern: 'refs/tags' })).filter(tag => tag.commit === HEAD!.commit);
+				let tag = tags[0];
+
+				if (tags.length > 1) {
+					// Like `git status`, prefer the tag that was checked out
+					const checkedOut = await this.getLastCheckoutTarget();
+					if (checkedOut) {
+						// The tags that the name can stand for, in the order in which git resolves it
+						const names = [checkedOut, `refs/${checkedOut}`, `refs/tags/${checkedOut}`]
+							.filter(ref => ref.startsWith('refs/tags/'))
+							.map(ref => ref.substring('refs/tags/'.length));
+						tag = names.map(name => tags.find(tag => tag.name === name)).find(tag => !!tag) ?? tag;
+					}
+				}
 
 				if (tag) {
 					HEAD = { ...HEAD, name: tag.name, type: RefType.Tag };
@@ -3063,6 +3075,19 @@ export class Repository {
 		}
 
 		return HEAD;
+	}
+
+	/**
+	 * The name that the last checkout moved HEAD to, read from the reflog, as `git status`
+	 * does for a detached HEAD. The name is returned as it was given to the checkout.
+	 */
+	private async getLastCheckoutTarget(): Promise<string | undefined> {
+		try {
+			const result = await this.exec(['log', '--walk-reflogs', '--grep-reflog=checkout: moving from ', '-1', '--format=%gs', 'HEAD', '--']);
+			return /^checkout: moving from \S+ to (\S+)$/.exec(result.stdout.trim())?.[1];
+		} catch {
+			return undefined;
+		}
 	}
 
 	async getHEAD(): Promise<Ref> {

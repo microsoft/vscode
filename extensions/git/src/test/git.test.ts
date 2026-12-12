@@ -144,6 +144,39 @@ suite('git', () => {
 				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 			}
 		});
+
+		test('issue #324685: a detached HEAD is named after the tag that was checked out', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-tags-'));
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				await git.exec(directory, ['config', 'user.name', 'Tag Tester']);
+				await git.exec(directory, ['config', 'user.email', 'tag@example.com']);
+				await git.exec(directory, ['config', 'commit.gpgsign', 'false']);
+				await git.exec(directory, ['config', 'tag.gpgsign', 'false']);
+				await git.exec(directory, ['commit', '--allow-empty', '-m', 'initial']);
+				await git.exec(directory, ['tag', 'v1.0.0']);
+				await git.exec(directory, ['tag', '-a', 'latest', '-m', 'latest']);
+				// A tag whose name starts with `tags/`
+				await git.exec(directory, ['tag', 'tags/v2']);
+				// A file named `HEAD` makes `HEAD` ambiguous between a revision and a path
+				await fs.promises.writeFile(path.join(directory, 'HEAD'), '');
+
+				const dotGit = await git.getRepositoryDotGit(directory);
+				const repository = git.open(directory, undefined, dotGit, logger);
+				const names: (string | undefined)[] = [];
+				for (const tag of ['v1.0.0', 'tags/latest', 'tags/v2', 'refs/tags/tags/v2']) {
+					// Git only records a checkout that moves HEAD, so start each one from the branch
+					await git.exec(directory, ['checkout', 'main', '--']);
+					await git.exec(directory, ['checkout', tag, '--']);
+					const HEAD = await repository.getHEADRef();
+					names.push(HEAD?.type === RefType.Tag ? `tag ${HEAD.name}` : HEAD?.name);
+				}
+
+				assert.deepStrictEqual(names, ['tag v1.0.0', 'tag latest', 'tag tags/v2', 'tag tags/v2']);
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
 	});
 
 	suite('GitStatusParser', () => {
