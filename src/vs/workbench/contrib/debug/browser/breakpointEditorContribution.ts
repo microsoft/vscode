@@ -410,14 +410,19 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 		}));
 	}
 
-	private getContextMenuActions(breakpoints: ReadonlyArray<IBreakpoint>, uri: URI, lineNumber: number, column?: number): IAction[] {
+	private getContextMenuActions(allBreakpoints: ReadonlyArray<IBreakpoint>, uri: URI, lineNumber: number, column?: number): IAction[] {
 		const actions: IAction[] = [];
+		// The adapter can resolve several breakpoints to the same location, show and act on them as one entry
+		const breakpoints = distinct(allBreakpoints, bp => `${bp.lineNumber}:${bp.column}`);
+		const atLocation = (bp: IBreakpoint) => allBreakpoints.filter(other => other.lineNumber === bp.lineNumber && other.column === bp.column);
+		const remove = (bp: IBreakpoint) => this.debugService.removeBreakpoints(atLocation(bp).map(other => other.getId()));
+		const toggle = (bp: IBreakpoint) => Promise.all(atLocation(bp).map(other => this.debugService.enableOrDisableBreakpoints(!bp.enabled, other)));
 
 		if (breakpoints.length === 1) {
 			const breakpointType = breakpoints[0].logMessage ? nls.localize('logPoint', "Logpoint") : nls.localize('breakpoint', "Breakpoint");
 			actions.push(toAction({
 				id: 'debug.removeBreakpoint', label: nls.localize('removeBreakpoint', "Remove {0}", breakpointType), enabled: true, run: async () => {
-					await this.debugService.removeBreakpoints(breakpoints[0].getId());
+					await remove(breakpoints[0]);
 				}
 			}));
 			actions.push(toAction({
@@ -437,7 +442,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 				id: `workbench.debug.viewlet.action.toggleBreakpoint`,
 				label: breakpoints[0].enabled ? nls.localize('disableBreakpoint', "Disable {0}", breakpointType) : nls.localize('enableBreakpoint', "Enable {0}", breakpointType),
 				enabled: true,
-				run: () => this.debugService.enableOrDisableBreakpoints(!breakpoints[0].enabled, breakpoints[0])
+				run: () => toggle(breakpoints[0])
 			}));
 		} else if (breakpoints.length > 1) {
 			const sorted = breakpoints.slice().sort((first, second) => (first.column && second.column) ? first.column - second.column : 1);
@@ -445,7 +450,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 				id: 'removeInlineBreakpoint',
 				label: bp.column ? nls.localize('removeInlineBreakpointOnColumn', "Remove Inline Breakpoint on Column {0}", bp.column) : nls.localize('removeLineBreakpoint', "Remove Line Breakpoint"),
 				enabled: true,
-				run: () => this.debugService.removeBreakpoints(bp.getId())
+				run: () => remove(bp)
 			})))); actions.push(new SubmenuAction('debug.editBreakpoints', nls.localize('editBreakpoints', "Edit Breakpoints"), sorted.map(bp =>
 				toAction({
 					id: 'editBreakpoint',
@@ -458,7 +463,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 				label: bp.enabled ? (bp.column ? nls.localize('disableInlineColumnBreakpoint', "Disable Inline Breakpoint on Column {0}", bp.column) : nls.localize('disableBreakpointOnLine', "Disable Line Breakpoint"))
 					: (bp.column ? nls.localize('enableBreakpoints', "Enable Inline Breakpoint on Column {0}", bp.column) : nls.localize('enableBreakpointOnLine', "Enable Line Breakpoint")),
 				enabled: true,
-				run: () => this.debugService.enableOrDisableBreakpoints(!bp.enabled, bp)
+				run: () => toggle(bp)
 			}))));
 		} else {
 			actions.push(toAction({
