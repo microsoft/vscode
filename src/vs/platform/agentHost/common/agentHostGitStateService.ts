@@ -42,6 +42,14 @@ export interface IRecordedPullRequestAssociationResult {
 	readonly unmatched: readonly string[];
 }
 
+/** A pull request whose head branch a draft's Checkout operation checked out in the draft's folder. */
+export interface IDraftPullRequestCheckout {
+	readonly pullRequestUrl: string;
+	readonly branchName: string;
+	/** The fetched branch the pull request targets (`refs/remotes/<remote>/<branch>`), which Branch Changes compare against. */
+	readonly baseBranch?: string;
+}
+
 /** Options for {@link IAgentHostGitStateService.refreshSessionGitState}. */
 export interface IRefreshSessionGitStateOptions {
 	/**
@@ -122,6 +130,15 @@ export interface IAgentHostGitStateService {
 	readonly reconcilePendingRecordedPullRequests?: (sessionOrChat: string, allFolders?: boolean) => Promise<void>;
 	/** Forgets pending associations when a recorded PR artifact is removed. */
 	readonly removePendingRecordedPullRequest?: (session: string, chat: string, url: string) => Promise<void>;
+
+	/**
+	 * Remembers the pull request whose head branch the Checkout operation of the draft `sessionKey` checked out in its
+	 * folder, or forgets it for `undefined`, until the draft's first send takes it ({@link takeDraftPullRequestCheckout}).
+	 * A pull request picked that way predates the session, so it is not found as the session's own otherwise.
+	 */
+	readonly setDraftPullRequestCheckout?: (sessionKey: string, checkout: IDraftPullRequestCheckout | undefined) => void;
+	/** Takes, and forgets, what {@link setDraftPullRequestCheckout} remembered for `sessionKey`. */
+	readonly takeDraftPullRequestCheckout?: (sessionKey: string) => IDraftPullRequestCheckout | undefined;
 
 	/**
 	 * Merges into the GitHub state of the folder a session, chat channel or

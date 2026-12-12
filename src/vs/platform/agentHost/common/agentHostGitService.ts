@@ -442,6 +442,12 @@ export interface IAgentHostGitService {
 	fetch(workingDirectory: URI, branch: IRemoteBranch, options?: { readonly timeout?: number }): Promise<void>;
 
 	/**
+	 * Moves the local branch `branchName` to `target` when that only adds commits to it and no worktree has the branch
+	 * checked out, without changing any working tree. Resolves whether it moved.
+	 */
+	fastForwardBranch(repositoryRoot: URI, branchName: string, target: string): Promise<boolean>;
+
+	/**
 	 * Fetches the latest changes from the remote (`origin` unless
 	 * {@link IPullOptions.remote} overrides it) and integrates them into the
 	 * current branch. When {@link IPullOptions.rebase} is true, local commits

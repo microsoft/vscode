@@ -15,10 +15,11 @@ import { IHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDel
 import { getDefaultHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { Checkbox } from '../../../../../../base/browser/ui/toggle/toggle.js';
 import { IAction, toAction } from '../../../../../../base/common/actions.js';
-import { Delayer, raceTimeout, SequencerByKey } from '../../../../../../base/common/async.js';
+import { Delayer, raceTimeout, SequencerByKey, timeout } from '../../../../../../base/common/async.js';
+import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../../base/common/errors.js';
-import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { combinedDisposable, Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
 import { autorun, derived, IObservable, IReader, observableValue, waitForState } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -53,6 +54,7 @@ import { IViewsService } from '../../../../../services/views/common/viewsService
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { getNewSessionRepositoryConfigGroup, Menus } from '../../../browser/menus.js';
 import { DevContainerWorktreeEnabledSettingId, isDevContainerWorktreeEnabled } from '../../../common/devContainerAgentHostService.js';
+import { BRANCH_PICKER_PULL_REQUESTS_SETTING } from '../../../common/chatConstants.js';
 import { SessionIdContext, SessionProviderIdContext, IsPhoneLayoutContext, IsQuickChatSessionContext, NewSessionFolderPickerOffersNewWorktreeContext, SessionUsesExperimentalComposerLayoutContext } from '../../../common/contextkeys.js';
 import { IWorkbenchLayoutService } from '../../../../../services/layout/browser/layoutService.js';
 import { reportNewChatPickerClosed } from '../../../browser/newChatPickerTelemetry.js';
@@ -77,9 +79,9 @@ import { AgentHostModePicker } from './agentHostModePicker.js';
 import { MobileAgentHostModePicker } from './mobile/mobileAgentHostModePicker.js';
 import { AgentHostPermissionPickerActionItem } from './agentHostPermissionPickerActionItem.js';
 import { AgentHostPermissionPickerDelegate, isWellKnownModeSchema } from './agentHostPermissionPickerDelegate.js';
-import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
+import { getSessionPullRequestUrl, SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID } from '../../../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
-import { CheckoutOperationPreAction, checkoutOperationMeta, isCheckoutOperationDirtyWorkingTreeErrorData } from '../../../../../../platform/agentHost/common/meta/agentCheckoutOperationMeta.js';
+import { CheckoutOperationPreAction, checkoutOperationMeta, isCheckoutOperationBranchConflictErrorData, isCheckoutOperationDirtyWorkingTreeErrorData } from '../../../../../../platform/agentHost/common/meta/agentCheckoutOperationMeta.js';
 import { ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { AgentHostClaudePermissionModePicker } from './agentHostClaudePermissionModePicker.js';
 import { AgentHostCodexApprovalsPicker } from './agentHostCodexApprovalsPicker.js';
@@ -91,6 +93,10 @@ import { getSessionRepositoryName } from '../../../common/changesRepositories.js
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { IChatViewFactory } from '../../../browser/chatViewFactory.js';
 import type { IConfigPickerItem, ISessionIsolationPickerPresentation } from '../../../browser/newSessionInputPresentation.js';
+import { IGitHubService } from '../../../browser/github/githubService.js';
+import { IGitHubPullRequestSummary } from '../../../common/github/types.js';
+import { createPullRequestUrl } from '../../../common/github/utils.js';
+import { appendPullRequestRows, getBranchPickerPullRequests, getPickedPullRequest, rememberPullRequestLabel, setCheckedOutPullRequest } from './agentHostBranchPullRequests.js';
 
 const ExperimentalSessionComposerLayout = SessionUsesExperimentalComposerLayoutContext;
 const LegacySessionComposerLayout = SessionUsesExperimentalComposerLayoutContext.negate();
@@ -174,14 +180,40 @@ interface IBranchPickerContext {
 	readonly isWorktree: boolean;
 	readonly query?: string;
 	readonly onShowChanges?: () => Promise<void>;
+	/**
+	 * Lists pull requests after the branch rows `actionItems`, when the picker offers them, with `olderBranches`, the
+	 * branch rows not listed as recent: without a query, only the pinned, the selected and a few recent branches are
+	 * listed first, as branches are picked more often.
+	 */
+	readonly appendPullRequests?: (actionItems: IActionListItem<IConfigPickerItem>[], olderBranches: readonly IActionListItem<IConfigPickerItem>[]) => void;
 }
+
+/** How many branches other than the pinned and the selected ones the picker lists as recent, without a query, above pull requests. */
+const RECENT_BRANCHES_ABOVE_PULL_REQUESTS = 3;
+const RECENT_BRANCHES_GROUP_LABEL = localize('agentHostSessionConfig.recentBranchesGroup', "Branches (recent)");
+const OLDER_BRANCHES_GROUP_LABEL = localize('agentHostSessionConfig.olderBranchesGroup', "Branches");
+/** How long the base branch picker waits for the user to stop typing before it loads more pull requests to search. */
+const PULL_REQUEST_SEARCH_DELAY = 300;
 
 function toActionItems(property: string, items: readonly IConfigPickerItem[], currentValue: unknown | undefined, policyRestricted?: boolean, branchContext?: IBranchPickerContext, organizationDefault?: ChatPermissionLevel): IActionListItem<IConfigPickerItem>[] {
 	const query = branchContext?.query?.toLowerCase();
-	const pickerItems: readonly IConfigPickerItem[] = property === SessionConfigKey.Branch
+	const pinnedGroups = property === SessionConfigKey.Branch ? getPinnedBranchGroups(currentValue, branchContext) : [];
+	let pickerItems: readonly IConfigPickerItem[] = property === SessionConfigKey.Branch
 		? ensureSelectedBranchPickerItem(items, currentValue, query)
 		: items;
-	const actionItems: IActionListItem<IConfigPickerItem>[] = pickerItems.map(item => {
+	const listsRecentBranches = !!branchContext?.appendPullRequests && !query;
+	const olderBranches: IConfigPickerItem[] = [];
+	if (listsRecentBranches) {
+		// The host lists the most recently committed branches first
+		const kept = new Set<unknown>([currentValue, ...pinnedGroups.flatMap(group => group.branches.map(branch => branch.name))]);
+		const recentBranches: IConfigPickerItem[] = [];
+		let recent = RECENT_BRANCHES_ABOVE_PULL_REQUESTS;
+		for (const item of pickerItems) {
+			(kept.has(item.value) || recent-- > 0 ? recentBranches : olderBranches).push(item);
+		}
+		pickerItems = recentBranches;
+	}
+	const toActionItem = (item: IConfigPickerItem, groupTitle = ''): IActionListItem<IConfigPickerItem> => {
 		const policyDisabled = property === SessionConfigKey.AutoApprove && isAutoApproveValuePolicyRestricted(item.value, policyRestricted === true);
 		const disabled = item.disabled || policyDisabled;
 		const checked = isSelectedValue(currentValue, item.value);
@@ -200,7 +232,7 @@ function toActionItems(property: string, items: readonly IConfigPickerItem[], cu
 			label: item.label,
 			...(property === SessionConfigKey.AutoApprove ? getPermissionLevelBadge(item.value, disabled, organizationDefault) : item.badge ? { badge: item.badge, ...(item.secondaryBadge ? { className: SECONDARY_BADGE_CLASS } : {}) } : {}),
 			detail,
-			group: { title: '', icon: getConfigIcon(property, item.value, uncommittedChanges !== undefined) },
+			group: { title: groupTitle, icon: getConfigIcon(property, item.value, uncommittedChanges !== undefined) },
 			ariaDescription: detail,
 			disabled,
 			// The session's current choice stays reachable when it cannot be picked, so its reason can be read
@@ -215,10 +247,13 @@ function toActionItems(property: string, items: readonly IConfigPickerItem[], cu
 				})]
 				: undefined,
 		};
-	});
+	};
+	const actionItems = pickerItems.map(item => toActionItem(item));
 
 	if (property === SessionConfigKey.Branch) {
-		actionItems.unshift(...takePinnedBranchItems(actionItems, getPinnedBranchGroups(currentValue, branchContext), query));
+		actionItems.unshift(...takePinnedBranchItems(actionItems, pinnedGroups, query, listsRecentBranches ? RECENT_BRANCHES_GROUP_LABEL : undefined));
+		// Screen readers skip the separators, so the rows name their group
+		branchContext?.appendPullRequests?.(actionItems, olderBranches.map(item => toActionItem(item, OLDER_BRANCHES_GROUP_LABEL)));
 	}
 
 	return actionItems;
@@ -568,6 +603,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		@IKeybindingService private readonly _keybindingService: IKeybindingService,
 		@IProductService productService: IProductService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
+		@IGitHubService private readonly _gitHubService: IGitHubService,
 	) {
 		super();
 		this._session = source.session;
@@ -638,7 +674,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		}));
 		this._watchProviders(this._sessionsProvidersService.getProviders({ includeSessionBackends: true }));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(DevContainerWorktreeEnabledSettingId)) {
+			if (e.affectsConfiguration(DevContainerWorktreeEnabledSettingId) || e.affectsConfiguration(BRANCH_PICKER_PULL_REQUESTS_SETTING)) {
 				this._renderConfigPickers();
 			}
 		}));
@@ -911,6 +947,8 @@ export class AgentHostSessionConfigPicker extends Disposable {
 
 			const checkedOut = await this._invokeCheckoutOperation(changeset, treeish);
 			if (checkedOut) {
+				// The host forgets a pull request checked out before, too
+				setCheckedOutPullRequest(sessionId, undefined);
 				await provider.setSessionConfigValue(sessionId, chat, property, value);
 			}
 		});
@@ -1037,6 +1075,11 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		dom.clearNode(trigger);
 
 		const presentation = this._presentationProperty(sessionId, property);
+		const pullRequest = presentation === SessionConfigKey.Branch ? this._getPickedPullRequest(sessionId, property, value) : undefined;
+		if (pullRequest) {
+			this._renderPullRequestTrigger(trigger, schema, pullRequest.label, pullRequest.inWorktree, isReadOnly);
+			return;
+		}
 		// In a session of several repositories, the chip names the repository its branch is of: [repo] name +N [branch] branch
 		const repositoryName = this._getScopedRepositoryName(sessionId, presentation);
 		const listsRepositories = !!repositoryName && this._listsRepositories(sessionId);
@@ -1084,6 +1127,118 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			trigger.classList.toggle('warning', value === 'autopilot' || value === 'assisted');
 			trigger.classList.toggle('info', value === 'autoApprove');
 		}
+	}
+
+	/** The Branch chip of a new session started from the pull request labeled `label` instead of a base branch. */
+	private _renderPullRequestTrigger(trigger: HTMLElement, schema: SessionConfigPropertySchema, label: string, inWorktree: boolean, isReadOnly: boolean): void {
+		dom.append(trigger, renderIcon(Codicon.gitPullRequest));
+		dom.append(trigger, dom.$('span.sessions-chat-dropdown-label')).textContent = label;
+		trigger.setAttribute('aria-label', triggerAriaLabel(schema.title, label, isReadOnly, false));
+		const description = inWorktree
+			? localize('agentHostSessionConfig.pullRequestHover', "Starts from pull request {0} in a new worktree", label)
+			: localize('agentHostSessionConfig.checkedOutPullRequestHover', "Starts from pull request {0}, checked out in this folder", label);
+		this._renderDisposables.add(this._hoverService.setupManagedHover(this._hoverDelegate, trigger, () => this._pickerVisibility.visibility.read(undefined).branch
+			? this._keybindingService.appendKeybinding(description, FOCUS_NEW_SESSION_BRANCH_PICKER_COMMAND_ID)
+			: description));
+	}
+
+	/**
+	 * The pull request the new session `sessionId` starts from instead of a base branch: in a new worktree of it, or, when
+	 * the session works in its folder, on its head branch, which `branch`, the value of its base branch `property`, is.
+	 * Shown whatever the setting offering pull requests, as the session starts from it all the same.
+	 */
+	private _getPickedPullRequest(sessionId: string, property: string, branch: unknown): { readonly label: string; readonly inWorktree: boolean } | undefined {
+		const session = this._session.get();
+		const provider = session?.sessionId === sessionId ? this._getProvider(session.providerId, sessionId) : undefined;
+		return provider && provider.getCreateSessionConfig(sessionId) !== undefined
+			? getPickedPullRequest(sessionId, getSessionPullRequestUrl(this._getSessionConfig(provider, sessionId)?.values), this._requiresBranchCheckout(provider, sessionId, property) ? branch : undefined)
+			: undefined;
+	}
+
+	private _isBranchPickerPullRequestsEnabled(): boolean {
+		return this._configurationService.getValue<boolean>(BRANCH_PICKER_PULL_REQUESTS_SETTING) === true;
+	}
+
+	/**
+	 * The GitHub repository whose pull requests the base branch picker of the new session `sessionId` lists, when its
+	 * host can start the session's draft from one: in a new worktree of the pull request, or, when it works in its
+	 * folder, by checking the pull request's head branch out there. Not offered for a session of several Git
+	 * repositories, nor for one in a Dev Container, whose worktree is prepared before its first request would bring the
+	 * pull request.
+	 */
+	private _getPullRequestRepository(provider: IAgentHostSessionsProvider, sessionId: string, property: string, schema: SessionConfigPropertySchema): { readonly owner: string; readonly repo: string } | undefined {
+		const config = this._getSessionConfig(provider, sessionId);
+		if (!this._isBranchPickerPullRequestsEnabled() || provider.supportsPullRequestCheckout !== true || !config || !schema.enumDynamic || provider.getCreateSessionConfig(sessionId) === undefined || this._hasSeveralGitRepositories.get() || provider.isDevContainerEnabled?.(sessionId) === true) {
+			return undefined;
+		}
+		const workspace = getSessionWorkspaceProperties(config.schema);
+		if (workspace.isolationKey !== SessionConfigKey.Isolation || property !== workspace.baseBranchKey || !isSessionConfigWritable(config.schema.properties[SessionConfigKey.PullRequestUrl], true)) {
+			return undefined;
+		}
+		const isolation = config.values[SessionConfigKey.Isolation] ?? workspace.isolation?.schema.default;
+		if (this._requiresBranchCheckout(provider, sessionId, property) ? !this._getCheckoutChangeset(sessionId) : isolation !== 'worktree') {
+			return undefined;
+		}
+		const gitHubInfo = this._session.get()?.workspace.get()?.folders[0]?.gitRepository?.gitHubInfo.get();
+		return gitHubInfo && { owner: gitHubInfo.owner, repo: gitHubInfo.repo };
+	}
+
+	/**
+	 * Starts the new session `sessionId` from `pullRequest` rather than a base branch: in a new worktree of the pull
+	 * request, or, when the session works in its folder, by checking its head branch out in the folder. Which one is
+	 * decided once the repository writes queued before it are done, as they can change the isolation.
+	 */
+	private async _selectPullRequest(provider: IAgentHostSessionsProvider, sessionId: string, property: string, repository: { readonly owner: string; readonly repo: string }, pullRequest: IGitHubPullRequestSummary): Promise<void> {
+		if (!this._isCurrentSession(provider, sessionId) || this._isPickerDisabled(provider, sessionId, property)) {
+			return;
+		}
+		const pullRequestUrl = createPullRequestUrl(repository.owner, repository.repo, pullRequest.number, this._gitHubService.enterpriseHost);
+		rememberPullRequestLabel(pullRequestUrl, pullRequest);
+		reportNewChatPickerClosed(this._telemetryService, {
+			id: 'NewChatAgentHostSessionConfigPicker',
+			name: `NewChatAgentHostSessionConfigPicker.${property}`,
+			optionIdBefore: undefined,
+			optionIdAfter: undefined,
+			optionLabelBefore: undefined,
+			optionLabelAfter: undefined,
+			isPII: true,
+		});
+		const chat = this._requireChat(provider, sessionId);
+		const startInWorktree = () => provider.setSessionConfigValue(sessionId, chat, SessionConfigKey.PullRequestUrl, pullRequestUrl);
+		const configOperation = repositoryConfigSequencer.queue(sessionId, async () => {
+			if (!this._requiresBranchCheckout(provider, sessionId, property)) {
+				return startInWorktree();
+			}
+			const changeset = this._getCheckoutChangeset(sessionId);
+			if (!changeset) {
+				throw new Error('Branch checkout is not available for this session.');
+			}
+			try {
+				await changeset.invokeOperation(AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, undefined, checkoutOperationMeta(pullRequest.headRef, undefined, pullRequestUrl));
+			} catch (error) {
+				const dirty = error instanceof ProtocolError && isCheckoutOperationDirtyWorkingTreeErrorData(error.data);
+				if (!dirty && !(error instanceof ProtocolError && isCheckoutOperationBranchConflictErrorData(error.data))) {
+					throw error;
+				}
+				// The local changes, or the local branch of the head branch's name, stay as they are: the pull request is checked out in a new worktree instead
+				const { result } = await this._dialogService.prompt({
+					type: 'warning',
+					message: dirty
+						? localize('agentHostSessionConfigPicker.pullRequestCheckoutDirty', "Your local changes would be overwritten when checking out pull request #{0}.", pullRequest.number)
+						: localize('agentHostSessionConfigPicker.pullRequestCheckoutBranchConflict', "The local branch '{0}' differs from the branch of pull request #{1}.", pullRequest.headRef, pullRequest.number),
+					detail: dirty
+						? localize('agentHostSessionConfigPicker.pullRequestCheckoutDirtyDetail', "Check out the pull request in a new worktree instead, leaving your local changes in this folder.")
+						: localize('agentHostSessionConfigPicker.pullRequestCheckoutBranchConflictDetail', "Check out the pull request in a new worktree instead, leaving your local branch as it is."),
+					buttons: [{ label: localize('agentHostSessionConfigPicker.pullRequestCheckoutWorktree', "Checkout in Worktree"), run: () => true }],
+					cancelButton: true,
+				});
+				return result ? startInWorktree() : undefined;
+			}
+			setCheckedOutPullRequest(sessionId, pullRequest);
+			await provider.setSessionConfigValue(sessionId, chat, property, pullRequest.headRef);
+		});
+		provider.trackSessionConfigOperation(sessionId, configOperation);
+		await configOperation;
 	}
 
 	/**
@@ -1276,10 +1431,29 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		const onShowChanges = isBranchPicker
 			? () => this._showChanges()
 			: undefined;
+		// The pull requests the session can start from instead of a base branch, listed once they load
+		const pullRequestRepository = isBranchPicker ? this._getPullRequestRepository(provider, sessionId, property, schema) : undefined;
+		const pullRequests = pullRequestRepository && getBranchPickerPullRequests(this._gitHubService, pullRequestRepository.owner, pullRequestRepository.repo);
+		let pullRequestsUnavailable = false;
+		let pullRequestQuery = '';
+		const getAppendPullRequests = (query: string | undefined): IBranchPickerContext['appendPullRequests'] => {
+			// Without them, as when the repository has no open ones, all branches are listed as usual
+			if (!pullRequests || !pullRequestRepository || pullRequestsUnavailable || (pullRequests.loaded && pullRequests.getAll().length === 0)) {
+				return undefined;
+			}
+			return (actionItems, olderBranches) => appendPullRequestRows(actionItems, pullRequests, query, olderBranches, pullRequest => {
+				this._selectPullRequest(provider, sessionId, property, pullRequestRepository, pullRequest).catch(error => {
+					if (!isCancellationError(error)) {
+						this._notificationService.error(error);
+					}
+				});
+			});
+		};
 		const optionItems = toActionItems(presentation, items, currentValue, policyRestricted, {
 			...repositoryState,
 			isWorktree: isolationKey !== undefined && config?.values[isolationKey] === 'worktree',
 			onShowChanges,
+			appendPullRequests: getAppendPullRequests(undefined),
 		}, getOrganizationDefaultApprovalLevel(this._configurationService));
 		if (optionItems.length === 0) {
 			return;
@@ -1304,7 +1478,35 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				isWorktree: isolationKey !== undefined && filteredConfig?.values[isolationKey] === 'worktree',
 				query,
 				onShowChanges,
+				appendPullRequests: getAppendPullRequests(query),
 			}, getOrganizationDefaultApprovalLevel(this._configurationService));
+		};
+		let pickerHidden = false;
+		// Cancelled by the next search for more pull requests, or when the picker hides
+		let pullRequestSearch: CancellationTokenSource | undefined;
+		// Lists the pull requests loaded so far for the current filter, unless the user has typed past it. A list that
+		// filters out everything is shown too, rather than the rows of the pull requests still loading.
+		const updatePullRequestItems = async () => {
+			const query = pullRequestQuery;
+			const updatedItems = await filterItems(query);
+			if (!pickerHidden && query === pullRequestQuery) {
+				this._actionWidgetService.updateItems(updatedItems, undefined, { preserveScrollPosition: true });
+			}
+		};
+		const findMorePullRequests = (query: string) => {
+			pullRequestQuery = query;
+			pullRequestSearch?.dispose(true);
+			pullRequestSearch = undefined;
+			if (!pullRequests?.loaded || pickerHidden || pullRequestsUnavailable || !query.trim()) {
+				return;
+			}
+			const search = pullRequestSearch = new CancellationTokenSource();
+			// Once the user stops typing, as most queries are for a branch and each search can load several pages
+			timeout(PULL_REQUEST_SEARCH_DELAY, search.token).then(() => pullRequests.findMore(query, search.token)).then(
+				// A page loaded for a filter the user has typed past can hold matches of the current one
+				loadedMore => loadedMore ? updatePullRequestItems() : undefined,
+				() => { /* cancelled, or the pull requests loaded so far stay listed */ },
+			).catch(onUnexpectedError);
 		};
 
 		const delegate: IActionListDelegate<IConfigPickerItem> = {
@@ -1347,7 +1549,10 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				});
 			},
 			onFilter: schema.enumDynamic
-				? query => branchCompletions !== undefined ? filterItems(query) : this._filterDelayer.trigger(() => filterItems(query))
+				? query => {
+					findMorePullRequests(query);
+					return branchCompletions !== undefined ? filterItems(query) : this._filterDelayer.trigger(() => filterItems(query));
+				}
 				: undefined,
 			onHide: () => {
 				this._pickerPresentation.clear();
@@ -1388,7 +1593,13 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			},
 			isBranchPicker
 				// Count the branches rather than the items, which add the default branch's remote only for worktrees.
-				? { ...getBranchPickerListOptions((branchCompletions ?? items).length, filterPlaceholder), title: schema.title, description: schema.description }
+				? {
+					...{
+						...getBranchPickerListOptions((branchCompletions ?? items).length, filterPlaceholder), title: schema.title, description: schema.description
+					},
+					// The pull requests a filter finds are not all listed without one
+					...(pullRequests ? { showFilter: true, filterPlaceholder: localize('agentHostSessionConfig.filterBranchesAndPullRequests', "Filter branches and pull requests...") } : {}),
+				}
 				: {
 					title: schema.title,
 					description: schema.description,
@@ -1398,13 +1609,33 @@ export class AgentHostSessionConfigPicker extends Disposable {
 					anchorPosition: AnchorPosition.BELOW,
 				},
 		);
-		this._pickerPresentation.value = isolationRecommendation?.onDidShow?.(optionItems, items => {
-			this._actionWidgetService.updateItems(items, undefined, { preserveScrollPosition: true });
-		});
+		this._pickerPresentation.value = combinedDisposable(
+			toDisposable(() => {
+				pickerHidden = true;
+				pullRequestSearch?.dispose(true);
+			}),
+			isolationRecommendation?.onDidShow?.(optionItems, items => {
+				this._actionWidgetService.updateItems(items, undefined, { preserveScrollPosition: true });
+			}) ?? Disposable.None,
+		);
 		// Branch groups keep a fixed order, so focus the selected branch wherever it is listed.
 		const focusId = focusValue ?? (isBranchPicker && typeof currentValue === 'string' ? currentValue : undefined);
 		if (focusId !== undefined && actionItems.some(item => item.item?.id === focusId && !item.disabled)) {
 			this._actionWidgetService.focusItemById(focusId);
+		}
+		// Pull requests loaded a moment ago are listed already
+		if (pullRequests && !pullRequests.loaded) {
+			pullRequests.load().catch(() => {
+				// The branches stay listed without the pull requests
+				pullRequestsUnavailable = true;
+			}).then(async () => {
+				if (pickerHidden) {
+					return;
+				}
+				await updatePullRequestItems();
+				// The user may have filtered before the first page loaded
+				findMorePullRequests(pullRequestQuery);
+			}).catch(onUnexpectedError);
 		}
 	}
 

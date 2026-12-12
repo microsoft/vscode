@@ -44,6 +44,7 @@ export class TestAgentHostGitService implements IAgentHostGitService {
 	restore(...args: Parameters<IAgentHostGitService['restore']>) { return defaultGitService.restore(...args); }
 	hasUpstream(...args: Parameters<IAgentHostGitService['hasUpstream']>) { return defaultGitService.hasUpstream(...args); }
 	fetch(...args: Parameters<IAgentHostGitService['fetch']>) { return defaultGitService.fetch(...args); }
+	fastForwardBranch(...args: Parameters<IAgentHostGitService['fastForwardBranch']>) { return defaultGitService.fastForwardBranch(...args); }
 	pull(...args: Parameters<IAgentHostGitService['pull']>) { return defaultGitService.pull(...args); }
 	push(...args: Parameters<IAgentHostGitService['push']>) { return defaultGitService.push(...args); }
 	getSessionGitState(...args: Parameters<IAgentHostGitService['getSessionGitState']>) { return defaultGitService.getSessionGitState(...args); }
@@ -106,6 +107,7 @@ export function createNoopGitService(): IAgentHostGitService {
 		restore: async () => { },
 		hasUpstream: async () => false,
 		fetch: async () => { },
+		fastForwardBranch: async () => false,
 		pull: async () => { },
 		push: async () => { },
 		getSessionGitState: async () => undefined,

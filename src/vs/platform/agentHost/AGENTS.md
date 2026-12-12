@@ -823,7 +823,9 @@ Recording, promoting and removing artifacts and references is reported without l
 
 Every report names the session that owns the entry's chat once the change is done: a change queued while its chat moved applies to the session the chat moved to (`getArtifactChangeOwner`).
 
-Sessions started from a pull request record that pull request when the session is created, which is not reported as a recording.
+Sessions started from a pull request record that pull request when the session is created with it, or on its first send when the session gets it only then, as from a draft that can still change it; neither is reported as a recording.
+
+A host that advertises `_meta['vscode.checkoutPullRequest']` in `initialize` starts a draft from a pull request picked after the draft was created. It takes the pull request's URL with the draft's first request, and its Checkout changeset operation checks out the head branch of a pull request named in its request metadata (`checkoutOperationMeta`). Clients pick pull requests on a draft only with this capability; otherwise a pull request a draft starts from is sent when the session is created. A local branch of that name that does not track the pull request's head branch, or has commits of its own, fails the Checkout operation with `branchConflict` error data rather than being checked out; one that is behind is fast-forwarded unless a worktree has it checked out. The branch the pull request targets is fetched too, and becomes the folder's diff base when the first send links the pull request.
 
 #### Session pre-warming
 

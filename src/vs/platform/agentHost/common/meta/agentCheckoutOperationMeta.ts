@@ -3,4 +3,4 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-export { CheckoutOperationPreAction, checkoutOperationMeta, readCheckoutOperationTreeish, readCheckoutOperationPreAction, checkoutOperationDirtyWorkingTreeErrorData, isCheckoutOperationDirtyWorkingTreeErrorData } from './vscode/agentCheckoutOperationMeta.js';
+export { CheckoutOperationPreAction, checkoutOperationMeta, readCheckoutOperationTreeish, readCheckoutOperationPreAction, readCheckoutOperationPullRequestUrl, checkoutOperationDirtyWorkingTreeErrorData, isCheckoutOperationDirtyWorkingTreeErrorData, checkoutOperationBranchConflictErrorData, isCheckoutOperationBranchConflictErrorData } from './vscode/agentCheckoutOperationMeta.js';
