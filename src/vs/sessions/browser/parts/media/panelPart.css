@@ -14,6 +14,10 @@
 	background-color: var(--vscode-agentsPanel-background);
 }
 
+.agent-sessions-workbench .part.panel > .title > .title-actions {
+	min-width: 0;
+}
+
 .agent-sessions-workbench .part.panel.bottom.panel-labels > .title > .title-actions {
 	height: 100%;
 }
