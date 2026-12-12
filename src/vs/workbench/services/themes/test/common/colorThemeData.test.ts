@@ -34,6 +34,25 @@ suite('ColorThemeData - loading', () => {
 		}
 		assert.strictEqual(message, `Problem parsing tmTheme file: ${theme.location.toString()}. 'settings' is not array.`);
 	});
+
+	test('uses token backgrounds only from customizations and from themes with the flag', async () => {
+		async function loadTokenBackgrounds(tokenBackgrounds: boolean | undefined) {
+			const theme = ColorThemeData.createUnloadedTheme('vs');
+			theme.location = URI.file('/themes/theme.json');
+			await theme.ensureLoaded(new class extends mock<IExtensionResourceLoaderService>() {
+				override async readExtensionResource(): Promise<string> {
+					return JSON.stringify({ tokenBackgrounds, tokenColors: [{ scope: 'string', settings: { background: '#EEEEEE' } }] });
+				}
+			});
+			theme.setCustomTokenColors({ textMateRules: [{ scope: 'comment', settings: { background: '#DDDDDD' } }] });
+			return ['string', 'comment'].map(scope => theme.tokenColors.find(rule => rule.scope === scope)?.settings.background);
+		}
+
+		assert.deepStrictEqual({ withoutFlag: await loadTokenBackgrounds(undefined), withFlag: await loadTokenBackgrounds(true) }, {
+			withoutFlag: [undefined, '#DDDDDD'],
+			withFlag: ['#EEEEEE', '#DDDDDD'],
+		});
+	});
 });
 
 suite('ColorThemeData - hover link color', () => {

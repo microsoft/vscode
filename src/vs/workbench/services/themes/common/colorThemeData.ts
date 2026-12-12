@@ -608,13 +608,15 @@ export class ColorThemeData implements IWorkbenchColorTheme {
 			colors: {},
 			textMateRules: [],
 			semanticTokenRules: [],
-			semanticHighlighting: false
+			semanticHighlighting: false,
+			tokenBackgrounds: false
 		};
 		return _loadColorTheme(extensionResourceLoaderService, this.location, result).then(_ => {
 			this.isLoaded = true;
 			this.semanticTokenRules = result.semanticTokenRules;
 			this.colorMap = result.colors;
-			this.themeTokenColors = result.textMateRules;
+			// Drop token backgrounds unless the theme asks for them, because older themes can contain some that were never visible
+			this.themeTokenColors = result.tokenBackgrounds ? result.textMateRules : result.textMateRules.map(withoutBackground);
 			this.themeSemanticHighlighting = result.semanticHighlighting;
 		});
 	}
@@ -774,7 +776,11 @@ function toCSSSelector(extensionId: string, path: string) {
 	return str;
 }
 
-async function _loadColorTheme(extensionResourceLoaderService: IExtensionResourceLoaderService, themeLocation: URI, result: { textMateRules: ITextMateThemingRule[]; colors: IColorMap; semanticTokenRules: SemanticTokenRule[]; semanticHighlighting: boolean }): Promise<any> {
+function withoutBackground(rule: ITextMateThemingRule): ITextMateThemingRule {
+	return { ...rule, settings: { ...rule.settings, background: undefined } };
+}
+
+async function _loadColorTheme(extensionResourceLoaderService: IExtensionResourceLoaderService, themeLocation: URI, result: { textMateRules: ITextMateThemingRule[]; colors: IColorMap; semanticTokenRules: SemanticTokenRule[]; semanticHighlighting: boolean; tokenBackgrounds: boolean }): Promise<any> {
 	if (resources.extname(themeLocation) === '.json') {
 		const content = await extensionResourceLoaderService.readExtensionResource(themeLocation);
 		const errors: Json.ParseError[] = [];
@@ -792,6 +798,7 @@ async function _loadColorTheme(extensionResourceLoaderService: IExtensionResourc
 			return null;
 		}
 		result.semanticHighlighting = result.semanticHighlighting || contentValue.semanticHighlighting;
+		result.tokenBackgrounds = result.tokenBackgrounds || contentValue.tokenBackgrounds;
 		const colors = contentValue.colors;
 		if (colors) {
 			if (typeof colors !== 'object') {
