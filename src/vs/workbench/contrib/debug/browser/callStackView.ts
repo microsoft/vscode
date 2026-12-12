@@ -342,7 +342,9 @@ export class CallStackView extends ViewPane {
 			}
 		}));
 
+		this.updateSessionDescription();
 		this._register(this.debugService.getModel().onDidChangeCallStack(() => {
+			this.updateSessionDescription();
 			if (!this.isBodyVisible()) {
 				this.needsRefresh = true;
 				return;
@@ -385,6 +387,7 @@ export class CallStackView extends ViewPane {
 		this._register(this.debugService.onDidNewSession(s => {
 			const sessionListeners: IDisposable[] = [];
 			sessionListeners.push(s.onDidChangeName(() => {
+				this.updateSessionDescription();
 				// this.tree.updateChildren is called on a delay after a session is added,
 				// so don't rerender if the tree doesn't have the node yet
 				if (this.tree.hasNode(s)) {
@@ -402,6 +405,19 @@ export class CallStackView extends ViewPane {
 	protected override layoutBody(height: number, width: number): void {
 		super.layoutBody(height, width);
 		this.tree.layout(height, width);
+	}
+
+	/**
+	 * When a single session is shown, its threads are rendered flat without the
+	 * session node, so surface the session name in the view title instead.
+	 */
+	private updateSessionDescription(): void {
+		const sessions = this.debugService.getModel().getSessions();
+		const flat = sessions.length === 1 && !this.debugService.getViewModel().isMultiSessionView();
+		const description = flat ? sessions[0].getLabel() : undefined;
+		if (description !== this.titleDescription) {
+			this.updateTitleDescription(description);
+		}
 	}
 
 	override focus(): void {
