@@ -1724,7 +1724,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			}
 
 			if (zenModeExitInfo.wasVisible.sideBar) {
-				this.setSideBarHidden(false);
+				this.setSideBarHidden(false, true);
 			}
 
 			if (!this.stateModel.getRuntimeValue(LayoutStateKeys.ACTIVITYBAR_HIDDEN, true)) {
@@ -2440,7 +2440,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		]);
 	}
 
-	private setSideBarHidden(hidden: boolean): void {
+	private setSideBarHidden(hidden: boolean, skipLayout?: boolean): void {
 		if (!hidden && this.setAuxiliaryBarMaximized(false) && this.isVisible(Parts.SIDEBAR_PART)) {
 			return; // return: leaving maximised auxiliary bar made this part visible
 		}
@@ -2470,7 +2470,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		else if (!hidden && !this.paneCompositeService.getActivePaneComposite(ViewContainerLocation.Sidebar)) {
 			const viewletToOpen = this.paneCompositeService.getLastActivePaneCompositeId(ViewContainerLocation.Sidebar);
 			if (viewletToOpen) {
-				this.openViewContainer(ViewContainerLocation.Sidebar, viewletToOpen);
+				this.openViewContainer(ViewContainerLocation.Sidebar, viewletToOpen, !skipLayout);
 			}
 		}
 	}
@@ -2844,7 +2844,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 					this.restoreChatPartAfterLayout();
 				}
 				this.setPanelHidden(!state?.panelVisible);		// helps in restoring the previous view
-				this.setSideBarHidden(!state?.sideBarVisible);	// sizes we had
+				this.setSideBarHidden(!state?.sideBarVisible, true);	// sizes we had
 				this.restoreChatPartAfterLayout();
 
 				const size = this.workbenchGrid.getViewSize(this.auxiliaryBarPartView);
@@ -3008,14 +3008,15 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			return;
 		}
 
-		// Only a change for the editor area and the panel: the grid hides a hidden editor area again with its branch, as when the chat part beside it hides
-		if ((part === Parts.EDITOR_PART || part === Parts.PANEL_PART) && this.isVisible(part) === visible) {
+		// Only a change: the grid hides a hidden editor area again with its branch, as when the chat part beside it hides, and a part
+		// that the layout shows itself is already up to date, where showing it again would open its view container without focus
+		if (this.isVisible(part) === visible) {
 			return;
 		}
 
 		switch (part) {
 			case Parts.SIDEBAR_PART:
-				this.setSideBarHidden(!visible);
+				this.setSideBarHidden(!visible, true);
 				break;
 			case Parts.PANEL_PART:
 				this.setPanelHidden(!visible, true);

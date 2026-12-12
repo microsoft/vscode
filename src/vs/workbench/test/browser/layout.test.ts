@@ -447,6 +447,48 @@ suite('Workbench layout chat part', () => {
 		});
 	}
 
+	test('showing the side bars or the panel opens their view container with focus, but not when the grid shows them, as a sash does', () => {
+		const opens = (part: Parts) => {
+			const { layout, grid, views } = createGridLayout({ sideBar: Position.LEFT, panel: Position.BOTTOM, alignment: 'center' });
+			const active = new Set<ViewContainerLocation>();
+			const opened: string[] = [];
+			Object.assign(layout, {
+				hasViews: () => true,
+				paneCompositeService: {
+					getActivePaneComposite: (where: ViewContainerLocation) => active.has(where) ? {} : undefined,
+					getLastActivePaneCompositeId: () => 'last',
+					hideActivePaneComposite: (where: ViewContainerLocation) => active.delete(where),
+					openPaneComposite: async (_id: string, where: ViewContainerLocation, focus?: boolean) => {
+						active.add(where);
+						opened.push(focus ? 'focused' : 'unfocused');
+						return {};
+					},
+				},
+				viewDescriptorService: { ...Reflect.get(layout, 'viewDescriptorService'), getViewContainersByLocation: () => [] },
+				focusPanelOrEditor: () => { },
+				editorGroupService: { mainPart: { activeGroup: { focus: () => { } } } },
+			});
+
+			layout.setPartHidden(true, part);
+			layout.setPartHidden(false, part);
+			const toggled = opened.splice(0);
+
+			grid.setViewVisible(views.get(part)!, false);
+			grid.setViewVisible(views.get(part)!, true);
+			return { toggled, byGrid: opened, visible: layout.isVisible(part) };
+		};
+
+		assert.deepStrictEqual({
+			sideBar: opens(Parts.SIDEBAR_PART),
+			panel: opens(Parts.PANEL_PART),
+			auxiliaryBar: opens(Parts.AUXILIARYBAR_PART),
+		}, {
+			sideBar: { toggled: ['focused'], byGrid: ['unfocused'], visible: true },
+			panel: { toggled: ['focused'], byGrid: ['unfocused'], visible: true },
+			auxiliaryBar: { toggled: ['focused'], byGrid: ['unfocused'], visible: true },
+		});
+	});
+
 	test('hiding the side bar before the first layout does not throw', () => {
 		const { layout } = createGridLayout({ sideBar: Position.LEFT, panel: Position.BOTTOM, alignment: 'center', chat: { visible: true, size: 400 } }, undefined, false);
 
