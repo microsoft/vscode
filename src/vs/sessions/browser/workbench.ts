@@ -1811,10 +1811,15 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 					this.customViewService.hideCustomView();
 					break;
 				case 'editor':
-					// Editor modal close is handled by the editor service
+					this.returnFromMobileEditor();
 					break;
 			}
 		}));
+	}
+
+	protected returnFromMobileEditor(): void {
+		this.setEditorHidden(true);
+		this.sessionsService.focusActiveSession();
 	}
 
 	/**

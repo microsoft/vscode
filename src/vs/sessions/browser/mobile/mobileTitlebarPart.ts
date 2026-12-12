@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { addDisposableListener, EventHelper, EventType, getActiveElement, isHTMLElement } from '../../../base/browser/dom.js';
+import { $, addDisposableListener, EventHelper, EventType, getActiveElement, isHTMLElement, prepend } from '../../../base/browser/dom.js';
+import { Button } from '../../../base/browser/ui/button/button.js';
 import { Event } from '../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { autorun, observableSignalFromEvent } from '../../../base/common/observable.js';
@@ -15,6 +16,24 @@ import { MobileTitlebarPart as BaseMobileTitlebarPart } from '../parts/mobile/mo
 
 /** Title and account-sheet presentation for the mobile workbench. */
 export class MobileTitlebarPart extends BaseMobileTitlebarPart {
+
+	private editorBackButton?: Button;
+
+	addEditorBackAction(onBack: () => void): (visible: boolean) => void {
+		const container = prepend(this.element, $('.mobile-editor-navigation'));
+		const back = this.editorBackButton = this._register(new Button(container, { supportIcons: true }));
+		back.label = `$(arrow-left) ${localize('mobileEditor.backToChat', "Back to Chat")}`;
+		this._register(back.onDidClick(onBack));
+		return visible => this.element.classList.toggle('show-editor-navigation', visible);
+	}
+
+	override focus(): void {
+		if (this.editorBackButton && this.element.classList.contains('show-editor-navigation')) {
+			this.editorBackButton.focus();
+		} else {
+			super.focus();
+		}
+	}
 
 	protected override registerTitleListener(): void {
 		const titleKeys = new Set([IsNewChatSessionContext.key, SideBarVisibleContext.key, CustomViewVisibleContext.key]);

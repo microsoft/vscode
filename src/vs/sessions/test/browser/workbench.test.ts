@@ -2392,6 +2392,15 @@ suite('Sessions - Workbench', () => {
 		assert.deepStrictEqual(setEditorHiddenCalls, [{ hidden: false, explicit: true }]);
 	});
 
+	test('Back to Chat hides the editor and focuses the active session without closing the file', () => {
+		const host = createHost({ partVisibility: { editor: true }, editorGroupService: { mainPart: { groups: [{ isEmpty: false }] } } });
+		const back: () => void = Reflect.get(host, 'returnFromMobileEditor');
+		back.call(host);
+		assert.deepStrictEqual({ editor: host.partVisibility.editor, chat: host.partVisibility.sessions, focus: host.focusedSessions }, {
+			editor: false, chat: true, focus: 1,
+		});
+	});
+
 	test('[Scenario 5] base revealEditorOnOpen does not reveal when the open targets a non-main-part group', () => {
 		const { harness, setEditorHiddenCalls } = createWillOpenHarness();
 

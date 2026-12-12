@@ -30,6 +30,7 @@ import { ACCOUNTS_AVATAR_SETTING, IAuthenticationService } from '../../../workbe
 import { ChatEntitlement, IChatEntitlementService } from '../../../workbench/services/chat/common/chatEntitlementService.js';
 import { IChatDashboardService } from '../../browser/chatDashboardService.js';
 import { MobileTitlebarPart as MobileWorkbenchTitlebarPart } from '../../browser/mobile/mobileTitlebarPart.js';
+import '../../browser/mobile/media/mobileWorkbench.css';
 import { MOBILE_OPEN_CHANGES_VIEW_COMMAND_ID } from '../../browser/parts/mobile/contributions/mobileChangesView.js';
 import { MobileTitlebarPart } from '../../browser/parts/mobile/mobileTitlebarPart.js';
 import { IsNewChatSessionContext } from '../../../workbench/contrib/sessions/common/contextkeys.js';
@@ -137,6 +138,26 @@ async function createHarness(store: Pick<DisposableStore, 'add'>, ctor: typeof M
 
 suite('Sessions - MobileTitlebarPart isolation', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('shows a focusable Back to Chat action in place of the home toolbar while editing', async () => {
+		const { bar, container } = await createHarness(store, MobileWorkbenchTitlebarPart);
+		assert.ok(bar instanceof MobileWorkbenchTitlebarPart);
+		container.classList.add('monaco-workbench', 'mobile-workbench');
+		let returned = 0;
+		const setEditorVisible = bar.addEditorBackAction(() => returned++);
+		const back = query(container, '.mobile-editor-navigation [role=button]');
+		const home = query(container, '.mobile-top-bar-center');
+		const visible = (el: HTMLElement) => el.getClientRects().length > 0;
+		const before = [visible(back), visible(home)];
+		setEditorVisible(true);
+		bar.focus();
+		const editing = [visible(back), visible(home), mainWindow.document.activeElement === back];
+		back.click();
+		setEditorVisible(false);
+		assert.deepStrictEqual({ before, editing, after: [visible(back), visible(home)], returned }, {
+			before: [false, true], editing: [true, false, true], after: [false, true], returned: 1,
+		});
+	});
 
 	for (const ctor of [MobileTitlebarPart, MobileWorkbenchTitlebarPart]) {
 		const mobileWorkbench = ctor === MobileWorkbenchTitlebarPart;
