@@ -5,7 +5,7 @@
 
 import * as fs from 'node:fs';
 import { createRequire, isBuiltin, registerHooks, type Module } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { product, pkg } from './bootstrap-meta.js';
 import './bootstrap-node.js';
@@ -31,13 +31,9 @@ globalThis._VSCODE_FILE_ROOT = import.meta.dirname;
 // top-level layout is what allows extensions (e.g. Dev Containers) that reach
 // into `${appRoot}/node_modules.asar/<module>` to keep working.
 //
-// The archive stands in for the application's own `node_modules` folder, which
-// is the *farthest* directory Node would walk to. We therefore always try the
-// default resolution first: an importer that ships its own dependencies (e.g. a
-// built-in extension under `${appRoot}/extensions/<ext>` that bundles a
-// different copy of a package) must resolve against its own, closer
-// `node_modules` — exactly as it would without the archive. Only when the
-// default resolution finds nothing do we consult the archive.
+// An importer's own dependencies (e.g. a built-in extension's node_modules)
+// take precedence. At the application root, prefer the archive over loose
+// packages left behind by extracting a newer tarball over an older install.
 function enableASARSupport(): void {
 	if (!process.env['ELECTRON_RUN_AS_NODE'] && !process.versions['electron']) {
 		return; // only on Electron / Electron-as-node
@@ -93,8 +89,9 @@ function enableASARSupport(): void {
 
 	const appRoot = dirname(import.meta.dirname);
 	const resourcesPath = process.env['VSCODE_DEV'] ? undefined : normalizeDriveLetter(appRoot);
+	const asarPath = normalizeDriveLetter(join(appRoot, 'node_modules.asar'));
 	// Root require.resolve() inside the archive; the leading './' below avoids a node_modules walk.
-	const asarRequire = resourcesPath ? createRequire(join(appRoot, 'node_modules.asar', 'x.js')) : undefined;
+	const asarRequire = resourcesPath ? createRequire(join(asarPath, 'x.js')) : undefined;
 	trace?.(`tracing enabled (node ${process.versions.node}); resourcesPath=${resourcesPath}`);
 
 	let commonJSConditions: readonly string[] | undefined;
@@ -148,15 +145,17 @@ function enableASARSupport(): void {
 						defaultError = error instanceof Error ? error : new Error(String(error));
 					}
 
+					const packageName = packageNameOf(specifier);
 					if (defaultResult) {
 						let resolvedPath: string | undefined;
 						try { resolvedPath = normalizeDriveLetter(fileURLToPath(defaultResult.url)); } catch { resolvedPath = undefined; }
-						// Reject a default resolution that escaped into an outer checkout's node_modules.
-						if (!resolvedPath || resolvedPath.startsWith(resourcesPath)) {
+						if (resolvedPath && !resolvedPath.startsWith(resourcesPath)) {
+							trace?.(`  default -> ${defaultResult.url} (outside app, reject)`);
+							defaultResult = undefined;
+						} else if (!resolvedPath?.startsWith(join(resourcesPath, 'node_modules', packageName) + sep)) {
 							trace?.(`  default -> ${defaultResult.url} (in app, ACCEPT)`);
 							return defaultResult;
 						}
-						trace?.(`  default -> ${defaultResult.url} (outside app, reject)`);
 					} else {
 						trace?.(`  default -> <none> (${defaultError?.message})`);
 					}
@@ -164,9 +163,13 @@ function enableASARSupport(): void {
 					let packageJsonPath: string;
 					try {
 						// Locate the archived package independent of its exports conditions.
-						packageJsonPath = asarRequire.resolve(`./${packageNameOf(specifier)}/package.json`);
+						packageJsonPath = asarRequire.resolve(`./${packageName}/package.json`);
 					} catch {
-						trace?.(`  archive: package "${packageNameOf(specifier)}" NOT in archive -> throw`);
+						if (defaultResult) {
+							trace?.(`  default -> ${defaultResult.url} (not archived, ACCEPT)`);
+							return defaultResult;
+						}
+						trace?.(`  archive: package "${packageName}" NOT in archive -> throw`);
 						throw defaultError ?? new Error(`Cannot find package '${specifier}' within the application resources`);
 					}
 					trace?.(`  archive pkg.json -> ${packageJsonPath}`);
@@ -176,12 +179,13 @@ function enableASARSupport(): void {
 						const selfRef = nextResolve(specifier, { ...context, parentURL: pathToFileURL(packageJsonPath).href });
 						let selfRefPath: string | undefined;
 						try { selfRefPath = normalizeDriveLetter(fileURLToPath(selfRef.url)); } catch { selfRefPath = undefined; }
-						if (selfRefPath && selfRefPath.startsWith(resourcesPath)) {
-							trace?.(`  self-ref -> ${selfRef.url} (in app, ACCEPT)`);
+						// Without exports, Node can walk back out to the stale loose package.
+						if (selfRefPath?.startsWith(asarPath + sep)) {
+							trace?.(`  self-ref -> ${selfRef.url} (in archive, ACCEPT)`);
 							resolutionCache.set(cacheKey, { ...selfRef, shortCircuit: true });
 							return selfRef;
 						}
-						trace?.(`  self-ref -> ${selfRef.url} (escaped app, reject)`);
+						trace?.(`  self-ref -> ${selfRef.url} (outside archive, reject)`);
 					} catch (error) {
 						trace?.(`  self-ref -> <throw> (${error instanceof Error ? error.message : String(error)})`);
 					}

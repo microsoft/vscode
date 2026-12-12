@@ -107,6 +107,26 @@ const { createPackage, uncache } = nodeRequire('asar') as {
 		await writeFile(join(collisionPackageRoot, 'condition.js'), 'export const value = "condition";');
 		await writeFile(join(collisionPackageRoot, 'attribute.json'), '{"value":"attribute"}');
 
+		// Extracting a newer Linux tarball over an old one can leave loose packages next to the archive.
+		const extensionRoot = join(packagedAppRoot, 'extensions', 'example');
+		for (const [directory, value] of [
+			[join(archiveSource, '@test', 'dependency'), 'archive'],
+			[join(packagedAppRoot, 'node_modules', '@test', 'dependency'), 'stale'],
+			[join(extensionRoot, 'node_modules', '@test', 'dependency'), 'extension'],
+			[join(packagedAppRoot, 'node_modules', 'loose-only'), 'loose'],
+		]) {
+			await mkdir(directory, { recursive: true });
+			await writeFile(join(directory, 'package.json'), '{"main":"index.cjs"}');
+			await writeFile(join(directory, 'index.cjs'), `exports.value = '${value}';`);
+		}
+		await writeFile(join(extensionRoot, 'index.mjs'), `export { value } from '@test/dependency';`);
+		await writeFile(join(packagedOutRoot, 'precedence.mjs'), `
+			import { value as app } from '@test/dependency';
+			import { value as extension } from '../extensions/example/index.mjs';
+			import { value as loose } from 'loose-only';
+			process.stdout.write(JSON.stringify({ app, extension, loose }));
+		`);
+
 		packagedArchivePath = join(packagedAppRoot, 'node_modules.asar');
 		await createPackage(archiveSource, packagedArchivePath);
 
@@ -198,6 +218,20 @@ const { createPackage, uncache } = nodeRequire('asar') as {
 			});
 		});
 	}
+
+	test('prefers archived packages over stale app dependencies but preserves closer and loose-only packages', async () => {
+		const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+		delete env['NODE_OPTIONS'];
+		delete env['VSCODE_DEV'];
+
+		const { stdout } = await execFileAsync(process.execPath, [
+			'--import',
+			pathToFileURL(packagedBootstrapPath).href,
+			join(dirname(packagedBootstrapPath), 'precedence.mjs')
+		], { env });
+
+		assert.deepStrictEqual(JSON.parse(stdout), { app: 'archive', extension: 'extension', loose: 'loose' });
+	});
 
 	test('caches identical packaged ESM archive resolutions', async () => {
 		const env: NodeJS.ProcessEnv = {
