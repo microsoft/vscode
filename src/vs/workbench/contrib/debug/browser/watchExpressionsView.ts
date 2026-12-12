@@ -340,6 +340,7 @@ export class WatchExpressionsRenderer extends AbstractExpressionsRenderer {
 			showChanged: true,
 			maxValueLength: MAX_VALUE_RENDER_LENGTH_IN_VIEWLET,
 			colorize: true,
+			singleLine: true,
 			session: expression.getSession(),
 		}));
 	}

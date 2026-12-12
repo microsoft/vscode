@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../base/browser/dom.js';
-import { IHighlight } from '../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
+import { HighlightedLabel, IHighlight } from '../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable } from '../../../../base/common/observable.js';
@@ -36,6 +36,8 @@ export interface IRenderValueOptions {
 	hover?: false | IValueHoverOptions;
 	colorize?: boolean;
 	highlights?: IHighlight[];
+	/** Shows line breaks as `⏎` so multi-line values fit on one line. The hover keeps the original value. */
+	singleLine?: boolean;
 
 	/**
 	 * Indicates areas where VS Code implicitly always supported ANSI escape
@@ -134,6 +136,7 @@ export class DebugExpressionRenderer {
 			hover: { commands },
 			highlights: highlights.value,
 			colorize: true,
+			singleLine: true,
 			session: variable.getSession(),
 		});
 	}
@@ -199,10 +202,13 @@ export class DebugExpressionRenderer {
 			linkDetector = this.linkDetector.makeReferencedLinkDetector(locationReference, session);
 		}
 
+		// escapeNewLines shifts highlights in place, so copy them to keep the hover's highlights intact
+		const highlights = options.singleLine ? options.highlights?.map(h => ({ ...h })) : options.highlights;
+		const renderedValue = options.singleLine ? HighlightedLabel.escapeNewLines(value, highlights ?? []) : value;
 		if (supportsANSI) {
-			container.appendChild(handleANSIOutput(value, linkDetector, session ? session.root : undefined, options.highlights, hoverBehavior, maxLineLength || undefined));
+			container.appendChild(handleANSIOutput(renderedValue, linkDetector, session ? session.root : undefined, highlights, hoverBehavior, maxLineLength || undefined));
 		} else {
-			container.appendChild(linkDetector.linkify(value, hoverBehavior, false, session?.root, true, options.highlights));
+			container.appendChild(linkDetector.linkify(renderedValue, hoverBehavior, false, session?.root, true, highlights));
 		}
 
 		if (options.hover !== false) {
