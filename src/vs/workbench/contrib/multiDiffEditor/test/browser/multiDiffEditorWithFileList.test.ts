@@ -5,9 +5,9 @@
 
 import assert from 'assert';
 import { Dimension } from '../../../../../base/browser/dom.js';
-import { raceTimeout, timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, raceTimeout, timeout } from '../../../../../base/common/async.js';
 import { Emitter, ValueWithChangeEvent } from '../../../../../base/common/event.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { errorHandler, setUnexpectedErrorHandler } from '../../../../../base/common/errors.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { KeyCodeChord, ResolvedKeybinding } from '../../../../../base/common/keybindings.js';
@@ -58,7 +58,7 @@ import { AccessibilityCommandId } from '../../../accessibility/common/accessibil
 import { ISCMViewService } from '../../../scm/common/scm.js';
 import { MultiDiffEditor } from '../../browser/multiDiffEditor.js';
 import { MultiDiffEditorInput, MultiDiffEditorSerializer } from '../../browser/multiDiffEditorInput.js';
-import { IMultiDiffSourceResolverService, MultiDiffEditorItem } from '../../browser/multiDiffSourceResolverService.js';
+import { IMultiDiffSourceResolverService, IResolvedMultiDiffSource, MultiDiffEditorItem } from '../../browser/multiDiffSourceResolverService.js';
 import { MultiDiffEditorWithFileListWidget } from '../../browser/multiDiffEditorWithFileListWidget.js';
 import { isMultiDiffEditorFileListHost, MultiDiffEditorFileListAvailableContext, MultiDiffEditorFileListEnabledContext, observableMultiDiffEditorFileListHidden, toggleMultiDiffEditorFileList, MultiDiffEditorFileListPosition, MultiDiffEditorFileListViewMode, setMultiDiffEditorFileListViewMode } from '../../common/multiDiffEditor.js';
 import { FocusFileListAction } from '../../browser/actions.js';
@@ -238,6 +238,31 @@ suite('MultiDiffEditorWithFileListWidget', () => {
 				withoutFileList: [false, false],
 				withFileListAgain: [true, true],
 			});
+		} finally {
+			await editor.clearInput();
+		}
+	});
+
+	test('does not show an input that finishes resolving after another input was set', async () => {
+		stubBinaryDocuments();
+		const slowSource = new DeferredPromise<IResolvedMultiDiffSource>();
+		instantiationService.stub(IMultiDiffSourceResolverService, new class extends mock<IMultiDiffSourceResolverService>() {
+			override resolve() { return slowSource.p; }
+		}());
+		const { editor } = createEditor(300);
+		editor.setVisible(true);
+		const slowInput = disposables.add(instantiationService.createInstance(MultiDiffEditorInput, URI.parse('multi-diff-editor:slow'), 'Slow', undefined, false));
+		const otherInput = disposables.add(instantiationService.createInstance(MultiDiffEditorInput, URI.parse('multi-diff-editor:other'), 'Other', [new MultiDiffEditorItem(undefined, URI.file('/repo/a.png'), undefined)], false));
+
+		try {
+			const cancellation = disposables.add(new CancellationTokenSource());
+			const slowSetInput = editor.setInput(slowInput, undefined, {}, cancellation.token);
+			cancellation.cancel();
+			await editor.setInput(otherInput, undefined, {}, CancellationToken.None);
+			slowSource.complete({ resources: ValueWithChangeEvent.const([]) });
+			await slowSetInput;
+
+			assert.deepStrictEqual(editor.viewModel?.items.get().map(item => item.modifiedUri?.path), ['/repo/a.png']);
 		} finally {
 			await editor.clearInput();
 		}
