@@ -8,7 +8,7 @@ import { Barrier } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Lazy } from '../../../../base/common/lazy.js';
-import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { IRequestContext } from '../../../../base/parts/request/common/request.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -1686,6 +1686,43 @@ export class ChatEntitlementContext extends Disposable {
 				this.updateContext();
 			}
 		}));
+
+		// Another window that shares this profile storage (for example the Agents window
+		// and a default profile editor window) may change the shared setup state.
+		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, ChatEntitlementContext.CHAT_ENTITLEMENT_CONTEXT_STORAGE_KEY, this._register(new DisposableStore()))(() => {
+			if (this.mergeStoredState()) {
+				this.updateContext();
+			}
+		}));
+	}
+
+	/**
+	 * Takes the shared setup state (completion, entitlement, registration) from storage
+	 * while keeping the fields that describe the chat extension in this window
+	 * (installed, disabled, untrusted, disabled in workspace) and the unpersisted later state.
+	 * Returns whether the state changed.
+	 */
+	private mergeStoredState(): boolean {
+		const stored = this.storageService.getObject<IChatEntitlementContextState>(ChatEntitlementContext.CHAT_ENTITLEMENT_CONTEXT_STORAGE_KEY, StorageScope.PROFILE);
+		if (!stored) {
+			return false;
+		}
+
+		const merged: IChatEntitlementContextState = {
+			...stored,
+			installed: this._state.installed,
+			disabled: this._state.disabled,
+			untrusted: this._state.untrusted,
+			disabledInWorkspace: this._state.disabledInWorkspace,
+			later: this._state.later
+		};
+
+		if (JSON.stringify(merged) === JSON.stringify(this._state)) {
+			return false;
+		}
+
+		this._state = merged;
+		return true;
 	}
 
 	private _forceHidden = false;
@@ -1717,6 +1754,9 @@ export class ChatEntitlementContext extends Disposable {
 		this.logService.trace(`[chat entitlement context] update(): ${JSON.stringify(context)}`);
 
 		const oldState = JSON.stringify(this._state);
+
+		// Do not overwrite shared setup state written by another window with stale state
+		this.mergeStoredState();
 
 		if (typeof context.installed === 'boolean' && typeof context.disabled === 'boolean' && typeof context.untrusted === 'boolean') {
 			this._state.installed = context.installed;
