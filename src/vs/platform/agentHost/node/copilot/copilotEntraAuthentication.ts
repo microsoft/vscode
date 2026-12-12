@@ -99,7 +99,11 @@ export class CopilotEntraAuthentication extends Disposable {
 		}
 		this.validateAuthentication(params, resource);
 		if (!params.token) {
-			this.revoke(advertiseOnRevoke);
+			if (params.resource === copilotEntraDiscoveryResource) {
+				this.revoke(advertiseOnRevoke);
+			} else {
+				this._requirements.set(this._requirements.get().filter(requirement => requirement.resource.resource !== params.resource), undefined);
+			}
 			return true;
 		}
 		return true;
