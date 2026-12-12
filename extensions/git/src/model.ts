@@ -8,6 +8,7 @@ import TelemetryReporter from '@vscode/extension-telemetry';
 import { IRepositoryResolver, Repository, RepositoryState } from './repository';
 import { memoize, sequentialize, debounce } from './decorators';
 import { dispose, anyEvent, filterEvent, isDescendant, Limiter, pathEquals, toDisposable, eventToPromise } from './util';
+import { RepositoriesPendingDisposal } from './repositoriesPendingDisposal';
 import { Git } from './git';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -321,6 +322,12 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	 */
 	private _workspaceFolders = new Map<string, string>();
 
+	/**
+	 * Repositories whose workspace folder was removed while one of their files was open in an editor.
+	 * They are closed as soon as no editor shows one of their files anymore.
+	 */
+	private readonly repositoriesPendingDisposal = new RepositoriesPendingDisposal<Repository>();
+
 	private readonly _repositoryCache: RepositoryCache;
 	get repositoryCache(): RepositoryCache {
 		return this._repositoryCache;
@@ -536,18 +543,48 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 				.filter(repository => !!repository) as Repository[];
 
 			const activeRepositories = new Set<Repository>(activeRepositoriesList);
-			const openRepositoriesToDispose = removed
+			const removedRepositories = removed
 				.map(folder => this.getOpenRepository(folder.uri))
 				.filter(r => !!r)
-				.filter(r => !activeRepositories.has(r!.repository))
-				.filter(r => !(workspace.workspaceFolders || []).some(f => isDescendant(f.uri.fsPath, r!.repository.root))) as OpenRepository[];
+				.filter(r => !this.isInWorkspaceFolder(r!.repository)) as OpenRepository[];
 
-			openRepositoriesToDispose.forEach(r => r.dispose());
+			// Repositories with a visible editor stay open for now. They are closed once their last editor goes away
+			// (see `disposeRepositoriesPendingDisposal`), unless their folder is added back to the workspace first.
+			for (const r of removedRepositories) {
+				if (activeRepositories.has(r.repository)) {
+					this.repositoriesPendingDisposal.add(r.repository);
+				} else {
+					r.dispose();
+				}
+			}
+
+			this.repositoriesPendingDisposal.cancel(repository => added.some(folder => isDescendant(folder.uri.fsPath, repository.root)));
 			this.logger.trace(`[Model][onDidChangeWorkspaceFolders] Workspace folders: [${possibleRepositoryFolders.map(p => p.uri.fsPath).join(', ')}]`);
 			await Promise.all(possibleRepositoryFolders.map(p => this.openRepository(p.uri.fsPath)));
 		}
 		catch (err) {
 			this.logger.warn(`[Model][onDidChangeWorkspaceFolders] Error: ${err}`);
+		}
+	}
+
+	private isInWorkspaceFolder(repository: Repository): boolean {
+		return (workspace.workspaceFolders || []).some(f => isDescendant(f.uri.fsPath, repository.root));
+	}
+
+	/**
+	 * Disposes the repositories whose workspace folder was removed while one of their files was open
+	 * in an editor, once none of their files are visible anymore.
+	 */
+	private disposeRepositoriesPendingDisposal(editors: readonly TextEditor[]): void {
+		const ready = this.repositoriesPendingDisposal.takeReady({
+			isOpen: repository => !!this.getOpenRepository(repository),
+			isInWorkspaceFolder: repository => this.isInWorkspaceFolder(repository),
+			hasVisibleEditor: repository => editors.some(editor => this.getRepository(editor.document.uri) === repository)
+		});
+
+		for (const repository of ready) {
+			this.logger.trace(`[Model][disposeRepositoriesPendingDisposal] Closing repository: ${repository.root}`);
+			this.getOpenRepository(repository)?.dispose();
 		}
 	}
 
@@ -601,6 +638,8 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 	private async onDidChangeVisibleTextEditors(editors: readonly TextEditor[]): Promise<void> {
 		try {
+			this.disposeRepositoriesPendingDisposal(editors);
+
 			if (!workspace.isTrusted) {
 				this.logger.trace('[Model][onDidChangeVisibleTextEditors] Workspace is not trusted.');
 				return;
