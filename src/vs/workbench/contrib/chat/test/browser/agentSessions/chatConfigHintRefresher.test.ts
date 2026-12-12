@@ -25,7 +25,7 @@ suite('ChatConfigHintRefresher', () => {
 		const refresher = store.add(new ChatConfigHintRefresher(async resource => {
 			refreshed.push(resource.toString());
 			await barrier?.p;
-			if (failing) {
+			if (failing && resource.toString() === chat) {
 				throw new Error('offline');
 			}
 		}, error => errors.push((error as Error).message)));
@@ -48,38 +48,23 @@ suite('ChatConfigHintRefresher', () => {
 		await timeout(0);
 		const afterRelease = refreshed.splice(0);
 
+		// A failed refresh stays retryable: the same hint delivered again refreshes only the resource that failed.
 		failing = true;
 		refresher.handleSessionMeta(session, hint('4'));
 		await timeout(0);
+		const failed = refreshed.splice(0);
+		failing = false;
+		refresher.handleSessionMeta(session, hint('4'));
+		refresher.handleSessionMeta(session, hint('4'));
+		await timeout(0);
 
-		assert.deepStrictEqual({ afterDuplicate, whileRefreshing, afterRelease, errors }, {
+		assert.deepStrictEqual({ afterDuplicate, whileRefreshing, afterRelease, failed, retried: refreshed, errors }, {
 			afterDuplicate: [session, chat],
 			whileRefreshing: [session, chat],
 			afterRelease: [session, chat],
-			errors: ['offline', 'offline'],
+			failed: [session, chat],
+			retried: [chat],
+			errors: ['offline'],
 		});
-	});
-
-	test('retries only the resource whose refresh failed when the same hint is delivered again', async () => {
-		const refreshed: string[] = [];
-		let failChat = true;
-		const refresher = store.add(new ChatConfigHintRefresher(async resource => {
-			refreshed.push(resource.toString());
-			if (failChat && resource.toString() === chat) {
-				throw new Error('offline');
-			}
-		}, () => { }));
-
-		refresher.handleSessionMeta(session, hint('1'));
-		await timeout(0);
-		const first = refreshed.splice(0);
-		failChat = false;
-		refresher.handleSessionMeta(session, hint('1'));
-		await timeout(0);
-		const redelivered = refreshed.splice(0);
-		refresher.handleSessionMeta(session, hint('1'));
-		await timeout(0);
-
-		assert.deepStrictEqual({ first, redelivered, afterSuccess: refreshed }, { first: [session, chat], redelivered: [chat], afterSuccess: [] });
 	});
 });
