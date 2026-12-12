@@ -4,23 +4,29 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { isAncestorUsingFlowTo, setParentFlowTo } from '../../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { IStringDictionary } from '../../../../../base/common/collections.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../../platform/storage/common/storage.js';
 import { IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
+import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IPaneComposite } from '../../../../common/panecomposite.js';
 import { ILayoutSettings } from '../../../../services/configuration/common/configuration.js';
-import { EditorGroupLayout, GroupOrientation, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
+import { EditorGroupLayout, GroupLayoutArgument, GroupOrientation, IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
-import { IPartsLayoutState, IWorkbenchLayoutService, Position } from '../../../../services/layout/browser/layoutService.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
+import { IPartsLayoutState, IWorkbenchLayoutService, Parts, Position } from '../../../../services/layout/browser/layoutService.js';
 import { IPaneCompositePartService, IPinnedViewContainerState } from '../../../../services/panecomposite/browser/panecomposite.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { NAMED_LAYOUTS_ENABLED_SETTING } from '../../browser/namedLayouts.js';
@@ -31,6 +37,9 @@ suite('NamedLayoutsService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const LAYOUT_STORAGE_KEY_PREFIX = 'workbench.namedLayouts.layout.';
+
+	/** Gives the editors element of each window an ID of its own, as what shows outside of the editors flows to them by ID. */
+	let editorsElementIds = 0;
 
 	function partsState(sideBarVisible: boolean, panelPosition: Position, viewContainerId = 'workbench.view.explorer'): IPartsLayoutState {
 		return {
@@ -72,6 +81,61 @@ suite('NamedLayoutsService', () => {
 	}
 
 	/**
+	 * An editor group of the main window with its editors, which are pinned and not sticky, as an editor group moves and opens them.
+	 * Opening an editor shows it, which shows the editor area again over a maximized panel, as the layout does.
+	 */
+	class TestEditorGroup {
+		private static nextId = 1;
+
+		readonly id = TestEditorGroup.nextId++;
+		readonly stickyCount = 0;
+		editors: EditorInput[] = [];
+		activeEditor: EditorInput | null = null;
+
+		constructor(private readonly host: { focus(): void; showEditor(): void; onWillOpenEditor?(): void }) { }
+
+		get count(): number { return this.editors.length; }
+		getEditors(): EditorInput[] { return [...this.editors]; }
+		getIndexOfEditor(editor: EditorInput): number { return this.editors.indexOf(editor); }
+		isSticky(): boolean { return false; }
+		focus(): void { this.host.focus(); }
+
+		add(editor: EditorInput, index = this.editors.length): void {
+			if (!this.editors.includes(editor)) {
+				this.editors.splice(index, 0, editor);
+			}
+			this.activeEditor ??= editor;
+		}
+
+		moveEditor(editor: EditorInput, target: IEditorGroup, options?: IEditorOptions): boolean {
+			assert.ok(target instanceof TestEditorGroup);
+			this.editors = this.editors.filter(candidate => candidate !== editor);
+			if (this.activeEditor === editor) {
+				this.activeEditor = this.editors[0] ?? null;
+			}
+			target.add(editor, options?.index);
+			return true;
+		}
+
+		async openEditor(editor: EditorInput): Promise<undefined> {
+			this.host.onWillOpenEditor?.();
+			this.add(editor);
+			this.activeEditor = editor;
+			this.host.showEditor();
+			return undefined;
+		}
+	}
+
+	function countGroups(groups: readonly GroupLayoutArgument[]): number {
+		return groups.reduce((sum, group) => sum + (group.groups ? countGroups(group.groups) : 1), 0);
+	}
+
+	/** An editor on a file, as the window restores it: a new instance that shows the same. */
+	function fileEditor(path: string): EditorInput {
+		return upcastPartial<EditorInput>({ typeId: 'file', resource: URI.file(path), canMove: () => true, hasCapability: () => false });
+	}
+
+	/**
 	 * A window whose parts and editor groups show what was applied last, and whose Zen mode hides the parts until it ends.
 	 * A part keeps the view container that it shows when what applies has none that the window has. Applying editor groups
 	 * restores a maximized panel, as it activates an editor group. A maximized editor group reports the size of all groups
@@ -82,7 +146,10 @@ suite('NamedLayoutsService', () => {
 	 * disabled, and with `sideBarWindowPinned`, the window has its own pinned view containers of the side bar, as stored
 	 * for its workspace. With `otherViewContainers`, registered view containers that the pinned view containers of the bars do not
 	 * have, which a bar adds, pinned, to those that the window gets. The layout service reports the window restored, including its
-	 * editors, once `whenRestored` resolves.
+	 * editors, once `whenRestored` resolves. The editor groups have editors: applying fewer groups merges the editors of the others into
+	 * the last one that stays, and applying more adds empty groups, as the editor part does. The editors of the main window are a DOM
+	 * element, which has the focus when a group has it. Merging groups moves the focus out of the editors, onto the window, and
+	 * activating or focusing a group or opening an editor shows the editor area again over a maximized panel, as the layout does.
 	 */
 	function createWindow(restore?: { layout: Record<string, unknown>; defaultLayout?: Record<string, unknown>; zenMode?: boolean; groupMaximized?: boolean; parts?: IPartsLayoutState; editorGroups?: EditorGroupLayout; missingViewContainers?: string[]; disabled?: boolean; sideBarWindowPinned?: IPinnedViewContainerState[]; otherViewContainers?: string[]; whenRestored?: Promise<void> }) {
 		const storageService = store.add(new TestStorageService());
@@ -90,6 +157,18 @@ suite('NamedLayoutsService', () => {
 		const onDidChangeZenMode = store.add(new Emitter<boolean>());
 		const onDidChangeGroupMaximized = store.add(new Emitter<boolean>());
 		const onDidChangeViewContainers = store.add(new Emitter<{ added: { container: ViewContainer; location: ViewContainerLocation }[]; removed: { container: ViewContainer; location: ViewContainerLocation }[] }>());
+		const editorsElement = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		editorsElement.tabIndex = 0;
+		editorsElement.id = `named-layouts-test-editors-${editorsElementIds++}`;
+		store.add(toDisposable(() => editorsElement.remove()));
+		/** Shows the editor area again over a maximized panel, as the layout does when an editor shows or a group activates. */
+		const showEditor = () => {
+			if (window.parts.panel.maximized) {
+				window.parts = { ...window.parts, panel: { ...window.parts.panel, maximized: false } };
+			}
+		};
+		const createGroup = () => new TestEditorGroup({ focus: () => { editorsElement.focus(); showEditor(); }, showEditor, onWillOpenEditor: () => window.onWillOpenEditor?.() });
+		const groups = Array.from({ length: countGroups((restore?.editorGroups ?? singleGroup).groups) }, createGroup);
 		const window = {
 			parts: restore?.parts ?? partsState(true, Position.BOTTOM),
 			partsApplied: 0,
@@ -106,6 +185,21 @@ suite('NamedLayoutsService', () => {
 			windowPinned: new Map<ViewContainerLocation, readonly IPinnedViewContainerState[]>(restore?.sideBarWindowPinned ? [[ViewContainerLocation.Sidebar, restore.sideBarWindowPinned]] : []),
 			editorGroups: restore?.editorGroups ?? singleGroup,
 			editorGroupsApplied: 0,
+			/** The editor groups with their editors, in the order in which they appear. */
+			groups,
+			activeGroup: groups[0],
+			/** The editors of the main window, which have the focus when a group or what an editor shows outside of them, such as a webview, has it. */
+			editorsElement,
+			get editorFocused() {
+				const activeElement = mainWindow.document.activeElement;
+				return !!activeElement && isAncestorUsingFlowTo(activeElement, editorsElement);
+			},
+			/** Whether the main window is the active window, rather than a detached editor window. */
+			mainWindowActive: true,
+			/** Whether a window of the application has the focus, rather than another application. */
+			appFocused: true,
+			/** What happens as a group opens an editor, such as the user moving the focus elsewhere. */
+			onWillOpenEditor: undefined as (() => void) | undefined,
 			/** Whether an editor refuses to move, so that a layout with fewer editor groups does not apply. */
 			editorMoveVetoed: false,
 			zenMode: false,
@@ -117,6 +211,7 @@ suite('NamedLayoutsService', () => {
 		instantiationService.stub(IStorageService, storageService);
 		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IHostService, upcastPartial<IHostService>({ get hasFocus() { return window.appFocused; } }));
 		instantiationService.stub(IExtensionService, { whenInstalledExtensionsRegistered: () => Promise.resolve(true) });
 		const getViewContainerLocation = (id: string) => window.viewContainerLocations.get(id) ?? ViewContainerLocation.Sidebar;
 		instantiationService.stub(IViewDescriptorService, {
@@ -183,6 +278,10 @@ suite('NamedLayoutsService', () => {
 			toggleZenMode,
 			isZenModeActive: () => window.zenMode,
 			onDidChangeZenMode: onDidChangeZenMode.event,
+			getContainer: () => editorsElement,
+			mainContainer: mainWindow.document.body,
+			get activeContainer() { return window.mainWindowActive ? mainWindow.document.body : editorsElement; },
+			isVisible: (part: Parts) => part !== Parts.EDITOR_PART || !window.parts.panel.maximized,
 		});
 		const toggleMaximizeGroup = () => {
 			window.groupMaximized = !window.groupMaximized;
@@ -205,7 +304,33 @@ suite('NamedLayoutsService', () => {
 					window.editorGroupsApplied++;
 					window.groupMaximized = false;
 					window.parts = { ...window.parts, panel: { ...window.parts.panel, maximized: false } };
+					const count = countGroups(layout.groups);
+					while (window.groups.length > count) {
+						const merged = window.groups.pop()!;
+						const last = window.groups[window.groups.length - 1];
+						merged.editors.forEach(editor => last.add(editor));
+						if (window.activeGroup === merged) {
+							window.activeGroup = last;
+						}
+						if (window.editorFocused) {
+							(mainWindow.document.activeElement as HTMLElement).blur();
+						}
+					}
+					while (window.groups.length < count) {
+						window.groups.push(createGroup());
+					}
 					return true;
+				},
+				getGroups: () => window.groups.map(group => upcastPartial<IEditorGroup>(group)),
+				getGroup: (id: number) => {
+					const group = window.groups.find(candidate => candidate.id === id);
+					return group ? upcastPartial<IEditorGroup>(group) : undefined;
+				},
+				get activeGroup() { return upcastPartial<IEditorGroup>(window.activeGroup); },
+				activateGroup: (group: IEditorGroup | number) => {
+					window.activeGroup = window.groups.find(candidate => candidate.id === (typeof group === 'number' ? group : group.id))!;
+					showEditor();
+					return upcastPartial<IEditorGroup>(window.activeGroup);
 				},
 				hasMaximizedGroup: () => window.groupMaximized,
 				toggleMaximizeGroup,
@@ -295,7 +420,7 @@ suite('NamedLayoutsService', () => {
 
 		const service = store.add(instantiationService.createInstance(NamedLayoutsService));
 
-		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeViewContainer, addViewContainer, dropFromBar, getPinned, setPinned, setEnabled };
+		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeViewContainer, addViewContainer, dropFromBar, getPinned, setPinned, setEnabled, createGroup };
 	}
 
 	/** Collects the keys of the layouts that this window writes. */
@@ -330,6 +455,200 @@ suite('NamedLayoutsService', () => {
 			onDefault: { active: 'Default', parts: partsState(true, Position.BOTTOM), editorGroups: singleGroup, activeLayoutStored: undefined },
 			onDebug: { active: 'Debug', parts: debugParts, editorGroups: debugEditorGroups, defaultLayout: { ...partsState(true, Position.BOTTOM), editorGroups: singleGroup } },
 			stored: [{ name: 'Debug', ...debugParts, editorGroups: debugEditorGroups, ...profilePinned }],
+		});
+	});
+
+	test('switching back to a layout moves the editors back into the editor groups that they were in when the window of the workspace left it, with the focus in the editors when they had it, also to the default layout as the active layout is deleted, which drops where its editors were', async () => {
+		const { service, window, storageService, createGroup } = createWindow();
+		const [a, b, c] = ['/a', '/b', '/c'].map(fileEditor);
+		window.groups[0].add(a);
+		await window.groups[0].openEditor(b);
+		const review = (await service.createLayout('Review'))!;
+		const placement = () => ({
+			groups: window.groups.map(group => group.editors.map(editor => editor.resource?.path)),
+			activeEditors: window.groups.map(group => group.activeEditor?.resource?.path),
+			activeGroup: window.groups.indexOf(window.activeGroup),
+			editorFocused: window.editorFocused,
+		});
+		const storedPlacements = () => Object.keys(JSON.parse(storageService.get('workbench.namedLayouts.editorPlacements', StorageScope.WORKSPACE) ?? '{}'));
+
+		// The user splits the editor area, moves an editor into the new group and works in it
+		window.editorGroups = twoGroups;
+		window.groups.push(createGroup());
+		window.groups[0].moveEditor(b, upcastPartial<IEditorGroup>(window.groups[1]));
+		window.activeGroup = window.groups[1];
+		window.editorsElement.focus();
+
+		await service.switchLayout(service.layouts[0]);
+		const onDefault = placement();
+		await window.groups[0].openEditor(c);
+		await service.switchLayout(review);
+		const onReview = { ...placement(), stored: storedPlacements() };
+		await service.deleteLayout(review);
+
+		assert.deepStrictEqual({ onDefault, onReview, afterDelete: { ...placement(), stored: storedPlacements() } }, {
+			onDefault: { groups: [['/a', '/b']], activeEditors: ['/b'], activeGroup: 0, editorFocused: true },
+			onReview: { groups: [['/a', '/c'], ['/b']], activeEditors: ['/a', '/b'], activeGroup: 1, editorFocused: true, stored: ['default', review.id] },
+			afterDelete: { groups: [['/a', '/c', '/b']], activeEditors: ['/c'], activeGroup: 0, editorFocused: true, stored: ['default'] },
+		});
+	});
+
+	test('the editors get the focus back only when they had it and it did not move elsewhere meanwhile, such as to a view while editors open, or to the editors of a detached window, also when it was in what an editor shows outside of the editors, such as a webview', async () => {
+		const { service, window, createGroup } = createWindow();
+		const [a, b] = ['/a', '/b'].map(fileEditor);
+		window.groups[0].add(a);
+		window.groups[0].add(b);
+		const review = (await service.createLayout('Review'))!;
+		window.editorGroups = twoGroups;
+		window.groups.push(createGroup());
+		window.groups[0].moveEditor(b, upcastPartial<IEditorGroup>(window.groups[1]));
+		const focusTarget = (name: string) => {
+			const element = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+			element.tabIndex = 0;
+			element.dataset.name = name;
+			store.add(toDisposable(() => element.remove()));
+			return element;
+		};
+		const focused = () => (mainWindow.document.activeElement as HTMLElement | null)?.dataset.name ?? (window.editorFocused ? 'editors' : 'window');
+
+		focusTarget('detached editors').focus();
+		await service.switchLayout(service.layouts[0]);
+		const fromDetachedWindow = focused();
+
+		(mainWindow.document.activeElement as HTMLElement).blur();
+		await service.switchLayout(review);
+		const fromWindow = focused();
+
+		const view = focusTarget('view');
+		window.editorsElement.focus();
+		window.onWillOpenEditor = () => view.focus();
+		await service.switchLayout(service.layouts[0]);
+		const movedWhileEditorsOpen = focused();
+
+		// A webview shows outside of the editors, which it flows to
+		window.onWillOpenEditor = undefined;
+		await service.switchLayout(review);
+		const webview = focusTarget('webview');
+		setParentFlowTo(webview, window.editorsElement);
+		webview.focus();
+		await service.switchLayout(service.layouts[0]);
+
+		assert.deepStrictEqual({ fromDetachedWindow, fromWindow, movedWhileEditorsOpen, fromWebview: focused() }, {
+			fromDetachedWindow: 'detached editors',
+			fromWindow: 'window',
+			movedWhileEditorsOpen: 'view',
+			fromWebview: 'editors',
+		});
+	});
+
+	test('the group that was active becomes the active group again only while the main window is the window that has the focus, as activating a group brings its window to the front, also over another application', async () => {
+		const { service, window, createGroup } = createWindow();
+		const [a, b] = ['/a', '/b'].map(fileEditor);
+		window.groups[0].add(a);
+		window.groups[0].add(b);
+		const review = (await service.createLayout('Review'))!;
+		window.editorGroups = twoGroups;
+		window.groups.push(createGroup());
+		window.groups[0].moveEditor(b, upcastPartial<IEditorGroup>(window.groups[1]));
+		window.activeGroup = window.groups[1];
+		await service.switchLayout(service.layouts[0]);
+
+		// The focus moves to a detached editor window while the editors open
+		window.onWillOpenEditor = () => window.mainWindowActive = false;
+		await service.switchLayout(review);
+		const fromDetachedWindow = window.groups.indexOf(window.activeGroup);
+
+		// The user activates the second group in the main window, and the focus moves to another application while the editors open
+		window.onWillOpenEditor = undefined;
+		window.mainWindowActive = true;
+		window.activeGroup = window.groups[1];
+		await service.switchLayout(service.layouts[0]);
+		window.onWillOpenEditor = () => window.appFocused = false;
+		await service.switchLayout(review);
+
+		assert.deepStrictEqual({
+			groups: window.groups.map(group => group.editors.map(editor => editor.resource?.path)),
+			fromDetachedWindow,
+			fromOtherApplication: window.groups.indexOf(window.activeGroup),
+		}, { groups: [['/a'], ['/b']], fromDetachedWindow: 0, fromOtherApplication: 0 });
+	});
+
+	test('a switch to a layout that another window deletes while its editors move back leaves the window with the arrangement as its default layout, and reports that the layout is not active', async () => {
+		const { service, window, storageService, removeFromOtherWindow, createGroup } = createWindow();
+		const [a, b] = ['/a', '/b'].map(fileEditor);
+		window.groups[0].add(a);
+		const review = (await service.createLayout('Review'))!;
+		window.editorGroups = twoGroups;
+		window.groups.push(createGroup());
+		window.groups[1].add(b);
+		await service.switchLayout(service.layouts[0]);
+
+		window.onWillOpenEditor = () => removeFromOtherWindow(review.id);
+		const switched = await service.switchLayout(review);
+
+		assert.deepStrictEqual({
+			switched,
+			active: service.activeLayout.name,
+			activeLayoutStored: storageService.get('workbench.namedLayouts.activeLayout', StorageScope.WORKSPACE),
+			layouts: service.layouts.map(layout => layout.name),
+			groups: window.groups.length,
+		}, { switched: false, active: 'Default', activeLayoutStored: undefined, layouts: ['Default'], groups: 2 });
+	});
+
+	test('a switch from a layout that another window deletes while the editors of the other layout move back makes the other layout active, and keeps the stored state of the default layout', async () => {
+		const { service, window, storageService, removeFromOtherWindow, createGroup } = createWindow();
+		const [a, b] = ['/a', '/b'].map(fileEditor);
+		window.groups[0].add(a);
+		window.groups[0].add(b);
+		const review = (await service.createLayout('Review'))!;
+		window.editorGroups = twoGroups;
+		window.groups.push(createGroup());
+		window.groups[0].moveEditor(b, upcastPartial<IEditorGroup>(window.groups[1]));
+		await service.switchLayout(service.layouts[0]);
+		const focus = (await service.createLayout('Focus'))!;
+
+		window.onWillOpenEditor = () => removeFromOtherWindow(focus.id);
+		const switched = await service.switchLayout(review);
+		window.onWillOpenEditor = undefined;
+		const onReview = { switched, active: service.activeLayout.name, groups: window.groups.length, defaultEditorGroups: defaultLayoutState(storageService)?.editorGroups };
+		await service.switchLayout(service.layouts[0]);
+
+		assert.deepStrictEqual({ onReview, groupsOnDefault: window.groups.length }, {
+			onReview: { switched: true, active: 'Review', groups: 2, defaultEditorGroups: singleGroup },
+			groupsOnDefault: 1,
+		});
+	});
+
+	test('a layout applies its parts only once its editors moved back, as showing an editor shows the editor area again over a maximized panel, and the editors do not take the focus back while it is hidden, also as the active layout is deleted, and what changes meanwhile is not saved into the layout that was active', async () => {
+		const { service, window, storageService, storedLayouts, createGroup } = createWindow();
+		const [a, b] = ['/a', '/b'].map(fileEditor);
+		const maximizedPanel = { ...partsState(true, Position.BOTTOM), panel: { ...partsState(true, Position.BOTTOM).panel, maximized: true } };
+
+		// The default layout has two editor groups and a maximized panel; Review merges the groups and restores the panel
+		window.groups[0].add(a);
+		window.editorGroups = twoGroups;
+		window.groups.push(createGroup());
+		window.groups[1].add(b);
+		window.parts = maximizedPanel;
+		const review = (await service.createLayout('Review'))!;
+		window.groups[1].moveEditor(b, upcastPartial<IEditorGroup>(window.groups[0]));
+		window.groups.pop();
+		window.editorGroups = singleGroup;
+		window.parts = partsState(true, Position.BOTTOM);
+		await service.saveLayout();
+
+		// The window saves its state while the editors open, and the editors have the focus, which focusing them would show
+		window.onWillOpenEditor = () => storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
+		window.editorsElement.focus();
+		await service.switchLayout(service.layouts[0]);
+		const onDefault = { groups: window.groups.length, panelMaximized: window.parts.panel.maximized, reviewEditorGroups: storedLayouts()[0].editorGroups };
+		await service.switchLayout(review);
+		window.editorsElement.focus();
+		await service.deleteLayout(review);
+
+		assert.deepStrictEqual({ onDefault, afterDelete: { groups: window.groups.length, panelMaximized: window.parts.panel.maximized } }, {
+			onDefault: { groups: 2, panelMaximized: true, reviewEditorGroups: singleGroup },
+			afterDelete: { groups: 2, panelMaximized: true },
 		});
 	});
 
