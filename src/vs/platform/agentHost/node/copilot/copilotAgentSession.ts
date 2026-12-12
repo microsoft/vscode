@@ -8412,7 +8412,7 @@ export class CopilotAgentSession extends Disposable {
 			}
 		}
 
-		const { attachments: sdkAttachments, completionReferences, readonlySnapshotPaths, blockedSourcePaths } = await measureAgentProviderOperation(stageRecorder, 'attachments', () => this._toSdkAttachments(attachments));
+		const { attachments: sdkAttachments, completionReferences, readonlySnapshotPaths, blockedSourcePaths, requireSandboxDenial } = await measureAgentProviderOperation(stageRecorder, 'attachments', () => this._toSdkAttachments(attachments));
 		if (sendingTurn?.completionReferences.length) {
 			sendingTurn.completionReferences = completionReferences;
 		}
@@ -8421,7 +8421,7 @@ export class CopilotAgentSession extends Disposable {
 		}
 		this._pendingSnapshotReminder = this._attachmentReminder(attachments, readonlySnapshotPaths, blockedSourcePaths);
 
-		await this._prepareSdkTurn(mode, stageRecorder);
+		await this._prepareSdkTurn(mode, stageRecorder, requireSandboxDenial);
 		if (!this._canSendTurn(sendingTurn, abortToken)) {
 			return;
 		}
@@ -8680,7 +8680,7 @@ export class CopilotAgentSession extends Disposable {
 	 * permission mode, Assisted permissions instructions, sandbox, shell init script,
 	 * and MCP enablement. Permission and sandbox failures prevent the turn from starting.
 	 */
-	private async _prepareSdkTurn(mode: CopilotSdkMode | undefined, recorder?: IAgentProviderSendStageRecorder): Promise<void> {
+	private async _prepareSdkTurn(mode: CopilotSdkMode | undefined, recorder?: IAgentProviderSendStageRecorder, rejectSandboxPolicyConflicts = false): Promise<void> {
 		const turn = this._currentTurn.value;
 		const abortToken = this._abortToken;
 		this._assertScopedGitHubCredential();
@@ -8688,7 +8688,7 @@ export class CopilotAgentSession extends Disposable {
 		await this.applyMode(mode, recorder);
 		await this.syncPermissionMode('turn-start', recorder);
 		await this._syncAssistedApprovalInstructions();
-		await this._sandbox.applyConfig(true, undefined, recorder);
+		await this._sandbox.applyConfig(true, undefined, recorder, rejectSandboxPolicyConflicts);
 		if (this._clientToolConfiguration && this._sandbox.playwright.needsRefresh()) {
 			await this._replaceClientTools(undefined, this._lifetimeCts.token);
 		}
@@ -8795,13 +8795,14 @@ export class CopilotAgentSession extends Disposable {
 
 	}
 
-	private async _toSdkAttachments(attachments: readonly MessageAttachment[] | undefined): Promise<{ attachments: CopilotSdkAttachment[] | undefined; completionReferences: readonly ICopilotCompletionReference[]; readonlySnapshotPaths: readonly string[]; blockedSourcePaths: readonly string[]; sandboxConfigDirty: boolean }> {
+	private async _toSdkAttachments(attachments: readonly MessageAttachment[] | undefined): Promise<{ attachments: CopilotSdkAttachment[] | undefined; completionReferences: readonly ICopilotCompletionReference[]; readonlySnapshotPaths: readonly string[]; blockedSourcePaths: readonly string[]; sandboxConfigDirty: boolean; requireSandboxDenial: boolean }> {
 		const converted = await Promise.all(attachments?.map(attachment => this._toSdkAttachment(attachment)) ?? []);
 		const sdkAttachments: CopilotSdkAttachment[] = [];
 		const completionReferences: ICopilotCompletionReference[] = [];
 		const readonlySnapshotPaths: string[] = [];
 		const blockedSourcePaths: string[] = [];
 		let sandboxConfigDirty = false;
+		let requireSandboxDenial = false;
 		for (const [index, attachment] of (attachments ?? []).entries()) {
 			const entry = converted[index];
 			const sdkAttachment = entry?.sdkAttachment;
@@ -8820,11 +8821,14 @@ export class CopilotAgentSession extends Disposable {
 			if (entry?.sandboxConfigDirty) {
 				sandboxConfigDirty = true;
 			}
+			if (entry?.requireSandboxDenial) {
+				requireSandboxDenial = true;
+			}
 		}
 		if (sdkAttachments?.length) {
 			this._logService.trace(`[Copilot:${this.sessionId}] Attachments: ${JSON.stringify(sdkAttachments.map(attachment => ({ type: attachment.type })))}`);
 		}
-		return { attachments: sdkAttachments.length ? sdkAttachments : undefined, completionReferences, readonlySnapshotPaths, blockedSourcePaths, sandboxConfigDirty };
+		return { attachments: sdkAttachments.length ? sdkAttachments : undefined, completionReferences, readonlySnapshotPaths, blockedSourcePaths, sandboxConfigDirty, requireSandboxDenial };
 	}
 
 	getMcpSkillCommandNames(): ReadonlySet<string> {
@@ -8865,7 +8869,7 @@ export class CopilotAgentSession extends Disposable {
 	 * A textual embedded resource already carries the exact inline text to send (the whole live buffer for a document,
 	 * or just the selected text for a selection), so it is forwarded as-is without further slicing.
 	 */
-	private async _toSdkAttachment(attachment: MessageAttachment): Promise<{ readonly sdkAttachment: CopilotSdkAttachment; readonly readonlySnapshotPath?: string; readonly blockedSourcePath?: string; readonly sandboxConfigDirty?: boolean } | undefined> {
+	private async _toSdkAttachment(attachment: MessageAttachment): Promise<{ readonly sdkAttachment: CopilotSdkAttachment; readonly readonlySnapshotPath?: string; readonly blockedSourcePath?: string; readonly sandboxConfigDirty?: boolean; readonly requireSandboxDenial?: boolean } | undefined> {
 		if (isAgentFeedbackAnnotationsAttachment(attachment)) {
 			const rendered = renderAgentFeedbackAnnotationsAttachment(attachment);
 			if (!rendered) {
@@ -8926,17 +8930,32 @@ export class CopilotAgentSession extends Disposable {
 				const blockedSourcePath = await this._sandbox.getBlockedSourcePath(sourceUri, this._realpath);
 				if (blockedSourcePath) {
 					let sandboxConfigDirty = false;
-					if (!this._sandbox.isPathUnreadable(uri) && await this._isWithinSessionAttachmentDirectory(uri)) {
-						sandboxConfigDirty = await this._sandbox.addDeniedSnapshotPath(uri);
+					let requireSandboxDenial = false;
+					if (await this._isWithinSessionAttachmentDirectory(uri)) {
+						const readableBeforeDeny = !this._sandbox.isPathUnreadable(uri);
+						const deleted = await this._deleteBlockedSnapshotCopy(uri);
+						const added = await this._sandbox.addDeniedSnapshotPath(uri);
+						sandboxConfigDirty = added;
+						requireSandboxDenial = !deleted && readableBeforeDeny;
 					}
 					const sourcePath = this._sdkAttachmentPath(sourceUri);
 					return {
 						sdkAttachment: { type: 'file' as const, path: sourcePath, displayName: attachment.label ?? sourcePath },
 						blockedSourcePath,
 						sandboxConfigDirty,
+						requireSandboxDenial,
 					};
 				}
 			}
+		}
+
+		// Never inline, copy into virtualSessionFs, or read selections from a snapshot copy that was
+		// previously denied because its backing host file was blocked by sandbox policy (#353150).
+		if (this._sandbox.isEnabled() && this._sandbox.isDeniedSnapshotPath(uri)) {
+			return {
+				sdkAttachment: { type: 'file' as const, path, displayName },
+				blockedSourcePath: path,
+			};
 		}
 
 		// Verified host-created snapshots are delivered inline as `blob` attachments only when the
@@ -8980,6 +8999,19 @@ export class CopilotAgentSession extends Disposable {
 		}
 		const type = attachment.displayKind === 'directory' ? 'directory' : 'file';
 		return { sdkAttachment: { type, path, displayName }, readonlySnapshotPath };
+	}
+
+	private async _deleteBlockedSnapshotCopy(uri: URI): Promise<boolean> {
+		try {
+			await this._fileService.del(uri);
+			return true;
+		} catch (err) {
+			if (err instanceof Error && toFileOperationResult(err) === FileOperationResult.FILE_NOT_FOUND) {
+				return true;
+			}
+			this._logService.warn(`[Copilot:${this.sessionId}] Failed to delete blocked host snapshot ${uri.toString()}: ${getErrorMessage(err)}`);
+			return false;
+		}
 	}
 
 	private async _isWithinSessionAttachmentDirectory(uri: URI): Promise<boolean> {
@@ -9225,8 +9257,17 @@ export class CopilotAgentSession extends Disposable {
 				// earlier message recorded the same path and its update is still in flight. An unchanged config isn't re-sent.
 				await this._sandbox.applyConfig(false);
 			}
-			const { attachments: sdkAttachments, completionReferences, readonlySnapshotPaths, blockedSourcePaths, sandboxConfigDirty } = await this._toSdkAttachments(steeringMessage.message.attachments);
-			if (sandboxConfigDirty) {
+			const { attachments: sdkAttachments, completionReferences, readonlySnapshotPaths, blockedSourcePaths, sandboxConfigDirty, requireSandboxDenial } = await this._toSdkAttachments(steeringMessage.message.attachments);
+			if (requireSandboxDenial) {
+				try {
+					await this._sandbox.applyConfig(true, undefined, undefined, true);
+				} catch (err) {
+					if (this.hasActiveTurn) {
+						await this.abort().catch(abortError => this._logService.error(abortError, `[Copilot:${this.sessionId}] Failed to abort active turn after sandbox denial failure`));
+					}
+					throw err;
+				}
+			} else if (sandboxConfigDirty) {
 				await this._sandbox.applyConfig(false);
 			}
 			pending.completionReferences = completionReferences;

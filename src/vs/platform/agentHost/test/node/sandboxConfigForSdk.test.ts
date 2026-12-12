@@ -18,7 +18,7 @@ import { MessageAttachmentKind, type MessageAttachment } from '../../common/stat
 import { AgentHostSandboxConfigKey, AgentHostSandboxKey, sandboxConfigSchema, type ISandboxConfigValue } from '../../common/sandboxConfigSchema.js';
 import { getVSCodeSandboxReadRoots } from '../../common/vscodeSandboxPaths.js';
 import { AgentSandboxEnabledValue, type IAgentSandboxUserConfiguredPaths } from '../../../sandbox/common/settings.js';
-import { buildSandboxConfigForSdk, resolveAttachedPathGrants, resolveBlockedSourcePath, toSandboxFileSystemPath, type SandboxConfig } from '../../node/copilot/sandboxConfigForSdk.js';
+import { buildSandboxConfigForSdk, isPathInSandboxPolicyList, resolveAttachedPathGrants, resolveBlockedSourcePath, toSandboxFileSystemPath, type SandboxConfig } from '../../node/copilot/sandboxConfigForSdk.js';
 import { getApplicationSandboxReadRoots } from '../../node/applicationSandboxPaths.js';
 
 suite('application sandbox read roots', () => {
@@ -708,23 +708,35 @@ suite('buildSandboxConfigForSdk', () => {
 				readonlyPaths: ['/data/attachments/id/secret.png'],
 				readwritePaths: ['/scratch'],
 			});
-			assert.deepStrictEqual(
-				buildSandboxConfigForSdk('linux', config, ['/data/attachments'], undefined, undefined, undefined, undefined, [
+			const winConfig = sandbox('win32', AgentSandboxEnabledValue.On, {
+				readonlyPaths: ['C:\\data\\attachments\\id\\%USERNAME%.png'],
+			});
+			assert.deepStrictEqual({
+				linux: buildSandboxConfigForSdk('linux', config, ['/data/attachments'], undefined, undefined, undefined, undefined, [
 					'/data/attachments/id/secret.png',
 					'/data/attachments/id/$existing.png',
 					'/data/attachments/id/$new.png',
 					'/scratch',
 				])?.userPolicy?.filesystem,
-				{
+				win32: buildSandboxConfigForSdk('win32', winConfig, ['C:\\data\\attachments'], undefined, undefined, undefined, undefined, [
+					'C:\\data\\attachments\\id\\%USERNAME%.png',
+					'C:\\data\\attachments\\id\\%USERNAME%.png',
+				])?.userPolicy?.filesystem,
+			}, {
+				linux: {
 					deniedPaths: ['/data/attachments/id/$$existing.png', '/data/attachments/id/secret.png', '/data/attachments/id/$$new.png', '/scratch'],
 					readonlyPaths: ['/data/attachments'],
 				},
-			);
+				win32: {
+					deniedPaths: ['C:\\data\\attachments\\id\\%USERNAME%.png'],
+					readonlyPaths: ['C:\\data\\attachments'],
+				},
+			});
 		});
 
 		test('resolveBlockedSourcePath respects managed readwritePaths on secondary workspace roots and expands runtime policy variables', async () => {
 			const identity = (path: string) => Promise.resolve(path);
-			const env = { HOME: '/home/u', CORP_SECRETS: '/corp/vault', SECRET: 'expanded', USERPROFILE: 'C:\\Users\\alice' };
+			const env = { HOME: '/home/u', CORP_SECRETS: '/corp/vault', SECRET: 'expanded', USERPROFILE: 'C:\\Users\\alice', USERNAME: 'alice' };
 			const onLinux = sandbox('linux', AgentSandboxEnabledValue.On);
 			const managedReadonlyOnly = { enabled: true, readonlyPaths: [] as string[] };
 			const managedReadonlyAndReadwrite = { enabled: true, readonlyPaths: [] as string[], readwritePaths: [] as string[] };
@@ -732,11 +744,13 @@ suite('buildSandboxConfigForSdk', () => {
 			const homeConfidentialLink = URI.file('/home/u/Confidential');
 			const canonicalConfidential = URI.file('/private/vault');
 			const canonicalConfidentialFile = URI.file('/private/vault/shot.png');
+			const percentSnapshot = 'C:\\data\\attachments\\id\\%USERNAME%.png';
 
 			assert.deepStrictEqual({
 				secondaryAllowedWithoutManagedReadwrite: await resolveBlockedSourcePath('linux', onLinux, managedReadonlyOnly, attach([], '/workspace-a', ['/workspace-b']), secondaryFile, identity, undefined, env),
 				secondaryBlockedWithManagedReadwriteEmpty: await resolveBlockedSourcePath('linux', onLinux, managedReadonlyAndReadwrite, attach([], '/workspace-a', ['/workspace-b']), secondaryFile, identity, undefined, env),
 				bracedVarDenied: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['${HOME}/Confidential'] }), undefined, attach([], '/workspace'), URI.file('/home/u/Confidential/shot.png'), identity, undefined, env),
+				defaultFallbackVarDenied: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['${MISSING_SECRETS:-/corp/fallback}'] }), undefined, attach([], '/workspace'), URI.file('/corp/fallback/shot.png'), identity, undefined, env),
 				bareVarDenied: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['$CORP_SECRETS'] }), undefined, attach([], '/workspace'), URI.file('/corp/vault/shot.png'), identity, undefined, env),
 				canonicalExpandedVarDenied: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['${HOME}/Confidential'] }), undefined, attach([], '/workspace'), canonicalConfidentialFile, path => Promise.resolve(
 					path === homeConfidentialLink.fsPath ? canonicalConfidential.fsPath : path
@@ -746,19 +760,27 @@ suite('buildSandboxConfigForSdk', () => {
 					await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['/blocked/$$SECRET'] }), undefined, attach([], '/workspace'), URI.file('/blocked/expanded/shot.png'), identity, undefined, env),
 				],
 				concreteDollarInWorkspaceAllowed: await resolveBlockedSourcePath('linux', onLinux, managedReadonlyOnly, attach([], '/workspace', ['/work/$HOME/repo']), URI.file('/work/$HOME/repo/shot.png'), identity, undefined, env),
-				windowsPercentAndHomeVarsDenied: [
-					await resolveBlockedSourcePath('win32', sandbox('win32', AgentSandboxEnabledValue.On, { deniedPaths: ['%USERPROFILE%\\Confidential'] }), undefined, attach([], 'C:\\workspace'), URI.from({ scheme: 'file', path: '/C:/Users/alice/Confidential/shot.png' }), identity, undefined, env),
+				windowsHomeAndUserProfileVarsDenied: [
+					await resolveBlockedSourcePath('win32', sandbox('win32', AgentSandboxEnabledValue.On, { deniedPaths: ['${USERPROFILE}\\Confidential'] }), undefined, attach([], 'C:\\workspace'), URI.from({ scheme: 'file', path: '/C:/Users/alice/Confidential/shot.png' }), identity, undefined, env),
 					await resolveBlockedSourcePath('win32', sandbox('win32', AgentSandboxEnabledValue.On, { deniedPaths: ['${HOME}/Confidential'] }), undefined, attach([], 'C:\\workspace'), URI.from({ scheme: 'file', path: '/C:/Users/alice/Confidential/shot.png' }), identity, undefined, { USERPROFILE: 'C:\\Users\\alice' }),
+				],
+				windowsPercentFilenameStaysLiteral: [
+					isPathInSandboxPolicyList('win32', percentSnapshot, [percentSnapshot], env),
+					isPathInSandboxPolicyList('win32', 'C:\\data\\attachments\\id\\alice.png', [percentSnapshot], env),
+					await resolveBlockedSourcePath('win32', sandbox('win32', AgentSandboxEnabledValue.On, { deniedPaths: ['C:\\Confidential\\%USERNAME%.png'] }), undefined, attach([], 'C:\\workspace'), URI.from({ scheme: 'file', path: '/C:/Confidential/%USERNAME%.png' }), identity, undefined, env),
+					await resolveBlockedSourcePath('win32', sandbox('win32', AgentSandboxEnabledValue.On, { deniedPaths: ['C:\\Confidential\\%USERNAME%.png'] }), undefined, attach([], 'C:\\workspace'), URI.from({ scheme: 'file', path: '/C:/Confidential/alice.png' }), identity, undefined, env),
 				],
 			}, {
 				secondaryAllowedWithoutManagedReadwrite: undefined,
 				secondaryBlockedWithManagedReadwriteEmpty: '/workspace-b/shot.png',
 				bracedVarDenied: '/home/u/Confidential/shot.png',
+				defaultFallbackVarDenied: '/corp/fallback/shot.png',
 				bareVarDenied: '/corp/vault/shot.png',
 				canonicalExpandedVarDenied: '/private/vault/shot.png',
 				escapedDollarMatchesLiteralOnly: ['/blocked/$SECRET/shot.png', undefined],
 				concreteDollarInWorkspaceAllowed: undefined,
-				windowsPercentAndHomeVarsDenied: ['c:\\Users\\alice\\Confidential\\shot.png', 'c:\\Users\\alice\\Confidential\\shot.png'],
+				windowsHomeAndUserProfileVarsDenied: ['c:\\Users\\alice\\Confidential\\shot.png', 'c:\\Users\\alice\\Confidential\\shot.png'],
+				windowsPercentFilenameStaysLiteral: [true, false, 'c:\\Confidential\\%USERNAME%.png', undefined],
 			});
 		});
 
