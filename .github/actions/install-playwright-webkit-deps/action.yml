@@ -1,0 +1,109 @@
+name: Install Playwright WebKit's system packages
+description: Installs the system packages that Playwright installs for WebKit from the .deb files that the linux-packages job of pr-workspace-images.yml caches on main for the image of the runner, so that `playwright install --with-deps webkit` has none left to download from the apt mirror, which is at times too slow to finish within its timeout. Without cached files, or when they don't install, the install leaves them to `--with-deps`. Expects the repository to be checked out and the packages of install-linux-packages to be installed, as in the test jobs.
+
+inputs:
+  save-cache:
+    description: When 'true', downloads the packages that Playwright installs for WebKit and that the runner lacks, installs them to check that Playwright has none left to install, and saves them, without restoring. Use on main, whose caches pull requests and merge groups can read.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    # The packages that a runner lacks depend on its image, so the key holds the image (ImageOS and
+    # ImageVersion, which GitHub-hosted runners set). Playwright picks the packages for the OS of the image,
+    # so there is no list to keep current. The jobs restore the newest entry of their image, which the
+    # version of Playwright on main downloaded, and `--with-deps` installs any package that theirs adds.
+    - name: Prepare the Playwright WebKit packages cache key
+      id: prepare
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -n "${ImageOS:-}" ] && [ -n "${ImageVersion:-}" ]; then
+          echo "key=playwright-webkit-deps-v1-$ImageOS-$ImageVersion-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
+        else
+          echo "The runner doesn't name its image, so Playwright installs the packages of WebKit with apt-get"
+        fi
+
+    - name: Restore the Playwright WebKit packages cache
+      if: inputs.save-cache != 'true' && steps.prepare.outputs.key != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/playwright-webkit-deps
+        key: ${{ steps.prepare.outputs.key }}
+        restore-keys: ${{ steps.prepare.outputs.key }}-
+
+    # Playwright of the version in pnpm-lock.yaml runs apt-get, which only downloads the packages to the
+    # cache folder
+    - name: Download the Playwright WebKit packages
+      if: inputs.save-cache == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -z "$KEY" ]; then
+          echo "The runner doesn't name its image" >&2
+          exit 1
+        fi
+        version=$(awk '/^[^ ]/{i=($0=="importers:"); r=0; p=0; next} i && /^  [^ ]/{r=($0=="  .:"); p=0; next} r && /^      [^ ]/{p=($0=="      playwright:"); next} p && /^        version: /{v=$2; sub(/\(.*/, "", v); print v; exit}' pnpm-lock.yaml)
+        if [ -z "$version" ]; then
+          echo "pnpm-lock.yaml doesn't hold the version of playwright" >&2
+          exit 1
+        fi
+        dir="$RUNNER_TEMP/playwright-webkit-deps"
+        rm -rf "$dir"
+        mkdir -p "$dir/partial"
+        conf=/etc/apt/apt.conf.d/99-playwright-webkit-deps
+        trap 'sudo rm -f "$conf"' EXIT
+        printf 'Dir::Cache::Archives "%s/";\nAPT::Get::Download-Only "true";\n' "$dir" | sudo tee "$conf" > /dev/null
+        npx --yes "playwright@$version" install-deps webkit
+        sudo rm -rf "$dir/partial" "$dir/lock"
+        sudo chown -R "$(id -u):$(id -g)" "$dir"
+        echo "$KEY" > "$dir/key.txt"
+        echo "$version" > "$dir/playwright-version.txt"
+        ls -la "$dir"
+      env:
+        KEY: ${{ steps.prepare.outputs.key }}
+
+    # dpkg installs the cached .deb files without apt-get. When they don't install, apt-get repairs what
+    # dpkg left, and `--with-deps` installs the packages as without a cache. The linux-packages job fails
+    # instead, so that it doesn't save .deb files that don't install or leave packages for Playwright.
+    - name: Install the Playwright WebKit packages
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/playwright-webkit-deps"
+        if [ -z "$KEY" ] || [ "$(cat "$dir/key.txt" 2>/dev/null)" != "$KEY" ]; then
+          echo "No cached packages for the image of the runner, so Playwright installs them with apt-get"
+          exit 0
+        fi
+        shopt -s nullglob
+        debs=("$dir"/*.deb)
+        echo "Installing ${#debs[@]} .deb files of $KEY"
+        # --auto-deconfigure lets an upgrade break an installed package until the upgrade of the latter, as with apt-get
+        if { [ ${#debs[@]} -eq 0 ] || sudo DEBIAN_FRONTEND=noninteractive dpkg -i --auto-deconfigure "${debs[@]}"; } && [ -z "$(dpkg --audit)" ]; then
+          if [ "$SAVE_CACHE" != 'true' ]; then
+            exit 0
+          fi
+          # The packages are installed, so apt-get, as Playwright runs it, must have none left to install
+          output="$(npx --yes "playwright@$(cat "$dir/playwright-version.txt")" install-deps webkit 2>&1)" || true
+          echo "$output"
+          if grep -q '^0 upgraded, 0 newly installed,' <<< "$output"; then
+            exit 0
+          fi
+        fi
+        if [ "$SAVE_CACHE" = 'true' ]; then
+          echo "The downloaded packages don't install, or leave packages for Playwright to install" >&2
+          exit 1
+        fi
+        echo "::warning title=Playwright WebKit packages::The cached packages of $KEY don't install, so Playwright installs them with apt-get"
+        ./build/azure-pipelines/linux/apt-retry.sh sudo apt-get update
+        ./build/azure-pipelines/linux/apt-retry.sh sudo apt-get install -y --fix-broken
+      env:
+        KEY: ${{ steps.prepare.outputs.key }}
+        SAVE_CACHE: ${{ inputs.save-cache }}
+
+    - name: Save the Playwright WebKit packages cache
+      if: inputs.save-cache == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/playwright-webkit-deps
+        key: ${{ steps.prepare.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}

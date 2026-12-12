@@ -418,7 +418,15 @@ jobs:
             sleep 5
           done
 
-      # No cache holds WebKit, and the runner lacks some of the system packages that it needs
+      # The system packages that WebKit needs come from the .deb files that the linux-packages job of
+      # pr-workspace-images.yml caches on main, as the apt mirror is at times too slow to download them
+      # within the timeout of the install below, which then only downloads WebKit, as no cache holds it.
+      # Without them, the install below installs the packages with apt-get as before.
+      - name: Install the system packages of Playwright WebKit
+        if: ${{ env.BROWSER_TESTS == 'true' && env.UNIT_TEST_BROWSER == 'webkit' }}
+        timeout-minutes: 5
+        uses: ./.github/actions/install-playwright-webkit-deps
+
       - name: Install Playwright WebKit
         if: ${{ env.BROWSER_TESTS == 'true' && env.UNIT_TEST_BROWSER == 'webkit' }}
         timeout-minutes: 10
