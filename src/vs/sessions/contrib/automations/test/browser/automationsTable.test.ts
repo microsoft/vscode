@@ -458,8 +458,8 @@ suite('Automations modal table', () => {
 				}
 			}());
 			services.stub(ICommandService, new class extends mock<ICommandService>() {
-				override async executeCommand<T>(id: string): Promise<T> {
-					calls.push(id);
+				override async executeCommand<T>(id: string, ...args: unknown[]): Promise<T> {
+					calls.push(args.length ? `${id} ${JSON.stringify(args[0])}` : id);
 					registerAutomationCatalogueRefresh(store.add(new DisposableStore()), automations, new NullLogService(), undefined, 'cards');
 					return undefined as T;
 				}
@@ -473,7 +473,7 @@ suite('Automations modal table', () => {
 			return { calls, cardsViewRefreshes, laterRefreshes: automations.refreshCalls };
 		};
 		assert.deepStrictEqual({ switched: await switchBack(false), writeFailed: await switchBack(true) }, {
-			switched: { calls: ['write chat.automations.modal false user', 'automation.switchedToPreviousView', 'sessionsView.manageAutomations'], cardsViewRefreshes: 0, laterRefreshes: 1 },
+			switched: { calls: ['write chat.automations.modal false user', 'automation.switchedToPreviousView', 'sessionsView.manageAutomations {"switchingLayout":true}'], cardsViewRefreshes: 0, laterRefreshes: 1 },
 			writeFailed: { calls: ['write chat.automations.modal false user', 'failed'], cardsViewRefreshes: 0, laterRefreshes: 1 },
 		});
 	});

@@ -10,7 +10,7 @@ import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSe
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
-import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
+import { logSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
 import { IAutomationDialogService } from '../../../../workbench/contrib/chat/common/automations/automationDialogService.js';
@@ -42,10 +42,15 @@ registerAction2(class ManageAutomationsAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor): Promise<void> {
+	override async run(accessor: ServicesAccessor, options?: { readonly switchingLayout?: boolean }): Promise<void> {
 		const configurationService = accessor.get(IConfigurationService);
-		// Every arm opens Automations here, before the modal or the cards view is chosen.
-		logUnconfiguredSettingExperimentTrigger(accessor.get(ITelemetryService), configurationService, AUTOMATIONS_MODAL_SETTING);
+		// Every arm opens Automations here, before the modal or the cards view is chosen. It logs the trigger even when the
+		// setting is the user's own, because the modal's Switch to Previous View sets it, which only the treatment has.
+		// Switching layouts while Automations shows doesn't count: an assignment turning the modal on and Switch to Previous
+		// View both only happen in the treatment.
+		if (!options?.switchingLayout) {
+			logSettingExperimentTrigger(accessor.get(ITelemetryService), AUTOMATIONS_MODAL_SETTING);
+		}
 		if (configurationService.getValue<boolean>(AUTOMATIONS_MODAL_SETTING) === true) {
 			if (configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) !== true || configurationService.getValue<boolean>(ChatAIDisabledSettingId)) {
 				return;
