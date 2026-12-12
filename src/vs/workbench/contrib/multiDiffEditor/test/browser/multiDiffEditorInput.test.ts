@@ -254,6 +254,40 @@ suite('MultiDiffEditorInput', () => {
 		});
 	});
 
+	test('tells whether its files are dirty after it was disposed', async () => {
+		const modifiedUri = URI.parse('file:///modified.ts');
+		let isDirty = true;
+		const textFileService = new class extends mock<ITextFileService>() {
+			override readonly files = new class extends mock<ITextFileEditorModelManager>() {
+				override readonly onDidChangeDirty = Event.None;
+			}();
+			override isDirty(resource: URI) { return isDirty && resource.toString() === modifiedUri.toString(); }
+		}();
+		const input = disposables.add(new MultiDiffEditorInput(
+			URI.parse('multi-diff-editor:test'),
+			'Test',
+			[new MultiDiffEditorItem(undefined, modifiedUri, undefined)],
+			false,
+			new class extends mock<ITextModelService>() {
+				override async createModelReference(): Promise<never> { throw new TextFileOperationError('binary', TextFileOperationResult.FILE_IS_BINARY); }
+			}(),
+			new class extends mock<ITextResourceConfigurationService>() {
+				override readonly onDidChangeConfiguration = Event.None;
+				override getValue<T>(): T { return { editor: {}, diffEditor: {} } as T; }
+			}(),
+			createCodeEditorServices(disposables, new ServiceCollection([IDiffProviderFactoryService, new TestDiffProviderFactoryService()])),
+			new class extends mock<IMultiDiffSourceResolverService>() { }(),
+			textFileService,
+		));
+		await input.getViewModel();
+		input.dispose();
+
+		const isDirtyAfterDispose = input.isDirty();
+		isDirty = false;
+
+		assert.deepStrictEqual([isDirtyAfterDispose, input.isDirty()], [true, false]);
+	});
+
 	test('disposes models that finish resolving after input disposal', async () => {
 		const referenceRequested = new DeferredPromise<void>();
 		const referenceResult = new DeferredPromise<IReference<IResolvedTextEditorModel>>();

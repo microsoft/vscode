@@ -5,6 +5,7 @@
 
 import { localize } from '../../nls.js';
 import { EditorResourceAccessor, EditorExtensions, SideBySideEditor, IEditorDescriptor as ICommonEditorDescriptor, EditorCloseContext, IWillInstantiateEditorPaneEvent } from '../common/editor.js';
+import { parseDirectoryDiffSource } from '../common/editor/directoryDiff.js';
 import { EditorInput } from '../common/editor/editorInput.js';
 import { SyncDescriptor } from '../../platform/instantiation/common/descriptors.js';
 import { Registry } from '../../platform/registry/common/platform.js';
@@ -12,6 +13,7 @@ import { EditorPane } from './parts/editor/editorPane.js';
 import { IConstructorSignature, IInstantiationService, BrandedService, ServicesAccessor } from '../../platform/instantiation/common/instantiation.js';
 import { IDisposable, toDisposable } from '../../base/common/lifecycle.js';
 import { Promises } from '../../base/common/async.js';
+import { onUnexpectedError } from '../../base/common/errors.js';
 import { IEditorService } from '../services/editor/common/editorService.js';
 import { IUriIdentityService } from '../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkingCopyService } from '../services/workingCopy/common/workingCopyService.js';
@@ -19,7 +21,7 @@ import { URI } from '../../base/common/uri.js';
 import { Schemas } from '../../base/common/network.js';
 import { IEditorGroup } from '../services/editor/common/editorGroupsService.js';
 import { Iterable } from '../../base/common/iterator.js';
-import { Emitter } from '../../base/common/event.js';
+import { Emitter, Event } from '../../base/common/event.js';
 
 //#region Editor Pane Registry
 
@@ -173,13 +175,67 @@ Registry.add(EditorExtensions.EditorPane, new EditorPaneRegistry());
 
 //#region Editor Close Tracker
 
-export function whenEditorClosed(accessor: ServicesAccessor, resources: URI[]): Promise<void> {
+/**
+ * Resolves once no editor shows the resources anymore and their files are saved.
+ *
+ * The resources can be provided once they are known, editors that close before are taken into account. A directory diff
+ * that no editor shows by then counts as closed, so provide it once its editor opened, or failed to. If the resources
+ * cannot be determined, there is nothing to wait for.
+ */
+export function whenEditorClosed(accessor: ServicesAccessor, resourcesToWaitFor: URI[] | Promise<URI[]>): Promise<void> {
 	const editorService = accessor.get(IEditorService);
 	const uriIdentityService = accessor.get(IUriIdentityService);
 	const workingCopyService = accessor.get(IWorkingCopyService);
 
+	const isDirectoryDiff = (resource: URI) => parseDirectoryDiffSource(resource) !== undefined;
+
+	const whenResourcesKnown = Promise.resolve(resourcesToWaitFor).catch(error => {
+		onUnexpectedError(error);
+		return [];
+	});
+
 	return new Promise(resolve => {
-		let remainingResources = [...resources];
+		let remainingResources: URI[] | undefined;
+
+		// Only the editor of a directory diff knows the files that it showed. Remember every
+		// closed one, because another editor can show the same directories with other files.
+		const closedDirectoryDiffs: { readonly resource: URI; readonly editor: EditorInput }[] = [];
+
+		// Resolves once the closed resources are saved
+		const whenSaved = async (resources: URI[]) => {
+			listener.dispose();
+
+			// If auto save is configured with the default delay (1s) it is possible
+			// to close the editor while the save still continues in the background. As such
+			// we have to also check if the editors to track for are dirty and if so wait
+			// for them to get saved.
+
+			// Directory diff: only the editor knows the files that it showed
+			const closedDirectoryDiffEditors = closedDirectoryDiffs.filter(({ resource }) => resources.some(other => uriIdentityService.extUri.isEqual(resource, other))).map(({ editor }) => editor);
+			while (closedDirectoryDiffEditors.some(editor => editor.isDirty())) {
+				await Event.toPromise(workingCopyService.onDidChangeDirty);
+			}
+
+			const dirtyResources = resources.filter(resource => workingCopyService.isDirty(resource));
+			if (dirtyResources.length > 0) {
+				await Promises.settled(dirtyResources.map(async resource => await new Promise<void>(resolve => {
+					if (!workingCopyService.isDirty(resource)) {
+						return resolve(); // return early if resource is not dirty
+					}
+
+					// Otherwise resolve promise when resource is saved
+					const listener = workingCopyService.onDidChangeDirty(workingCopy => {
+						if (!workingCopy.isDirty() && uriIdentityService.extUri.isEqual(resource, workingCopy.resource)) {
+							listener.dispose();
+
+							return resolve();
+						}
+					});
+				})));
+			}
+
+			resolve();
+		};
 
 		// Observe any editor closing from this moment on
 		const listener = editorService.onDidCloseEditor(async event => {
@@ -207,13 +263,25 @@ export function whenEditorClosed(accessor: ServicesAccessor, resources: URI[]): 
 				}
 			}
 
+			if (primaryResource && isDirectoryDiff(primaryResource)) {
+				closedDirectoryDiffs.push({ resource: primaryResource, editor: event.editor });
+			}
+
+			// If the resources are not known yet, handle the
+			// closed editor later instead of missing it
+			const resources = await whenResourcesKnown;
+			if (remainingResources?.length === 0) {
+				return; // already closed
+			}
+
 			// Remove from resources to wait for being closed based on the
 			// resources from editors that got closed
-			remainingResources = remainingResources.filter(resource => {
+			remainingResources = (remainingResources ?? resources).filter(resource => {
 
 				// Closing editor matches resource directly: remove from remaining
+				// unless it is a directory diff that another editor still shows
 				if (uriIdentityService.extUri.isEqual(resource, primaryResource) || uriIdentityService.extUri.isEqual(resource, secondaryResource)) {
-					return false;
+					return isDirectoryDiff(resource) && editorService.findEditors(resource).length > 0;
 				}
 
 				// Closing editor is untitled with associated resource
@@ -237,34 +305,20 @@ export function whenEditorClosed(accessor: ServicesAccessor, resources: URI[]): 
 
 			// All resources to wait for being closed are closed
 			if (remainingResources.length === 0) {
-
-				// If auto save is configured with the default delay (1s) it is possible
-				// to close the editor while the save still continues in the background. As such
-				// we have to also check if the editors to track for are dirty and if so wait
-				// for them to get saved.
-				const dirtyResources = resources.filter(resource => workingCopyService.isDirty(resource));
-				if (dirtyResources.length > 0) {
-					await Promises.settled(dirtyResources.map(async resource => await new Promise<void>(resolve => {
-						if (!workingCopyService.isDirty(resource)) {
-							return resolve(); // return early if resource is not dirty
-						}
-
-						// Otherwise resolve promise when resource is saved
-						const listener = workingCopyService.onDidChangeDirty(workingCopy => {
-							if (!workingCopy.isDirty() && uriIdentityService.extUri.isEqual(resource, workingCopy.resource)) {
-								listener.dispose();
-
-								return resolve();
-							}
-						});
-					})));
-				}
-
-				listener.dispose();
-
-				return resolve();
+				await whenSaved(resources);
 			}
 		});
+
+		// A directory diff that no editor shows once the resources are known was
+		// closed before, for example while it was opening, or failed to open
+		// (before any closed editor is handled, because this awaits the resources first)
+		(async () => {
+			const resources = await whenResourcesKnown;
+			remainingResources = resources.filter(resource => !isDirectoryDiff(resource) || editorService.findEditors(resource).length > 0);
+			if (remainingResources.length === 0) {
+				await whenSaved(resources);
+			}
+		})();
 	});
 }
 

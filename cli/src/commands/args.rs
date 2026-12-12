@@ -712,7 +712,7 @@ pub struct UseVersionArgs {
 
 #[derive(Args, Debug, Default, Clone)]
 pub struct EditorOptions {
-	/// Compare two files with each other.
+	/// Compare two files or two folders with each other.
 	#[clap(short, long, value_names = &["file", "file"])]
 	pub diff: Vec<String>,
 

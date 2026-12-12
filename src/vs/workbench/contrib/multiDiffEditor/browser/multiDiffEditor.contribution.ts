@@ -13,6 +13,7 @@ import { EditorExtensions, IEditorFactoryRegistry } from '../../../common/editor
 import { MultiDiffEditor } from './multiDiffEditor.js';
 import { MultiDiffEditorInput, MultiDiffEditorResolverContribution, MultiDiffEditorSerializer } from './multiDiffEditorInput.js';
 import { CollapseAllAction, ExpandAllAction, FocusFileListAction, GoToFileAction, GoToNextChangeAction, GoToPreviousChangeAction, OpenMultiDiffEditorLayoutDebugAction, PositionFileListLeftAction, PositionFileListRightAction, ToggleFileListAction, ToggleSyncSplitViewAction, ViewFileListAsListAction, ViewFileListAsTreeAction } from './actions.js';
+import { DirectoryMultiDiffSourceResolverContribution } from './directoryMultiDiffSourceResolver.js';
 import { IMultiDiffSourceResolverService, MultiDiffSourceResolverService } from './multiDiffSourceResolverService.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { OpenScmGroupAction, ScmMultiDiffSourceResolverContribution } from './scmMultiDiffSourceResolver.js';
@@ -46,6 +47,9 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane)
 
 Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory)
 	.registerEditorSerializer(MultiDiffEditorInput.ID, MultiDiffEditorSerializer);
+
+// Directory diff (`--diff` with 2 folders)
+registerWorkbenchContribution2(DirectoryMultiDiffSourceResolverContribution.ID, DirectoryMultiDiffSourceResolverContribution, WorkbenchPhase.BlockStartup /* only registering a source resolver */);
 
 // SCM integration
 registerAction2(OpenScmGroupAction);

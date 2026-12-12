@@ -164,7 +164,7 @@ export class DocumentDiffItemViewModel extends Disposable {
 		if (!this.originalUri || !this.modifiedUri) {
 			return false;
 		}
-		return this.originalUri.path !== this.modifiedUri.path;
+		return this.documentDiffItem.isRenamed ?? this.originalUri.path !== this.modifiedUri.path;
 	}
 	public get isBinary(): boolean {
 		const { original, modified } = this.documentDiffItem;

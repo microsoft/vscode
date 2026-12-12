@@ -10,10 +10,10 @@ import { equals } from '../../base/common/objects.js';
 import { EventType, EventHelper, addDisposableListener, ModifierKeyEmitter, getActiveElement, hasWindow, getWindowById, getWindows, $ } from '../../base/browser/dom.js';
 import { Action, Separator, WorkbenchActionExecutedClassification, WorkbenchActionExecutedEvent } from '../../base/common/actions.js';
 import { IFileService } from '../../platform/files/common/files.js';
-import { EditorResourceAccessor, IUntitledTextResourceEditorInput, SideBySideEditor, pathsToEditors, IResourceDiffEditorInput, IUntypedEditorInput, IEditorPane, isResourceEditorInput, IResourceMergeEditorInput } from '../common/editor.js';
+import { EditorResourceAccessor, IUntitledTextResourceEditorInput, SideBySideEditor, pathsToEditors, IResourceDiffEditorInput, IUntypedEditorInput, IEditorPane, isResourceEditorInput, IResourceMergeEditorInput, IResourceMultiDiffEditorInput } from '../common/editor.js';
 import { IEditorService } from '../services/editor/common/editorService.js';
 import { ITelemetryService } from '../../platform/telemetry/common/telemetry.js';
-import { WindowMinimumSize, IOpenFileRequest, IAddRemoveFoldersRequest, INativeRunActionInWindowRequest, INativeRunKeybindingInWindowRequest, INativeOpenFileRequest, hasNativeTitlebar } from '../../platform/window/common/window.js';
+import { WindowMinimumSize, IOpenFileRequest, IAddRemoveFoldersRequest, INativeRunActionInWindowRequest, INativeRunKeybindingInWindowRequest, INativeOpenFileRequest, hasNativeTitlebar, IPathData } from '../../platform/window/common/window.js';
 import { ITitleService } from '../services/title/browser/titleService.js';
 import { IWorkbenchThemeService } from '../services/themes/common/workbenchThemeService.js';
 import { ApplyZoomTarget, applyZoom } from '../../platform/window/electron-browser/window.js';
@@ -25,7 +25,7 @@ import { IWorkspaceEditingService } from '../services/workspaces/common/workspac
 import { IMenuService, MenuId, IMenu, MenuItemAction, MenuRegistry } from '../../platform/actions/common/actions.js';
 import { ICommandAction } from '../../platform/action/common/action.js';
 import { getFlatActionBarActions } from '../../platform/actions/browser/menuEntryActionViewItem.js';
-import { RunOnceScheduler } from '../../base/common/async.js';
+import { DeferredPromise, RunOnceScheduler } from '../../base/common/async.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../base/common/lifecycle.js';
 import { LifecyclePhase, ILifecycleService, WillShutdownEvent, ShutdownReason, BeforeShutdownErrorEvent, BeforeShutdownEvent } from '../services/lifecycle/common/lifecycle.js';
 import { IUnattendedRestartService } from '../services/lifecycle/common/unattendedRestart.js';
@@ -63,6 +63,7 @@ import { AuthInfo } from '../../base/parts/sandbox/electron-browser/electronType
 import { ILogService } from '../../platform/log/common/log.js';
 import { IInstantiationService } from '../../platform/instantiation/common/instantiation.js';
 import { whenEditorClosed } from '../browser/editor.js';
+import { pathsToDiffToResources, pathsToDirectoryDiffEditor } from '../common/editor/directoryDiff.js';
 import { ISharedProcessService } from '../../platform/ipc/electron-browser/services.js';
 import { IProgressService, ProgressLocation } from '../../platform/progress/common/progress.js';
 import { toErrorMessage } from '../../base/common/errorMessage.js';
@@ -406,7 +407,10 @@ export class NativeWindow extends BaseWindow {
 		// Listen to editor closing (if we run with --wait)
 		const filesToWait = this.nativeEnvironmentService.filesToWait;
 		if (filesToWait) {
-			this.trackClosedWaitFiles(filesToWait.waitMarkerFileUri, coalesce(filesToWait.paths.map(path => path.fileUri)));
+
+			// Provide the resources once the editors opened, see whenEditorClosed
+			const resourcesToWaitFor = this.layoutService.whenRestored.then(() => this.getResourcesToWaitFor(filesToWait.paths, this.nativeEnvironmentService.filesToDiff));
+			this.trackClosedWaitFiles(filesToWait.waitMarkerFileUri, resourcesToWaitFor);
 		}
 
 		// Unattended restart (e.g. to apply an update while the user is away)
@@ -1052,21 +1056,39 @@ export class NativeWindow extends BaseWindow {
 		const diffMode = !!(request.filesToDiff && (request.filesToDiff.length === 2));
 		const mergeMode = !!(request.filesToMerge && (request.filesToMerge.length === 4));
 
-		const inputs = coalesce(await pathsToEditors(mergeMode ? request.filesToMerge : diffMode ? request.filesToDiff : request.filesToOpenOrCreate, this.fileService, this.logService));
+		const directoryDiffEditor = diffMode && !mergeMode ? await pathsToDirectoryDiffEditor(request.filesToDiff, this.fileService) : undefined;
+		const inputs = directoryDiffEditor ? [directoryDiffEditor] : coalesce(await pathsToEditors(mergeMode ? request.filesToMerge : diffMode ? request.filesToDiff : request.filesToOpenOrCreate, this.fileService, this.logService));
 		if (inputs.length) {
-			const openedEditorPanes = await this.openResources(inputs, diffMode, mergeMode);
+
+			// In wait mode, listen to changes to the editors and wait until the files
+			// are closed that the user wants to wait for. When this happens we delete
+			// the wait marker file to signal to the outside that editing is done.
+			// Listen to a directory diff before opening it, because comparing the
+			// directories can take long enough for it to be closed meanwhile. Once
+			// opened, or failed to, it counts as closed unless an editor shows it,
+			// see whenEditorClosed.
+			const directoryDiffSource = directoryDiffEditor?.multiDiffSource;
+			const whenDirectoryDiffOpened = new DeferredPromise<URI[]>();
+			const whenDirectoryDiffClosed = request.filesToWait && directoryDiffSource ? this.trackClosedWaitFiles(URI.revive(request.filesToWait.waitMarkerFileUri), whenDirectoryDiffOpened.p) : undefined;
+			const resourcesToWaitFor = request.filesToWait && !directoryDiffSource ? await this.getResourcesToWaitFor(request.filesToWait.paths, request.filesToDiff) : [];
+
+			let openedEditorPanes: readonly IEditorPane[];
+			try {
+				openedEditorPanes = await this.openResources(inputs, diffMode, mergeMode);
+			} finally {
+				whenDirectoryDiffOpened.complete(directoryDiffSource ? [directoryDiffSource] : []);
+			}
 
 			if (request.filesToWait) {
+				if (whenDirectoryDiffClosed) {
+					return whenDirectoryDiffClosed;
+				}
 
-				// In wait mode, listen to changes to the editors and wait until the files
-				// are closed that the user wants to wait for. When this happens we delete
-				// the wait marker file to signal to the outside that editing is done.
 				// However, it is possible that opening of the editors failed, as such we
 				// check for whether editor panes got opened and otherwise delete the marker
 				// right away.
-
 				if (openedEditorPanes.length) {
-					return this.trackClosedWaitFiles(URI.revive(request.filesToWait.waitMarkerFileUri), coalesce(request.filesToWait.paths.map(path => URI.revive(path.fileUri))));
+					return this.trackClosedWaitFiles(URI.revive(request.filesToWait.waitMarkerFileUri), resourcesToWaitFor);
 				} else {
 					return this.fileService.del(URI.revive(request.filesToWait.waitMarkerFileUri));
 				}
@@ -1074,7 +1096,15 @@ export class NativeWindow extends BaseWindow {
 		}
 	}
 
-	private async trackClosedWaitFiles(waitMarkerFile: URI, resourcesToWaitFor: URI[]): Promise<void> {
+	private async getResourcesToWaitFor(pathsToWaitFor: readonly IPathData[], filesToDiff: readonly IPathData[] | undefined): Promise<URI[]> {
+		if (filesToDiff?.length === 2) {
+			return pathsToDiffToResources(filesToDiff, this.fileService);
+		}
+
+		return coalesce(pathsToWaitFor.map(path => URI.revive(path.fileUri)));
+	}
+
+	private async trackClosedWaitFiles(waitMarkerFile: URI, resourcesToWaitFor: URI[] | Promise<URI[]>): Promise<void> {
 		this.pendingWaitMarkerFiles++;
 		try {
 
@@ -1088,7 +1118,7 @@ export class NativeWindow extends BaseWindow {
 		}
 	}
 
-	private async openResources(resources: Array<IResourceEditorInput | IUntitledTextResourceEditorInput>, diffMode: boolean, mergeMode: boolean): Promise<readonly IEditorPane[]> {
+	private async openResources(resources: Array<IResourceEditorInput | IUntitledTextResourceEditorInput | IResourceMultiDiffEditorInput>, diffMode: boolean, mergeMode: boolean): Promise<readonly IEditorPane[]> {
 		const editors: IUntypedEditorInput[] = [];
 
 		if (mergeMode && isResourceEditorInput(resources[0]) && isResourceEditorInput(resources[1]) && isResourceEditorInput(resources[2]) && isResourceEditorInput(resources[3])) {

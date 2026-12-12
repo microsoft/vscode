@@ -350,6 +350,7 @@ export class MultiDiffEditorInput extends EditorInput implements ILanguageSuppor
 				modified: r.modifiedUri ? new DiffItemSource(r.modifiedUri, modified?.object.textEditorModel) : undefined,
 				contextKeys: r.contextKeys,
 				key: r.key,
+				isRenamed: r.isRenamed,
 				get options() {
 					return {
 						...getReadonlyConfiguration(modified?.object.isReadonly() ?? true),

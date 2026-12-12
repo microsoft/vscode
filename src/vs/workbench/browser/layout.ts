@@ -45,6 +45,7 @@ import { URI } from '../../base/common/uri.js';
 import { IViewDescriptorService, IViewsRegistry, ViewContainerLocation, Extensions as ViewExtensions } from '../common/views.js';
 import { Registry } from '../../platform/registry/common/platform.js';
 import { DiffEditorInput } from '../common/editor/diffEditorInput.js';
+import { pathsToDirectoryDiffEditor } from '../common/editor/directoryDiff.js';
 import { mark } from '../../base/common/performance.js';
 import { IExtensionService } from '../services/extensions/common/extensions.js';
 import { ILogService } from '../../platform/log/common/log.js';
@@ -1020,6 +1021,12 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				}];
 			}
 
+			// Directory diff editor (single)
+			const directoryDiffEditor = await pathsToDirectoryDiffEditor(initialEditorsState.filesToDiff, fileService);
+			if (directoryDiffEditor) {
+				return [{ editor: directoryDiffEditor }];
+			}
+
 			// Diff editor (single)
 			const filesToDiff = coalesce(await pathsToEditors(initialEditorsState.filesToDiff, fileService, this.logService));
 			if (filesToDiff.length === 2) {
@@ -1030,6 +1037,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 						options: { pinned: true }
 					}
 				}];
+			}
+
+			// A folder cannot be compared with a file: open the file
+			if (filesToDiff.length === 1) {
+				return [{ editor: filesToDiff[0] }];
 			}
 
 			// Normal editor (multiple)

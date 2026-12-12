@@ -8,6 +8,7 @@ import { BugIndicatingError } from '../../../../base/common/errors.js';
 import { IValueWithChangeEvent } from '../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
+import type { IDocumentDiffItem } from '../../../../editor/browser/widget/multiDiffEditor/model.js';
 import { ContextKeyValue } from '../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 
@@ -50,6 +51,8 @@ export class MultiDiffEditorItem {
 		readonly contextKeys?: Record<string, ContextKeyValue>,
 		/** Identifies the diff while its URIs change, unlike {@link getKey}. */
 		readonly key?: string,
+		/** Whether the file was renamed, see {@link IDocumentDiffItem.isRenamed}. */
+		readonly isRenamed?: boolean,
 	) {
 		if (!originalUri && !modifiedUri) {
 			throw new BugIndicatingError('Invalid arguments');

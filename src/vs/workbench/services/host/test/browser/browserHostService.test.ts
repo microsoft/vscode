@@ -10,7 +10,9 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IResourceEditorInput, ITextEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
-import { EditorCloseContext, IEditorCloseEvent, IUntypedEditorInput } from '../../../../common/editor.js';
+import { EditorCloseContext, IEditorCloseEvent, IEditorIdentifier, IResourceMultiDiffEditorInput, isResourceMultiDiffEditorInput, IUntypedEditorInput } from '../../../../common/editor.js';
+import { toDirectoryDiffSource } from '../../../../common/editor/directoryDiff.js';
+import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { BrowserHostService } from '../../browser/browserHostService.js';
 import { TestEditorService, TestFileEditorInput, TestLayoutService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestFileService } from '../../../../test/common/workbenchTestServices.js';
@@ -69,6 +71,60 @@ suite('BrowserHostService', () => {
 			deleted: fileService.deleted.map(resource => resource.toString())
 		}, {
 			opened: [{ resource: URI.file('/workspace/README.md').toString(), selection: { startLineNumber: 3, startColumn: 5 } }],
+			deleted: [waitMarkerFileURI.toString()]
+		});
+	});
+
+	test('--diff --wait with 2 folders opens a directory diff and releases once it is closed', async () => {
+		const original = URI.file('/left');
+		const modified = URI.file('/right');
+
+		const fileService = new class extends WaitTestFileService {
+			override async stat(resource: URI) {
+				return { ...await super.stat(resource), isFile: false, isDirectory: true };
+			}
+		}();
+		const opened = new DeferredPromise<IResourceMultiDiffEditorInput>();
+		const editorService = disposables.add(new class extends WaitTestEditorService {
+			private shown: IEditorIdentifier | undefined;
+			override async openEditor(editor: EditorInput | IUntypedEditorInput): Promise<undefined> {
+				if (isResourceMultiDiffEditorInput(editor) && editor.multiDiffSource) {
+					this.shown = { editor: this._register(new TestFileEditorInput(editor.multiDiffSource, 'testEditorInput')), groupId: 0 };
+					opened.complete(editor);
+				}
+			}
+			override findEditors(): readonly IEditorIdentifier[] {
+				return this.shown ? [this.shown] : [];
+			}
+			override close(resource: URI): void {
+				this.shown = undefined;
+				super.close(resource);
+			}
+		}());
+		const instantiationService = workbenchInstantiationService({
+			fileService: () => fileService,
+			editorService: () => editorService
+		}, disposables);
+		instantiationService.stub(ILayoutService, new TestLayoutService());
+
+		const hostService = disposables.add(instantiationService.createInstance(BrowserHostService));
+		const waitMarkerFileURI = URI.file('/tmp/wait-marker');
+
+		await hostService.openWindow([{ folderUri: URI.file('/left/') }, { folderUri: URI.file('/right/') }], { diffMode: true, waitMarkerFileURI });
+
+		const { multiDiffSource } = await opened.p;
+		await timeout(0);
+		const deletedBeforeClose = fileService.deleted.length;
+		editorService.close(multiDiffSource!);
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			multiDiffSource: multiDiffSource?.toString(),
+			deletedBeforeClose,
+			deleted: fileService.deleted.map(resource => resource.toString())
+		}, {
+			multiDiffSource: toDirectoryDiffSource({ original, modified }).toString(),
+			deletedBeforeClose: 0,
 			deleted: [waitMarkerFileURI.toString()]
 		});
 	});

@@ -22,6 +22,7 @@ import { MockScopableContextKeyService } from '../../../../../platform/keybindin
 import { RegisteredEditorPriority } from '../../common/editorResolverService.js';
 import { WorkspaceTrustUriResponse } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { SideBySideEditorInput } from '../../../../common/editor/sideBySideEditorInput.js';
+import { toDirectoryDiffSource } from '../../../../common/editor/directoryDiff.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { ErrorPlaceholderEditor } from '../../../../browser/parts/editor/editorPlaceholder.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -1627,6 +1628,15 @@ suite('EditorService', () => {
 			assert.strictEqual(trustEditorUris.some(uri => uri.toString() === input.resource.toString()), true);
 			assert.strictEqual(trustEditorUris.some(uri => uri.toString() === otherInput.original.resource?.toString()), true);
 			assert.strictEqual(trustEditorUris.some(uri => uri.toString() === otherInput.modified.resource?.toString()), true);
+
+			// Directory diff: trust is about the directories
+			const directories = { original: URI.file('/left'), modified: URI.file('/right') };
+			accessor.workspaceTrustRequestService.requestOpenUrisHandler = async uris => {
+				trustEditorUris = uris;
+				return WorkspaceTrustUriResponse.Cancel;
+			};
+			await service.openEditors([{ multiDiffSource: toDirectoryDiffSource(directories) }], undefined, { validateTrust: true });
+			assert.deepStrictEqual(trustEditorUris.map(uri => uri.toString()), [directories.original.toString(), directories.modified.toString()]);
 		} finally {
 			accessor.workspaceTrustRequestService.requestOpenUrisHandler = oldHandler;
 		}

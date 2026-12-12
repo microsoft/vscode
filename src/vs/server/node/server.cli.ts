@@ -335,7 +335,8 @@ export async function main(desc: ProductDescription, args: string[]): Promise<vo
 
 		let waitMarkerFilePath: string | undefined = undefined;
 		if (parsedArgs['wait']) {
-			if (!fileURIs.length) {
+			const isFolderDiff = parsedArgs.diff && folderURIs.length === 2;
+			if (!fileURIs.length && !isFolderDiff) {
 				console.log('At least one file must be provided to wait for.');
 				return;
 			}
