@@ -146,7 +146,8 @@ export class McpServerManifestParser {
 				args.push(serverPackage.version ? `${serverPackage.identifier}@${serverPackage.version}` : serverPackage.identifier);
 				break;
 			case RegistryType.PYTHON:
-				if (serverPackage.registryBaseUrl) {
+				// https://pypi.org is the PyPI website, not a package index. uvx already uses PyPI's index by default.
+				if (serverPackage.registryBaseUrl && serverPackage.registryBaseUrl !== 'https://pypi.org') {
 					args.push('--index-url', serverPackage.registryBaseUrl);
 				}
 				args.push(serverPackage.version ? `${serverPackage.identifier}@${serverPackage.version}` : serverPackage.identifier);
