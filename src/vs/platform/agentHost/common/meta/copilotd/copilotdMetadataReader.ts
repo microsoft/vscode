@@ -125,8 +125,37 @@ export function readCopilotAutoTierSwitchFailure(source: IMetadataSource): Reado
 	return value && ['requestedAutoTier', 'effectiveAutoTier', 'reason', 'eventId'].every(key => typeof value[key] === 'string') ? value : undefined;
 }
 
-export function readCopilotContextUsage(source: IMetadataSource): IAgentContextUsage | undefined {
-	const value = payload(source, 'copilot.usageInfo');
+const copilotChatUsageInfoKey = 'copilot.chatUsageInfo';
+
+export function withCopilotChatUsageInfo(meta: Record<string, unknown> | undefined, chat: string, usageInfo: IAgentContextUsage | Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+	const previous = meta?.[copilotChatUsageInfoKey];
+	const entries = { ...(isObject(previous) ? previous as Record<string, unknown> : {}) };
+	if (usageInfo) {
+		entries[chat] = { ...usageInfo };
+	} else {
+		delete entries[chat];
+	}
+	if (Object.keys(entries).length > 0) {
+		return { ...meta, [copilotChatUsageInfoKey]: entries };
+	}
+	if (!meta || !hasKey(meta, { [copilotChatUsageInfoKey]: true })) {
+		return meta;
+	}
+	const rest: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(meta)) {
+		if (key !== copilotChatUsageInfoKey) {
+			rest[key] = value;
+		}
+	}
+	return Object.keys(rest).length > 0 ? rest : undefined;
+}
+
+export function readCopilotChatContextUsage(source: IMetadataSource, chat: string): IAgentContextUsage | undefined {
+	const map = object(source._meta?.[copilotChatUsageInfoKey]);
+	if (!map) {
+		return undefined;
+	}
+	const value = object(map[chat]);
 	if (!value) {
 		return undefined;
 	}
@@ -145,22 +174,6 @@ export function readCopilotContextUsage(source: IMetadataSource): IAgentContextU
 		}
 	}
 	return { currentTokens, tokenLimit, messagesLength, ...optional };
-}
-
-export function withCopilotUsageInfo(meta: Record<string, unknown> | undefined, usageInfo: IAgentContextUsage | Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-	if (usageInfo) {
-		return { ...meta, 'copilot.usageInfo': { ...usageInfo } };
-	}
-	if (!meta || !hasKey(meta, { 'copilot.usageInfo': true })) {
-		return meta;
-	}
-	const rest: Record<string, unknown> = {};
-	for (const [key, value] of Object.entries(meta)) {
-		if (key !== 'copilot.usageInfo') {
-			rest[key] = value;
-		}
-	}
-	return Object.keys(rest).length > 0 ? rest : undefined;
 }
 
 export interface IAgentToolOrigin {

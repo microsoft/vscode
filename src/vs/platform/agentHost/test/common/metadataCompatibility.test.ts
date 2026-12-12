@@ -111,10 +111,12 @@ suite('Metadata compatibility', () => {
 		{ name: 'malformed Copilot D', meta: { 'copilot.usageDetail': [] }, expected: {} },
 	]);
 	const context = { currentTokens: 0, tokenLimit: 100, messagesLength: 0 };
-	readerMatrix('context usage', meta => readAgentContextUsage({ _meta: meta }, undefined), undefined, [
-		{ name: 'Copilot D zero counts', meta: { 'copilot.usageInfo': context }, expected: context },
+	const chat = 'ahp-chat:/test';
+	readerMatrix('context usage', meta => readAgentContextUsage({ _meta: meta }, chat), undefined, [
+		{ name: 'Copilot D zero counts', meta: { 'copilot.chatUsageInfo': { [chat]: context } }, expected: context },
 		{ name: 'native usage tokens are not context occupancy', meta: { 'copilot.usageDetail': { inputTokens: 50 } }, expected: undefined },
-		{ name: 'invalid capacity', meta: { 'copilot.usageInfo': { ...context, tokenLimit: 0 } }, expected: undefined },
+		{ name: 'invalid capacity', meta: { 'copilot.chatUsageInfo': { [chat]: { ...context, tokenLimit: 0 } } }, expected: undefined },
+		{ name: 'peer isolation', meta: { 'copilot.chatUsageInfo': { 'ahp-chat:/peer': context } }, expected: undefined },
 	]);
 	readerMatrix('model pricing', meta => readAgentModelPricingMeta({ id: 'model', provider: 'copilot', name: 'Model', _meta: meta }), {}, [
 		{ name: 'VS Code preserves zero prices', meta: { inputCost: 0, category: 'lightweight' }, expected: { inputCost: 0, category: 'lightweight' } },
@@ -162,7 +164,7 @@ suite('Metadata compatibility', () => {
 
 	test('VS Code context attribution and tool rendering take precedence at either lifecycle stage', () => {
 		assert.deepStrictEqual({
-			context: readAgentContextUsage({ _meta: { 'copilot.usageInfo': context } }, { inputTokens: 10, outputTokens: 3, _meta: { contextAttribution: null } }),
+			context: readAgentContextUsage({ _meta: { 'copilot.chatUsageInfo': { [chat]: context } } }, chat),
 			toolOutput: [null, 'terminal'].flatMap(toolKind => [
 				readAgentToolOutputDelta({ _meta: { 'copilot.toolOutputDelta': 'output' } }, { _meta: { toolKind } }, {}),
 				readAgentToolOutputDelta({ _meta: { 'copilot.toolOutputDelta': 'output' } }, {}, { _meta: { toolKind } }),

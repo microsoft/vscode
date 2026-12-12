@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, withCopilotUsageInfo, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
+import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, withCopilotChatUsageInfo, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import type { ILocalTurnExecution } from '../../common/localModel.js';
 import type { ILocalModelDirectRequestWait } from './localModelBridge/localModelProvider.js';
 import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, NextActionPredictionOptions, NextActionPredictionSnapshot, MessageSource, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
@@ -16337,21 +16337,28 @@ export class CopilotAgentSession extends Disposable {
 			if (e.agentId) {
 				return;
 			}
-			const sessionUri = this.launchOwner.toString();
-			const state = this._stateManager.getSessionState(sessionUri);
-			const nextMeta = withCopilotUsageInfo(state?._meta, {
+			const chatUri = this._chatChannelUri.toString();
+			const usageInfo = {
 				currentTokens: e.data.currentTokens,
 				tokenLimit: e.data.tokenLimit,
 				messagesLength: e.data.messagesLength,
 				...(typeof e.data.conversationTokens === 'number' ? { conversationTokens: e.data.conversationTokens } : {}),
 				...(typeof e.data.systemTokens === 'number' ? { systemTokens: e.data.systemTokens } : {}),
 				...(typeof e.data.toolDefinitionsTokens === 'number' ? { toolDefinitionsTokens: e.data.toolDefinitionsTokens } : {}),
-			});
-			if (nextMeta !== state?._meta) {
-				this._emitLaunchAction({
-					type: ActionType.SessionMetaChanged,
-					_meta: nextMeta,
-				});
+			};
+			const currentOwner = this._owner.get();
+			// Per-chat usage follows the chat, not the launch session.
+			if (!isEqual(currentOwner, this.launchOwner)) {
+				const sourceState = this._stateManager.getSessionState(this.launchOwner.toString());
+				const sourceNextMeta = withCopilotChatUsageInfo(sourceState?._meta, chatUri, undefined);
+				if (sourceNextMeta !== sourceState?._meta) {
+					this._onDidSessionProgress.fire({ kind: 'action', resource: this.launchOwner, action: { type: ActionType.SessionMetaChanged, _meta: sourceNextMeta } });
+				}
+			}
+			const targetState = this._stateManager.getSessionState(currentOwner.toString());
+			const targetNextMeta = withCopilotChatUsageInfo(targetState?._meta, chatUri, usageInfo);
+			if (targetNextMeta !== targetState?._meta) {
+				this._onDidSessionProgress.fire({ kind: 'action', resource: currentOwner, action: { type: ActionType.SessionMetaChanged, _meta: targetNextMeta } });
 			}
 		}));
 
