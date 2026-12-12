@@ -27,6 +27,20 @@ suite('markdown.engine', () => {
 			const engine = createNewMarkdownEngine();
 			assert.strictEqual((await engine.render(input)).html, output);
 		});
+
+		test('Uses the preview anchors for heading links, including formatted and duplicate headings', async () => {
+			const text = '## **Build** `the editor`\n\n```md\n# Skip this\n```\n\nBuild the editor\n----------------\n\n# Café';
+			const doc = new InMemoryDocument(testFileName, text);
+			const engine = createNewMarkdownEngine();
+			const headings = await engine.getHeadingLinks(doc);
+			const preview = (await engine.render(doc)).html;
+			assert.deepStrictEqual(headings, [
+				{ text: 'Build the editor', fragment: 'build-the-editor', line: 0 },
+				{ text: 'Build the editor', fragment: 'build-the-editor-1', line: 6 },
+				{ text: 'Café', fragment: 'café', line: 9 },
+			]);
+			assert.deepStrictEqual(headings.map(heading => preview.includes(`id="${heading.fragment}"`)), [true, true, true]);
+		});
 	});
 
 	suite('image-caching', () => {
