@@ -400,7 +400,7 @@ class MarkerWidget extends Disposable {
 					const container = dom.$('.marker-code');
 					const code = this.disposables.add(new HighlightedLabel(container));
 					const link = marker.code.target.toString(true);
-					this.disposables.add(new Link(parent, { href: link, label: container, title: link }, undefined, this._hoverService, this._openerService));
+					this.disposables.add(new Link(parent, { href: link, label: container, title: link }, { role: 'link' }, this._hoverService, this._openerService));
 					const codeMatches = filterData && filterData.codeMatches || [];
 					code.set(marker.code.value, codeMatches);
 				}

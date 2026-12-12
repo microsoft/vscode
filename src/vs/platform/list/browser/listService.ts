@@ -135,6 +135,41 @@ const WorkbenchListTypeNavigationModeKey = 'listTypeNavigationMode';
  */
 const WorkbenchListAutomaticKeyboardNavigationLegacyKey = 'listAutomaticKeyboardNavigation';
 
+const selectionFollowingFocus = new WeakSet<ListWidget>();
+
+export function selectionFollowsFocus(widget: ListWidget): boolean {
+	return selectionFollowingFocus.has(widget);
+}
+
+function bindSelectionNavigation(widget: ListWidget, contextKeyService: IContextKeyService, enabled: boolean | undefined, disposables: DisposableStore | IDisposable[]): void {
+	WorkbenchListSelectionNavigation.bindTo(contextKeyService).set(Boolean(enabled));
+	if (!enabled) {
+		return;
+	}
+
+	// Tabbing between row actions moves focus without selecting or opening a row.
+	// Keep following focus on the next navigation command only if we did so before Tab.
+	const update = () => {
+		const selection = widget.getSelection();
+		const focus = widget.getFocus();
+		if (selection.length === 1 && focus.length === 1 && selection[0] === focus[0]) {
+			selectionFollowingFocus.add(widget);
+		} else {
+			selectionFollowingFocus.delete(widget);
+		}
+	};
+	// PagedList maps change events to model items, which may still be loading.
+	const list = widget instanceof PagedList ? widget.widget : widget;
+	list.onDidChangeSelection(update, undefined, disposables);
+	list.onDidChangeFocus(({ browserEvent }) => {
+		// In a shadow root DOMFocusController may see the action only on keydown.
+		const shadowKey = isKeyboardEvent(browserEvent) && isHTMLElement(browserEvent.target) && browserEvent.target.shadowRoot;
+		if (browserEvent?.type !== 'focusin' && !shadowKey) {
+			update();
+		}
+	}, undefined, disposables);
+}
+
 function createScopedContextKeyService(contextKeyService: IContextKeyService, widget: ListWidget, disposables: DisposableStore | IDisposable[]): IScopedContextKeyService {
 	const result = contextKeyService.createScoped(widget.getHTMLElement());
 	RawWorkbenchListFocusContextKey.bindTo(result);
@@ -307,8 +342,7 @@ export class WorkbenchList<T> extends List<T> {
 		this.listSupportsMultiSelect = WorkbenchListSupportsMultiSelectContextKey.bindTo(this.contextKeyService);
 		this.listSupportsMultiSelect.set(options.multipleSelectionSupport !== false);
 
-		const listSelectionNavigation = WorkbenchListSelectionNavigation.bindTo(this.contextKeyService);
-		listSelectionNavigation.set(Boolean(options.selectionNavigation));
+		bindSelectionNavigation(this, this.contextKeyService, options.selectionNavigation, this.disposables);
 
 		this.listHasSelectionOrFocus = WorkbenchListHasSelectionOrFocus.bindTo(this.contextKeyService);
 		this.listDoubleSelection = WorkbenchListDoubleSelection.bindTo(this.contextKeyService);
@@ -442,8 +476,7 @@ export class WorkbenchPagedList<T> extends PagedList<T> {
 		this.listSupportsMultiSelect = WorkbenchListSupportsMultiSelectContextKey.bindTo(this.contextKeyService);
 		this.listSupportsMultiSelect.set(options.multipleSelectionSupport !== false);
 
-		const listSelectionNavigation = WorkbenchListSelectionNavigation.bindTo(this.contextKeyService);
-		listSelectionNavigation.set(Boolean(options.selectionNavigation));
+		bindSelectionNavigation(this, this.contextKeyService, options.selectionNavigation, this.disposables);
 
 		this._useAltAsMultipleSelectionModifier = useAltAsMultipleSelectionModifier(configurationService);
 
@@ -566,8 +599,7 @@ export class WorkbenchTable<TRow> extends Table<TRow> {
 		this.listSupportsMultiSelect = WorkbenchListSupportsMultiSelectContextKey.bindTo(this.contextKeyService);
 		this.listSupportsMultiSelect.set(options.multipleSelectionSupport !== false);
 
-		const listSelectionNavigation = WorkbenchListSelectionNavigation.bindTo(this.contextKeyService);
-		listSelectionNavigation.set(Boolean(options.selectionNavigation));
+		bindSelectionNavigation(this, this.contextKeyService, options.selectionNavigation, this.disposables);
 
 		this.listHasSelectionOrFocus = WorkbenchListHasSelectionOrFocus.bindTo(this.contextKeyService);
 		this.listDoubleSelection = WorkbenchListDoubleSelection.bindTo(this.contextKeyService);
@@ -1230,8 +1262,7 @@ class WorkbenchTreeInternals<TInput, T, TFilterData> {
 		this.listSupportsMultiSelect = WorkbenchListSupportsMultiSelectContextKey.bindTo(this.contextKeyService);
 		this.listSupportsMultiSelect.set(options.multipleSelectionSupport !== false);
 
-		const listSelectionNavigation = WorkbenchListSelectionNavigation.bindTo(this.contextKeyService);
-		listSelectionNavigation.set(Boolean(options.selectionNavigation));
+		bindSelectionNavigation(tree, this.contextKeyService, options.selectionNavigation, this.disposables);
 
 		this.listSupportFindWidget = WorkbenchListSupportsFind.bindTo(this.contextKeyService);
 		this.listSupportFindWidget.set(options.findWidgetEnabled ?? true);

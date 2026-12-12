@@ -11,7 +11,7 @@ import { range } from '../../../../common/arrays.js';
 import { timeout } from '../../../../common/async.js';
 import { toDisposable } from '../../../../common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
-import { testWithNativeKeys } from '../../nativeKeyboard.js';
+import { nativeTabVisits, testWithNativeKeys } from '../../nativeKeyboard.js';
 
 suite('ListWidget', function () {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -432,10 +432,12 @@ suite('ListWidget', function () {
 		listWidget.layout(20);
 		listWidget.splice(0, 0, [0]);
 		listWidget.setFocus([0]);
+		const visitsButton = await nativeTabVisits(pressKey, $('button', { tabindex: 0 }));
+		const outside = element.appendChild($('input'));
 		listWidget.domFocus();
 		await pressKey('Tab');
 
-		assert.strictEqual(document.activeElement, element.querySelectorAll('button')[3]);
+		assert.strictEqual(document.activeElement, visitsButton ? element.querySelectorAll('button')[3] : outside);
 	});
 
 	test('styles a .hovered row like a pointer-hovered row', function () {

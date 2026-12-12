@@ -469,13 +469,13 @@ app.on('ready', async () => {
 	const focusTestViews = new Map();
 	// Dispatch through Chromium so default actions (in particular Tab traversal) have completed on return.
 	ipcMain.handle('vscode:test-press-key', async ({ sender }, shortcut) => {
-		const match = /^(Shift\+)?(Tab|Enter|ArrowDown|[a-z])$/.exec(shortcut);
+		const match = /^(Shift\+)?(Tab|Enter|ArrowDown|ArrowUp|End|[a-z])$/.exec(shortcut);
 		if (!match) {
 			throw new Error(`Unsupported test key: ${shortcut}`);
 		}
 		const [, shift, key] = match;
 		const letter = key.length === 1;
-		const keyCode = letter ? key.toUpperCase().charCodeAt(0) : key === 'Tab' ? 9 : key === 'Enter' ? 13 : 40;
+		const keyCode = letter ? key.toUpperCase().charCodeAt(0) : { Tab: 9, Enter: 13, End: 35, ArrowUp: 38, ArrowDown: 40 }[key];
 		const text = letter ? (shift ? key.toUpperCase() : key) : key === 'Enter' ? '\r' : '';
 		const params = { key: letter && shift ? key.toUpperCase() : key, code: letter ? 'Key' + key.toUpperCase() : key, windowsVirtualKeyCode: keyCode, modifiers: shift ? 8 : 0 };
 		const attach = !sender.debugger.isAttached();

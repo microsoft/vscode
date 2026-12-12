@@ -4,13 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $ } from '../../../../base/browser/dom.js';
+import { spy } from 'sinon';
+import { $, addDisposableListener } from '../../../../base/browser/dom.js';
 import { IListAccessibilityProvider } from '../../../../base/browser/ui/list/listWidget.js';
 import { IIdentityProvider, IListRenderer, IListVirtualDelegate, NotSelectableGroupId } from '../../../../base/browser/ui/list/list.js';
 import { ITreeRenderer } from '../../../../base/browser/ui/tree/tree.js';
+import { toDisposable } from '../../../../base/common/lifecycle.js';
+import { IterativePagedModel } from '../../../../base/common/paging.js';
+import { testWithNativeKeys } from '../../../../base/test/browser/nativeKeyboard.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
-import { IListService, WorkbenchList, WorkbenchObjectTree } from '../../../../platform/list/browser/listService.js';
+import { IListService, WorkbenchList, WorkbenchObjectTree, WorkbenchPagedList } from '../../../../platform/list/browser/listService.js';
 import { TestListService, workbenchInstantiationService } from '../workbenchTestServices.js';
 import '../../../browser/actions/listCommands.js';
 
@@ -36,6 +40,33 @@ suite('List commands', () => {
 		const runCommand = (commandId: string) => instantiationService.invokeFunction(CommandsRegistry.getCommand(commandId)!.handler);
 		return { instantiationService, listService, runCommand };
 	}
+
+	testWithNativeKeys('Down can focus the next page placeholder without reading an unresolved item', async pressKey => {
+		const { instantiationService, listService, runCommand } = createServices();
+		const panel = document.body.appendChild($('div'));
+		store.add(toDisposable(() => panel.remove()));
+		const pagedRenderer = { ...renderer, renderPlaceholder: () => { } };
+		const list = listService.lastFocusedList = store.add(instantiationService.createInstance(WorkbenchPagedList<number>, 'test', panel, delegate, [pagedRenderer], { selectionNavigation: true }));
+		list.layout(80, 300);
+		const model = new IterativePagedModel({ firstPage: { items: [0], hasMore: true }, getNextPage: () => new Promise<never>(() => { }) });
+		const get = spy(model, 'get');
+		list.model = model;
+		store.add(addDisposableListener(panel, 'keydown', event => {
+			if (event.key === 'ArrowDown') {
+				runCommand('list.focusDown');
+			}
+		}));
+
+		for (const selection of [[], [0]]) {
+			list.setFocus([0]);
+			list.setSelection(selection);
+			list.domFocus();
+			await pressKey('ArrowDown');
+			assert.deepStrictEqual(list.getFocus(), [1]);
+			assert.deepStrictEqual(list.getSelection(), selection);
+		}
+		assert.strictEqual(get.calledWith(1), false);
+	});
 
 	test('Shift+Arrow starts a new tree selection when the focus moved away from the selection', () => {
 		const { instantiationService, listService, runCommand } = createServices();

@@ -115,6 +115,19 @@ suite('MarkersView', () => {
 
 	for (const viewMode of [MarkersViewMode.Tree, MarkersViewMode.Table]) {
 		suite(viewMode, () => {
+			test('renders a diagnostic target as a native link', async () => {
+				const { view, markerService } = createView(viewMode);
+				const code = { value: 'IDE0270', target: URI.parse('https://example.com/IDE0270') };
+				const changed = Event.toPromise(view['markersModel'].onDidChange);
+				markerService.changeOne('test', resources[0], [{ ...marker('first'), code }]);
+				await changed;
+
+				const link = view.element.querySelector('a.monaco-link[href]:not([role])');
+				assert.ok(link);
+				assert.strictEqual(link.getAttribute('href'), code.target.toString(true));
+				assert.strictEqual(link.textContent, code.value);
+			});
+
 			for (const populateCache of [false, true]) {
 				test(`releases view models on hide with ${populateCache ? 'populated' : 'invalidated'} resource cache`, async () => {
 					const { view, markerService } = createView(viewMode);

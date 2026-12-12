@@ -8,7 +8,7 @@ import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions
 import assert from 'assert';
 import sinon from 'sinon';
 import { $, addDisposableListener, append, isHTMLElement, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
-import { testWithNativeKeys } from '../../../../../base/test/browser/nativeKeyboard.js';
+import { nativeTabVisits, testWithNativeKeys } from '../../../../../base/test/browser/nativeKeyboard.js';
 import { DeferredPromise, retry, timeout } from '../../../../../base/common/async.js';
 import { IDelayedHoverOptions, isManagedHoverTooltipMarkdownString } from '../../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
@@ -9294,6 +9294,7 @@ suite('Sessions - SessionsList', () => {
 
 		for (const { separateNavigation, indentItems } of [false, true].flatMap(separateNavigation => [false, true].map(indentItems => ({ separateNavigation, indentItems })))) {
 			testWithNativeKeys(`Inbox priorities notification reflows and preserves keyboard actions (separate navigation: ${separateNavigation}, indent items: ${indentItems})`, async pressKey => {
+				const visitsAction = await nativeTabVisits(pressKey, $('a', { role: 'button', tabindex: 0 }, 'Action'));
 				const hasPriorities = observableValue<boolean | undefined>('hasPriorities', false);
 				const dismissed = observableValue('dismissed', false);
 				const session = createTestSession('ready').session;
@@ -9370,7 +9371,11 @@ suite('Sessions - SessionsList', () => {
 				const selectionAfterRowActivation = list.getSelectedItems();
 				tree.focus();
 				await pressKey('Tab');
-				const tabFocusedAction = mainWindow.document.activeElement === primaryContainer.querySelector('.message-action-button');
+				action = primaryContainer.querySelector<HTMLElement>('.message-action-button')!;
+				assert.strictEqual(mainWindow.document.activeElement, visitsAction ? action : primaryContainer.querySelector('.dismiss-action'));
+				if (!visitsAction) {
+					action.focus();
+				}
 				list.update();
 				action = primaryContainer.querySelector<HTMLElement>('.message-action-button')!;
 				const focusSurvivedRefresh = mainWindow.document.activeElement === action;
@@ -9401,7 +9406,6 @@ suite('Sessions - SessionsList', () => {
 					narrowRestored: layouts[2].height === layouts[0].height,
 					accessibility,
 					selectionAfterRowActivation,
-					tabFocusedAction,
 					focusSurvivedRefresh,
 					dismissFocusSurvivedRefresh,
 					commands: harness.commandService.calls.map(call => call.commandId),
@@ -9419,7 +9423,6 @@ suite('Sessions - SessionsList', () => {
 						dismiss: 'Hide Inbox Priorities Hint',
 					},
 					selectionAfterRowActivation: [{ session: session.resource }],
-					tabFocusedAction: true,
 					focusSurvivedRefresh: true,
 					dismissFocusSurvivedRefresh: true,
 					commands: [EDIT_INBOX_PRIORITIES_COMMAND_ID, EDIT_INBOX_PRIORITIES_COMMAND_ID, EDIT_INBOX_PRIORITIES_COMMAND_ID, EDIT_INBOX_PRIORITIES_COMMAND_ID, HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID],
@@ -15897,6 +15900,7 @@ suite('Sessions - SessionsList', () => {
 				const button = toolbar?.querySelector<HTMLElement>('[tabindex="0"]');
 				assert.ok(tree && row && toolbar && button);
 
+				const visitsButton = await nativeTabVisits(pressKey, $('a', { role: 'button', tabindex: 0 }, 'Action'));
 				const before = mainWindow.document.createElement('input');
 				container.prepend(before);
 				const outside = mainWindow.document.createElement('input');
@@ -15906,6 +15910,11 @@ suite('Sessions - SessionsList', () => {
 				list.focus();
 				const focusedDisplay = mainWindow.getComputedStyle(toolbar).display;
 				await pressKey('Tab');
+				assert.strictEqual(mainWindow.document.activeElement, visitsButton ? button : outside);
+				if (!visitsButton) {
+					list.focus();
+					button.focus();
+				}
 				const toolbarFocused = mainWindow.document.activeElement === button;
 				const toolbarFocusedDisplay = mainWindow.getComputedStyle(toolbar).display;
 				await pressKey('Tab');

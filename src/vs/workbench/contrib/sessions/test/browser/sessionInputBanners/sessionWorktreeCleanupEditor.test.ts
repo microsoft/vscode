@@ -18,7 +18,7 @@ import { getErrorMessage } from '../../../../../../base/common/errors.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { testWithNativeKeys } from '../../../../../../base/test/browser/nativeKeyboard.js';
+import { nativeTabVisits, testWithNativeKeys } from '../../../../../../base/test/browser/nativeKeyboard.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -1997,13 +1997,19 @@ suite('SessionWorktreeCleanupEditor', () => {
 		const queued = { busy: row.getAttribute('aria-busy'), checkbox: row.querySelector('[role="checkbox"]'), spinning: !!row.querySelector('.codicon-loading.codicon-modifier-spin') };
 		await scheduling.complete();
 		await timeout(100);
+		const visitsLink = await nativeTabVisits(pressKey, dom.$('a', { role: 'link', tabindex: 0 }, 'Session'));
+		const outside = dom.$('input');
+		progressListNode.after(outside);
 		focusElement(progressListNode);
 		progressListNode.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: ' ', keyCode: 32, bubbles: true }));
 		const retainedFocus = dom.getActiveElement() === progressListNode;
 		await pressKey('Tab');
 		const link = row.querySelector<HTMLElement>('a')!;
-		const tabFocus = dom.getActiveElement() === link;
-		link.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
+		assert.strictEqual(dom.getActiveElement(), visitsLink ? link : outside);
+		if (!visitsLink) {
+			link.focus();
+		}
+		await pressKey('Enter');
 		await timeout(0);
 		assert.deepStrictEqual({
 			queued,
@@ -2011,7 +2017,6 @@ suite('SessionWorktreeCleanupEditor', () => {
 			spinning: !!row.querySelector('.codicon-loading.codicon-modifier-spin'),
 			checkbox: row.querySelector('[role="checkbox"]'),
 			retainedFocus,
-			tabFocus,
 			removedLabel: row.parentElement?.getAttribute('aria-label')?.includes('Worktree removed'),
 			opened,
 		}, {
@@ -2020,7 +2025,6 @@ suite('SessionWorktreeCleanupEditor', () => {
 			spinning: false,
 			checkbox: null,
 			retainedFocus: true,
-			tabFocus: true,
 			removedLabel: true,
 			opened: ['test:/first'],
 		});
