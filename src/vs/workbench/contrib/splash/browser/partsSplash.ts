@@ -77,6 +77,10 @@ export class PartsSplash {
 		const modernUIShellBackground = theme.getColor(themes.MODERN_UI_SHELL_BACKGROUND);
 		const modernUIInactiveShellBackground = theme.getColor(themes.MODERN_UI_INACTIVE_SHELL_BACKGROUND);
 
+		// The splash draws the layout of the editor window, so the Agents
+		// window keeps the layout info that the editor window stored
+		const preserveLayoutInfo = this._environmentService.isSessionsWindow;
+
 		this._partSplashService.saveWindowSplash({
 			zoomLevel: this._configService.getValue<undefined>('window.zoomLevel'),
 			baseTheme: getThemeTypeSelector(theme.type),
@@ -110,7 +114,7 @@ export class PartsSplash {
 				statusBarNoFolderBackground: theme.getColor(themes.STATUS_BAR_NO_FOLDER_BACKGROUND)?.toString(),
 				windowBorder: theme.getColor(themes.WINDOW_ACTIVE_BORDER)?.toString() ?? theme.getColor(themes.WINDOW_INACTIVE_BORDER)?.toString()
 			},
-			layoutInfo: !this._shouldSaveLayoutInfo() ? undefined : {
+			layoutInfo: (preserveLayoutInfo || !this._shouldSaveLayoutInfo()) ? undefined : {
 				sideBarSide: this._layoutService.getSideBarPosition() === Position.RIGHT ? 'right' : 'left',
 				editorPartMinWidth: DEFAULT_EDITOR_MIN_DIMENSIONS.width,
 				titleBarHeight: this._layoutService.isVisible(Parts.TITLEBAR_PART, mainWindow) ? dom.getTotalHeight(assertReturnsDefined(this._layoutService.getContainer(mainWindow, Parts.TITLEBAR_PART))) : 0,
@@ -130,7 +134,8 @@ export class PartsSplash {
 					panel: this._getPartBounds(Parts.PANEL_PART),
 					editor: this._getPartBounds(Parts.EDITOR_PART)
 				} : undefined
-			}
+			},
+			preserveLayoutInfo
 		});
 	}
 
