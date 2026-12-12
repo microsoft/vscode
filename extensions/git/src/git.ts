@@ -3497,6 +3497,11 @@ export class Repository {
 		}
 	}
 
+	async resolveCommit(ref: string): Promise<string> {
+		const result = await this.exec(['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
+		return result.stdout.trim();
+	}
+
 	async getCommit(ref: string): Promise<Commit> {
 		const result = await this.exec(['-c', 'i18n.logOutputEncoding=UTF-8', 'show', '-s', '--decorate=full', '--shortstat', `--format=${COMMIT_FORMAT}`, '-z', ref, '--']);
 		const commits = parseGitCommits(result.stdout);
