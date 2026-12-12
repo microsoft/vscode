@@ -1688,8 +1688,8 @@ importers:
         specifier: ~5.3.2
         version: 5.3.2
       '@azure/msal-node-runtime':
-        specifier: ^0.20.0
-        version: 0.20.1
+        specifier: ^0.20.6
+        version: 0.20.6
       '@vscode/extension-telemetry':
         specifier: ^0.9.8
         version: 0.9.8(tslib@2.8.1)
@@ -2493,8 +2493,8 @@ packages:
     resolution: {integrity: sha512-cVfVJ55aACkzFe3+ol72W8iEtGVODcSIeBEQM9qFSz0bqbN6B/JyNcbNgFXmuVg8dZCCN3ARkvTyikESMetA+A==}
     engines: {node: '>=20'}
 
-  '@azure/msal-node-runtime@0.20.1':
-    resolution: {integrity: sha512-WVbMedbJHjt9M+qeZMH/6U1UmjXsKaMB6fN8OZUtGY7UVNYofrowZNx4nVvWN/ajPKBQCEW4Rr/MwcRuA8HGcQ==}
+  '@azure/msal-node-runtime@0.20.6':
+    resolution: {integrity: sha512-89Al7l5c8sOEA954d35WZOg1sCa2WKfgf7KyTbN9vIkKsoZrXdJ5+CPjy8+tQqWcsJTAMbQD4OWr7V09/xN8KA==}
 
   '@azure/msal-node@3.8.10':
     resolution: {integrity: sha512-0Hz7Kx4hs70KZWep/Rd7aw/qOLUF92wUOhn7ZsOuB5xNR/06NL1E2RAI9+UKH1FtvN8nD6mFjH7UKSjv6vOWvQ==}
@@ -12379,10 +12379,10 @@ snapshots:
   '@azure/msal-node-extensions@5.3.2':
     dependencies:
       '@azure/msal-common': 16.11.1
-      '@azure/msal-node-runtime': 0.20.1
+      '@azure/msal-node-runtime': 0.20.6
       keytar: file:extensions/microsoft-authentication/packageMocks/keytar
 
-  '@azure/msal-node-runtime@0.20.1': {}
+  '@azure/msal-node-runtime@0.20.6': {}
 
   '@azure/msal-node@3.8.10':
     dependencies:

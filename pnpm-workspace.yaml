@@ -119,7 +119,7 @@ ignoredOptionalDependencies:
   - '@parcel/watcher-*'
 allowBuilds:
   '@azure/msal-node-extensions@5.3.2': true
-  '@azure/msal-node-runtime@0.20.1': true
+  '@azure/msal-node-runtime@0.20.6': true
   '@parcel/watcher@2.5.6': true
   '@playwright/browser-chromium@1.61.1': true
   '@vscode/deviceid@0.1.5': true
