@@ -29,6 +29,12 @@ body[data-vscode-theme-kind="vscode-high-contrast-light"] {
 	color-scheme: light;
 }
 
+/* Dark high contrast has no secondary button background, so rich links would fall back to a light one under light text. */
+body[data-vscode-theme-kind="vscode-high-contrast"] .md-rich-link,
+body[data-vscode-theme-kind="vscode-high-contrast"] .md-rich-link:hover {
+	background: transparent;
+}
+
 #editor {
 	height: 100%;
 	width: 100%;
