@@ -19,6 +19,8 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { IMarkerService } from '../../../../../platform/markers/common/markers.js';
 import { MarkerService } from '../../../../../platform/markers/common/markerService.js';
 import { ISecretStorageService } from '../../../../../platform/secrets/common/secrets.js';
+import { StorageScope } from '../../../../../platform/storage/common/storage.js';
+import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
 import { IConfigurationResolverService } from '../../../../services/configurationResolver/common/configurationResolver.js';
 import { IAgentHostCustomizationService } from '../../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { IChatWidgetService } from '../../../chat/browser/chat.js';
@@ -27,7 +29,7 @@ import { McpLanguageFeatures } from '../../browser/mcpLanguageFeatures.js';
 import { ExternalDiscoverySource } from '../../common/mcpConfiguration.js';
 import { IMcpCopilotGlobalConfigurationService } from '../../common/mcpCopilotGlobalConfigurationService.js';
 import { IMcpRegistry } from '../../common/mcpRegistryTypes.js';
-import { IMcpServer, IMcpService, IMcpWorkbenchService, McpCollectionDefinition, McpConnectionState } from '../../common/mcpTypes.js';
+import { IMcpConfigPath, IMcpServer, IMcpService, IMcpWorkbenchService, McpCollectionDefinition, McpConnectionState } from '../../common/mcpTypes.js';
 
 type AgentHostMcpServer = ReturnType<IAgentHostCustomizationService['getMcpServers']>[number];
 
@@ -39,6 +41,9 @@ suite('MCP Language Features', () => {
 		collections?: readonly McpCollectionDefinition[];
 		servers?: readonly IMcpServer[];
 		copilotGlobalResource?: URI;
+		uri?: URI;
+		mcpConfigPath?: IMcpConfigPath;
+		serversKey?: string;
 		agentHostSession?: URI;
 		agentHostServers?: readonly AgentHostMcpServer[];
 	}) {
@@ -48,7 +53,7 @@ suite('MCP Language Features', () => {
 		instantiationService.stub(ILanguageFeaturesService, languageFeaturesService);
 		instantiationService.stub(IMarkerService, markerService);
 		instantiationService.stub(IMcpRegistry, { collections: constObservable(options.collections ?? []), onDidChangeInputs: Event.None });
-		instantiationService.stub(IMcpWorkbenchService, {});
+		instantiationService.stub(IMcpWorkbenchService, { getMcpConfigPath: async () => options.mcpConfigPath } as unknown as IMcpWorkbenchService);
 		instantiationService.stub(IMcpService, { servers: constObservable(options.servers ?? []) });
 		instantiationService.stub(IChatWidgetService, {
 			lastFocusedWidget: options.agentHostSession ? {
@@ -66,11 +71,11 @@ suite('MCP Language Features', () => {
 		store.add(instantiationService.createInstance(McpLanguageFeatures));
 
 		const model = store.add(createTextModel(JSON.stringify({
-			mcpServers: {
+			[options.serversKey ?? 'mcpServers']: {
 				local: { command: 'node', env: { TOKEN: '${MY_TOKEN}' } },
 				remote: { url: 'https://example.com/mcp', oauthClientId: 'client' },
 			},
-		}, undefined, '\t'), null, undefined, configUri));
+		}, undefined, '\t'), null, undefined, options.uri ?? configUri));
 
 		return {
 			markerService,
@@ -129,6 +134,16 @@ suite('MCP Language Features', () => {
 			],
 			onlyFromOtherSource: [],
 		});
+	});
+
+	test('does not report VS Code variables in the Copilot CLI .mcp.json, but does in native VS Code configs', async () => {
+		const repoConfig = setup({ uri: URI.file('/repo/.mcp.json') });
+		const nativeConfig = setup({ uri: URI.file('/repo/.vscode/mcp.json'), mcpConfigPath: { id: 'ws', key: 'workspaceFolderValue', label: 'ws', scope: StorageScope.WORKSPACE, target: ConfigurationTarget.WORKSPACE_FOLDER, order: 0, uri: URI.file('/repo/.vscode/mcp.json') }, serversKey: 'servers' });
+		await Promise.all([repoConfig.provide(), nativeConfig.provide()]);
+		assert.deepStrictEqual({
+			repoMcpJson: repoConfig.markerService.read({ resource: URI.file('/repo/.mcp.json') }).length,
+			native: nativeConfig.markerService.read({ resource: URI.file('/repo/.vscode/mcp.json') }).length,
+		}, { repoMcpJson: 0, native: 1 });
 	});
 
 	test('ignores other files with the same name', async () => {
