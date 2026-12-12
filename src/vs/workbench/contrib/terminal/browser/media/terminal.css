@@ -501,9 +501,20 @@
 	display: block;
 }
 
+.monaco-action-bar .action-item.single-terminal-tab-container {
+	min-width: 0;
+}
+
 .monaco-action-bar .action-item .single-terminal-tab {
-	display: flex !important;
-	align-items: center;
+	display: block;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.monaco-action-bar .action-item .single-terminal-tab .codicon {
+	display: inline-flex;
+	vertical-align: middle;
 }
 
 .monaco-action-bar .action-item .single-terminal-tab .codicon:first-child {

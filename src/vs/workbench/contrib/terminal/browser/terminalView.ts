@@ -402,7 +402,7 @@ function getTerminalSelectOpenItems(terminalService: ITerminalService, terminalG
 	return items;
 }
 
-class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
+export class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 	private _color: string | undefined;
 	private _altCommand: string | undefined;
 	private _class: string | undefined;
@@ -471,6 +471,7 @@ class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 		}
 
 		if (this._elementDisposables.length === 0 && this.element && this.label) {
+			this.element.classList.add('single-terminal-tab-container');
 			// Right click opens context menu
 			this._elementDisposables.push(dom.addDisposableListener(this.element, dom.EventType.CONTEXT_MENU, e => {
 				if (e.button === 2) {
