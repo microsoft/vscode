@@ -2,6 +2,13 @@
 title: "Content"
 kind: "foundation"
 isDraft: true
+references:
+  - title: "Fluent 2 content design"
+    url: "https://fluent2.microsoft.design/content-design"
+    description: "Prioritizing information around the audience's goals and state of mind."
+  - title: "Atlassian voice and tone"
+    url: "https://atlassian.design/foundations/content/voice-tone"
+    description: "Keeping a consistent voice while adjusting tone to the situation."
 ---
 
 # Content
@@ -34,6 +41,52 @@ Test long translations, narrow panes, and zoom. Let labels wrap or truncate only
 
 Keep the information needed to understand an action visible. A tooltip may add context, but should not be the only way to discover a required label or explanation.
 
+## Choose what story to tell
+
+Use this guidance for recaps, milestones, and share cards. Choose the visual treatment with [Brand expression](brand-expression.design.md).
+
+- **Lead with one point.** State in one sentence what someone should learn or remember. Cut details that don't support it.
+- **Curate for the customer.** Show what matters to the person using VS Code, not every metric the product can count.
+- **Reflect the whole product.** Include experiences that don't depend on a single feature, so people who don't use it still see a meaningful story.
+- **Celebrate without judging.** Describe what someone did, not how they rank or what they should have done.
+
+### Show only what is true
+
+Verify the source for every number and claim. Don't present placeholder, sample, or inferred values as measurements.
+
+Label estimates and incomplete values, or leave them out.
+
+**Product promises to reinforce through expressive moments:** [TBD]
+
+### Handle personal data with care
+
+- **Explain the source.** Identify the source before or alongside the first personal insight, for example "Based on activity stored on this device".
+- **Keep private details private.** Leave project names, file paths, repository names, and other identifying details off anything shareable by default.
+- **Preview before sharing.** Let people see and edit exactly what they'll share; never share or post automatically.
+- **Respect existing settings.** Honor telemetry, AI, and workspace trust settings; don't imply data collection that isn't happening.
+
+**Permitted data sources, personal insights, and shareable fields:** [TBD]
+
+**Data-source disclosure wording and placement:** [TBD]
+
+### Find the voice
+
+Use a plain, helpful, direct voice as a starting point. Adjust the tone to the situation.
+
+| Situation | Tone | Illustrative copy |
+| --- | --- | --- |
+| Inviting someone to explore | Welcoming. Say what they'll get out of it. | "See how you used VS Code." |
+| Celebrating a milestone | Warm. Recognize what someone did without grading it. | "You published your first extension." |
+| Explaining a problem | Calm. Say what happened and what to do next. | "Couldn't load your activity. Try opening the recap again." |
+
+Keep data disclosures and product promises precise, even when the surrounding copy is playful. Don't rely on jokes, slang, or cultural references for the message to make sense.
+
+Use these examples to choose a tone, not as approved copy.
+
+**VS Code voice traits and the range of expressive tone:** [TBD]
+
+**Localized tone and culturally appropriate examples:** [TBD]
+
 ## Build and review
 
 - The next action and its result are clear without unexplained jargon.
@@ -41,5 +94,6 @@ Keep the information needed to understand an action visible. A tooltip may add c
 - Every user-visible string is localizable and remains meaningful when translated.
 - Labels remain understandable in constrained layouts and assistive technology.
 - Errors and unavailable states provide a truthful reason and useful next step.
+- Personalized content is accurate, explains its data source, and shares nothing without preview.
 
 Review the complete interaction and its accessible names, not only the isolated string.

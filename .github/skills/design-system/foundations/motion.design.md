@@ -9,6 +9,9 @@ references:
   - title: "Fluent 2 motion"
     url: "https://fluent2.microsoft.design/motion"
     description: "Functional movement, physical continuity, and transitions in productivity interfaces."
+  - title: "Atlassian motion"
+    url: "https://atlassian.design/foundations/motion"
+    description: "How motion carries brand while respecting the task, the surrounding interface, and how often people see it."
   - title: "Atlassian: applying motion"
     url: "https://atlassian.design/foundations/motion/applying-motion"
     description: "Context-specific timing and asymmetric entrances and exits, moving from fundamentals to decisions."
@@ -280,13 +283,15 @@ Keep the listening boundary around the input surface rather than moving its cont
 
 ### Expression and delight
 
-Reserve expressive motion for an occasional welcome, a primary working moment, or a deliberate milestone. Use one focal point and a bounded footprint; everyday interaction remains restrained.
+Check [Brand expression](brand-expression.design.md#match-intensity-to-the-context) before adding expressive motion. Use one focal point and keep motion within the surface it supports.
 
-Reuse complete choreography with its existing drawing, timing, and scope. Expression is not an interchangeable loading speed or a source for ordinary transition durations.
+Reuse complete choreography with its existing drawing, timing, and scope. Don't copy its timing into ordinary transitions or loading indicators.
 
-Apply the [design principles](principles.design.md#7-delight-earns-its-keep), including immediate task access and one leading cue. Brand and personality do not create an exception to accessibility.
+Carry one motif through the change. For example, resolve a pixel pattern into an image without adding a separate reveal effect.
 
-Existing examples retain scoped product choreography, not a claim of system-wide consistency. Their visual languages need refinement before broader reuse.
+Check the movement in the full workflow and on repeat visits. If it competes with reading, the next action, or nearby motion, simplify it or use stillness.
+
+Keep the task immediately accessible and follow the [accessibility rules](#accessibility).
 
 #### Established expressive examples
 
