@@ -241,6 +241,17 @@
 	text-align: center;
 }
 
+/* Center rows within the visible width rather than the horizontally scrollable content width (#225594) */
+.debug-pane .debug-call-stack .monaco-list {
+	container-type: inline-size;
+}
+
+.debug-pane .debug-call-stack .stack-frame.label,
+.debug-pane .debug-call-stack .load-all,
+.debug-pane .debug-call-stack .show-more {
+	max-width: 100cqw;
+}
+
 .debug-pane .debug-call-stack .show-more {
 	opacity: 0.5;
 	text-align: center;
