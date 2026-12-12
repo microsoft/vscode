@@ -10,7 +10,7 @@ import { MenuBar } from '../../../../browser/ui/menu/menubar.js';
 import { ensureCodeWindow, mainWindow } from '../../../../browser/window.js';
 import { toAction } from '../../../../common/actions.js';
 import { toDisposable } from '../../../../common/lifecycle.js';
-import { isMacintosh } from '../../../../common/platform.js';
+import { isLinux, isMacintosh, isNative } from '../../../../common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 function getButtonElementByAriaLabel(menubarElement: HTMLElement, ariaLabel: string): HTMLElement | null {
@@ -99,7 +99,7 @@ suite('Menubar', () => {
 		});
 	});
 
-	(isMacintosh ? test.skip : test)('Alt only focuses the menu bar in its own window (#342368)', async () => {
+	(isMacintosh ? test.skip : test)('Alt focuses only its own menu bar and leaves Linux desktop keydown uncancelled (#342368, #311819)', async () => {
 		const host = mainWindow.document.body.appendChild($('.menubar'));
 		store.add(toDisposable(() => host.remove()));
 		store.add(toDisposable(() => ModifierKeyEmitter.disposeInstance()));
@@ -117,14 +117,15 @@ suite('Menubar', () => {
 		const pressAlt = (target: Window) => {
 			const init = { key: 'Alt', code: 'AltLeft', keyCode: 18, cancelable: true };
 			const down = new KeyboardEvent('keydown', { ...init, altKey: true });
+			const up = new KeyboardEvent('keyup', init);
 			target.dispatchEvent(down);
-			target.dispatchEvent(new KeyboardEvent('keyup', init));
-			return { prevented: down.defaultPrevented, focused: host.contains(mainWindow.document.activeElement) };
+			target.dispatchEvent(up);
+			return { downPrevented: down.defaultPrevented, upPrevented: up.defaultPrevented, focused: host.contains(mainWindow.document.activeElement) };
 		};
 
 		assert.deepStrictEqual([pressAlt(otherWindow), pressAlt(mainWindow)], [
-			{ prevented: false, focused: false },
-			{ prevented: true, focused: true },
+			{ downPrevented: false, upPrevented: false, focused: false },
+			{ downPrevented: !(isLinux && isNative), upPrevented: true, focused: true },
 		]);
 	});
 

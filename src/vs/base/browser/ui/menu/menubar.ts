@@ -18,7 +18,7 @@ import { Emitter, Event } from '../../../common/event.js';
 import { KeyCode, KeyMod, ScanCode, ScanCodeUtils } from '../../../common/keyCodes.js';
 import { ResolvedKeybinding } from '../../../common/keybindings.js';
 import { Disposable, DisposableStore, dispose, IDisposable } from '../../../common/lifecycle.js';
-import { isMacintosh } from '../../../common/platform.js';
+import { isLinux, isMacintosh, isNative } from '../../../common/platform.js';
 import * as strings from '../../../common/strings.js';
 import './menubar.css';
 import * as nls from '../../../../nls.js';
@@ -944,16 +944,17 @@ export class MenuBar extends Disposable {
 	}
 
 	private onModifierKeyToggled(modifierKeyStatus: DOM.IModifierKeyStatus): void {
-		if (this.options.visibility === 'hidden' || (modifierKeyStatus.event && modifierKeyStatus.event.currentTarget !== DOM.getWindow(this.container))) {
+		const event = modifierKeyStatus.event;
+		if (this.options.visibility === 'hidden' || (event && event.currentTarget !== DOM.getWindow(this.container))) {
 			return;
 		}
 
 		const allModifiersReleased = !modifierKeyStatus.altKey && !modifierKeyStatus.ctrlKey && !modifierKeyStatus.shiftKey && !modifierKeyStatus.metaKey;
 
-		// Prevent alt-key default if the menu is not hidden and we use alt to focus
-		if (modifierKeyStatus.event && this.shouldAltKeyFocus) {
-			if (ScanCodeUtils.toEnum(modifierKeyStatus.event.code) === ScanCode.AltLeft) {
-				modifierKeyStatus.event.preventDefault();
+		if (event && this.shouldAltKeyFocus && ScanCodeUtils.toEnum(event.code) === ScanCode.AltLeft) {
+			// Cancelling Alt keydown can make Chromium discard the first Wayland IME character after Alt+Tab (#311819).
+			if (!(isLinux && isNative) || event.type === DOM.EventType.KEY_UP) {
+				event.preventDefault();
 			}
 		}
 
