@@ -68,6 +68,14 @@ suite('Tests for Increment/Decrement Emmet Commands', () => {
 		});
 	});
 
+	test('decrementing a leading-dot fraction to zero keeps the number', () => {
+		return withRandomFileEditor('opacity: .1;', 'css', async (editor, doc) => {
+			editor.selection = new Selection(0, 11, 0, 11);
+			await incrementDecrement(-0.1);
+			assert.strictEqual(doc.getText(), 'opacity: 0;');
+		});
+	});
+
 	test('decrementNumberByOneTenth', function (): any {
 		return withRandomFileEditor(contents, 'txt', async (editor, doc) => {
 			editor.selections = [new Selection(1, 7, 1, 13), new Selection(3, 7, 3, 10)];
