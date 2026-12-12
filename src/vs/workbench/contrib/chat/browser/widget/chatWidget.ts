@@ -508,6 +508,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	private _scheduledRequestEdit: { id: string; state: IChatScheduledRequestEditing } | undefined;
 
 	private welcomeMessageContainer!: HTMLElement;
+	private readonly welcomeTopContentContainer = $('.chat-welcome-top-content');
 	/** Content that contributions show in the center of the empty Chat, below the welcome message. */
 	private readonly welcomeContentContainer = $('.chat-welcome-content');
 	/** Below the content, as tall as the view above the widget, so the content centers on the whole view. */
@@ -1876,7 +1877,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 							firstLinkToButton: !!this._agentEmptyChatMessage,
 						}
 					);
-					dom.append(this.welcomeMessageContainer, this.welcomePart.value.element, this.welcomeContentContainer, this.welcomeContentSpacer);
+					dom.append(this.welcomeMessageContainer, this.welcomeTopContentContainer, this.welcomePart.value.element, this.welcomeContentContainer, this.welcomeContentSpacer);
+					this.updateWelcomeTopContentOffset();
 				}
 			}
 
@@ -1904,9 +1906,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const visible = derived(this, reader => this._visible.read(reader) && this._welcomeShown.read(reader));
 		const render = () => {
 			store.clear();
+			dom.clearNode(this.welcomeTopContentContainer);
 			dom.clearNode(this.welcomeContentContainer);
 			for (const contribution of chatWelcomeContentRegistry.get()) {
-				const container = dom.append(this.welcomeContentContainer, $('.chat-welcome-content-item'));
+				const target = contribution.placement === 'top' ? this.welcomeTopContentContainer : this.welcomeContentContainer;
+				const container = dom.append(target, $('.chat-welcome-content-item'));
 				store.add(contribution.render(container, { widget: this, visible }));
 			}
 		};
@@ -1916,6 +1920,18 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		// Contributions render when their content applies, so the size tells whether there is any
 		const observer = this._register(new dom.DisposableResizeObserver('chatWelcomeContent', () => this._welcomeContentHeight.set(this.welcomeContentContainer.offsetHeight, undefined), dom.getWindow(this.container)));
 		this._register(observer.observe(this.welcomeContentContainer));
+		const topContentObserver = this._register(new dom.DisposableResizeObserver('chatWelcomeTopContent', () => this.updateWelcomeTopContentOffset(), dom.getWindow(this.container)));
+		this._register(topContentObserver.observe(this.welcomeTopContentContainer));
+	}
+
+	private updateWelcomeTopContentOffset(): void {
+		if (!this.welcomeMessageContainer || !this.welcomeTopContentContainer) {
+			return;
+		}
+		const height = this.welcomeTopContentContainer.offsetHeight;
+		this.welcomeMessageContainer.style.paddingBlockStart = height > 0
+			? `calc(${height}px + var(--vscode-spacing-size320))`
+			: '';
 	}
 
 	private renderGettingStartedTipIfNeeded(): void {

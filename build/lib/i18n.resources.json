@@ -679,6 +679,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/contrib/unwrapped",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/services/accounts",
 			"project": "vscode-workbench"
 		},
@@ -794,6 +798,10 @@
 		},
 		{
 			"name": "vs/sessions/contrib/mobile",
+			"project": "vscode-sessions"
+		},
+		{
+			"name": "vs/sessions/contrib/unwrapped",
 			"project": "vscode-sessions"
 		},
 		{

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Codicon } from '../../../../../../base/common/codicons.js';
 import { IObjectTreeElement, ObjectTreeElementCollapseState } from '../../../../../../base/browser/ui/tree/tree.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
 import { extUri } from '../../../../../../base/common/resources.js';
@@ -11,6 +12,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyExpr } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -229,6 +231,22 @@ suite('Sessions - SessionsListModel', () => {
 		const section = buildSessionsListModel(createInput({ grouping: SessionsGrouping.Inbox, sessions: [], inboxPrioritiesHint: true })).children[0];
 		const ids = [...section.children ?? []].map(child => getSessionListItemId(child.element));
 		assert.deepStrictEqual({ rows: ids.length, unique: new Set(ids).size }, { rows: 2, unique: 2 });
+	});
+
+	test('places contributed custom views in exactly one navigation surface in both layouts', () => {
+		const navigationItem = { id: 'recap', label: 'Recap', icon: Codicon.sparkle, viewId: 'test.recap', when: ContextKeyExpr.true() };
+		const section = { id: 'customView:recap', label: 'Recap', sessions: [], navigationItem };
+		const describe = (showNavigationShortcuts: boolean) => {
+			const result = buildSessionsListModel(createInput({ showNavigationShortcuts, showAutomations: true, navigationItems: [section] }));
+			return {
+				navigation: result.navigationSections.map(item => item.id),
+				tree: result.children.flatMap(node => isSessionSection(node.element) && (node.element.id === section.id || node.element.id === 'automations') ? [node.element.id] : []),
+			};
+		};
+		assert.deepStrictEqual([describe(true), describe(false)], [
+			{ navigation: ['newSession', 'automations', 'customView:recap'], tree: [] },
+			{ navigation: [], tree: ['automations', 'customView:recap'] },
+		]);
 	});
 
 	test('caps older workspace sections into "+N more" and populates snapshot metadata without DOM', () => {
