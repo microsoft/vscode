@@ -68,6 +68,7 @@ import { SessionView } from '../../../../../../workbench/contrib/sessions/browse
 import { createSessionViewTestServices, createTestActiveSession, testPaneOf } from '../../../../../test/browser/sessionViewTestUtils.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { IPathService } from '../../../../../../workbench/services/path/common/pathService.js';
+import { IWorkbenchEnvironmentService } from '../../../../../../workbench/services/environment/common/environmentService.js';
 import { MockLabelService } from '../../../../../../workbench/services/label/test/common/mockLabelService.js';
 import { TestPathService, workbenchInstantiationService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -3981,7 +3982,7 @@ suite('CopilotChatSessionsProvider', () => {
 				const providers = disposables.add(services.createInstance(SessionsProvidersService));
 				disposables.add(providers.registerProvider(provider));
 				const picks = new ChatContextPickService();
-				disposables.add(new ChatContextContributions(services, picks));
+				disposables.add(new ChatContextContributions(services, picks, services.get(IWorkbenchEnvironmentService)));
 				const tools = [...picks.items].find(item => item.icon === Codicon.tools);
 				assert.ok(tools);
 				const png = Uint8Array.from(decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0u8AAAAASUVORK5CYII=').buffer);
