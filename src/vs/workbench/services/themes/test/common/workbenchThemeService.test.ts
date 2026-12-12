@@ -4,12 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { migrateThemeSettingsId, ThemeSettingDefaults, ThemeSettings } from '../../common/workbenchThemeService.js';
+import { IThemeExtensionPoint, migrateThemeSettingsId, ThemeSettingDefaults, ThemeSettings } from '../../common/workbenchThemeService.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ThemeConfiguration } from '../../common/themeConfiguration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IHostColorSchemeService } from '../../common/hostColorSchemeService.js';
 import { Event } from '../../../../../base/common/event.js';
+import { ExtensionPoint } from '../../../extensions/common/extensionsRegistry.js';
+import { ThemeRegistry } from '../../common/themeExtensionPoints.js';
 
 class TestHostColorSchemeService implements IHostColorSchemeService {
 	declare readonly _serviceBrand: undefined;
@@ -69,5 +71,24 @@ suite('WorkbenchThemeService', () => {
 		results.push(themeConfiguration.isPreferredColorSchemeChange({ dark: false, highContrast: false }));
 
 		assert.deepStrictEqual(results, [false, true, true, true, true]);
+	});
+});
+
+suite('ThemeRegistry', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('releases its extension point handler when disposed', () => {
+		const extensionPoint = new ExtensionPoint<IThemeExtensionPoint[]>('testThemes', undefined);
+		const createRegistry = () => new ThemeRegistry(extensionPoint, contribution => ({ id: contribution.id, settingsId: contribution.id }));
+		const first = store.add(createRegistry());
+		first.dispose();
+
+		const second = store.add(createRegistry());
+		let changes = 0;
+		store.add(second.onDidChange(() => changes++));
+		first.dispose();
+		extensionPoint.acceptUsers([]);
+
+		assert.strictEqual(changes, 1);
 	});
 });
