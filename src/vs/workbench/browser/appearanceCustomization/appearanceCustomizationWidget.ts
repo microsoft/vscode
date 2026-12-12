@@ -6,6 +6,7 @@
 import * as dom from '../../../base/browser/dom.js';
 import { PixelRatio } from '../../../base/browser/pixelRatio.js';
 import { status } from '../../../base/browser/ui/aria/aria.js';
+import { Button } from '../../../base/browser/ui/button/button.js';
 import { HoverStyle } from '../../../base/browser/ui/hover/hover.js';
 import { renderIcon } from '../../../base/browser/ui/iconLabel/iconLabels.js';
 import { IconSelectBox, IIconSelectBoxOptions } from '../../../base/browser/ui/icons/iconSelectBox.js';
@@ -24,7 +25,7 @@ import { AccessibleViewType } from '../../../platform/accessibility/browser/acce
 import { IContextKeyService, RawContextKey } from '../../../platform/contextkey/common/contextkey.js';
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../platform/keybinding/common/keybindingsRegistry.js';
-import { defaultInputBoxStyles } from '../../../platform/theme/browser/defaultStyles.js';
+import { defaultButtonStyles, defaultInputBoxStyles } from '../../../platform/theme/browser/defaultStyles.js';
 import { asCssVariable } from '../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { getAppearanceIconKind, normalizeHexColor, toSingleEmoji } from '../../common/appearanceCustomization/appearanceValue.js';
@@ -155,14 +156,16 @@ interface IAppearancePresetNavigation {
 
 /**
  * A row of presets: a radio group whose choices apply at once, with one of them in the tab order. Left and Right
- * move within the row, Home and End to its ends.
+ * select within the row, Home and End move to its ends, and passive focus does not change the selection.
  */
 class AppearancePresetRow extends Disposable {
 	readonly domNode: HTMLElement;
 	readonly group: HTMLElement;
 	readonly header: HTMLElement;
+	readonly actions: HTMLElement;
 	private readonly cells: HTMLButtonElement[] = [];
 	private readonly checked = new Map<HTMLButtonElement, () => boolean>();
+	private readonly select = new Map<HTMLButtonElement, (event: globalThis.Event) => void>();
 	private presetsVisible = true;
 
 	constructor(
@@ -177,6 +180,7 @@ class AppearancePresetRow extends Disposable {
 		this.domNode = dom.append(container, dom.$(`.appearance-presets.${className}`));
 		this.header = dom.append(this.domNode, dom.$('.appearance-row-header'));
 		dom.append(this.header, dom.$('span.appearance-row-label', undefined, label));
+		this.actions = dom.append(this.header, dom.$('.appearance-row-actions'));
 		this.group = dom.append(this.domNode, dom.$('.appearance-preset-group', { role: 'radiogroup', 'aria-label': label }));
 		this._register(dom.addDisposableListener(this.domNode, dom.EventType.KEY_DOWN, e => this.onKeyDown(e)));
 	}
@@ -195,7 +199,7 @@ class AppearancePresetRow extends Disposable {
 	addRadio(label: string, className: string, isChecked: () => boolean, run: (e: globalThis.Event) => void, hover?: string): HTMLButtonElement {
 		const cell = this.addCell(createChoice(this.group, label, className, 'radio', this.services, this._store, this.groupId, hover), run);
 		this.checked.set(cell, isChecked);
-		this._register(dom.addDisposableListener(cell, dom.EventType.FOCUS, run));
+		this.select.set(cell, run);
 		return cell;
 	}
 
@@ -255,6 +259,9 @@ class AppearancePresetRow extends Disposable {
 		cells[target].focus();
 		// Focus can stay on the same cell after the user scrolls it out of view.
 		cells[target].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+		if (target !== index) {
+			this.select.get(cells[target])?.(e);
+		}
 	}
 
 	setTabStop(cell: HTMLElement | undefined): void {
@@ -650,6 +657,8 @@ export class AppearanceCombinedPanel extends Disposable {
 	private readonly groupId = generateUuid();
 	private readonly colorRow: AppearancePresetRow;
 	private readonly iconRow: AppearancePresetRow;
+	private resetColorButton: Button | undefined;
+	private resetIconButton: Button | undefined;
 	private readonly colorSection: HTMLElement | undefined;
 	private readonly colorMore: HTMLButtonElement | undefined;
 	private readonly iconSection: HTMLElement;
@@ -712,6 +721,10 @@ export class AppearanceCombinedPanel extends Disposable {
 				model.apply({ icon: icon.id });
 			}), icon);
 		}
+		if (model.options.showPropertyResetActions && model.options.resetProperty) {
+			this.resetColorButton = this.createPropertyResetButton(this.colorRow, 'color');
+			this.resetIconButton = this.createPropertyResetButton(this.iconRow, 'icon');
+		}
 		if (model.options.capabilities.customColor) {
 			const label = localize('moreColors', "More Colors");
 			this.colorSection = this.createSection('appearance-color-section', label);
@@ -729,6 +742,22 @@ export class AppearanceCombinedPanel extends Disposable {
 		return dom.append(this.domNode, dom.$(`.appearance-section.${className}`, { id: generateUuid(), role: 'group', 'aria-label': label }));
 	}
 
+	private createPropertyResetButton(row: AppearancePresetRow, property: AppearanceCustomizationProperty): Button {
+		const propertyLabel = property === 'color' ? localize('color', "Color") : localize('icon', "Icon");
+		const title = localize('appearanceResetProperty', "Reset {0} to Default", propertyLabel);
+		const button = this._register(new Button(row.actions, {
+			...defaultButtonStyles,
+			secondary: true,
+			small: true,
+			title,
+			ariaLabel: title,
+		}));
+		button.label = localize('appearanceResetPropertyLabel', "Reset {0}", propertyLabel);
+		button.element.classList.add('appearance-reset-property');
+		this._register(button.onDidClick(event => this.resetProperty(property, event)));
+		return button;
+	}
+
 	private createMore(row: AppearancePresetRow, property: AppearanceCustomizationProperty, section: HTMLElement, label: string, hover: string): HTMLButtonElement {
 		const more = row.addButton(label, hover, 'appearance-more', e => {
 			this.toggle(property);
@@ -738,7 +767,7 @@ export class AppearanceCombinedPanel extends Disposable {
 				this.search?.focus();
 			}
 		});
-		row.header.appendChild(more);
+		row.actions.appendChild(more);
 		dom.append(more, dom.$('span', undefined, label));
 		appendIcon(more, Codicon.chevronDown);
 		more.setAttribute('aria-controls', section.id);
@@ -822,8 +851,28 @@ export class AppearanceCombinedPanel extends Disposable {
 		describe(this.iconRow.group, model.icon === mixedAppearanceValue ? localize('mixedIcons', "The selected items use different icons.") : undefined);
 		this.colorRow.update();
 		this.iconRow.update();
+		if (this.resetColorButton) {
+			this.resetColorButton.enabled = model.color !== undefined;
+		}
+		if (this.resetIconButton) {
+			this.resetIconButton.enabled = model.icon !== undefined;
+		}
 		this.editor?.update();
 		this.search?.update();
+	}
+
+	private resetProperty(property: AppearanceCustomizationProperty, event: globalThis.Event | undefined): void {
+		const reset = this.model.options.resetProperty;
+		if (!reset) {
+			return;
+		}
+		this.model.interact(event);
+		reset(property);
+		this.model.sync({
+			icon: property === 'icon' ? undefined : this.model.icon,
+			color: property === 'color' ? undefined : this.model.color,
+		});
+		this.focusRow(property);
 	}
 
 	setAccessibleViewOpen(open: boolean): void {
@@ -873,7 +922,9 @@ export function getAppearanceAccessibleContent(model: AppearanceCustomizationMod
 		const { customColor, emoji } = model.options.capabilities;
 		return [
 			localize('appearanceHelp', "Change the color and icon of this item."),
-			localize('appearanceFormHelp', "Use Tab to move through the form, and the arrow keys within a preset row or icon grid. Moving focus selects a choice in the draft; Save or Create applies it. More Icons expands the icon search. Reset to Default clears both color and icon."),
+			model.options.showPropertyResetActions
+				? localize('appearanceFormHelpWithPropertyReset', "Use Tab to move through the form, and the arrow keys within a preset row or icon grid to select a choice in the draft. Save or Create applies it. More Icons expands the icon search. Reset Color and Reset Icon clear their respective properties; Reset to Default clears both.")
+				: localize('appearanceFormHelp', "Use Tab to move through the form, and the arrow keys within a preset row or icon grid to select a choice in the draft. Save or Create applies it. More Icons expands the icon search. Reset to Default clears both color and icon."),
 			...customColor ? [localize('appearanceFormColorHelp', "More Colors expands the color picker. Press Enter or F2 on the hex color to edit it, then Enter to apply or Escape to cancel. Tab reaches the color field: Left and Right change saturation, Up and Down change brightness. The next Tab stop adjusts hue with the arrow keys.")] : [],
 			...emoji ? [localize('appearanceFormIconHelp', "Enter one emoji in the icon search to use it immediately. With an emoji, the color applies to the label.")] : [],
 		].join('\n');

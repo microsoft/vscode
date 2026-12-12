@@ -31,6 +31,7 @@ import { ServiceCollection } from '../../../../../platform/instantiation/common/
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { TerminalLocation, TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
+import { TerminalContextKeys } from '../../common/terminalContextKey.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { IConfigurationResolverService } from '../../../../services/configurationResolver/common/configurationResolver.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
@@ -191,10 +192,10 @@ suite('terminalActions', () => {
 			const entries = MenuRegistry.getMenuItems(MenuId.CommandPalette)
 				.filter(isIMenuItem)
 				.filter(item => commandIds.has(item.command.id));
-			const visibleCommands = (enabled: boolean) => {
+			const visibleCommands = (enabled: boolean, hasTerminals: boolean) => {
 				const context: IContext = {
 					getValue: <T extends ContextKeyValue = ContextKeyValue>(key: string): T | undefined => {
-						const value = key === `config.${AppearanceCustomizationSettings.ENABLED}` ? enabled : true;
+						const value = key === `config.${AppearanceCustomizationSettings.ENABLED}` ? enabled : key === TerminalContextKeys.isOpen.key ? hasTerminals : true;
 						return value as T;
 					}
 				};
@@ -204,11 +205,13 @@ suite('terminalActions', () => {
 					.sort();
 			};
 			deepStrictEqual({
-				disabled: visibleCommands(false),
-				enabled: visibleCommands(true),
+				disabled: visibleCommands(false, true),
+				enabledWithoutTerminals: visibleCommands(true, false),
+				enabledWithTerminals: visibleCommands(true, true),
 			}, {
 				disabled: [TerminalCommandId.ChangeColor, TerminalCommandId.ChangeIcon].sort(),
-				enabled: [TerminalCommandId.EditTab],
+				enabledWithoutTerminals: [],
+				enabledWithTerminals: [TerminalCommandId.EditTab],
 			});
 		});
 

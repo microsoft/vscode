@@ -888,7 +888,7 @@ suite('Sessions list context menus', () => {
 		contextMenuService.delegate!.onHide?.(false);
 	});
 
-	test('double-click edits custom groups and known workspaces only with appearance customization off', async () => {
+	test('double-click edits groups only with appearance customization off and keeps workspace editing', async () => {
 		const workspaceUri = URI.file('/workspace.code-workspace');
 		const session = createTestSession('Session', { workspaceLabel: 'Workspace', workspaceFile: workspaceUri }).session;
 		const harness = createListHarness(disposables, [session], {
@@ -896,6 +896,7 @@ suite('Sessions list context menus', () => {
 			workspaces: [{ uri: workspaceUri, name: 'Workspace', folders: [URI.file('/workspace')], owned: true }],
 		});
 		const { instantiationService, store } = harness;
+		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }));
 		const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
 		const context = store.add(new ContextKeyService(configurationService));
 		IsSessionsWindowContext.bindTo(context).set(true);
@@ -925,7 +926,9 @@ suite('Sessions list context menus', () => {
 			commands.push([...harness.commandService.calls]);
 		}
 		assert.deepStrictEqual({ commands, editors: openEditor.callCount, renames: beginRename.callCount }, {
-			commands: [[], [
+			commands: [[
+				{ commandId: EDIT_SESSION_WORKSPACE_COMMAND_ID, args: [workspaceUri, 'sessionsList'] },
+			], [
 				{ commandId: EDIT_SESSION_GROUP_COMMAND_ID, args: [group.id, 'sessionsList'] },
 				{ commandId: EDIT_SESSION_WORKSPACE_COMMAND_ID, args: [workspaceUri, 'sessionsList'] },
 			]],

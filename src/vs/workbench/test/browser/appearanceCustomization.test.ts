@@ -35,7 +35,7 @@ import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { TestColorTheme, TestThemeService } from '../../../platform/theme/test/common/testThemeService.js';
 import { AppearanceCustomization } from '../../browser/appearanceCustomization/appearanceCustomization.js';
 import { AppearanceCustomizationModel, AppearanceCustomizationProperty, IAppearanceCustomizationOptions, IAppearanceCustomizationPatch, IAppearanceCustomizationSummary, mixedAppearanceValue } from '../../browser/appearanceCustomization/appearanceCustomizationModel.js';
-import { AppearanceCombinedPanel, IAppearanceEmojiPicker } from '../../browser/appearanceCustomization/appearanceCustomizationWidget.js';
+import { AppearanceCombinedPanel, getAppearanceAccessibleContent, IAppearanceEmojiPicker } from '../../browser/appearanceCustomization/appearanceCustomizationWidget.js';
 import { AppearanceEditor, AppearanceEditorInput } from '../../browser/appearanceCustomization/appearanceEditor.js';
 import { IEditorGroup } from '../../services/editor/common/editorGroupsService.js';
 import { getPickableIcons } from '../../services/userDataProfile/browser/iconPicker.js';
@@ -46,8 +46,33 @@ suite('AppearanceCustomization', () => {
 	const palette = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'].map(name => ({ id: `terminal.ansi${name}`, label: name }));
 	const otherColors = palette.map(color => ({ id: color.id.replace('terminal.ansi', 'terminal.ansiBright'), label: `Bright ${color.label}` }));
 
+	test('accessible help matches the reset actions available in each editor', () => {
+		const { options } = setup();
+		const pickerModel = new AppearanceCustomizationModel(options);
+		const embeddedModel = new AppearanceCustomizationModel({ ...options, showPropertyResetActions: true });
+		store.add(toDisposable(() => {
+			pickerModel.close();
+			embeddedModel.close();
+		}));
+		const pickerHelp = getAppearanceAccessibleContent(pickerModel, AccessibleViewType.Help);
+		const embeddedHelp = getAppearanceAccessibleContent(embeddedModel, AccessibleViewType.Help);
+		assert.deepStrictEqual({
+			pickerMentionsIndividualResets: pickerHelp.includes('Reset Color and Reset Icon'),
+			pickerMentionsResetAll: pickerHelp.includes('Reset to Default clears both color and icon'),
+			embeddedMentionsIndividualResets: embeddedHelp.includes('Reset Color and Reset Icon'),
+			embeddedMentionsResetAll: embeddedHelp.includes('Reset to Default clears both'),
+		}, {
+			pickerMentionsIndividualResets: false,
+			pickerMentionsResetAll: true,
+			embeddedMentionsIndividualResets: true,
+			embeddedMentionsResetAll: true,
+		});
+	});
+
 	test('shared editor retains a failed draft and reports only saved changes', async () => {
-		const { host, options, services, summaries, providers, theme } = setup();
+		const { host, options, services, summaries, providers, theme } = setup({
+			appearance: { icon: 'beaker', color: 'terminal.ansiRed' },
+		});
 		const errors: string[] = [];
 		const storage = store.add(new InMemoryStorageService());
 		const child = store.add(services.createChild(new ServiceCollection(
@@ -75,7 +100,7 @@ suite('AppearanceCustomization', () => {
 					fail = false;
 					throw new Error('Save failed');
 				}
-				saved.push(`${state.name}:${String(state.color)}`);
+				saved.push(`${state.name}:${String(state.icon)}:${String(state.color)}`);
 			},
 		}));
 		await editor.setInput(input, undefined, {}, CancellationToken.None);
@@ -91,6 +116,25 @@ suite('AppearanceCustomization', () => {
 		name.value = 'Updated';
 		name.dispatchEvent(new Event('input'));
 		host.querySelector<HTMLElement>('.appearance-swatch[aria-label="Red"]')!.click();
+		const resetColor = host.querySelector<HTMLElement>('.appearance-reset-property[aria-label="Reset Color to Default"]')!;
+		const resetIcon = host.querySelector<HTMLElement>('.appearance-reset-property[aria-label="Reset Icon to Default"]')!;
+		resetColor.focus();
+		movingFocus(() => press(resetColor, 'Enter', 13));
+		const afterColorReset = {
+			iconRetained: host.querySelector('.appearance-icon-preset[aria-label="beaker"]')?.getAttribute('aria-checked') === 'true',
+			colorResetDisabled: resetColor.getAttribute('aria-disabled') === 'true',
+			iconResetEnabled: resetIcon.getAttribute('aria-disabled') === 'false',
+			focusOnColorPreset: dom.getActiveElement()?.classList.contains('appearance-swatch') ?? false,
+		};
+		host.querySelector<HTMLElement>('.appearance-swatch[aria-label="Red"]')!.click();
+		resetIcon.focus();
+		movingFocus(() => press(resetIcon, 'Enter', 13));
+		const afterIconReset = {
+			iconResetDisabled: resetIcon.getAttribute('aria-disabled') === 'true',
+			colorResetEnabled: resetColor.getAttribute('aria-disabled') === 'false',
+			colorRetained: host.querySelector('.appearance-swatch[aria-label="Red"]')?.getAttribute('aria-checked') === 'true',
+			focusOnIconPreset: dom.getActiveElement()?.classList.contains('appearance-icon-preset') ?? false,
+		};
 		theme.setTheme(new TestColorTheme({ 'input.background': '#ffffff', 'terminal.ansiRed': '#ff0000' }, ColorScheme.LIGHT));
 		const lightNameColor = Color.Format.CSS.parse(name.style.color)!;
 		theme.setTheme(new TestColorTheme({ 'input.background': '#000000', 'terminal.ansiRed': '#ff0000' }, ColorScheme.DARK));
@@ -105,18 +149,31 @@ suite('AppearanceCustomization', () => {
 		save().click();
 		await timeout(0);
 		assert.deepStrictEqual({
+			afterColorReset, afterIconReset,
 			lightNameReadable: lightNameColor.getContrastRatio(Color.white) >= 4.5,
 			lightNameStillRed: lightNameColor.rgba.r > 0 && lightNameColor.rgba.g === 0 && lightNameColor.rgba.b === 0,
 			darkNameColor, enteredColors, afterFailure, saved, closed: !editor.input, changedParts: summaries[0]?.changedParts,
 		}, {
+			afterColorReset: {
+				iconRetained: true,
+				colorResetDisabled: true,
+				iconResetEnabled: true,
+				focusOnColorPreset: true,
+			},
+			afterIconReset: {
+				iconResetDisabled: true,
+				colorResetEnabled: true,
+				colorRetained: true,
+				focusOnIconPreset: true,
+			},
 			lightNameReadable: true,
 			lightNameStillRed: true,
 			darkNameColor: 'var(--vscode-terminal-ansiRed)',
 			enteredColors: true,
 			afterFailure: { name: 'Updated', open: true, errors: ['Error: Save failed'] },
-			saved: ['Updated:terminal.ansiRed'],
+			saved: ['Updated:undefined:terminal.ansiRed'],
 			closed: true,
-			changedParts: ['name', 'color'],
+			changedParts: ['name', 'icon'],
 		});
 	});
 
@@ -287,12 +344,13 @@ suite('AppearanceCustomization', () => {
 			presetsHidden: query<HTMLElement>('.appearance-icon-presets .appearance-preset-group')!.style.display === 'none',
 			gridHeight: query<HTMLElement>('.appearance-icons .icon-select-box-container > .monaco-scrollable-element')?.style.height,
 			resets: queryAll('.appearance-reset').length,
+			propertyResetButtons: queryAll('.appearance-reset-property').length,
 			disclosureChecked: iconMore.hasAttribute('aria-checked'),
 			escapePrevented: escape.defaultPrevented,
 			connected: embedded.domNode.isConnected,
 		}, {
 			alignedPresets: true, colorOrder: true, downToHex: true, visibleStop: true, downToSearch: true, upToDisclosure: true,
-			presetsHidden: true, gridHeight: '216px', resets: 0, disclosureChecked: false, escapePrevented: false, connected: true,
+			presetsHidden: true, gridHeight: '216px', resets: 0, propertyResetButtons: 0, disclosureChecked: false, escapePrevented: false, connected: true,
 		});
 	});
 
@@ -303,20 +361,26 @@ suite('AppearanceCustomization', () => {
 		movingFocus(() => click(swatches()[3], true));
 		press(dom.getActiveElement() as HTMLElement, 'Enter', 13);
 		assert.deepStrictEqual({ focused: dom.getActiveElement() === swatches()[3], connected: embedded.domNode.isConnected, patches }, {
-			focused: true, connected: true, patches: [{ color: 'terminal.ansiBlack' }, { color: 'terminal.ansiYellow' }],
+			focused: true, connected: true, patches: [{ color: 'terminal.ansiYellow' }],
 		});
 	});
 
-	test('embedded preset focus selects the draft and keeps disclosures as separate tab stops', () => {
-		const { mount, query, patches } = setup();
+	test('preset focus preserves mixed values; arrow navigation selects', () => {
+		const { mount, query, patches } = setup({ appearance: { icon: mixedAppearanceValue, color: mixedAppearanceValue } });
 		mount();
 		const first = query<HTMLElement>('.appearance-swatch')!;
 		const more = query<HTMLElement>('.appearance-swatches .appearance-more')!;
 		movingFocus(() => first.focus());
+		const afterPassiveFocus = {
+			patches: [...patches],
+			checked: first.getAttribute('aria-checked'),
+			description: query('.appearance-swatches [role="radiogroup"]')?.getAttribute('aria-description'),
+		};
 		movingFocus(() => press(first, 'ArrowRight', 39));
 		const focused = dom.getActiveElement() as HTMLElement;
 		press(more, 'Enter', 13);
 		assert.deepStrictEqual({
+			afterPassiveFocus,
 			patches,
 			checked: focused.getAttribute('aria-checked'),
 			moreTabIndex: more.tabIndex,
@@ -324,7 +388,8 @@ suite('AppearanceCustomization', () => {
 			expanded: more.getAttribute('aria-expanded'),
 			panelTabIndex: query('.appearance-panel')!.hasAttribute('tabindex'),
 		}, {
-			patches: [{ color: 'terminal.ansiBlack' }, { color: 'terminal.ansiRed' }],
+			afterPassiveFocus: { patches: [], checked: 'false', description: 'The selected items use different colors.' },
+			patches: [{ color: 'terminal.ansiRed' }],
 			checked: 'true', moreTabIndex: 0, radioTabIndex: 0, expanded: 'true', panelTabIndex: false,
 		});
 	});
@@ -342,7 +407,7 @@ suite('AppearanceCustomization', () => {
 		assert.deepStrictEqual({ fromSearch, fromGrid: patches.length - fromSearch > 0 }, { fromSearch: 0, fromGrid: true });
 	});
 
-	test('embedded disclosures let arrow keys enter the choices without a pointer', () => {
+	test('arrow navigation enters preset choices without selecting them', () => {
 		const { mount, query, patches } = setup();
 		mount();
 		const colorMore = query('.appearance-swatches .appearance-more')!;
@@ -363,7 +428,7 @@ suite('AppearanceCustomization', () => {
 		const enteredSearch = dom.getActiveElement() === query('.appearance-icon-search input');
 		assert.deepStrictEqual({ enteredColors, enteredIcons, returnedToIcon, enteredSearch, patches }, {
 			enteredColors: true, enteredIcons: true, returnedToIcon: true, enteredSearch: true,
-			patches: [{ color: 'terminal.ansiBlack' }, { icon: 'github-alt' }],
+			patches: [],
 		});
 	});
 

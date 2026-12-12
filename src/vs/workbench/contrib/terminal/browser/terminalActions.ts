@@ -481,7 +481,7 @@ function getTerminalServices(accessor: ServicesAccessor): ITerminalServicesColle
 
 export function registerTerminalAppearanceActions(): IDisposable {
 	const store = new DisposableStore();
-	const enabledPrecondition = ContextKeyExpr.and(sharedWhenClause.terminalAvailable, AppearanceCustomizationEnabledContext);
+	const enabledPrecondition = ContextKeyExpr.and(sharedWhenClause.terminalAvailable_and_opened, AppearanceCustomizationEnabledContext);
 	const disabledPrecondition = ContextKeyExpr.and(sharedWhenClause.terminalAvailable, AppearanceCustomizationEnabledContext.negate());
 	store.add(registerTerminalAction({
 		id: TerminalCommandId.EditTab,
