@@ -96,10 +96,7 @@ export class NativeEditContext extends AbstractEditContext {
 		this._imeTextArea.setAttribute('readonly', 'true');
 		this._imeTextArea.setAttribute('tabindex', '-1');
 		this._imeTextArea.setAttribute('aria-hidden', 'true');
-		this.domNode.setAttribute('autocorrect', 'off');
-		this.domNode.setAttribute('autocapitalize', 'off');
-		this.domNode.setAttribute('autocomplete', 'off');
-		this.domNode.setAttribute('spellcheck', 'false');
+		this.setKeyboardAttributes(this.domNode);
 
 		this._updateDomAttributes();
 

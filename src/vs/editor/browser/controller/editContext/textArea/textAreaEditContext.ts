@@ -183,10 +183,7 @@ export class TextAreaEditContext extends AbstractEditContext {
 		this.textArea.setAttribute('wrap', this._textAreaWrapping && !this._visibleTextArea ? 'on' : 'off');
 		const { tabSize } = this._context.viewModel.model.getOptions();
 		this.textArea.domNode.style.tabSize = `${tabSize * this._fontInfo.spaceWidth}px`;
-		this.textArea.setAttribute('autocorrect', 'off');
-		this.textArea.setAttribute('autocapitalize', 'off');
-		this.textArea.setAttribute('autocomplete', 'off');
-		this.textArea.setAttribute('spellcheck', 'false');
+		this.setKeyboardAttributes(this.textArea);
 		this.textArea.setAttribute('aria-label', ariaLabelForScreenReaderContent(options, this._keybindingService));
 		this.textArea.setAttribute('aria-required', options.get(EditorOption.ariaRequired) ? 'true' : 'false');
 		this.textArea.setAttribute('tabindex', String(options.get(EditorOption.tabIndex)));
@@ -210,10 +207,9 @@ export class TextAreaEditContext extends AbstractEditContext {
 			getScreenReaderContent: (): TextAreaState => {
 				if (this._accessibilitySupport === AccessibilitySupport.Disabled) {
 					// We know for a fact that a screen reader is not attached
-					// On OSX, we write the character before the cursor to allow for "long-press" composition
-					// Also on OSX, we write the word before the cursor to allow for the Accessibility Keyboard to give good hints
 					const selection = this._selections[0];
-					if (platform.isMacintosh && selection.isEmpty()) {
+					// Both keyboard corrections and macOS text services need the word before the caret.
+					if ((platform.isMacintosh || context.configuration.nativeAutocorrect) && selection.isEmpty()) {
 						const position = selection.getStartPosition();
 
 						let textBefore = this._getWordBeforePosition(position);
