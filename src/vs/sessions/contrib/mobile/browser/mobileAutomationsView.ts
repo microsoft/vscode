@@ -82,6 +82,7 @@ export class MobileAutomationsView extends AbstractCustomView {
 
 	constructor(
 		@IAutomationService private readonly automations: IAutomationService,
+		@ICustomViewService private readonly customViews: ICustomViewService,
 		@ISessionsManagementService private readonly sessions: ISessionsManagementService,
 		@IConfigurationService private readonly configuration: IConfigurationService,
 		@IStorageService private readonly storageService: IStorageService,
@@ -109,9 +110,14 @@ export class MobileAutomationsView extends AbstractCustomView {
 		this._register(tracker.onDidBlur(() => focus.reset()));
 		this._register(toDisposable(() => focus.reset()));
 
+		const textButton = { ...unthemedButtonStyles, secondary: true };
+		const back = this._register(new Button(root, { ...textButton, supportIcons: true }));
+		back.element.classList.add('mobile-automations-back');
+		back.label = `$(arrow-left) ${localize('backToChat', "Back to Chat")}`;
+		this._register(back.onDidClick(() => this.customViews.hideCustomView()));
+
 		const heading = dom.append(root, $('.mobile-automations-heading'));
 		dom.append(heading, $('h2', undefined, localize('schedules', "Schedules")));
-		const textButton = { ...unthemedButtonStyles, secondary: true };
 		const options = this._register(new Button(heading, textButton));
 		const filterLabel = localize('filter', "Filter");
 		options.label = filterLabel;

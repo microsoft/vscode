@@ -1047,6 +1047,17 @@ suite('AutomationsCardsWidget', () => {
 		}, { status: 'No schedules match your filters.', filter: true, hint: false });
 	});
 
+	test('phone can return to chat even when Automations is unavailable', () => {
+		const { container, automationService, instantiationService } = setupPhone();
+		automationService.setCatalogueState('unavailable');
+		const hide = stub(instantiationService.get(ICustomViewService), 'hideCustomView');
+		disposables.add(toDisposable(() => hide.restore()));
+		const back = container.querySelector<HTMLElement>('.mobile-automations-back')!;
+		assert.ok(back.checkVisibility());
+		back.click();
+		assert.strictEqual(hide.callCount, 1);
+	});
+
 	test('phone shows only the provider status when unavailable, then offers creation when a host becomes available', () => {
 		const { container, automationService } = setupPhone();
 		automationService.setUnavailableProviders([{ id: 'cloud', label: 'Cloud', unavailableMessage: 'Cloud is offline.' }]);

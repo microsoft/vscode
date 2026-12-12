@@ -189,13 +189,15 @@ suite('Sessions - MobileTitlebarPart isolation', () => {
 			h.activeSession.set(h.session, undefined);
 			h.changes.set([{ modifiedUri: URI.file('/test/file.ts'), insertions: 3, deletions: 1 }], undefined);
 			h.setToolbarItems(1);
-			h.sidebarVisible.set(true);
 			h.bar.focus();
 			const welcome = {
 				showActions: h.bar.element.classList.contains('show-actions'),
 				newSession: newSession.style.display, account: account.style.display, changes: changes.style.display,
 				toolbarFocusCount: h.getToolbarFocusCount(),
 			};
+			h.sidebarVisible.set(true);
+			const drawerNewSessionVisible = newSession.checkVisibility();
+			h.sidebarVisible.set(false);
 			h.isNewChat.set(false);
 			h.bar.focus();
 			const inChat = {
@@ -219,11 +221,12 @@ suite('Sessions - MobileTitlebarPart isolation', () => {
 			h.setToolbarItems(0);
 			h.bar.focus();
 			assert.deepStrictEqual({
-				welcome, inChat, customView, newSessionClicks, titleClicks, sidebarClicks, commands: h.commands,
+				welcome, drawerNewSessionVisible, inChat, customView, newSessionClicks, titleClicks, sidebarClicks, commands: h.commands,
 				emptyToolbar: !h.bar.element.classList.contains('show-actions') && dom.getActiveElement() === titleElement,
 				changesHidden: changes.style.display,
 			}, {
 				welcome: { showActions: true, newSession: 'none', account: '', changes: 'none', toolbarFocusCount: 1 },
+				drawerNewSessionVisible: true,
 				inChat: { showActions: false, newSession: '', account: '', changes: '', titleFocused: true, added: '+3', removed: '-1' },
 				customView: { showActions: false, newSession: '', account: '' },
 				newSessionClicks: 1, titleClicks: 1, sidebarClicks: 1, commands: [MOBILE_OPEN_CHANGES_VIEW_COMMAND_ID],
