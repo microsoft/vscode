@@ -162,7 +162,25 @@ suite('Preferences Validation', () => {
 			const halfIntegers = new Tester({ multipleOf: 0.5, type: 'number' });
 			halfIntegers.accepts('0.5');
 			halfIntegers.accepts('1.5');
+			halfIntegers.accepts('-2.5');
 			halfIntegers.rejects('1.51');
+			halfIntegers.rejects('1e-10');
+			halfIntegers.rejects('0.5000000001');
+		}
+		{
+			const tenths = new Tester({ multipleOf: 0.1, type: 'number' });
+			tenths.accepts('0.3');
+			tenths.accepts('0.7');
+			tenths.accepts('2');
+			tenths.accepts(1.1);
+			tenths.rejects('0.35');
+		}
+		{
+			const threeQuarters = new Tester({ multipleOf: 0.75, type: 'number' });
+			threeQuarters.accepts('2.25');
+			threeQuarters.accepts('4503599627370495');
+			threeQuarters.rejects('1');
+			threeQuarters.rejects('4503599627370496');
 		}
 	});
 
