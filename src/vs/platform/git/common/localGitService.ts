@@ -63,6 +63,11 @@ export interface ILocalGitService {
 	 */
 	getFetchRemotes(operationId: string, repoPath: string): Promise<readonly ILocalGitRemote[]>;
 	/**
+	 * Returns the upstream tracking remote name of the currently checked-out branch in `repoPath`,
+	 * or `undefined` when HEAD is detached, unborn, or has no remote tracking branch.
+	 */
+	getUpstreamRemote(operationId: string, repoPath: string): Promise<string | undefined>;
+	/**
 	 * Stages the given files (including deleted files) and commits the index.
 	 * Refuses to commit if unrelated files are already staged in the index.
 	 * Resolves without committing when there is nothing to commit, `repoPath` is not a repository,
@@ -117,6 +122,10 @@ export class NullLocalGitService implements ILocalGitService {
 
 	async getFetchRemotes(): Promise<readonly ILocalGitRemote[]> {
 		return [];
+	}
+
+	async getUpstreamRemote(): Promise<string | undefined> {
+		return undefined;
 	}
 
 	async commitFiles(): Promise<void> { }

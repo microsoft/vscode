@@ -624,6 +624,32 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 		});
 	}
 
+	async getUpstreamRemote(operationId: string, repoPath: string): Promise<string | undefined> {
+		return this._runSerialized(repoPath, operationId, async () => {
+			let headRef: string;
+			try {
+				headRef = (await this._exec(operationId, ['symbolic-ref', '--quiet', 'HEAD'], repoPath, { logErrors: false })).replace(/[\r\n]+$/, '');
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				return undefined;
+			}
+			if (!headRef.startsWith('refs/heads/')) {
+				return undefined;
+			}
+			try {
+				const remote = (await this._exec(operationId, ['for-each-ref', '--format=%(upstream:remotename)', headRef], repoPath, { logErrors: false })).replace(/[\r\n]+$/, '');
+				return remote && remote !== '.' ? remote : undefined;
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				return undefined;
+			}
+		});
+	}
+
 	private async _canonicalizePath(targetPath: string): Promise<string> {
 		let current = resolve(targetPath);
 		const trailingSegments: string[] = [];
