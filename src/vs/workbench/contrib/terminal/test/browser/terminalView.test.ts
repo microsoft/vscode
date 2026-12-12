@@ -66,6 +66,7 @@ suite('Single terminal tab layout', () => {
 				truncated: text().scrollWidth > text().clientWidth,
 				ellipsis: getWindow(label).getComputedStyle(text()).textOverflow,
 				iconCount: label.querySelectorAll(':scope > .codicon').length,
+				singleLine: text().getBoundingClientRect().height < 32,
 				iconsFit: [...label.querySelectorAll<HTMLElement>(':scope > .codicon')].every(icon => {
 					const rect = icon.getBoundingClientRect();
 					const bounds = label.getBoundingClientRect();
@@ -76,8 +77,12 @@ suite('Single terminal tab layout', () => {
 					const rect = item.getBoundingClientRect();
 					return rect.left >= label.getBoundingClientRect().right && rect.right <= bounds.right;
 				})
-			}, { truncated, ellipsis: 'ellipsis', iconCount: 2, iconsFit: true, actionWidths, actionsFit: true });
+			}, { truncated, ellipsis: 'ellipsis', iconCount: 2, singleLine: true, iconsFit: true, actionWidths, actionsFit: true });
 		};
+		checkLayout(false);
+		instance.title = '$(loading~spin) Loading $(check) Ready';
+		titleChange.fire(instance);
+		await Promise.resolve();
 		checkLayout(false);
 		instance.title = 'C:\\Users\\developer\\AppData\\Local\\Temp\\remote-session\\workspace\\Investigate terminal header actions and long Windows paths';
 		titleChange.fire(instance);

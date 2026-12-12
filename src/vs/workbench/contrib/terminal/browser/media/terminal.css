@@ -522,6 +522,11 @@
 	flex-shrink: 0;
 }
 
+.monaco-action-bar .action-item .single-terminal-tab .single-terminal-tab-text .codicon {
+	display: inline-flex;
+	vertical-align: middle;
+}
+
 .monaco-action-bar .action-item .single-terminal-tab .codicon:first-child {
 	margin-right: 4px;
 }
