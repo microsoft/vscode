@@ -5,7 +5,7 @@
 
 import './media/scm.css';
 import { Event, Emitter } from '../../../../base/common/event.js';
-import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { append, $, AnimationFrameScheduler, Dimension, DisposableResizeObserver, getWindow, trackFocus } from '../../../../base/browser/dom.js';
 import { InputValidationType, ISCMInput, IInputValidation, ISCMViewService, SCMInputChangeReason, ISCMInputValueProviderContext } from '../common/scm.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -413,8 +413,15 @@ export class SCMInputWidget {
 		// The source control was removed, so its pending validation must not run on the disposed text model
 		this.repositoryDisposables.add(textModel.onWillDispose(() => this.input = undefined));
 
-		if (this.configurationService.getValue('editor.wordBasedSuggestions', { resource: textModel.uri }) !== 'off') {
-			this.configurationService.updateValue('editor.wordBasedSuggestions', 'off', { resource: textModel.uri }, ConfigurationTarget.MEMORY);
+		const wordBasedSuggestionsOverrides = { resource: textModel.uri };
+		if (this.configurationService.getValue('editor.wordBasedSuggestions', wordBasedSuggestionsOverrides) !== 'off') {
+			const previousWordBasedSuggestions = this.configurationService.inspect('editor.wordBasedSuggestions', wordBasedSuggestionsOverrides).memoryValue;
+			void this.configurationService.updateValue('editor.wordBasedSuggestions', 'off', wordBasedSuggestionsOverrides, ConfigurationTarget.MEMORY);
+			this.repositoryDisposables.add(toDisposable(() => {
+				if (this.configurationService.inspect('editor.wordBasedSuggestions', wordBasedSuggestionsOverrides).memoryValue === 'off') {
+					void this.configurationService.updateValue('editor.wordBasedSuggestions', previousWordBasedSuggestions, wordBasedSuggestionsOverrides, ConfigurationTarget.MEMORY);
+				}
+			}));
 		}
 
 		// Validation

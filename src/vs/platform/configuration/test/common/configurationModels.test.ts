@@ -1289,6 +1289,17 @@ suite('Configuration', () => {
 		assert.strictEqual(testObject.getValue('a', {}, undefined), 2);
 	});
 
+	test('Test remove empty resource memory configuration', () => {
+		const testObject = new TestConfiguration(ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()));
+		const resource = URI.file('/workspace/repository');
+
+		testObject.updateValue('a', 2, { resource });
+		assert.strictEqual(testObject.memoryConfigurationByResource.size, 1);
+
+		testObject.updateValue('a', undefined, { resource });
+		assert.strictEqual(testObject.memoryConfigurationByResource.size, 0);
+	});
+
 	test('Test update value for a resource in a folder after reading it', () => {
 		const testObject = new TestConfiguration(toConfigurationModel({ 'a': 1 }), ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()), ConfigurationModel.createEmptyModel(new NullLogService()));
 		const folder = URI.file('folder');
