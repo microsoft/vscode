@@ -197,6 +197,11 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 		if (isCustomTextEditorProvider(provider) && provider.resolveCustomTextEditorNavigation) {
 			checkProposedApiEnabled(extension, 'customTextEditorNavigation');
 		}
+		let saveAsFilters: extHostProtocol.CustomEditorProviderCapabilities['saveAsFilters'];
+		if (!isCustomTextEditorProvider(provider) && provider.saveAsFilters !== undefined) {
+			checkProposedApiEnabled(extension, 'customEditorSaveAsFilters');
+			saveAsFilters = Object.entries(provider.saveAsFilters).map(([name, extensions]) => ({ name, extensions: [...extensions] }));
+		}
 		if (!isCustomTextEditorProvider(provider) && provider.resolveCustomEditorOutline) {
 			checkProposedApiEnabled(extension, 'customEditorOutline');
 		}
@@ -227,6 +232,7 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 
 			this._proxy.$registerCustomEditorProvider(toExtensionData(extension), viewType, options.webviewOptions || {}, {
 				supportsOutline: !!provider.resolveCustomEditorOutline,
+				saveAsFilters,
 				supportsInlineDiff: supportsCustomEditorDiffs && isCustomEditorProviderWithInlineDiffCapability(provider),
 				supportsSideBySideDiff: supportsCustomEditorDiffs && isCustomEditorProviderWithSideBySideDiffCapability(provider),
 			}, !!options.supportsMultipleEditorsPerDocument, shouldSerializeBuffersForPostMessage(extension));
