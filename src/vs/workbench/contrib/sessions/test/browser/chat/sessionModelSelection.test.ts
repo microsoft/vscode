@@ -265,6 +265,72 @@ suite('SessionModelSelection', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('unsent drafts do not evict what a committed chat is waiting for', () => {
+		const missing = model('test/missing');
+		const testSession = createSession('provider', SessionStatus.Completed, missing.identifier);
+		const committedChat = testSession.activeChat.get();
+		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
+		provider.models = [first, second, missing];
+		const selection = disposables.add(new SessionModelSelection(
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
+			{},
+			createProvidersService([provider]),
+			disposables.add(new InMemoryStorageService()),
+			createConfigurationService(),
+			disposables.add(new NullLogService()),
+		));
+
+		provider.models = [first, second];
+		provider.modelChanges.fire();
+		const standIn = selection.state.get().currentModel?.identifier;
+		// More discarded drafts than the committed-conversation cache holds.
+		for (let i = 0; i < 51; i++) {
+			testSession.activeChat.set(createChat(`chat:/provider/draft-${i}`), undefined);
+		}
+		testSession.activeChat.set(committedChat, undefined);
+		provider.models = [first, second, missing];
+		provider.modelChanges.fire();
+
+		assert.deepStrictEqual({
+			standIn,
+			reclaimed: selection.state.get().currentModel?.identifier,
+		}, {
+			standIn: first.identifier,
+			reclaimed: missing.identifier,
+		});
+	});
+
+	test('a sent draft keeps waiting for the model picked before sending', () => {
+		const testSession = createSession('provider', SessionStatus.Untitled);
+		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
+		const selection = disposables.add(new SessionModelSelection(
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', testSession.session)),
+			{},
+			createProvidersService([provider]),
+			disposables.add(new InMemoryStorageService()),
+			createConfigurationService(),
+			disposables.add(new NullLogService()),
+		));
+
+		selection.selectModel(second.identifier);
+		provider.models = [first];
+		provider.modelChanges.fire();
+		const draft = testSession.activeChat.get();
+		// Sending republishes the chat object under the same resource.
+		testSession.activeChat.set(createChat(draft.resource.toString(), draft.modelId.get(), draft.modelSource.get(), SessionStatus.Completed), undefined);
+		const afterSend = selection.state.get().currentModel?.identifier;
+		provider.models = [first, second];
+		provider.modelChanges.fire();
+
+		assert.deepStrictEqual({
+			afterSend,
+			reclaimed: selection.state.get().currentModel?.identifier,
+		}, {
+			afterSend: first.identifier,
+			reclaimed: second.identifier,
+		});
+	});
+
 	for (const quickChat of [false, true]) {
 		test(`offers every provider harness model only to comparison selection (quick chat: ${quickChat})`, () => {
 			const workspaceUri = URI.file('/workspace');
@@ -1727,6 +1793,46 @@ suite('SessionModelSelection', () => {
 		const onStandIn = selection.state.get().currentModel?.identifier;
 
 		session.set(other.session, undefined);
+		session.set(testSession.session, undefined);
+		const afterReturn = selection.state.get().currentModel?.identifier;
+
+		provider.models = [first, second];
+		provider.modelChanges.fire();
+
+		assert.deepStrictEqual({
+			onStandIn,
+			afterReturn,
+			reclaimed: selection.state.get().currentModel?.identifier,
+		}, {
+			onStandIn: first.identifier,
+			afterReturn: first.identifier,
+			reclaimed: second.identifier,
+		});
+	});
+
+	test('reclaims a model for a draft republished while another session is bound', () => {
+		const testSession = createSession('provider', SessionStatus.Untitled);
+		const other = createSession('other', SessionStatus.Untitled, first.identifier, 'other:session');
+		const provider = disposables.add(createProvider('provider', (identifier, source) => testSession.modelId.set(identifier, undefined, source)));
+		const otherProvider = disposables.add(createProvider('other'));
+		const session = observableValue<ITestSessionWithChat | undefined>('session', testSession.session);
+		const selection = disposables.add(new SessionModelSelection(
+			testChatSourceOf(session),
+			{},
+			createProvidersService([provider, otherProvider]),
+			disposables.add(new InMemoryStorageService()),
+			createConfigurationService(),
+			disposables.add(new NullLogService()),
+		));
+
+		selection.selectModel(second.identifier);
+		provider.models = [first];
+		provider.modelChanges.fire();
+		const onStandIn = selection.state.get().currentModel?.identifier;
+
+		session.set(other.session, undefined);
+		// The provider replaces the draft's chat object, keeping its resource.
+		testSession.activeChat.set({ ...testSession.activeChat.get() }, undefined);
 		session.set(testSession.session, undefined);
 		const afterReturn = selection.state.get().currentModel?.identifier;
 

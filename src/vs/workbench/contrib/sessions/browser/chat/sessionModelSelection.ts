@@ -29,6 +29,8 @@ import { createModelSelectionState, EMPTY_MODEL_SELECTION_STATE, INormalizedSess
 
 /** Bounded: a long-lived window binds arbitrarily many chats, and old ones are not worth the memory. */
 const CONVERSATION_CACHE_SIZE = 50;
+/** Unsent chats are kept apart, so discarded drafts cannot evict committed conversations; few are revisited. */
+const DRAFT_CACHE_SIZE = 10;
 
 /**
  * Whether the chat owns this model. An absent source counts as owned, so a model the provider
@@ -111,10 +113,13 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 	private readonly _diagnostics: ChatModelSelectionDiagnostics;
 	private readonly _controller: ChatInputModelSelectionController;
 	/**
-	 * What this input knows about each conversation it has bound. The controller only ever reaches
+	 * What this input knows about committed conversations. The controller only ever reaches
 	 * the bound conversation's record, so one chat's model selection cannot be applied to another.
 	 */
 	private readonly _conversations = new LRUCache<string, ConversationModelSelection>(CONVERSATION_CACHE_SIZE);
+	/** The same, for unsent chats until they leave Untitled. */
+	private readonly _draftConversations = new LRUCache<string, ConversationModelSelection>(DRAFT_CACHE_SIZE);
+	private _boundConversation: ConversationModelSelection | undefined;
 	private readonly _unboundConversation = new ConversationModelSelection();
 
 	private _activeSession: ISession | undefined;
@@ -361,16 +366,22 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 
 	/** Unreachable while another chat is bound, so one chat's selection cannot reach another. */
 	private _conversation(): ConversationModelSelection {
-		const conversationKey = this._boundConversationKey;
-		if (!conversationKey) {
-			return this._unboundConversation;
+		return this._boundConversation ?? this._unboundConversation;
+	}
+
+	/** Keyed by resource, not chat object: providers republish a chat under the same resource. */
+	private _bindConversation(conversationKey: string, chatIsEmpty: boolean): void {
+		this._chatIsEmpty = chatIsEmpty;
+		const draft = this._draftConversations.get(conversationKey);
+		if (chatIsEmpty) {
+			this._boundConversation = draft ?? new ConversationModelSelection();
+			this._draftConversations.set(conversationKey, this._boundConversation);
+		} else {
+			// A sent draft that keeps its resource hands its record over to the committed cache.
+			this._draftConversations.delete(conversationKey);
+			this._boundConversation = draft ?? this._conversations.get(conversationKey) ?? new ConversationModelSelection();
+			this._conversations.set(conversationKey, this._boundConversation);
 		}
-		let conversation = this._conversations.get(conversationKey);
-		if (!conversation) {
-			conversation = new ConversationModelSelection();
-			this._conversations.set(conversationKey, conversation);
-		}
-		return conversation;
 	}
 
 	private _refresh(trigger: ModelSelectionRefreshTrigger, session: ISession | undefined = this._source.session.get(), chat: IChat | undefined = this._source.chat.get()): void {
@@ -393,6 +404,7 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 		if (!session || !chat || !provider) {
 			this._boundSessionKey = undefined;
 			this._boundConversationKey = undefined;
+			this._boundConversation = undefined;
 			this._chatIsEmpty = false;
 			this._displayOnly = false;
 			// Nothing to clear: each conversation's state lives in its own record.
@@ -433,7 +445,7 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 		// Bind first, so whatever the controller intends is recorded against this conversation.
 		this._boundSessionKey = session.sessionId;
 		this._boundConversationKey = conversationKey;
-		this._chatIsEmpty = chat.status.get() === SessionStatus.Untitled;
+		this._bindConversation(conversationKey, chat.status.get() === SessionStatus.Untitled);
 		// A conversation that has run has a model of its own, even if the provider has not said what
 		// it is. Show a stand-in, never write one: the write would change what it runs on.
 		this._displayOnly = !chatModelId && !this._chatIsEmpty;
