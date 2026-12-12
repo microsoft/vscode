@@ -83,6 +83,11 @@ export class TerminalUriLinkDetector implements ITerminalLinkDetector {
 				continue;
 			}
 
+			if (resolvedLinkCount >= Constants.MaxResolvedLinksInLine) {
+				continue;
+			}
+			resolvedLinkCount++;
+
 			// As a fallback URI, treat the authority as local to the workspace. This is required
 			// for `ls --hyperlink` support for example which includes the hostname in the URI like
 			// `file://Some-Hostname/mnt/c/foo/bar`.
@@ -108,14 +113,8 @@ export class TerminalUriLinkDetector implements ITerminalLinkDetector {
 					};
 					this._logService.trace('terminalUriLinkDetector#detect verified link', simpleLink);
 					links.push(simpleLink);
-					resolvedLinkCount++;
 					break;
 				}
-			}
-
-			// Stop early if too many links exist in the line
-			if (++resolvedLinkCount >= Constants.MaxResolvedLinksInLine) {
-				break;
 			}
 		}
 
