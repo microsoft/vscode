@@ -265,4 +265,20 @@ suite('sshKnownHosts', () => {
 				{ caOnly: 'ca-only', caPlusNormal: 'match' });
 		});
 	});
+
+	test('matches pathological multi-wildcard patterns in linear time without backtracking', () => {
+		const pattern = '*a'.repeat(30) + '*b';
+		const candidate = 'a'.repeat(60) + 'c';
+		const entries = parseKnownHosts(line(pattern, ED25519_A));
+		const start = Date.now();
+		const result = matchKnownHosts(entries, candidate, 22, 'ssh-ed25519', ED25519_A);
+		const elapsedMs = Date.now() - start;
+		assert.strictEqual(result, 'unknown');
+		assert.ok(elapsedMs < 500, `Expected linear-time match, took ${elapsedMs}ms`);
+	});
+
+	test('treats wildcard pattern * as a wildcard even when candidate contains *', () => {
+		const contents = [line('*', ED25519_A, '@revoked'), line('*alias', ED25519_A)].join('\n');
+		assert.strictEqual(matchKnownHosts(parseKnownHosts(contents), '*alias', 22, 'ssh-ed25519', ED25519_A), 'revoked');
+	});
 });
