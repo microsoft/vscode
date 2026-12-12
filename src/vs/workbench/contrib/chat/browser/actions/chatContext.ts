@@ -5,7 +5,9 @@
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { ResourceSet } from '../../../../../base/common/map.js';
 import { isElectron } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
@@ -14,6 +16,9 @@ import { IRemoteAgentHostService } from '../../../../../platform/agentHost/commo
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { resolveGitRepositoryRemotes } from '../../../../../platform/git/common/gitRepositoryRemotes.js';
+import { ILocalGitRemote, ILocalGitService } from '../../../../../platform/git/common/localGitService.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -44,10 +49,10 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ITerminalCommand, TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { buildHostLocalEventsPath } from '../copilotCliEventsUri.js';
-import { IGitService } from '../../../git/common/gitService.js';
-import { getGitHubRemoteInfo } from '../../../git/common/utils.js';
+import { getGitHubRepositoryFromRemoteUrl, IGitHubRemoteInfo } from '../../../git/common/utils.js';
+import { ISCMService } from '../../../scm/common/scm.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
-import { basename, isEqual } from '../../../../../base/common/resources.js';
+import { basename, extUriBiasedIgnorePathCase, isEqual } from '../../../../../base/common/resources.js';
 
 const OPEN_GITHUB_ISSUE_COMMAND = 'github.copilot.chat.cloudSessions.openIssue';
 const OPEN_GITHUB_PULL_REQUEST_COMMAND = 'github.copilot.chat.cloudSessions.openPullRequest';
@@ -191,6 +196,28 @@ export class FileContextValuePick implements IChatContextValueItem {
 	}
 }
 
+function getPrimaryGitHubRemoteInfo(remotes: readonly ILocalGitRemote[]): IGitHubRemoteInfo | undefined {
+	const origin = remotes.find(remote => remote.name === 'origin');
+	if (origin) {
+		const info = getGitHubRepositoryFromRemoteUrl(origin.fetchUrl);
+		if (info) {
+			return info;
+		}
+	}
+
+	for (const remote of remotes) {
+		if (remote === origin) {
+			continue;
+		}
+		const info = getGitHubRepositoryFromRemoteUrl(remote.fetchUrl);
+		if (info) {
+			return info;
+		}
+	}
+
+	return undefined;
+}
+
 export class GitHubContextValuePick implements IChatContextValueItem {
 
 	readonly type = 'valuePick';
@@ -202,7 +229,9 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 
 	constructor(
 		kind: 'issue' | 'pullRequest',
-		@IGitService private readonly gitService: IGitService,
+		@ISCMService private readonly scmService: ISCMService,
+		@ILocalGitService private readonly localGitService: ILocalGitService,
+		@IFileService private readonly fileService: IFileService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
@@ -236,7 +265,7 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 			return undefined;
 		}
 
-		const repositoryArgument = repository?.repoId ?? this.getRepositoryId(repository?.folderUri) ?? repository?.folderUri;
+		const repositoryArgument = repository?.repoId ?? repository?.folderUri;
 		const selection = await this.commandService.executeCommand<IGitHubContextSelection | undefined>(this._commandId, repositoryArgument);
 		if (!selection) {
 			return undefined;
@@ -264,51 +293,78 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 		);
 	}
 
+	private getGitScmRepositoryRoots(): URI[] {
+		const roots: URI[] = [];
+		for (const repository of this.scmService.repositories) {
+			if (repository.provider.providerId === 'git' && repository.provider.rootUri) {
+				roots.push(repository.provider.rootUri);
+			}
+		}
+		return roots;
+	}
+
+	private async resolveGitHubRepoId(uri: URI): Promise<string | undefined> {
+		try {
+			const resolved = await resolveGitRepositoryRemotes(uri, this.localGitService, this.fileService);
+			if (!resolved) {
+				return undefined;
+			}
+			const info = getPrimaryGitHubRemoteInfo(resolved.remotes);
+			return info ? `${info.owner}/${info.repo}` : undefined;
+		} catch (error) {
+			if (isCancellationError(error)) {
+				throw error;
+			}
+			return undefined;
+		}
+	}
+
 	private async getRepositoryPicks(): Promise<readonly IGitHubRepositoryPick[]> {
-		const knownRepositories = Array.from(this.gitService.repositories);
+		const gitRepositoryRoots = this.getGitScmRepositoryRoots();
 		const workspaceFolders = this.workspaceContextService.getWorkspace().folders;
 		if (workspaceFolders.length > 1) {
-			return workspaceFolders.map((folder): IGitHubRepositoryPick => {
-				const repository = knownRepositories.find(repository =>
-					isEqual(this.workspaceContextService.getWorkspaceFolder(repository.rootUri)?.uri, folder.uri)
+			return Promise.all(workspaceFolders.map(async (folder): Promise<IGitHubRepositoryPick> => {
+				const matchingRoot = gitRepositoryRoots.find(rootUri =>
+					isEqual(this.workspaceContextService.getWorkspaceFolder(rootUri)?.uri, folder.uri)
 				);
-				const info = repository && getGitHubRemoteInfo(repository.state.get());
-				return info ? {
+				const repoId = await this.resolveGitHubRepoId(matchingRoot ?? folder.uri);
+				return repoId ? {
 					label: folder.name,
-					description: `${info.owner}/${info.repo}`,
-					repoId: `${info.owner}/${info.repo}`,
+					description: repoId,
+					repoId,
 					folderUri: folder.uri,
 				} : {
 					label: folder.name,
 					folderUri: folder.uri,
 				};
-			});
+			}));
 		}
 
-		const repositoryIds = new Set<string>();
-		for (const repository of knownRepositories) {
-			if (!repository) {
-				continue;
+		const candidateRoots = new ResourceSet(uri => extUriBiasedIgnorePathCase.getComparisonKey(uri));
+		for (const rootUri of gitRepositoryRoots) {
+			candidateRoots.add(rootUri);
+		}
+		for (const folder of workspaceFolders) {
+			const coveredByScm = gitRepositoryRoots.some(rootUri =>
+				extUriBiasedIgnorePathCase.isEqualOrParent(folder.uri, rootUri) || isEqual(this.workspaceContextService.getWorkspaceFolder(rootUri)?.uri, folder.uri)
+			);
+			if (!coveredByScm) {
+				candidateRoots.add(folder.uri);
 			}
-			const info = getGitHubRemoteInfo(repository.state.get());
-			if (info) {
-				repositoryIds.add(`${info.owner}/${info.repo}`);
+		}
+
+		const resolvedRepoIds = await Promise.all(
+			Array.from(candidateRoots, rootUri => this.resolveGitHubRepoId(rootUri))
+		);
+		const repositoryIds = new Set<string>();
+		for (const repoId of resolvedRepoIds) {
+			if (repoId) {
+				repositoryIds.add(repoId);
 			}
 		}
 		return Array.from(repositoryIds)
 			.sort()
 			.map(repoId => ({ label: repoId, repoId }));
-	}
-
-	private getRepositoryId(folderUri: URI | undefined): string | undefined {
-		if (!folderUri) {
-			return undefined;
-		}
-		const repository = Array.from(this.gitService.repositories).find(repository =>
-			isEqual(this.workspaceContextService.getWorkspaceFolder(repository.rootUri)?.uri, folderUri)
-		);
-		const info = repository && getGitHubRemoteInfo(repository.state.get());
-		return info ? `${info.owner}/${info.repo}` : undefined;
 	}
 }
 
