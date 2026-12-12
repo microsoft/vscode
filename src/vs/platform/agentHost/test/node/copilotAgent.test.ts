@@ -78,6 +78,7 @@ import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, COPILOT_HYDR
 import { agentModelCatalogErrorKey, agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus.js';
 import { getCopilotRuntimeOpenSslErrorMessage } from '../../node/copilot/copilotRuntimeOpenSsl.js';
 import { isAgentModelFusion, readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, readAgentModelFusionInlineChatTier } from '../../common/meta/agentModelMeta.js';
+import { hasModelResponsesCapability, isModelHidden } from '../../common/meta/agentModelResponsesMeta.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
 import { AgentHostGitHubMcpServerEnabledSettingId, buildAgentHostOTelEnv } from '../../common/agentService.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostBrowserUseEnabledConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpServersConfigKey, AgentHostProxyConfigKey, AgentHostSystemProxyEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, telemetryLevelToAgentHostConfigValue } from '../../common/agentHostSchema.js';
@@ -751,9 +752,11 @@ interface ITestCopilotModelInfo {
 	readonly id: string;
 	readonly name: string;
 	readonly capabilities?: {
-		readonly supports?: { readonly vision?: boolean };
+		readonly supports?: { readonly vision?: boolean; readonly toolCalls?: boolean };
 		readonly limits?: { readonly max_context_window_tokens?: number; readonly max_output_tokens?: number; readonly max_prompt_tokens?: number };
 	};
+	/** The runtime lists the model only with utility models. */
+	readonly utility?: boolean;
 	readonly policy?: { readonly state?: NonNullable<CopilotModelInfo['policy']>['state'] };
 	readonly billing?: CopilotModelInfo['billing'];
 	readonly modelPickerCategory?: CopilotModelInfo['modelPickerCategory'];
@@ -809,6 +812,7 @@ function toSdkModelInfo(model: ITestCopilotModelInfo): CopilotModelInfo {
 			supports: {
 				vision: model.capabilities?.supports?.vision ?? false,
 				reasoningEffort: !!model.supportedReasoningEfforts?.length,
+				...(model.capabilities?.supports?.toolCalls ? { toolCalls: true } : {}),
 			},
 			limits: {
 				max_context_window_tokens: model.capabilities?.limits?.max_context_window_tokens ?? 0,
@@ -817,6 +821,7 @@ function toSdkModelInfo(model: ITestCopilotModelInfo): CopilotModelInfo {
 			},
 		},
 		...(model.policy ? { policy: { state: model.policy.state ?? 'enabled', terms: '' } } : {}),
+		...(model.utility ? { utility: true } : {}),
 		...(model.billing ? { billing: model.billing } : {}),
 		...(model.modelPickerCategory ? { modelPickerCategory: model.modelPickerCategory } : {}),
 		...(model.modelPickerPriceCategory ? { modelPickerPriceCategory: model.modelPickerPriceCategory } : {}),
@@ -992,6 +997,9 @@ class TestCopilotClient implements ITestCopilotClient {
 				list: async () => ({ marketplaces: this.pluginMarketplaces }),
 				add: async params => {
 					this.pluginMarketplaceAddRequests.push(params);
+					if (this.pluginMarketplaceAddError) {
+						throw this.pluginMarketplaceAddError;
+					}
 					return { name: this.pluginMarketplaceAddName };
 				},
 				browse: async params => {
@@ -1041,6 +1049,7 @@ class TestCopilotClient implements ITestCopilotClient {
 	pluginInstallations: Awaited<ReturnType<CopilotPlugins['list']>>['plugins'] = [];
 	pluginMarketplaces: Awaited<ReturnType<CopilotPluginMarketplaces['list']>>['marketplaces'] = [];
 	pluginMarketplaceAddName = 'marketplace';
+	pluginMarketplaceAddError: Error | undefined;
 	readonly pluginMarketplaceAddRequests: Parameters<CopilotPluginMarketplaces['add']>[0][] = [];
 	pluginMarketplaceBrowsePlugins: Awaited<ReturnType<CopilotPluginMarketplaces['browse']>>['plugins'] = [];
 	readonly pluginMarketplaceBrowseRequests: Parameters<CopilotPluginMarketplaces['browse']>[0][] = [];
@@ -1618,6 +1627,11 @@ class TestableCopilotAgent extends CopilotAgent {
 	// Keep model-refresh retries effectively instant in tests.
 	protected override readonly _modelRefreshBaseDelayMs = 1;
 	protected override readonly _modelRefreshMaxDelayMs = 2;
+
+	// Never read the indexed-search state of the machine running the tests.
+	protected override _getCopilotCacheHome(): string {
+		return '/nonexistent-copilot-cache-home';
+	}
 
 	constructor(
 		private readonly _copilotClient: ITestCopilotClient,
@@ -3148,6 +3162,37 @@ suite('CopilotAgent', () => {
 			add: [{ source: 'owner/repository#feature/beta' }],
 			browse: [{ name: 'marketplace' }],
 			install: [{ source: 'plugin@marketplace' }],
+		});
+	});
+
+	test('names the GitHub credential to sign in to again when single sign-on refuses a marketplace', async () => {
+		const client = new TestCopilotClient([]);
+		const { agent, instantiationService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const accountService = instantiationService.invokeFunction(accessor => accessor.get(ICopilotAccountService));
+		// What the runtime reports for a sign-in that an organization's SAML single sign-on has not authorized.
+		const refused = 'Request session.plugins.marketplaces.add failed with message: Failed to fetch git marketplace from the provided URL. Details: Command failed: git fetch --progress origin HEAD\nremote: The \'octo\' organization has enabled or enforced SAML SSO.\nremote: To access this repository, you must re-authorize the OAuth Application \'Visual Studio Code\'.\nfatal: unable to access \'https://github.com/octo/plugins/\': The requested URL returned error: 403';
+		const missing = 'Command failed: git clone: remote: Repository not found.\nfatal: repository \'https://github.com/octo/plugins/\' not found';
+		const add = (message: string) => {
+			client.pluginMarketplaceAddError = new Error(message);
+			return agent.addPluginMarketplace(undefined, 'octo/plugins').then(() => 'added', error => ({
+				message: error.message,
+				...(error instanceof ProtocolError ? { code: error.code, data: error.data } : {}),
+			}));
+		};
+
+		const outcomes: Record<string, unknown> = { refused: await add(refused), missing: await add(missing) };
+		const microsoftAccount = stub(accountService.state, 'get').returns(upcastPartial<ReturnType<ICopilotAccountService['state']['get']>>({ kind: 'ready' }));
+		try {
+			outcomes.refusedForMicrosoftAccount = await add(refused);
+		} finally {
+			microsoftAccount.restore();
+		}
+
+		assert.deepStrictEqual(outcomes, {
+			refused: { message: 'GitHub refused access because your GitHub sign-in isn\'t authorized for the organization\'s single sign-on.', code: AhpErrorCodes.AuthRequired, data: { resources: [agent.getProtectedResources()[0]] } },
+			missing: { message: missing },
+			refusedForMicrosoftAccount: { message: refused },
 		});
 	});
 
@@ -5304,6 +5349,37 @@ suite('CopilotAgent', () => {
 			separateBacking: true,
 			disabledMcpServers: ['context7', 'native'],
 		});
+	});
+
+	test('resuming a session-backed chat of an AHP session launches with the client tools that session holds', async () => {
+		const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/copilot-owned-resume-`);
+		const sessionId = 'owned-resume';
+		const client = new TestCopilotClient([sdkSession(sessionId, workingDirectory)]);
+		const resumes: { readonly clientTool: boolean; readonly search: unknown }[] = [];
+		client.resumeSession = async (id, config) => {
+			resumes.push({ clientTool: (config?.tools?.definitions ?? []).some(tool => tool.name === 'window_tool'), search: config?.tools?.search });
+			return new MockCopilotSession(id) as unknown as CopilotSession;
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client, sessionDataService: disposables.add(new TestSessionDataService()), useRealResumePath: true });
+		afterTest(async () => {
+			await disposeAgent(agent);
+			await fs.rm(workingDirectory, { recursive: true, force: true });
+		});
+		await agent.authenticate('https://api.github.com', 'token');
+		// The SDK session shares the AHP session's id, so the chat resumes through the session-backed path.
+		const session = URI.parse(`ahp-session:/${sessionId}`);
+		const chat = defaultChatUri(session);
+		const context = exactChatContext(session, chat, session);
+		await agent.materializeChat(chat, context, JSON.stringify({ sdkSessionId: sessionId }));
+		const inputSchema = { type: 'object' as const, properties: {} };
+		agent.getOrCreateActiveClient(chat, context, { clientId: 'window' }).tools = [
+			{ name: 'toolSearch', description: 'Search tools', inputSchema },
+			{ name: 'window_tool', description: 'A client tool', inputSchema },
+		];
+
+		await agent.chats.sendMessage(chat, 'hello', [URI.file(workingDirectory)], undefined, undefined, undefined, context);
+
+		assert.deepStrictEqual(resumes, [{ clientTool: true, search: { enabled: true, deferThreshold: 1 } }]);
 	});
 
 	suite('discovered SDK customizations', () => {
@@ -10315,7 +10391,7 @@ suite('CopilotAgent', () => {
 		await agent.authenticate('https://api.github.com', 'model-token');
 		await waitForState(agent.models, models => models.length > 0);
 
-		assert.deepStrictEqual(client.modelListRequests, [{ gitHubToken: 'model-token' }]);
+		assert.deepStrictEqual(client.modelListRequests, [{ gitHubToken: 'model-token', includeUtilityModels: true }]);
 	});
 
 	test('restarts an authenticated GitHub Enterprise client after a token change', async () => {
@@ -10363,7 +10439,7 @@ suite('CopilotAgent', () => {
 			enterpriseHosts: ['example.ghe.com', 'example.ghe.com'],
 			clientStarts: 2,
 			clientStops: 1,
-			modelListRequests: [{}, {}],
+			modelListRequests: [{ includeUtilityModels: true }, { includeUtilityModels: true }],
 			authenticationRequired: undefined,
 		});
 	});
@@ -10624,7 +10700,7 @@ suite('CopilotAgent', () => {
 	});
 
 	suite('scoped credentials', () => {
-		function setup(sessionDataService = disposables.add(new TestSessionDataService()), metadata: TestCopilotSessionMetadata[] = [], history: SessionEvent[] = [], rootConfig?: Record<string, unknown>, fixture?: { telemetryService?: ITelemetryService; copilotApiService?: ICopilotApiService; logService?: ILogService; gitHubEndpointService?: IAgentHostGitHubEndpointService; onClientCreated?: (client: TestCopilotClient, options: SpawnedCopilotClientOptions) => void }) {
+		function setup(sessionDataService = disposables.add(new TestSessionDataService()), metadata: TestCopilotSessionMetadata[] = [], history: SessionEvent[] = [], rootConfig?: Record<string, unknown>, fixture?: { telemetryService?: ITelemetryService; copilotApiService?: ICopilotApiService; logService?: ILogService; gitHubEndpointService?: IAgentHostGitHubEndpointService; onClientCreated?: (client: TestCopilotClient, options: SpawnedCopilotClientOptions) => void; beforeCreateSession?: (options: SpawnedCopilotClientOptions) => Promise<void> }) {
 			const { agent, configurationService, authenticationService } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]), sessionDataService, useRealResumePath: true, rootConfig, telemetryService: fixture?.telemetryService, copilotApiService: fixture?.copilotApiService, logService: fixture?.logService, gitHubEndpointService: fixture?.gitHubEndpointService });
 			const clients: TestCopilotClient[] = [];
 			const options: SpawnedCopilotClientOptions[] = [];
@@ -10634,6 +10710,7 @@ suite('CopilotAgent', () => {
 				const client = new TestCopilotClient(metadata, [{ id: 'gpt-4o', name: 'GPT-4o' }]);
 				client.rpc.sessions.readPersistedEvents = async () => ({ events: history, cursor: 'end', hasMore: false, cursorStatus: 'ok' });
 				client.createSession = async config => {
+					await fixture?.beforeCreateSession?.(clientOptions);
 					const runtime = new MockCopilotSession(config.sessionId);
 					runtime.historyEvents.push(...history);
 					launches.push({ kind: 'create', sessionId: runtime.sessionId, config, runtime });
@@ -10724,7 +10801,7 @@ suite('CopilotAgent', () => {
 					resources: agent.getProtectedResources().map(resource => resource.resource),
 				}, {
 					launches: ['create', 'resume'].map(kind => ({ kind, token: enterprise ? undefined : 'ordinary-token' })),
-					modelRequests: [enterprise ? {} : { gitHubToken: 'ordinary-token' }],
+					modelRequests: [enterprise ? { includeUtilityModels: true } : { gitHubToken: 'ordinary-token', includeUtilityModels: true }],
 					startupTokens: [enterprise ? 'ordinary-token' : undefined],
 					resources: [endpoints.getCopilotResource().resource, endpoints.getRepoResource().resource, copilotEntraDiscoveryResource],
 				});
@@ -11681,6 +11758,59 @@ suite('CopilotAgent', () => {
 				});
 			});
 		}
+
+		test('stops an idle scoped runtime when indexed search is turned off, waiting for a busy turn to end', async () => {
+			const { agent, clients, options, launches, configurationService } = setup();
+			const session = AgentSession.uri('copilotcli', 'scoped-indexed-search');
+			const chat = defaultChatUri(session);
+			const directory = URI.file(process.cwd());
+			const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'sponsor', expiresAt: undefined, revision: 1 }) };
+			const context = { ...exactChatContext(session, chat, session), credentials };
+			afterTest(() => disposeAgent(agent));
+			await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
+			await agent.chats.prepareTurn!(chat, 'first', [directory], context);
+			await agent.chats.sendMessage(chat, 'first', [directory], undefined, 'first', undefined, context);
+			const scopedStops = () => clients.filter((_client, index) => options[index].github?.token !== undefined).map(client => client.stopCallCount);
+
+			configurationService.updateRootConfig({ [CopilotCliConfigKey.IndexedSearch]: false });
+			await timeout(0);
+			const whileBusy = scopedStops();
+			chatEntriesBySdkId(agent).get(launches[0].sessionId)!.chatSession.discardActiveTurn();
+			await timeout(0);
+
+			assert.deepStrictEqual({ whileBusy, afterTurn: scopedStops() }, { whileBusy: [0], afterTurn: [1] });
+		});
+
+		test('leaves a scoped runtime alone while its chat is still creating its session', async () => {
+			const createStarted = new DeferredPromise<void>();
+			const releaseCreate = new DeferredPromise<void>();
+			const { agent, clients, options, launches, configurationService } = setup(undefined, [], [], undefined, {
+				beforeCreateSession: async clientOptions => {
+					if (clientOptions.github?.token !== undefined) {
+						createStarted.complete();
+						await releaseCreate.p;
+					}
+				},
+			});
+			const session = AgentSession.uri('copilotcli', 'scoped-indexed-search-creating');
+			const chat = defaultChatUri(session);
+			const directory = URI.file(process.cwd());
+			const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'sponsor', expiresAt: undefined, revision: 1 }) };
+			const context = { ...exactChatContext(session, chat, session), credentials };
+			afterTest(() => disposeAgent(agent));
+			await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
+			const prepared = agent.chats.prepareTurn!(chat, 'first', [directory], context);
+			await createStarted.p;
+			const scopedStops = () => clients.filter((_client, index) => options[index].github?.token !== undefined).map(client => client.stopCallCount);
+
+			configurationService.updateRootConfig({ [CopilotCliConfigKey.IndexedSearch]: false });
+			await timeout(0);
+			const whileCreating = scopedStops();
+			releaseCreate.complete();
+			await prepared;
+
+			assert.deepStrictEqual({ whileCreating, launches: launches.map(launch => launch.kind) }, { whileCreating: [0], launches: ['create'] });
+		});
 
 		test('scoped startup does not overwrite the legacy applied proxy watermark', async () => {
 			const { agent, options, clients, configurationService } = setup(undefined, [], [], {
@@ -13995,9 +14125,9 @@ suite('CopilotAgent', () => {
 			assert.deepStrictEqual({ catalogs, requests: client.modelListRequests }, {
 				catalogs: [['gpt-4o'], ['gpt-4o']],
 				requests: [
-					{ gitHubToken: 'token' },
-					{ gitHubToken: 'replacement-token' },
-					{ gitHubToken: 'replacement-token' },
+					{ gitHubToken: 'token', includeUtilityModels: true },
+					{ gitHubToken: 'replacement-token', includeUtilityModels: true },
+					{ gitHubToken: 'replacement-token', includeUtilityModels: true },
 				],
 			});
 		} finally {
@@ -14074,6 +14204,31 @@ suite('CopilotAgent', () => {
 		});
 	});
 
+	test('offers the account\'s tool-calling utility models for model responses only, and recommends the one its own utility requests run on', async () => {
+		const client = new TestCopilotClient([], [
+			{ id: 'gpt-4o', name: 'GPT-4o', capabilities: { supports: { toolCalls: true } } },
+			{ id: 'small-utility', name: 'Small Utility', utility: true, capabilities: { supports: { toolCalls: true } } },
+			{ id: 'other-utility', name: 'Other Utility', utility: true, capabilities: { supports: { toolCalls: true } } },
+			{ id: 'text-utility', name: 'Text Utility', utility: true },
+		]);
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		await agent.authenticate('https://api.github.com', 'token');
+		await waitForState(agent.models, models => models.length > 0);
+
+		assert.deepStrictEqual({
+			models: agent.models.get().map(model => ({ id: model.id, modelResponses: hasModelResponsesCapability(model), hidden: isModelHidden(model) })),
+			utilityModel: agent.utilityModel.get(),
+		}, {
+			models: [
+				{ id: 'gpt-4o', modelResponses: true, hidden: false },
+				{ id: 'small-utility', modelResponses: true, hidden: true },
+				{ id: 'other-utility', modelResponses: true, hidden: true },
+			],
+			utilityModel: { id: 'small-utility' },
+		});
+	});
+
 	test('coalesces concurrent refreshModels calls onto one models.list request', async () => {
 		const client = new TestCopilotClient([], [{
 			id: 'gpt-4o',
@@ -14097,7 +14252,7 @@ suite('CopilotAgent', () => {
 			requests: client.modelListRequests,
 			modelNames: agent.models.get().map(m => m.name),
 		}, {
-			requests: [{ gitHubToken: 'token' }],
+			requests: [{ gitHubToken: 'token', includeUtilityModels: true }],
 			modelNames: ['GPT-4o'],
 		});
 	});
@@ -19119,7 +19274,7 @@ suite('CopilotAgent', () => {
 			assert.strictEqual(getCreatedClientOptions(agent).at(-1)?.runtime?.env?.['ANTHROPIC_ADVISOR'], 'true');
 		});
 
-		test('allows repository-size-gated tgrep by default and ignores the removed opt-out', async () => {
+		test('allows repository-size-gated tgrep by default, honors the indexed search opt-out, and ignores the removed tgrep key', async () => {
 			const readTgrepEnv = async (rootConfig: Record<string, unknown>) => {
 				const { agent } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]), rootConfig });
 				try {
@@ -19134,11 +19289,26 @@ suite('CopilotAgent', () => {
 
 			assert.deepStrictEqual({
 				default: await readTgrepEnv({}),
+				optOut: await readTgrepEnv({ [CopilotCliConfigKey.IndexedSearch]: false }),
 				legacyOptOut: await readTgrepEnv({ tgrep: false }),
 			}, {
 				default: { useTgrep: undefined, useBuiltinRipgrep: undefined },
+				optOut: { useTgrep: 'false', useBuiltinRipgrep: 'false' },
 				legacyOptOut: { useTgrep: undefined, useBuiltinRipgrep: undefined },
 			});
+		});
+
+		test('restarts the client with indexed search disabled when the opt-out changes', async () => {
+			const client = new TestCopilotClient([]);
+			const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: client });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			await agent.listChatsToMigrate();
+
+			configurationService.updateRootConfig({ [CopilotCliConfigKey.IndexedSearch]: false });
+			await agent.listChatsToMigrate();
+
+			assert.deepStrictEqual(getCreatedClientOptions(agent).map(options => options.runtime?.env?.['USE_TGREP']), [undefined, 'false']);
 		});
 
 		test('publishes only the HydraFusion models CAPI\'s tiers let the account run, and none once CAPI provides no tiers', async () => {

@@ -45,9 +45,7 @@ const methodDescriptions: Record<RemoteConnectionsMethod, string> = {
 };
 
 function getOptionLabel(method: RemoteConnectionsMethod): string {
-	return method === 'githubEnvironment'
-		? localize('thisComputer.previewOptionLabel', "{0}, Preview: {1}", methodLabels[method], methodDescriptions[method])
-		: localize('thisComputer.optionLabel', "{0}: {1}", methodLabels[method], methodDescriptions[method]);
+	return localize('thisComputer.optionLabel', "{0}: {1}", methodLabels[method], methodDescriptions[method]);
 }
 
 /**
@@ -67,7 +65,6 @@ export class ThisComputerSection extends Disposable {
 	private readonly radioLabel: HTMLElement;
 	private readonly radio: Radio;
 	private readonly switchRow: HTMLElement;
-	private readonly switchPreview: HTMLElement;
 	private readonly sharingSwitch: Switch;
 	private readonly switchDescription: HTMLElement;
 	private readonly policy: HTMLElement;
@@ -139,10 +136,7 @@ export class ThisComputerSection extends Disposable {
 		// Takes the place of the options when only GitHub environments are offered.
 		this.switchRow = dom.append(this.domNode, dom.$('.remotes-this-computer-switch'));
 		const switchHeading = dom.append(this.switchRow, dom.$('.remotes-this-computer-switch-heading'));
-		// Names the switch, including the Preview tag while it shows.
-		const switchLabel = dom.append(switchHeading, dom.$('.remotes-this-computer-switch-label', { id: generateUuid() }));
-		dom.append(switchLabel, dom.$('span', undefined, this.shareLabel));
-		this.switchPreview = dom.append(switchLabel, dom.$('span.remotes-this-computer-preview', undefined, localize('thisComputer.preview', "Preview")));
+		const switchLabel = dom.append(switchHeading, dom.$('.remotes-this-computer-switch-label', { id: generateUuid() }, this.shareLabel));
 		// The description below explains the switch, so it has no hover.
 		this.sharingSwitch = this._register(new Switch({ ariaLabel: this.shareLabel, title: false }));
 		this.sharingSwitch.domNode.setAttribute('aria-labelledby', switchLabel.id);
@@ -221,8 +215,8 @@ export class ThisComputerSection extends Disposable {
 			...(this.usesSwitch
 				? [
 					this.sharingSwitch.checked
-						? localize('thisComputer.shareOn', "{0}: On", this.getSwitchLabel())
-						: localize('thisComputer.shareOff', "{0}: Off", this.getSwitchLabel()),
+						? localize('thisComputer.shareOn', "{0}: On", this.shareLabel)
+						: localize('thisComputer.shareOff', "{0}: Off", this.shareLabel),
 					this.switchDescription.textContent ?? '',
 				]
 				: [
@@ -284,17 +278,12 @@ export class ThisComputerSection extends Disposable {
 				for (const [index, element] of this.radio.optionElements.entries()) {
 					const method = methods[index];
 					element.dataset.sharingMethod = method;
-					if (method === 'githubEnvironment') {
-						dom.append(element, dom.$('span.remotes-this-computer-preview', undefined, localize('thisComputer.preview', "Preview")));
-					}
 					dom.append(element, dom.$('span.remotes-this-computer-option-description', undefined, methodDescriptions[method]));
 				}
 			}
 		}
 		if (usesSwitch) {
 			this.sharingSwitch.checked = shown !== 'off';
-			// A Dev Tunnel shared before only GitHub environments were offered keeps sharing until it is turned off.
-			this.switchPreview.hidden = shown === 'devTunnel';
 			this.switchDescription.textContent = getSharingSwitchDetail(shown);
 			if (focused) {
 				this.sharingSwitch.domNode.focus();
@@ -375,11 +364,6 @@ export class ThisComputerSection extends Disposable {
 		} else {
 			control.removeAttribute('aria-describedby');
 		}
-	}
-
-	/** The name of the switch, as its label reads with the Preview tag. */
-	private getSwitchLabel(): string {
-		return this.switchPreview.hidden ? this.shareLabel : localize('thisComputer.previewSwitchLabel', "{0}, Preview", this.shareLabel);
 	}
 
 	/** Focuses the option of a method, or the selected option if that method is no longer offered or is disabled. */

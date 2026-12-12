@@ -73,12 +73,12 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 				override async getTunnelStatus(): Promise<TunnelStatus> { return tunnelStatus; }
 				override getTunnelName(): Promise<string | undefined> { return tunnelNameRequest; }
 			}());
+			reg.definePartialInstance(IMissionControlAvailabilityService, { hostPolicy: observableValue('hostPolicy', undefined) });
 			reg.defineInstance(IMissionControlSharingService, new class extends mock<IMissionControlSharingService>() {
 				override readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, github ? 'enabled' : 'disabled');
 				override readonly environmentName = observableValue<string | undefined>(this, undefined);
 				override readonly nextToDevTunnel = observableValue<boolean>(this, false);
 			}());
-			reg.definePartialInstance(IMissionControlAvailabilityService, { available: observableValue('available', true) });
 			reg.defineInstance(IAgentHostService, new class extends mock<IAgentHostService>() {
 				override getMissionControlEnvironmentName(): Promise<string | undefined> { return environmentNameRequest; }
 			}());

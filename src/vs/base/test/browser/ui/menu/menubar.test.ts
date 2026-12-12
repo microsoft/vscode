@@ -4,12 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $, getWindow, ModifierKeyEmitter } from '../../../../browser/dom.js';
+import { $, getWindow, ModifierKeyEmitter, registerWindow } from '../../../../browser/dom.js';
 import { HorizontalDirection, unthemedMenuStyles, VerticalDirection } from '../../../../browser/ui/menu/menu.js';
 import { MenuBar } from '../../../../browser/ui/menu/menubar.js';
-import { mainWindow } from '../../../../browser/window.js';
+import { ensureCodeWindow, mainWindow } from '../../../../browser/window.js';
 import { toAction } from '../../../../common/actions.js';
 import { toDisposable } from '../../../../common/lifecycle.js';
+import { isLinux, isMacintosh, isNative } from '../../../../common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 function getButtonElementByAriaLabel(menubarElement: HTMLElement, ariaLabel: string): HTMLElement | null {
@@ -96,6 +97,36 @@ suite('Menubar', () => {
 		withMenuMenubar(menubar => {
 			validateMenuBarItem(menubar, container, '文件(&F)', '文件', 'F');
 		});
+	});
+
+	(isMacintosh ? test.skip : test)('Alt focuses only its own menu bar and leaves Linux desktop keydown uncancelled (#342368, #311819)', async () => {
+		const host = mainWindow.document.body.appendChild($('.menubar'));
+		store.add(toDisposable(() => host.remove()));
+		store.add(toDisposable(() => ModifierKeyEmitter.disposeInstance()));
+		const menubar = store.add(new MenuBar(host, { visibility: 'classic' }, unthemedMenuStyles));
+		menubar.push([{ label: '&File', actions: [] }, { label: '&Edit', actions: [] }]);
+		menubar.update();
+		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+
+		const iframe = mainWindow.document.body.appendChild(mainWindow.document.createElement('iframe'));
+		store.add(toDisposable(() => iframe.remove()));
+		const otherWindow = iframe.contentWindow!;
+		ensureCodeWindow(otherWindow, 10000);
+		store.add(registerWindow(otherWindow));
+
+		const pressAlt = (target: Window) => {
+			const init = { key: 'Alt', code: 'AltLeft', keyCode: 18, cancelable: true };
+			const down = new KeyboardEvent('keydown', { ...init, altKey: true });
+			const up = new KeyboardEvent('keyup', init);
+			target.dispatchEvent(down);
+			target.dispatchEvent(up);
+			return { downPrevented: down.defaultPrevented, upPrevented: up.defaultPrevented, focused: host.contains(mainWindow.document.activeElement) };
+		};
+
+		assert.deepStrictEqual([pressAlt(otherWindow), pressAlt(mainWindow)], [
+			{ downPrevented: false, upPrevented: false, focused: false },
+			{ downPrevented: !(isLinux && isNative), upPrevented: true, focused: true },
+		]);
 	});
 
 	test('opens title bar menus below the title on whole device pixels, including when counter-zoomed (#347796)', async () => {

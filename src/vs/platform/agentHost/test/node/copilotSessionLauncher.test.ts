@@ -2143,7 +2143,8 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 			const search = { name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, inputSchema: { type: 'object' as const, properties: {} } };
 			const cases = [
 				{ name: 'enabled', tools: [search], values: {} },
-				{ name: 'disabled', tools: [], values: {} },
+				{ name: 'no-client', tools: [], values: {} },
+				{ name: 'disabled', tools: [{ name: 'client_tool', inputSchema: { type: 'object' as const, properties: {} } }], values: {} },
 				{ name: 'filtered', tools: [search], values: { modelCapabilityOverrides: { '*': { excludedTools: ['custom:toolSearch'] } } } },
 				{ name: 'app-tool', tools: [withAgentToolOrigin(search, 'mcpApp')], values: {} },
 				{ name: 'unsupported-family', tools: [search], values: { modelCapabilityOverrides: { '*': { family: 'preview-model-x' } } } },
@@ -2175,6 +2176,7 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 			}
 			assert.deepStrictEqual(results, [
 				{ name: 'enabled', model: undefined, toolSearch: { enabled: true, deferThreshold: 1 }, client: true, server: true, configured: true },
+				{ name: 'no-client', model: undefined, toolSearch: undefined, client: false, server: false, configured: false },
 				...['disabled', 'filtered', 'app-tool'].map(name => ({
 					name, model: undefined, toolSearch: { enabled: false }, client: false, server: false, configured: false,
 				})),
@@ -4917,16 +4919,19 @@ suite('CopilotSessionLauncher resume config', () => {
 		});
 	});
 
-	test('enables repository-size-gated tgrep by default and ignores the removed opt-out', async () => {
+	test('enables repository-size-gated tgrep by default, honors the indexed search opt-out, and ignores the removed tgrep key', async () => {
 		const store = disposables.add(new DisposableStore());
 		const defaultConfig = await buildResumeConfig(createLauncher(store, {}), { id: 'gpt-5' });
+		const optOut = await buildResumeConfig(createLauncher(store, { [CopilotCliConfigKey.IndexedSearch]: false }), { id: 'gpt-5' });
 		const legacyOptOut = await buildResumeConfig(createLauncher(store, { tgrep: false }), { id: 'gpt-5' });
 
 		assert.deepStrictEqual({
 			default: defaultConfig.experiments?.flags?.TGREP,
+			optOut: optOut.experiments?.flags?.TGREP,
 			legacyOptOut: legacyOptOut.experiments?.flags?.TGREP,
 		}, {
 			default: true,
+			optOut: false,
 			legacyOptOut: true,
 		});
 	});
@@ -5357,13 +5362,18 @@ suite('CopilotSessionLauncher resume config', () => {
 		const store = new DisposableStore();
 		const snapshotWith = (tools: IActiveClientSnapshot['tools']) => ({ discoveredAgents: [], additionalRootInstructions: [], tools, plugins: [], mcpServers: {} });
 		const searchSnapshot = snapshotWith([{ name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, description: 'Search tools', inputSchema: { type: 'object' as const, properties: {} } }]);
+		const otherToolSnapshot = snapshotWith([{ name: 'get_magic_word', description: 'Magic word', inputSchema: { type: 'object' as const, properties: {} } }]);
 		const toolSearchOf = async (values: SchemaValues<typeof copilotCliConfigSchema.definition>, model: ModelSelection, snapshot = searchSnapshot) =>
 			(await buildResumeConfig(createLauncher(store, values), model, snapshot)).tools?.search;
 
 		assert.deepStrictEqual(
 			[
 				// toolSearch turned off in Chat Customizations → disabled
+				await toolSearchOf({}, { id: 'claude-opus-4.8' }, otherToolSnapshot),
+				// no client tools at launch (e.g. a detached resume) → left to the runtime's default
 				await toolSearchOf({}, { id: 'claude-opus-4.8' }, snapshotWith([])),
+				// no client tools, but a model filter excludes tool search → disabled
+				await toolSearchOf({ modelCapabilityOverrides: { 'claude-opus-4.8': { excludedTools: [CLIENT_TOOL_SEARCH_REFERENCE_NAME] } } }, { id: 'claude-opus-4.8' }, snapshotWith([])),
 				// the runtime decides per request for the serving model, so a model the host does not know still
 				// enables it: `enabled: false` would also disable it for subagents on models that support it
 				await toolSearchOf({}, { id: 'preview-model-x' }),
@@ -5371,6 +5381,8 @@ suite('CopilotSessionLauncher resume config', () => {
 				await toolSearchOf({}, { id: 'gpt-6-luna' }),
 			],
 			[
+				{ enabled: false },
+				undefined,
 				{ enabled: false },
 				{ enabled: true, deferThreshold: 1 },
 				{ enabled: true, deferThreshold: 1 },

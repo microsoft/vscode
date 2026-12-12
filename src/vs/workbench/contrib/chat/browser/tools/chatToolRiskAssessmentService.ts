@@ -11,7 +11,7 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ChatConfiguration } from '../../common/constants.js';
 import { ChatMessageRole, ILanguageModelsService } from '../../common/languageModels.js';
-import { IChatUtilityModelService } from '../../common/chatUtilityModelService.js';
+import { COPILOT_SMALL_UTILITY_MODEL_ID, IChatUtilityModelService } from '../../common/chatUtilityModelService.js';
 import { TerminalToolId } from '../../common/tools/terminalToolIds.js';
 import { IToolData } from '../../common/tools/languageModelToolsService.js';
 
@@ -118,17 +118,19 @@ export class ChatToolRiskAssessmentService implements IChatToolRiskAssessmentSer
 	}
 
 	private async _invokeModel(tool: IToolData, parameters: unknown, kind: ToolRiskPromptKind, token: CancellationToken): Promise<IToolRiskAssessment | undefined> {
-		const modelId = this._configurationService.getValue<string>(ChatConfiguration.ToolRiskAssessmentModel) || 'copilot-utility-small';
-
-		const models = await this._languageModelsService.selectLanguageModels({ vendor: 'copilot', id: modelId });
-		if (!models.length || token.isCancellationRequested) {
+		// A model from the feature's own setting, else the small utility model.
+		const modelId = this._configurationService.getValue<string>(ChatConfiguration.ToolRiskAssessmentModel);
+		const model = modelId && modelId !== COPILOT_SMALL_UTILITY_MODEL_ID
+			? (await this._languageModelsService.selectLanguageModels({ vendor: 'copilot', id: modelId }))[0]
+			: await this._chatUtilityModelService.selectSmallModel();
+		if (!model || token.isCancellationRequested) {
 			return undefined;
 		}
 
 		const prompt = buildPrompt(tool, parameters, kind);
 		const text = await this._chatUtilityModelService.sendRequest({
 			purpose: 'toolRiskAssessment',
-			model: models[0],
+			model,
 			messages: [{ role: ChatMessageRole.User, content: [{ type: 'text', value: prompt }] }],
 		}, token);
 		if (text === undefined || token.isCancellationRequested) {
