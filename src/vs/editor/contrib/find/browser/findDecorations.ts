@@ -221,7 +221,10 @@ export class FindDecorations implements IDisposable {
 				this._findScopeDecorationIds = [];
 			}
 			if (findScopes?.length) {
-				this._findScopeDecorationIds = findScopes.map(findScope => accessor.addDecoration(findScope, FindDecorations._FIND_SCOPE_DECORATION));
+				this._findScopeDecorationIds = findScopes.map(findScope => {
+					const options = findScope.isSingleLine() ? FindDecorations._FIND_SCOPE_DECORATION : FindDecorations._FIND_SCOPE_WHOLE_LINE_DECORATION;
+					return accessor.addDecoration(findScope, options);
+				});
 			}
 		});
 	}
@@ -343,6 +346,11 @@ export class FindDecorations implements IDisposable {
 
 	private static readonly _FIND_SCOPE_DECORATION = ModelDecorationOptions.register({
 		description: 'find-scope',
+		className: 'findScope'
+	});
+
+	private static readonly _FIND_SCOPE_WHOLE_LINE_DECORATION = ModelDecorationOptions.register({
+		description: 'find-scope-whole-line',
 		className: 'findScope',
 		isWholeLine: true
 	});
