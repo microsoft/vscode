@@ -996,6 +996,9 @@ class TestCopilotClient implements ITestCopilotClient {
 				list: async () => ({ marketplaces: this.pluginMarketplaces }),
 				add: async params => {
 					this.pluginMarketplaceAddRequests.push(params);
+					if (this.pluginMarketplaceAddError) {
+						throw this.pluginMarketplaceAddError;
+					}
 					return { name: this.pluginMarketplaceAddName };
 				},
 				browse: async params => {
@@ -1045,6 +1048,7 @@ class TestCopilotClient implements ITestCopilotClient {
 	pluginInstallations: Awaited<ReturnType<CopilotPlugins['list']>>['plugins'] = [];
 	pluginMarketplaces: Awaited<ReturnType<CopilotPluginMarketplaces['list']>>['marketplaces'] = [];
 	pluginMarketplaceAddName = 'marketplace';
+	pluginMarketplaceAddError: Error | undefined;
 	readonly pluginMarketplaceAddRequests: Parameters<CopilotPluginMarketplaces['add']>[0][] = [];
 	pluginMarketplaceBrowsePlugins: Awaited<ReturnType<CopilotPluginMarketplaces['browse']>>['plugins'] = [];
 	readonly pluginMarketplaceBrowseRequests: Parameters<CopilotPluginMarketplaces['browse']>[0][] = [];
@@ -3157,6 +3161,37 @@ suite('CopilotAgent', () => {
 			add: [{ source: 'owner/repository#feature/beta' }],
 			browse: [{ name: 'marketplace' }],
 			install: [{ source: 'plugin@marketplace' }],
+		});
+	});
+
+	test('names the GitHub credential to sign in to again when single sign-on refuses a marketplace', async () => {
+		const client = new TestCopilotClient([]);
+		const { agent, instantiationService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const accountService = instantiationService.invokeFunction(accessor => accessor.get(ICopilotAccountService));
+		// What the runtime reports for a sign-in that an organization's SAML single sign-on has not authorized.
+		const refused = 'Request session.plugins.marketplaces.add failed with message: Failed to fetch git marketplace from the provided URL. Details: Command failed: git fetch --progress origin HEAD\nremote: The \'octo\' organization has enabled or enforced SAML SSO.\nremote: To access this repository, you must re-authorize the OAuth Application \'Visual Studio Code\'.\nfatal: unable to access \'https://github.com/octo/plugins/\': The requested URL returned error: 403';
+		const missing = 'Command failed: git clone: remote: Repository not found.\nfatal: repository \'https://github.com/octo/plugins/\' not found';
+		const add = (message: string) => {
+			client.pluginMarketplaceAddError = new Error(message);
+			return agent.addPluginMarketplace(undefined, 'octo/plugins').then(() => 'added', error => ({
+				message: error.message,
+				...(error instanceof ProtocolError ? { code: error.code, data: error.data } : {}),
+			}));
+		};
+
+		const outcomes: Record<string, unknown> = { refused: await add(refused), missing: await add(missing) };
+		const microsoftAccount = stub(accountService.state, 'get').returns(upcastPartial<ReturnType<ICopilotAccountService['state']['get']>>({ kind: 'ready' }));
+		try {
+			outcomes.refusedForMicrosoftAccount = await add(refused);
+		} finally {
+			microsoftAccount.restore();
+		}
+
+		assert.deepStrictEqual(outcomes, {
+			refused: { message: 'GitHub refused access because your GitHub sign-in isn\'t authorized for the organization\'s single sign-on.', code: AhpErrorCodes.AuthRequired, data: { resources: [agent.getProtectedResources()[0]] } },
+			missing: { message: missing },
+			refusedForMicrosoftAccount: { message: refused },
 		});
 	});
 
