@@ -158,6 +158,17 @@ suite('FontMeasurements', () => {
 		assertLigatureClassification('===', 0.006, false);
 	});
 
+	test('measures the fullwidth character width with a CJK ideograph', () => {
+		sinon.stub(CharWidthRequest.prototype, 'fulfill').callsFake(function (this: CharWidthRequest) {
+			// U+FF4D (fullwidth m) stands in for a glyph that falls back to another font.
+			this.width = this.chr === '一' ? 16 : this.chr === 'ｍ' ? 12 : 8 * this.chr.length;
+		});
+		const fontMeasurements = store.add(new FontMeasurementsImpl());
+		const fontInfo = fontMeasurements.readFontInfo(mainWindow, new FontInfo(restoredFontInfo, false));
+
+		assert.strictEqual(fontInfo.typicalFullwidthCharacterWidth, 16);
+	});
+
 	test('releases readings for unregistered windows without invalidating the main window', () => {
 		const fontMeasurements = store.add(new FontMeasurementsImpl());
 		const { auxiliaryWindow, registration } = createAuxiliaryWindow();
