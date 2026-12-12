@@ -156,7 +156,7 @@ export function getSessionStatusMessage(status: SessionStatus, description: IMar
 		case SessionStatus.InProgress:
 			return description ?? localize('working', "Working...");
 		case SessionStatus.NeedsInput:
-			return description ?? localize('needsInput', "Attention needed");
+			return description ?? localize('needsInput', "Needs input");
 		case SessionStatus.Error:
 			return description ?? localize('failed', "Failed");
 		default:

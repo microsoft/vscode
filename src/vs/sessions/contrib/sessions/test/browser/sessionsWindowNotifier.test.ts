@@ -193,7 +193,7 @@ suite('SessionsWindowNotifier', () => {
 		}, {
 			toasts: [{
 				title: 'Session: Fix needs-input',
-				body: 'Attention needed in vscode.',
+				body: 'Needs input in vscode.',
 				actions: ['Open Session'],
 				dedupeKey: 'chat-session:test:/needs-input:needsInput',
 			}],
@@ -416,7 +416,7 @@ suite('SessionsWindowNotifier', () => {
 				afterRemoval: host.toasts.length,
 			}, {
 				notified: [
-					{ body: 'Attention needed in vscode.', dedupeKey: 'chat-session:test:/parent#peer:needsInput' },
+					{ body: 'Needs input in vscode.', dedupeKey: 'chat-session:test:/parent#peer:needsInput' },
 					{ body: 'Failed in vscode.', dedupeKey: 'chat-session:test:/parent#peer:idle' },
 					{ body: 'Completed in vscode.', dedupeKey: 'chat-session:test:/parent#peer:idle' },
 				],

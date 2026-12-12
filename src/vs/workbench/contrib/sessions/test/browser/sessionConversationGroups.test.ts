@@ -49,7 +49,7 @@ suite('Sessions - Session conversation groups', () => {
 		})), [
 			{ label: 'New', ariaLabel: 'State: New' },
 			{ label: 'In Progress', ariaLabel: 'State: In Progress' },
-			{ label: 'Attention Needed', ariaLabel: 'State: Attention Needed' },
+			{ label: 'Needs input', ariaLabel: 'State: Needs input' },
 			{ label: 'Completed', ariaLabel: 'State: Completed' },
 			{ label: 'Failed', ariaLabel: 'State: Failed' },
 		]);

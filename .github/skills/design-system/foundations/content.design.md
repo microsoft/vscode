@@ -20,11 +20,15 @@ Prefer concrete verbs and familiar words. Name the outcome rather than the imple
 
 Use the same term for the same action throughout a workflow. Distinguish an action from its result, and make errors say what happened and how the user can recover.
 
-Follow the [coding guidelines](../../../instructions/coding-guidelines.instructions.md): command labels, buttons, and menu items use title-style capitalization. Surfaces that have explicitly adopted the modern UI direction use sentence case instead ("Start new session"). The two conventions are not yet reconciled.
+Follow the [VS Code coding guidelines](../../../instructions/coding-guidelines.instructions.md#ui-labels): use title case for command labels, buttons, and menu items, and sentence case for view titles and headings. Surfaces that have explicitly adopted sentence case for controls keep that convention. The [Microsoft Writing Style Guide](https://learn.microsoft.com/en-us/style-guide/capitalization) generally recommends sentence case for UI labels, including buttons. The VS Code title-case rule for controls is a product convention, not a Microsoft style requirement.
 
 ## Localize visible text
 
 Externalize user-visible strings with the repository's localization APIs. Use placeholders for values; do not build a translated sentence by concatenating fragments. Keep source text grammatically complete so translators can reorder it naturally.
+
+For a VS Code UI label with a count that can exceed one, use one localized string with plural English wording, even when the displayed count is one. Don't add a special case for one or use parenthetical forms like `folder(s)`. Name what the number counts, and use wording that doesn't depend on the count when it reads naturally, such as `Files selected: {0}`.
+
+This is a VS Code convention for count labels. [Microsoft's globalization guidance on pluralization](https://learn.microsoft.com/en-us/globalization/internationalization/pluralization) explains why parenthetical plurals sound unnatural and why a `count === 1` branch doesn't cover other languages. It recommends locale-aware plural rules for text that needs grammatical agreement; it doesn't prescribe a single English plural for all counts.
 
 Do not treat UI labels, accessible names, tooltips, error messages, or status announcements as implementation details. Follow the [coding guidelines](../../../instructions/coding-guidelines.instructions.md) for localization and label capitalization, and the [accessibility foundation](accessibility.design.md) for spoken names and feedback.
 
