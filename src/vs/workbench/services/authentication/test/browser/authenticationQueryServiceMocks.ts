@@ -73,13 +73,6 @@ export abstract class BaseTestService extends Disposable {
 	}
 
 	/**
-	 * Get all method calls for verification
-	 */
-	getMethodCalls(): readonly MethodCall[] {
-		return [...this._methodCalls];
-	}
-
-	/**
 	 * Get calls for a specific method
 	 */
 	getCallsFor(method: string): readonly MethodCall[] {
@@ -91,14 +84,6 @@ export abstract class BaseTestService extends Disposable {
 	 */
 	clearCallHistory(): void {
 		this._methodCalls.length = 0;
-	}
-
-	/**
-	 * Get the last call for a specific method
-	 */
-	getLastCallFor(method: string): MethodCall | undefined {
-		const calls = this.getCallsFor(method);
-		return calls[calls.length - 1];
 	}
 }
 
@@ -146,15 +131,6 @@ export class TestMcpUsageService extends BaseTestService implements IAuthenticat
 		usages.push({ mcpServerId, mcpServerName, scopes: [...scopes], lastUsed: Date.now() });
 		this.data.set(key, usages);
 	}
-
-	removeAccountUsage(providerId: string, accountName: string): void {
-		this.trackCall('removeAccountUsage', providerId, accountName);
-		this.data.delete(this.getKey(providerId, accountName));
-	}
-
-	// Stub implementations for missing methods
-	async initializeUsageCache(): Promise<void> { }
-	async hasUsedAuth(mcpServerId: string): Promise<boolean> { return false; }
 }
 
 export class TestAccessService extends BaseTestService implements IAuthenticationAccessService {
@@ -202,8 +178,6 @@ export class TestAccessService extends BaseTestService implements IAuthenticatio
 
 export class TestMcpAccessService extends BaseTestService implements IAuthenticationMcpAccessService {
 	declare readonly _serviceBrand: undefined;
-	private readonly _onDidChangeMcpSessionAccess = this._register(new Emitter<any>());
-	onDidChangeMcpSessionAccess = this._onDidChangeMcpSessionAccess.event;
 
 	isAccessAllowed(providerId: string, accountName: string, mcpServerId: string): boolean | undefined {
 		this.trackCall('isAccessAllowed', providerId, accountName, mcpServerId);
@@ -250,13 +224,6 @@ export class TestMcpAccessService extends BaseTestService implements IAuthentica
 		}
 
 		this.data.set(key, merged);
-		this._onDidChangeMcpSessionAccess.fire({ providerId, accountName });
-	}
-
-	removeAllowedMcpServers(providerId: string, accountName: string): void {
-		this.trackCall('removeAllowedMcpServers', providerId, accountName);
-		this.data.delete(this.getKey(providerId, accountName));
-		this._onDidChangeMcpSessionAccess.fire({ providerId, accountName });
 	}
 }
 
@@ -282,8 +249,6 @@ export class TestExtensionsService extends TestPreferencesService implements IAu
 
 	// Stub implementations for methods we don't test
 	updateSessionPreference(): void { }
-	getSessionPreference(): string | undefined { return undefined; }
-	removeSessionPreference(): void { }
 	selectSession(): Promise<any> { return Promise.resolve(createSession()); }
 	requestSessionAccess(): void { }
 	requestNewSession(): Promise<void> { return Promise.resolve(); }
@@ -295,11 +260,7 @@ export class TestMcpService extends TestPreferencesService implements IAuthentic
 
 	// Stub implementations for methods we don't test
 	updateSessionPreference(): void { }
-	getSessionPreference(): string | undefined { return undefined; }
-	removeSessionPreference(): void { }
 	selectSession(): Promise<any> { return Promise.resolve(createSession()); }
-	requestSessionAccess(): void { }
-	requestNewSession(): Promise<void> { return Promise.resolve(); }
 }
 
 /**
@@ -351,16 +312,11 @@ export class TestAuthenticationService extends BaseTestService implements IAuthe
 	async getSessions(): Promise<readonly AuthenticationSession[]> { return []; }
 	async createSession(): Promise<AuthenticationSession> { return createSession(); }
 	async removeSession(): Promise<void> { }
-	manageTrustedExtensionsForAccount(): void { }
-	async removeAccountSessions(): Promise<void> { }
 	registerDeclaredAuthenticationProvider(): void { }
 	unregisterDeclaredAuthenticationProvider(): void { }
 	unregisterAuthenticationProvider(): void { }
 	registerAuthenticationProviderHostDelegate(): IDisposable { return { dispose: () => { } }; }
 	createDynamicAuthenticationProvider(..._args: Parameters<IAuthenticationService['createDynamicAuthenticationProvider']>): Promise<IAuthenticationProvider | undefined> { return Promise.resolve(undefined); }
 	createOrGetXaaProvider(): Promise<string | undefined> { return Promise.resolve(undefined); }
-	async requestNewSession(): Promise<AuthenticationSession> { return createSession(); }
-	async getSession(): Promise<AuthenticationSession | undefined> { return createSession(); }
 	getOrActivateProviderIdForServer(): Promise<string | undefined> { return Promise.resolve(undefined); }
-	supportsHeimdallConnection(): boolean { return false; }
 }
