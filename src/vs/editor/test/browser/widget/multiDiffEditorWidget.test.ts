@@ -763,7 +763,7 @@ suite('MultiDiffEditorWidget', () => {
 		}
 	});
 
-	test('exposes the host view model and the diff items visible in the viewport', async () => {
+	test('exposes the host view model, the diff items visible in the viewport and whether it is scrolled to the end', async () => {
 		const services = new ServiceCollection();
 		// Real (not simulated) editor focus, so scrolled-away items release their templates.
 		services.set(IUserInteractionService, new MockUserInteractionService(false));
@@ -802,22 +802,25 @@ suite('MultiDiffEditorWidget', () => {
 		const beforeViewModel = { viewModel: widget.viewModel.get(), visible: visibleNames() };
 		widget.setViewModel(viewModel);
 		await waitForState(viewModel.isLoading, isLoading => !isLoading);
-		const initial = { isHostViewModel: widget.viewModel.get() === viewModel, visible: visibleNames() };
+		const initial = { isHostViewModel: widget.viewModel.get() === viewModel, visible: visibleNames(), scrollTop: widget.scrollTop.get(), isScrolledToEnd: widget.isScrolledToEnd.get() };
 		widget.reveal({ original: documentItems[1].object.original!.uri, modified: documentItems[1].object.modified!.uri }, { highlight: false });
-		const afterReveal = visibleNames();
+		const afterReveal = { visible: visibleNames(), isScrolledToEnd: widget.isScrolledToEnd.get() };
 		widget.setViewState({ scrollState: { top: 200, left: 0 } });
-		const afterScroll = visibleNames();
+		const afterScroll = { visible: visibleNames(), scrollTop: widget.scrollTop.get(), isScrolledToEnd: widget.isScrolledToEnd.get() };
 		widget.setVariant('cards');
 		const afterVariantChange = { isHostViewModel: widget.viewModel.get() === viewModel, visible: visibleNames() };
+		widget.setViewState({ scrollState: { top: 100000, left: 0 } });
+		const atEnd = { visible: visibleNames(), isScrolledToEnd: widget.isScrolledToEnd.get() };
 		widget.setViewModel(undefined);
 		const afterClear = { viewModel: widget.viewModel.get(), visible: visibleNames() };
 
-		assert.deepStrictEqual({ beforeViewModel, initial, afterReveal, afterScroll, afterVariantChange, afterClear }, {
+		assert.deepStrictEqual({ beforeViewModel, initial, afterReveal, afterScroll, afterVariantChange, atEnd, afterClear }, {
 			beforeViewModel: { viewModel: undefined, visible: [] },
-			initial: { isHostViewModel: true, visible: ['/first.png'] },
-			afterReveal: ['/second.png'],
-			afterScroll: ['/second.png', '/third.png'],
+			initial: { isHostViewModel: true, visible: ['/first.png'], scrollTop: 0, isScrolledToEnd: false },
+			afterReveal: { visible: ['/second.png'], isScrolledToEnd: false },
+			afterScroll: { visible: ['/second.png', '/third.png'], scrollTop: 200, isScrolledToEnd: false },
 			afterVariantChange: { isHostViewModel: true, visible: ['/second.png', '/third.png'] },
+			atEnd: { visible: ['/third.png'], isScrolledToEnd: true },
 			afterClear: { viewModel: undefined, visible: [] },
 		});
 	});
