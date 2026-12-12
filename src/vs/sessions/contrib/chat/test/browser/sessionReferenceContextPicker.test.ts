@@ -13,7 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService, IAgentHostSessionIdentity } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { findRemoteAgentHostSessionTypeAuthority, remoteAgentHostSessionTypeId } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
-import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { isChatContextPickerPickItem } from '../../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
 import { IChatWidget } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { ChatAgentLocation } from '../../../../../workbench/contrib/chat/common/constants.js';
@@ -28,6 +28,8 @@ suite('SessionReferenceContextPicker', () => {
 
 	const remoteAddress = 'vscode-remote://wsl+Ubuntu';
 	const remoteAuthority = agentHostAuthority(remoteAddress);
+	const reconnectingAddress = 'vscode-remote://wsl+Debian';
+	const reconnectingAuthority = agentHostAuthority(reconnectingAddress);
 
 	function session(resource: string, title: string, updatedAt: number, status = SessionStatus.Completed): ISession {
 		return upcastPartial<ISession>({
@@ -51,6 +53,8 @@ suite('SessionReferenceContextPicker', () => {
 		session('agent-host-copilotcli:/draft', '', 7, SessionStatus.Untitled),
 		inFlight,
 		session(`${remoteAgentHostSessionTypeId(remoteAuthority, 'copilotcli')}:/remote`, 'Remote Copilot', 2),
+		session(`${remoteAgentHostSessionTypeId(reconnectingAuthority, 'copilotcli')}:/remote`, 'Reconnecting Copilot', 2),
+		session(`${remoteAgentHostSessionTypeId('disconnected', 'copilotcli')}:/remote`, 'Disconnected Copilot', 2),
 	];
 	const picker = new SessionReferenceContextPickerPick(
 		upcastPartial<ISessionsManagementService>({
@@ -65,22 +69,28 @@ suite('SessionReferenceContextPicker', () => {
 		upcastPartial<IAgentHostConnectionsService>({
 			// The host knows its local sessions, and remote sessions on hosts it has a connection or resolution policy for.
 			resolveSessionResourceIdentity: resource => {
-				const authority = resource.scheme.startsWith('agent-host-') ? AMBIENT_AGENT_HOST_AUTHORITY : findRemoteAgentHostSessionTypeAuthority(resource.scheme, [remoteAuthority, 'disconnected']);
+				const authority = resource.scheme.startsWith('agent-host-') ? AMBIENT_AGENT_HOST_AUTHORITY : findRemoteAgentHostSessionTypeAuthority(resource.scheme, [remoteAuthority, reconnectingAuthority, 'disconnected']);
 				return authority ? upcastPartial<IAgentHostSessionIdentity>({ connectionAuthority: authority }) : undefined;
 			},
 		}),
 		upcastPartial<ICopilotHomeService>({ home: URI.file('/copilot') }),
 		upcastPartial<IRemoteAgentHostService>({
-			connections: [upcastPartial<IRemoteAgentHostConnectionInfo>({ address: remoteAddress, defaultDirectory: '/home/user' })],
+			connections: [
+				upcastPartial<IRemoteAgentHostConnectionInfo>({ address: remoteAddress, defaultDirectory: '/home/user', status: RemoteAgentHostConnectionStatus.connected }),
+				upcastPartial<IRemoteAgentHostConnectionInfo>({ address: reconnectingAddress, defaultDirectory: '/home/user', status: RemoteAgentHostConnectionStatus.reconnecting }),
+			],
 		}),
 	);
 
-	async function getPicks(chatResource: URI) {
-		const widget = upcastPartial<IChatWidget>({
+	function widgetFor(chatResource: URI) {
+		return upcastPartial<IChatWidget>({
 			location: ChatAgentLocation.Chat,
 			viewModel: { sessionResource: chatResource } as IChatWidget['viewModel'],
 		});
-		const picks = (await picker.asPicker(widget).picks) as unknown[];
+	}
+
+	async function getPicks(chatResource: URI) {
+		const picks = (await picker.asPicker(widgetFor(chatResource)).picks) as unknown[];
 		return picks.filter(isChatContextPickerPickItem);
 	}
 
@@ -92,6 +102,7 @@ suite('SessionReferenceContextPicker', () => {
 			localChat: localPicks.map(pick => pick.label),
 			peerChat: await label(localCurrent.resource.with({ fragment: 'peer-chat' })),
 			remoteClaudeChat: await label(URI.parse(`${remoteAgentHostSessionTypeId(remoteAuthority, 'claude')}:/claude`)),
+			reconnectingHostChat: await label(URI.parse(`${remoteAgentHostSessionTypeId(reconnectingAuthority, 'copilotcli')}:/session`)),
 			disconnectedHostChat: await label(URI.parse(`${remoteAgentHostSessionTypeId('disconnected', 'copilotcli')}:/session`)),
 			cloudChat: await label(URI.parse('copilot-cloud-agent:/cloud')),
 			attachment: JSON.parse(JSON.stringify(await localPicks[0].asAttachment())),
@@ -99,6 +110,7 @@ suite('SessionReferenceContextPicker', () => {
 			localChat: ['Local Newest', 'Local Older'],
 			peerChat: ['Local Newest', 'Local Older'],
 			remoteClaudeChat: ['Remote Copilot'],
+			reconnectingHostChat: [],
 			disconnectedHostChat: [],
 			cloudChat: [],
 			attachment: {
@@ -108,6 +120,16 @@ suite('SessionReferenceContextPicker', () => {
 				value: { $mid: 1, scheme: 'copilotcli', path: '/newest', external: 'copilotcli:/newest' },
 				icon: { id: 'comment' },
 			},
+		});
+	});
+
+	test('only offers the picker in Agent Host chats', () => {
+		assert.deepStrictEqual({
+			agentHostChat: picker.isEnabled(widgetFor(localCurrent.resource)),
+			cloudChat: picker.isEnabled(widgetFor(URI.parse('copilot-cloud-agent:/cloud'))),
+		}, {
+			agentHostChat: true,
+			cloudChat: false,
 		});
 	});
 });

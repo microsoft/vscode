@@ -7,7 +7,7 @@ import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
-import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
 import { ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { buildHostLocalEventsPath, COPILOT_CLI_EH_SCHEME } from '../../../chat/browser/copilotCliEventsUri.js';
@@ -53,7 +53,7 @@ export function getReferenceableSessions(
 		return [];
 	}
 	const currentHost = connectionsService.resolveSessionResourceIdentity(currentSession)?.connectionAuthority;
-	const connections = remoteAgentHostService.connections;
+	const connections = remoteAgentHostService.connections.filter(connection => RemoteAgentHostConnectionStatus.isConnected(connection.status));
 	const inFlight = sessionsManagementService.getInFlightNewSessionRequests();
 	return sessionsManagementService.getSessions()
 		.filter(session =>

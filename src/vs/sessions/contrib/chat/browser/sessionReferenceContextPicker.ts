@@ -6,6 +6,7 @@
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IRemoteAgentHostService } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
@@ -14,7 +15,7 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { IChatContextPicker, IChatContextPickerItem, IChatContextPickerPickItem, IChatContextPickService } from '../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
 import { IChatWidget } from '../../../../workbench/contrib/chat/browser/chat.js';
 import { ChatAgentLocation } from '../../../../workbench/contrib/chat/common/constants.js';
-import { getReferenceableSessions } from '../../../../workbench/contrib/sessions/browser/chat/referenceableSessions.js';
+import { canReferenceSessions, getReferenceableSessions } from '../../../../workbench/contrib/sessions/browser/chat/referenceableSessions.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ICopilotHomeService } from '../../../../workbench/services/environment/common/copilotHomeService.js';
 import { ISession } from '../../../../workbench/services/sessions/common/session.js';
@@ -41,13 +42,11 @@ export class SessionReferenceContextPickerPick implements IChatContextPickerItem
 	) { }
 
 	isEnabled(widget: IChatWidget): boolean {
-		return widget.location === ChatAgentLocation.Chat;
+		return widget.location === ChatAgentLocation.Chat && canReferenceSessions(this._getCurrentSession(widget), this._connectionsService);
 	}
 
 	asPicker(widget: IChatWidget): IChatContextPicker {
-		const chatResource = widget.viewModel?.sessionResource;
-		// A peer chat's resource names the chat; the catalog lists the session that owns it.
-		const currentSession = chatResource && (this._sessionsManagementService.getSessionForChatResource(chatResource)?.session.resource ?? chatResource);
+		const currentSession = this._getCurrentSession(widget);
 		const picks = getReferenceableSessions(currentSession, this._sessionsManagementService, this._connectionsService, this._copilotHomeService, this._remoteAgentHostService)
 			.filter(session => !isEqual(session.resource, currentSession))
 			.map(session => this._toPick(session));
@@ -56,6 +55,12 @@ export class SessionReferenceContextPickerPick implements IChatContextPickerItem
 			placeholder: localize('chatContext.sessions.placeholder', 'Select a session'),
 			picks: Promise.resolve(picks),
 		};
+	}
+
+	private _getCurrentSession(widget: IChatWidget): URI | undefined {
+		const chatResource = widget.viewModel?.sessionResource;
+		// A peer chat's resource names the chat; the catalog lists the session that owns it.
+		return chatResource && (this._sessionsManagementService.getSessionForChatResource(chatResource)?.session.resource ?? chatResource);
 	}
 
 	private _toPick(session: ISession): IChatContextPickerPickItem {
