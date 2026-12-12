@@ -28,6 +28,7 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { BROWSER_FILE_SCHEMES, BrowserRemoteProxyEnabledSettingId, BrowserDimOverlaySettingId, getLocalFileBrowserViewSession, IBrowserViewModel, IBrowserViewWorkbenchService } from '../../common/browserView.js';
 import { BrowserNewTabPlacementSettingId, BrowserUserAgentSettingId, getDefaultBrowserUserAgent } from '../browserViewWorkbenchService.js';
 import { IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { BrowserOsSingleSignOnSettingId } from '../../../../../platform/browserView/common/browserWebSso.js';
 import { workbenchConfigurationNodeBase } from '../../../../common/configuration.js';
 import { isLocalhostAuthority, isAllInterfacesAuthority } from '../../../../../platform/url/common/trustedDomains.js';
 import { IConfigurationService, isConfigured } from '../../../../../platform/configuration/common/configuration.js';
@@ -53,6 +54,7 @@ import { matchesSomeScheme, Schemas } from '../../../../../base/common/network.j
 import { BrowserNavigationFeatures } from './browserNavigationFeatures.js';
 import { IEditorOptions, ViewColumn } from '../../../../../platform/editor/common/editor.js';
 import { IExternalUriOpenContext } from '../../../../../platform/opener/common/opener.js';
+import { isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 
 const CONTEXT_BROWSER_EDITOR_OPEN = new RawContextKey<boolean>('browserEditorOpen', false, localize('browser.editorOpen', "Whether any browser editor is currently open"));
 
@@ -1033,6 +1035,17 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 				"The user agent used by the Integrated Browser. Device emulation overrides this value."
 			),
 			scope: ConfigurationScope.WINDOW,
+		},
+		[BrowserOsSingleSignOnSettingId]: {
+			type: 'boolean',
+			default: false,
+			included: isWindows || isMacintosh,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental', 'advanced'],
+			markdownDescription: localize(
+				{ comment: ['This is the description for a setting.'], key: 'browser.osSingleSignOn.enabled' },
+				"When enabled, user-owned Integrated Browser tabs using global or workspace storage sign in to Microsoft Entra sites with the work or school account of the operating system, on Windows and macOS. Does not apply to agent-owned tabs, ephemeral storage, or remote networks. Requires a restart."
+			),
 		},
 		[BrowserDimOverlaySettingId]: {
 			type: 'boolean',

@@ -242,6 +242,9 @@ importers:
       '@parcel/watcher':
         specifier: ^2.5.6
         version: 2.5.6
+      '@vscode/browser-web-sso':
+        specifier: file:native/browser-web-sso
+        version: file:native/browser-web-sso
       '@vscode/codicons':
         specifier: ^0.0.46-54
         version: 0.0.46-54
@@ -5500,6 +5503,9 @@ packages:
 
   '@vitest/utils@4.1.11':
     resolution: {integrity: sha512-zTCVGpyFsGWBhllOyKlTw/vnr6D9qxsfSDyfbyZmTyjHw5N/VuvzHpHoQjm2ZJzn4RJgx5w4r7V0er69CmLgPQ==}
+
+  '@vscode/browser-web-sso@file:native/browser-web-sso':
+    resolution: {directory: native/browser-web-sso, type: directory}
 
   '@vscode/codicons@0.0.36':
     resolution: {integrity: sha512-wsNOvNMMJ2BY8rC2N2MNBG7yOowV3ov8KlvUE/AiVUlHKTfWsw3OgAOQduX7h0Un6GssKD3aoTVH+TF3DSQwKQ==}
@@ -15907,6 +15913,10 @@ snapshots:
       '@vitest/pretty-format': 4.1.11
       convert-source-map: 2.0.0
       tinyrainbow: 3.1.0
+
+  '@vscode/browser-web-sso@file:native/browser-web-sso':
+    dependencies:
+      node-addon-api: 8.9.2
 
   '@vscode/codicons@0.0.36': {}
 

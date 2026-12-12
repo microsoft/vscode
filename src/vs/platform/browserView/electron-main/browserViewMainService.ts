@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter, Event } from '../../../base/common/event.js';
-import { Disposable, DisposableMap, DisposableStore } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { BrowserViewPresentation, BrowserViewSessionSelector, BrowserViewStorageScope, isBrowserViewStorageScopeShareableWithAgent, IBrowserElementCommentsUpdate, IBrowserElementSelectionOptions, IBrowserViewAudience, IBrowserViewBounds, IBrowserViewState, IBrowserViewDialogResponse, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewEditorOpenOptions, IBrowserViewCreateOptions, IBrowserViewCreationContext, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserViewChangeEvent, BrowserViewEvent, BrowserViewEventMap, serializeBrowserViewInfo, IBrowserViewAccessibilitySnapshot, getBrowserViewSessionNetwork } from '../common/browserView.js';
 import { ITunnelProxyInfo } from '../../tunnel/common/tunnelProxy.js';
@@ -30,6 +30,10 @@ import { ILogService } from '../../log/common/log.js';
 import { IAgentNetworkFilterService } from '../../networkFilter/common/networkFilterService.js';
 import { formatBrowserViewAccessibility } from './browserViewAccessibility.js';
 import { ISandboxNetworkRestrictions } from '../../sandbox/common/sandboxSettingsResolutionHelper.js';
+import { IConfigurationService } from '../../configuration/common/configuration.js';
+import { isMacintosh, isWindows } from '../../../base/common/platform.js';
+import { BrowserOsSingleSignOnSettingId, isBrowserViewSsoEligible } from '../common/browserWebSso.js';
+import { BrowserWebSso } from './browserWebSso.js';
 
 export const IBrowserViewMainService = createDecorator<IBrowserViewMainService>('browserViewMainService');
 
@@ -76,6 +80,9 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 
 	private readonly windowEvents = this._register(new DisposableMap<number, Emitter<BrowserViewEvent>>());
 
+	/** Operating system web sign-in, when the setting enables it at startup on a supported platform. */
+	private readonly _webSso: BrowserWebSso | undefined;
+
 	constructor(
 		@IEnvironmentMainService private readonly environmentMainService: IEnvironmentMainService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
@@ -85,12 +92,17 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		@IApplicationStorageMainService private readonly applicationStorageMainService: IApplicationStorageMainService,
 		@ILogService private readonly logService: ILogService,
 		@IAgentNetworkFilterService private readonly agentNetworkFilterService: IAgentNetworkFilterService,
+		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
 		this._register(this.agentNetworkFilterService.onDidChange(() => {
 			BrowserSession.updateNetworkFiltering();
 			this._updateAgentAccess();
 		}));
+		if ((isWindows || isMacintosh) && configurationService.getValue<boolean>(BrowserOsSingleSignOnSettingId) === true) {
+			this._webSso = this._register(this.instantiationService.createInstance(BrowserWebSso));
+			this.logService.info(`[BrowserWebSso] Enabled by ${BrowserOsSingleSignOnSettingId}.`);
+		}
 	}
 
 	async getOrCreateBrowserView(id: string, options: IBrowserViewCreateOptions): Promise<IBrowserViewInfo> {
@@ -473,8 +485,15 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		if (windowConfiguration?.userAgent) {
 			view.emulator.setBaseUserAgent(windowConfiguration.userAgent);
 		}
+		let webSsoRegistration: IDisposable | undefined;
+		if (this._webSso && !browserSession.network
+			&& (browserSession.storageScope === BrowserViewStorageScope.Global || browserSession.storageScope === BrowserViewStorageScope.Workspace)) {
+			browserSession.enableOsWebSso(this._webSso);
+			webSsoRegistration = this._webSso.registerView(view.webContents.id, () => isBrowserViewSsoEligible(view.owner, browserSession.storageScope));
+		}
 
 		Event.once(view.onDidClose)(() => {
+			webSsoRegistration?.dispose();
 			browserSession.remote.release(id);
 			this.browserViews.deleteAndDispose(id);
 		});
