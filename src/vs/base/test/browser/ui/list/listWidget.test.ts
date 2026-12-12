@@ -82,6 +82,22 @@ suite('ListWidget', function () {
 		assert.strictEqual(document.activeElement, outside);
 	});
 
+	testWithNativeKeys('Shift+Tab from the first control skips the temporary row stop', async pressKey => {
+		const input = $('input');
+		const list = createListWithRows([input]);
+		const row = input.closest('.monaco-list-row')!;
+		const originalTabIndex = row.getAttribute('tabindex');
+		let tabIndexOnFocus: string | null | undefined;
+		store.add(addDisposableListener(input, 'focus', () => { tabIndexOnFocus = row.getAttribute('tabindex'); }));
+
+		list.domFocus();
+		await pressKey('Tab');
+		assert.strictEqual(document.activeElement, input);
+		assert.strictEqual(tabIndexOnFocus, originalTabIndex);
+		await pressKey('Shift+Tab');
+		assert.strictEqual(document.activeElement, list.getHTMLElement());
+	});
+
 	testWithNativeKeys('a canceled Tab preserves root focus and restores the row tabindex', async pressKey => {
 		const input = $('input');
 		const list = createListWithRows([input]);

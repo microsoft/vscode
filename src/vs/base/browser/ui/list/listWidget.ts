@@ -702,8 +702,12 @@ class DOMFocusController<T> implements IDisposable {
 		const previousTabIndex = focusedDomElement.getAttribute('tabindex');
 		focusedDomElement.tabIndex = 0;
 		this.view.focusRowForTab(focusedDomElement);
-		getWindow(focusedDomElement).setTimeout(() => {
-			// A later keybinding may have canceled Tab or moved focus itself.
+
+		// Restore the row on blur so a rapid Shift+Tab cannot return to the temporary stop.
+		const targetWindow = getWindow(focusedDomElement);
+		const restoreTabIndex = () => {
+			blurListener.dispose();
+			targetWindow.clearTimeout(fallback);
 			if (e.browserEvent.defaultPrevented && isActiveElement(focusedDomElement)) {
 				this.view.domNode.focus({ preventScroll: true });
 			}
@@ -714,7 +718,10 @@ class DOMFocusController<T> implements IDisposable {
 					focusedDomElement.setAttribute('tabindex', previousTabIndex);
 				}
 			}
-		}, 0);
+		};
+		const blurListener = addDisposableListener(focusedDomElement, 'blur', restoreTabIndex);
+		// A canceled Tab can leave focus on the row without firing blur.
+		const fallback = targetWindow.setTimeout(restoreTabIndex, 0);
 	}
 
 	dispose() {
