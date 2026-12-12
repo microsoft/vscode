@@ -3,8 +3,38 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Schemas } from '../../../../../base/common/network.js';
+import { normalizePath } from '../../../../../base/common/resources.js';
 import { isString } from '../../../../../base/common/types.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { MessageAttachmentKind, type MessageAttachment } from '../../state/protocol/state.js';
+
+/**
+ * Namespaced `_meta` slot recording the host-space `file:` URI that an embedded attachment (such
+ * as an attached disk image or a dirty saved editor buffer) originated from. The host preserves
+ * this slot when snapshotting the attachment so sandbox path policy (`readonlyPaths`,
+ * `deniedPaths`) applies to the backing file path just like ordinary file attachments (#353150).
+ */
+export const AttachmentSourceUriMetadataKey = 'vscode.agentHost.attachmentSourceUri';
+
+export function toAttachmentSourceUriMeta(sourceUri: URI): Record<string, string> {
+	return {
+		[AttachmentSourceUriMetadataKey]: sourceUri.toString(),
+	};
+}
+
+export function readAttachmentSourceUri(attachment: { readonly _meta?: Record<string, unknown> }): URI | undefined {
+	const value = attachment._meta?.[AttachmentSourceUriMetadataKey];
+	if (!isString(value) || value.length === 0) {
+		return undefined;
+	}
+	try {
+		const parsed = URI.parse(value);
+		return parsed.scheme === Schemas.file && parsed.path.length > 1 ? normalizePath(parsed) : undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 /**
  * Namespaced `_meta` slot marking a {@link MessageAttachmentKind.Resource} attachment as a

@@ -18,7 +18,7 @@ import { MessageAttachmentKind, type MessageAttachment } from '../../common/stat
 import { AgentHostSandboxConfigKey, AgentHostSandboxKey, sandboxConfigSchema, type ISandboxConfigValue } from '../../common/sandboxConfigSchema.js';
 import { getVSCodeSandboxReadRoots } from '../../common/vscodeSandboxPaths.js';
 import { AgentSandboxEnabledValue, type IAgentSandboxUserConfiguredPaths } from '../../../sandbox/common/settings.js';
-import { buildSandboxConfigForSdk, resolveAttachedPathGrants, toSandboxFileSystemPath, type SandboxConfig } from '../../node/copilot/sandboxConfigForSdk.js';
+import { buildSandboxConfigForSdk, resolveAttachedPathGrants, resolveBlockedSourcePath, toSandboxFileSystemPath, type SandboxConfig } from '../../node/copilot/sandboxConfigForSdk.js';
 import { getApplicationSandboxReadRoots } from '../../node/applicationSandboxPaths.js';
 
 suite('application sandbox read roots', () => {
@@ -594,7 +594,11 @@ suite('buildSandboxConfigForSdk', () => {
 	});
 
 	suite('attachedPaths', () => {
-		const attach = (paths: string[], workingDirectory?: string) => ({ paths, ...(workingDirectory ? { workingDirectory } : {}) });
+		const attach = (paths: string[], workingDirectory?: string, additionalWorkingDirectories?: string[]) => ({
+			paths,
+			...(workingDirectory ? { workingDirectory } : {}),
+			...(additionalWorkingDirectories ? { additionalWorkingDirectories } : {}),
+		});
 
 		test('grants attached files and folders read-only, exactly as attached', () => {
 			assert.deepStrictEqual({
@@ -696,6 +700,115 @@ suite('buildSandboxConfigForSdk', () => {
 				config: buildSandboxConfigForSdk('linux', sandbox('linux', AgentSandboxEnabledValue.Off), undefined, undefined, attach(['/home/u/a.txt'])),
 				grants: resolveAttachedPathGrants('linux', sandbox('linux', AgentSandboxEnabledValue.Off), undefined, attach(['/home/u/a.txt'])),
 			}, { config: undefined, grants: { granted: [], blocked: [], containsWritable: [] } });
+		});
+
+		test('applies extraDeniedPaths over readonly, readwrite, and host-generated read roots and escapes literal dollars', () => {
+			const config = sandbox('linux', AgentSandboxEnabledValue.On, {
+				deniedPaths: ['/data/attachments/id/$$existing.png'],
+				readonlyPaths: ['/data/attachments/id/secret.png'],
+				readwritePaths: ['/scratch'],
+			});
+			assert.deepStrictEqual(
+				buildSandboxConfigForSdk('linux', config, ['/data/attachments'], undefined, undefined, undefined, undefined, [
+					'/data/attachments/id/secret.png',
+					'/data/attachments/id/$existing.png',
+					'/data/attachments/id/$new.png',
+					'/scratch',
+				])?.userPolicy?.filesystem,
+				{
+					deniedPaths: ['/data/attachments/id/$$existing.png', '/data/attachments/id/secret.png', '/data/attachments/id/$$new.png', '/scratch'],
+					readonlyPaths: ['/data/attachments'],
+				},
+			);
+		});
+
+		test('resolveBlockedSourcePath respects managed readwritePaths on secondary workspace roots and expands runtime policy variables', async () => {
+			const identity = (path: string) => Promise.resolve(path);
+			const env = { HOME: '/home/u', CORP_SECRETS: '/corp/vault', SECRET: 'expanded', USERPROFILE: 'C:\\Users\\alice' };
+			const onLinux = sandbox('linux', AgentSandboxEnabledValue.On);
+			const managedReadonlyOnly = { enabled: true, readonlyPaths: [] as string[] };
+			const managedReadonlyAndReadwrite = { enabled: true, readonlyPaths: [] as string[], readwritePaths: [] as string[] };
+			const secondaryFile = URI.file('/workspace-b/shot.png');
+			const homeConfidentialLink = URI.file('/home/u/Confidential');
+			const canonicalConfidential = URI.file('/private/vault');
+			const canonicalConfidentialFile = URI.file('/private/vault/shot.png');
+
+			assert.deepStrictEqual({
+				secondaryAllowedWithoutManagedReadwrite: await resolveBlockedSourcePath('linux', onLinux, managedReadonlyOnly, attach([], '/workspace-a', ['/workspace-b']), secondaryFile, identity, undefined, env),
+				secondaryBlockedWithManagedReadwriteEmpty: await resolveBlockedSourcePath('linux', onLinux, managedReadonlyAndReadwrite, attach([], '/workspace-a', ['/workspace-b']), secondaryFile, identity, undefined, env),
+				bracedVarDenied: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['${HOME}/Confidential'] }), undefined, attach([], '/workspace'), URI.file('/home/u/Confidential/shot.png'), identity, undefined, env),
+				bareVarDenied: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['$CORP_SECRETS'] }), undefined, attach([], '/workspace'), URI.file('/corp/vault/shot.png'), identity, undefined, env),
+				canonicalExpandedVarDenied: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['${HOME}/Confidential'] }), undefined, attach([], '/workspace'), canonicalConfidentialFile, path => Promise.resolve(
+					path === homeConfidentialLink.fsPath ? canonicalConfidential.fsPath : path
+				), undefined, env),
+				escapedDollarMatchesLiteralOnly: [
+					await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['/blocked/$$SECRET'] }), undefined, attach([], '/workspace'), URI.file('/blocked/$SECRET/shot.png'), identity, undefined, env),
+					await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['/blocked/$$SECRET'] }), undefined, attach([], '/workspace'), URI.file('/blocked/expanded/shot.png'), identity, undefined, env),
+				],
+				concreteDollarInWorkspaceAllowed: await resolveBlockedSourcePath('linux', onLinux, managedReadonlyOnly, attach([], '/workspace', ['/work/$HOME/repo']), URI.file('/work/$HOME/repo/shot.png'), identity, undefined, env),
+				windowsPercentAndHomeVarsDenied: [
+					await resolveBlockedSourcePath('win32', sandbox('win32', AgentSandboxEnabledValue.On, { deniedPaths: ['%USERPROFILE%\\Confidential'] }), undefined, attach([], 'C:\\workspace'), URI.from({ scheme: 'file', path: '/C:/Users/alice/Confidential/shot.png' }), identity, undefined, env),
+					await resolveBlockedSourcePath('win32', sandbox('win32', AgentSandboxEnabledValue.On, { deniedPaths: ['${HOME}/Confidential'] }), undefined, attach([], 'C:\\workspace'), URI.from({ scheme: 'file', path: '/C:/Users/alice/Confidential/shot.png' }), identity, undefined, { USERPROFILE: 'C:\\Users\\alice' }),
+				],
+			}, {
+				secondaryAllowedWithoutManagedReadwrite: undefined,
+				secondaryBlockedWithManagedReadwriteEmpty: '/workspace-b/shot.png',
+				bracedVarDenied: '/home/u/Confidential/shot.png',
+				bareVarDenied: '/corp/vault/shot.png',
+				canonicalExpandedVarDenied: '/private/vault/shot.png',
+				escapedDollarMatchesLiteralOnly: ['/blocked/$SECRET/shot.png', undefined],
+				concreteDollarInWorkspaceAllowed: undefined,
+				windowsPercentAndHomeVarsDenied: ['c:\\Users\\alice\\Confidential\\shot.png', 'c:\\Users\\alice\\Confidential\\shot.png'],
+			});
+		});
+
+		test('resolveBlockedSourcePath enforces deniedPaths, managed readonlyPaths, symlink escapes, and symlinked readable roots (#353150)', async () => {
+			const identity = (path: string) => Promise.resolve(path);
+			const managedEmpty = { enabled: true, readonlyPaths: [] as string[] };
+			const managedAllowed = { enabled: true, readonlyPaths: ['/allowed'] };
+			const onConfig = sandbox('linux', AgentSandboxEnabledValue.On);
+			const deniedConfig = sandbox('linux', AgentSandboxEnabledValue.On, { deniedPaths: ['/secret'] });
+
+			const desktopImage = URI.file('/home/u/Desktop/shot.png');
+			const workspaceImage = URI.file('/workspace/shot.png');
+			const workspaceEscape = URI.file('/workspace/link.png');
+			const macosWorkspaceImage = URI.file('/var/folders/ws/shot.png');
+			const macosCanonicalWs = URI.file('/private/var/folders/ws');
+			const macosCanonicalImage = URI.file('/private/var/folders/ws/shot.png');
+			const deniedLink = URI.file('/var/secret');
+			const canonicalDenied = URI.file('/private/var/secret');
+			const canonicalDeniedFile = URI.file('/private/var/secret/shot.png');
+
+			assert.deepStrictEqual({
+				sandboxOff: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.Off), managedEmpty, attach([], '/workspace'), desktopImage, () => Promise.reject(new Error('should not call realpath'))),
+				normalSandbox: await resolveBlockedSourcePath('linux', onConfig, undefined, attach([], '/workspace'), desktopImage, identity),
+				managedOutsideBlocked: await resolveBlockedSourcePath('linux', onConfig, managedEmpty, attach([], '/workspace'), desktopImage, identity),
+				managedInsideWorkspaceAllowed: await resolveBlockedSourcePath('linux', onConfig, managedEmpty, attach([], '/workspace'), workspaceImage, identity),
+				managedInsideReadonlyAllowed: await resolveBlockedSourcePath('linux', sandbox('linux', AgentSandboxEnabledValue.On, { readonlyPaths: ['/allowed'] }), managedAllowed, attach([], '/workspace'), URI.file('/allowed/shot.png'), identity),
+				deniedPathBlocked: await resolveBlockedSourcePath('linux', deniedConfig, undefined, attach([], '/workspace'), URI.file('/secret/shot.png'), identity),
+				symlinkEscapeBlocked: await resolveBlockedSourcePath('linux', onConfig, managedEmpty, attach([], '/workspace'), workspaceEscape, path => Promise.resolve(path === workspaceEscape.fsPath ? URI.file('/outside/secret.png').fsPath : path)),
+				symlinkIntoDeniedBlocked: await resolveBlockedSourcePath('linux', deniedConfig, undefined, attach([], '/workspace'), workspaceEscape, path => Promise.resolve(path === workspaceEscape.fsPath ? URI.file('/secret/a.png').fsPath : path)),
+				symlinkedRootAllowed: await resolveBlockedSourcePath('darwin', sandbox('darwin', AgentSandboxEnabledValue.On), managedEmpty, attach([], '/var/folders/ws'), macosWorkspaceImage, path => Promise.resolve(
+					path === macosWorkspaceImage.fsPath ? macosCanonicalImage.fsPath
+						: path === URI.file('/var/folders/ws').fsPath ? macosCanonicalWs.fsPath : path
+				)),
+				canonicalizedDeniedRootBlocked: await resolveBlockedSourcePath('darwin', sandbox('darwin', AgentSandboxEnabledValue.On, { deniedPaths: ['/var/secret'] }), undefined, attach([], '/workspace'), canonicalDeniedFile, path => Promise.resolve(
+					path === deniedLink.fsPath ? canonicalDenied.fsPath : path
+				)),
+				unresolvableFailsClosed: await resolveBlockedSourcePath('linux', onConfig, managedEmpty, attach([], '/workspace'), workspaceImage, () => Promise.reject(new Error('ENOENT'))),
+			}, {
+				sandboxOff: undefined,
+				normalSandbox: undefined,
+				managedOutsideBlocked: '/home/u/Desktop/shot.png',
+				managedInsideWorkspaceAllowed: undefined,
+				managedInsideReadonlyAllowed: undefined,
+				deniedPathBlocked: '/secret/shot.png',
+				symlinkEscapeBlocked: '/workspace/link.png',
+				symlinkIntoDeniedBlocked: '/workspace/link.png',
+				symlinkedRootAllowed: undefined,
+				canonicalizedDeniedRootBlocked: '/private/var/secret/shot.png',
+				unresolvableFailsClosed: '/workspace/shot.png',
+			});
 		});
 	});
 
