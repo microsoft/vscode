@@ -440,7 +440,8 @@ export class BreakpointWidget extends ZoneWidget implements IPrivateBreakpointWi
 							suggestions: suggestions.items.map(s => {
 								s.completion.range = Range.fromPositions(position.delta(0, -overwriteBefore), position);
 								return s.completion;
-							})
+							}),
+							dispose: () => suggestions.disposable.dispose()
 						};
 					});
 				} else {
