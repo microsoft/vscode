@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { createScanner, findNodeAtLocation, JSONPath, Node, ParseError, parseTree, Segment, SyntaxKind } from './json.js';
-import { Edit, format, FormattingOptions, isEOL } from './jsonFormatter.js';
+import { Edit, format, FormattingOptions, getEOL, isEOL } from './jsonFormatter.js';
 
 
 export function removeProperty(text: string, path: JSONPath, formattingOptions: FormattingOptions): Edit[] {
@@ -80,8 +80,7 @@ export function setProperty(text: string, originalPath: JSONPath, value: unknown
 			const index = getInsertionIndex ? getInsertionIndex(parent.children.map(p => p.children![0].value)) : parent.children.length;
 			let edit: Edit;
 			if (index > 0) {
-				const previous = parent.children[index - 1];
-				edit = { offset: previous.offset + previous.length, length: 0, content: ',' + newProperty };
+				edit = insertAfter(text, parent.children[index - 1], newProperty, formattingOptions);
 			} else if (parent.children.length === 0) {
 				edit = { offset: parent.offset + 1, length: 0, content: newProperty };
 			} else {
@@ -98,8 +97,7 @@ export function setProperty(text: string, originalPath: JSONPath, value: unknown
 				edit = { offset: parent.offset + 1, length: 0, content: parent.children.length === 0 ? newProperty : newProperty + ',' };
 			} else {
 				const index = lastSegment === -1 || lastSegment > parent.children.length ? parent.children.length : lastSegment;
-				const previous = parent.children[index - 1];
-				edit = { offset: previous.offset + previous.length, length: 0, content: ',' + newProperty };
+				edit = insertAfter(text, parent.children[index - 1], newProperty, formattingOptions);
 			}
 			return withFormatting(text, edit, formattingOptions);
 		} else {
@@ -124,6 +122,43 @@ export function setProperty(text: string, originalPath: JSONPath, value: unknown
 	} else {
 		throw new Error(`Can not add ${typeof lastSegment !== 'number' ? 'index' : 'property'} to parent of type ${parent.type}`);
 	}
+}
+
+/**
+ * Gets the edit which inserts `content` as the sibling following `previous`. Comments on
+ * the same line as `previous` describe it, so they have to stay in front of the new sibling.
+ */
+function insertAfter(text: string, previous: Node, content: string, formattingOptions: FormattingOptions): Edit {
+	const offset = previous.offset + previous.length;
+	const scanner = createScanner(text, false);
+	scanner.setPosition(offset);
+
+	let comments = '';
+	let whitespace = '';
+	let end = offset;
+	let comma = '';
+	for (let token = scanner.scan(); token !== SyntaxKind.EOF; token = scanner.scan()) {
+		const value = text.substring(scanner.getTokenOffset(), scanner.getPosition());
+		if (token === SyntaxKind.Trivia) {
+			whitespace += value;
+			continue;
+		}
+		if (token === SyntaxKind.CommaToken && !comma) {
+			comma = value;
+		} else if (token === SyntaxKind.LineCommentTrivia || token === SyntaxKind.BlockCommentTrivia) {
+			comments += whitespace + value;
+		} else {
+			break;
+		}
+		whitespace = '';
+		end = scanner.getPosition();
+	}
+
+	if (!comments) {
+		return { offset, length: 0, content: ',' + content };
+	}
+
+	return { offset, length: end - offset, content: ',' + comments + getEOL(formattingOptions, text) + content + comma };
 }
 
 export function withFormatting(text: string, edit: Edit, formattingOptions: FormattingOptions): Edit[] {
