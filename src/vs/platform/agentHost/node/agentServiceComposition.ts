@@ -50,6 +50,7 @@ import { URI } from '../../../base/common/uri.js';
 import { AgentMergeTools } from './agentMergeTools.js';
 import { AgentServerToolHost, IAgentHostServerToolService } from './shared/agentServerToolHost.js';
 import { buildServerToolGroups } from './shared/serverToolGroups.js';
+import { createChangesBaseBranchToolAccessor } from './shared/changesBaseBranchServerTools.js';
 import { IAgentHostWorktreeIsolation } from './shared/worktreeIsolation.js';
 import { IAgentHostPullRequestResolver } from './shared/pullRequestResolver.js';
 import type { ISessionServerToolAccessor } from './shared/sessionServerTools.js';
@@ -371,6 +372,7 @@ export function createAgentServiceComposition(
 						{ pullRequestUrl, ...(checkOutInPlace ? { prepareFolder: checkOutInPlace } : {}) }),
 					linkPullRequest: (chat, pullRequestUrl, baseBranch) => agentService!.linkChatPullRequest(URI.parse(chatOwnership.requireChatOwner(chat.toString())), chat, pullRequestUrl, callbackAdapter.sessionServerToolAccessor.getCredentialSource(chat), baseBranch),
 				},
+				createChangesBaseBranchToolAccessor(stateManager, chatOwnership, changesets, changesetOperationService, gitStateService),
 				{
 					isEnabled: isHandoffsEnabled,
 					canAskUser: chat => sessionServerToolAccessor.canAskUser(chat),
