@@ -560,6 +560,76 @@ suite('ObjectTree', function () {
 		}
 	}
 
+	suite('Anchor lifecycle', () => {
+		const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+		function createTree(identityProvider?: IIdentityProvider<number>): ObjectTree<number> {
+			const container = document.createElement('div');
+			container.style.width = '200px';
+			container.style.height = '200px';
+			const tree = store.add(new ObjectTree<number>('test', container, new Delegate(), [new Renderer()], { identityProvider }));
+			tree.layout(200);
+			return tree;
+		}
+
+		test('releases a mouse-selected anchor when its model is cleared', () => {
+			const tree = createTree();
+			tree.setChildren(null, [{ element: 0 }, { element: 1 }]);
+			clickElement(tree.getHTMLElement().querySelector<HTMLElement>('.monaco-list-row[data-index="1"]')!);
+			assert.strictEqual(tree.getAnchor(), 1);
+			tree.setChildren(null, []);
+			assert.strictEqual(tree.getAnchor(), undefined);
+		});
+
+		test('releases an anchored descendant when its parent is removed', () => {
+			const tree = createTree();
+			tree.setChildren(null, [{ element: 0 }, { element: 1, children: [{ element: 11 }] }]);
+			tree.setAnchor(11);
+			tree.setChildren(null, [{ element: 0 }]);
+			assert.strictEqual(tree.getAnchor(), undefined);
+		});
+
+		test('retargets the anchor when a visible replacement has the same identity', () => {
+			const tree = createTree(new IdentityProvider());
+			tree.setChildren(null, [{ element: 0 }, { element: 1 }]);
+			tree.setAnchor(1);
+			tree.setChildren(null, [{ element: 100 }, { element: 101 }]);
+			assert.strictEqual(tree.getAnchor(), 101);
+		});
+
+		test('releases an identity-tracked anchor whose element is removed without a replacement', () => {
+			const tree = createTree(new IdentityProvider());
+			tree.setChildren(null, [{ element: 0 }, { element: 1 }]);
+			clickElement(tree.getHTMLElement().querySelector<HTMLElement>('.monaco-list-row[data-index="1"]')!);
+			assert.strictEqual(tree.getAnchor(), 1);
+			tree.setFocus([0]);
+			tree.setSelection([0]);
+			tree.setChildren(null, [{ element: 0 }]);
+			assert.deepStrictEqual({ anchor: tree.getAnchor(), focus: tree.getFocus(), selection: tree.getSelection() }, { anchor: undefined, focus: [0], selection: [0] });
+		});
+
+		test('keeps an identity-tracked anchor when a diff splice moves it down', () => {
+			const identityProvider = new IdentityProvider();
+			const tree = createTree(identityProvider);
+			const set = (elements: number[]) => tree.setChildren(null, elements.map(element => ({ element })), { diffIdentityProvider: identityProvider });
+			set([0, 1, 2, 3]);
+			clickElement(tree.getHTMLElement().querySelector<HTMLElement>('.monaco-list-row[data-index="1"]')!);
+			tree.setFocus([0]);
+			tree.setSelection([2]);
+			set([0, 2, 3, 101]);
+			assert.deepStrictEqual({ anchor: tree.getAnchor(), focus: tree.getFocus(), selection: tree.getSelection() }, { anchor: 101, focus: [0], selection: [2] });
+		});
+
+		test('preserves an anchor when an unrelated child list changes or its parent collapses', () => {
+			const tree = createTree();
+			tree.setChildren(null, [{ element: 0 }, { element: 1, collapsed: false, children: [{ element: 11 }] }, { element: 2, children: [{ element: 21 }] }]);
+			tree.setAnchor(11);
+			tree.setChildren(2, [{ element: 22 }]);
+			tree.collapse(1);
+			assert.strictEqual(tree.getAnchor(), 11);
+		});
+	});
+
 	test('traits are preserved according to string identity', function () {
 		const container = document.createElement('div');
 		container.style.width = '200px';
@@ -794,6 +864,46 @@ suite('CompressibleObjectTree', function () {
 		]);
 
 		assert.deepStrictEqual(getRowsTextContent(container), ['0', '10', '11', '12', '1', '2']);
+	});
+
+	test('releases traits on removed descendants without an identity provider', function () {
+		const container = document.createElement('div');
+		container.style.width = '200px';
+		container.style.height = '200px';
+
+		const tree = ds.add(new CompressibleObjectTree<number>('test', container, new Delegate(), [new Renderer()]));
+		tree.layout(200);
+
+		tree.setChildren(null, [{ element: 1, children: [{ element: 11 }, { element: 12 }] }]);
+		tree.setAnchor(11);
+		tree.setFocus([11]);
+		tree.setSelection([12]);
+		assert.deepStrictEqual({ anchor: tree.getAnchor(), focus: tree.getFocus(), selection: tree.getSelection() }, { anchor: 11, focus: [11], selection: [12] });
+
+		tree.setChildren(null, []);
+		assert.deepStrictEqual({ anchor: tree.getAnchor(), focus: tree.getFocus(), selection: tree.getSelection() }, { anchor: undefined, focus: [], selection: [] });
+	});
+
+	test('releases an anchor on a removed compressed descendant and keeps unrelated anchors', function () {
+		const container = document.createElement('div');
+		container.style.width = '200px';
+		container.style.height = '200px';
+
+		const tree = ds.add(new CompressibleObjectTree<number>('test', container, new Delegate(), [new Renderer()]));
+		tree.layout(200);
+
+		tree.setChildren(null, [
+			{ element: 1, children: [{ element: 11, children: [{ element: 111 }, { element: 112 }] }] },
+			{ element: 2, children: [{ element: 21 }, { element: 22 }] }
+		]);
+		assert.deepStrictEqual(getRowsTextContent(container), ['1/11', '111', '112', '2', '21', '22']);
+
+		tree.setAnchor(112);
+		tree.setChildren(2, [{ element: 23 }, { element: 24 }]);
+		assert.strictEqual(tree.getAnchor(), 112);
+
+		tree.setChildren(null, [{ element: 2 }]);
+		assert.strictEqual(tree.getAnchor(), undefined);
 	});
 
 	test('drops sticky nodes that do not fit in a short tree', function () {
