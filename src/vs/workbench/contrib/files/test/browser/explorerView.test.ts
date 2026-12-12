@@ -18,7 +18,7 @@ import { DisposableStore, toDisposable } from '../../../../../base/common/lifecy
 import { provideDecorations } from '../../browser/views/explorerDecorationsProvider.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
-import { TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { TestEditorGroupsService, TestEditorGroupView, TestEditorInput, TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -40,6 +40,11 @@ import { testIWorkspace, Workspace } from '../../../../../platform/workspace/tes
 import { LabelService } from '../../../../services/label/common/labelService.js';
 import { AgentsWorkspaceContextService } from '../../../../services/configuration/browser/agents/agentsWorkspaceContextService.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
+import { ResourceContextKey } from '../../../../common/contextkeys.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { OpenEditorsView } from '../../browser/views/openEditorsView.js';
+import { EditorInput } from '../../../../common/editor/editorInput.js';
 import '../../browser/media/explorerviewlet.css';
 
 class TestExplorerView extends ExplorerView {
@@ -55,6 +60,22 @@ class TestExplorerView extends ExplorerView {
 
 	override setTreeInput(): Promise<void> {
 		return this.lastTreeInput = super.setTreeInput();
+	}
+}
+
+class TestOpenEditorsView extends OpenEditorsView {
+	renderForTesting(container: HTMLElement): void {
+		this.renderBody(container);
+	}
+}
+
+class TestEditorInputWithoutResource extends EditorInput {
+	override get typeId(): string {
+		return 'testEditorInputWithoutResource';
+	}
+
+	override get resource(): undefined {
+		return undefined;
 	}
 }
 
@@ -233,6 +254,7 @@ suite('Files - ExplorerView', () => {
 		let refreshGate: DeferredPromise<void> | undefined;
 		let contextService: SwitchingContextService;
 		let uriIdentityService: IUriIdentityService;
+		let instantiationService: ReturnType<typeof workbenchInstantiationService>;
 
 		setup(async () => {
 			const createItem = (path: string, isDirectory = false) => new ExplorerItem(URI.file(path), fileService, configService, NullFilesConfigurationService, undefined, isDirectory);
@@ -251,15 +273,20 @@ suite('Files - ExplorerView', () => {
 			controllers = new Map();
 			refreshGate = undefined;
 
-			const instantiationService = workbenchInstantiationService({
+			instantiationService = workbenchInstantiationService({
 				configurationService: () => new TestConfigurationService({ explorer: { autoReveal: false, compactFolders: false } }),
+				contextKeyService: () => ds.add(new ContextKeyService(configService)),
 			}, ds);
 			instantiationService.stub(IViewDescriptorService, {
 				onDidChangeLocation: Event.None,
 				getViewLocationById: () => ViewContainerLocation.Sidebar,
 				getViewDescriptorById: () => null,
 				getViewContainerByViewId: () => new class extends mock<ViewContainer>() { override id = 'testExplorerContainer'; },
-				getViewContainerModel: () => new class extends mock<IViewContainerModel>() { override onDidChangeContainerInfo = Event.None; },
+				getViewContainerModel: () => new class extends mock<IViewContainerModel>() {
+					override onDidChangeContainerInfo = Event.None;
+					override onDidChangeAllViewDescriptors = Event.None;
+					override visibleViewDescriptors = [];
+				},
 				getDefaultContainerById: () => null,
 			});
 			instantiationService.stub(IExplorerService, {
@@ -524,6 +551,71 @@ suite('Files - ExplorerView', () => {
 				menuSelection: expected.map(item => item.resource),
 				opened: [],
 			});
+		}
+
+		test('keeps the resource context keys of the target when the Open Editors view focuses an editor', async () => {
+			await showContextMenu(target);
+
+			const group = new TestEditorGroupView(1);
+			const editor = ds.add(new TestEditorInput(URI.parse('test:/editor'), 'testEditor'));
+			group.editors = [editor];
+			group.activeEditor = editor;
+			const openEditorsList = await renderOpenEditorsView([group]);
+
+			await showContextMenu(target);
+
+			const contextKeyService = menu?.contextKeyService;
+			assert.deepStrictEqual({
+				menuResource: contextKeyService?.getContextKeyValue(ResourceContextKey.Resource.key),
+				menuIsFileSystemResource: contextKeyService?.contextMatchesRules(ResourceContextKey.IsFileSystemResource),
+				openEditorsResource: contextKeyService?.getContext(openEditorsList).getValue(ResourceContextKey.Resource.key),
+			}, {
+				menuResource: target.resource.toString(),
+				menuIsFileSystemResource: true,
+				openEditorsResource: editor.resource.toString(),
+			});
+		});
+
+		test('does not expose the resource context keys of the target to an Open Editors group header or an editor without a resource', async () => {
+			await showContextMenu(target);
+
+			const group = new TestEditorGroupView(1);
+			const editor = ds.add(new TestEditorInputWithoutResource());
+			group.editors = [editor];
+			group.activeEditor = editor;
+			const editorList = await renderOpenEditorsView([group]);
+			// The view focuses the header of the active group when that group has no active editor
+			const groupHeaderList = await renderOpenEditorsView([new TestEditorGroupView(1), new TestEditorGroupView(2)]);
+
+			const resourceContext = (list: HTMLElement) => {
+				const context = tree.contextKeyService.getContext(list);
+				return {
+					resource: context.getValue(ResourceContextKey.Resource.key),
+					isFileSystemResource: context.getValue(ResourceContextKey.IsFileSystemResource.key),
+				};
+			};
+			assert.deepStrictEqual({
+				explorer: tree.contextKeyService.getContextKeyValue(ResourceContextKey.Resource.key),
+				editorWithoutResource: resourceContext(editorList),
+				groupHeader: resourceContext(groupHeaderList),
+			}, {
+				explorer: target.resource.toString(),
+				editorWithoutResource: { resource: null, isFileSystemResource: false },
+				groupHeader: { resource: null, isFileSystemResource: false },
+			});
+		});
+
+		async function renderOpenEditorsView(groups: TestEditorGroupView[]): Promise<HTMLElement> {
+			instantiationService.stub(IEditorGroupsService, new TestEditorGroupsService(groups));
+			const openEditorsView = ds.add(instantiationService.createInstance(TestOpenEditorsView, { id: OpenEditorsView.ID, title: OpenEditorsView.NAME.value }));
+			const container = dom.append(document.body, $('.open-editors-test'));
+			ds.add(toDisposable(() => container.remove()));
+			openEditorsView.renderForTesting(container);
+			await timeout(0); // the Open Editors view fills its list and focuses the active editor or group asynchronously
+
+			const list = container.querySelector<HTMLElement>('.monaco-list');
+			assert.ok(list);
+			return list;
 		}
 
 		for (const selectionSize of [0, 1, 2]) {
