@@ -244,6 +244,8 @@ Ongoing activity answers “is work happening?”; known progress answers “how
 
 Replace outdated activity with confirmed content, an outcome, or an input-needed state; never invent progress or success. Preserve focus and keep cancellation and recovery available. Pausing an indicator doesn't cancel the operation.
 
+For action controls, follow [Status: Indicate an action in progress](../patterns/status.design.md#indicate-an-action-in-progress). Refreshing needs a distinct active label or accessible name, even when its activity symbol is still.
+
 #### Compact activity
 
 Use a small cue beside a stable status label when the amount of work is unknown.
