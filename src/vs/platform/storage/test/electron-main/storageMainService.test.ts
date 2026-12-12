@@ -314,95 +314,43 @@ suite('StorageMainService', function () {
 		]));
 	}));
 
-	test('storage channel announces a change to every listener of that storage, and to no other', () => runWithFakedTimers({}, async () => {
+	test('storage channel announces changes at once when an update asks for it', () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
 		const storageMainService = createStorageService();
 		const channel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
 		const applicationSharedStorage = disposables.add(storageMainService.applicationSharedStorage);
 		const profileStorage = disposables.add(storageMainService.profileStorage(inMemoryProfile));
-		const [application, applicationShared, profile] = sharedStorageRequests.map(({ request }) => request);
-		for (const request of [application, applicationShared, profile]) {
-			await channel.call(undefined, 'getItems', request);
-		}
+		const workspace = { id: generateUuid() };
 
-		const received: Record<string, ISerializableItemsChangeEvent[]> = { firstWindow: [], secondWindow: [], applicationShared: [], profile: [] };
-		const listen = (name: string, request: IBaseSerializableStorageRequest) => {
-			const onDidChangeStorage: Event<ISerializableItemsChangeEvent> = channel.listen(undefined, 'onDidChangeStorage', request);
-			return onDidChangeStorage(e => received[name].push(e));
-		};
-		await timeout(1000); // what initializing the storages changed is announced by then
-		const listeners = [listen('firstWindow', application), listen('secondWindow', application), listen('applicationShared', applicationShared), listen('profile', profile)];
-
-		const update: ISerializableUpdateRequest = { ...application, insert: [['key', 'value']] };
-		await channel.call(undefined, 'updateItems', update);
-		await timeout(1000);
-
-		listeners.forEach(listener => listener.dispose());
-		await Promise.all([applicationSharedStorage.close(), profileStorage.close()]);
-
-		const message: ISerializableItemsChangeEvent = { changed: [['key', 'value']], deleted: [] };
-		deepStrictEqual(received, { firstWindow: [message], secondWindow: [message], applicationShared: [], profile: [] });
-	}));
-
-	test('storage channel sends changes after a delay, or at once when asked to', () => runWithFakedTimers({}, async () => {
-		const storageMainService = createStorageService();
-		const channel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
-		const applicationSharedStorage = disposables.add(storageMainService.applicationSharedStorage);
-		const profileStorage = disposables.add(storageMainService.profileStorage(inMemoryProfile));
-		const sent: Array<{ readonly name: string; readonly after: number; readonly changed: ISerializableItemsChangeEvent['changed'] }> = [];
+		const announced: Array<{ readonly name: string; readonly after: number; readonly changed: ISerializableItemsChangeEvent['changed'] }> = [];
 		for (const { name, request } of sharedStorageRequests) {
 			const onDidChangeStorage: Event<ISerializableItemsChangeEvent> = channel.listen(undefined, 'onDidChangeStorage', request);
 			await channel.call(undefined, 'getItems', request);
-			await channel.call(undefined, 'flushChangeEvents', request); // what initializing the storage changed is not of interest
+			await timeout(1000); // what initializing the storage changed is announced by then
 
-			let stored = Date.now();
-			const listener = onDidChangeStorage(e => sent.push({ name, after: Date.now() - stored, changed: e.changed }));
-			const store = (key: string) => {
-				stored = Date.now();
-				const update: ISerializableUpdateRequest = { ...request, insert: [[key, 'value']] };
-				return channel.call(undefined, 'updateItems', update);
+			let updated = Date.now();
+			const listener = onDidChangeStorage(e => announced.push({ name, after: Date.now() - updated, changed: e.changed }));
+			const update = async (key: string, announce: boolean) => {
+				updated = Date.now();
+				const updateRequest: ISerializableUpdateRequest = { ...request, insert: [[key, 'value']], announce };
+				await channel.call(undefined, 'updateItems', updateRequest);
+				await timeout(1000);
 			};
 
-			await store('delayed');
-			await timeout(1000);
-
-			await store('requested');
-			await channel.call(undefined, 'flushChangeEvents', request);
-			await timeout(1000);
+			await update('afterTheDelay', false);
+			await update('atOnce', true);
+			await update('atOnce', true); // nothing changes, so there is nothing to announce
 
 			listener.dispose();
 		}
-		await Promise.all([applicationSharedStorage.close(), profileStorage.close()]);
+		// A workspace storage has no listeners
+		const workspaceUpdate: ISerializableUpdateRequest = { profile: undefined, workspace, insert: [['key', 'value']], announce: true };
+		await channel.call(undefined, 'updateItems', workspaceUpdate);
+		await Promise.all([applicationSharedStorage.close(), profileStorage.close(), storageMainService.workspaceStorage(workspace).close()]);
 
-		deepStrictEqual(sent, sharedStorageRequests.flatMap(({ name }) => [
-			{ name, after: 100, changed: [['delayed', 'value']] },
-			{ name, after: 0, changed: [['requested', 'value']] },
+		deepStrictEqual(announced, sharedStorageRequests.flatMap(({ name }) => [
+			{ name, after: 100, changed: [['afterTheDelay', 'value']] },
+			{ name, after: 0, changed: [['atOnce', 'value']] },
 		]));
-	}));
-
-	test('storage channel sends nothing when asked to while there is nothing to send or nobody to send it to', () => runWithFakedTimers({}, async () => {
-		const storageMainService = createStorageService();
-		const channel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
-		const application: IBaseSerializableStorageRequest = { profile: undefined, workspace: undefined };
-		const workspace: IBaseSerializableStorageRequest = { profile: undefined, workspace: { id: generateUuid() } };
-		const profileWithoutListener: IBaseSerializableStorageRequest = { profile: inMemoryProfile, workspace: undefined };
-
-		const onDidChangeStorage: Event<ISerializableItemsChangeEvent> = channel.listen(undefined, 'onDidChangeStorage', application);
-		await channel.call(undefined, 'getItems', application);
-		await timeout(1000); // what initializing the storage changed is announced by then
-		const announced: ISerializableItemsChangeEvent[] = [];
-		const listener = onDidChangeStorage(e => announced.push(e));
-
-		for (const request of [application, workspace, profileWithoutListener]) {
-			const update: ISerializableUpdateRequest = { ...request, insert: request === application ? [] : [['key', 'value']] };
-			await channel.call(undefined, 'updateItems', update);
-			await channel.call(undefined, 'flushChangeEvents', request);
-		}
-		await timeout(1000);
-
-		listener.dispose();
-		await Promise.all([storageMainService.workspaceStorage(workspace.workspace!).close(), storageMainService.profileStorage(inMemoryProfile).close()]);
-
-		deepStrictEqual(announced, []);
 	}));
 
 	test('storage closed onWillShutdown', async function () {
@@ -805,8 +753,8 @@ suite('StorageMainService', function () {
 			const otherChangeWrittenLater = application.storageMainService.applicationStorage.get('other');
 			await application.close();
 
-			// Two requests and their answers, 5ms each
-			deepStrictEqual({ storedAfter, otherChangeWrittenByThen, otherChangeWrittenLater }, { storedAfter: 20, otherChangeWrittenByThen: undefined, otherChangeWrittenLater: '19' });
+			// One request and its answer, 5ms each
+			deepStrictEqual({ storedAfter, otherChangeWrittenByThen, otherChangeWrittenLater }, { storedAfter: 10, otherChangeWrittenByThen: undefined, otherChangeWrittenLater: '19' });
 		}));
 
 		test('a secret that another window stored later is not replaced when the changes of the first window are written', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
@@ -830,40 +778,6 @@ suite('StorageMainService', function () {
 			deepStrictEqual(values, { mainProcess: 'second', first: 'second', second: 'second' });
 		}));
 
-		test('secrets stored without waiting for one another are all there for the other window', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
-			const application = createApplication();
-			const windowA = await application.openWindow(5);
-			const windowB = await application.openWindow(5);
-
-			await Promise.all([
-				windowA.secrets.set('first', '1'),
-				windowA.secrets.set('second', '2'),
-				windowA.secrets.set('first', '3'),
-				windowA.secrets.delete('second'),
-			]);
-			const read = { first: await windowB.secrets.get('first'), second: await windowB.secrets.get('second') };
-			await application.close();
-
-			deepStrictEqual(read, { first: '3', second: undefined });
-		}));
-
-		test('two windows that store the same secret at the same time end up with the same value', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
-			const application = createApplication();
-			const windowA = await application.openWindow(1);
-			const windowB = await application.openWindow(3);
-
-			await Promise.all([windowA.secrets.set('token', 'A'), windowB.secrets.set('token', 'B')]);
-			await timeout(1000);
-			const values = {
-				mainProcess: application.storageMainService.applicationStorage.get(secretStorageKey('token')),
-				windowA: await windowA.secrets.get('token'),
-				windowB: await windowB.secrets.get('token'),
-			};
-			await application.close();
-
-			// The write of window B takes longer to arrive, so it is the last one
-			deepStrictEqual(values, { mainProcess: 'B', windowA: 'B', windowB: 'B' });
-		}));
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();

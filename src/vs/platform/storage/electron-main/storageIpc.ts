@@ -154,6 +154,12 @@ export class StorageDatabaseChannel extends Disposable implements IServerChannel
 
 				items.delete?.forEach(key => storage.delete(key));
 
+				// Changes of a workspace storage are not sent to anyone
+				if (items.announce && !workspace) {
+					const storageChangeEmitter = profile ? this.mapProfileToStorageChangeEmitter.get(profile.id) : this.getApplicationStorageChangeEmitter(applicationShared);
+					storageChangeEmitter?.flush();
+				}
+
 				break;
 			}
 
@@ -168,17 +174,6 @@ export class StorageDatabaseChannel extends Disposable implements IServerChannel
 				storage.set(request.key, request.newValue);
 				const result: ISerializableCompareAndSwapResult = { swapped: true, currentValue: request.newValue };
 				return result;
-			}
-
-			case 'flushChangeEvents': {
-				if (workspace) {
-					break; // changes of a workspace storage are not sent to anyone
-				}
-
-				const storageChangeEmitter = profile ? this.mapProfileToStorageChangeEmitter.get(profile.id) : this.getApplicationStorageChangeEmitter(applicationShared);
-				storageChangeEmitter?.flush();
-
-				break;
 			}
 
 			case 'optimize': {

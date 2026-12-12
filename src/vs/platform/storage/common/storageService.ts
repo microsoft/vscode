@@ -146,30 +146,25 @@ export class RemoteStorageService extends AbstractStorageService {
 
 		const request = this.getStorageRequest(scope);
 		if (!request) {
-			return;
+			return; // only this window uses the storage
 		}
 
-		// The value is sent on its own, and not with the changes of this window
-		// that wait to be written: those are written once there was no new
-		// change for a while, and a value that is written a second time with
-		// them would replace what another window has stored meanwhile.
-		const storage = this.getStorage(scope);
-		const change = storage?.takePending(key);
-		const channel = this.remoteService.getChannel('storage');
-		const update: ISerializableUpdateRequest = value === undefined ? { ...request, delete: [key] } : { ...request, insert: [[key, value]] };
-		try {
-			await channel.call('updateItems', update);
-		} catch (error) {
-			if (change) {
-				void storage?.restorePending(change); // written with the other changes then, like a value that was stored
-			}
-			throw error;
+		// The value is sent on its own, and the process that owns the storage
+		// is asked to tell the windows right away. If that fails, the value is
+		// written with the other changes of this window, like any stored value.
+		const update: ISerializableUpdateRequest = { ...request, announce: true };
+		if (value === undefined) {
+			update.delete = [key];
+		} else {
+			update.insert = [[key, value]];
 		}
+		await this.remoteService.getChannel('storage').call('updateItems', update);
 
-		// The process that owns the storage collects changes for a while before
-		// it sends them to the windows. Other windows have to read the value as
-		// soon as this resolves, so ask for the changes to be sent now.
-		await channel.call('flushChangeEvents', request);
+		// Storing the value has also added it to the changes of this window that
+		// wait to be written. Those are written once there was no new change for
+		// a while, and the value would then replace what another window has
+		// stored meanwhile.
+		this.getStorage(scope)?.discardPending(key, value);
 	}
 
 	private getStorageRequest(scope: StorageScope): IBaseSerializableStorageRequest | undefined {
@@ -181,7 +176,7 @@ export class RemoteStorageService extends AbstractStorageService {
 			case StorageScope.PROFILE:
 				return { profile: isProfileUsingDefaultStorage(this.profileStorageProfile) ? undefined : this.profileStorageProfile, workspace: undefined };
 			default:
-				return undefined; // only this window uses the workspace storage
+				return undefined;
 		}
 	}
 

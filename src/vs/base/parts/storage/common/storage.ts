@@ -74,15 +74,6 @@ export interface IStorageChangeEvent {
 
 export type StorageValue = string | boolean | number | undefined | null | object;
 
-/**
- * A change of a key that waits to be written to the database:
- * the value to write, or `undefined` when the key is to be deleted.
- */
-export interface IPendingStorageChange {
-	readonly key: string;
-	readonly value: string | undefined;
-}
-
 export interface IStorage extends IDisposable {
 
 	readonly onDidChangeStorage: Event<IStorageChangeEvent>;
@@ -111,20 +102,12 @@ export interface IStorage extends IDisposable {
 	whenFlushed(): Promise<void>;
 
 	/**
-	 * Takes the change of the given key that waits to be written out of
-	 * the changes to write, for a caller that writes the key to the
-	 * database itself. The value this storage has for the key stays.
-	 *
-	 * @returns the change, to pass to `restorePending` if the caller
-	 * could not write the key, or `undefined` if no change was waiting.
+	 * Removes the given value of a key, or its deletion when the value
+	 * is `undefined`, from the changes that wait to be written: for a
+	 * caller that has written it to the database itself. A change of the
+	 * key that was made since is kept.
 	 */
-	takePending(key: string): IPendingStorageChange | undefined;
-
-	/**
-	 * Puts a change from `takePending` back to the changes to write,
-	 * unless the key has changed again meanwhile.
-	 */
-	restorePending(change: IPendingStorageChange): Promise<void>;
+	discardPending(key: string, value: string | undefined): void;
 
 	optimize(): Promise<void>;
 
@@ -385,32 +368,17 @@ export class Storage extends Disposable implements IStorage {
 		return this.pendingInserts.size > 0 || this.pendingDeletes.size > 0;
 	}
 
-	takePending(key: string): IPendingStorageChange | undefined {
-		const value = this.pendingInserts.get(key);
-		if (!this.pendingInserts.delete(key) && !this.pendingDeletes.delete(key)) {
-			return undefined;
+	discardPending(key: string, value: string | undefined): void {
+		if (value === undefined) {
+			this.pendingDeletes.delete(key);
+		} else if (this.pendingInserts.get(key) === value) {
+			this.pendingInserts.delete(key);
 		}
-
-		return { key, value };
-	}
-
-	async restorePending(change: IPendingStorageChange): Promise<void> {
-		if (this.pendingInserts.has(change.key) || this.pendingDeletes.has(change.key)) {
-			return; // the key has changed again meanwhile
-		}
-
-		if (change.value === undefined) {
-			this.pendingDeletes.add(change.key);
-		} else {
-			this.pendingInserts.set(change.key, change.value);
-		}
-
-		return this.doFlush();
 	}
 
 	private async flushPending(): Promise<void> {
 		if (!this.hasPending) {
-			this.releaseWhenFlushed(); // what was to be flushed has been taken with `takePending`
+			this.releaseWhenFlushed(); // what was to be flushed was removed with `discardPending`
 			return; // return early if nothing to do
 		}
 

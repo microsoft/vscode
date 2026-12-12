@@ -23,45 +23,35 @@ suite('Storage', () => {
 		}
 	}
 
-	test('a change that was taken is not written, unless it is put back', () => runWithFakedTimers({}, async () => {
+	test('a change that was discarded is not written', () => runWithFakedTimers({}, async () => {
 		const database = new TestStorageDatabase();
 		const storage = disposables.add(new Storage(database));
 		await storage.init();
 		const written = async () => Object.fromEntries(await database.getItems());
 
-		// Values and removals that wait to be written
-		await Promise.all([storage.set('removed', 'value'), storage.set('removedAndPutBack', 'value')]);
-		void storage.set('taken', 'value');
-		void storage.set('putBack', 'value');
-		void storage.set('changedAgain', 'value');
+		// Values and a removal that wait to be written
+		await storage.set('removed', 'value');
+		void storage.set('discarded', 'value');
+		void storage.set('changedSince', 'newer value');
+		void storage.set('kept', 'value');
 		void storage.delete('removed');
-		void storage.delete('removedAndPutBack');
 
-		const taken = ['taken', 'putBack', 'changedAgain', 'removed', 'removedAndPutBack', 'unknown'].map(key => storage.takePending(key));
-		void storage.set('changedAgain', 'newer value');
-		for (const change of [taken[1], taken[2], taken[4]]) {
-			void storage.restorePending(change!);
-		}
+		storage.discardPending('discarded', 'value');
+		storage.discardPending('changedSince', 'value');
+		storage.discardPending('removed', undefined);
+		storage.discardPending('unknown', 'value');
 		await timeout(1000);
-		const afterPuttingBack = await written();
+		const afterDiscarding = await written();
 
 		// Nothing is left to write: whoever waits for that must not wait forever
-		void storage.set('taken', 'another value');
+		void storage.set('discarded', 'another value');
 		const flushed = storage.whenFlushed();
-		storage.takePending('taken');
+		storage.discardPending('discarded', 'another value');
 		await flushed;
 
-		assert.deepStrictEqual({ taken, afterPuttingBack, inTheEnd: await written() }, {
-			taken: [
-				{ key: 'taken', value: 'value' },
-				{ key: 'putBack', value: 'value' },
-				{ key: 'changedAgain', value: 'value' },
-				{ key: 'removed', value: undefined },
-				{ key: 'removedAndPutBack', value: undefined },
-				undefined
-			],
-			afterPuttingBack: { putBack: 'value', changedAgain: 'newer value', removed: 'value' },
-			inTheEnd: { putBack: 'value', changedAgain: 'newer value', removed: 'value' }
+		assert.deepStrictEqual({ afterDiscarding, inTheEnd: await written() }, {
+			afterDiscarding: { removed: 'value', changedSince: 'newer value', kept: 'value' },
+			inTheEnd: { removed: 'value', changedSince: 'newer value', kept: 'value' }
 		});
 	}));
 });

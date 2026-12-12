@@ -45,6 +45,12 @@ export interface IBaseSerializableStorageRequest {
 export interface ISerializableUpdateRequest extends IBaseSerializableStorageRequest {
 	insert?: Item[];
 	delete?: Key[];
+
+	/**
+	 * Whether to send the changes of the storage to its listeners right
+	 * away, instead of collecting changes for a while first.
+	 */
+	readonly announce?: boolean;
 }
 
 export interface ISerializableGetValueRequest extends IBaseSerializableStorageRequest {
