@@ -87,7 +87,7 @@ import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../../../workbench/co
 import { ChatModeKind } from '../../../../../../workbench/contrib/chat/common/constants.js';
 import { ILanguageModelsService, type ILanguageModelChatMetadata } from '../../../../../../workbench/contrib/chat/common/languageModels.js';
 import type { IChatModel, IChatModelInputState, IInputModel } from '../../../../../../workbench/contrib/chat/common/model/chatModel.js';
-import { ISessionChangeEvent, ISessionsProvider, type INestedChatWorkspace, NestedChatWorkspaceError, type ISessionsProviderCreateSessionOptions } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { ISessionChangeEvent, ISessionsProvider, SessionDeletionError, type INestedChatWorkspace, NestedChatWorkspaceError, type ISessionsProviderCreateSessionOptions } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { CanvasOpenFailedError } from '../../../../../../workbench/contrib/canvases/common/agentHostCanvasConsent.js';
 import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type ISessionAgentRef } from '../../../../../../workbench/services/sessions/common/session.js';
 import { readSessionChangesStats } from '../../../../../../workbench/services/sessions/common/sessionChangesStatsCache.js';
@@ -2611,6 +2611,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				added: change.added.map(session => AgentSession.id(session.resource)),
 				removed: change.removed.map(session => AgentSession.id(session.resource)),
 				changed: change.changed.map(session => AgentSession.id(session.resource)),
+				deleted: change.deleted?.map(session => session.sessionId),
 			})),
 		}, {
 			eventsAfterDelete: 1,
@@ -2618,6 +2619,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				added: [],
 				removed: ['deleted-before-debounce'],
 				changed: [],
+				deleted: [session.sessionId],
 			}],
 		});
 	}));
@@ -12899,6 +12901,237 @@ suite('LocalAgentHostSessionsProvider', () => {
 			failing: 'Delete Failure',
 		});
 	});
+
+	for (const notified of [false, true]) {
+		test(`publishes confirmed deletion identity ${notified ? 'with' : 'without'} a host notification`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const provider = createProvider(disposables, agentHost);
+			fireSessionAdded(agentHost, 'confirmed-delete', { title: 'Confirmed' });
+			const target = provider.getSessions().find(session => session.title.get() === 'Confirmed');
+			assert.ok(target);
+			const deletion = { sessionId: target.sessionId, chatResources: target.chats.get().map(chat => chat.resource) };
+			const changes: ISessionChangeEvent[] = [];
+			disposables.add(provider.onDidChangeSessions(event => changes.push(event)));
+			if (notified) {
+				agentHost.onDisposeSession = session => fireSessionRemoved(agentHost, AgentSession.id(session));
+			}
+
+			const returned = await provider.deleteSession(target.sessionId);
+			await timeout(100);
+
+			assert.deepStrictEqual({
+				returned,
+				deleted: changes.flatMap(event => event.deleted ?? []),
+				removed: changes.flatMap(event => event.removed.map(session => session.sessionId)),
+				remaining: provider.getSessions().some(session => session.sessionId === target.sessionId),
+			}, { returned: [deletion], deleted: [deletion], removed: [target.sessionId], remaining: false });
+		}));
+	}
+
+	for (const waitFor of ['first', 'second'] as const) {
+		test(`captures a peer added while the ${waitFor} bulk deletion is pending`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			agentHost.addSession(createSession('late-peer-first'));
+			agentHost.addSession(createSession('late-peer-second'));
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			const first = provider.getSessions().find(session => AgentSession.id(session.resource) === 'late-peer-first');
+			const second = provider.getSessions().find(session => AgentSession.id(session.resource) === 'late-peer-second');
+			assert.ok(first);
+			assert.ok(second instanceof AgentHostSessionAdapter);
+			const entered = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			const dispose = agentHost.disposeSession.bind(agentHost);
+			agentHost.disposeSession = async backend => {
+				if (AgentSession.id(backend) === `late-peer-${waitFor}`) {
+					await entered.complete();
+					await release.p;
+				}
+				await dispose(backend);
+			};
+			const changes: ISessionChangeEvent[] = [];
+			disposables.add(provider.onDidChangeSessions(event => changes.push(event)));
+			const deletion = provider.deleteSessions([first.sessionId, second.sessionId]);
+			await entered.p;
+			second.applyChatMetadata([{ chat: URI.parse(buildDefaultChatUri(second.backendUri.toString())), kind: 'default' }, { chat: URI.parse(buildChatUri(second.backendUri, 'late-peer')), kind: 'peer' }]);
+			const peer = second.chats.get().find(chat => chat.resource.fragment === 'late-peer');
+			assert.ok(peer);
+			if (waitFor === 'second') {
+				fireSessionRemoved(agentHost, 'late-peer-second');
+				await timeout(0);
+			}
+			await release.complete();
+			await deletion;
+			await timeout(100);
+
+			assert.ok(changes.flatMap(event => event.deleted ?? []).find(session => session.sessionId === second.sessionId)?.chatResources.some(resource => resource.toString() === peer.resource.toString()));
+		}));
+	}
+
+	test('publishes confirmed partial deletions before a later target fails', async () => {
+		agentHost.addSession(createSession('confirmed-first', { summary: 'First' }));
+		agentHost.addSession(createSession('confirmed-second', { summary: 'Second' }));
+		const provider = createProvider(disposables, agentHost);
+		await timeout(0);
+		const first = provider.getSessions().find(session => session.title.get() === 'First');
+		const second = provider.getSessions().find(session => session.title.get() === 'Second');
+		assert.ok(first);
+		assert.ok(second);
+		const deletion = { sessionId: first.sessionId, chatResources: first.chats.get().map(chat => chat.resource) };
+		const changes: ISessionChangeEvent[] = [];
+		disposables.add(provider.onDidChangeSessions(event => changes.push(event)));
+		agentHost.failDisposeSessionFor = 'confirmed-second';
+
+		const error = await provider.deleteSessions([first.sessionId, second.sessionId]).then(() => undefined, error => error);
+
+		assert.ok(error instanceof SessionDeletionError);
+		assert.deepStrictEqual({
+			error: String(error.error),
+			rejected: error.deleted,
+			deleted: changes.flatMap(event => event.deleted ?? []),
+			remaining: provider.getSessions().map(session => session.title.get()),
+		}, { error: 'Error: Failed to dispose confirmed-second', rejected: [deletion], deleted: [deletion], remaining: ['Second'] });
+	});
+
+	test('does not infer permanent deletion from catalog removal notifications', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const provider = createProvider(disposables, agentHost);
+		fireSessionAdded(agentHost, 'hidden-live', { title: 'Hidden live session' });
+		const target = provider.getSessions().find(session => session.title.get() === 'Hidden live session');
+		assert.ok(target);
+		const changes: ISessionChangeEvent[] = [];
+		disposables.add(provider.onDidChangeSessions(event => changes.push(event)));
+
+		fireSessionRemoved(agentHost, 'hidden-live');
+		await timeout(100);
+
+		assert.deepStrictEqual({
+			deleted: changes.flatMap(event => event.deleted ?? []),
+			removed: changes.flatMap(event => event.removed.map(session => session.sessionId)),
+		}, { deleted: [], removed: [target.sessionId] });
+	}));
+
+	for (const rejectSecond of [false, true]) {
+		test(`does not revive completed-target deletion after a live replacement is hidden: rejected=${rejectSecond}`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			fireSessionAdded(agentHost, 'completed-target', { title: 'First' });
+			fireSessionAdded(agentHost, 'pending-target', { title: 'Second' });
+			await timeout(100);
+			const first = provider.getSessions().find(session => session.title.get() === 'First');
+			const second = provider.getSessions().find(session => session.title.get() === 'Second');
+			assert.ok(first);
+			assert.ok(second);
+			const entered = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			const dispose = agentHost.disposeSession.bind(agentHost);
+			agentHost.disposeSession = async backend => {
+				if (AgentSession.id(backend) === 'pending-target') {
+					await entered.complete();
+					await release.p;
+					if (rejectSecond) {
+						throw new Error('second deletion rejected');
+					}
+				}
+				await dispose(backend);
+			};
+			const changes: ISessionChangeEvent[] = [];
+			disposables.add(provider.onDidChangeSessions(event => changes.push(event)));
+			const deletion = provider.deleteSessions([first.sessionId, second.sessionId]).then(() => undefined, error => error);
+			await entered.p;
+			fireSessionAdded(agentHost, 'completed-target', { title: 'Replacement' });
+			await timeout(100);
+			const replacement = provider.getSessions().find(session => session.title.get() === 'Replacement');
+			assert.ok(replacement);
+			fireSessionRemoved(agentHost, 'completed-target');
+			await timeout(100);
+			assert.ok(!provider.getSessions().includes(replacement));
+			await release.complete();
+			const error = await deletion;
+			assert.strictEqual(error?.message, rejectSecond ? 'second deletion rejected' : undefined);
+			await timeout(100);
+
+			assert.deepStrictEqual({
+				deleted: changes.flatMap(event => event.deleted?.map(session => session.sessionId) ?? []),
+				publishedReplacement: changes.some(event => event.added.includes(replacement)),
+				remaining: provider.getSessions().map(session => session.title.get()).sort(),
+			}, {
+				deleted: rejectSecond ? [] : [second.sessionId], publishedReplacement: true,
+				remaining: rejectSecond ? ['Second'] : [],
+			});
+		}));
+	}
+
+	test('does not revive a debounced deletion after a replacement is added then hidden', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const provider = createProvider(disposables, agentHost);
+		await timeout(0);
+		fireSessionAdded(agentHost, 'debounced-hidden-replacement');
+		await timeout(100);
+		const target = provider.getSessions()[0];
+		assert.ok(target);
+		const changes: ISessionChangeEvent[] = [];
+		disposables.add(provider.onDidChangeSessions(event => changes.push(event)));
+		agentHost.onDisposeSession = session => fireSessionRemoved(agentHost, AgentSession.id(session));
+
+		await provider.deleteSession(target.sessionId);
+		fireSessionAdded(agentHost, 'debounced-hidden-replacement', { title: 'Live replacement' });
+		fireSessionRemoved(agentHost, 'debounced-hidden-replacement');
+		await timeout(100);
+
+		assert.deepStrictEqual({
+			deleted: changes.flatMap(event => event.deleted ?? []),
+			remaining: provider.getSessions().length,
+		}, { deleted: [], remaining: 0 });
+	}));
+
+	test('does not confirm deletion for a replacement announced while disposal is pending', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const provider = createProvider(disposables, agentHost);
+		await timeout(0);
+		fireSessionAdded(agentHost, 'recreated-delete', { title: 'Original' });
+		const target = provider.getSessions().find(session => session.title.get() === 'Original');
+		assert.ok(target);
+		const changes: ISessionChangeEvent[] = [];
+		disposables.add(provider.onDidChangeSessions(event => changes.push(event)));
+		agentHost.onDisposeSession = session => {
+			fireSessionRemoved(agentHost, AgentSession.id(session));
+			fireSessionAdded(agentHost, AgentSession.id(session), { title: 'Replacement' });
+		};
+
+		await provider.deleteSession(target.sessionId);
+		await timeout(100);
+
+		assert.deepStrictEqual({
+			deleted: changes.flatMap(event => event.deleted ?? []),
+			remaining: provider.getSessions().map(session => session.title.get()),
+		}, { deleted: [], remaining: ['Replacement'] });
+	}));
+
+	test('keeps backend deletion confirmation on the existing notification debounce', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const provider = createProvider(disposables, agentHost);
+		await timeout(0);
+		fireSessionAdded(agentHost, 'debounced-confirmation');
+		const target = provider.getSessions()[0];
+		assert.ok(target);
+		const order: string[] = [];
+		const changes: ISessionChangeEvent[] = [];
+		disposables.add(provider.onDidChangeSessions(event => {
+			order.push('sessions changed');
+			changes.push(event);
+		}));
+		agentHost.onDisposeSession = session => fireSessionRemoved(agentHost, AgentSession.id(session));
+
+		await provider.deleteSession(target.sessionId);
+		order.push('delete returned');
+		const beforeNotification = [...order];
+		await timeout(100);
+
+		assert.deepStrictEqual({
+			beforeNotification,
+			order,
+			deleted: changes.flatMap(event => event.deleted?.map(session => session.sessionId) ?? []),
+			removed: changes.flatMap(event => event.removed.map(session => session.sessionId)),
+		}, {
+			beforeNotification: ['delete returned'], order: ['delete returned', 'sessions changed'],
+			deleted: [target.sessionId], removed: [target.sessionId],
+		});
+	}));
 
 	// ---- Rename -------
 

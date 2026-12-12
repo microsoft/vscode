@@ -59,7 +59,7 @@ import { TestLifecycleService } from '../../../../../workbench/test/common/workb
 import { SessionTypeAuthRequirement, ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionType, ISessionWorkspace, ISideChatSelection, SESSION_WORKSPACE_GROUP_REMOTE, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../../../../workbench/contrib/chat/common/languageModels.js';
 import { IAutomationSessionTemplate } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
-import { IChatMovedEvent, ISessionChatMoveDestination, type IForkChatOptions, type INestedChatWorkspace, NestedChatWorkspaceError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISendRequestOptions, ISessionModelsSnapshot, ISessionModelPickerOptions, ISessionsProvider, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, type ICreateNewChatOptions } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { IChatMovedEvent, ISessionChatMoveDestination, type IForkChatOptions, type INestedChatWorkspace, NestedChatWorkspaceError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, type ISessionDeletion, SessionDeletionError, ISendRequestOptions, ISessionModelsSnapshot, ISessionModelPickerOptions, ISessionsProvider, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, type ICreateNewChatOptions } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { SessionsManagementService } from '../../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
 import { VisibleSessions } from '../../../../../workbench/services/sessions/browser/visibleSessions.js';
 import { ISessionsManagementService, IChatDeletedEvent, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, ISendRequestSentEvent, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -179,6 +179,7 @@ class TestChatService extends mock<IChatService>() {
 	override readonly onDidSubmitRequest = this._onDidSubmitRequest.event;
 	readonly cancelledResources: URI[] = [];
 	readonly loadedResources: URI[] = [];
+	readonly removedMetadataResources: URI[] = [];
 	disposedModelRefs = 0;
 	cancelError: Error | undefined;
 	modelRefAvailable = true;
@@ -186,6 +187,10 @@ class TestChatService extends mock<IChatService>() {
 
 	override getSession(sessionResource: URI): IChatModel | undefined {
 		return this.resourcesWithRequests.some(resource => resource.toString() === sessionResource.toString()) ? { hasRequests: true } as IChatModel : undefined;
+	}
+
+	override async removeExternalSessionMetadata(resource: URI): Promise<void> {
+		this.removedMetadataResources.push(resource);
 	}
 
 	override async acquireOrLoadSession(sessionResource: URI): Promise<IChatModelReference | undefined> {
@@ -272,8 +277,8 @@ class TestSessionsProvider extends mock<ISessionsProvider>() {
 	override async archiveSession(_sessionId: string): Promise<void> { }
 	override async unarchiveSession(): Promise<void> { }
 	override async setSessionReadState(_sessionId: string, _isRead: boolean): Promise<void> { }
-	override async deleteSession(): Promise<void> { }
-	override async deleteSessions(_sessionIds: readonly string[]): Promise<void> { }
+	override async deleteSession(): Promise<readonly ISessionDeletion[] | void> { }
+	override async deleteSessions(_sessionIds: readonly string[]): Promise<readonly ISessionDeletion[] | void> { }
 	override async deleteChat(_sessionId: string, _chatUri: URI): Promise<boolean> { return true; }
 	override deleteNewSession(_sessionId: string): void { }
 	override async sendRequest(_sessionId: string, _chatResource: URI, _options: ISendRequestOptions): Promise<ISession> { return this._session; }
@@ -9891,6 +9896,265 @@ suite('SessionsManagementService', () => {
 		assert.strictEqual(activeSessionOf(view)?.sessionId, 'b');
 	});
 
+	function confirmedDeletion(session: ISession) {
+		return { sessionId: session.sessionId, chatResources: session.chats.get().map(chat => chat.resource) };
+	}
+
+	test('preserves external metadata when a catalog hides and restores a live session', () => {
+		const chat = { ...stubChat, resource: URI.parse('test:///hidden-live-chat') };
+		const session = stubSession({ sessionId: 'hidden-live', providerId: 'test', chats: constObservable([chat]) });
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidChangeSessions = changes.event;
+		}(session);
+		const { chatService } = createSessionsManagementService(session, disposables, provider);
+
+		changes.fire({ added: [], removed: [session], changed: [] });
+		changes.fire({ added: [session], removed: [], changed: [] });
+
+		assert.deepStrictEqual(chatService.removedMetadataResources, []);
+	});
+
+	test('preserves external metadata for a catalog-only removal during a delete call', async () => {
+		const chat = { ...stubChat, resource: URI.parse('test:///catalog-only-chat') };
+		const session = stubSession({ sessionId: 'catalog-only', providerId: 'test', chats: constObservable([chat]) });
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidChangeSessions = changes.event;
+			override async deleteSession(): Promise<void> {
+				changes.fire({ added: [], removed: [session], changed: [] });
+			}
+		}(session);
+		const { service, chatService } = createSessionsManagementService(session, disposables, provider);
+
+		await service.deleteSession(session);
+
+		assert.deepStrictEqual(chatService.removedMetadataResources, []);
+	});
+
+	test('forgets only confirmed deleted metadata in a mixed catalog removal', () => {
+		const hiddenChat = { ...stubChat, resource: URI.parse('test:///hidden-chat') };
+		const deletedChat = { ...stubChat, resource: URI.parse('test:///deleted-chat') };
+		const hidden = stubSession({ sessionId: 'hidden', providerId: 'test', chats: constObservable([hiddenChat]) });
+		const deleted = stubSession({ sessionId: 'deleted', providerId: 'test', chats: constObservable([deletedChat]) });
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidChangeSessions = changes.event;
+			override getSessions(): ISession[] { return [hidden, deleted]; }
+		}(hidden);
+		const { chatService } = createSessionsManagementService(hidden, disposables, provider);
+
+		changes.fire({ added: [], removed: [hidden, deleted], changed: [], deleted: [confirmedDeletion(deleted)] });
+
+		assert.deepStrictEqual(chatService.removedMetadataResources, [deletedChat.resource]);
+	});
+
+	test('forgets confirmed deleted metadata after its catalog facade was already removed', () => {
+		const chat = { ...stubChat, resource: URI.parse('test:///removed-facade-chat') };
+		const chats = observableValue<readonly IChat[]>('chats', [chat]);
+		const session = stubSession({ sessionId: 'removed-facade', providerId: 'test', chats });
+		const deletion = confirmedDeletion(session);
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidChangeSessions = changes.event;
+		}(session);
+		const { chatService } = createSessionsManagementService(session, disposables, provider);
+
+		changes.fire({ added: [], removed: [session], changed: [] });
+		const beforeConfirmation = [...chatService.removedMetadataResources];
+		chats.set([], undefined);
+		changes.fire({ added: [], removed: [], changed: [], deleted: [deletion] });
+
+		assert.deepStrictEqual({ beforeConfirmation, afterConfirmation: chatService.removedMetadataResources }, {
+			beforeConfirmation: [], afterConfirmation: [chat.resource],
+		});
+	});
+
+	test('forgets confirmed metadata using the captured chats after their facade is emptied', () => {
+		const chat = { ...stubChat, resource: URI.parse('test:///emptied-facade-chat') };
+		const chats = observableValue<readonly IChat[]>('chats', [chat]);
+		const session = stubSession({ sessionId: 'emptied-facade', providerId: 'test', chats });
+		const deletion = confirmedDeletion(session);
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidChangeSessions = changes.event;
+		}(session);
+		const { chatService } = createSessionsManagementService(session, disposables, provider);
+
+		chats.set([], undefined);
+		changes.fire({ added: [], removed: [session], changed: [], deleted: [deletion] });
+
+		assert.deepStrictEqual(chatService.removedMetadataResources, [chat.resource]);
+	});
+
+	test('preserves external metadata when single-session deletion is an offline no-op', async () => {
+		const chat = { ...stubChat, resource: URI.parse('test:///offline-chat') };
+		const session = stubSession({ sessionId: 'offline', providerId: 'test', chats: constObservable([chat]) });
+		const { service, chatService } = createSessionsManagementService(session, disposables, new TestSessionsProvider(session));
+
+		await service.deleteSession(session);
+
+		assert.deepStrictEqual(chatService.removedMetadataResources, []);
+	});
+
+	test('preserves external metadata when bulk deletion is an offline no-op', async () => {
+		const chat = { ...stubChat, resource: URI.parse('test:///offline-chat') };
+		const session = stubSession({ sessionId: 'offline', providerId: 'test', chats: constObservable([chat]) });
+		const { service, chatService } = createSessionsManagementService(session, disposables, new TestSessionsProvider(session));
+
+		await service.deleteSessions([session]);
+
+		assert.deepStrictEqual(chatService.removedMetadataResources, []);
+	});
+
+	test('forgets only confirmed deletions when one provider partially fails', async () => {
+		const deletedChat = { ...stubChat, resource: URI.parse('test:///deleted-chat') };
+		const failedChat = { ...stubChat, resource: URI.parse('test:///surviving-chat') };
+		const deleted = stubSession({ sessionId: 'deleted', providerId: 'test', chats: constObservable([deletedChat]) });
+		const failed = stubSession({ sessionId: 'failed', providerId: 'test', chats: constObservable([failedChat]) });
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidChangeSessions = changes.event;
+			override getSessions(): ISession[] { return [deleted, failed]; }
+			override async deleteSessions(): Promise<void> {
+				changes.fire({ added: [], removed: [deleted], changed: [], deleted: [confirmedDeletion(deleted)] });
+				throw new Error('second deletion failed');
+			}
+		}(deleted);
+		const { service, chatService } = createSessionsManagementService(deleted, disposables, provider);
+
+		await assert.rejects(service.deleteSessions([deleted, failed]), /second deletion failed/);
+
+		assert.deepStrictEqual(chatService.removedMetadataResources, [deletedChat.resource]);
+	});
+
+	test('forgets metadata when deletion completes before provider cleanup fails', async () => {
+		const chat = { ...stubChat, resource: URI.parse('test:///deleted-chat') };
+		const session = stubSession({ sessionId: 'deleted', providerId: 'test', chats: constObservable([chat]) });
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidChangeSessions = changes.event;
+			override async deleteSession(): Promise<void> {
+				changes.fire({ added: [], removed: [session], changed: [], deleted: [confirmedDeletion(session)] });
+				throw new Error('worktree cleanup failed');
+			}
+		}(session);
+		const { service, chatService } = createSessionsManagementService(session, disposables, provider);
+
+		await assert.rejects(service.deleteSession(session), /worktree cleanup failed/);
+
+		assert.deepStrictEqual(chatService.removedMetadataResources, [chat.resource]);
+	});
+
+	test('forgets confirmed deleted metadata before closing its views', () => {
+		const chat = { ...stubChat, resource: URI.parse('test:///removed-chat') };
+		const session = stubSession({ sessionId: 'removed', providerId: 'test', chats: constObservable([chat]) });
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidChangeSessions = changes.event;
+		}(session);
+		const { service, chatService } = createSessionsManagementService(session, disposables, provider);
+		let metadataAtRemoval: URI[] = [];
+		disposables.add(service.onDidChangeSessions(() => metadataAtRemoval = [...chatService.removedMetadataResources]));
+
+		changes.fire({ added: [], removed: [session], changed: [], deleted: [confirmedDeletion(session)] });
+
+		assert.deepStrictEqual(metadataAtRemoval, [chat.resource]);
+	});
+
+	test('forgets all chat metadata after session deletion', async () => {
+		const main = { ...stubChat, resource: URI.parse('test:///main') };
+		const peer = { ...stubChat, resource: URI.parse('test:///peer') };
+		const chats = observableValue<readonly IChat[]>('chats', [main, peer]);
+		const session = stubSession({ sessionId: 'deleted', providerId: 'test', chats, mainChat: constObservable(main) });
+		const confirmation = new DeferredPromise<void>();
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidChangeSessions = changes.event;
+			override async deleteSession(): Promise<readonly ISessionDeletion[]> {
+				await confirmation.p;
+				const deleted = [confirmedDeletion(session)];
+				changes.fire({ added: [], removed: [session], changed: [], deleted });
+				chats.set([], undefined);
+				return deleted;
+			}
+		}(session);
+		const { service, chatService } = createSessionsManagementService(session, disposables, provider);
+
+		const pending = service.deleteSession(session);
+		const beforeConfirmation = [...chatService.removedMetadataResources];
+		await confirmation.complete();
+		await pending;
+
+		const afterDeletion = [...new Set(chatService.removedMetadataResources.map(resource => resource.toString()))];
+		assert.deepStrictEqual({ beforeConfirmation, afterDeletion }, { beforeConfirmation: [], afterDeletion: [main.resource.toString(), peer.resource.toString()] });
+	});
+
+	for (const method of ['deleteSession', 'deleteSessions'] as const) {
+		test(`forgets metadata of a deletion confirmed after its provider was unregistered: ${method}`, async () => {
+			const main = { ...stubChat, resource: URI.parse('test:///withdrawn-main') };
+			const peer = { ...stubChat, resource: URI.parse('test:///withdrawn-peer') };
+			const session = stubSession({ sessionId: 'withdrawn', providerId: 'test', chats: constObservable([main, peer]) });
+			const release = new DeferredPromise<void>();
+			const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+			const provider = new class extends TestSessionsProvider {
+				override readonly onDidChangeSessions = changes.event;
+				override async deleteSession(): Promise<readonly ISessionDeletion[]> {
+					await release.p;
+					const deleted = [confirmedDeletion(session)];
+					changes.fire({ added: [], removed: [session], changed: [], deleted });
+					return deleted;
+				}
+				override deleteSessions(): Promise<readonly ISessionDeletion[]> {
+					return this.deleteSession();
+				}
+			}(session);
+			const providers: ISessionsProvider[] = [provider];
+			const onDidChangeProviders = disposables.add(new Emitter<ISessionsProvidersChangeEvent>());
+			const providersService = new class extends TestSessionsProvidersService {
+				override readonly onDidChangeProviders = onDidChangeProviders.event;
+			}(providers);
+			const { service, chatService } = createSessionsManagementService(session, disposables, providersService);
+
+			const pending = method === 'deleteSession' ? service.deleteSession(session) : service.deleteSessions([session]);
+			providers.pop();
+			onDidChangeProviders.fire({ added: [], removed: [provider] });
+			await release.complete();
+			await pending;
+
+			assert.deepStrictEqual(chatService.removedMetadataResources, [main.resource, peer.resource]);
+		});
+	}
+
+	test('forgets confirmed deletions of a bulk deletion that fails after its provider was unregistered', async () => {
+		const deletedChat = { ...stubChat, resource: URI.parse('test:///withdrawn-deleted-chat') };
+		const failedChat = { ...stubChat, resource: URI.parse('test:///withdrawn-failed-chat') };
+		const deleted = stubSession({ sessionId: 'withdrawn-deleted', providerId: 'test', chats: constObservable([deletedChat]) });
+		const failed = stubSession({ sessionId: 'withdrawn-failed', providerId: 'test', chats: constObservable([failedChat]) });
+		const release = new DeferredPromise<void>();
+		const cause = new Error('second deletion failed');
+		const provider = new class extends TestSessionsProvider {
+			override getSessions(): ISession[] { return [deleted, failed]; }
+			override async deleteSessions(): Promise<readonly ISessionDeletion[]> {
+				await release.p;
+				throw new SessionDeletionError(cause, [confirmedDeletion(deleted)]);
+			}
+		}(deleted);
+		const providers: ISessionsProvider[] = [provider];
+		const onDidChangeProviders = disposables.add(new Emitter<ISessionsProvidersChangeEvent>());
+		const providersService = new class extends TestSessionsProvidersService {
+			override readonly onDidChangeProviders = onDidChangeProviders.event;
+		}(providers);
+		const { service, chatService } = createSessionsManagementService(deleted, disposables, providersService);
+
+		const pending = service.deleteSessions([deleted, failed]).then(() => undefined, error => error);
+		providers.pop();
+		onDidChangeProviders.fire({ added: [], removed: [provider] });
+		await release.complete();
+
+		assert.deepStrictEqual({ error: await pending, removed: chatService.removedMetadataResources }, { error: cause, removed: [deletedChat.resource] });
+	});
+
 	suite('deleteSessions', () => {
 
 		class RecordingProvider extends TestSessionsProvider {
@@ -9906,7 +10170,7 @@ suite('SessionsManagementService', () => {
 			}
 		}
 
-		function createService(providers: ISessionsProvider[]): ISessionsManagementService {
+		function createService(providers: ISessionsProvider[], chatService = disposables.add(new TestChatService())): ISessionsManagementService {
 			const instantiationService = disposables.add(new TestInstantiationService());
 			instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
 			instantiationService.stub(ILogService, new NullLogService());
@@ -9915,14 +10179,36 @@ suite('SessionsManagementService', () => {
 			instantiationService.stub(IUriIdentityService, { extUri: extUriBiasedIgnorePathCase });
 			instantiationService.stub(IChatWidgetService, new TestChatWidgetService());
 			instantiationService.stub(IProgressService, new TestProgressService());
-			instantiationService.stub(IChatService, new class extends mock<IChatService>() {
-				override readonly onDidSubmitRequest = Event.None;
-			});
+			instantiationService.stub(IChatService, chatService);
 			instantiationService.stub(IChatWidgetHistoryService, new class extends mock<IChatWidgetHistoryService>() {
 				override moveHistory(): void { }
 			});
 			return disposables.add(instantiationService.createInstance(SessionsManagementService));
 		}
+
+		test('forgets metadata only for successfully deleted provider groups', async () => {
+			const failedChat = { ...stubChat, resource: URI.parse('test:///failed') };
+			const deletedChat = { ...stubChat, resource: URI.parse('test:///deleted') };
+			const chats = observableValue<readonly IChat[]>('deletedChats', [deletedChat]);
+			const failedSession = stubSession({ sessionId: 'failed', providerId: 'p1', chats: constObservable([failedChat]) });
+			const deletedSession = stubSession({ sessionId: 'deleted', providerId: 'p2', chats });
+			const failing = new RecordingProvider('p1', true, failedSession);
+			const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+			const succeeding = new class extends RecordingProvider {
+				override readonly onDidChangeSessions = changes.event;
+				override async deleteSessions(ids: readonly string[]): Promise<void> {
+					await super.deleteSessions(ids);
+					changes.fire({ added: [], removed: [deletedSession], changed: [], deleted: [confirmedDeletion(deletedSession)] });
+					chats.set([], undefined);
+				}
+			}('p2', false, deletedSession);
+			const chatService = disposables.add(new TestChatService());
+			const service = createService([failing, succeeding], chatService);
+
+			await assert.rejects(service.deleteSessions([failedSession, deletedSession]), /p1 failed/);
+
+			assert.deepStrictEqual(chatService.removedMetadataResources, [deletedChat.resource]);
+		});
 
 		test('groups sessions by provider and continues when one provider fails (best-effort)', async () => {
 			const s1 = stubSession({ sessionId: 's1', providerId: 'p1' });
@@ -9992,7 +10278,7 @@ suite('SessionsManagementService', () => {
 					return confirmation.p;
 				}
 			}(session);
-			const { service } = createSessionsManagementService(session, disposables, provider);
+			const { service, chatService } = createSessionsManagementService(session, disposables, provider);
 			const events: IChatDeletedEvent[] = [];
 			disposables.add(service.onDidDeleteChat(event => events.push(event)));
 			const pending = service.deleteChat(session, peer.resource);
@@ -10002,8 +10288,8 @@ suite('SessionsManagementService', () => {
 			const deleted = await pending;
 			fail = true;
 			await assert.rejects(service.deleteChat(session, main.resource), /provider failure/);
-			assert.deepStrictEqual({ beforeConfirmation, deleted, events }, {
-				beforeConfirmation: 0, deleted: true,
+			assert.deepStrictEqual({ beforeConfirmation, deleted, events, metadataRemoved: chatService.removedMetadataResources }, {
+				beforeConfirmation: 0, deleted: true, metadataRemoved: [peer.resource],
 				events: [{ session, sessionResource: session.resource, chatResource: peer.resource }],
 			});
 		});
@@ -10016,15 +10302,16 @@ suite('SessionsManagementService', () => {
 						return deleted;
 					}
 				}(session);
-				const { service } = createSessionsManagementService(session, disposables, provider);
+				const { service, chatService } = createSessionsManagementService(session, disposables, provider);
 				const events: IChatDeletedEvent[] = [];
 				disposables.add(service.onDidDeleteChat(event => events.push(event)));
 
 				const chatResource = URI.parse('test:///chat');
 				const result = await service.deleteChat(session, chatResource);
 
-				assert.deepStrictEqual({ result, events }, {
+				assert.deepStrictEqual({ result, events, metadataRemoved: chatService.removedMetadataResources }, {
 					result: deleted,
+					metadataRemoved: deleted ? [chatResource] : [],
 					events: deleted ? [{ session, sessionResource: session.resource, chatResource }] : [],
 				});
 			});

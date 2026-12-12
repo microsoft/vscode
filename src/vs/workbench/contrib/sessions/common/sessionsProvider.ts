@@ -27,6 +27,12 @@ import { AutomationUnavailableReasonCode, IAutomationProviderConfiguration, IAut
 import { ChatModelSource, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionCreationReference, ISessionEnvironment, ISessionWorkspaceConfig, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, type SessionCanvasDefinitionSnapshot } from '../../../services/sessions/common/session.js';
 import type { ICanvasOpenOptions } from '../../../common/canvasReference.js';
 
+/** Identity captured before a confirmed permanent deletion. */
+export interface ISessionDeletion {
+	readonly sessionId: string;
+	readonly chatResources: readonly URI[];
+}
+
 /**
  * Event fired when sessions change within a provider.
  */
@@ -57,6 +63,8 @@ export interface ISessionChangeEvent {
 	readonly added: readonly ISession[];
 	readonly removed: readonly ISession[];
 	readonly changed: readonly ISession[];
+	/** Sessions whose permanent deletion was confirmed, whereas `removed` may only mean hidden. Wrappers that re-project events must forward it; the Mission Control task catalog does not yet. */
+	readonly deleted?: readonly ISessionDeletion[];
 }
 
 /** Creation context to inherit instead of an existing session's execution workspace and backend. */
@@ -114,6 +122,13 @@ export interface ISessionChangesetOperationInvokedEvent {
  * archived session."). Moves reject with it for refusals they can explain; anything else is an unexpected failure,
  * whose message isn't meant for the user.
  */
+/** A session deletion that failed after the provider confirmed some of the deletions. */
+export class SessionDeletionError extends Error {
+	constructor(readonly error: unknown, readonly deleted: readonly ISessionDeletion[]) {
+		super(error instanceof Error ? error.message : String(error));
+	}
+}
+
 export class SessionMoveRefusedError extends Error {
 	constructor(message: string) {
 		super(message);
@@ -962,16 +977,19 @@ export interface ISessionsProvider {
 	/**
 	 * Delete a session.
 	 * @param sessionId The ID of the session to delete.
+	 * @returns The confirmed deletions, if the provider reports them, so callers can clean up without its events.
 	 */
-	deleteSession(sessionId: string): Promise<void>;
+	deleteSession(sessionId: string): Promise<readonly ISessionDeletion[] | void>;
 
 	/**
 	 * Delete multiple sessions at once. Implementations may delete the
 	 * sessions more efficiently in a batch, or simply delegate to
 	 * {@link deleteSession} for each id.
 	 * @param sessionIds The IDs of the sessions to delete.
+	 * @returns The confirmed deletions, if the provider reports them, so callers can clean up without its events.
+	 * @throws {SessionDeletionError} with the confirmed deletions when a later deletion fails.
 	 */
-	deleteSessions(sessionIds: readonly string[]): Promise<void>;
+	deleteSessions(sessionIds: readonly string[]): Promise<readonly ISessionDeletion[] | void>;
 
 	/**
 	 * Delete a single chat from a session.

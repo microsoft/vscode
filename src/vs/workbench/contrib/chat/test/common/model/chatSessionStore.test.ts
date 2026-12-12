@@ -248,6 +248,48 @@ suite('ChatSessionStore', () => {
 		assert.strictEqual(index['session-1'], undefined);
 	});
 
+	test('deletes external metadata without treating its resource as a file name', async () => {
+		const errors: string[] = [];
+		instantiationService.stub(ILogService, new class extends NullLogService {
+			override error(message: string): void { errors.push(message); }
+		});
+		const store = createChatSessionStore();
+		const model = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('session-1')));
+		await store.storeSessions([model]);
+		const index = await store.getIndex();
+		const resource = URI.parse('agent-host-copilotcli:/deleted-chat');
+		index[resource.toString()] = { ...index['session-1'], sessionId: resource.toString(), isExternal: true };
+		delete index['session-1'];
+
+		await store.deleteSession(resource.toString());
+
+		assert.deepStrictEqual({ index: await store.getIndex(), deleteOperations: fileService.deleteOperations, errors }, { index: {}, deleteOperations: [], errors: [] });
+	});
+
+	test('deleting an already removed external entry does not write the index', async () => {
+		let indexWrites = 0;
+		instantiationService.stub(IStorageService, testDisposables.add(new class extends TestStorageService {
+			override store(...args: Parameters<TestStorageService['store']>): void {
+				if (args[0] === 'chat.ChatSessionStore.index') {
+					indexWrites++;
+				}
+				super.store(...args);
+			}
+		}));
+		const store = createChatSessionStore();
+		const model = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('session-1')));
+		await store.storeSessions([model]);
+		const index = await store.getIndex();
+		const resource = URI.parse('agent-host-copilotcli:/deleted-twice').toString();
+		index[resource] = { ...index['session-1'], sessionId: resource, isExternal: true };
+
+		await store.deleteSession(resource);
+		const writesAfterFirstDelete = indexWrites;
+		await store.deleteSession(resource);
+
+		assert.deepStrictEqual({ secondDeleteWrites: indexWrites - writesAfterFirstDelete, remaining: Object.keys(await store.getIndex()) }, { secondDeleteWrites: 0, remaining: ['session-1'] });
+	});
+
 	test('deleteSession removes a legacy invalid session ID without deleting files', async () => {
 		const store = createChatSessionStore();
 		const model = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('session-1')));

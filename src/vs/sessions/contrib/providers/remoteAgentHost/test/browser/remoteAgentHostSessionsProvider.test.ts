@@ -3763,6 +3763,31 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		assert.strictEqual(remaining.find((s) => s.title.get() === 'To Delete'), undefined);
 	});
 
+	test('deleteSession returns the confirmed deletion when the provider is disposed while disposal is pending', async () => {
+		const entered = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		const deferredConnection = new class extends MockAgentConnection {
+			override async disposeSession(session: URI): Promise<void> {
+				await entered.complete();
+				await release.p;
+				await super.disposeSession(session);
+			}
+		}();
+		disposables.add(toDisposable(() => deferredConnection.dispose()));
+		const provider = createProvider(disposables, deferredConnection);
+		fireSessionAdded(deferredConnection, 'withdrawn-delete', { title: 'Withdrawn' });
+		const target = provider.getSessions().find(session => session.title.get() === 'Withdrawn');
+		assert.ok(target);
+		const deletion = { sessionId: target.sessionId, chatResources: target.chats.get().map(chat => chat.resource) };
+
+		const result = provider.deleteSession(target.sessionId);
+		await entered.p;
+		provider.dispose();
+		await release.complete();
+
+		assert.deepStrictEqual(await result, [deletion]);
+	});
+
 	test('only offers Dev Containers for its own non-container workspaces', async () => {
 		const probed: string[] = [];
 		const availability = disposables.add(new Emitter<void>());
