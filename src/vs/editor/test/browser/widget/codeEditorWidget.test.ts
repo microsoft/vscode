@@ -4,11 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { addDisposableListener, getActiveDocument } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { IME } from '../../../../base/common/ime.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { registerTestIframe } from '../../../../base/test/browser/testWindow.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { TabFocus } from '../../../browser/config/tabFocus.js';
+import { CoreEditingCommands, CoreNavigationCommands } from '../../../browser/coreCommands.js';
 import { ContentWidgetPositionPreference, MouseTargetType } from '../../../browser/editorBrowser.js';
 import { CodeEditorWidget } from '../../../browser/widget/codeEditor/codeEditorWidget.js';
 import { EditorOption } from '../../../common/config/editorOptions.js';
@@ -21,6 +24,8 @@ import { ILanguageConfigurationService } from '../../../common/languages/languag
 import { GlyphMarginLane } from '../../../common/model.js';
 import { createTextModel } from '../../common/testTextModel.js';
 import { createCodeEditorServices, createTestCodeEditor, withTestCodeEditor } from '../testCodeEditor.js';
+import { TestConfigurationService } from '../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { MockContextKeyService } from '../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -111,6 +116,62 @@ suite('CodeEditorWidget', () => {
 		} finally {
 			IME.enable();
 		}
+	});
+
+	test('routes editing commands to the focused auxiliary window chat input', function () {
+		if (typeof (globalThis as { EditContext?: unknown }).EditContext !== 'function' || !document.hasFocus()) {
+			this.skip();
+		}
+
+		const mainContainer = document.createElement('div');
+		document.body.appendChild(mainContainer);
+		disposables.add(toDisposable(() => mainContainer.remove()));
+
+		const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+		const instantiationService = createCodeEditorServices(disposables, new ServiceCollection([IContextKeyService, contextKeyService]));
+		const mainEditor = disposables.add(instantiationService.createInstance(CodeEditorWidget, mainContainer, { editContext: true }, { isSimpleWidget: true, contributions: [] }));
+		mainEditor.setModel(disposables.add(createTextModel('main')));
+		mainEditor.setPosition(new Position(1, 5));
+		mainEditor.focus();
+
+		const iframe = document.createElement('iframe');
+		document.body.appendChild(iframe);
+		disposables.add(toDisposable(() => iframe.remove()));
+		disposables.add(registerTestIframe(iframe));
+
+		// A top-level auxiliary window can gain focus without the main window losing it.
+		// The iframe would dispatch a blur to the main input when focus moves into it.
+		const mainInput = mainContainer.querySelector<HTMLElement>('.native-edit-context')!;
+		disposables.add(addDisposableListener(mainInput, 'blur', e => e.stopImmediatePropagation(), { capture: true, once: true }));
+
+		const container = document.createElement('div');
+		const editor = disposables.add(instantiationService.createInstance(CodeEditorWidget, container, { editContext: true }, { isSimpleWidget: true, contributions: [] }));
+		editor.setModel(disposables.add(createTextModel('')));
+
+		const targetDocument = iframe.contentDocument!;
+		targetDocument.body.appendChild(container);
+		editor.layout({ width: 240, height: 100 });
+		editor.focus();
+		const input = container.querySelector<HTMLElement>('.native-edit-context')!;
+		assert.strictEqual(targetDocument.activeElement, input);
+		assert.strictEqual(getActiveDocument(), targetDocument);
+
+		input.editContext!.dispatchEvent(new TextUpdateEvent('textupdate', {
+			text: 'abc', updateRangeStart: 0, updateRangeEnd: 0, selectionStart: 3, selectionEnd: 3,
+			compositionStart: 0, compositionEnd: 0,
+		}));
+		assert.strictEqual(editor.getValue(), 'abc');
+		assert.ok(mainEditor.hasTextFocus() && editor.hasTextFocus());
+
+		instantiationService.invokeFunction(accessor => {
+			CoreNavigationCommands.CursorLeft.runCommand(accessor, {});
+			CoreEditingCommands.DeleteLeft.runCommand(accessor, {});
+		});
+		assert.deepStrictEqual({
+			text: editor.getValue(),
+			column: editor.getPosition()?.column,
+			mainText: mainEditor.getValue(),
+		}, { text: 'ac', column: 2, mainText: 'main' });
 	});
 
 	test('preserves the documentation link when the cursor limit is reached', () => {
