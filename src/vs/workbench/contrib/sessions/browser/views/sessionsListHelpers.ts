@@ -156,7 +156,7 @@ export function getNestedStatusLabel(category: NestedStatusCategory, count: numb
 	switch (category) {
 		case NestedStatusCategory.NeedsInput: return unit === 'session'
 			? localize('nestedStatusSessionsNeedInput', "{0} sessions need input", count)
-			: localize('nestedStatusNeedsInput', "{0} chats need input", count);
+			: localize({ key: 'nestedStatusNeedsInput', comment: ['{0} is the number of chats with the status "Needs input". This is a compact status label, not a sentence.'] }, "{0} needs input", count);
 		case NestedStatusCategory.Failed: return localize('nestedStatusFailed', "{0} failed", count);
 		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusPullRequestAttention', "{0} PRs need attention", count);
 		case NestedStatusCategory.Unread: return localize('nestedStatusUnread', "{0} ready to review", count);

@@ -363,9 +363,9 @@ suite('Sessions - SessionsList', () => {
 			const failed = units();
 			list.getItemRow({ session: fixture.session.resource })!.querySelector<HTMLButtonElement>('.session-nested-summary')!.click();
 			assert.deepStrictEqual({ working, workingAnnounced, failed, expanded: list.getItemRow({ session: fixture.session.resource })?.getAttribute('aria-expanded'), opened }, {
-				working: ['session-nested-summary: glyph 1 chats need input'],
+				working: ['session-nested-summary: glyph 1 needs input'],
 				workingAnnounced: false,
-				failed: ['session-nested-summary: glyph 1 chats need input', '·', 'session-time:', '·', 'session-workspace: glyph project'],
+				failed: ['session-nested-summary: glyph 1 needs input', '·', 'session-time:', '·', 'session-workspace: glyph project'],
 				expanded: 'true',
 				opened: [],
 			});
@@ -491,7 +491,7 @@ suite('Sessions - SessionsList', () => {
 				const expanded = getGlyph()?.className;
 				clickRow(getRow().querySelector<HTMLElement>('.monaco-tl-twistie')!);
 				const recollapsed = getGlyph()?.className;
-				const announcesUnresolvedChild = getRow().getAttribute('aria-label')?.includes('1 chats need input');
+				const announcesUnresolvedChild = getRow().getAttribute('aria-label')?.includes('1 needs input');
 				fixture.mainChat.status.set(SessionStatus.Completed, undefined);
 				peer.status.set(SessionStatus.InProgress, undefined);
 				const workingOnly = getGlyph()?.matches('.monaco-pixel-spinner, .codicon-session-in-progress');
@@ -519,7 +519,7 @@ suite('Sessions - SessionsList', () => {
 				fixture.mainChat.status.set(SessionStatus.InProgress, undefined);
 				clickRow(list.getItemRow({ session: fixture.session.resource })!.querySelector<HTMLElement>('.monaco-tl-twistie')!);
 				assert.deepStrictEqual({ tied, childWins, bothNeedInput, expanded: statusLabel() }, {
-					tied: ['2 working'], childWins: ['1 chats need input'], bothNeedInput: ['2 chats need input'], expanded: ['Working'],
+					tied: ['2 working'], childWins: ['1 needs input'], bothNeedInput: ['2 needs input'], expanded: ['Working'],
 				});
 			});
 		}
