@@ -10,7 +10,7 @@ import { ILayoutService } from '../../../../platform/layout/browser/layoutServic
 import { IEditorService } from '../../editor/common/editorService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWindowSettings, IWindowOpenable, IOpenWindowOptions, isFolderToOpen, isWorkspaceToOpen, isFileToOpen, IOpenEmptyWindowOptions, IPathData, IFileToOpen, IOpenedMainWindow, IOpenedAuxiliaryWindow } from '../../../../platform/window/common/window.js';
-import { isResourceEditorInput, pathsToEditors } from '../../../common/editor.js';
+import { isResourceEditorInput, IUntypedEditorInput, pathsToEditors } from '../../../common/editor.js';
 import { whenEditorClosed } from '../../../browser/editor.js';
 import { IWorkspace, IWorkspaceProvider } from '../../../browser/web.api.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -336,20 +336,22 @@ export class BrowserHostService extends Disposable implements IHostService {
 						return; // invalid resources
 					}
 
+					const editor: IUntypedEditorInput = {
+						original: { resource: editors[0].resource },
+						modified: { resource: editors[1].resource },
+						options: { pinned: true }
+					};
+
 					// Same Window: open via editor service in current window
 					if (this.shouldReuse(options, true /* file */)) {
-						editorService.openEditor({
-							original: { resource: editors[0].resource },
-							modified: { resource: editors[1].resource },
-							options: { pinned: true }
-						});
+						editorService.openEditor(editor);
 					}
 
 					// New Window: open into empty window
 					else {
 						const environment = new Map<string, string>();
-						environment.set('diffFileSecondary', editors[0].resource.toString());
-						environment.set('diffFilePrimary', editors[1].resource.toString());
+						environment.set('diffFileSecondary', fileOpenables[0].fileUri.toString());
+						environment.set('diffFilePrimary', fileOpenables[1].fileUri.toString());
 
 						this.doOpen(undefined, { payload: Array.from(environment.entries()) });
 					}
