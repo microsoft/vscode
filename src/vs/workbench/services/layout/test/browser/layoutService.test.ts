@@ -77,15 +77,19 @@ suite('LayoutService - getFloatingOuterEdgeOwners', () => {
 		modernUICompact = false;
 		sideBarPosition = Position.LEFT;
 		panelPosition = Position.BOTTOM;
+		panelAlignment: PanelAlignment = 'center';
 		visibleParts = new Set<Parts>();
 		chatPartPosition: Position.LEFT | Position.RIGHT | undefined;
+		editorHiddenByChat = false;
 
 		override isFloatingPanelsEnabled(): boolean { return this.floatingPanelsEnabled; }
 		override isModernUICompact(): boolean { return this.modernUICompact; }
 		override getSideBarPosition(): Position { return this.sideBarPosition; }
 		override getChatPartPosition(): Position.LEFT | Position.RIGHT { return this.chatPartPosition ?? super.getChatPartPosition(); }
 		override getPanelPosition(): Position { return this.panelPosition; }
+		override getPanelAlignment(): PanelAlignment { return this.panelAlignment; }
 		override isVisible(part: Parts): boolean { return this.visibleParts.has(part); }
+		override isEditorHiddenByChat(): boolean { return this.editorHiddenByChat; }
 	}
 
 	function owners(configure: (service: ConfigurableLayoutService) => void): { left: Parts | undefined; right: Parts | undefined } {
@@ -140,6 +144,20 @@ suite('LayoutService - getFloatingOuterEdgeOwners', () => {
 			chatPartOnly: owners(s => { s.visibleParts = new Set([Parts.CHAT_PART, Parts.EDITOR_PART]); }),
 			chatPartOnlySideBarRight: owners(s => { s.sideBarPosition = Position.RIGHT; s.visibleParts = new Set([Parts.CHAT_PART, Parts.EDITOR_PART]); }),
 			chatPartInsideVerticalPanel: owners(s => { s.panelPosition = Position.LEFT; s.visibleParts = new Set([Parts.PANEL_PART, Parts.CHAT_PART, Parts.EDITOR_PART]); }),
+
+			// A maximized centered horizontal panel occupies the editor branch beside a single side bar.
+			horizontalPanelMaximizedPrimaryOnly: owners(s => { s.panelPosition = Position.BOTTOM; s.visibleParts = new Set([Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.PANEL_PART]); }),
+			horizontalPanelMaximizedAuxOnly: owners(s => { s.panelPosition = Position.BOTTOM; s.visibleParts = new Set([Parts.ACTIVITYBAR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART]); }),
+			horizontalPanelMaximizedBothSideBars: owners(s => { s.panelPosition = Position.BOTTOM; s.visibleParts = new Set([Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART]); }),
+			horizontalPanelMaximizedAuxOnlyNoActivityBar: owners(s => { s.panelPosition = Position.BOTTOM; s.visibleParts = new Set([Parts.PANEL_PART, Parts.AUXILIARYBAR_PART]); }),
+			horizontalPanelMaximizedAuxOnlySideBarRight: owners(s => { s.sideBarPosition = Position.RIGHT; s.panelPosition = Position.BOTTOM; s.visibleParts = new Set([Parts.ACTIVITYBAR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART]); }),
+			horizontalPanelMaximizedAuxOnlySideBarRightNoActivityBar: owners(s => { s.sideBarPosition = Position.RIGHT; s.panelPosition = Position.BOTTOM; s.visibleParts = new Set([Parts.PANEL_PART, Parts.AUXILIARYBAR_PART]); }),
+			horizontalPanelMaximizedPrimaryOnlySideBarRight: owners(s => { s.sideBarPosition = Position.RIGHT; s.panelPosition = Position.BOTTOM; s.visibleParts = new Set([Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.PANEL_PART]); }),
+			// A horizontal panel below a chat part filling the editor area is not maximized and must not claim outer edges from the chat part.
+			horizontalPanelBelowChatFillingEditor: owners(s => { s.panelPosition = Position.BOTTOM; s.editorHiddenByChat = true; s.visibleParts = new Set([Parts.CHAT_PART, Parts.PANEL_PART]); }),
+			horizontalPanelBelowChatFillingEditorSideBarRight: owners(s => { s.sideBarPosition = Position.RIGHT; s.panelPosition = Position.BOTTOM; s.editorHiddenByChat = true; s.visibleParts = new Set([Parts.CHAT_PART, Parts.PANEL_PART]); }),
+			// A non-centered horizontal panel sits in its own row rather than replacing the editor beside full-height side bars.
+			horizontalPanelJustifiedEditorHidden: owners(s => { s.panelPosition = Position.BOTTOM; s.panelAlignment = 'justify'; s.visibleParts = new Set([Parts.SIDEBAR_PART, Parts.PANEL_PART]); }),
 		};
 
 		assert.deepStrictEqual(actual, {
@@ -159,6 +177,16 @@ suite('LayoutService - getFloatingOuterEdgeOwners', () => {
 			chatPartOnly: { left: Parts.CHAT_PART, right: Parts.EDITOR_PART },
 			chatPartOnlySideBarRight: { left: Parts.EDITOR_PART, right: Parts.CHAT_PART },
 			chatPartInsideVerticalPanel: { left: Parts.PANEL_PART, right: Parts.EDITOR_PART },
+			horizontalPanelMaximizedAuxOnly: { left: Parts.ACTIVITYBAR_PART, right: Parts.AUXILIARYBAR_PART },
+			horizontalPanelMaximizedBothSideBars: { left: Parts.ACTIVITYBAR_PART, right: Parts.AUXILIARYBAR_PART },
+			horizontalPanelMaximizedAuxOnlyNoActivityBar: { left: Parts.PANEL_PART, right: Parts.AUXILIARYBAR_PART },
+			horizontalPanelMaximizedAuxOnlySideBarRight: { left: Parts.AUXILIARYBAR_PART, right: Parts.ACTIVITYBAR_PART },
+			horizontalPanelMaximizedAuxOnlySideBarRightNoActivityBar: { left: Parts.AUXILIARYBAR_PART, right: Parts.PANEL_PART },
+			horizontalPanelMaximizedPrimaryOnly: { left: Parts.ACTIVITYBAR_PART, right: Parts.PANEL_PART },
+			horizontalPanelMaximizedPrimaryOnlySideBarRight: { left: Parts.PANEL_PART, right: Parts.ACTIVITYBAR_PART },
+			horizontalPanelBelowChatFillingEditor: { left: Parts.CHAT_PART, right: Parts.CHAT_PART },
+			horizontalPanelBelowChatFillingEditorSideBarRight: { left: Parts.CHAT_PART, right: Parts.CHAT_PART },
+			horizontalPanelJustifiedEditorHidden: { left: Parts.SIDEBAR_PART, right: Parts.SIDEBAR_PART },
 		});
 	});
 });
@@ -174,6 +202,7 @@ suite('LayoutService - getFloatingPaneCompositeHorizontalMargins', () => {
 		panelPosition = Position.BOTTOM;
 		panelAlignment: PanelAlignment = 'center';
 		visibleParts = new Set<Parts>();
+		editorHiddenByChat = false;
 
 		override isFloatingPanelsEnabled(): boolean { return this.floatingPanelsEnabled; }
 		override isModernUICompact(): boolean { return this.modernUICompact; }
@@ -181,14 +210,16 @@ suite('LayoutService - getFloatingPaneCompositeHorizontalMargins', () => {
 		override getPanelPosition(): Position { return this.panelPosition; }
 		override getPanelAlignment(): PanelAlignment { return this.panelAlignment; }
 		override isVisible(part: Parts): boolean { return this.visibleParts.has(part); }
+		override isEditorHiddenByChat(): boolean { return this.editorHiddenByChat; }
 	}
 
-	function margins(partId: Parts, visibleParts: Parts[], sideBarPosition = Position.LEFT, compact = false, panelAlignment: PanelAlignment = 'center'): { left: number; right: number } {
+	function margins(partId: Parts, visibleParts: Parts[], sideBarPosition = Position.LEFT, compact = false, panelAlignment: PanelAlignment = 'center', editorHiddenByChat = false): { left: number; right: number } {
 		const service = new HorizontalMarginLayoutService();
 		service.sideBarPosition = sideBarPosition;
 		service.visibleParts = new Set(visibleParts);
 		service.modernUICompact = compact;
 		service.panelAlignment = panelAlignment;
+		service.editorHiddenByChat = editorHiddenByChat;
 		return getFloatingPaneCompositeHorizontalMargins(service, partId);
 	}
 
@@ -204,6 +235,17 @@ suite('LayoutService - getFloatingPaneCompositeHorizontalMargins', () => {
 			primarySideBarRight: margins(Parts.SIDEBAR_PART, [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.EDITOR_PART], Position.RIGHT),
 			primarySideBarLeftNoActivityBar: margins(Parts.SIDEBAR_PART, [Parts.SIDEBAR_PART, Parts.EDITOR_PART], Position.LEFT),
 
+			// Beside a maximized horizontal panel, keep a single side bar's panel-facing inner margin for the sash gap.
+			primarySideBarLeftMaximizedPanel: margins(Parts.SIDEBAR_PART, [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.PANEL_PART], Position.LEFT),
+			primarySideBarRightMaximizedPanel: margins(Parts.SIDEBAR_PART, [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.PANEL_PART], Position.RIGHT),
+			primarySideBarLeftMaximizedPanelNoActivityBar: margins(Parts.SIDEBAR_PART, [Parts.SIDEBAR_PART, Parts.PANEL_PART], Position.LEFT),
+			primarySideBarRightMaximizedPanelNoActivityBar: margins(Parts.SIDEBAR_PART, [Parts.SIDEBAR_PART, Parts.PANEL_PART], Position.RIGHT),
+			auxiliaryBarLeftMaximizedPanelNoActivityBar: margins(Parts.AUXILIARYBAR_PART, [Parts.PANEL_PART, Parts.AUXILIARYBAR_PART], Position.LEFT),
+			auxiliaryBarRightMaximizedPanelNoActivityBar: margins(Parts.AUXILIARYBAR_PART, [Parts.PANEL_PART, Parts.AUXILIARYBAR_PART], Position.RIGHT),
+			auxiliaryBarRightMaximizedPanel: margins(Parts.AUXILIARYBAR_PART, [Parts.ACTIVITYBAR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART], Position.RIGHT),
+			chatFillingEditorWithBottomPanel: margins(Parts.CHAT_PART, [Parts.CHAT_PART, Parts.PANEL_PART], Position.LEFT, false, 'center', true),
+			chatFillingEditorWithBottomPanelSideBarRight: margins(Parts.CHAT_PART, [Parts.CHAT_PART, Parts.PANEL_PART], Position.RIGHT, false, 'center', true),
+
 			compactSecondarySideBarOnly: margins(Parts.AUXILIARYBAR_PART, [Parts.AUXILIARYBAR_PART], Position.LEFT, true),
 			compactPrimarySideBarLeft: margins(Parts.SIDEBAR_PART, [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.EDITOR_PART], Position.LEFT, true),
 			compactPrimarySideBarRight: margins(Parts.SIDEBAR_PART, [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.EDITOR_PART], Position.RIGHT, true),
@@ -211,6 +253,14 @@ suite('LayoutService - getFloatingPaneCompositeHorizontalMargins', () => {
 			rightAlignedPanelSideBarRight: margins(Parts.PANEL_PART, [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.EDITOR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART], Position.RIGHT, false, 'right'),
 			leftAlignedPanelSideBarRight: margins(Parts.PANEL_PART, [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.EDITOR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART], Position.RIGHT, false, 'left'),
 			justifiedPanelSideBarHidden: margins(Parts.PANEL_PART, [Parts.ACTIVITYBAR_PART, Parts.EDITOR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART], Position.RIGHT, false, 'justify'),
+
+			compactPrimarySideBarLeftMaximizedPanel: margins(Parts.SIDEBAR_PART, [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.PANEL_PART], Position.LEFT, true),
+			compactPrimarySideBarRightMaximizedPanel: margins(Parts.SIDEBAR_PART, [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.PANEL_PART], Position.RIGHT, true),
+			compactPrimarySideBarLeftMaximizedPanelNoActivityBar: margins(Parts.SIDEBAR_PART, [Parts.SIDEBAR_PART, Parts.PANEL_PART], Position.LEFT, true),
+			compactPrimarySideBarRightMaximizedPanelNoActivityBar: margins(Parts.SIDEBAR_PART, [Parts.SIDEBAR_PART, Parts.PANEL_PART], Position.RIGHT, true),
+			compactAuxiliaryBarLeftMaximizedPanelNoActivityBar: margins(Parts.AUXILIARYBAR_PART, [Parts.PANEL_PART, Parts.AUXILIARYBAR_PART], Position.LEFT, true),
+			compactAuxiliaryBarRightMaximizedPanelNoActivityBar: margins(Parts.AUXILIARYBAR_PART, [Parts.PANEL_PART, Parts.AUXILIARYBAR_PART], Position.RIGHT, true),
+			compactAuxiliaryBarRightMaximizedPanel: margins(Parts.AUXILIARYBAR_PART, [Parts.ACTIVITYBAR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART], Position.RIGHT, true),
 			compactJustifiedPanel: margins(Parts.PANEL_PART, [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.EDITOR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART], Position.LEFT, true, 'justify'),
 			compactJustifiedPanelSideBarRight: margins(Parts.PANEL_PART, [Parts.ACTIVITYBAR_PART, Parts.SIDEBAR_PART, Parts.EDITOR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART], Position.RIGHT, true, 'justify'),
 		}, {
@@ -221,6 +271,15 @@ suite('LayoutService - getFloatingPaneCompositeHorizontalMargins', () => {
 			primarySideBarLeft: { left: FLOATING_PANEL_INNER_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
 			primarySideBarRight: { left: 4, right: FLOATING_PANEL_INNER_MARGIN },
 			primarySideBarLeftNoActivityBar: { left: 4, right: FLOATING_PANEL_INNER_MARGIN },
+			primarySideBarLeftMaximizedPanel: { left: FLOATING_PANEL_INNER_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
+			primarySideBarRightMaximizedPanel: { left: 4, right: FLOATING_PANEL_INNER_MARGIN },
+			primarySideBarLeftMaximizedPanelNoActivityBar: { left: 4, right: FLOATING_PANEL_INNER_MARGIN },
+			primarySideBarRightMaximizedPanelNoActivityBar: { left: FLOATING_PANEL_MARGIN, right: FLOATING_PANEL_MARGIN },
+			auxiliaryBarLeftMaximizedPanelNoActivityBar: { left: FLOATING_PANEL_MARGIN, right: FLOATING_PANEL_MARGIN },
+			auxiliaryBarRightMaximizedPanelNoActivityBar: { left: FLOATING_PANEL_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
+			auxiliaryBarRightMaximizedPanel: { left: FLOATING_PANEL_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
+			chatFillingEditorWithBottomPanel: { left: FLOATING_PANEL_MARGIN, right: FLOATING_PANEL_MARGIN },
+			chatFillingEditorWithBottomPanelSideBarRight: { left: FLOATING_PANEL_MARGIN, right: FLOATING_PANEL_MARGIN },
 			compactSecondarySideBarOnly: { left: COMPACT_FLOATING_PANEL_OUTER_MARGIN, right: COMPACT_FLOATING_PANEL_OUTER_MARGIN },
 			compactPrimarySideBarLeft: { left: COMPACT_FLOATING_PANEL_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
 			compactPrimarySideBarRight: { left: COMPACT_FLOATING_PANEL_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
@@ -228,6 +287,13 @@ suite('LayoutService - getFloatingPaneCompositeHorizontalMargins', () => {
 			rightAlignedPanelSideBarRight: { left: FLOATING_PANEL_MARGIN, right: FLOATING_PANEL_MARGIN },
 			leftAlignedPanelSideBarRight: { left: FLOATING_PANEL_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
 			justifiedPanelSideBarHidden: { left: FLOATING_PANEL_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
+			compactPrimarySideBarLeftMaximizedPanel: { left: FLOATING_PANEL_INNER_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
+			compactPrimarySideBarRightMaximizedPanel: { left: FLOATING_PANEL_INNER_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
+			compactPrimarySideBarLeftMaximizedPanelNoActivityBar: { left: COMPACT_FLOATING_PANEL_OUTER_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
+			compactPrimarySideBarRightMaximizedPanelNoActivityBar: { left: FLOATING_PANEL_INNER_MARGIN, right: COMPACT_FLOATING_PANEL_OUTER_MARGIN },
+			compactAuxiliaryBarLeftMaximizedPanelNoActivityBar: { left: FLOATING_PANEL_INNER_MARGIN, right: COMPACT_FLOATING_PANEL_OUTER_MARGIN },
+			compactAuxiliaryBarRightMaximizedPanelNoActivityBar: { left: COMPACT_FLOATING_PANEL_OUTER_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
+			compactAuxiliaryBarRightMaximizedPanel: { left: COMPACT_FLOATING_PANEL_OUTER_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
 			compactJustifiedPanel: { left: COMPACT_FLOATING_PANEL_MARGIN, right: COMPACT_FLOATING_PANEL_OUTER_MARGIN },
 			compactJustifiedPanelSideBarRight: { left: COMPACT_FLOATING_PANEL_OUTER_MARGIN, right: FLOATING_PANEL_INNER_MARGIN },
 		});
