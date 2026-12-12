@@ -105,7 +105,9 @@ import { deriveLegacyDefaultChat } from '../common/agentHostLegacyDefaultChat.js
 import { IAgentHostChatOwnershipService, usesStandardSessionUris, type IChatOwnerResolution } from './agentHostChatOwnershipService.js';
 import { AgentServiceNextActionPrediction, NextActionPredictionChannelProvider } from './agentServiceNextActionPrediction.js';
 import { NextActionPredictionChannelScheme } from '../common/agentHostNextActionPrediction.js';
-import type { IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
+import { AgentHostSessionSearch, SearchChannelScheme } from './agentHostSessionSearch.js';
+import type { CreateSearchParams } from '../common/state/protocol/channels-search/commands.js';
+import type { IAgentHostConnectionChannelProvider } from '../common/agentHostConnectionChannel.js';
 import { AgentHostAttachmentMigration } from './agentHostAttachmentMigration.js';
 import { IAgentHostChatInputService } from './agentHostChatInputService.js';
 import { AgentHostModelSourceRegistry } from './agentHostModelSourceRegistry.js';
@@ -1065,7 +1067,8 @@ export class AgentService extends Disposable implements IAgentService {
 	/** Protocol: fires for MCP server-originated notifications routed over `mcp://` channels. */
 	readonly onMcpNotification: IAgentService['onMcpNotification'];
 	readonly nextActionPrediction: AgentServiceNextActionPrediction;
-	readonly customChannels: ReadonlyMap<string, IAgentHostCustomChannelProvider>;
+	readonly connectionChannels: ReadonlyMap<string, IAgentHostConnectionChannelProvider>;
+	private readonly _sessionSearch: AgentHostSessionSearch;
 	/** Authoritative state manager for the sessions process protocol. */
 	private readonly _stateManager: AgentHostStateManager;
 
@@ -1353,7 +1356,26 @@ export class AgentService extends Disposable implements IAgentService {
 			draft: chat => this._stateManager.getChatState(chat)?.draft?.text,
 			onDidUnregisterChat: this._stateManager.onDidUnregisterChat,
 		}));
-		this.customChannels = new Map([[NextActionPredictionChannelScheme, new NextActionPredictionChannelProvider(this.nextActionPrediction)]]);
+		this._sessionSearch = this._register(new AgentHostSessionSearch({
+			listSessions: () => this.listSessions(),
+			getUserMessages: async (session, token) => {
+				const provider = this._providerService.getProviderForSession(session.session);
+				if (!provider) {
+					// Not recorded as indexed, so a later search reads the session once its provider is available.
+					throw new Error(`No registered provider for session ${session.session.toString()}`);
+				}
+				if (!provider.getUserMessages) {
+					return undefined;
+				}
+				const chat = await this._readDefaultChat(session.session);
+				const providerData = (await this._orchestratorDatabase.getChatV2ProviderDetail(chat))?.providerData;
+				return provider.getUserMessages(session.session, providerData, token);
+			},
+		}, options.rootConfigResource ? joinPath(resourcesDirname(options.rootConfigResource), 'session-search.db').fsPath : ':memory:', this._logService));
+		this.connectionChannels = new Map<string, IAgentHostConnectionChannelProvider>([
+			[NextActionPredictionChannelScheme, new NextActionPredictionChannelProvider(this.nextActionPrediction)],
+			[SearchChannelScheme, this._sessionSearch],
+		]);
 		this._gitHubEndpointService = collaborators.gitHubEndpointService;
 		this._gitStateService = collaborators.gitStateService;
 		this._agentMergeController = collaborators.agentMergeController;
@@ -17417,6 +17439,10 @@ export class AgentService extends Disposable implements IAgentService {
 
 	async resourceMkdir(params: ResourceMkdirParams): Promise<ResourceMkdirResult> {
 		return this._resourceProviders.mkdir(params);
+	}
+
+	createSearch(params: CreateSearchParams, clientId: string): void {
+		this._sessionSearch.createSearch(params, clientId);
 	}
 
 	async createResourceWatch(params: CreateResourceWatchParams): Promise<CreateResourceWatchResult> {

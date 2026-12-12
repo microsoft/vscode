@@ -145,6 +145,7 @@ import { CopilotNextActionPredictionHub, nextActionPredictionOptions } from './c
 import { CopilotAgentSession, CopilotProjectExtensionRevocationError, createCanvasConsentExpiredError, type ICopilotCanvasHandoff, type ICopilotWorkingDirectoryChangeTransaction } from './copilotAgentSession.js';
 import { CopilotSandboxCertificate } from './copilotSandboxCertificate.js';
 import { readCopilotSessionMetadataEvents, toCopilotSessionMetadataEvent } from './copilotSessionMetadataEvents.js';
+import { readCopilotUserMessages } from './copilotUserMessages.js';
 import { deferCopilotSdkExecution, getDeferredCopilotSdkExecution } from './copilotSessionExecutionMarker.js';
 import { readCopilotSessionEvents, restoreStoredShellOutputs } from './copilotSessionHistory.js';
 import { CopilotSessionSync } from './copilotSessionSync.js';
@@ -6843,6 +6844,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (resource) {
 			yield* readCopilotSessionMetadataEvents(chat, resource.fsPath, token, afterEventId, onDidReadEventId);
 		}
+	}
+
+	async getUserMessages(session: URI, providerData: string | undefined, token: CancellationToken): Promise<readonly string[]> {
+		// Unloaded chats have no backing in memory: their SDK id comes from the host's stored provider data.
+		const sdkSessionId = (providerData !== undefined ? decodeProviderData(providerData)?.sdkSessionId : undefined) ?? this._sdkConversationId(session);
+		if (!sdkSessionId || sdkSessionId === '.' || sdkSessionId === '..' || /[/\\:]/.test(sdkSessionId)) {
+			return [];
+		}
+		return readCopilotUserMessages(resourceJoinPath(this._copilotHomeService.home, 'session-state', sdkSessionId, 'events.jsonl').fsPath, token);
 	}
 
 	async synchronizeChatSessionTitle(chat: URI, title: string): Promise<boolean> {

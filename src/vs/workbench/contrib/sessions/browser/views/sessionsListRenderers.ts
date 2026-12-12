@@ -317,6 +317,8 @@ function getSearchHintIcon(hint: ISessionSearchHint): ThemeIcon {
 			return Codicon.gitPullRequest;
 		case 'host':
 			return Codicon.remoteCompact;
+		case 'message':
+			return Codicon.comment;
 	}
 }
 
@@ -332,6 +334,8 @@ function getSearchHintAriaLabel(hint: ISessionSearchHint): string {
 			return localize('sessionSearchHintPullRequestAria', "pull request {0}", hint.text);
 		case 'host':
 			return localize('sessionSearchHintHostAria', "host {0}", hint.text);
+		case 'message':
+			return localize('sessionSearchHintMessageAria', "message {0}", hint.text);
 	}
 }
 

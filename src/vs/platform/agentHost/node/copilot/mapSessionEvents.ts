@@ -75,7 +75,7 @@ function resolveToolDisplayPath(path: string, pathMapper: ICopilotSdkPathMapper,
  * leaves nothing — content that is only a `<userRequest>` wrapper — we fall
  * back to the wrapper's inner text so the message is not lost.
  */
-function stripPromptScaffolding(text: string): string {
+export function stripPromptScaffolding(text: string): string {
 	const withoutAux = text
 		.replace(/<reminder>[\s\S]*?<\/reminder>\s*/g, '')
 		.replace(/<system[-_]reminder>[\s\S]*?<\/system[-_]reminder>\s*/g, '')

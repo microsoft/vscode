@@ -1484,7 +1484,7 @@ function createContribution(disposables: DisposableStore, opts?: { backendSessio
 	}
 	if (opts?.nextActionPrediction) {
 		instantiationService.stubInstance(AgentHostNextActionPrediction, { bind: () => Disposable.None, isServed: () => false, attributionFor: () => undefined, dispose: () => { }, ...opts.nextActionPrediction });
-		agentHostService.subscribeCustomChannel = () => { throw new Error('Next Action Prediction is stubbed'); };
+		agentHostService.subscribeConnectionChannel = () => { throw new Error('Next Action Prediction is stubbed'); };
 	}
 
 	const listController = createSessionListController(disposables, instantiationService, agentHostService, 'agent-host-copilot', 'copilot', undefined, opts?.useSessionTitleForDefaultChat);

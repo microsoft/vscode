@@ -59,7 +59,7 @@ import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
 import { type AutomationOperationPrecondition, type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
-import type { IAgentHostCustomChannelAction, IAgentHostCustomChannelProvider } from '../../common/agentHostCustomChannel.js';
+import type { IAgentHostConnectionChannelAction, IAgentHostConnectionChannelProvider } from '../../common/agentHostConnectionChannel.js';
 import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, RequestDevTunnelSignInExtensionMethod, DevTunnelChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult } from '../../common/agentHostExtensionProtocol.js';
 import { SessionArtifactType, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { supportsAgentHostCopilotExtensions } from '../../common/meta/agentHostCopilotExtensionsMeta.js';
@@ -587,6 +587,9 @@ class MockAgentService extends Disposable implements IAgentService {
 	/** Channels for which `onResourceWatchSubscribed` should return a descriptor. */
 	readonly liveWatchDescriptors = new Map<string, import('../../common/state/sessionProtocol.js').ResourceWatchState>();
 	async createResourceWatch(_params: import('../../common/state/sessionProtocol.js').CreateResourceWatchParams): Promise<import('../../common/state/sessionProtocol.js').CreateResourceWatchResult> {
+		throw new Error('Not implemented');
+	}
+	createSearch(): void {
 		throw new Error('Not implemented');
 	}
 	onResourceWatchSubscribed(channel: string): import('../../common/state/sessionProtocol.js').ResourceWatchState | undefined {
@@ -2128,13 +2131,13 @@ suite('ProtocolServerHandler', () => {
 		});
 	});
 
-	test('serves a custom channel to each client that may see what it shows, until it unsubscribes or disconnects', async () => {
+	test('serves a connection channel to each client that may see what it shows, until it unsubscribes or disconnects', async () => {
 		const log: string[] = [];
-		const emitters = new Map<string, Emitter<IAgentHostCustomChannelAction>>();
-		(agentService as { customChannels?: ReadonlyMap<string, IAgentHostCustomChannelProvider> }).customChannels = new Map([['x-test', {
+		const emitters = new Map<string, Emitter<IAgentHostConnectionChannelAction>>();
+		(agentService as { connectionChannels?: ReadonlyMap<string, IAgentHostConnectionChannelProvider> }).connectionChannels = new Map([['x-test', {
 			open: (channel, clientId) => {
 				const key = `${channel} ${clientId}`;
-				const onDidAction = disposables.add(new Emitter<IAgentHostCustomChannelAction>());
+				const onDidAction = disposables.add(new Emitter<IAgentHostConnectionChannelAction>());
 				emitters.set(key, onDidAction);
 				log.push(`open ${key}`);
 				return {

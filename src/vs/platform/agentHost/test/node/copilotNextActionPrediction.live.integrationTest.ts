@@ -30,7 +30,7 @@ import { IProductService } from '../../../product/common/productService.js';
 import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { AgentSession, fixedChatOwnerRef, GITHUB_COPILOT_PROTECTED_RESOURCE, type AgentSignal, type IAgentChatContext, type IAgentNextActionPredictionChange } from '../../common/agent.js';
-import type { IAgentHostCustomChannel, IAgentHostCustomChannelAction } from '../../common/agentHostCustomChannel.js';
+import type { IAgentHostConnectionChannel, IAgentHostConnectionChannelAction } from '../../common/agentHostConnectionChannel.js';
 import { NextActionPredictionActionType, nextActionPredictionChannel, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionState, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 import { AgentHostAutoReplyAnswer, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey } from '../../common/agentHostSchema.js';
 import { isNextActionPredictionSteerMessage, readNextActionSuggestion, withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
@@ -331,10 +331,10 @@ class LiveHost {
 	readonly published: IAgentHostNextActionPredictionSnapshot[] = [];
 	readonly bridged: IAgentNextActionPredictionChange[] = [];
 	/** What the window's channel of each chat carried after its snapshot. */
-	readonly channelActions: { readonly chat: string; readonly action: IAgentHostCustomChannelAction }[] = [];
+	readonly channelActions: { readonly chat: string; readonly action: IAgentHostConnectionChannelAction }[] = [];
 	readonly signals: AgentSignal[] = [];
 	private readonly _owners = new Map<string, string>();
-	private readonly _windowChannels = new Map<string, IAgentHostCustomChannel>();
+	private readonly _windowChannels = new Map<string, IAgentHostConnectionChannel>();
 
 	constructor(readonly home: string, rootConfiguration: Record<string, unknown>, runtimeEnvironment: Record<string, string>, readonly workspace: URI) {
 		this.agent = createLiveAgent(this.store, home, rootConfiguration, runtimeEnvironment);
@@ -417,7 +417,7 @@ class LiveHost {
 	}
 
 	/** The window's channel of `chat`, subscribed on first use, as a window that shows the chat holds it. */
-	window(chat: URI): IAgentHostCustomChannel {
+	window(chat: URI): IAgentHostConnectionChannel {
 		let channel = this._windowChannels.get(chat.toString());
 		if (!channel) {
 			channel = this.channels.open(nextActionPredictionChannel(chat.toString()), WINDOW);

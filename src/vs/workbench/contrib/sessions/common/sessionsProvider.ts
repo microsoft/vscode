@@ -10,6 +10,7 @@ import { IDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { IObservable, IReader } from '../../../../base/common/observable.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import type { IMatch } from '../../../../base/common/filters.js';
 import { IArtifactModel } from '../../../../platform/artifactIntegrations/common/artifactIntegration.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -428,7 +429,29 @@ export interface ISessionsProviderCanvasDraft extends IDisposable {
 	open(canvas: ISessionCanvasDefinition, instanceId: string): Promise<ISession>;
 }
 
+/** A session that matched an {@link ISessionsProviderSearch}. */
+export interface ISessionSearchResult {
+	readonly session: ISession;
+	/** Higher is better. */
+	readonly score: number;
+	/** The text that matched: the session's title, or an excerpt of its chat when {@link matchInTitle} is `false`. */
+	readonly match: string;
+	readonly highlights: readonly IMatch[];
+	readonly matchInTitle: boolean;
+}
+
+/** A search of one provider's sessions, which changes its query as the user types. */
+export interface ISessionsProviderSearch extends IDisposable {
+	/** The matching sessions, in no particular order. */
+	readonly results: IObservable<readonly ISessionSearchResult[]>;
+	/** Whether the search found every result of the latest query, or failed. */
+	readonly complete: IObservable<boolean>;
+	setQuery(text: string): void;
+}
+
 export interface ISessionsProvider {
+	/** Starts a search of the provider's sessions, or `undefined` when it cannot search them now. */
+	createSessionSearch?(): ISessionsProviderSearch | undefined;
 	readonly sessionConfig?: ISessionConfigProvider;
 	/** Attachments accepted on first send, also before a draft exists. Undefined uses the chat agent's declaration. */
 	getDraftAttachmentCapabilities?(sessionId: string | undefined): IChatAgentAttachmentCapabilities | undefined;

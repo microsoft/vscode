@@ -1380,6 +1380,8 @@
 	gap: var(--vscode-spacing-size40);
 	min-width: 0;
 	overflow: hidden;
+	/* The hint gives way first, so the row's folder, changes and time keep their full text. */
+	flex-shrink: 1000;
 
 	.session-details-icon {
 		display: flex;

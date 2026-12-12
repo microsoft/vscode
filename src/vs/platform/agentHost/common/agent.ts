@@ -2667,6 +2667,13 @@ export interface IAgent {
 	/** Read genuine persisted metadata without creating or resuming a provider session. */
 	readChatSessionEvents?(chat: URI, context: IAgentChatContext, token: CancellationToken, afterEventId?: string, onDidReadEventId?: (id: string) => void): AsyncIterable<IAgentChatSessionEvent>;
 
+	/**
+	 * The text of the user's own messages in the session's default chat, oldest first, read from persisted history
+	 * without loading the session. `providerData` is the chat's stored backing, as given to {@link materializeChat}.
+	 * Used to index session search.
+	 */
+	getUserMessages?(session: URI, providerData: string | undefined, token: CancellationToken): Promise<readonly string[]>;
+
 	/** Synchronize a host-owned title into an already-live provider session. */
 	synchronizeChatSessionTitle?(chat: URI, title: string): Promise<boolean>;
 
