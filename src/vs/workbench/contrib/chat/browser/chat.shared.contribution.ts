@@ -2090,6 +2090,11 @@ configurationRegistry.registerConfiguration({
 			description: nls.localize('chat.mathEnabled.description', "Enable math rendering in chat responses using KaTeX."),
 			default: true,
 		},
+		[ChatConfiguration.MathBackslashDelimiters]: {
+			type: 'boolean',
+			description: nls.localize('chat.mathBackslashDelimiters.description', "Enable rendering LaTeX \\(...\\) and \\[...\\] delimiters in chat responses when math rendering is enabled."),
+			default: false,
+		},
 		[ChatConfiguration.HtmlPreviewEnabled]: {
 			type: 'boolean',
 			description: nls.localize('chat.htmlPreview.enabled.description', "Render explicit html-preview code blocks as inline HTML previews in the Agents window. When disabled, these blocks are shown as source code."),

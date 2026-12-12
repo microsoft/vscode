@@ -48,6 +48,8 @@ import { ISizeService } from '../../../../../../../platform/theme/common/sizeSer
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { ChatMarkdownContentPart, IChatMarkdownContentPartOptions } from '../../../../browser/widget/chatContentParts/chatMarkdownContentPart.js';
+import { ChatConfirmationWidget } from '../../../../browser/widget/chatContentParts/chatConfirmationWidget.js';
+import { escapeChatMarkdownLiteralText } from '../../../../common/widget/chatMarkdownLiteral.js';
 import { ChatMarkdownDecorationsRenderer } from '../../../../browser/widget/chatContentParts/chatMarkdownDecorationsRenderer.js';
 import { ChatMarkdownAnchorService, IChatMarkdownAnchorService } from '../../../../browser/widget/chatContentParts/chatMarkdownAnchorService.js';
 import { IChatPetService } from '../../../../browser/chatPetService.js';
@@ -886,6 +888,7 @@ suite('ChatMarkdownContentPart', () => {
 		});
 
 		test('loads math support only for markdown that can contain math', async () => {
+			const configService = instantiationService.get(IConfigurationService) as TestConfigurationService;
 			const extension = MarkedKatexSupport.getExtension(mainWindow)!;
 			const loaded = new DeferredPromise<typeof extension>();
 			const getExtension = stub(MarkedKatexSupport, 'getExtension').returns(undefined);
@@ -893,19 +896,40 @@ suite('ChatMarkdownContentPart', () => {
 			const loadExtension = stub(MarkedKatexSupport, 'loadExtension').returns(loaded.p);
 			disposables.add(toDisposable(() => loadExtension.restore()));
 
+			configService.setUserConfiguration(ChatConfiguration.MathBackslashDelimiters, false);
 			createMarkdownPart('Plain text');
 			createMarkdownPart(new MarkdownString('$x^2$', { supportHtml: true }));
-			const loadsWithoutMath = loadExtension.callCount;
-			const part = createMarkdownPart('$x^2$');
+			createMarkdownPart('Formula: \\(x^2\\)', undefined, false, false, { allowBackslashDelimiters: true });
+			createMarkdownPart('\\[x^2\\]', undefined, false, false, { allowBackslashDelimiters: true });
+			const loadsDefaultOff = loadExtension.callCount;
+
+			configService.setUserConfiguration(ChatConfiguration.MathBackslashDelimiters, true);
+			createMarkdownPart(new MarkdownString().appendText('Press (OK)'));
+			createMarkdownPart('Formula: \\(x^2\\)');
+			const loadsWithoutPartOptIn = loadExtension.callCount;
+
+			const dollarPart = createMarkdownPart('$x^2$');
+			const latexInlinePart = createMarkdownPart('Formula: \\(x^2\\)', undefined, false, false, { allowBackslashDelimiters: true });
+			const latexBlockPart = createMarkdownPart('\\[x^2\\]', undefined, false, false, { allowBackslashDelimiters: true });
 			const loadsWithMath = loadExtension.callCount;
-			getExtension.returns(extension);
+			getExtension.restore();
 			await loaded.complete(extension);
 			await timeout(0);
 
-			assert.deepStrictEqual({ loadsWithoutMath, loadsWithMath, math: !!part.domNode.querySelector('.katex') }, {
-				loadsWithoutMath: 0,
-				loadsWithMath: 1,
-				math: true,
+			assert.deepStrictEqual({
+				loadsDefaultOff,
+				loadsWithoutPartOptIn,
+				loadsWithMath,
+				dollarMath: !!dollarPart.domNode.querySelector('.katex'),
+				latexInlineMath: !!latexInlinePart.domNode.querySelector('.katex'),
+				latexBlockMath: !!latexBlockPart.domNode.querySelector('.katex-display'),
+			}, {
+				loadsDefaultOff: 0,
+				loadsWithoutPartOptIn: 0,
+				loadsWithMath: 3,
+				dollarMath: true,
+				latexInlineMath: true,
+				latexBlockMath: true,
 			});
 		});
 
@@ -959,11 +983,124 @@ suite('ChatMarkdownContentPart', () => {
 		});
 
 		test('theme icons do not change the math source attribute', () => {
-			const domNode = createMarkdownPart(new MarkdownString('$$\n\\verb|$(check)|\n$$', { supportThemeIcons: true })).domNode;
+			(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(ChatConfiguration.MathBackslashDelimiters, true);
+			const dollarDom = createMarkdownPart(new MarkdownString('$$\n\\verb|$(check)|\n$$', { supportThemeIcons: true })).domNode;
+			const latexDom = createMarkdownPart(new MarkdownString('\\(\\verb|$(check)|\\)', { supportThemeIcons: true }), undefined, false, false, { allowBackslashDelimiters: true }).domNode;
 			assert.deepStrictEqual({
-				latex: domNode.querySelector('.vscode-katex-container')?.getAttribute('data-latex'),
-				math: !!domNode.querySelector('.katex-html [style]'),
-			}, { latex: '\\verb|$(check)|', math: true });
+				dollarLatex: dollarDom.querySelector('.vscode-katex-container')?.getAttribute('data-latex'),
+				dollarMath: !!dollarDom.querySelector('.katex-html [style]'),
+				latexAttr: latexDom.querySelector('.vscode-katex-container')?.getAttribute('data-latex'),
+				latexMath: !!latexDom.querySelector('.katex-html [style]'),
+			}, { dollarLatex: '\\verb|$(check)|', dollarMath: true, latexAttr: '\\verb|$(check)|', latexMath: true });
+		});
+
+		test('contrasts literal confirmations with opted-in authored LaTeX markdown', () => {
+			const configService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			const inspect = (domNode: HTMLElement) => {
+				const clone = domNode.cloneNode(true) as HTMLElement;
+				for (const el of clone.querySelectorAll('.vscode-katex-container')) {
+					el.replaceWith(el.querySelector('.katex-display') ? `<block:${el.getAttribute('data-latex')}>` : `<inline:${el.getAttribute('data-latex')}>`);
+				}
+				return {
+					latex: [...domNode.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex')),
+					text: clone.textContent?.trim(),
+				};
+			};
+
+			// Default off preserves $ / $$ while leaving \(...\) and \[...\] literal
+			configService.setUserConfiguration(ChatConfiguration.MathBackslashDelimiters, false);
+			const offResult = inspect(createMarkdownPart(new MarkdownString('Cost $x$ and \\(42\\) and \\[42\\]'), createRenderContext(), false, false, { allowBackslashDelimiters: true }).domNode);
+
+			// Turning backslashDelimiters on with chat.math.enabled off disables all math
+			configService.setUserConfiguration(ChatConfiguration.EnableMath, false);
+			configService.setUserConfiguration(ChatConfiguration.MathBackslashDelimiters, true);
+			const masterOffResult = inspect(createMarkdownPart(new MarkdownString('$x$ and \\(42\\)'), createRenderContext(), false, false, { allowBackslashDelimiters: true }).domNode);
+
+			// Both enabled: authored markdown renders LaTeX, while confirmations and unopted parts stay literal
+			configService.setUserConfiguration(ChatConfiguration.EnableMath, true);
+			const authoredResult = inspect(createMarkdownPart(
+				new MarkdownString(`\\(42\\), \\[42\\], the \\(n\\)th term, and ${escapeChatMarkdownLiteralText('Press (OK) & [1]')}`),
+				createRenderContext(),
+				false,
+				false,
+				{ allowBackslashDelimiters: true },
+			).domNode);
+			const confirmation = disposables.add(instantiationService.createInstance(
+				ChatConfirmationWidget<boolean>,
+				createRenderContext(),
+				{
+					title: 'Confirm',
+					message: new MarkdownString().appendText('Press (OK)'),
+					buttons: [{ label: 'OK', data: true }],
+				},
+			));
+			const confirmationResult = inspect(confirmation.domNode.querySelector<HTMLElement>('.chat-confirmation-widget-message')!);
+			const unoptedResult = inspect(createMarkdownPart(new MarkdownString().appendText('Press (OK)')).domNode);
+
+			assert.deepStrictEqual({
+				offResult,
+				masterOffResult,
+				authoredResult,
+				confirmationResult,
+				unoptedResult,
+			}, {
+				offResult: { latex: ['x'], text: 'Cost <inline:x> and (42) and [42]' },
+				masterOffResult: { latex: [], text: '$x$ and (42)' },
+				authoredResult: { latex: ['42', '42', 'n'], text: '<inline:42>, <block:42>, the <inline:n>th term, and Press (OK) & [1]' },
+				confirmationResult: { latex: [], text: 'Press\u00a0(OK)' },
+				unoptedResult: { latex: [], text: 'Press\u00a0(OK)' },
+			});
+		});
+
+		test('reveals complete inline and multiline LaTeX spans atomically during incremental streaming', async () => {
+			const configService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			configService.setUserConfiguration(ChatConfiguration.MathBackslashDelimiters, true);
+			configService.setUserConfiguration(ChatConfiguration.IncrementalRendering, true);
+			configService.setUserConfiguration(ChatConfiguration.IncrementalRenderingBuffering, 'word');
+
+			const inspectSnapshots = async (text: string) => {
+				const now = stub(Date, 'now').returns(1000);
+				const requestAnimationFrame = stub(mainWindow, 'requestAnimationFrame').callsFake(cb => mainWindow.setTimeout(() => cb(Date.now()), 0));
+				const cancelAnimationFrame = stub(mainWindow, 'cancelAnimationFrame').callsFake(handle => mainWindow.clearTimeout(handle));
+				try {
+					const snapshots: { latex: (string | null)[]; text: string | undefined }[] = [];
+					const part = createMarkdownPart('', createRenderContext(false), true, false, { allowBackslashDelimiters: true });
+					disposables.add(part.onDidChangeHeight(() => {
+						const clone = part.domNode.cloneNode(true) as HTMLElement;
+						for (const el of clone.querySelectorAll('.vscode-katex-container')) {
+							el.replaceWith(el.querySelector('.katex-display') ? `<block:${el.getAttribute('data-latex')}>` : `<inline:${el.getAttribute('data-latex')}>`);
+						}
+						snapshots.push({
+							latex: [...part.domNode.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex')),
+							text: clone.textContent?.trim(),
+						});
+						now.returns(Date.now() + 25);
+					}));
+					const drained = Event.toPromise(part.onDidFinishRendering);
+					part.tryIncrementalUpdate({ kind: 'markdownContent', content: new MarkdownString(text) });
+					part.updateStreamRate(40, false);
+					await drained;
+					return snapshots;
+				} finally {
+					cancelAnimationFrame.restore();
+					requestAnimationFrame.restore();
+					now.restore();
+				}
+			};
+
+			const inlineSnapshots = await inspectSnapshots('See (\\(x + y\\)) next');
+			const blockSnapshots = await inspectSnapshots('a\n\\[\nx + y\n\\]\nb');
+
+			assert.deepStrictEqual(inlineSnapshots, [
+				{ latex: [], text: 'See' },
+				{ latex: ['x + y'], text: 'See (<inline:x + y>)' },
+				{ latex: ['x + y'], text: 'See (<inline:x + y>) next' },
+			]);
+			assert.deepStrictEqual(blockSnapshots, [
+				{ latex: [], text: 'a' },
+				{ latex: ['x + y'], text: 'a<block:x + y>' },
+				{ latex: ['x + y'], text: 'a<block:x + y>\nb' },
+			]);
 		});
 	});
 

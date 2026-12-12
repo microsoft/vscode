@@ -4817,11 +4817,12 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		// The part will hide itself if the list is empty.
 		partsToRender.push({ kind: 'references', references: element.contentReferences });
 
+		const backslashDelimiters = Boolean(this.configService.getValue<boolean>(ChatConfiguration.EnableMath) && this.configService.getValue<boolean>(ChatConfiguration.MathBackslashDelimiters));
 		let moreContentAvailable = false;
 		for (let i = 0; i < renderableResponse.length; i++) {
 			const part = renderableResponse[i];
 			if (part.kind === 'markdownContent' && !incrementalRendering) {
-				const wordCountResult = getNWords(part.content.value, numNeededWords);
+				const wordCountResult = getNWords(part.content.value, numNeededWords, { backslashDelimiters });
 				this.traceLayout('getNextProgressiveRenderContent', () => `  Chunk ${i}: Want to render ${numNeededWords} words and found ${wordCountResult.returnedWordCount} words. Total words in chunk: ${wordCountResult.totalWordCount}`);
 				numNeededWords -= wordCountResult.returnedWordCount;
 
@@ -6708,6 +6709,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			nativeComponents: templateData.renderedNativeComponents,
 			workPresentations: templateData.renderedWorkPresentations,
 			renderInlineAttachment: isRequestVM(element) ? this.createInlineRequestAttachmentRenderer(element) : undefined,
+			allowBackslashDelimiters: !isRequestVM(element),
 		});
 		markdownPart.addDisposable(markdownPart.onDidChangeHeight(() => this.fireItemHeightChange(templateData)));
 		if (isRequestVM(element)) {

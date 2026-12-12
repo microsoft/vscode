@@ -5,7 +5,8 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
-import { allowedMarkdownHtmlAttributes } from '../../../../../../base/browser/markdownRenderer.js';
+import { mainWindow } from '../../../../../../base/browser/window.js';
+import { allowedMarkdownHtmlAttributes, renderAsPlaintext } from '../../../../../../base/browser/markdownRenderer.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -30,6 +31,7 @@ import { ChatWorkspaceEditContentPart } from '../../../browser/widget/chatConten
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { ChatAgentLocation } from '../../../common/constants.js';
 import { IExportableChatData, parseChatImport, Response } from '../../../common/model/chatModel.js';
+import { escapeChatMarkdownLiteralText } from '../../../common/widget/chatMarkdownLiteral.js';
 
 suite('ChatMarkdownRenderer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -604,5 +606,52 @@ suite('ChatMarkdownRenderer', () => {
 		assert.ok(codeEl, `Expected a <code> element in: ${result.element.outerHTML}`);
 		assert.strictEqual(codeEl!.textContent, 'xyz');
 		assert.ok(!result.element.textContent?.includes('`'), `Rendered text should not contain a bare backtick, got: ${result.element.textContent}`);
+	});
+
+	test('renders LaTeX delimiters with chat extensions while keeping literal tilde and character-referenced text', async () => {
+		const katexExtension = await MarkedKatexSupport.loadExtension(mainWindow, { throwOnError: false, backslashDelimiters: true });
+		try {
+			const result = store.add(testRenderer.render(
+				new MarkdownString('Approx ~10 and \\(a ~ b\\) and \\[E = mc^2\\]'),
+				{
+					markedExtensions: [katexExtension],
+					sanitizerConfig: MarkedKatexSupport.getSanitizerOptions({
+						allowedTags: allowedChatMarkdownHtmlTags,
+						allowedAttributes: allowedMarkdownHtmlAttributes,
+					}),
+				}
+			));
+			const escapedSample = escapeChatMarkdownLiteralText('Press (OK) & [1] \\(a\\) *b* #c `d` &#40;\n- item');
+			const mixedLiteral = store.add(testRenderer.render(
+				new MarkdownString(`See \\(x\\) and ${escapedSample}`),
+				{
+					markedExtensions: [katexExtension],
+					sanitizerConfig: MarkedKatexSupport.getSanitizerOptions({
+						allowedTags: allowedChatMarkdownHtmlTags,
+						allowedAttributes: allowedMarkdownHtmlAttributes,
+					}),
+				}
+			));
+
+			assert.deepStrictEqual({
+				latex: [...result.element.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex')),
+				hasDel: !!result.element.querySelector('del'),
+				mixedLatex: [...mixedLiteral.element.querySelectorAll('.vscode-katex-container')].map(el => el.getAttribute('data-latex')),
+				mixedText: mixedLiteral.element.textContent?.trim(),
+				plainText: renderAsPlaintext(new MarkdownString(escapedSample)),
+			}, {
+				latex: ['a ~ b', 'E = mc^2'],
+				hasDel: false,
+				mixedLatex: ['x'],
+				mixedText: 'See xxx and Press (OK) & [1] \\(a\\) *b* #c `d` &#40;\n- item',
+				plainText: 'Press (OK) & [1] \\(a\\) *b* #c `d` &#40;\n- item',
+			});
+		} finally {
+			for (const element of [...mainWindow.document.head.children]) {
+				if (element.classList.contains('katex')) {
+					element.remove();
+				}
+			}
+		}
 	});
 });
