@@ -116,6 +116,8 @@ parts:
           find . -type f,l -exec sh -c 'prime=$1; shift; for p; do target="$prime/$p"; if [ -L "$target" ] || [ -f "$target" ]; then rm -f "$target"; fi; done' _ "$CRAFT_PRIME" {} +
         )
       done
+      # locales-all uses relative links into C.utf8, so the base's copy must also be in the Snap's LOCPATH.
+      cp -a /snap/core24/current/usr/lib/locale/C.utf8 "$CRAFT_PRIME/usr/lib/locale/"
       patchelf --print-rpath "$CRAFT_PRIME/usr/share/@@NAME@@/chrome_crashpad_handler"
       ARCH_TRIPLET="@@MULTIARCH@@"
       for f in "$CRAFT_PRIME/usr/lib/$ARCH_TRIPLET"/libpulse.so.0.*; do
