@@ -170,6 +170,9 @@ export class WorkbenchThemeService extends Disposable implements IWorkbenchTheme
 		themeData.setCustomizations(this.settings);
 		this.applyTheme(themeData, undefined, true);
 		this._register(sizeService.onDidChangeSizes(() => this.updateDynamicCSSRules(this.currentColorTheme)));
+		// Extension contributions can register colors after the workbench has loaded.
+		const refreshColorRules = this._register(new RunOnceScheduler(() => this.updateDynamicCSSRules(this.currentColorTheme), 0));
+		this._register(getColorRegistry().onDidChangeColors(() => refreshColorRules.schedule()));
 
 		const fileIconData = FileIconThemeData.fromStorageData(this.storageService);
 		if (fileIconData) {
