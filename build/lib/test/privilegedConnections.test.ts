@@ -112,6 +112,20 @@ test('only builds of main and release/* branches get the privileged service conn
 	});
 });
 
+test('web and mobile jobs fetch CDN credentials only when publishing', async () => {
+	const document = load(await readFile(new URL('../../azure-pipelines/web/product-build-web.yml', import.meta.url), 'utf8')) as { jobs: { steps: YamlObject[] }[] };
+	const steps = document.jobs[0].steps.flatMap(step => (step[`\${{ if eq(parameters.${parameter}, true) }}`] as YamlObject[] | undefined) ?? []);
+	const credentials = steps.find(step => step.task === 'AzureCLI@2' && (step.inputs as YamlObject).addSpnToEnvironment === true);
+
+	assert.deepStrictEqual({
+		connection: (credentials?.inputs as YamlObject | undefined)?.azureSubscription,
+		condition: credentials?.condition,
+	}, {
+		connection: 'vscode',
+		condition: 'and(succeeded(), eq(lower(variables[\'VSCODE_PUBLISH\']), \'true\'))',
+	});
+});
+
 test('the Windows package step gets the job access token only when it signs', async () => {
 	const document = load(await readFile(new URL('../../azure-pipelines/win32/steps/product-build-win32-package.yml', import.meta.url), 'utf8')) as { steps: YamlObject[] };
 	const step = document.steps.find(step => String(step.powershell).includes('win32/package.ts'));
