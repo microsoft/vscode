@@ -333,6 +333,23 @@ suite('AnythingQuickAccess - links', () => {
 		assert.deepStrictEqual(await provider.getPicks('https://example.com', { filter: () => false }), []);
 	});
 
+	test('ranks consecutive path components ahead of fuzzy file matches', async () => {
+		const resources = [
+			'/workspace/Api/Adm/Testing.php',
+			'/workspace/code/Controller/Admin/AdminIspCheckSitesInCity.php',
+			'/workspace/code/Controller/Admin/AdminIspTariffInCity.php',
+			'/workspace/public/besplatnyj-provodnoj-internet-vse-chasche-prilagajut-k-sotovomuing.jpg',
+		].map(path => ({ resource: URI.file(path) }));
+		const picks = await provider.getPicks('Api Adm Testin', {
+			filesOnly: true,
+			fileSearchDelegate: { search: async () => ({ results: resources, messages: [] }) },
+		});
+		assert.ok(Array.isArray(picks));
+		const files = picks.filter(pick => pick.type !== 'separator');
+		assert.strictEqual(files.length, resources.length);
+		assert.strictEqual(files[0].resource?.path, resources[0].resource.path);
+	});
+
 	test('file-only and delegated pickers do not offer link actions', async () => {
 		const filesOnly = await provider.getPicks('https://example.com', { filesOnly: true });
 		const delegated = provider.getPicks('https://example.com', {
