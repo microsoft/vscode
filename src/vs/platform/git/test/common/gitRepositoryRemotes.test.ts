@@ -86,6 +86,30 @@ suite('gitRepositoryRemotes', () => {
 				{ name: 'empty-comment', fetchUrl: 'https://github.com/fallback/repo.git' },
 			]);
 		});
+
+		test('joins backslash-newline continuations in remote URLs without merging comments or escaped backslashes', () => {
+			const config = [
+				'[remote "origin"]',
+				'\turl = https://github.com/microsoft/\\',
+				'vscode.git',
+				'[remote "quoted-crlf"]',
+				'\turl = "https://github.com/microsoft/\\\r\ntypescript.git" # trailing comment \\',
+				'[remote "after-comment"]',
+				'\turl = https://github.com/microsoft/monaco-editor.git',
+				'[remote "escaped-backslash"]',
+				'\turl = "https://example.com/a\\\\"',
+				'[remote "next"]',
+				'\turl = https://github.com/microsoft/playwright.git',
+			].join('\n');
+
+			assert.deepStrictEqual(parseGitConfigRemotes(config), [
+				{ name: 'origin', fetchUrl: 'https://github.com/microsoft/vscode.git' },
+				{ name: 'quoted-crlf', fetchUrl: 'https://github.com/microsoft/typescript.git' },
+				{ name: 'after-comment', fetchUrl: 'https://github.com/microsoft/monaco-editor.git' },
+				{ name: 'escaped-backslash', fetchUrl: 'https://example.com/a\\' },
+				{ name: 'next', fetchUrl: 'https://github.com/microsoft/playwright.git' },
+			]);
+		});
 	});
 
 	suite('findGitConfig', () => {
@@ -145,7 +169,7 @@ suite('gitRepositoryRemotes', () => {
 	});
 
 	suite('resolveGitRepositoryRemotes', () => {
-		test('uses ILocalGitService for file URIs', async () => {
+		test('uses ILocalGitService for file URIs including upstream remote', async () => {
 			const rootPath = URI.file('/work/repo').fsPath;
 			const calls: string[] = [];
 			const localGitService = new class extends mock<ILocalGitService>() {
@@ -155,7 +179,14 @@ suite('gitRepositoryRemotes', () => {
 				}
 				override async getFetchRemotes(_operationId: string, repoPath: string): Promise<readonly ILocalGitRemote[]> {
 					calls.push(`remotes:${repoPath}`);
-					return [{ name: 'origin', fetchUrl: 'https://github.com/microsoft/vscode.git' }];
+					return [
+						{ name: 'origin', fetchUrl: 'https://github.com/fork/vscode.git' },
+						{ name: 'upstream', fetchUrl: 'https://github.com/microsoft/vscode.git' },
+					];
+				}
+				override async getUpstreamRemote(_operationId: string, repoPath: string): Promise<string | undefined> {
+					calls.push(`upstream:${repoPath}`);
+					return 'upstream';
 				}
 			}();
 			const fileService = upcastPartial<IFileService>({
@@ -167,12 +198,17 @@ suite('gitRepositoryRemotes', () => {
 				calls,
 				rootPath: result?.rootUri.fsPath,
 				configUri: result?.configUri,
+				upstreamRemote: result?.upstreamRemote,
 				remotes: result?.remotes,
 			}, {
-				calls: [`root:${URI.file('/work/repo/sub').fsPath}`, `remotes:${rootPath}`],
+				calls: [`root:${URI.file('/work/repo/sub').fsPath}`, `remotes:${rootPath}`, `upstream:${rootPath}`],
 				rootPath,
 				configUri: undefined,
-				remotes: [{ name: 'origin', fetchUrl: 'https://github.com/microsoft/vscode.git' }],
+				upstreamRemote: 'upstream',
+				remotes: [
+					{ name: 'origin', fetchUrl: 'https://github.com/fork/vscode.git' },
+					{ name: 'upstream', fetchUrl: 'https://github.com/microsoft/vscode.git' },
+				],
 			});
 		});
 
@@ -248,28 +284,71 @@ suite('gitRepositoryRemotes', () => {
 
 			assert.deepStrictEqual({
 				localGitCalledForRemote,
-				remoteResult: remoteResult && { root: remoteResult.rootUri.toString(), config: remoteResult.configUri?.toString(), remotes: remoteResult.remotes },
-				nullLocalResult: nullLocalResult && { root: nullLocalResult.rootUri.path, config: nullLocalResult.configUri?.path, remotes: nullLocalResult.remotes },
-				missingConfigResult: missingConfigResult && { root: missingConfigResult.rootUri.path, config: missingConfigResult.configUri?.path, remotes: missingConfigResult.remotes },
+				remoteResult: remoteResult && { root: remoteResult.rootUri.toString(), config: remoteResult.configUri?.toString(), upstreamRemote: remoteResult.upstreamRemote, remotes: remoteResult.remotes },
+				nullLocalResult: nullLocalResult && { root: nullLocalResult.rootUri.path, config: nullLocalResult.configUri?.path, upstreamRemote: nullLocalResult.upstreamRemote, remotes: nullLocalResult.remotes },
+				missingConfigResult: missingConfigResult && { root: missingConfigResult.rootUri.path, config: missingConfigResult.configUri?.path, upstreamRemote: missingConfigResult.upstreamRemote, remotes: missingConfigResult.remotes },
 				noProviderResult,
 			}, {
 				localGitCalledForRemote: false,
 				remoteResult: {
 					root: 'vscode-remote://ssh-remote%2Bhost/remote/repo',
 					config: 'vscode-remote://ssh-remote%2Bhost/remote/repo/.git/config',
+					upstreamRemote: undefined,
 					remotes: [{ name: 'origin', fetchUrl: 'https://github.com/microsoft/vscode.git' }],
 				},
 				nullLocalResult: {
 					root: '/local/repo',
 					config: '/local/repo/.git/config',
+					upstreamRemote: undefined,
 					remotes: [{ name: 'origin', fetchUrl: 'https://github.com/microsoft/vscode.git' }],
 				},
 				missingConfigResult: {
 					root: '/local/no-config',
 					config: '/local/no-config/.git/config',
+					upstreamRemote: undefined,
 					remotes: [],
 				},
 				noProviderResult: undefined,
+			});
+		});
+
+		test('resolves upstreamRemote from HEAD and .git/config including worktrees', async () => {
+			const sharedConfig = [
+				'[remote "origin"]',
+				'\turl = https://github.com/fork/vscode.git',
+				'[remote "upstream"]',
+				'\turl = https://github.com/microsoft/vscode.git',
+				'[branch "main"]',
+				'\tremote = upstream',
+				'\tmerge = refs/heads/main',
+				'[branch "local-only"]',
+				'\tremote = .',
+				'\tmerge = refs/heads/main',
+			].join('\n');
+			const fileService = createFileService({
+				'/work/main/.git': true,
+				'/work/main/.git/config': sharedConfig,
+				'/work/main/.git/HEAD': 'ref: refs/heads/local-only\n',
+				'/work/wt/.git': 'gitdir: /work/main/.git/worktrees/wt\n',
+				'/work/main/.git/worktrees/wt/commondir': '../..\n',
+				'/work/main/.git/worktrees/wt/HEAD': 'ref: refs/heads/main\n',
+				'/work/detached/.git': true,
+				'/work/detached/.git/config': sharedConfig,
+				'/work/detached/.git/HEAD': '0123456789abcdef0123456789abcdef01234567\n',
+			});
+
+			const worktree = await resolveGitRepositoryRemotes(URI.parse('vscode-remote://ssh-remote+host/work/wt'), new NullLocalGitService(), fileService);
+			const localTracking = await resolveGitRepositoryRemotes(URI.parse('vscode-remote://ssh-remote+host/work/main'), new NullLocalGitService(), fileService);
+			const detached = await resolveGitRepositoryRemotes(URI.parse('vscode-remote://ssh-remote+host/work/detached'), new NullLocalGitService(), fileService);
+
+			assert.deepStrictEqual({
+				worktree: worktree?.upstreamRemote,
+				localTracking: localTracking?.upstreamRemote,
+				detached: detached?.upstreamRemote,
+			}, {
+				worktree: 'upstream',
+				localTracking: undefined,
+				detached: undefined,
 			});
 		});
 

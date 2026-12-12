@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
+import { ExtUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -16,6 +17,7 @@ import { FileOperationError, FileOperationResult, IFileContent, IFileService, IF
 import { ILocalGitRemote, ILocalGitService, NullLocalGitService } from '../../../../../../platform/git/common/localGitService.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../../../platform/quickinput/common/quickInput.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
 import { AgentContextValuePick, ClipboardImageContextValuePick, FileContextValuePick, GitHubContextValuePick, shouldShowOpenEditorsContext } from '../../../browser/actions/chatContext.js';
 import { DesktopScreenshotContextValuePick } from '../../../browser/actions/chatScreenshotContextPicker.js';
@@ -60,7 +62,10 @@ function scmService(repositories: readonly ISCMRepository[] = []): ISCMService {
 	}();
 }
 
-function localGitService(remotesByRoot: ReadonlyMap<string, readonly ILocalGitRemote[]> = new Map()): ILocalGitService {
+function localGitService(
+	remotesByRoot: ReadonlyMap<string, readonly ILocalGitRemote[]> = new Map(),
+	upstreamByRoot: ReadonlyMap<string, string> = new Map(),
+): ILocalGitService {
 	return new class extends mock<ILocalGitService>() {
 		override async getRepositoryRoot(_operationId: string, dirPath: string): Promise<string | undefined> {
 			for (const root of remotesByRoot.keys()) {
@@ -75,8 +80,18 @@ function localGitService(remotesByRoot: ReadonlyMap<string, readonly ILocalGitRe
 			return remotesByRoot.get(repoPath) ?? [];
 		}
 
+		override async getUpstreamRemote(_operationId: string, repoPath: string): Promise<string | undefined> {
+			return upstreamByRoot.get(repoPath);
+		}
+
 		override async cancel(): Promise<void> { }
 	}();
+}
+
+function uriIdentityService(ignorePathCasing = false): IUriIdentityService {
+	return upcastPartial<IUriIdentityService>({
+		extUri: new ExtUri(() => ignorePathCasing),
+	});
 }
 
 function testFileService(entries: Record<string, string | boolean> = {}): IFileService {
@@ -488,6 +503,7 @@ suite('ChatContext', () => {
 			new class extends mock<IQuickInputService>() { }(),
 			commandService,
 			workspaceContextService(),
+			uriIdentityService(),
 		);
 
 		await pick.asAttachment();
@@ -519,6 +535,7 @@ suite('ChatContext', () => {
 			new class extends mock<IQuickInputService>() { }(),
 			commandService,
 			workspaceContextService(),
+			uriIdentityService(),
 		);
 
 		const attachment = await pick.asAttachment();
@@ -558,11 +575,39 @@ suite('ChatContext', () => {
 			new class extends mock<IQuickInputService>() { }(),
 			commandService,
 			workspaceContextService([{ uri: rootUri, name: 'VS Code' }]),
+			uriIdentityService(),
 		);
 
 		await pick.asAttachment();
 		assert.deepStrictEqual(commandService.command, {
 			id: 'github.copilot.chat.cloudSessions.openIssue',
+			repository: 'microsoft/vscode',
+		});
+	});
+
+	test('prioritizes tracked upstream remote before origin', async () => {
+		const commandService = new TestCommandService();
+		const rootUri = URI.file('/workspace/vscode');
+		const pick = new GitHubContextValuePick(
+			'pullRequest',
+			scmService([scmRepository(rootUri)]),
+			localGitService(
+				new Map([[rootUri.fsPath, [
+					{ name: 'origin', fetchUrl: 'https://github.com/personal-fork/vscode.git' },
+					{ name: 'upstream', fetchUrl: 'https://github.com/microsoft/vscode.git' },
+				]]]),
+				new Map([[rootUri.fsPath, 'upstream']]),
+			),
+			testFileService(),
+			new class extends mock<IQuickInputService>() { }(),
+			commandService,
+			workspaceContextService([{ uri: rootUri, name: 'VS Code' }]),
+			uriIdentityService(),
+		);
+
+		await pick.asAttachment();
+		assert.deepStrictEqual(commandService.command, {
+			id: 'github.copilot.chat.cloudSessions.openPullRequest',
 			repository: 'microsoft/vscode',
 		});
 	});
@@ -576,17 +621,62 @@ suite('ChatContext', () => {
 			new NullLocalGitService(),
 			testFileService({
 				'/work/vscode/.git': true,
-				'/work/vscode/.git/config': '[remote "origin"]\n\turl = git@github.com:microsoft/vscode.git\n',
+				'/work/vscode/.git/HEAD': 'ref: refs/heads/main\n',
+				'/work/vscode/.git/config': [
+					'[remote "origin"]',
+					'\turl = git@github.com:personal-fork/vscode.git',
+					'[remote "upstream"]',
+					'\turl = git@github.com:microsoft/vscode.git',
+					'[branch "main"]',
+					'\tremote = upstream',
+					'\tmerge = refs/heads/main',
+				].join('\n'),
 			}),
 			new class extends mock<IQuickInputService>() { }(),
 			commandService,
 			workspaceContextService([{ uri: remoteRoot, name: 'VS Code' }]),
+			uriIdentityService(),
 		);
 
 		await pick.asAttachment();
 		assert.deepStrictEqual(commandService.command, {
 			id: 'github.copilot.chat.cloudSessions.openPullRequest',
 			repository: 'microsoft/vscode',
+		});
+	});
+
+	test('preserves distinct case-sensitive remote repository roots in single-folder workspaces', async () => {
+		const commandService = new TestCommandService();
+		const workspaceRoot = URI.parse('vscode-remote://ssh-remote+linux/work');
+		const upperRepo = URI.parse('vscode-remote://ssh-remote+linux/work/Repo');
+		const lowerRepo = URI.parse('vscode-remote://ssh-remote+linux/work/repo');
+		const pick = new TestGitHubContextValuePick(
+			'issue',
+			scmService([scmRepository(upperRepo), scmRepository(lowerRepo)]),
+			new NullLocalGitService(),
+			testFileService({
+				'/work/Repo/.git': true,
+				'/work/Repo/.git/config': '[remote "origin"]\n\turl = https://github.com/microsoft/vscode.git\n',
+				'/work/repo/.git': true,
+				'/work/repo/.git/config': '[remote "origin"]\n\turl = https://github.com/microsoft/typescript.git\n',
+			}),
+			new class extends mock<IQuickInputService>() { }(),
+			commandService,
+			workspaceContextService([{ uri: workspaceRoot, name: 'Work' }]),
+			uriIdentityService(false),
+		);
+		pick.selectedRepository = 'microsoft/typescript';
+
+		await pick.asAttachment();
+		assert.deepStrictEqual({
+			repositoryPicks: pick.repositoryPicks,
+			commandRepository: commandService.command?.repository,
+		}, {
+			repositoryPicks: [
+				{ label: 'microsoft/typescript', repoId: 'microsoft/typescript' },
+				{ label: 'microsoft/vscode', repoId: 'microsoft/vscode' },
+			],
+			commandRepository: 'microsoft/typescript',
 		});
 	});
 
@@ -608,6 +698,7 @@ suite('ChatContext', () => {
 				{ uri: vscodeRoot, name: 'VS Code' },
 				{ uri: typescriptRoot, name: 'TypeScript' },
 			]),
+			uriIdentityService(),
 		);
 		pick.selectedRepository = 'microsoft/vscode';
 
@@ -642,6 +733,7 @@ suite('ChatContext', () => {
 				{ uri: clientRoot, name: 'Client' },
 				{ uri: serverRoot, name: 'Server' },
 			]),
+			uriIdentityService(),
 		);
 		pick.selectedRepository = 'microsoft/vscode';
 
@@ -670,6 +762,7 @@ suite('ChatContext', () => {
 				{ uri: repositoryRoot, name: 'VS Code' },
 				{ uri: docsRoot, name: 'Docs' },
 			]),
+			uriIdentityService(),
 		);
 		pick.selectedRepository = docsRoot.toString();
 
@@ -697,6 +790,7 @@ suite('ChatContext', () => {
 			new class extends mock<IQuickInputService>() { }(),
 			new TestCommandService(),
 			workspaceContextService(),
+			uriIdentityService(),
 		)));
 		disposables.add(service.registerChatContextItem({
 			type: 'valuePick',

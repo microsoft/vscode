@@ -51,8 +51,9 @@ import { getChatSessionType } from '../../common/model/chatUri.js';
 import { buildHostLocalEventsPath } from '../copilotCliEventsUri.js';
 import { getGitHubRepositoryFromRemoteUrl, IGitHubRemoteInfo } from '../../../git/common/utils.js';
 import { ISCMService } from '../../../scm/common/scm.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
-import { basename, extUriBiasedIgnorePathCase, isEqual } from '../../../../../base/common/resources.js';
+import { basename } from '../../../../../base/common/resources.js';
 
 const OPEN_GITHUB_ISSUE_COMMAND = 'github.copilot.chat.cloudSessions.openIssue';
 const OPEN_GITHUB_PULL_REQUEST_COMMAND = 'github.copilot.chat.cloudSessions.openPullRequest';
@@ -196,19 +197,30 @@ export class FileContextValuePick implements IChatContextValueItem {
 	}
 }
 
-function getPrimaryGitHubRemoteInfo(remotes: readonly ILocalGitRemote[]): IGitHubRemoteInfo | undefined {
-	const origin = remotes.find(remote => remote.name === 'origin');
-	if (origin) {
-		const info = getGitHubRepositoryFromRemoteUrl(origin.fetchUrl);
-		if (info) {
-			return info;
+function getPrimaryGitHubRemoteInfo(remotes: readonly ILocalGitRemote[], upstreamRemote?: string): IGitHubRemoteInfo | undefined {
+	const ordered: ILocalGitRemote[] = [];
+	const seen = new Set<string>();
+	const addByName = (name: string | undefined) => {
+		if (!name || seen.has(name)) {
+			return;
+		}
+		const match = remotes.find(remote => remote.name === name);
+		if (match) {
+			seen.add(match.name);
+			ordered.push(match);
+		}
+	};
+
+	addByName(upstreamRemote);
+	addByName('origin');
+	for (const remote of remotes) {
+		if (!seen.has(remote.name)) {
+			seen.add(remote.name);
+			ordered.push(remote);
 		}
 	}
 
-	for (const remote of remotes) {
-		if (remote === origin) {
-			continue;
-		}
+	for (const remote of ordered) {
 		const info = getGitHubRepositoryFromRemoteUrl(remote.fetchUrl);
 		if (info) {
 			return info;
@@ -235,6 +247,7 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 	) {
 		if (kind === 'issue') {
 			this.label = localize('chatContext.githubIssue', "Issue...");
@@ -309,7 +322,7 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 			if (!resolved) {
 				return undefined;
 			}
-			const info = getPrimaryGitHubRemoteInfo(resolved.remotes);
+			const info = getPrimaryGitHubRemoteInfo(resolved.remotes, resolved.upstreamRemote);
 			return info ? `${info.owner}/${info.repo}` : undefined;
 		} catch (error) {
 			if (isCancellationError(error)) {
@@ -320,12 +333,13 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 	}
 
 	private async getRepositoryPicks(): Promise<readonly IGitHubRepositoryPick[]> {
+		const extUri = this.uriIdentityService.extUri;
 		const gitRepositoryRoots = this.getGitScmRepositoryRoots();
 		const workspaceFolders = this.workspaceContextService.getWorkspace().folders;
 		if (workspaceFolders.length > 1) {
 			return Promise.all(workspaceFolders.map(async (folder): Promise<IGitHubRepositoryPick> => {
 				const matchingRoot = gitRepositoryRoots.find(rootUri =>
-					isEqual(this.workspaceContextService.getWorkspaceFolder(rootUri)?.uri, folder.uri)
+					extUri.isEqual(this.workspaceContextService.getWorkspaceFolder(rootUri)?.uri, folder.uri)
 				);
 				const repoId = await this.resolveGitHubRepoId(matchingRoot ?? folder.uri);
 				return repoId ? {
@@ -340,13 +354,13 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 			}));
 		}
 
-		const candidateRoots = new ResourceSet(uri => extUriBiasedIgnorePathCase.getComparisonKey(uri));
+		const candidateRoots = new ResourceSet(uri => extUri.getComparisonKey(uri));
 		for (const rootUri of gitRepositoryRoots) {
 			candidateRoots.add(rootUri);
 		}
 		for (const folder of workspaceFolders) {
 			const coveredByScm = gitRepositoryRoots.some(rootUri =>
-				extUriBiasedIgnorePathCase.isEqualOrParent(folder.uri, rootUri) || isEqual(this.workspaceContextService.getWorkspaceFolder(rootUri)?.uri, folder.uri)
+				extUri.isEqualOrParent(folder.uri, rootUri) || extUri.isEqual(this.workspaceContextService.getWorkspaceFolder(rootUri)?.uri, folder.uri)
 			);
 			if (!coveredByScm) {
 				candidateRoots.add(folder.uri);

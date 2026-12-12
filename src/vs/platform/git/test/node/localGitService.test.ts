@@ -1060,6 +1060,77 @@ suite('LocalGitService', () => {
 		});
 	});
 
+	suite('getUpstreamRemote', () => {
+		test('returns the tracked upstream remote, ignoring local "." tracking and detached HEAD', async () => {
+			const trackedExpectations: IExecFileExpectation[] = [
+				{ args: ['symbolic-ref', '--quiet', 'HEAD'], stdout: 'refs/heads/feature/x\n' },
+				{ args: ['for-each-ref', '--format=%(upstream:remotename)', 'refs/heads/feature/x'], stdout: 'team/upstream\n' },
+			];
+			const localTrackingExpectations: IExecFileExpectation[] = [
+				{ args: ['symbolic-ref', '--quiet', 'HEAD'], stdout: 'refs/heads/topic\n' },
+				{ args: ['for-each-ref', '--format=%(upstream:remotename)', 'refs/heads/topic'], stdout: '.\n' },
+			];
+			const noUpstreamExpectations: IExecFileExpectation[] = [
+				{ args: ['symbolic-ref', '--quiet', 'HEAD'], stdout: 'refs/heads/local-only\n' },
+				{ args: ['for-each-ref', '--format=%(upstream:remotename)', 'refs/heads/local-only'], stdout: '\n' },
+			];
+			const detachedExpectations: IExecFileExpectation[] = [
+				{ args: ['symbolic-ref', '--quiet', 'HEAD'], error: createPullError('detached', '', 1) },
+			];
+
+			assert.deepStrictEqual({
+				tracked: await store.add(createMockService(trackedExpectations)).getUpstreamRemote('op-1', '/repo'),
+				localTracking: await store.add(createMockService(localTrackingExpectations)).getUpstreamRemote('op-2', '/repo'),
+				noUpstream: await store.add(createMockService(noUpstreamExpectations)).getUpstreamRemote('op-3', '/repo'),
+				detached: await store.add(createMockService(detachedExpectations)).getUpstreamRemote('op-4', '/repo'),
+				remaining: [trackedExpectations.length, localTrackingExpectations.length, noUpstreamExpectations.length, detachedExpectations.length],
+			}, {
+				tracked: 'team/upstream',
+				localTracking: undefined,
+				noUpstream: undefined,
+				detached: undefined,
+				remaining: [0, 0, 0, 0],
+			});
+		});
+
+		test('resolves upstream remote in a real repository and returns undefined when detached or untracked', async () => {
+			const parent = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-upstream-'));
+			temporaryDirectories.push(parent);
+			const remotePath = join(parent, 'upstream.git');
+			const repoPath = join(parent, 'repo');
+			await fs.mkdir(remotePath);
+			await fs.mkdir(repoPath);
+			const runGit = async (cwd: string, ...args: string[]): Promise<string> => {
+				const { stdout } = await execFile('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+				return stdout.trim();
+			};
+			await runGit(remotePath, 'init', '--bare', '--initial-branch=main');
+			await runGit(repoPath, 'init', '--initial-branch=main');
+			await runGit(repoPath, 'config', 'user.name', 'VS Code Test');
+			await runGit(repoPath, 'config', 'user.email', 'vscode-test@example.com');
+			await runGit(repoPath, 'config', 'commit.gpgsign', 'false');
+			await fs.writeFile(join(repoPath, 'a.txt'), 'init');
+			await runGit(repoPath, 'add', 'a.txt');
+			await runGit(repoPath, 'commit', '-m', 'init');
+			await runGit(repoPath, 'remote', 'add', 'origin', 'https://github.com/fork/vscode.git');
+			await runGit(repoPath, 'remote', 'add', 'upstream', pathToFileURL(remotePath).toString());
+			await runGit(repoPath, 'push', '-u', 'upstream', 'main');
+
+			const service = store.add(new LocalGitService(new NullLogService()));
+			const tracked = await service.getUpstreamRemote('op-tracked', repoPath);
+			await runGit(repoPath, 'checkout', '-b', 'untracked');
+			const untracked = await service.getUpstreamRemote('op-untracked', repoPath);
+			await runGit(repoPath, 'checkout', '--detach', 'HEAD');
+			const detached = await service.getUpstreamRemote('op-detached', repoPath);
+
+			assert.deepStrictEqual({ tracked, untracked, detached }, {
+				tracked: 'upstream',
+				untracked: undefined,
+				detached: undefined,
+			});
+		}).timeout(20_000);
+	});
+
 	suite('commitFiles', () => {
 		test('is a no-op when filePaths is empty', async () => {
 			const expectations: IExecFileExpectation[] = [];

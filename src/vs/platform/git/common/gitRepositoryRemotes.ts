@@ -14,19 +14,21 @@ import { ILocalGitRemote, ILocalGitService, NullLocalGitService } from './localG
 const MAX_PARENT_LOOKUPS = 50;
 
 /**
- * Located Git repository root and its effective config file URI.
+ * Located Git repository root, its effective config file URI, and its HEAD file URI.
  */
 export interface IGitConfigLocation {
 	readonly rootUri: URI;
 	readonly configUri: URI;
+	readonly headUri?: URI;
 }
 
 /**
- * Resolved Git repository root and its configured fetch remotes.
+ * Resolved Git repository root, its configured fetch remotes, and optional tracking remote of HEAD.
  */
 export interface IResolvedGitRepositoryRemotes {
 	readonly rootUri: URI;
 	readonly configUri?: URI;
+	readonly upstreamRemote?: string;
 	readonly remotes: readonly ILocalGitRemote[];
 }
 
@@ -47,7 +49,7 @@ export async function findGitConfig(fileService: IFileService, workspaceUri: URI
 		}
 		if (stat) {
 			if (stat.isDirectory) {
-				return { rootUri: current, configUri: joinPath(dotGit, 'config') };
+				return { rootUri: current, configUri: joinPath(dotGit, 'config'), headUri: joinPath(dotGit, 'HEAD') };
 			}
 			const dotGitContent = await readFileIfExists(fileService, dotGit);
 			if (token?.isCancellationRequested) {
@@ -62,7 +64,7 @@ export async function findGitConfig(fileService: IFileService, workspaceUri: URI
 				}
 				const trimmedCommonDir = commonDirPath?.trim();
 				const configRoot = trimmedCommonDir ? resolveGitPath(gitDir, trimmedCommonDir) : gitDir;
-				return { rootUri: current, configUri: joinPath(configRoot, 'config') };
+				return { rootUri: current, configUri: joinPath(configRoot, 'config'), headUri: joinPath(gitDir, 'HEAD') };
 			}
 		}
 
@@ -83,8 +85,8 @@ export function parseGitConfigRemotes(content: string): readonly ILocalGitRemote
 	const seen = new Set<string>();
 	let sectionRemote: string | undefined;
 
-	for (const line of content.split(/\r?\n/)) {
-		const section = /^\s*\[\s*remote\s*"(?<name>(?:\\.|[^"\\])+)"\s*\]\s*(?:[#;].*)?$/i.exec(line);
+	for (const line of splitGitConfigLogicalLines(content)) {
+		const section = /^\s*\[\s*remote\s*"(?<name>(?:\\.|[^"\\])+)"\s*\]\s*$/i.exec(line);
 		if (section?.groups?.name) {
 			sectionRemote = section.groups.name.replace(/\\(?<escaped>.)/g, '$<escaped>');
 			continue;
@@ -134,7 +136,13 @@ export async function resolveGitRepositoryRemotes(
 			if (token?.isCancellationRequested) {
 				return undefined;
 			}
-			return { rootUri: URI.file(root), remotes };
+			const upstreamRemote = remotes.length > 0 && localGitService.getUpstreamRemote
+				? await localGitService.getUpstreamRemote(operationId, root)
+				: undefined;
+			if (token?.isCancellationRequested) {
+				return undefined;
+			}
+			return { rootUri: URI.file(root), upstreamRemote, remotes };
 		} finally {
 			cancellationListener?.dispose();
 		}
@@ -154,11 +162,138 @@ export async function resolveGitRepositoryRemotes(
 		return undefined;
 	}
 
+	const remotes = content !== undefined ? parseGitConfigRemotes(content) : [];
+	let upstreamRemote: string | undefined;
+	if (content !== undefined && remotes.length > 0 && configLocation.headUri) {
+		const headContent = await readFileIfExists(fileService, configLocation.headUri);
+		if (token?.isCancellationRequested) {
+			return undefined;
+		}
+		const branchName = headContent ? parseGitHeadBranchName(headContent) : undefined;
+		if (branchName) {
+			upstreamRemote = parseGitConfigBranchRemote(content, branchName);
+		}
+	}
+
 	return {
 		rootUri: configLocation.rootUri,
 		configUri: configLocation.configUri,
-		remotes: content !== undefined ? parseGitConfigRemotes(content) : [],
+		upstreamRemote,
+		remotes,
 	};
+}
+
+function parseGitHeadBranchName(headContent: string): string | undefined {
+	const firstLine = headContent.split(/\r?\n/, 1)[0];
+	return /^\s*ref:\s*refs\/heads\/(?<branch>.+?)\s*$/i.exec(firstLine)?.groups?.branch;
+}
+
+function parseGitConfigBranchRemote(content: string, branchName: string): string | undefined {
+	let inTargetBranch = false;
+	let remote: string | undefined;
+	let merge: string | undefined;
+
+	for (const line of splitGitConfigLogicalLines(content)) {
+		const section = /^\s*\[\s*branch\s*"(?<name>(?:\\.|[^"\\])+)"\s*\]\s*$/i.exec(line);
+		if (section?.groups?.name) {
+			const unescaped = section.groups.name.replace(/\\(?<escaped>.)/g, '$<escaped>');
+			inTargetBranch = unescaped === branchName;
+			continue;
+		}
+		if (/^\s*\[/.test(line)) {
+			inTargetBranch = false;
+			continue;
+		}
+		if (!inTargetBranch) {
+			continue;
+		}
+		const remoteMatch = /^\s*remote\s*=\s*(?<value>.+?)\s*$/i.exec(line);
+		if (remoteMatch?.groups?.value) {
+			remote = parseGitConfigValue(remoteMatch.groups.value);
+			continue;
+		}
+		const mergeMatch = /^\s*merge\s*=\s*(?<value>.+?)\s*$/i.exec(line);
+		if (mergeMatch?.groups?.value) {
+			merge = parseGitConfigValue(mergeMatch.groups.value);
+		}
+	}
+
+	return remote && remote !== '.' && merge ? remote : undefined;
+}
+
+/**
+ * Splits a Git config file into logical lines, joining unescaped backslash-newline
+ * continuations and stripping unquoted `#` / `;` comments.
+ */
+function splitGitConfigLogicalLines(content: string): string[] {
+	const lines: string[] = [];
+	let current = '';
+	let quoted = false;
+	let inComment = false;
+
+	for (let index = 0; index < content.length; index++) {
+		const char = content[index];
+		if (inComment) {
+			if (char === '\r' || char === '\n') {
+				if (char === '\r' && content[index + 1] === '\n') {
+					index++;
+				}
+				lines.push(current);
+				current = '';
+				quoted = false;
+				inComment = false;
+			}
+			continue;
+		}
+
+		if (char === '\\') {
+			const next = content[index + 1];
+			if (next === '\n') {
+				index++;
+				continue;
+			}
+			if (next === '\r' && content[index + 2] === '\n') {
+				index += 2;
+				continue;
+			}
+			if (next !== undefined) {
+				current += char + next;
+				index++;
+			} else {
+				current += char;
+			}
+			continue;
+		}
+
+		if (char === '"') {
+			quoted = !quoted;
+			current += char;
+			continue;
+		}
+
+		if (!quoted && (char === '#' || char === ';')) {
+			inComment = true;
+			continue;
+		}
+
+		if (char === '\r' || char === '\n') {
+			if (char === '\r' && content[index + 1] === '\n') {
+				index++;
+			}
+			lines.push(current);
+			current = '';
+			quoted = false;
+			continue;
+		}
+
+		current += char;
+	}
+
+	if (current.length > 0) {
+		lines.push(current);
+	}
+
+	return lines;
 }
 
 function resolveGitPath(base: URI, value: string): URI {
