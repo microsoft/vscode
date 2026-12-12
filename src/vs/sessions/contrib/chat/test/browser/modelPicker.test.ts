@@ -177,10 +177,12 @@ suite('ModelPicker automation toolbar', () => {
 		});
 	});
 
-	for (const { name, sessionType, redacted } of [
-		{ name: 'a configured ACP agent', sessionType: 'acp-CANARY', redacted: true },
-		{ name: 'a built-in agent', sessionType: 'claude', redacted: false },
-	]) {
+	for (const { name, sessionType, modelTarget, redacted } of [
+		{ name: 'a configured ACP agent', sessionType: 'acp-CANARY', modelTarget: undefined, redacted: true },
+		{ name: 'a built-in agent', sessionType: 'claude', modelTarget: undefined, redacted: false },
+		// A peer chat keeps its parent session's type; its models still name the peer's agent.
+		{ name: 'a configured ACP agent in a Copilot session', sessionType: 'agent-host-copilotcli', modelTarget: 'agent-host-acp-CANARY', redacted: true },
+	] as { name: string; sessionType: string; modelTarget: string | undefined; redacted: boolean }[]) {
 		test(`reports the picked model of ${name} ${redacted ? 'without its id or name' : 'with its id and name'}`, () => {
 			const instantiationService = disposables.add(new TestInstantiationService());
 			let delegate: { setModel(model: unknown): void } | undefined;
@@ -188,9 +190,11 @@ suite('ModelPicker automation toolbar', () => {
 				enabled: constObservable(false), supportsUnifiedConfiguration: constObservable(true),
 				registerSessionModelPicker: (picker: { modelDelegate?: typeof delegate }) => { delegate = picker.modelDelegate; return { dispose: () => { } }; },
 			});
-			instantiationService.stub(IChatSessionsService, new MockChatSessionsService());
+			const chatSessions = new MockChatSessionsService();
+			chatSessions.setContributions([{ type: 'agent-host-acp-CANARY', name: 'acp', displayName: 'ACP', description: '', agentHostProviderId: 'acp-CANARY' }]);
+			instantiationService.stub(IChatSessionsService, chatSessions);
 			const modelPickers = new NewChatModelPickerService();
-			const model = { identifier: 'CANARY-model-id', metadata: { name: 'CANARY model name' } };
+			const model = { identifier: 'CANARY-model-id', metadata: { name: 'CANARY model name', targetChatSessionType: modelTarget } };
 			instantiationService.stub(ISessionModelSelection, {
 				state: constObservable({ ...EMPTY_MODEL_SELECTION_STATE, currentModel: undefined }),
 				selectModel: () => true,

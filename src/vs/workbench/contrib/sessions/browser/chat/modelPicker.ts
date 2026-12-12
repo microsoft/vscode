@@ -22,6 +22,7 @@ import { IChatPhoneInputPresenter } from '../../../chat/browser/widget/input/cha
 import { ChatPetAchievementIds, didExplicitlySwitchChatPetModel } from '../../../chat/browser/chatPetAchievements.js';
 import { IChatPetService } from '../../../chat/browser/chatPetService.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
+import { ACP_TELEMETRY_PROVIDER } from '../../../../../platform/agentHost/common/agentHostTelemetryProvider.js';
 import { getAgentHostProviderForTelemetry, IChatSessionsService } from '../../../chat/common/chatSessionsService.js';
 import { isAcpAgentHostSessionType } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
@@ -107,7 +108,8 @@ export class ModelPicker extends Disposable {
 						optionLabelBefore: previousModel?.metadata.name,
 						optionLabelAfter: model.metadata.name,
 						// A configured peer supplies its own model ids and names, which can identify a private deployment.
-						isPII: isAcpAgentHostSessionType(this._sessionHost.session.get()?.sessionType ?? ''),
+						// A peer chat keeps its session's type, so the model's own agent decides as well.
+						isPII: isAcpAgentHostSessionType(this._sessionHost.session.get()?.sessionType ?? '') || getAgentHostProviderForTelemetry(model.metadata.targetChatSessionType, this._chatSessionsService) === ACP_TELEMETRY_PROVIDER,
 					});
 				}
 			},

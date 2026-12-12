@@ -36,6 +36,8 @@ import { getAgentHostModeIcon } from '../agentHostModeIcon.js';
 import { INewChatModelPickerService } from '../../../../browser/chat/newChatModelPicker.js';
 import { ISessionModelSelection } from '../../../../browser/chat/sessionModelSelection.js';
 import { isAcpAgentHostSessionType } from '../../../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { ACP_TELEMETRY_PROVIDER } from '../../../../../../../platform/agentHost/common/agentHostTelemetryProvider.js';
+import { getAgentHostProviderForTelemetry, IChatSessionsService } from '../../../../../chat/common/chatSessionsService.js';
 import { reportNewChatPickerClosed } from '../../../../browser/newChatPickerTelemetry.js';
 import { createChatPhoneInputSessionContext, createChatPhoneInputTarget, matchesChatPhoneInputTarget } from '../../../../browser/chatPhoneInputContext.js';
 
@@ -91,6 +93,7 @@ class MobileChatInputConfigPicker extends Disposable {
 		@ISessionModelSelection private readonly _selectionModel: ISessionModelSelection,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 		@IChatPetService private readonly _chatPetService: IChatPetService,
+		@IChatSessionsService private readonly _chatSessionsService: IChatSessionsService,
 	) {
 		super();
 		this._session = source.session;
@@ -340,7 +343,8 @@ class MobileChatInputConfigPicker extends Disposable {
 						optionLabelBefore: beforeModel?.metadata.name,
 						optionLabelAfter: afterModel?.metadata.name,
 						// A configured peer supplies its own model ids and names, which can identify a private deployment.
-						isPII: isAcpAgentHostSessionType(afterCtx.session.sessionType),
+						// A peer chat keeps its session's type, so the model's own agent decides as well.
+						isPII: isAcpAgentHostSessionType(afterCtx.session.sessionType) || getAgentHostProviderForTelemetry(afterModel?.metadata.targetChatSessionType, this._chatSessionsService) === ACP_TELEMETRY_PROVIDER,
 					});
 				}
 			}
