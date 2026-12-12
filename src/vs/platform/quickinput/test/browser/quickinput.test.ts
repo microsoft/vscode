@@ -165,6 +165,27 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		sinon.restore();
 	});
 
+	test('keeps a previously right-aligned picker inside a narrower window', () => {
+		fixture.style.position = 'relative';
+		fixture.style.width = '1200px';
+		fixture.style.height = '500px';
+		controller.layout({ width: 1200, height: 500 }, 0);
+		const picker = store.add(controller.createQuickPick());
+		picker.items = [{ label: 'Item' }];
+		picker.show();
+		controller.setAlignment({ top: 0.25, left: 0.75 });
+
+		const container = fixture.querySelector('.quick-input-widget');
+		assert.ok(container);
+		assert.strictEqual(container.getBoundingClientRect().right, fixture.getBoundingClientRect().right);
+
+		fixture.style.width = '501px';
+		controller.layout({ width: 501, height: 500 }, 0);
+		const pickerBounds = container.getBoundingClientRect();
+		const windowBounds = fixture.getBoundingClientRect();
+		assert.ok(pickerBounds.left >= windowBounds.left && pickerBounds.right <= windowBounds.right);
+	});
+
 	test('Quick Input service keeps selected tree rows in the picker palette while keyboard focus moves', () => {
 		instantiationService.stub(ILayoutService, {
 			activeContainer: fixture,
