@@ -330,6 +330,50 @@ suite(`Notebook Model Store Sync`, () => {
 		});
 		assert.deepStrictEqual(cellMetadataUpdates.map(edit => edit.newCellMetadata?.execution_count), [null]);
 	});
+	test('No changes when the cell language is the kernel language written differently', async () => {
+		sinon.stub(notebook, 'metadata').get(() => ({
+			nbformat: 4, nbformat_minor: 5,
+			metadata: {
+				language_info: { name: 'R' }
+			}
+		}));
+		const cell: NotebookCell = {
+			document: {
+				languageId: 'r'
+			} as unknown as TextDocument,
+			executionSummary: {},
+			index: 0,
+			kind: NotebookCellKind.Code,
+			metadata: {
+				id: '1234',
+				execution_count: null,
+				metadata: {}
+			},
+			notebook,
+			outputs: []
+		};
+		const e: NotebookDocumentChangeEvent = {
+			notebook,
+			metadata: undefined,
+			contentChanges: [],
+			cellChanges: [
+				{
+					cell,
+					document: {
+						languageId: 'r'
+					} as unknown as TextDocument,
+					metadata: undefined,
+					outputs: undefined,
+					executionSummary: undefined
+				}
+			]
+		};
+
+		onDidChangeNotebookDocument.fire(e);
+
+		assert.strictEqual(editsApplied.length, 0);
+		assert.strictEqual(cellMetadataUpdates.length, 0);
+	});
 	test('Remove language from metadata when cell language matches kernel language', async () => {
 		sinon.stub(notebook, 'metadata').get(() => ({
 			nbformat: 4, nbformat_minor: 5,
