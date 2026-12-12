@@ -17,7 +17,7 @@ import { isObject } from '../../../../../../base/common/types.js';
 import type { AuthenticateResult } from '../../../../../../platform/agentHost/common/agent.js';
 import { readAgentModelByokIdentifier } from '../../../../../../platform/agentHost/common/agentModelByokMeta.js';
 import { IAgentHostMcpOAuthMetadataService } from '../../../../../../platform/agentHost/common/agentHostMcpOAuthMetadataService.js';
-import { copilotEntraDiscoveryResource, copilotEntraResources, copilotServiceForResource } from '../../../../../../platform/agentHost/common/copilotEntraAuthentication.js';
+import { copilotEntraDiscoveryResource, copilotEntraResources, copilotServiceForResource, createCopilotEntraNoCredentialAnswer } from '../../../../../../platform/agentHost/common/copilotEntraAuthentication.js';
 import { AgentHostAuthenticationPendingError } from '../../../../../../platform/agentHost/common/agentHostAdvertisedAuthentication.js';
 import { agentEntitlementHintMeta, readAgentEntitlementHint, type IAgentEntitlementHint } from '../../../../../../platform/agentHost/common/meta/agentEntitlementHintMeta.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -250,9 +250,19 @@ export class AgentHostAuthTokenCache {
 
 type AuthenticationSessionResolution =
 	| { readonly kind: 'resolved'; readonly providerId: string; readonly session: AuthenticationSession; readonly match: 'exact' | 'superset'; readonly entitlement?: IAgentEntitlementHint }
-	/** `accountMismatch` is set when the preferred account cannot satisfy the resource but other accounts are signed in. */
-	| { readonly kind: 'signedOut'; readonly accountMismatch?: true }
+	/**
+	 * `accountMismatch` is set when the preferred account cannot satisfy the resource but other accounts are signed in.
+	 * `noCredentialIssued` is the preferred account when a silent request for its credential returned no session.
+	 */
+	| { readonly kind: 'signedOut'; readonly accountMismatch?: true; readonly noCredentialIssued?: IAccountWithoutCredential }
 	| { readonly kind: 'unavailable'; readonly reason: 'provider' | 'sessions' };
+
+/** The account that got no credential, with the provider and authorization server that identify it to the host. */
+interface IAccountWithoutCredential {
+	readonly providerId: string;
+	readonly account: AuthenticationSession['account'];
+	readonly authorizationServer?: URI;
+}
 
 interface RejectedAuthenticationSession {
 	readonly id: string;
@@ -424,6 +434,13 @@ export class AgentHostAuthenticationRecovery {
 				initialSessionMatch: resolution.kind === 'signedOut' ? 'none' : 'unavailable',
 				quarantinePresent,
 			});
+			// Microsoft returned no credential for this service for the window's account.
+			// Send the host an empty token that names the account so that it stops waiting.
+			const declined = resolution.kind === 'signedOut' ? resolution.noCredentialIssued : undefined;
+			if (options.canDeclineCredential && declined && resource.required === false && isCopilotEntraServiceResource(resource)) {
+				options.authTokenCache?.invalidate(resource.resource, scopes);
+				await forwardAuthenticationToken(options, resource.resource, scopes, { accessToken: '', account: declined.account, authorizationServer: declined.authorizationServer }, declined.providerId);
+			}
 			return;
 		}
 		const currentSession = resolution.session;
@@ -582,6 +599,7 @@ async function resolveAuthenticationSessionForResource(
 	let hasUnavailableProvider = false;
 	let hasLoadingProvider = false;
 	let accountMismatch = false;
+	let noCredentialIssued: IAccountWithoutCredential | undefined;
 	let scopedAcquisitionFailure: { readonly error: unknown } | undefined;
 	const requestedSet = new Set(scopes);
 	for (const server of authorizationServers) {
@@ -704,6 +722,10 @@ async function resolveAuthenticationSessionForResource(
 				const entitlement = defaultAccountEntitlement(defaultAccount, providerId, acquired.session);
 				return { kind: 'resolved', providerId, session: acquired.session, match: acquired.match, ...(entitlement ? { entitlement } : {}) };
 			}
+			// No session was excluded as rejected, so the provider has no credential for this account and these scopes.
+			if (rejectedSession === null) {
+				noCredentialIssued ??= { providerId, account, authorizationServer: preferredIdentity.authorizationServer };
+			}
 		}
 		if (selection.kind === 'accountMismatch' && allSessions.some(session => scopes.every(scope => session.scopes.includes(scope)))) {
 			accountMismatch = true;
@@ -716,14 +738,14 @@ async function resolveAuthenticationSessionForResource(
 	if (hasUnavailableProvider) {
 		return { kind: 'unavailable', reason: hasLoadingProvider ? 'provider' : 'sessions' };
 	}
-	return accountMismatch ? { kind: 'signedOut', accountMismatch: true } : { kind: 'signedOut' };
+	return accountMismatch ? { kind: 'signedOut', accountMismatch: true } : noCredentialIssued ? { kind: 'signedOut', noCredentialIssued } : { kind: 'signedOut' };
 }
 
 export interface IAgentHostAuthenticateRequest {
 	readonly target?: AuthenticateTarget;
 	readonly resource: string;
 	readonly scopes?: readonly string[];
-	/** An empty token revokes the credential previously forwarded for this resource and scope set. */
+	/** An empty token revokes the credential previously forwarded for this resource and scope set, unless it is the answer that `createCopilotEntraNoCredentialAnswer` builds. */
 	readonly token: string;
 	/** The access token's remaining lifetime in seconds, when known. */
 	readonly expiresIn?: number;
@@ -741,6 +763,11 @@ export interface IAgentHostAuthenticationOptions {
 	readonly isCurrent?: () => boolean;
 	/** Returns true after renewing a connection-owned credential, or false to use normal provider recovery. */
 	readonly renewAuthentication?: (resource: ProtectedResourceMetadata) => Promise<boolean>;
+	/**
+	 * Whether to send an empty token when the window's Microsoft account has no credential for a Copilot service.
+	 * Set it only for a host that runs the same build as this window, because an older host reads that token as a sign-out.
+	 */
+	readonly canDeclineCredential?: boolean;
 	readonly authenticate: (request: IAgentHostAuthenticateRequest) => Promise<unknown>;
 }
 
@@ -829,6 +856,10 @@ export function toAuthenticateRequest(
 	const accountId = providerId && session?.account?.id
 		? JSON.stringify([providerId, session.account.id, session.authorizationServer?.toString()])
 		: undefined;
+	if (accountId !== undefined && !session?.accessToken && copilotServiceForResource(resource)) {
+		// A session with an account and no access token means the account has no credential for this Copilot service.
+		return createCopilotEntraNoCredentialAnswer(resource, scopes, accountId);
+	}
 	return {
 		resource,
 		scopes,
