@@ -329,6 +329,126 @@ suite('Webview shell messaging', () => {
 		assert.deepStrictEqual(results, [[], ['focus window', 'selectAll']]);
 	});
 
+	test('keeps the native text-selection menu for touch gestures and the workbench menu for mouse and keyboard', () => {
+		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
+		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');
+		const html = readFileSync(join(sourceDir, '../../browser/pre/index.html'), 'utf8');
+		const keydownHandler = html.match(/const handleInnerKeydown = \(e\) => \{[\s\S]*?\r?\n\t\t\};(?=\r?\n\t\t\/\*\*)/)?.[0];
+		assert.ok(keydownHandler);
+		const contextmenuHandler = html.match(/contentWindow\.addEventListener\('contextmenu', (e => \{[\s\S]*?\r?\n\t\t\t\t\t\})\);/)?.[1];
+		assert.ok(contextmenuHandler);
+
+		const createHarness = () => {
+			const messages: { channel: string; data: unknown }[] = [];
+			const touchOnly = { matches: true };
+			const clock = { now: 100000 };
+			const hostMessaging = { postMessage: (channel: string, data: unknown) => { messages.push({ channel, data }); } };
+			const { handleInnerKeydown, contextmenuHandler: dispatch } = new Function('isUndoRedo', 'isPrint', 'isFindEvent', 'isSaveEvent', 'isCopyPasteOrCut', 'isCloseTab', 'isNewWindow', 'isHelp', 'isRefresh', 'onElectron', 'forwardKeyEvent', 'hostMessaging', 'touchOnly', 'clock', `
+				const Date = { now: () => clock.now };
+				let lastKeyboardContextMenuRequest = 0;
+				${keydownHandler}
+				const contextmenuHandler = ${contextmenuHandler};
+				return { handleInnerKeydown, contextmenuHandler };
+			`)(() => false, () => false, () => false, () => false, () => false, () => false, () => false, () => false, () => false, false, () => { }, hostMessaging, touchOnly, clock) as {
+				handleInnerKeydown: (e: { key: string; shiftKey: boolean; preventDefault: () => void }) => void;
+				contextmenuHandler: (e: { defaultPrevented: boolean; pointerType: string; button: number; clientX: number; clientY: number; target: null; preventDefault: () => void }) => void;
+			};
+			const dispatchContextMenu = (event: { pointerType: string; button: number; defaultPrevented?: boolean }) => {
+				let prevented = false;
+				messages.length = 0;
+				dispatch({ defaultPrevented: event.defaultPrevented ?? false, pointerType: event.pointerType, button: event.button, clientX: 0, clientY: 0, target: null, preventDefault: () => { prevented = true; } });
+				return { prevented, posted: messages.some(message => message.channel === 'did-context-menu') };
+			};
+			const dispatchKeydown = (key: string, shiftKey: boolean) => {
+				handleInnerKeydown({ key, shiftKey, preventDefault: () => { } });
+			};
+			return { touchOnly, clock, dispatchKeydown, dispatchContextMenu };
+		};
+
+		// A touch long-press keeps the native menu.
+		{
+			const harness = createHarness();
+			harness.touchOnly.matches = true;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'touch', button: -1 }), { prevented: false, posted: false });
+		}
+		// A dragged selection-handle release keeps the native menu: it reports
+		// `pointerType: 'mouse'` and `button: -1`, so only the media query tells it apart.
+		{
+			const harness = createHarness();
+			harness.touchOnly.matches = true;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1 }), { prevented: false, posted: false });
+		}
+		// A real right-click from a mouse on a touch-primary device shows the workbench menu.
+		{
+			const harness = createHarness();
+			harness.touchOnly.matches = true;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: 2 }), { prevented: true, posted: true });
+		}
+		// A desktop right-click shows the workbench menu.
+		{
+			const harness = createHarness();
+			harness.touchOnly.matches = false;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: 2 }), { prevented: true, posted: true });
+		}
+		// A keyboard-invoked menu (Shift+F10, then the ContextMenu key) shows the workbench menu.
+		for (const [key, shiftKey] of [['F10', true], ['ContextMenu', false]] as const) {
+			const harness = createHarness();
+			harness.touchOnly.matches = true;
+			harness.dispatchKeydown(key, shiftKey);
+			harness.clock.now += 1;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1 }), { prevented: true, posted: true });
+		}
+		// A touch long-press right after a keyboard request still keeps the native menu.
+		{
+			const harness = createHarness();
+			harness.touchOnly.matches = true;
+			harness.dispatchKeydown('F10', true);
+			harness.clock.now += 1;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'touch', button: -1 }), { prevented: false, posted: false });
+		}
+		// A handle release that follows that long-press still keeps the native menu:
+		// the touch gesture forgets the pending keyboard request instead of
+		// leaving it to misclassify the release as keyboard input.
+		{
+			const harness = createHarness();
+			harness.touchOnly.matches = true;
+			harness.dispatchKeydown('F10', true);
+			harness.clock.now += 500;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'touch', button: -1 }), { prevented: false, posted: false });
+			harness.clock.now += 300;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1 }), { prevented: false, posted: false });
+		}
+		// Once the keyboard menu has been served, a handle release that follows keeps the native menu.
+		{
+			const harness = createHarness();
+			harness.touchOnly.matches = true;
+			harness.dispatchKeydown('F10', true);
+			harness.clock.now += 1;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1 }), { prevented: true, posted: true });
+			harness.clock.now += 1;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1 }), { prevented: false, posted: false });
+		}
+		// An extension-handled keyboard menu also forgets the pending keyboard
+		// request, so a handle release that follows keeps the native menu.
+		{
+			const harness = createHarness();
+			harness.touchOnly.matches = true;
+			harness.dispatchKeydown('F10', true);
+			harness.clock.now += 1;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1, defaultPrevented: true }), { prevented: false, posted: false });
+			harness.clock.now += 1;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1 }), { prevented: false, posted: false });
+		}
+		// A keyboard request older than a second no longer keeps the workbench menu for a handle release.
+		{
+			const harness = createHarness();
+			harness.touchOnly.matches = true;
+			harness.dispatchKeydown('F10', true);
+			harness.clock.now += 5000;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1 }), { prevented: false, posted: false });
+		}
+	});
+
 	test('matches the preload script CSP hash', () => {
 		const compiledDir = FileAccess.asFileUri('vs/workbench/contrib/webview/test/node').fsPath;
 		const sourceDir = resolve(compiledDir).replaceAll('\\', '/').replace('/out/vs/workbench/', '/src/vs/workbench/');
