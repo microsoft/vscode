@@ -124,6 +124,7 @@ export default defineThemedFixtureGroup({ path: 'chat/' }, {
 		}),
 	}),
 	sessionStates: defineComponentFixture({
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
 		render: context => renderRichLinks(context, [
 			{ authoredLabel: 'Preparing implementation', presentation: buildAgentSessionLinkPresentation('Preparing implementation', undefined, 'untitled') },
 			{ authoredLabel: 'Implement rich links', presentation: buildAgentSessionLinkPresentation('Implement rich links', undefined, 'inProgress') },
