@@ -269,6 +269,9 @@ export class InlineEditsLongDistanceHint extends Disposable implements IInlineEd
 		if (!possibleWidgetOutline) {
 			position = 'overlay';
 			const maxAvailableWidth = Math.min(editorLayout.width - editorLayout.contentLeft, MAX_WIDGET_WIDTH.OVERLAY);
+			if (maxAvailableWidth <= 0) {
+				return undefined;
+			}
 
 			// Create a fallback placement context for computing overlay vertical position
 			const fallbackPlacementContext = lastPlacementContext ?? new WidgetPlacementContext(
