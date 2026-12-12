@@ -112,7 +112,7 @@ import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnCom
 import { AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError, type DispatchActionParams, type IStateSnapshot, type JsonRpcRequest, type ProtocolMessage } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, SessionLifecycle, SessionStatus, TurnState, ToolCallStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, createSessionState, createChatState, createDefaultChatSummary, createErrorResponsePart, buildChatUri, buildDefaultChatUri, parseChatUri, isAhpChatChannel, createActiveTurn, isAhpRootChannel, PolicyState, ResponsePartKind, ROOT_STATE_URI, StateComponents, buildSubagentChatUri, buildSubagentSessionUri, ToolResultContentType, MessageAttachmentKind, MessageKind, PendingMessageKind, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_EHCLI_ADOPTED_KEY, type SessionState, type SessionSummary, type ChatState, type ISessionWithDefaultChat, RootState, type ToolCallState, type AgentInfo, type Message, type MessageAttachment, type MessageChatAttachment, type IModelRoutedInfo, type ResponsePart } from '../../../../../../platform/agentHost/common/state/sessionState.js';
-import { CompletionItemKind as AhpCompletionItemKind, type CreateChatParams, type InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
+import { CompletionItemKind as AhpCompletionItemKind, type CreateChatParams, type InitializeResult, type SubscribeParams } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { sessionReducer, chatReducer } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
@@ -2017,7 +2017,18 @@ suite('AgentHostChatContribution', () => {
 	});
 
 	suite('wire-to-feature', () => {
-		async function openWireSession(options?: { session?: Partial<SessionState>; chat?: Partial<ChatState>; languageModels?: ReadonlyMap<string, ILanguageModelChatMetadata>; resourceUris?: IAgentHostResourceUriMapper; agents?: AgentInfo[]; initializeMeta?: Record<string, unknown> }) {
+		const byok = { id: 'customendpoint/my-model', config: { thinkingLevel: 'high' } };
+		const hosted = { id: 'gpt-5' };
+		const authAgent: AgentInfo = {
+			provider: 'copilot', displayName: 'Copilot', description: 'test',
+			models: [
+				{ ...hosted, provider: 'copilot', name: 'Hosted' },
+				{ id: byok.id, provider: 'copilot', name: 'My Model', _meta: createAgentModelByokMeta('customendpoint/Group/my-model') },
+			],
+			protectedResources: [{ resource: 'https://api.github.com', required: true }],
+		};
+
+		async function openWireSession(options?: { session?: Partial<SessionState>; chat?: Partial<ChatState>; languageModels?: ReadonlyMap<string, ILanguageModelChatMetadata>; resourceUris?: IAgentHostResourceUriMapper; agents?: AgentInfo[]; resolveAuthentication?: () => Promise<boolean>; initializeMeta?: Record<string, unknown> }) {
 			const { instantiationService, chatAgentService, modelService, chatService } = createTestServices(disposables, undefined, undefined, options?.languageModels);
 			const quotaUpdates: Parameters<IChatEntitlementService['acceptQuotas']>[0][] = [];
 			instantiationService.get(IChatEntitlementService).acceptQuotas = quotas => { quotaUpdates.push(quotas); };
@@ -2052,6 +2063,7 @@ suite('AgentHostChatContribution', () => {
 			const handler = disposables.add(instantiationService.createInstance(AgentHostSessionHandler, {
 				provider: 'copilot', agentId: 'agent-host-copilot', sessionType: 'agent-host-copilot',
 				fullName: 'Sandbox Copilot', description: 'test', connection: client, connectionAuthority: agentHostAuthority('sandbox.example:443'),
+				resolveAuthentication: options?.resolveAuthentication,
 			}));
 			const sessionResource = URI.parse('agent-host-copilot:/session-from-host');
 			const backendSession = AgentSession.uri('copilot', 'session-from-host');
@@ -2195,13 +2207,63 @@ suite('AgentHostChatContribution', () => {
 			});
 		}
 
+		test('a follow-up reads the unopened chat before asking for sign-in', async () => {
+			let prompts = 0;
+			const context = await openWireSession({
+				agents: [authAgent], resolveAuthentication: async () => { prompts++; return false; },
+			});
+			const chat = 'ahp-chat:/unopened';
+			const summary = { resource: chat, title: 'Unopened', status: SessionStatus.Idle, modifiedAt: '' };
+			context.fire({ type: ActionType.SessionChatAdded, summary }, context.backendSession.toString());
+			const subscribing = context.peer.nextRequest('subscribe');
+			const sessionResource = context.sessionResource.with({ fragment: getAgentHostChatId(chat) });
+			const sending = context.startRequest({ sessionResource });
+			const subscribe = await Promise.race([subscribing, sending.then(() => assert.fail('Sent before loading the chat'))]);
+			assert.strictEqual((subscribe.params as SubscribeParams).channel, chat);
+			const fetching = context.peer.nextRequest('fetchTurns');
+			context.peer.deliver({
+				jsonrpc: '2.0', id: subscribe.id, result: {
+					snapshot: {
+						resource: chat, fromSeq: 0, state: {
+							...createChatState(summary),
+							turns: [{
+								id: 'follow-up', message: { text: 'Follow-up', origin: { kind: MessageKind.User } },
+								responseParts: [], usage: undefined, state: TurnState.Complete,
+							}],
+							turnsNextCursor: 'older',
+						}
+					}
+				},
+			});
+			const page = await Promise.race([fetching, sending.then(() => assert.fail('Sent before finding the model'))]);
+			assert.deepStrictEqual(page.params, { channel: chat, cursor: 'older' });
+			context.fire({
+				type: ActionType.ChatTurnsLoaded,
+				turns: [{
+					id: 'first', message: { text: 'First', origin: { kind: MessageKind.User }, model: byok },
+					responseParts: [], usage: undefined, state: TurnState.Complete,
+				}],
+			}, chat);
+			context.peer.deliver({ jsonrpc: '2.0', id: page.id, result: {} });
+			const { sent, turnId, result } = await sending;
+			context.fire(chatTurnComplete(turnId, 1), chat);
+			await result;
+			const model = (sent.action as ITurnStartedAction).message.model;
+			assert.deepStrictEqual({ prompts, channel: sent.channel, model }, { prompts: 0, channel: chat, model: undefined });
+		});
+
 		suite('checkpoint truncation', () => {
-			async function openRestoredSession(keepFirstTurn: boolean, turnsNextCursor?: string) {
-				const turns = ['turn-1', 'turn-2', 'turn-3'].map(id => ({
-					id, message: { text: id, origin: { kind: MessageKind.User } },
+			async function openRestoredSession(
+				keepFirstTurn: boolean, turnsNextCursor?: string,
+				auth?: { models: readonly Message['model'][]; resolveAuthentication: () => Promise<boolean> },
+			) {
+				const turns = ['turn-1', 'turn-2', 'turn-3'].map((id, i) => ({
+					id, message: { text: id, origin: { kind: MessageKind.User }, model: auth?.models[i] },
 					responseParts: [], usage: undefined, state: TurnState.Complete,
 				}));
-				const context = await openWireSession({ chat: { turns, turnsNextCursor } });
+				const context = await openWireSession({
+					chat: { turns, turnsNextCursor }, agents: auth && [authAgent], resolveAuthentication: auth?.resolveAuthentication,
+				});
 				const controller = disposables.add(new AgentHostSnapshotController(context.sessionResource, context.client, 'local', undefined, new NullLogService(), disposables.add(new TestFileService()), new MockWorkingCopyService()));
 				for (const turn of turns) {
 					controller.ensureRequestCheckpoint(turn.id);
@@ -2236,8 +2298,21 @@ suite('AgentHostChatContribution', () => {
 				};
 			}
 
-			test('restoring the first displayed checkpoint retains turns from earlier pages', async () => {
-				const context = await openRestoredSession(false, 'previous-page');
+			function expectRewindFailure(context: Awaited<ReturnType<typeof openRestoredSession>>, reason: RegExp) {
+				const source = disposables.add(new CancellationTokenSource());
+				disposables.add(context.peer.onDispatch(sent => {
+					if (sent.action.type === ActionType.ChatTruncated) {
+						source.cancel();
+					}
+				}));
+				return assert.rejects(context.invoke(source.token), reason);
+			}
+
+			test('restoring the first displayed checkpoint retains earlier turns and their model', async () => {
+				let prompts = 0;
+				const context = await openRestoredSession(false, 'previous-page', {
+					models: [hosted, hosted, hosted], resolveAuthentication: async () => { prompts++; return true; },
+				});
 				const fetching = context.peer.nextRequest('fetchTurns');
 				const truncating = context.peer.nextDispatch(ActionType.ChatTruncated);
 				const starting = context.peer.nextDispatch(ActionType.ChatTurnStarted);
@@ -2245,17 +2320,35 @@ suite('AgentHostChatContribution', () => {
 				const page = await fetching;
 				context.fire({
 					type: ActionType.ChatTurnsLoaded,
-					turns: [{ id: 'previous-turn', message: { text: 'Previous', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined, state: TurnState.Complete }],
+					turns: [
+						{ id: 'byok-turn', message: { text: 'First', origin: { kind: MessageKind.User }, model: byok }, responseParts: [], usage: undefined, state: TurnState.Complete },
+						{ id: 'previous-turn', message: { text: 'Previous', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined, state: TurnState.Complete },
+					],
 					turnsNextCursor: 'even-earlier',
 				});
 				context.peer.deliver({ jsonrpc: '2.0', id: page.id, result: {} });
 				const truncate = await truncating;
 				assert.deepStrictEqual(truncate.action, { type: ActionType.ChatTruncated, turnId: 'previous-turn' });
 				context.echo(truncate);
-				context.echo(await starting);
+				const started = await starting;
+				context.echo(started);
 				context.fire(chatTurnComplete('replacement', 1));
 				await invoking;
-				assert.deepStrictEqual(context.turnIds(), ['previous-turn', 'replacement']);
+				const model = (started.action as ITurnStartedAction).message.model;
+				assert.deepStrictEqual({ prompts, model, turns: context.turnIds() }, {
+					prompts: 0, model: byok, turns: ['byok-turn', 'previous-turn', 'replacement'],
+				});
+			});
+
+			test('declining sign-in for the retained hosted model leaves the checkpoint untouched', async () => {
+				let prompts = 0;
+				const context = await openRestoredSession(true, undefined, {
+					models: [hosted, byok, byok], resolveAuthentication: async () => { prompts++; return false; },
+				});
+				await expectRewindFailure(context, /Authentication is required/);
+				assert.deepStrictEqual({ prompts, dispatched: context.dispatched, turns: context.turnIds() }, {
+					prompts: 1, dispatched: [], turns: ['turn-1', 'turn-2', 'turn-3'],
+				});
 			});
 
 			test('an unconfirmed page boundary never sends a truncate-all action', async () => {
@@ -2263,6 +2356,21 @@ suite('AgentHostChatContribution', () => {
 				const fetching = context.peer.nextRequest('fetchTurns');
 				const invoking = assert.rejects(context.invoke(), /chat history changed/i);
 				context.peer.deliver({ jsonrpc: '2.0', id: (await fetching).id, result: {} });
+				await invoking;
+				assert.deepStrictEqual(context.dispatched, []);
+			});
+
+			test('changing the retained model while signing in leaves the checkpoint untouched', async () => {
+				const authenticating = new DeferredPromise<void>();
+				const signedIn = new DeferredPromise<boolean>();
+				const context = await openRestoredSession(true, undefined, {
+					models: [hosted, byok, hosted],
+					resolveAuthentication: () => { authenticating.complete(); return signedIn.p; },
+				});
+				const invoking = expectRewindFailure(context, /chat model changed/i);
+				await authenticating.p;
+				context.requests.splice(1, 0, upcastPartial<ChatRequestModel>({ id: 'turn-2' }));
+				await signedIn.complete(true);
 				await invoking;
 				assert.deepStrictEqual(context.dispatched, []);
 			});
