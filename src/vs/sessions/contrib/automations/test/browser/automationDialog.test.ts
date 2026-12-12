@@ -64,7 +64,6 @@ import { CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING } from '../../../../../workbench
 import { automationScheduleToLocal, automationScheduleToUTC } from '../../../../../workbench/contrib/chat/common/automations/schedule.js';
 import { AutomationCatalogueState, AutomationRepositoryOwnershipUnavailableError, AutomationToolCatalog, IAutomationCustomizationChoice, IAutomationProviderConfiguration, IAutomationService, IAutomationTool, IAutomationWorkspaceTarget } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { IAutomationDialogResult, IShowAutomationDialogOptions } from '../../../../../workbench/contrib/chat/common/automations/automationDialogService.js';
-import { GitRefType, IGitRepository, IGitService } from '../../../../../workbench/contrib/git/common/gitService.js';
 import { IHostService } from '../../../../../workbench/services/host/browser/host.js';
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
@@ -73,8 +72,8 @@ import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 import { MobileSessionTypePicker } from '../../../../../workbench/contrib/sessions/browser/chat/mobile/mobileSessionTypePicker.js';
 import { SessionModelSelection } from '../../../../../workbench/contrib/sessions/browser/chat/sessionModelSelection.js';
 import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
-import { IAutomationSessionConfiguration, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
-import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { IAutomationSessionConfiguration, IFolderBranchInfo, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { IResolveFolderBranchesOptions, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { registerMobileSheetNavigation } from '../../../../../workbench/contrib/sessions/browser/mobile/mobileSheetNavigation.js';
 import { DefaultAutomationDialogService } from '../../browser/defaultAutomationDialogService.js';
@@ -115,7 +114,7 @@ suite('Automation dialog creation', () => {
 		assert.deepStrictEqual(actual, { session: true, chat: true });
 	});
 
-	function openDialog({ phoneNavigation, softDispatch, ...options }: IShowAutomationDialogOptions & { phoneNavigation?: Parameters<typeof registerMobileSheetNavigation>[1]; softDispatch?: IKeybindingService['softDispatch'] } = {}, cloudConfigurationOrChoices?: IAutomationProviderConfiguration | IAutomationService['getCustomizationChoices'], sessionOverrides?: Partial<ISessionsManagementService>, repository?: IGitRepository, cloudCreatable = true, cloudEnabledAtOpen = true, canUpdate = true, inputEditorOptions?: IChatInputPartOptions['inputEditorOptions'], automationOverrides?: Partial<IAutomationService>) {
+	function openDialog({ phoneNavigation, softDispatch, ...options }: IShowAutomationDialogOptions & { phoneNavigation?: Parameters<typeof registerMobileSheetNavigation>[1]; softDispatch?: IKeybindingService['softDispatch'] } = {}, cloudConfigurationOrChoices?: IAutomationProviderConfiguration | IAutomationService['getCustomizationChoices'], sessionOverrides?: Partial<ISessionsManagementService>, folderBranches?: IFolderBranchInfo, cloudCreatable = true, cloudEnabledAtOpen = true, canUpdate = true, inputEditorOptions?: IChatInputPartOptions['inputEditorOptions'], automationOverrides?: Partial<IAutomationService>) {
 		const cloudConfiguration = typeof cloudConfigurationOrChoices === 'function' ? undefined : cloudConfigurationOrChoices;
 		const getCustomizationChoices = typeof cloudConfigurationOrChoices === 'function' ? cloudConfigurationOrChoices : undefined;
 		const configurationService = new TestConfigurationService();
@@ -134,7 +133,6 @@ suite('Automation dialog creation', () => {
 		instantiationService.stub(IQuickInputService, quickInputService);
 		instantiationService.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ getChatSessionContribution: () => undefined }));
 		instantiationService.stub(IChatEntitlementService, upcastPartial<IChatEntitlementService>({ entitlement: ChatEntitlement.Pro }));
-		instantiationService.stub(IGitService, upcastPartial<IGitService>({ openRepository: async () => repository }));
 		const types = [{
 			providerId: 'host',
 			sessionType: { id: 'copilotcli', label: 'Copilot', icon: Codicon.copilot, authRequirement: SessionTypeAuthRequirement.None },
@@ -185,6 +183,8 @@ suite('Automation dialog creation', () => {
 			getAllProviderSessionTypes: () => [...types, ...cloudTypes],
 			isNewSessionTargetAvailable: () => true,
 			isQuickChatTargetAvailable: () => true,
+			canResolveFolderBranches: () => folderBranches !== undefined,
+			resolveFolderBranches: async () => folderBranches,
 			resolveWorkspace: () => ({ providerId: 'host', workspace: createWorkspace(false) }),
 			createAutomationQuickChat: () => upcastPartial<ISession>({ sessionId: 'draft' }),
 			createAutomationSession: () => upcastPartial<ISession>({ sessionId: 'draft' }),
@@ -2609,11 +2609,11 @@ suite('Automation dialog creation', () => {
 				captures.push(session.providerId);
 				return session.providerId === 'host' ? localConfiguration : { sessionTemplate: { modelId: 'cloud-model' } };
 			},
-		}, upcastPartial<IGitRepository>({
-			rootUri: FOLDER,
-			state: constObservable({ HEAD: { type: GitRefType.Head, name: 'main', commit: 'abc123' }, remotes: [], mergeChanges: [], indexChanges: [], workingTreeChanges: [], untrackedChanges: [] }),
-			getRefs: async () => [{ type: GitRefType.Head, name: 'release' }],
-		}));
+		}, {
+			isRepository: true,
+			headBranch: 'main',
+			branches: ['release'],
+		});
 		await timeout(0);
 		const toggle = dialog.container.querySelector<HTMLButtonElement>('[role="switch"]')!;
 		// A switch is complete once the draft session is recreated for the new provider.
@@ -3691,7 +3691,6 @@ suite('Automation dialog layout', () => {
 		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() { });
 		instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
 		instantiationService.stub(IActionWidgetService, new RecordingActionWidgetService());
-		instantiationService.stub(IGitService, upcastPartial<IGitService>({ openRepository: async () => undefined }));
 		const sessionTypesChanged = disposables.add(new Emitter<void>());
 		const sessionsManagementService = instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
 			automationSession: constObservable(undefined),
@@ -4891,8 +4890,9 @@ suite('Automation branch picker', () => {
 
 	function createItem(options?: {
 		readonly state?: IFormState;
-		readonly getRefs?: IGitRepository['getRefs'];
-		readonly failOpenRepositoryOnce?: boolean;
+		readonly resolveFolderBranches?: (folder: URI, target?: IResolveFolderBranchesOptions, token?: CancellationToken) => Promise<IFolderBranchInfo | undefined>;
+		readonly supportsBranchResolution?: boolean;
+		readonly failOnce?: boolean;
 		readonly providerInitiallyUnavailable?: boolean;
 		readonly revalidate?: () => void;
 		readonly visible?: boolean;
@@ -4902,48 +4902,23 @@ suite('Automation branch picker', () => {
 		readonly state: IFormState;
 		readonly model: AutomationIsolationModel;
 		readonly actionWidgetService: RecordingActionWidgetService;
-		readonly getOpenRepositoryAttempts: () => number;
+		readonly getResolveAttempts: () => number;
 		readonly setProviderAvailable: () => void;
+		readonly fireTargetChanged: () => void;
 	} {
 		const state = options?.state ?? createFormState();
 		const model = new AutomationIsolationModel(state);
-		const repositoryState = observableValue('repositoryState', {
-			HEAD: { type: GitRefType.Head, name: 'main', commit: 'abc123' },
-			remotes: [],
-			mergeChanges: [],
-			indexChanges: [],
-			workingTreeChanges: [],
-			untrackedChanges: [],
-		});
-		const repository = upcastPartial<IGitRepository>({
-			rootUri: FOLDER,
-			state: repositoryState,
-			getRefs: options?.getRefs ?? (async () => [
-				{ type: GitRefType.Head, name: 'feature/z' },
-				{ type: GitRefType.Head, name: 'main' },
-				{ type: GitRefType.Head, name: 'feature/a' },
-				{ type: GitRefType.Head, name: 'copilot-worktree-generated' },
-			]),
-		});
 		const actionWidgetService = new RecordingActionWidgetService();
 		const visible = observableValue('repositoryControlsVisible', options?.visible ?? true);
-		let openRepositoryAttempts = 0;
+		let resolveAttempts = 0;
 		let providerAvailable = !options?.providerInitiallyUnavailable;
+		const supportsBranchResolution = options?.supportsBranchResolution ?? true;
 		const sessionTypesChanged = disposables.add(new Emitter<void>());
+		const targetChanged = disposables.add(new Emitter<void>());
 		const instantiationService = disposables.add(new TestInstantiationService());
 		stubSessionHosts(instantiationService, disposables);
 		instantiationService.stub(IActionWidgetService, actionWidgetService);
 		instantiationService.stub(IHoverService, NullHoverService);
-		instantiationService.stub(IGitService, upcastPartial<IGitService>({
-			openRepository: async folder => {
-				openRepositoryAttempts++;
-				if (options?.failOpenRepositoryOnce && openRepositoryAttempts === 1) {
-					throw new Error('failed to open repository');
-				}
-				const hasRepository = typeof options?.hasRepository === 'function' ? await options.hasRepository(folder) : options?.hasRepository;
-				return hasRepository === false ? undefined : repository;
-			},
-		}));
 		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
 			onDidChangeSessionTypes: sessionTypesChanged.event,
 			getSessionTypesForFolder: () => providerAvailable ? [{
@@ -4956,6 +4931,28 @@ suite('Automation branch picker', () => {
 					authRequirement: SessionTypeAuthRequirement.GitHub,
 				},
 			}] : [],
+			canResolveFolderBranches: () => providerAvailable && supportsBranchResolution,
+			resolveFolderBranches: async (folder, target, token) => {
+				if (!providerAvailable || !supportsBranchResolution) {
+					return undefined;
+				}
+				resolveAttempts++;
+				if (options?.failOnce && resolveAttempts === 1) {
+					throw new Error('failed to resolve repository');
+				}
+				if (options?.resolveFolderBranches) {
+					return options.resolveFolderBranches(folder, target, token);
+				}
+				const hasRepository = typeof options?.hasRepository === 'function' ? await options.hasRepository(folder) : options?.hasRepository;
+				if (hasRepository === false) {
+					return { isRepository: false, headBranch: undefined, branches: [] };
+				}
+				return {
+					isRepository: true,
+					headBranch: 'main',
+					branches: ['feature/z', 'main', 'feature/a', 'copilot-worktree-generated'],
+				};
+			},
 		}));
 		instantiationService.stub(ILogService, new NullLogService());
 
@@ -4966,7 +4963,7 @@ suite('Automation branch picker', () => {
 			state,
 			model,
 			model.folderUriObs,
-			Event.None,
+			targetChanged.event,
 			options?.revalidate ?? (() => { }),
 			undefined,
 			visible,
@@ -4978,10 +4975,13 @@ suite('Automation branch picker', () => {
 			state,
 			model,
 			actionWidgetService,
-			getOpenRepositoryAttempts: () => openRepositoryAttempts,
+			getResolveAttempts: () => resolveAttempts,
 			setProviderAvailable: () => {
 				providerAvailable = true;
 				sessionTypesChanged.fire();
+			},
+			fireTargetChanged: () => {
+				targetChanged.fire();
 			},
 		};
 	}
@@ -5066,12 +5066,12 @@ suite('Automation branch picker', () => {
 	test('offers retry after a branch load failure', async () => {
 		let attempts = 0;
 		const { container, actionWidgetService } = createItem({
-			getRefs: async () => {
+			resolveFolderBranches: async () => {
 				attempts++;
 				if (attempts === 1) {
 					throw new Error('failed');
 				}
-				return [{ type: GitRefType.Head, name: 'main' }];
+				return { isRepository: true, headBranch: 'main', branches: ['main'] };
 			},
 		});
 		await timeout(0);
@@ -5094,9 +5094,9 @@ suite('Automation branch picker', () => {
 	});
 
 	test('keeps the picker disabled while branches load and enables it when ready', async () => {
-		const refs = new DeferredPromise<Awaited<ReturnType<IGitRepository['getRefs']>>>();
+		const branches = new DeferredPromise<IFolderBranchInfo>();
 		const { container, actionWidgetService } = createItem({
-			getRefs: async () => refs.p,
+			resolveFolderBranches: async () => branches.p,
 		});
 		await timeout(0);
 		const trigger = container.querySelector<HTMLElement>('.automation-form-branch-slot');
@@ -5110,7 +5110,7 @@ suite('Automation branch picker', () => {
 			pickerVisible: false,
 		});
 
-		await refs.complete([{ type: GitRefType.Head, name: 'main' }]);
+		await branches.complete({ isRepository: true, headBranch: 'main', branches: ['main'] });
 		await timeout(0);
 		trigger.click();
 
@@ -5124,10 +5124,10 @@ suite('Automation branch picker', () => {
 	});
 
 	test('explains that Worktree is unavailable while branches load', async () => {
-		const refs = new DeferredPromise<Awaited<ReturnType<IGitRepository['getRefs']>>>();
+		const branches = new DeferredPromise<IFolderBranchInfo>();
 		const { container } = createItem({
 			state: createFormState({ isolationMode: 'workspace' }),
-			getRefs: async () => refs.p,
+			resolveFolderBranches: async () => branches.p,
 		});
 		await timeout(0);
 		const checkbox = container.querySelector<HTMLElement>('.sessions-chat-isolation-checkbox .monaco-checkbox');
@@ -5141,13 +5141,13 @@ suite('Automation branch picker', () => {
 			disabled: 'true',
 		});
 
-		await refs.complete([{ type: GitRefType.Head, name: 'main' }]);
+		await branches.complete({ isRepository: true, headBranch: 'main', branches: ['main'] });
 	});
 
-	test('offers retry when opening the repository fails in Folder mode', async () => {
-		const { container, actionWidgetService, getOpenRepositoryAttempts } = createItem({
+	test('offers retry when resolving branches fails in Folder mode', async () => {
+		const { container, actionWidgetService, getResolveAttempts } = createItem({
 			state: createFormState({ isolationMode: 'workspace' }),
-			failOpenRepositoryOnce: true,
+			failOnce: true,
 		});
 		await timeout(0);
 		const trigger = container.querySelector<HTMLElement>('.automation-form-branch-slot');
@@ -5159,7 +5159,7 @@ suite('Automation branch picker', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual({
-			attempts: getOpenRepositoryAttempts(),
+			attempts: getResolveAttempts(),
 			label: trigger.querySelector('.automation-form-branch-name')?.textContent,
 		}, {
 			attempts: 2,
@@ -5241,6 +5241,7 @@ suite('Automation branch picker', () => {
 		});
 
 		setProviderAvailable();
+		await timeout(0);
 
 		assert.deepStrictEqual({
 			mode: model.isolationMode,
@@ -5250,6 +5251,98 @@ suite('Automation branch picker', () => {
 			mode: 'worktree',
 			persistedBranch: 'feature/saved',
 			disabled: 'false',
+		});
+	});
+
+	test('renders a detached HEAD commit SHA in Folder mode', async () => {
+		const { container } = createItem({
+			state: createFormState({ isolationMode: 'workspace' }),
+			resolveFolderBranches: async () => ({
+				isRepository: true,
+				headBranch: undefined,
+				detachedCommit: 'abc1234567890abcdef1234567890abcdef12345',
+				branches: ['main'],
+			}),
+		});
+		await timeout(0);
+		const trigger = container.querySelector<HTMLElement>('.automation-form-branch-slot');
+		assert.ok(trigger);
+		assert.strictEqual(trigger.querySelector('.automation-form-branch-name')?.textContent, '(abc1234)');
+	});
+
+	test('disables Worktree when the repository has no local branches', async () => {
+		const { container } = createItem({
+			state: createFormState({ isolationMode: 'workspace' }),
+			resolveFolderBranches: async () => ({
+				isRepository: true,
+				headBranch: undefined,
+				branches: [],
+			}),
+		});
+		await timeout(0);
+		const checkbox = container.querySelector<HTMLElement>('.sessions-chat-isolation-checkbox .monaco-checkbox');
+		assert.ok(checkbox);
+		assert.deepStrictEqual({
+			display: container.style.display,
+			disabled: checkbox.getAttribute('aria-disabled'),
+		}, {
+			display: '',
+			disabled: 'true',
+		});
+	});
+
+	test('hides isolation controls when the provider does not support folder branch resolution', async () => {
+		const { container, model, state } = createItem({
+			visible: true,
+			supportsBranchResolution: false,
+		});
+		await timeout(0);
+		assert.deepStrictEqual({
+			display: container.style.display,
+			ariaHidden: container.getAttribute('aria-hidden'),
+			isolationMode: state.isolationMode,
+			branch: model.persistedBranch,
+		}, {
+			display: 'none',
+			ariaHidden: 'true',
+			isolationMode: 'workspace',
+			branch: undefined,
+		});
+	});
+
+	test('reloads branches when the target provider changes and cancels stale requests', async () => {
+		const firstRequest = new DeferredPromise<IFolderBranchInfo>();
+		const seenProviders: (string | undefined)[] = [];
+		const cancelled: boolean[] = [];
+		const { container, state, fireTargetChanged } = createItem({
+			state: createFormState({ providerId: 'host-a', sessionTypeId: 'copilotcli' }),
+			resolveFolderBranches: async (_folder, target, token) => {
+				seenProviders.push(target?.providerId);
+				if (target?.providerId === 'host-a') {
+					if (token) {
+						disposables.add(token.onCancellationRequested(() => cancelled.push(true)));
+					}
+					return firstRequest.p;
+				}
+				return { isRepository: true, headBranch: 'develop', branches: ['develop'] };
+			},
+		});
+		await timeout(0);
+
+		state.providerId = 'host-b';
+		fireTargetChanged();
+		await timeout(0);
+		await firstRequest.complete({ isRepository: true, headBranch: 'stale', branches: ['stale'] });
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			seenProviders,
+			cancelled,
+			label: container.querySelector('.automation-form-branch-name')?.textContent,
+		}, {
+			seenProviders: ['host-a', 'host-b'],
+			cancelled: [true],
+			label: 'develop',
 		});
 	});
 
@@ -5460,15 +5553,15 @@ suite('Automation branch picker', () => {
 			isolationMode: undefined,
 			branch: undefined,
 		});
-		const { container, model, getOpenRepositoryAttempts } = createItem({ state, visible: true });
+		const { container, model, getResolveAttempts } = createItem({ state, visible: true });
 		await timeout(0);
 
-		assert.strictEqual(getOpenRepositoryAttempts(), 0);
+		assert.strictEqual(getResolveAttempts(), 0);
 		model.setQuickChat(false, FOLDER);
 		await timeout(0);
 
 		assert.deepStrictEqual({
-			attempts: getOpenRepositoryAttempts(),
+			attempts: getResolveAttempts(),
 			folderUri: model.folderUri?.toString(),
 			branch: container.querySelector('.automation-form-branch-name')?.textContent,
 			supportsWorktreeConfiguration: model.supportsWorktreeConfiguration,
@@ -5518,7 +5611,6 @@ suite('Automation dialog end date', () => {
 		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() { });
 		instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
 		instantiationService.stub(IActionWidgetService, new RecordingActionWidgetService());
-		instantiationService.stub(IGitService, upcastPartial<IGitService>({ openRepository: async () => undefined }));
 		const sessionTypesChanged = disposables.add(new Emitter<void>());
 		const sessionsManagementService = instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
 			automationSession: constObservable(undefined),

@@ -147,6 +147,18 @@ export interface INestedChatFolderInfo {
 	readonly defaultBranch: string | undefined;
 }
 
+/** Git repository and local branch facts for a folder before a session is created. */
+export interface IFolderBranchInfo {
+	/** Whether the folder is in a Git repository supporting worktree isolation. */
+	readonly isRepository: boolean;
+	/** The current or default branch name for the folder, when available. */
+	readonly headBranch: string | undefined;
+	/** Commit SHA when HEAD is detached and no branch name is available. */
+	readonly detachedCommit?: string;
+	/** Local branch names available in the repository. */
+	readonly branches: readonly string[];
+}
+
 /**
  * Why a nested chat could not be given the chosen workspace, in a message for the user.
  * `notSupported`: the provider, host, or agent cannot give it that workspace. `refused`: the host refused the
@@ -1047,6 +1059,12 @@ export interface ISessionsProvider {
 
 	/** Branch names of the repository of `folder` matching `query` (may be empty), as `chat`'s own agent lists them. */
 	getNestedChatBranches(sessionId: string, chat: URI, folder: URI, query: string, token: CancellationToken): Promise<readonly string[]>;
+
+	/**
+	 * Optional. Resolves Git repository availability, current/default branch, and local branches
+	 * for `folder` using `sessionTypeId` before a session is created.
+	 */
+	resolveFolderBranches?(folder: URI, sessionTypeId: string, token: CancellationToken): Promise<IFolderBranchInfo>;
 
 	/**
 	 * Gives `chat`, an untitled peer chat of the session that has not sent a request, the chosen workspace;
