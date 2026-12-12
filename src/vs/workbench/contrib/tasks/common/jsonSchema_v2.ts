@@ -624,7 +624,7 @@ const schema: IJSONSchema = {
 						},
 						osx: {
 							'$ref': '#/definitions/osSpecificTaskRunnerConfiguration',
-							'description': nls.localize('JsonSchema.mac', 'Mac specific command configuration')
+							'description': nls.localize('JsonSchema.mac', 'macOS specific command configuration')
 						},
 						linux: {
 							'$ref': '#/definitions/osSpecificTaskRunnerConfiguration',
