@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, withCopilotUsageInfo, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
+import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, withCopilotChatUsageInfo, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import type { ILocalTurnExecution } from '../../common/localModel.js';
 import type { ILocalModelDirectRequestWait } from './localModelBridge/localModelProvider.js';
 import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, NextActionPredictionOptions, NextActionPredictionSnapshot, MessageSource, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
@@ -16186,8 +16186,9 @@ export class CopilotAgentSession extends Disposable {
 				return;
 			}
 			const sessionUri = this.launchOwner.toString();
+			const chatUri = this._chatChannelUri.toString();
 			const state = this._stateManager.getSessionState(sessionUri);
-			const nextMeta = withCopilotUsageInfo(state?._meta, {
+			const nextMeta = withCopilotChatUsageInfo(state?._meta, chatUri, {
 				currentTokens: e.data.currentTokens,
 				tokenLimit: e.data.tokenLimit,
 				messagesLength: e.data.messagesLength,

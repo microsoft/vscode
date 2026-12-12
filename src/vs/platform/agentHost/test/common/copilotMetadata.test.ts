@@ -12,7 +12,7 @@ import { readAgentToolOutputDelta } from '../../common/meta/agentToolCallMeta.js
 import { readAgentContextUsage } from '../../common/meta/agentUsageMeta.js';
 import { readAgentMessagePresentation } from '../../common/meta/agentMessageMeta.js';
 import { hasAgentMetadata } from '../../common/meta/metadata.js';
-import { readCopilotContextUsage, readCopilotErrorDetail, readCopilotToolOrigin, readCopilotToolOutputDelta, readCopilotUsageDetail, withCopilotToolPreferences, withCopilotUsageInfo } from '../../common/meta/copilotd/copilotdMetadataReader.js';
+import { readCopilotChatContextUsage, readCopilotErrorDetail, readCopilotToolOrigin, readCopilotToolOutputDelta, readCopilotUsageDetail, withCopilotChatUsageInfo, withCopilotToolPreferences } from '../../common/meta/copilotd/copilotdMetadataReader.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, MessageAttachmentKind, MessageKind, readUsageInfoMeta, withMessageRequestHiddenFromTranscript, type Message } from '../../common/state/sessionState.js';
 
 suite('Copilot metadata', () => {
@@ -24,19 +24,20 @@ suite('Copilot metadata', () => {
 
 	test('features dispatch without inspecting private host data', () => {
 		const detail = { type: 'selection', text: 'captured' };
+		const chat = 'ahp-chat:/test';
 		assert.deepStrictEqual({
 			attachment: readAttachmentDetail({ _meta: { 'copilot.attachmentDetail': detail } }),
 			attachmentWithOtherMetadata: readAttachmentDetail({ _meta: { 'copilot.attachmentDetail': detail, browserView: null } }),
 			chunk: readAgentToolOutputDelta({ _meta: { 'copilot.toolOutputDelta': 'output' } }, {}, {}),
 			preferredChunk: readAgentToolOutputDelta({ _meta: { 'copilot.toolOutputDelta': 'output' } }, { _meta: { toolKind: null } }, {}),
-			context: readAgentContextUsage({ _meta: { 'copilot.usageInfo': { currentTokens: 0, tokenLimit: 100, messagesLength: 0 } } }, { _meta: { contextAttribution: null } }),
+			context: readAgentContextUsage({ _meta: { 'copilot.chatUsageInfo': { [chat]: { currentTokens: 0, tokenLimit: 100, messagesLength: 0 } } } }, chat),
 			presentation: readAgentMessagePresentation({ text: 'display', origin: { kind: MessageKind.Tool }, _meta: { 'copilot.visibility': 'internal' } }),
 		}, {
 			attachment: { type: 'selection', raw: detail, text: 'captured', url: undefined },
 			attachmentWithOtherMetadata: { type: 'selection', raw: detail, text: 'captured', url: undefined },
 			chunk: { output: 'output', isPty: false },
 			preferredChunk: undefined,
-			context: undefined,
+			context: { currentTokens: 0, tokenLimit: 100, messagesLength: 0 },
 			presentation: { hiddenFromTranscript: false, requestHiddenFromTranscript: true, systemInitiatedLabel: undefined },
 		});
 	});
@@ -101,10 +102,11 @@ suite('Copilot metadata', () => {
 	});
 
 	test('validates optional fields without dropping open wire payloads', () => {
+		const chat = 'ahp-chat:/test';
 		assert.deepStrictEqual({
 			error: readCopilotErrorDetail({ _meta: { 'copilot.errorDetail': { statusCode: 1.5, eligibleForAutoSwitch: false, providerCallId: 42 } } }),
 			usage: readCopilotUsageDetail({ _meta: { 'copilot.usageDetail': { cost: Infinity, duration: -1, timeToFirstTokenMs: 1.5, copilotUsage: { totalNanoAiu: 'bad', future: true } } } }),
-			context: readCopilotContextUsage({ _meta: { 'copilot.usageInfo': { currentTokens: 0, tokenLimit: 100, messagesLength: 0, future: true } } }),
+			context: readCopilotChatContextUsage({ _meta: { 'copilot.chatUsageInfo': { [chat]: { currentTokens: 0, tokenLimit: 100, messagesLength: 0, future: true } } } }, chat),
 			origin: readCopilotToolOrigin({ _meta: { 'copilot.toolOrigin': { kind: 'future', mcpServerName: 42 } } }),
 		}, {
 			error: { eligibleForAutoSwitch: false },
@@ -125,22 +127,34 @@ suite('Copilot metadata', () => {
 
 	test('context usage round trips through session metadata without losing other keys', () => {
 		const usage = { currentTokens: 10, tokenLimit: 100, messagesLength: 2, conversationTokens: 5 };
+		const chat = 'ahp-chat:/test';
+		const peer = 'ahp-chat:/peer';
 		assert.deepStrictEqual({
-			written: withCopilotUsageInfo(undefined, usage),
-			preserved: withCopilotUsageInfo({ opaque: true }, usage),
-			updated: withCopilotUsageInfo({ 'copilot.usageInfo': { currentTokens: 1, tokenLimit: 10, messagesLength: 1 } }, usage),
-			cleared: withCopilotUsageInfo({ 'copilot.usageInfo': usage, opaque: true }, undefined),
-			clearedLast: withCopilotUsageInfo({ 'copilot.usageInfo': usage }, undefined),
-			unchanged: withCopilotUsageInfo({ opaque: true }, undefined),
-			readBack: readCopilotContextUsage({ _meta: withCopilotUsageInfo(undefined, usage) }),
+			written: withCopilotChatUsageInfo(undefined, chat, usage),
+			preserved: withCopilotChatUsageInfo({ opaque: true }, chat, usage),
+			updated: withCopilotChatUsageInfo({ 'copilot.chatUsageInfo': { [chat]: { currentTokens: 1, tokenLimit: 10, messagesLength: 1 } } }, chat, usage),
+			cleared: withCopilotChatUsageInfo({ 'copilot.chatUsageInfo': { [chat]: usage }, opaque: true }, chat, undefined),
+			clearedLast: withCopilotChatUsageInfo({ 'copilot.chatUsageInfo': { [chat]: usage } }, chat, undefined),
+			unchanged: withCopilotChatUsageInfo({ opaque: true }, chat, undefined),
+			readBack: readCopilotChatContextUsage({ _meta: withCopilotChatUsageInfo(undefined, chat, usage) }, chat),
+			peerIsolated: readCopilotChatContextUsage({ _meta: withCopilotChatUsageInfo(withCopilotChatUsageInfo(undefined, chat, usage), peer, { currentTokens: 5, tokenLimit: 50, messagesLength: 1 }) }, chat),
+			peerRead: readCopilotChatContextUsage({ _meta: withCopilotChatUsageInfo(withCopilotChatUsageInfo(undefined, chat, usage), peer, { currentTokens: 5, tokenLimit: 50, messagesLength: 1 }) }, peer),
+			invalidCapacity: readCopilotChatContextUsage({ _meta: { 'copilot.chatUsageInfo': { [chat]: { ...usage, tokenLimit: 0 } } } }, chat),
+			wrongChat: readCopilotChatContextUsage({ _meta: withCopilotChatUsageInfo(undefined, peer, usage) }, chat),
+			futurePreserved: readCopilotChatContextUsage({ _meta: { 'copilot.chatUsageInfo': { [chat]: { ...usage, future: true } } } }, chat),
 		}, {
-			written: { 'copilot.usageInfo': usage },
-			preserved: { opaque: true, 'copilot.usageInfo': usage },
-			updated: { 'copilot.usageInfo': usage },
+			written: { 'copilot.chatUsageInfo': { [chat]: usage } },
+			preserved: { opaque: true, 'copilot.chatUsageInfo': { [chat]: usage } },
+			updated: { 'copilot.chatUsageInfo': { [chat]: usage } },
 			cleared: { opaque: true },
 			clearedLast: undefined,
 			unchanged: { opaque: true },
 			readBack: usage,
+			peerIsolated: usage,
+			peerRead: { currentTokens: 5, tokenLimit: 50, messagesLength: 1 },
+			invalidCapacity: undefined,
+			wrongChat: undefined,
+			futurePreserved: usage,
 		});
 	});
 

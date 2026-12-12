@@ -2044,7 +2044,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 							this._config.connection.initializeResult.get()?.terminalCommandPrefix,
 							this._config.connection.resourceUris,
 							turn => this._getTurnErrorDetails(sessionResource, turn, allowTurnResume),
-							readAgentContextUsage(sessionState, sessionState.turns.at(-1)?.usage),
+							readAgentContextUsage(sessionState, chatURI.toString()),
 							this._managedPluginRetryTarget(resolvedSession, chatURI),
 							this._showHookFailures,
 						));
@@ -3206,19 +3206,19 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				this._createTurnModelLookup(sessionResource, lastTurnModelSelection(state)?.id), this._chatErrorContext(sessionResource),
 				this._config.connection.initializeResult.get()?.terminalCommandPrefix, this._config.connection.resourceUris,
 				turn => this._getTurnErrorDetails(sessionResource, turn, allowTurnResume),
-				turns.at(-1) === chat.turns.at(-1) ? readAgentContextUsage(state, chat.turns.at(-1)?.usage) : undefined,
+				turns.at(-1) === chat.turns.at(-1) ? readAgentContextUsage(state, chatURI) : undefined,
 				this._managedPluginRetryTarget(backendSession, chatURI), this._showHookFailures), reason);
 			if (historyTurns) {
 				this._syncHistoryCheckpoints(sessionResource, historyTurns);
 			}
 		};
-		let previousContextUsage = currentState ? readAgentContextUsage(currentState, currentState.turns.at(-1)?.usage) : undefined;
+		let previousContextUsage = currentState ? readAgentContextUsage(currentState, chatURI) : undefined;
 		disposables.add(sessionSub.onDidChange(() => {
 			const state = this._getSessionState(sessionStr, chatURI);
 			if (!state || state.activeTurn) {
 				return;
 			}
-			const contextUsage = readAgentContextUsage(state, state.turns.at(-1)?.usage);
+			const contextUsage = readAgentContextUsage(state, chatURI);
 			if (!equals(previousContextUsage, contextUsage)) {
 				previousContextUsage = contextUsage;
 				reconcileHistory('metadata');
@@ -4706,7 +4706,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				// subagent usage into the parent turn under scope `''`), so it is
 				// emitted as-is — no separate re-aggregation of subagent credits.
 				const session = mergedState$.read(reader);
-				const contextUsage = session ? readAgentContextUsage(session, rawUsage) : undefined;
+				const contextUsage = session ? readAgentContextUsage(session, opts.chatURI.toString()) : undefined;
 				const modelLookup = this._createTurnModelLookup(opts.sessionResource, turn$.read(reader)?.message.model?.id);
 				const usage = usageInfoToChatUsage(rawUsage, modelLookup.toModelDisplayName, contextUsage);
 				if (!usage) {
