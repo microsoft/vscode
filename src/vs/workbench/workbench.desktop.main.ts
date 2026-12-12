@@ -198,6 +198,9 @@ import './contrib/canvases/electron-browser/editorCanvases.contribution.js';
 // Splash
 import './contrib/splash/electron-browser/splash.contribution.js';
 
+// Spaces
+import './contrib/spaces/electron-browser/spaces.contribution.js';
+
 // Local History
 import './contrib/localHistory/electron-browser/localHistory.contribution.js';
 

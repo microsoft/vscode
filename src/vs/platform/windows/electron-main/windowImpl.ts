@@ -176,6 +176,12 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 	private readonly _onDidChangeAlwaysOnTop = this._register(new Emitter<boolean>());
 	readonly onDidChangeAlwaysOnTop = this._onDidChangeAlwaysOnTop.event;
 
+	private readonly _onWillFocus = this._register(new Emitter<void>());
+	readonly onWillFocus = this._onWillFocus.event;
+
+	private readonly _onDidRequestAttention = this._register(new Emitter<void>());
+	readonly onDidRequestAttention = this._onDidRequestAttention.event;
+
 	//#endregion
 
 	abstract readonly id: number;
@@ -189,6 +195,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 	 * Unlike `isMaximized()`, remains set while a maximized window is minimized.
 	 */
 	protected maximized = false;
+	get isMaximized(): boolean { return this.maximized; }
 
 	private hasWindowControlOverlay = false;
 
@@ -457,14 +464,17 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 
 		switch (options?.mode ?? FocusMode.Transfer) {
 			case FocusMode.Transfer:
+				this._onWillFocus.fire();
 				this.doFocusWindow();
 				break;
 
 			case FocusMode.Notify:
+				this._onDidRequestAttention.fire();
 				this.showNotifyFocus();
 				break;
 
 			case FocusMode.Force:
+				this._onWillFocus.fire();
 				if (isMacintosh) {
 					if (electron.app.isHidden()) {
 						// Show first: a hidden app ignores window focus and re-focuses its last active window when un-hidden
@@ -806,6 +816,9 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 	private pendingLoadConfig: INativeWindowConfiguration | undefined;
 	private wasLoaded = false;
 
+	/** Set once the window was visible or minimized; a window hidden afterwards was hidden on purpose, e.g. by Spaces. */
+	private wasShown = false;
+
 	private readonly jsCallStackMap: Map<string, number>;
 	private readonly jsCallStackEffectiveSampleCount: number;
 	private readonly jsCallStackCollector: Delayer<void>;
@@ -882,11 +895,14 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 
 			this._id = this._win.id;
 			this.setWin(this._win, options);
+			this._register(Event.once(Event.fromNodeEventEmitter(this._win, 'show'))(() => this.wasShown = true));
 
 			// Apply some state after window creation
 			this.applyState(this.windowState, hasMultipleDisplays, config.minimized);
 
 			this._lastFocusTime = Date.now(); // since we show directly, we need to set the last focus time too
+
+			this.wasShown ||= this._win.isVisible() || this._win.isMinimized();
 		}
 		//#endregion
 
@@ -1412,7 +1428,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 		// Only do this when running out of sources and not when running tests
 		if (!this.environmentMainService.isBuilt && !this.environmentMainService.extensionTestsLocationURI) {
 			this._register(new RunOnceScheduler(() => {
-				if (this._win && !this._win.isVisible() && !this._win.isMinimized()) {
+				if (this._win && !this._win.isVisible() && !this._win.isMinimized() && !this.wasShown) {
 					this._win.show();
 					this.focus({ mode: FocusMode.Force });
 					this._win.webContents.openDevTools();
