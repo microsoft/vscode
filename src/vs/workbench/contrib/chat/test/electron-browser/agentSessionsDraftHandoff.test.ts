@@ -1007,6 +1007,10 @@ suite('Agents Window draft handoff and Copilot introduction', () => {
 			variant: 'original',
 			title: 'You\'re using a new Copilot experience',
 			description: 'This new implementation unlocks exciting new capabilities, while previous agent harnesses remain available. If anything seems off, [let us know](https://github.com/microsoft/vscode/issues).',
+		}, {
+			variant: 'deprecation',
+			title: 'You\'re using a new Copilot experience',
+			description: 'This agent harness replaces the Local harness, which is deprecated and will be removed in a future release. Only the harness changes: your agents still run on your machine by default. [Let us know](https://github.com/microsoft/vscode/issues) how it goes.',
 		}];
 
 		for (const copy of copies) {

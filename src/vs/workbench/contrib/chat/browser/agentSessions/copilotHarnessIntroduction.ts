@@ -7,7 +7,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { localize } from '../../../../../nls.js';
 import { ChatInputNotificationActionKind, IChatInputNotificationCommandAction } from '../widget/input/chatInputNotificationService.js';
 
-export const copilotHarnessIntroductionCopyVariants = ['current', 'capabilities', 'agent', 'original'] as const;
+export const copilotHarnessIntroductionCopyVariants = ['current', 'capabilities', 'agent', 'original', 'deprecation'] as const;
 export type CopilotHarnessIntroductionCopyVariant = typeof copilotHarnessIntroductionCopyVariants[number];
 
 export const copilotHarnessIntroductionButtonVariants = ['dismiss', 'feedback'] as const;
@@ -36,6 +36,9 @@ export function getCopilotHarnessIntroductionContent(
 			break;
 		case 'original':
 			description = localize('copilotHarnessOriginalDescription', "This new implementation unlocks exciting new capabilities, while previous agent harnesses remain available. If anything seems off, [let us know]({0}).", feedbackUrl);
+			break;
+		case 'deprecation':
+			description = localize('copilotHarnessDeprecationDescription', "This agent harness replaces the Local harness, which is deprecated and will be removed in a future release. Only the harness changes: your agents still run on your machine by default. [Let us know]({0}) how it goes.", feedbackUrl);
 			break;
 	}
 
