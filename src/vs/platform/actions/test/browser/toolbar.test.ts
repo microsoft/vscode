@@ -31,7 +31,7 @@ class TestWorkbenchToolBar extends WorkbenchToolBar {
 suite('WorkbenchToolBar', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createToolBar(telemetryService: ITelemetryService, options: IWorkbenchToolBarOptions, onContextMenu?: (delegate: IContextMenuDelegate) => void): TestWorkbenchToolBar {
+	function createToolBar(telemetryService: ITelemetryService, options: IWorkbenchToolBarOptions, onContextMenu?: (delegate: IContextMenuDelegate & { menuId?: MenuId }) => void): TestWorkbenchToolBar {
 		const toolBar = new TestWorkbenchToolBar(
 			$('div'),
 			options,
@@ -144,6 +144,23 @@ suite('WorkbenchToolBar', () => {
 			assert.strictEqual(result.actionIds.includes('resetThisMenu'), false);
 		});
 	});
+
+	for (const contextMenu of [MenuId.TitleBarContext, undefined]) {
+		test(contextMenu ? 'shows the configured context menu for a non-hideable submenu' : 'does not show an empty context menu for a non-hideable submenu', () => {
+			let shown = 0;
+			const toolBar = createToolBar(new TestTelemetryService(), { hiddenItemStrategy: HiddenItemStrategy.NoHide, contextMenu }, delegate => {
+				shown++;
+				assert.strictEqual(delegate.menuId, contextMenu);
+				assert.deepStrictEqual(delegate.getActions(), []);
+			});
+			const submenu = new SubmenuItemAction({ title: 'Agents', submenu: MenuId.AgentsTitleBarControlMenu }, undefined, [toAction({ id: 'child', label: 'Child', run() { } })]);
+			toolBar.setActions([submenu]);
+			const target = toolBar.getItemElement(0);
+			assert.ok(target);
+			target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+			assert.strictEqual(shown, contextMenu ? 1 : 0);
+		});
+	}
 
 	test('items that always show cannot be hidden, and list the items that can be', () => {
 		const hidden = new Set(['optional2']);
