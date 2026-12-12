@@ -21,7 +21,7 @@ export const nodeSocketFactory = new class implements ISocketFactory<RemoteConne
 			const socket = net.createConnection({ host: host, port: port }, () => {
 				socket.removeListener('error', reject);
 
-				socket.write(makeRawSocketHeaders(path, query, debugLabel));
+				socket.write(makeRawSocketHeaders(path, query, debugLabel, { host, port }));
 
 				const onData = (data: Buffer) => {
 					const strData = data.toString();

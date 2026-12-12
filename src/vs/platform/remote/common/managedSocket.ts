@@ -8,7 +8,14 @@ import { Emitter, Event, PauseableEmitter } from '../../../base/common/event.js'
 import { Disposable, DisposableStore } from '../../../base/common/lifecycle.js';
 import { ISocket, SocketCloseEvent, SocketDiagnostics, SocketDiagnosticsEventType } from '../../../base/parts/ipc/common/ipc.net.js';
 
-export const makeRawSocketHeaders = (path: string, query: string, deubgLabel: string) => {
+/**
+ * Builds the raw HTTP/1.1 upgrade request for a WebSocket connection.
+ * @param target The host and port the socket is connected to. Used for the
+ * request target and the `Host` header (required by RFC 9112, section 3.2).
+ * Defaults to `localhost` for sockets that are not connected to a host, such
+ * as managed sockets.
+ */
+export const makeRawSocketHeaders = (path: string, query: string, deubgLabel: string, target?: { host: string; port: number }) => {
 	// https://tools.ietf.org/html/rfc6455#section-4
 	const buffer = new Uint8Array(16);
 	for (let i = 0; i < 16; i++) {
@@ -16,8 +23,16 @@ export const makeRawSocketHeaders = (path: string, query: string, deubgLabel: st
 	}
 	const nonce = encodeBase64(VSBuffer.wrap(buffer));
 
+	let authority = 'localhost';
+	if (target) {
+		// IPv6 literals must be enclosed in brackets
+		const host = (/:/.test(target.host) && !/\[/.test(target.host)) ? `[${target.host}]` : target.host;
+		authority = `${host}:${target.port}`;
+	}
+
 	const headers = [
-		`GET ws://localhost${path}?${query}&skipWebSocketFrames=true HTTP/1.1`,
+		`GET ws://${authority}${path}?${query}&skipWebSocketFrames=true HTTP/1.1`,
+		`Host: ${authority}`,
 		`Connection: Upgrade`,
 		`Upgrade: websocket`,
 		`Sec-WebSocket-Key: ${nonce}`
