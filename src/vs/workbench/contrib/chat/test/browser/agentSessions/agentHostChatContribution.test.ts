@@ -2978,11 +2978,12 @@ suite('AgentHostChatContribution', () => {
 		}
 		test('session context updates reach the usage widget without changing turn tokens', async () => {
 			const context = { currentTokens: 200, tokenLimit: 1_000, messagesLength: 3 };
-			const { startRequest, fire, backendSession } = await openWireSession({ session: { _meta: { 'copilot.usageInfo': context } } });
+			const chatUri = 'ahp-chat:/host-assigned-conversation-73';
+			const { startRequest, fire, backendSession } = await openWireSession({ session: { _meta: { 'copilot.chatUsageInfo': { [chatUri]: context } } } });
 			const { turnId, progress, finish } = await startRequest();
 			fire({ type: ActionType.ChatUsage, turnId, usage: { inputTokens: 90, outputTokens: 10 } });
 			const before = progress.findLast((part): part is IChatUsage => part.kind === 'usage');
-			fire({ type: ActionType.SessionMetaChanged, _meta: { 'copilot.usageInfo': { ...context, currentTokens: 250 } } }, backendSession.toString());
+			fire({ type: ActionType.SessionMetaChanged, _meta: { 'copilot.chatUsageInfo': { [chatUri]: { ...context, currentTokens: 250 } } } }, backendSession.toString());
 			const after = progress.findLast((part): part is IChatUsage => part.kind === 'usage');
 			await finish();
 			assert.deepStrictEqual([before, after].map(usage => usage && {
@@ -2994,8 +2995,9 @@ suite('AgentHostChatContribution', () => {
 		});
 		test('reopened chats restore current occupancy only on the latest response and update it while idle', async () => {
 			const context = { currentTokens: 200, tokenLimit: 1_000, messagesLength: 3 };
+			const chatUri = 'ahp-chat:/host-assigned-conversation-73';
 			const { chatSession, fire, backendSession } = await openWireSession({
-				session: { _meta: { 'copilot.usageInfo': context } },
+				session: { _meta: { 'copilot.chatUsageInfo': { [chatUri]: context } } },
 				chat: {
 					turns: ['older', 'latest'].map(id => ({
 						id, state: TurnState.Complete, message: { text: id, origin: { kind: MessageKind.User } },
@@ -3005,7 +3007,7 @@ suite('AgentHostChatContribution', () => {
 			});
 			const contextInHistory = () => chatSession.history.filter(item => item.type === 'response').map(item => item.parts.find((part): part is IChatUsage => part.kind === 'usage')?.contextUsage);
 			const initial = contextInHistory();
-			fire({ type: ActionType.SessionMetaChanged, _meta: { 'copilot.usageInfo': { ...context, currentTokens: 250 } } }, backendSession.toString());
+			fire({ type: ActionType.SessionMetaChanged, _meta: { 'copilot.chatUsageInfo': { [chatUri]: { ...context, currentTokens: 250 } } } }, backendSession.toString());
 			const updated = contextInHistory();
 			fire({ type: ActionType.SessionMetaChanged, _meta: undefined }, backendSession.toString());
 			assert.deepStrictEqual([initial, updated, contextInHistory()], [
@@ -3014,17 +3016,34 @@ suite('AgentHostChatContribution', () => {
 				[undefined, undefined],
 			]);
 		});
-		test('VS Code context attribution wins over Copilot context during a live turn', async () => {
-			const { startRequest, fire } = await openWireSession({ session: { _meta: { 'copilot.usageInfo': { currentTokens: 200, tokenLimit: 1_000, messagesLength: 3 } } } });
+		test('Copilot context remains visible alongside native attribution', async () => {
+			const chatUri = 'ahp-chat:/host-assigned-conversation-73';
+			const { startRequest, fire } = await openWireSession({ session: { _meta: { 'copilot.chatUsageInfo': { [chatUri]: { currentTokens: 200, tokenLimit: 1_000, messagesLength: 3 } } } } });
 			const { turnId, progress, finish } = await startRequest();
 			fire({ type: ActionType.ChatUsage, turnId, usage: { inputTokens: 90, outputTokens: 10, _meta: { contextAttribution: { totalTokens: 90, entries: [{ kind: 'system', id: 'system', label: 'System prompt', tokens: 9 }] } } } });
 			await finish();
 			const usage = progress.findLast((part): part is IChatUsage => part.kind === 'usage');
 			assert.deepStrictEqual({ context: usage?.contextUsage, attribution: usage?.promptTokenDetails }, {
-				context: undefined, attribution: [
+				context: { currentTokens: 200, tokenLimit: 1_000 }, attribution: [
 					{ category: 'System', label: 'System prompt', percentageOfPrompt: 10 },
 					{ category: 'User Context', label: 'Messages', percentageOfPrompt: 90 },
 				],
+			});
+		});
+		test('peer chats keep separate Copilot context windows', async () => {
+			const chatUri = 'ahp-chat:/host-assigned-conversation-73';
+			const peerUri = 'ahp-chat:/peer';
+			const { readAgentContextUsage } = await import('../../../../../../platform/agentHost/common/meta/agentUsageMeta.js');
+			assert.deepStrictEqual({
+				chat: readAgentContextUsage({ _meta: { 'copilot.chatUsageInfo': { [chatUri]: { currentTokens: 100, tokenLimit: 1_000, messagesLength: 2 }, [peerUri]: { currentTokens: 900, tokenLimit: 2_000, messagesLength: 5 } } } }, chatUri),
+				peer: readAgentContextUsage({ _meta: { 'copilot.chatUsageInfo': { [chatUri]: { currentTokens: 100, tokenLimit: 1_000, messagesLength: 2 }, [peerUri]: { currentTokens: 900, tokenLimit: 2_000, messagesLength: 5 } } } }, peerUri),
+				afterUpdateChat: readAgentContextUsage({ _meta: { 'copilot.chatUsageInfo': { [chatUri]: { currentTokens: 150, tokenLimit: 1_000, messagesLength: 2 }, [peerUri]: { currentTokens: 900, tokenLimit: 2_000, messagesLength: 5 } } } }, chatUri),
+				afterUpdatePeer: readAgentContextUsage({ _meta: { 'copilot.chatUsageInfo': { [chatUri]: { currentTokens: 150, tokenLimit: 1_000, messagesLength: 2 }, [peerUri]: { currentTokens: 900, tokenLimit: 2_000, messagesLength: 5 } } } }, peerUri),
+			}, {
+				chat: { currentTokens: 100, tokenLimit: 1_000, messagesLength: 2 },
+				peer: { currentTokens: 900, tokenLimit: 2_000, messagesLength: 5 },
+				afterUpdateChat: { currentTokens: 150, tokenLimit: 1_000, messagesLength: 2 },
+				afterUpdatePeer: { currentTokens: 900, tokenLimit: 2_000, messagesLength: 5 },
 			});
 		});
 		test('VS Code account quotas still reach the entitlement service rather than becoming context usage', async () => {

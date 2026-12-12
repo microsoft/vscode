@@ -7,9 +7,10 @@ import type { SessionState, UsageInfo } from '../state/protocol/state.js';
 import { LOCAL_MODEL_META_KEY } from '../localModel.js';
 import { hasAgentMetadata } from './metadata.js';
 import { readUsageInfoMeta as readVSCodeUsage, type UsageInfoMeta as VSCodeUsage } from './vscode/agentUsageMeta.js';
-import { readCopilotContextUsage, readCopilotUsageDetail } from './copilotd/copilotdMetadataReader.js';
+import { readCopilotChatContextUsage, readCopilotUsageDetail } from './copilotd/copilotdMetadataReader.js';
 
 export { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, readChatUsage, readLocalModelTurnExecution, withChatUsage, type AiCreditsStatus, type IAgentChatUsage } from './vscode/agentUsageMeta.js';
+export { withCopilotChatUsageInfo } from './copilotd/copilotdMetadataReader.js';
 
 export interface IAgentLatestModelCall {
 	readonly cost?: number;
@@ -53,6 +54,6 @@ export function readUsageInfoMeta(usage: UsageInfo | undefined): UsageInfoMeta {
 	return latestModelCall ? { latestModelCall } : {};
 }
 
-export function readAgentContextUsage(session: Pick<SessionState, '_meta'>, usage: UsageInfo | undefined): IAgentContextUsage | undefined {
-	return hasAgentMetadata(usage, ['contextAttribution']) ? undefined : readCopilotContextUsage(session);
+export function readAgentContextUsage(session: Pick<SessionState, '_meta'>, chat: string): IAgentContextUsage | undefined {
+	return readCopilotChatContextUsage(session, chat);
 }
