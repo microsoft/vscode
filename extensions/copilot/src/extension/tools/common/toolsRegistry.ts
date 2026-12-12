@@ -30,6 +30,12 @@ export enum CopilotToolMode {
 
 export interface ICopilotToolExtension<T> {
 	/**
+	 * Associates private invocation state with an id that is round-tripped through the language
+	 * model tools service. The caller must dispose the registration when that invocation completes.
+	 */
+	registerInvocationContext?(id: string, promptContext: IBuildPromptContext, token: vscode.CancellationToken): IDisposable;
+
+	/**
 	 * Called when edits are made in a tool call response. The tool can return
 	 * a confirmation that will be shown to the user before edits are applied.
 	 */
