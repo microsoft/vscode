@@ -5063,6 +5063,17 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this._sessionGroupsService.renameGroup(this.getEditableGroupId(headerId), name);
 	}
 
+	/** Updates the appearance of an editable custom group. */
+	setGroupAppearance(headerId: string, appearance: { icon?: string | null; color?: string | null }): void {
+		const groupId = this.getEditableGroupId(headerId);
+		if (appearance.icon !== undefined) {
+			this._sessionGroupsService.setGroupIcon(groupId, appearance.icon ?? undefined);
+		}
+		if (appearance.color !== undefined) {
+			this._sessionGroupsService.setGroupColor(groupId, appearance.color ?? undefined);
+		}
+	}
+
 	/**
 	 * Deletes the custom group with the given section id as its Delete Group
 	 * action does, offering Undo when subgroups or nested sections are affected.
