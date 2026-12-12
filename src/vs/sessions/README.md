@@ -47,11 +47,11 @@ Do not turn those files into general Sessions guidance.
 
 ## Structural boundaries
 
-- `vs/sessions` may import from `vs/workbench` and lower layers. `vs/workbench` must not import from `vs/sessions`.
+- `vs/sessions` may import from `vs/workbench` and lower layers. Ordinary `vs/workbench` code must not import from `vs/sessions`. `eslint.config.js` allows the test-only component fixtures under `vs/workbench/test/browser/componentFixtures/` to import `vs/sessions` so they can render Agents window UI.
 - Core browser and common code lives under `browser/` and `common/`.
 - Shared Sessions services live under `services/`.
 - Features live under `contrib/<feature>/`.
-- Providers live under `contrib/providers/<provider>/`.
+- Provider implementations live under `vs/workbench/contrib/sessions/providers/<provider>/`, so editor windows can use them too. The Agents window's provider contributions live under `contrib/providers/<provider>/`.
 - Non-provider contributions must not import provider implementations.
 - Contributions must be imported by the appropriate `sessions.*.main.ts` entry point to load.
 
