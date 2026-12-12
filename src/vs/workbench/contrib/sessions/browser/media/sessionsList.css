@@ -2037,12 +2037,12 @@
 	align-items: center;
 }
 
-/* The twistie takes the icon's place, except on the top-level headers with groups and workspaces separate, where it follows the label */
-.monaco-list-row:is(:hover, .hovered) .session-section:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon:not(.separate-groups-and-workspaces .monaco-list-row[aria-level="1"] *),
+/* Do not swap out the icon where the disclosure follows the label, including the phone drawer. */
+.monaco-list-row:is(:hover, .hovered) .session-section:not(.session-comparison-group, .mobile-workbench *) .session-section-chevron.collapsible + .session-section-icon:not(.separate-groups-and-workspaces .monaco-list-row[aria-level="1"] *),
 .monaco-list-row.session-section:is(:hover, .hovered):not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon,
-.sessions-list-control:not(.session-section-focus-from-pointer) .monaco-list:focus-within .monaco-list-row.focused .session-section:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon:not(.separate-groups-and-workspaces .monaco-list-row[aria-level="1"] *),
+.sessions-list-control:not(.session-section-focus-from-pointer) .monaco-list:focus-within .monaco-list-row.focused .session-section:not(.session-comparison-group, .mobile-workbench *) .session-section-chevron.collapsible + .session-section-icon:not(.separate-groups-and-workspaces .monaco-list-row[aria-level="1"] *),
 .agent-sessions-navigation-container:not(.session-section-focus-from-pointer) .monaco-list:focus-within .monaco-list-row.session-section.focused:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon,
-.monaco-list-row .session-section.dropdown-active:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon:not(.separate-groups-and-workspaces .monaco-list-row[aria-level="1"] *),
+.monaco-list-row .session-section.dropdown-active:not(.session-comparison-group, .mobile-workbench *) .session-section-chevron.collapsible + .session-section-icon:not(.separate-groups-and-workspaces .monaco-list-row[aria-level="1"] *),
 .monaco-list-row.session-section.dropdown-active:not(.session-comparison-group) .session-section-chevron.collapsible + .session-section-icon {
 	display: none;
 }
