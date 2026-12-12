@@ -76,9 +76,11 @@ export function splitGlobAware(pattern: string, splitChar: string): string[] {
 
 	let inBraces = false;
 	let inBrackets = false;
+	let bracketStart = -1;
 
 	let curVal = '';
-	for (const char of pattern) {
+	for (let i = 0; i < pattern.length; i++) {
+		const char = pattern[i];
 		switch (char) {
 			case splitChar:
 				if (!inBraces && !inBrackets) {
@@ -89,16 +91,27 @@ export function splitGlobAware(pattern: string, splitChar: string): string[] {
 				}
 				break;
 			case '{':
-				inBraces = true;
+				if (!inBraces && !inBrackets && pattern.indexOf('}', i + 1) !== -1) {
+					inBraces = true;
+				}
 				break;
 			case '}':
 				inBraces = false;
 				break;
 			case '[':
-				inBrackets = true;
+				if (!inBrackets && !inBraces) {
+					const closeSearchStart = pattern[i + 1] === ']' ? i + 2 : i + 1;
+					if (pattern.indexOf(']', closeSearchStart) !== -1) {
+						inBrackets = true;
+						bracketStart = i;
+					}
+				}
 				break;
 			case ']':
-				inBrackets = false;
+				if (inBrackets && i > bracketStart + 1) {
+					inBrackets = false;
+					bracketStart = -1;
+				}
 				break;
 		}
 
@@ -153,6 +166,7 @@ function parseRegExp(pattern: string, maxLength = MAX_REGEX_LENGTH): string | un
 
 			let inBrackets = false;
 			let bracketVal = '';
+			let rawBracketVal = '';
 
 			let previousCharWasStar = false;
 
@@ -190,6 +204,7 @@ function parseRegExp(pattern: string, maxLength = MAX_REGEX_LENGTH): string | un
 					}
 
 					bracketVal += res;
+					rawBracketVal += char;
 					continue;
 				}
 
@@ -215,6 +230,11 @@ function parseRegExp(pattern: string, maxLength = MAX_REGEX_LENGTH): string | un
 						continue;
 
 					case '}': {
+						if (!inBraces) {
+							regEx += escapeRegExpCharacters(char);
+							break;
+						}
+
 						const choices = splitGlobAware(braceVal, ',');
 
 						// Converts {foo,bar} => (?:foo|bar)
@@ -248,10 +268,16 @@ function parseRegExp(pattern: string, maxLength = MAX_REGEX_LENGTH): string | un
 					}
 
 					case ']': {
+						if (!inBrackets) {
+							regEx += escapeRegExpCharacters(char);
+							break;
+						}
+
 						regEx += ('[' + bracketVal + ']');
 
 						inBrackets = false;
 						bracketVal = '';
+						rawBracketVal = '';
 
 						break;
 					}
@@ -267,6 +293,30 @@ function parseRegExp(pattern: string, maxLength = MAX_REGEX_LENGTH): string | un
 				if (regEx.length > maxLength) {
 					return undefined;
 				}
+			}
+
+			if (inBraces) {
+				const escapedOpen = escapeRegExpCharacters('{');
+				const remaining = maxLength - regEx.length - escapedOpen.length;
+				if (remaining < 0) {
+					return undefined;
+				}
+				const rest = parseRegExp(braceVal, remaining);
+				if (rest === undefined) {
+					return undefined;
+				}
+				regEx += escapedOpen + rest;
+			} else if (inBrackets) {
+				const escapedOpen = escapeRegExpCharacters('[');
+				const remaining = maxLength - regEx.length - escapedOpen.length;
+				if (remaining < 0) {
+					return undefined;
+				}
+				const rest = parseRegExp(rawBracketVal, remaining);
+				if (rest === undefined) {
+					return undefined;
+				}
+				regEx += escapedOpen + rest;
 			}
 
 			// Tail: Add the slash we had split on if there is more to

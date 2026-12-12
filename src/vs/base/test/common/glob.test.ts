@@ -710,6 +710,43 @@ suite('Glob', () => {
 		assert.deepStrictEqual(glob.splitGlobAware('[foo,bar]', ','), ['[foo,bar]']);
 		assert.deepStrictEqual(glob.splitGlobAware('foo,bar,[foo,bar]', ','), ['foo', 'bar', '[foo,bar]']);
 		assert.deepStrictEqual(glob.splitGlobAware('[foo,bar],foo,bar,[foo,bar]', ','), ['[foo,bar]', 'foo', 'bar', '[foo,bar]']);
+
+		assert.deepStrictEqual(glob.splitGlobAware('foo{/bar.txt', '/'), ['foo{', 'bar.txt']);
+		assert.deepStrictEqual(glob.splitGlobAware('foo[/bar.txt', '/'), ['foo[', 'bar.txt']);
+		assert.deepStrictEqual(glob.splitGlobAware('a[]/c', '/'), ['a[]', 'c']);
+		assert.deepStrictEqual(glob.splitGlobAware('foo}/bar.txt', '/'), ['foo}', 'bar.txt']);
+		assert.deepStrictEqual(glob.splitGlobAware('foo]/bar.txt', '/'), ['foo]', 'bar.txt']);
+	});
+
+	test('unbalanced braces and brackets are treated as literals (#350990)', function () {
+		assertGlobMatch('foo}.txt', 'foo}.txt');
+		assertNoGlobMatch('foo}.txt', 'foo.txt');
+
+		assertGlobMatch('foo{.txt', 'foo{.txt');
+		assertNoGlobMatch('foo{.txt', 'foo');
+		assertNoGlobMatch('foo{.txt', 'foo.txt');
+
+		assertGlobMatch('foo].txt', 'foo].txt');
+		assertNoGlobMatch('foo].txt', 'foo.txt');
+
+		assertGlobMatch('foo[.txt', 'foo[.txt');
+		assertNoGlobMatch('foo[.txt', 'foo');
+		assertNoGlobMatch('foo[.txt', 'foo.txt');
+
+		assertGlobMatch('x{a,b.txt', 'x{a,b.txt');
+		assertNoGlobMatch('x{a,b.txt', 'xa');
+		assertNoGlobMatch('x{a,b.txt', 'xb.txt');
+
+		assertGlobMatch('a[].txt', 'a[].txt');
+		assertNoGlobMatch('a[].txt', 'a.txt');
+
+		assertGlobMatch('**/foo}.txt', 'dir/foo}.txt');
+		assertNoGlobMatch('**/foo}.txt', 'dir/foo.txt');
+
+		assertGlobMatch('foo{*.txt', 'foo{bar.txt');
+		assertGlobMatch('foo[*.txt', 'foo[bar.txt');
+		assertGlobMatch('foo{/bar.txt', 'foo{/bar.txt');
+		assertGlobMatch('foo[/bar.txt', 'foo[/bar.txt');
 	});
 
 	test('expression with disabled glob', function () {
