@@ -151,8 +151,6 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 	private readonly _preloadsCache = new Set<string>();
 	public readonly onMessage: Event<INotebookWebviewMessage> = this._onMessage.event;
 	private _disposed = false;
-	private _initialized = false;
-	private _initializePromise: DeferredPromise<void> | undefined;
 	private _currentKernel?: INotebookKernel;
 
 	private firstInit = true;
@@ -552,7 +550,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 	}
 
 	isResolved(): this is IResolvedBackLayerWebview {
-		return !!this.webview && this._initialized;
+		return !!this.webview;
 	}
 
 	createWebview(targetWindow: CodeWindow): Promise<void> {
@@ -605,7 +603,6 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 		this._register(new WebviewWindowDragMonitor(targetWindow, () => this.webview));
 
 		const initializePromise = new DeferredPromise<void>();
-		this._initializePromise = initializePromise;
 
 		this._register(this.webview.onFatalError(e => {
 			initializePromise.error(new Error(`Could not initialize webview: ${e.message}}`));
@@ -623,7 +620,6 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 
 			switch (data.type) {
 				case 'initialized': {
-					this._initialized = true;
 					initializePromise.complete();
 					this.initializeWebViewState();
 					break;
@@ -2004,9 +2000,6 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 
 	override dispose() {
 		this._disposed = true;
-		this._initialized = false;
-		this._initializePromise?.complete();
-		this._initializePromise = undefined;
 		this.webview?.dispose();
 		this.webview = undefined;
 		this.notebookEditor = null!;
