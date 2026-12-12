@@ -2744,9 +2744,9 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 				findIds = selectedIndexes.map<string>(index => this._notebookViewModel?.viewCells[index].id ?? '');
 			}
 
-			const webviewMatches = await this._webview.find(query, { caseSensitive: options.caseSensitive, wholeWord: options.wholeWord, includeMarkup: !!options.includeMarkupPreview, includeOutput: !!options.includeOutput, shouldGetSearchPreviewInfo, ownerID, findIds: findIds });
+			const webviewMatches = await this._webview?.find(query, { caseSensitive: options.caseSensitive, wholeWord: options.wholeWord, includeMarkup: !!options.includeMarkupPreview, includeOutput: !!options.includeOutput, shouldGetSearchPreviewInfo, ownerID, findIds: findIds }, token);
 
-			if (token.isCancellationRequested) {
+			if (!webviewMatches || token.isCancellationRequested) {
 				return [];
 			}
 
