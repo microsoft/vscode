@@ -1026,6 +1026,7 @@ suite('AgentFeedbackService - Submit (agent host)', () => {
 	let activeSession: ISettableObservable<ITestSessionWithChat | undefined>;
 	/** The chats of the submitted session, its main chat first. */
 	let chats: ISettableObservable<readonly IChat[]>;
+	let changes: ISettableObservable<readonly ISessionFileChange[]>;
 	/** The chats a widget shows, or `undefined` when one shows any chat. */
 	let widgetChats: readonly URI[] | undefined;
 	/** The requests sent in the background. */
@@ -1041,6 +1042,7 @@ suite('AgentFeedbackService - Submit (agent host)', () => {
 		backgroundRequests = [];
 		backgroundSendError = undefined;
 		chats = observableValue<readonly IChat[]>('chats', []);
+		changes = observableValue<readonly ISessionFileChange[]>('changes', []);
 		acceptInputSent = new DeferredPromise<IChatResponseModel | undefined>();
 		acceptsRequest = true;
 		providerId = LOCAL_AGENT_HOST_PROVIDER_ID;
@@ -1112,7 +1114,7 @@ suite('AgentFeedbackService - Submit (agent host)', () => {
 		service = store.add(instantiationService.createInstance(AgentFeedbackService));
 		session = URI.parse('test://session/1');
 		fileA = URI.parse('file:///a.ts');
-		chats.set([{ resource: session } as IChat], undefined);
+		chats.set([{ resource: session, changes } as IChat], undefined);
 	});
 
 	/** Makes the focused host show `chat` of the session at `resource`. */
@@ -1151,6 +1153,28 @@ suite('AgentFeedbackService - Submit (agent host)', () => {
 			texts: ['Please simplify'],
 			state: AgentFeedbackState.Submitted,
 		});
+	});
+
+	test('leaves feedback on deleted files out of the request and retains it for review', async () => {
+		const deleted = service.addFeedback(session, fileA, r(10), 'Deleted file');
+		const kept = service.addFeedback(session, URI.file('/kept.ts'), r(2), 'Kept file');
+		changes.set([{ uri: fileA, originalUri: fileA.with({ scheme: 'git' }), insertions: 0, deletions: 10 }], undefined);
+
+		await service.submitFeedback(session);
+
+		assert.deepStrictEqual({
+			attachments: addedEntries.flatMap(entry => entry.feedbackItems.map(item => item.id)),
+			states: service.getFeedback(session).map(item => [item.id, item.state]),
+		}, {
+			attachments: [kept.id],
+			states: [[deleted.id, AgentFeedbackState.Accepted], [kept.id, AgentFeedbackState.Submitted]],
+		});
+	});
+
+	test('does not send an empty feedback request when all selected files were deleted', async () => {
+		service.addFeedback(session, fileA, r(10), 'Deleted file');
+		changes.set([{ uri: fileA, originalUri: fileA.with({ scheme: 'git' }), insertions: 0, deletions: 10 }], undefined);
+		assert.deepStrictEqual({ submitted: await service.submitFeedback(session), widgetOps }, { submitted: false, widgetOps: [] });
 	});
 
 	test('submits only selected feedback with a custom request', async () => {

@@ -7,13 +7,29 @@ import assert from 'assert';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { Range } from '../../../../../../editor/common/core/range.js';
+import { createTextModel } from '../../../../../../editor/test/common/testTextModel.js';
 import { ISessionFileChange } from '../../../../../services/sessions/common/session.js';
-import { getFeedbackSessionCandidates, getSessionChangeForResource } from '../../../browser/agentFeedback/agentFeedbackEditorUtils.js';
+import { getFeedbackSessionCandidates, getSessionChangeForResource, isFeedbackAnchorOutdated } from '../../../browser/agentFeedback/agentFeedbackEditorUtils.js';
 import { IAgentFeedbackService } from '../../../browser/agentFeedback.js';
 
 suite('AgentFeedbackEditorUtils', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('marks a feedback anchor outdated when the agent moves and rewrites its code', () => {
+		const original = 'throw new Error("alpha")';
+		const range = new Range(2, 1, 2, original.length + 1);
+		const model = createTextModel('const value = 1;\n' + original);
+		try {
+			const before = isFeedbackAnchorOutdated(model, range, original);
+			model.setValue('// header one\n// header two\nconst value = 1;\nthrow new Error("beta")');
+			const after = isFeedbackAnchorOutdated(model, range, original);
+			assert.deepStrictEqual({ before, after }, { before: false, after: true });
+		} finally {
+			model.dispose();
+		}
+	});
 
 	const sessionA = URI.parse('test://session/a');
 	const sessionB = URI.parse('test://session/b');
