@@ -11,16 +11,16 @@ import { ACP_AGENT_DEFAULT_MODEL_ID, decodeAcpModelId, encodeAcpModelId } from '
 suite('acpModelIds', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	const peerIds = ['model-a', 'default', 'auto', 'model-router:x', 'acp:default', 'acp:native:auto', 'acp:', 'acp:native:', 'gateway/vendor/model', '', 'AUTO', ' auto'];
+	const peerIds = ['model-a', 'default', 'auto', 'model-router:x', 'acp:default', 'acp:native:auto', 'acp:', 'acp:native:', 'gateway/vendor/model', '', 'AUTO', ' auto', 'Auto '];
 
 	test('leaves ordinary ids unchanged and escapes ids the host or workbench read', () => {
 		assert.deepStrictEqual(peerIds.map(encodeAcpModelId), [
-			'model-a', 'default', 'acp:native:auto', 'acp:native:model-router:x', 'acp:native:acp:default', 'acp:native:acp:native:auto', 'acp:native:acp:', 'acp:native:acp:native:', 'gateway/vendor/model', '', 'AUTO', ' auto',
+			'model-a', 'default', 'acp:native:auto', 'acp:native:model-router:x', 'acp:native:acp:default', 'acp:native:acp:native:auto', 'acp:native:acp:', 'acp:native:acp:native:', 'gateway/vendor/model', '', 'acp:native:AUTO', 'acp:native: auto', 'acp:native:Auto ',
 		]);
 	});
 
 	test('holds for arbitrary ids, including ones built from the reserved prefixes', () => {
-		const parts = ['', 'acp:', 'native:', 'default', 'auto', 'model-router:', 'x', ':'];
+		const parts = ['', 'acp:', 'native:', 'default', 'auto', 'Auto', ' ', 'model-router:', 'x', ':'];
 		const ids = new Set<string>();
 		for (const a of parts) {
 			for (const b of parts) {

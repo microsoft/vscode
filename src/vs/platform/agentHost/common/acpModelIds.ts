@@ -14,13 +14,13 @@ export const ACP_AGENT_DEFAULT_MODEL_ID = 'acp:default';
 
 const NATIVE_PREFIX = 'acp:native:';
 const HOST_PREFIX = 'acp:';
-/** What the workbench model picker presents as the Copilot Auto model, for any provider. */
+/** What the workbench model picker presents as the Copilot Auto model, for any provider. It matches the id ignoring case and surrounding whitespace. */
 const AUTO_MODEL_ID = 'auto';
 /** Before the synthetic entry had its own id it was `default`; stored selections still hold that. */
 const LEGACY_AGENT_DEFAULT_MODEL_ID = 'default';
 
 function isReservedPeerModelId(id: string): boolean {
-	return id === AUTO_MODEL_ID || id.startsWith(HOST_PREFIX) || id.startsWith(MODEL_ROUTER_MODEL_ID_PREFIX);
+	return id.trim().toLowerCase() === AUTO_MODEL_ID || id.startsWith(HOST_PREFIX) || id.startsWith(MODEL_ROUTER_MODEL_ID_PREFIX);
 }
 
 /**
