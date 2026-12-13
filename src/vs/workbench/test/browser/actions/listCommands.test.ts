@@ -9,7 +9,8 @@ import { $, addDisposableListener } from '../../../../base/browser/dom.js';
 import { IListAccessibilityProvider } from '../../../../base/browser/ui/list/listWidget.js';
 import { IIdentityProvider, IListRenderer, IListVirtualDelegate, NotSelectableGroupId } from '../../../../base/browser/ui/list/list.js';
 import { ITreeRenderer } from '../../../../base/browser/ui/tree/tree.js';
-import { Event } from '../../../../base/common/event.js';
+import { timeout } from '../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { IterativePagedModel } from '../../../../base/common/paging.js';
 import { nativeTabVisits, testWithNativeKeys } from '../../../../base/test/browser/nativeKeyboard.js';
@@ -77,6 +78,66 @@ suite('List commands', () => {
 		assert.deepStrictEqual(opened, [2]);
 	});
 
+	for (const { change, selections, expected } of [
+		{ change: 'single selection', selections: [[1]], expected: [1] },
+		{ change: 'multiple selection', selections: [[0, 1]], expected: [0, 1] },
+		{ change: 'cleared selection', selections: [[]], expected: [] },
+		{ change: 'reselected original row', selections: [[0, 1], [0]], expected: [0] },
+		{ change: 'passive insertion', selections: undefined, expected: [3] }
+	]) {
+		testWithNativeKeys(`PageDown from a row action respects a ${change} during scrolling`, async pressKey => {
+			const { instantiationService, listService, runCommand } = createServices();
+			const panel = document.body.appendChild($('div'));
+			store.add(toDisposable(() => panel.remove()));
+			const actionRenderer = { ...renderer, renderTemplate: (container: HTMLElement) => container.appendChild($('span', { role: 'button', tabindex: 0 }, 'Show')) };
+			const list: WorkbenchList<number> = listService.lastFocusedList = store.add(instantiationService.createInstance(WorkbenchList<number>, 'test', panel, delegate, [actionRenderer], { selectionNavigation: true, smoothScrolling: false }));
+			list.layout(40, 300);
+			list.splice(0, 0, [1, 2, 3, 4, 5]);
+			list.setFocus([0]);
+			list.setSelection([0]);
+			const opened: number[] = [];
+			store.add(list.onDidOpen(e => opened.push(e.element!)));
+			store.add(addDisposableListener(panel, 'keydown', event => {
+				if (event.key === 'PageDown') {
+					event.preventDefault();
+					runCommand('list.focusPageDown');
+				} else if (event.key === 'Home') {
+					runCommand('list.focusFirst');
+				}
+			}));
+			const actions = panel.querySelectorAll<HTMLElement>('[role=button]');
+			actions[0].focus();
+			await pressKey('Tab');
+			assert.strictEqual(document.activeElement, actions[1]);
+			assert.deepStrictEqual(list.getFocus(), [1]);
+			assert.deepStrictEqual(list.getSelection(), [0]);
+
+			// Change the selection or the model while PageDown waits for scrolling.
+			const interrupt = Event.toPromise(list.onDidChangeFocus).then(event => {
+				assert.deepStrictEqual(event.indexes, []);
+				if (selections) {
+					for (const selection of selections) {
+						list.setSelection(selection);
+					}
+				} else {
+					list.splice(0, 0, [6]);
+				}
+			});
+			const reached = Event.toPromise(Event.filter(list.onDidChangeFocus, e => e.indexes.length > 0));
+			await pressKey('PageDown');
+			await interrupt;
+			await reached;
+			await timeout(0);
+			assert.deepStrictEqual(list.getFocus(), [3]);
+			assert.deepStrictEqual(list.getSelection(), expected);
+			assert.deepStrictEqual(opened, selections ? [] : [3]);
+			await pressKey('Home');
+			assert.deepStrictEqual(list.getFocus(), [0]);
+			assert.deepStrictEqual(list.getSelection(), selections ? expected : [0]);
+			assert.deepStrictEqual(opened, selections ? [] : [3, 6]);
+		});
+	}
+
 	testWithNativeKeys('Down can focus the next page placeholder without reading an unresolved item', async pressKey => {
 		const { instantiationService, listService, runCommand } = createServices();
 		const panel = document.body.appendChild($('div'));
@@ -119,9 +180,11 @@ suite('List commands', () => {
 			const down = key === 'PageDown';
 			const start = down ? 1 : 4;
 			const placeholder = down ? 3 : 2;
+			const appended = store.add(new Emitter<number>());
+			let length = 6;
 			list.model = {
-				length: 6,
-				onDidIncrementLength: Event.None,
+				get length() { return length; },
+				onDidIncrementLength: appended.event,
 				isResolved: index => index !== placeholder,
 				get: index => {
 					assert.notStrictEqual(index, placeholder);
@@ -141,8 +204,14 @@ suite('List commands', () => {
 			list.setFocus([start]);
 			list.setSelection([start]);
 			list.domFocus();
+			// A page can arrive while focus is temporarily empty.
+			const append = Event.toPromise(list.widget.onDidChangeFocus).then(event => {
+				assert.deepStrictEqual(event.indexes, []);
+				appended.fire(++length);
+			});
 			const reached = Event.toPromise(Event.filter(list.widget.onDidChangeFocus, e => e.indexes[0] === placeholder));
 			await pressKey(key);
+			await append;
 			await reached;
 			assert.deepStrictEqual(list.getSelection(), [start]);
 			assert.deepStrictEqual(opened, []);

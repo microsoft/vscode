@@ -135,10 +135,15 @@ const WorkbenchListTypeNavigationModeKey = 'listTypeNavigationMode';
  */
 const WorkbenchListAutomaticKeyboardNavigationLegacyKey = 'listAutomaticKeyboardNavigation';
 
-const selectionFollowingFocus = new WeakSet<ListWidget>();
+interface ISelectionNavigationState {
+	followsFocus: boolean;
+	selectionVersion: number;
+}
 
-export function selectionFollowsFocus(widget: ListWidget): boolean {
-	return selectionFollowingFocus.has(widget);
+const selectionNavigationStates = new WeakMap<ListWidget, ISelectionNavigationState>();
+
+export function getSelectionNavigationState(widget: ListWidget): Readonly<ISelectionNavigationState> | undefined {
+	return selectionNavigationStates.get(widget);
 }
 
 export function isListActionFocusChange(browserEvent: UIEvent | undefined): boolean {
@@ -152,20 +157,30 @@ function bindSelectionNavigation(widget: ListWidget, contextKeyService: IContext
 		return;
 	}
 
+	const state = { followsFocus: false, selectionVersion: 0 };
+	selectionNavigationStates.set(widget, state);
+
 	// Tabbing between row actions moves focus without selecting or opening a row.
 	// Keep following focus on the next navigation command only if we did so before Tab.
 	const update = (event: { isSplice?: boolean; browserEvent?: UIEvent }, kind: 'focus' | 'selection') => {
 		const selection = widget.getSelection();
 		const focus = widget.getFocus();
+		// Splices can renumber rows. A paged list can also append rows while scrolling
+		// temporarily leaves focus empty. Neither is a new selection.
+		if (event.isSplice) {
+			if (selection.length !== 1 || (focus.length !== 1 && !(widget instanceof PagedList))) {
+				state.followsFocus = false;
+			}
+			return;
+		}
+		if (kind === 'selection') {
+			state.selectionVersion++;
+		}
 		if (selection.length !== 1 || focus.length !== 1) {
-			selectionFollowingFocus.delete(widget);
+			state.followsFocus = false;
 			return;
 		}
 
-		// Splicing the model can renumber both rows without changing either one.
-		if (event.isSplice) {
-			return;
-		}
 		if (kind === 'focus') {
 			const placeholder = widget instanceof PagedList && !widget.model.isResolved(focus[0]);
 			if (placeholder || isListActionFocusChange(event.browserEvent)) {
@@ -173,11 +188,7 @@ function bindSelectionNavigation(widget: ListWidget, contextKeyService: IContext
 			}
 		}
 
-		if (selection[0] === focus[0]) {
-			selectionFollowingFocus.add(widget);
-		} else {
-			selectionFollowingFocus.delete(widget);
-		}
+		state.followsFocus = selection[0] === focus[0];
 	};
 	// PagedList maps change events to model items, which may still be loading.
 	const list = widget instanceof PagedList ? widget.widget : widget;
