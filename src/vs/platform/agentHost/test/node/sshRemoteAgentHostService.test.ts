@@ -878,12 +878,10 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 		assert.deepStrictEqual({
 			sshCommand: execCalls.find(command => command === 'sh -s'),
 			proxyInCommand: execCalls.some(command => command.includes(proxy)),
-			inputCount: execInputs.length,
-			proxyInInput: execInputs[0]?.includes(proxy),
-			otherProxyInInput: execInputs[0]?.includes('other.example.test'),
-			newInstance: execInputs[0]?.includes('--new-instance'),
+			proxyInInput: execInputs.some(input => input.includes(proxy) && input.includes('--new-instance')),
+			otherProxyInInput: execInputs.some(input => input.includes('other.example.test')),
 		}, {
-			sshCommand: 'sh -s', proxyInCommand: false, inputCount: 1, proxyInInput: true, otherProxyInInput: false, newInstance: true,
+			sshCommand: 'sh -s', proxyInCommand: false, proxyInInput: true, otherProxyInInput: false,
 		});
 	});
 
@@ -1724,6 +1722,31 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 		const execCalls = service.mockClients[0].execCalls;
 		assert.ok(execCalls.some(c => c.includes('curl')),
 			'should download CLI when not installed');
+	});
+
+	test('uses the selected host proxy to download a missing CLI', async () => {
+		const proxy = 'http://user:p%40ss@proxy.example.test:3128';
+		await configuration.setUserConfiguration('chat.sshRemoteAgentHostProxies', {
+			'ssh:myhost': { httpsProxy: proxy },
+			'ssh:other': { httpsProxy: 'http://other.example.test:3128' },
+		});
+		service.execResponses = [
+			{ stdout: 'Linux\n', code: 0 },
+			{ stdout: 'x86_64\n', code: 0 },
+			{ stdout: '', code: 127 },
+			{ stdout: '', code: 0 },
+			{ stdout: agentEndpointsStdout([makeEndpoint({ type: 'standalone', pid: 1234, instanceId: 'inst-1' })]), code: 0 },
+			{ stdout: '', code: 0 },
+		];
+
+		await service.connect(makeConfig({ sshConfigHost: 'myhost' }));
+
+		const { execCalls, execInputs } = service.mockClients[0];
+		const installScript = execInputs.find(input => input.includes('curl -fsSL'));
+		assert.ok(installScript?.startsWith('export '));
+		assert.ok(installScript.includes(proxy));
+		assert.ok(!installScript.includes('other.example.test'));
+		assert.ok(execCalls.every(command => !command.includes(proxy) && !command.includes('curl -fsSL')));
 	});
 
 	test('warns and reuses the installed CLI when refresh fails', async () => {
