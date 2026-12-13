@@ -11,7 +11,7 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { ILogService } from '../../log/common/log.js';
 import { Disposable, DisposableStore } from '../../../base/common/lifecycle.js';
 import { Lazy } from '../../../base/common/lazy.js';
-import { isWindows } from '../../../base/common/platform.js';
+import { isLinux, isWindows } from '../../../base/common/platform.js';
 
 /**
  * The storage key prefix used for all secrets.
@@ -109,6 +109,7 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 	private _type: 'in-memory' | 'persisted' | 'unknown' = 'unknown';
 
 	private readonly _onDidChangeValueDisposable = this._register(new DisposableStore());
+	private _observedStorageService: IStorageService | undefined;
 
 	constructor(
 		private readonly _useInMemoryStorage: boolean,
@@ -136,8 +137,18 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 		return this._lazyStorageService.value;
 	}
 
+	// On Linux even checking encryption availability can block Electron on a keyring prompt.
+	private get canDeferEncryptionCheck(): boolean {
+		return isLinux && !this._useInMemoryStorage && this._type === 'unknown' && !this._lazyStorageService.hasValue;
+	}
+
 	get(key: string): Promise<string | undefined> {
 		return this._sequencer.queue(key, async () => {
+			if (this.canDeferEncryptionCheck && this.getValueFromStorage(key, secretStorageKey(key), this._storageService) === undefined) {
+				this.listenForChanges(this._storageService);
+				return undefined;
+			}
+
 			const storageService = await this.resolvedStorageService;
 
 			try {
@@ -192,6 +203,11 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 
 	keys(): Promise<string[]> {
 		return this._sequencer.queue('__keys__', async () => {
+			if (this.canDeferEncryptionCheck && !this._storageService.keys(StorageScope.APPLICATION, StorageTarget.MACHINE).some(key => key.startsWith(SECRET_STORAGE_PREFIX))) {
+				this.listenForChanges(this._storageService);
+				return [];
+			}
+
 			const storageService = await this.resolvedStorageService;
 			this._logService.trace('[secrets] fetching keys of all secrets');
 			const allKeys = storageService.keys(StorageScope.APPLICATION, StorageTarget.MACHINE);
@@ -238,6 +254,16 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 			storageService = this._register(new InMemoryStorageService());
 		}
 
+		this.listenForChanges(storageService);
+		return storageService;
+	}
+
+	private listenForChanges(storageService: IStorageService): void {
+		if (this._observedStorageService === storageService) {
+			return;
+		}
+
+		this._observedStorageService = storageService;
 		this._onDidChangeValueDisposable.clear();
 		this._onDidChangeValueDisposable.add(Event.any<IStorageValueChangeEvent>(
 			storageService.onDidChangeValue(StorageScope.APPLICATION, undefined, this._onDidChangeValueDisposable),
@@ -245,7 +271,6 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 		)(e => {
 			this.onDidChangeValue(e.key);
 		}));
-		return storageService;
 	}
 
 	protected reinitialize(): void {

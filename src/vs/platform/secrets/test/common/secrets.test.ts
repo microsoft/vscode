@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
+import { isLinux } from '../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IEncryptionService, KnownStorageProvider } from '../../../encryption/common/encryptionService.js';
 import { NullLogService } from '../../../log/common/log.js';
@@ -126,15 +127,17 @@ suite('secrets', () => {
 
 	suite('BaseSecretStorageService useInMemoryStorage=false', () => {
 		let service: BaseSecretStorageService;
+		let storageService: InMemoryStorageService;
 		let spyEncryptionService: sinon.SinonSpiedInstance<TestEncryptionService>;
 		let sandbox: sinon.SinonSandbox;
 
 		setup(() => {
 			sandbox = sinon.createSandbox();
 			spyEncryptionService = sandbox.spy(new TestEncryptionService());
+			storageService = store.add(new InMemoryStorageService());
 			service = store.add(new BaseSecretStorageService(
 				false,
-				store.add(new InMemoryStorageService()),
+				storageService,
 				spyEncryptionService,
 				store.add(new NullLogService()))
 			);
@@ -143,6 +146,35 @@ suite('secrets', () => {
 		teardown(() => {
 			sandbox.restore();
 		});
+
+		if (isLinux) {
+			test('empty account lookups do not prompt for the keyring before the first write', async () => {
+				storageService.store('unrelated', 'value', StorageScope.APPLICATION, StorageTarget.MACHINE);
+				const missing = await service.get('account');
+				const keys = await service.keys();
+				const checksBeforeWrite = spyEncryptionService.isEncryptionAvailable.callCount;
+				await service.set('account', 'value');
+
+				assert.deepStrictEqual({
+					missing, keys, checksBeforeWrite,
+					checksAfterWrite: spyEncryptionService.isEncryptionAvailable.callCount,
+					stored: storageService.get(secretStorageKey('account'), StorageScope.APPLICATION)
+				}, { missing: undefined, keys: [], checksBeforeWrite: 0, checksAfterWrite: 1, stored: 'encrypted+value' });
+			});
+
+			test('empty lookups still observe a secret stored by another window', async () => {
+				const changes: string[] = [];
+				store.add(service.onDidChangeSecret(key => changes.push(key)));
+				await service.keys();
+				await service.get('account');
+				storageService.store(secretStorageKey('account'), 'encrypted+external', StorageScope.APPLICATION, StorageTarget.MACHINE);
+				const checksBeforeRead = spyEncryptionService.isEncryptionAvailable.callCount;
+				const value = await service.get('account');
+				await service.delete('account');
+
+				assert.deepStrictEqual({ changes, checksBeforeRead, value }, { changes: ['account', 'account'], checksBeforeRead: 0, value: 'external' });
+			});
+		}
 
 		test('type', async () => {
 			assert.strictEqual(service.type, 'unknown');
