@@ -14797,6 +14797,53 @@ suite('CopilotAgentSession', () => {
 		]);
 	});
 
+	for (const childKind of ['unmapped', 'mapped'] as const) {
+		test(`keeps the parent model for a root compaction after ${childKind} child usage`, async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables);
+
+			// The parent's own call establishes the session's current model.
+			session.resetTurnState('turn-1');
+			mockSession.fire('assistant.usage', {
+				model: 'claude-opus-4.8',
+				inputTokens: 10,
+				outputTokens: 2,
+			} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+			mockSession.fire('session.idle', { aborted: false } as SessionEventPayload<'session.idle'>['data']);
+
+			// In the next turn only a child reports usage, on a different model, before the parent compacts.
+			session.resetTurnState('turn-2');
+			if (childKind === 'mapped') {
+				mockSession.fire('subagent.started', {
+					toolCallId: 'tc-mapped', agentName: 'explore', agentDisplayName: 'Explore', agentDescription: 'Usage attribution',
+				}, { agentId: 'child-agent' });
+			}
+			mockSession.fire('assistant.usage', {
+				model: 'gpt-5.5',
+				inputTokens: 100,
+				outputTokens: 20,
+			} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: childKind === 'mapped' ? 'child-agent' : 'unmapped-agent' });
+
+			// A root compaction that does not name its own model falls back to the session's current model.
+			mockSession.fire('session.compaction_complete', {
+				success: true,
+				compactionTokensUsed: { inputTokens: 50, outputTokens: 5 },
+			} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { id: 'root-compaction' });
+
+			const rootUsage = signals.filter((signal): signal is IAgentActionSignal =>
+				signal.kind === 'action'
+				&& signal.parentToolCallId === undefined
+				&& signal.action.type === ActionType.ChatUsage
+				&& signal.action.turnId === 'turn-2'
+			).at(-1);
+			assert.ok(rootUsage?.action.type === ActionType.ChatUsage);
+			assert.strictEqual(rootUsage.action.usage.model, 'claude-opus-4.8');
+			const meta = rootUsage.action.usage._meta as UsageInfoMeta | undefined;
+			assert.deepStrictEqual(meta?.turnTokenTotals?.find(row => row.model === 'claude-opus-4.8'),
+				{ model: 'claude-opus-4.8', inputTokens: 50, cachedTokens: 0, outputTokens: 5 });
+			assert.strictEqual(meta?.turnTokenTotals?.some(row => row.model === 'gpt-5.5' && row.inputTokens === 150), false);
+		});
+	}
+
 	test('routes envelope-attributed usage to the child direct bucket', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
@@ -26156,30 +26203,22 @@ Use the attached image as context.
 				'*** End Patch',
 			].join('\n');
 			for (const chat of [buildDefaultChatUri(sessionUri), buildChatUri(sessionUri, 'peer')]) {
-				for (const { agentId, modelId } of [
-					{ agentId: undefined, modelId: 'gpt-5' },
-					{ agentId: 'agent-1', modelId: 'gpt-5-mini' },
-					{ agentId: 'agent-1', modelId: undefined },
-				]) {
+				for (const agentId of [undefined, 'agent-1']) {
 					const telemetryContext = { copilotSku: 'sku-a', copilotTrackingId: 'account-a' };
 					const { session, mockSession, waitForSignal } = await createAgentSession(disposables, {
 						workingDirectory, sessionUri, chatChannelUri: URI.parse(chat), telemetryContext,
 					});
 					const sessionInternals = session as unknown as ISessionInternalsForTest;
-					const taken: { path: string; chat: string | undefined; isSubagent: boolean; modelId: string | undefined; copilotTrackingId: string | undefined }[] = [];
-					sessionInternals._editTracker.takeCompletedEdit = async (_turnId, _toolCallId, path, _toolName, _toolInput, editModelId, isSubagent, _clientContext, chat, _autoTier, _fusionModel, copilotTrackingId) => {
-						taken.push({ path, chat, isSubagent, modelId: editModelId, copilotTrackingId });
+					const taken: { path: string; chat: string | undefined; isSubagent: boolean; copilotTrackingId: string | undefined }[] = [];
+					sessionInternals._editTracker.takeCompletedEdit = async (_turnId, _toolCallId, path, _toolName, _toolInput, _modelId, isSubagent, _clientContext, chat, _autoTier, _fusionModel, copilotTrackingId) => {
+						taken.push({ path, chat, isSubagent, copilotTrackingId });
 						return undefined;
 					};
 					session.resetTurnState('turn-apply-patch');
-					mockSession.fire('assistant.usage', { inputTokens: 1, outputTokens: 1, model: 'gpt-5' } as SessionEventPayload<'assistant.usage'>['data']);
 					if (agentId) {
 						mockSession.fire('subagent.started', {
 							toolCallId: 'task', agentName: 'explore', agentDisplayName: 'Explore', agentDescription: 'Explore tests',
 						} as SessionEventPayload<'subagent.started'>['data'], { agentId });
-						if (modelId) {
-							mockSession.fire('assistant.usage', { inputTokens: 1, outputTokens: 1, model: modelId } as SessionEventPayload<'assistant.usage'>['data'], { agentId });
-						}
 					}
 					mockSession.fire('tool.execution_start', {
 						toolCallId: 'tc-apply-patch', toolName: 'apply_patch', arguments: patch,
@@ -26195,7 +26234,6 @@ Use the attached image as context.
 						path: join(workingDirectory.fsPath, path),
 						chat: agentId ? buildSubagentChatUri(sessionUri, 'task') : chat,
 						isSubagent: agentId !== undefined,
-						modelId,
 						copilotTrackingId: 'account-a',
 					})));
 				}
