@@ -255,11 +255,16 @@ suite('AcpAgent', () => {
 		assert.strictEqual(lastSetModel(), 'model-a');
 	});
 
-	test('reports the restored model of a chat by an id the catalog offers', async () => {
-		offerModels('default', ['default', 'model-a']);
-		await createChat();
-		const metadata = await agent.getChatMetadata(chat, session);
-		assert.ok(agent.models.get().some(m => m.id === metadata?.model?.id && m.name === 'Model default'));
+	test('reports the restored model of a chat by an id the catalog offers, and selecting it sends the peer its own id', async () => {
+		for (const current of ['default', 'auto', 'Auto']) {
+			offerModels(current, [current, 'model-a']);
+			await createChat();
+			const metadata = await agent.getChatMetadata(chat, session);
+			assert.ok(agent.models.get().some(m => m.id === metadata?.model?.id && m.name === `Model ${current}`), current);
+			await agent.chats.changeModel(chat, { id: 'model-a' }, session);
+			await agent.chats.changeModel(chat, metadata!.model!, session);
+			assert.strictEqual(lastSetModel(), current);
+		}
 	});
 
 	test('negotiates a grouped, opaque mode before each prompt without changing the model', async () => {
@@ -480,10 +485,12 @@ suite('AcpAgent', () => {
 		agentProcess.handlers.set('session/new', async () => { await gate.p; return { sessionId: 'lazy', modes }; });
 		agentProcess.handlers.set('session/set_mode', () => ({}));
 		agentProcess.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
-		const { provider, ready } = createLazyProvider({ configuration: {
-			getChatConfigValues: () => configValues,
-			refreshChatConfig: (_target, resolve) => { configValues = resolve({ schema: { type: 'object', properties: {} }, values: configValues }).values; },
-		} });
+		const { provider, ready } = createLazyProvider({
+			configuration: {
+				getChatConfigValues: () => configValues,
+				refreshChatConfig: (_target, resolve) => { configValues = resolve({ schema: { type: 'object', properties: {} }, values: configValues }).values; },
+			}
+		});
 		assert.ok((await provider.chats.createChat(chat, session))?.provisional);
 		ready();
 		configValues.acpMode = 'plan';
@@ -624,6 +631,19 @@ suite('AcpAgent', () => {
 			cursors: [undefined, 'page-2'],
 			batches: [[entry('ext-1', '2026-11-07T10:00:00.000Z', 'First'), entry('ext-2', '2026-11-06T09:00:00.000Z')]],
 		});
+	});
+
+	test('closes a native session whose id cannot form a host URI, and skips such a session in discovery', async () => {
+		agentProcess.handlers.set('session/new', () => ({ sessionId: '/bad', configOptions: [modelOption] }));
+		agentProcess.handlers.set('session/close', () => ({}));
+		await assert.rejects(createChat(), /session id the host cannot use/);
+		assert.deepStrictEqual(await agentProcess.nextMessage('session/close'), { sessionId: '/bad' });
+
+		agentProcess.handlers.set('session/list', () => ({ sessions: [{ sessionId: '/bad', cwd: workspace }, { sessionId: 'ext-1', cwd: workspace }] }));
+		const batches: (readonly IAgentDiscoveredChat[])[] = [];
+		disposables.add(agent.onDidDiscoverChats(chats => batches.push(chats)));
+		await agent.startChatDiscovery();
+		assert.deepStrictEqual(batches.map(batch => batch.map(chat => chat.session.toString())), [['acp-qwen:/ext-1']]);
 	});
 
 	test('leaves discovery silent when the agent does not advertise session/list', async () => {

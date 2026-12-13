@@ -335,6 +335,11 @@ export class AcpAgent extends Disposable implements IAgent {
 			await this._closeNativeSession(sessionId, connection);
 			throw new CancellationError();
 		}
+		const backingSession = hostSessionUri(this.id, sessionId);
+		if (!backingSession) {
+			await this._closeNativeSession(sessionId, connection);
+			throw new Error(localize('acp.badSessionId', "{0} returned a session id the host cannot use.", this._displayName));
+		}
 		const state = this._track(chat, sessionId, cwd, connection, () => owner.get(), mcpServers);
 		this._noteHostSession(sessionId, owner.get());
 		try {
@@ -353,7 +358,7 @@ export class AcpAgent extends Disposable implements IAgent {
 			}
 			throw error;
 		}
-		return { providerData: this._providerData(state), backingSession: AgentSession.uri(this.id, sessionId), resolvedWorkingDirectory: URI.file(cwd) };
+		return { providerData: this._providerData(state), backingSession, resolvedWorkingDirectory: URI.file(cwd) };
 	}
 
 	async materializeChat(chat: URI, context: URI | IAgentChatContext, providerData: string | undefined): Promise<IAgentCreateChatResult | void> {
@@ -450,7 +455,10 @@ export class AcpAgent extends Disposable implements IAgent {
 			return undefined;
 		}
 		const hostSession = this._hostSessionByAcpId.get(info.sessionId);
-		const session = hostSession ?? AgentSession.uri(this.id, info.sessionId);
+		const session = hostSession ?? hostSessionUri(this.id, info.sessionId);
+		if (!session) {
+			return undefined;
+		}
 		const updatedAt = info.updatedAt ? Date.parse(info.updatedAt) : NaN;
 		const modifiedTime = Number.isFinite(updatedAt) ? updatedAt : Date.now();
 		return {
@@ -631,7 +639,7 @@ export class AcpAgent extends Disposable implements IAgent {
 	}
 
 	private async _setModel(state: IAcpChatState, connection: IAcpConnection, model: ModelSelection): Promise<void> {
-		const option = state.configOptions.find(o => o.category === 'model');
+		const option = modelOption(state.configOptions);
 		const offered = new Set(option ? peerModelChoices([option]).map(choice => choice.value) : []);
 		const id = decodeAcpModelId(model.id, offered) ?? state.defaultModelId;
 		if (!id || option?.currentValue === id) {
@@ -720,7 +728,7 @@ export class AcpAgent extends Disposable implements IAgent {
 		}
 		if (setup?.configOptions) {
 			state.configOptions = setup.configOptions;
-			const current = setup.configOptions.find(option => option.category === 'model')?.currentValue;
+			const current = modelOption(setup.configOptions)?.currentValue;
 			if (!state.defaultModelId && typeof current === 'string') {
 				state.defaultModelId = current;
 			}
@@ -816,7 +824,7 @@ export class AcpAgent extends Disposable implements IAgent {
 		}
 		const state = this._chats.get(chat.toString());
 		if (state) {
-			const current = state.configOptions.find(option => option.category === 'model')?.currentValue;
+			const current = modelOption(state.configOptions)?.currentValue;
 			return { chat, startTime: state.createdAt, modifiedTime: state.modifiedAt, workingDirectories: [URI.file(state.cwd)], ...(typeof current === 'string' ? { model: { id: encodeAcpModelId(current) } } : {}) };
 		}
 		const data = parseProviderData(providerData);
@@ -944,12 +952,26 @@ function attachmentsToContent(attachments: readonly MessageAttachment[] | undefi
 	return blocks;
 }
 
+/** The host session URI for a session id the peer chose, or undefined when it cannot form one (a leading `/` is rejected by `URI`). */
+function hostSessionUri(provider: string, peerSessionId: string): URI | undefined {
+	try {
+		return AgentSession.uri(provider, peerSessionId);
+	} catch {
+		return undefined;
+	}
+}
+
 function defaultModel(provider: string): IAgentModelInfo {
 	return { provider, id: ACP_AGENT_DEFAULT_MODEL_ID, name: localize('acp.defaultModel', "Agent Default"), supportsVision: false };
 }
 
+/** The option that picks the model: the first select the peer categorizes as `model`. */
+function modelOption(options: readonly IAcpSessionConfigOption[]): IAcpSessionConfigOption | undefined {
+	return options.find(o => o.category === 'model' && o.type === 'select');
+}
+
 function peerModelChoices(options: readonly IAcpSessionConfigOption[]): { readonly value: string; readonly name: string }[] {
-	const option = options.find(o => o.category === 'model' && o.type === 'select');
+	const option = modelOption(options);
 	const choices: { value: string; name: string }[] = [];
 	const seen = new Set<string>();
 	for (const entry of option?.options ?? []) {
