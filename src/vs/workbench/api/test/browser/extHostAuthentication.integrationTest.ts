@@ -31,6 +31,8 @@ import { IAuthenticationExtensionsService, IAuthenticationProviderSessionOptions
 import { IExtensionService, nullExtensionDescription as extensionDescription } from '../../../services/extensions/common/extensions.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
 import { TestRPCProtocol } from '../common/testRPCProtocol.js';
+import { createTestExtensionLocks } from '../common/testExtensionLocks.js';
+import { ExtensionLockQueue } from '../../../../platform/extensions/common/extensionLock.js';
 import { TestEnvironmentService, TestHostService, TestQuickInputService, TestRemoteAgentService } from '../../../test/browser/workbenchTestServices.js';
 import { TestActivityService, TestExtensionService, TestLoggerService, TestProductService, TestStorageService } from '../../../test/common/workbenchTestServices.js';
 import type { AuthenticationConstraint, AuthenticationGetSessionOptions, AuthenticationProvider, AuthenticationProviderAuthenticationSessionsChangeEvent, AuthenticationSession } from 'vscode';
@@ -253,7 +255,8 @@ suite('ExtHostAuthentication', () => {
 			new ExtHostUrls(rpcProtocol),
 			new ExtHostProgress(rpcProtocol),
 			disposables.add(new TestLoggerService()),
-			new NullLogService()
+			new NullLogService(),
+			createTestExtensionLocks(disposables.add(new ExtensionLockQueue()))
 		);
 		rpcProtocol.set(ExtHostContext.ExtHostAuthentication, extHostAuthentication);
 		disposables.add(extHostAuthentication.registerAuthenticationProvider('test', 'test provider', new TestAuthProvider('test')));
@@ -967,7 +970,9 @@ suite('ExtHostAuthentication', () => {
 				const loggerService = new class extends mock<ILoggerService>() {
 					override createLogger(): ILogger { return new NullLogger(); }
 				}();
+				const tokens = [{ access_token: 'expired-token', token_type: 'Bearer', scope: 'read', refresh_token: 'refresh-token', expires_in: 1, created_at: 0 }];
 				const proxy = new class extends mock<Proxied<MainThreadAuthenticationShape>>() {
+					override $getSessionsForDynamicAuthProvider = async () => tokens;
 					override $setSessionsForDynamicAuthProvider = async (): Promise<void> => { };
 					override $promptForClientRegistration = async (): Promise<{ clientId: string }> => {
 						registrationPrompts++;
@@ -983,10 +988,10 @@ suite('ExtHostAuthentication', () => {
 						}();
 					}(),
 					new class extends mock<IExtHostProgress>() { }(),
-					loggerService, proxy, authorizationServer,
+					loggerService, createTestExtensionLocks(disposables.add(new ExtensionLockQueue())), proxy, authorizationServer,
 					{ issuer: authorizationServer.toString(true), response_types_supported: ['code'], token_endpoint: 'https://issuer.example/token' },
 					undefined, 'original-client', undefined, disposables.add(new Emitter()),
-					[{ access_token: 'expired-token', token_type: 'Bearer', scope: 'read', refresh_token: 'refresh-token', expires_in: 1, created_at: 0 }],
+					tokens,
 					undefined,
 					async () => {
 						refreshRequests++;

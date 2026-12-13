@@ -19,6 +19,7 @@ import { IAuthorizationServerMetadata, IAuthorizationProtectedResourceMetadata, 
 import { Emitter } from '../../../base/common/event.js';
 import { raceCancellationError } from '../../../base/common/async.js';
 import { IExtHostProgress } from '../common/extHostProgress.js';
+import { IExtHostExtensionLocks } from '../common/extHostExtensionLock.js';
 import { IProgressStep } from '../../../platform/progress/common/progress.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { URI } from '../../../base/common/uri.js';
@@ -32,6 +33,7 @@ export class NodeDynamicAuthProvider extends DynamicAuthProvider {
 		initData: IExtHostInitDataService,
 		extHostProgress: IExtHostProgress,
 		loggerService: ILoggerService,
+		extensionLocks: IExtHostExtensionLocks,
 		proxy: Proxied<MainThreadAuthenticationShape>,
 		authorizationServer: URI,
 		serverMetadata: IAuthorizationServerMetadata,
@@ -48,6 +50,7 @@ export class NodeDynamicAuthProvider extends DynamicAuthProvider {
 			initData,
 			extHostProgress,
 			loggerService,
+			extensionLocks,
 			proxy,
 			authorizationServer,
 			serverMetadata,
@@ -338,8 +341,9 @@ export class NodeExtHostAuthentication extends ExtHostAuthentication implements 
 		extHostUrls: IExtHostUrlsService,
 		extHostProgress: IExtHostProgress,
 		extHostLoggerService: ILoggerService,
-		extHostLogService: ILogService
+		extHostLogService: ILogService,
+		extensionLocks: IExtHostExtensionLocks
 	) {
-		super(extHostRpc, initData, extHostWindow, extHostUrls, extHostProgress, extHostLoggerService, extHostLogService);
+		super(extHostRpc, initData, extHostWindow, extHostUrls, extHostProgress, extHostLoggerService, extHostLogService, extensionLocks);
 	}
 }

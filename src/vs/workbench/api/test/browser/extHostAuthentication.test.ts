@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import type { ProgressOptions } from 'vscode';
+import { timeout } from '../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
@@ -13,6 +14,7 @@ import { IAuthorizationServerMetadata } from '../../../../base/common/oauth.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { ExtensionLockQueue } from '../../../../platform/extensions/common/extensionLock.js';
 import { ILogger, ILoggerService, NullLogger } from '../../../../platform/log/common/log.js';
 import { INotificationSource } from '../../../../platform/notification/common/notification.js';
 import { Progress } from '../../../../platform/progress/common/progress.js';
@@ -24,6 +26,7 @@ import { IExtHostProgress } from '../../common/extHostProgress.js';
 import { IExtHostUrlsService } from '../../common/extHostUrls.js';
 import { IExtHostWindow } from '../../common/extHostWindow.js';
 import { Proxied } from '../../../services/extensions/common/proxyIdentifier.js';
+import { createTestExtensionLocks } from '../common/testExtensionLocks.js';
 
 /** Builds a structurally-valid JWT carrying the given claims. */
 function jwt(claims: object): string {
@@ -38,7 +41,8 @@ suite('TokenStore', () => {
 	function createStore(initialTokens: IAuthorizationToken[]): TokenStore {
 		const persistence = {
 			onDidChange: disposables.add(new Emitter<IAuthorizationToken[]>()).event,
-			set: () => { }
+			get: async () => initialTokens,
+			set: async () => { }
 		};
 		return disposables.add(new TokenStore(persistence, initialTokens, new NullLogger()));
 	}
@@ -114,20 +118,52 @@ suite('DynamicAuthProvider', () => {
 		},
 	};
 
+	/**
+	 * What the windows of one application share: the stored tokens of a provider, and its lock.
+	 */
+	interface ITestApplication {
+		tokens: IAuthorizationToken[];
+		/**
+		 * Whether storing tokens fails from now on.
+		 */
+		failsToStore: boolean;
+		readonly lockQueue: ExtensionLockQueue;
+	}
+
+	function createApplication(tokens: IAuthorizationToken[]): ITestApplication {
+		return { tokens, failsToStore: false, lockQueue: disposables.add(new ExtensionLockQueue()) };
+	}
+
+	/**
+	 * Creates the provider of one window. A window is never told that the stored tokens have
+	 * changed: in production it is told some time after the change, which is too late for a
+	 * window that changes the tokens right after another one did.
+	 *
+	 * @param options.application The application the window belongs to, a new one by default.
+	 */
 	function createProvider(options: ITestServer & {
 		readonly resource: string;
 		readonly initialTokens?: IAuthorizationToken[];
+		readonly application?: ITestApplication;
 		readonly providerId?: string;
 		readonly fetcher?: typeof fetch;
 		readonly onDidOpenUri?: (uri: string) => void;
 	}): TestDynamicAuthProvider {
+		const application = options.application ?? createApplication(options.initialTokens ?? []);
 		const loggerService = new class extends mock<ILoggerService>() {
 			override createLogger(): ILogger {
 				return new NullLogger();
 			}
 		}();
 		const proxy = new class extends mock<Proxied<MainThreadAuthenticationShape>>() {
-			override $setSessionsForDynamicAuthProvider = (): Promise<void> => Promise.resolve();
+			override $getSessionsForDynamicAuthProvider = async (): Promise<IAuthorizationToken[]> => application.tokens.map(token => ({ ...token }));
+			override $setSessionsForDynamicAuthProvider = async (_authProviderId: string, _clientId: string, tokens: IAuthorizationToken[]): Promise<void> => {
+				await timeout(0); // the tokens are stored in another process
+				if (application.failsToStore) {
+					throw new Error('Failed to store');
+				}
+				application.tokens = tokens;
+			};
 			// Never settles, so an abandoned authorization flow leaves no rejected promise behind.
 			override $waitForUriHandler = (): Promise<UriComponents> => new Promise<UriComponents>(() => { });
 		}();
@@ -156,6 +192,7 @@ suite('DynamicAuthProvider', () => {
 			initData,
 			extHostProgress,
 			loggerService,
+			createTestExtensionLocks(application.lockQueue),
 			proxy,
 			URI.parse(options.authorizationServer),
 			options.serverMetadata,
@@ -163,7 +200,7 @@ suite('DynamicAuthProvider', () => {
 			'client-id',
 			undefined,
 			disposables.add(new Emitter()),
-			options.initialTokens ?? [],
+			application.tokens,
 			options.providerId,
 			options.fetcher,
 		));
@@ -295,6 +332,103 @@ suite('DynamicAuthProvider', () => {
 			entra: { scope: 'api://res/Read offline_access', resource: null, prompt: null },
 			nonMicrosoft: { scope: 'api://res/Read offline_access', resource, prompt: null },
 			entraWithForeignTokenEndpoint: { scope: 'api://res/Read offline_access', resource, prompt: null },
+		});
+	});
+
+	suite('windows that share the stored tokens', () => {
+
+		const accessToken = (id: number) => jwt({ sub: 'account', jti: `access-${id}` });
+
+		/**
+		 * A server that hands out a new refresh token with every refresh, and that accepts
+		 * each refresh token once.
+		 */
+		class RotatingServer {
+
+			readonly refreshTokensUsed: string[] = [];
+
+			readonly fetcher: typeof fetch = async (_input, init) => {
+				const refreshToken = new URLSearchParams(String(init?.body)).get('refresh_token');
+				const issued = this.refreshTokensUsed.length;
+				this.refreshTokensUsed.push(String(refreshToken));
+				const body = refreshToken === `refresh-${issued}`
+					? { access_token: accessToken(issued + 1), token_type: 'Bearer', expires_in: 3600, refresh_token: `refresh-${issued + 1}` }
+					: { error: 'invalid_grant', error_description: 'Invalid refresh token' };
+				return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+			};
+		}
+
+		const expiredToken: IAuthorizationToken = { access_token: accessToken(0), token_type: 'Bearer', scope: 'read', expires_in: 1, refresh_token: 'refresh-0', created_at: 0 };
+		const silent = { silent: true } satisfies IAuthenticationProviderSessionOptions;
+
+		test('two windows that need the same expired session at the same time use its refresh token once', async () => {
+			const application = createApplication([expiredToken]);
+			const server = new RotatingServer();
+			const windows = [1, 2].map(() => createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher }));
+
+			const sessions = await Promise.all(windows.map(window => window.getSessions(['read'], silent)));
+
+			assert.deepStrictEqual({
+				refreshTokensUsed: server.refreshTokensUsed,
+				accessTokens: sessions.map(sessionsOfWindow => sessionsOfWindow.map(session => session.accessToken)),
+				storedRefreshTokens: application.tokens.map(token => token.refresh_token),
+			}, {
+				refreshTokensUsed: ['refresh-0'],
+				accessTokens: [[accessToken(1)], [accessToken(1)]],
+				storedRefreshTokens: ['refresh-1'],
+			});
+		});
+
+		test('a window refreshes with the refresh token another window stored, not with the one it started with', async () => {
+			const application = createApplication([expiredToken]);
+			const server = new RotatingServer();
+			const [first, second] = [1, 2].map(() => createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher }));
+
+			await first.getSessions(['read'], silent);
+			// The token the first window got expires as well. The second window still only knows the token it started with.
+			application.tokens = application.tokens.map(token => ({ ...token, expires_in: 1, created_at: 0 }));
+			const sessions = await second.getSessions(['read'], silent);
+
+			assert.deepStrictEqual({
+				refreshTokensUsed: server.refreshTokensUsed,
+				accessTokens: sessions.map(session => session.accessToken),
+				storedRefreshTokens: application.tokens.map(token => token.refresh_token),
+			}, {
+				refreshTokensUsed: ['refresh-0', 'refresh-1'],
+				accessTokens: [accessToken(2)],
+				storedRefreshTokens: ['refresh-2'],
+			});
+		});
+
+		test('two windows that each remove a session at the same time both remove theirs', async () => {
+			const application = createApplication([
+				{ access_token: accessToken(1), token_type: 'Bearer', scope: 'read', created_at: 0 },
+				{ access_token: accessToken(2), token_type: 'Bearer', scope: 'write', created_at: 0 },
+				{ access_token: accessToken(3), token_type: 'Bearer', scope: 'admin', created_at: 0 },
+			]);
+			const windows = [1, 2].map(() => createProvider({ ...servers.nonMicrosoft, resource, application }));
+			const [read, write] = await windows[0].getSessions(undefined, {});
+
+			await Promise.all([windows[0].removeSession(read.id), windows[1].removeSession(write.id)]);
+
+			assert.deepStrictEqual(application.tokens.map(token => token.scope), ['admin']);
+		});
+
+		test('a window keeps the tokens it got for a refresh token when it cannot store them', async () => {
+			const application = createApplication([expiredToken]);
+			application.failsToStore = true;
+			const server = new RotatingServer();
+			const window = createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher });
+
+			const sessions = await window.getSessions(['read'], silent);
+
+			assert.deepStrictEqual({
+				accessTokens: sessions.map(session => session.accessToken),
+				storedRefreshTokens: application.tokens.map(token => token.refresh_token),
+			}, {
+				accessTokens: [accessToken(1)],
+				storedRefreshTokens: ['refresh-0'],
+			});
 		});
 	});
 
