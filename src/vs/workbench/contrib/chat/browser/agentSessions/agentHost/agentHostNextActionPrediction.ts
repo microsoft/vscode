@@ -520,6 +520,13 @@ export class AgentHostNextActionPrediction extends Disposable {
 		});
 	}
 
+	/** Shows the suggestion `id` the user asked for in the chat `resource` shows: whether it can show. */
+	showRequested(resource: URI, id: string): boolean {
+		const entry = this._entryForResource(resource);
+		const reply = entry?.reply;
+		return !entry || reply?.id !== id || !!reply.answers || this._suggestions.showRequested(resource, entry.localId(id));
+	}
+
 	private _onState(channel: IChatChannel, value: unknown, source: 'push' | 'list'): void {
 		const { content, error } = agentHostNextActionPredictionStateValidator.validate(value);
 		const session = content?.session ?? this._entries.get(channel.chat)?.session;

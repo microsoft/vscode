@@ -277,6 +277,20 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return this.taken.get(session)?.id;
 	}
 
+	showRequested(session: URI, id: string): boolean {
+		const entry = this.composerEntry(session);
+		if (entry?.suggestion.id !== id || entry.dismissed) {
+			return false;
+		}
+		if (entry.accepted) {
+			delete entry.accepted;
+			this.clearShown(session);
+			this._onDidChangeSuggestions.fire(session);
+			this.widgetsOf(session).forEach(w => this.showIn(w));
+		}
+		return this.widgetsOf(session).some(w => this.fits(w));
+	}
+
 	private readonly answerSurfaces = new ResourceMap<Set<IAnswerSurface>>();
 	/** The carousel question each answer box answers, as its carousel bound it to its surface. */
 	private readonly answerBoxes = new WeakMap<ITextModel, { readonly session: URI; readonly requestId: string; readonly index: number; readonly count: number }>();

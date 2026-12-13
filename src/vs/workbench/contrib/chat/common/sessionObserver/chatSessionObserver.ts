@@ -91,6 +91,8 @@ export interface IChatInputSuggestionService {
 	getSuggestion(session: URI): IChatInputSuggestion | undefined;
 	/** The id of the composer reply the user took with Tab and still holds. */
 	getTakenSuggestion(session: URI): string | undefined;
+	/** Shows the composer suggestion `id` the user asked for, also one they took and cleared: whether the input can show it. */
+	showRequested(session: URI, id: string): boolean;
 	readonly onDidChangeSuggestions: Event<URI>;
 	readonly onDidChangeSuggestionState: Event<IChatInputSuggestionEvent>;
 	readonly onDidSubmitRequest: Event<IChatRequestSubmission>;

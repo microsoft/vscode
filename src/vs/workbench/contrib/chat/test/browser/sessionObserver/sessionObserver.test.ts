@@ -415,6 +415,21 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual([cleared, await reloaded.provide()], [undefined, undefined]);
 	});
 
+	test('input suggestions: a reply taken with Tab and then cleared shows again when the user asks for it', async () => {
+		const session = URI.parse('agent-host-copilotcli:/s13');
+		const { service, provide, provider, input } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'r1', text: 'Run the full suite.' });
+		const shown = (await provide())!;
+		input.setValue('Run the full suite.');
+		provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
+		input.setValue('');
+		const hidden = await provide();
+		const asked = service.showRequested(session, 'r1');
+		const offered = (await provide())?.insertText;
+		input.setValue('Something else');
+		assert.deepStrictEqual([hidden, asked, offered, service.showRequested(session, 'r1')], [undefined, true, 'Run the full suite.', false]);
+	});
+
 	test('input suggestions: a new one always replaces the last; it shows only over input it continues', async () => {
 		// The runtime keeps what the user typed before it offers a reply; the service only renders.
 		const session = URI.parse('agent-host-copilotcli:/s5');

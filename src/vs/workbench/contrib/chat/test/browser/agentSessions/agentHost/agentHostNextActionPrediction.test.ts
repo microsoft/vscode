@@ -113,6 +113,8 @@ suite('AgentHostNextActionPrediction', () => {
 			}
 			getSuggestion(session: URI) { return this.current.get(session); }
 			getTakenSuggestion(session: URI) { return this.taken.get(session); }
+			readonly requestedShows: string[] = [];
+			showRequested(_session: URI, id: string) { this.requestedShows.push(id); return false; }
 			dispose() { this.state.dispose(); this.submit.dispose(); this.focusChanged.dispose(); }
 		}
 
@@ -507,6 +509,17 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual({ requested: requested.length, produced: await produced, lost: await lost, elsewhere: feeder.suggest(URI.parse('agent-host-copilot:/other')) }, {
 				requested: 2, produced: { suggestionId: 'r' }, lost: { reason: 'cancelled' }, elsewhere: undefined,
 			});
+		});
+
+		test('a reply the user asks for shows in the composer, also one they took, and a steer or an answer shows where it goes', () => {
+			const { feeder, resource, push, suggestions } = setup();
+			push([suggestion('r'), suggestion('s', { kind: 'steer' })]);
+			const local = suggestions.getSuggestion(resource)!.id;
+			const reply = feeder.showRequested(resource, 'r');
+			const steer = feeder.showRequested(resource, 's');
+			push([suggestion('a', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);
+			const answer = feeder.showRequested(resource, 'a');
+			assert.deepStrictEqual({ reply, steer, answer, asked: suggestions.requestedShows }, { reply: false, steer: true, answer: true, asked: [local] });
 		});
 
 		test('another host\'s draft changes leave a session\'s steer mark alone', () => {
