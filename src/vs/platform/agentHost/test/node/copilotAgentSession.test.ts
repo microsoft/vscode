@@ -26259,7 +26259,7 @@ Use the attached image as context.
 			]);
 		});
 
-		test('tool_complete attributes edits to the runtime-reported HydraFusion model and its concrete source model', async () => {
+		test('tool_complete attributes edits to the root, subagent, or HydraFusion source model', async () => {
 			const { session, mockSession, waitForSignal } = await createAgentSession(disposables);
 			const sessionInternals = session as unknown as ISessionInternalsForTest;
 			const taken: { toolCallId: string; modelId: string | undefined; fusionModel: string | undefined }[] = [];
@@ -26267,12 +26267,12 @@ Use the attached image as context.
 				taken.push({ toolCallId, modelId, fusionModel });
 				return undefined;
 			};
-			const edit = async (toolCallId: string, fusion?: { syntheticModel: string; sourceModel?: string }) => {
+			const edit = async (toolCallId: string, fusion?: { syntheticModel: string; sourceModel?: string }, agentId?: string) => {
 				const attribution = fusion ? { fusion: { fusionId: 'fusion-1', phaseId: 'phase-1', policy: 'default', pattern: 'cascade', ...fusion } } : {};
 				mockSession.fire('tool.execution_start', {
 					toolCallId, toolName: 'apply_patch', arguments: '*** Begin Patch\n*** Update File: foo.ts\n@@\n+new\n*** End Patch', ...attribution,
-				} as unknown as SessionEventPayload<'tool.execution_start'>['data']);
-				mockSession.fire('tool.execution_complete', { toolCallId, success: true, ...attribution } as SessionEventPayload<'tool.execution_complete'>['data']);
+				} as unknown as SessionEventPayload<'tool.execution_start'>['data'], { agentId });
+				mockSession.fire('tool.execution_complete', { toolCallId, success: true, ...attribution } as SessionEventPayload<'tool.execution_complete'>['data'], { agentId });
 				await waitForSignal(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallComplete && s.action.toolCallId === toolCallId);
 			};
 			session.resetTurnState('turn-fusion');
@@ -26282,6 +26282,12 @@ Use the attached image as context.
 			await edit('hydrafusion-max', { syntheticModel: 'hydrafusion-max', sourceModel: 'claude-opus-4.5' });
 			await edit('hydrafusion-no-source', { syntheticModel: 'hydrafusion' });
 			await edit('unknown-synthetic', { syntheticModel: 'future-fusion', sourceModel: 'gpt-5-mini' });
+			mockSession.fire('subagent.started', {
+				toolCallId: 'task', agentName: 'worker', agentDisplayName: 'Worker', agentDescription: 'Edit files',
+			}, { agentId: 'agent-1' });
+			await edit('subagent-no-usage', undefined, 'agent-1');
+			mockSession.fire('assistant.usage', { inputTokens: 1, outputTokens: 1, model: 'claude-haiku-4.5' } as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'agent-1' });
+			await edit('subagent', undefined, 'agent-1');
 			await edit('not-fusion');
 
 			assert.deepStrictEqual(taken, [
@@ -26289,6 +26295,8 @@ Use the attached image as context.
 				{ toolCallId: 'hydrafusion-max', modelId: 'claude-opus-4.5', fusionModel: 'hydrafusion-max' },
 				{ toolCallId: 'hydrafusion-no-source', modelId: 'gpt-5', fusionModel: 'hydrafusion' },
 				{ toolCallId: 'unknown-synthetic', modelId: 'gpt-5', fusionModel: undefined },
+				{ toolCallId: 'subagent-no-usage', modelId: undefined, fusionModel: undefined },
+				{ toolCallId: 'subagent', modelId: 'claude-haiku-4.5', fusionModel: undefined },
 				{ toolCallId: 'not-fusion', modelId: 'gpt-5', fusionModel: undefined },
 			]);
 		});
