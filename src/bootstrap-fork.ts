@@ -177,11 +177,31 @@ function terminateWhenParentTerminates(): void {
 	const parentPid = Number(process.env['VSCODE_PARENT_PID']);
 
 	if (typeof parentPid === 'number' && !isNaN(parentPid)) {
+		// process.exit() can wait for libuv to join a worker that is still scanning
+		// a directory tree for @parcel/watcher. The forked Linux watcher has a
+		// single IPC client, so use the same SIGTERM as client disposal.
+		const terminateWatcher = process.platform === 'linux' && process.send && esmEntryPoint === 'vs/platform/files/node/watcher/watcherMain'
+			? () => process.kill(process.pid, 'SIGTERM')
+			: undefined;
+
+		if (terminateWatcher) {
+			if (!process.connected) {
+				terminateWatcher();
+				return;
+			}
+
+			process.once('disconnect', terminateWatcher);
+		}
+
 		setInterval(function () {
 			try {
 				process.kill(parentPid, 0); // throws an exception if the main process doesn't exist anymore.
 			} catch (e) {
-				process.exit();
+				if (terminateWatcher && e.code === 'ESRCH') {
+					terminateWatcher();
+				} else {
+					process.exit();
+				}
 			}
 		}, 5000);
 	}
