@@ -98,8 +98,8 @@ export class RemoteSessionMessageRouter extends Disposable {
 		super.dispose();
 	}
 
-	async prepareTarget(source: URI, target: string, token: CancellationToken): Promise<IRemoteMessageTarget> {
-		const resolved = await this.resolve(source, target, token);
+	async prepareTarget(source: URI, target: string, token: CancellationToken, productUrlProtocol?: string): Promise<IRemoteMessageTarget> {
+		const resolved = await this.resolve(source, target, token, productUrlProtocol);
 		return this.describeTarget(resolved.target);
 	}
 
@@ -202,7 +202,7 @@ export class RemoteSessionMessageRouter extends Disposable {
 		return { ...chat, chat: resource, hostLabel: provider.label };
 	}
 
-	private async resolve(sourceResource: URI, targetReference: string, token: CancellationToken): Promise<{ source: IResolvedRemoteSource; target: IResolvedRemoteChat }> {
+	private async resolve(sourceResource: URI, targetReference: string, token: CancellationToken, productUrlProtocol?: string): Promise<{ source: IResolvedRemoteSource; target: IResolvedRemoteChat }> {
 		this.checkEnabled();
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
@@ -216,7 +216,7 @@ export class RemoteSessionMessageRouter extends Disposable {
 			}
 			targetReference = origin.chat;
 		}
-		const { resource: targetResource } = await resolveRemoteSessionReference(targetReference, this.connectionsService);
+		const { resource: targetResource } = await resolveRemoteSessionReference(targetReference, this.connectionsService, productUrlProtocol);
 		const target = this.resolveChat(targetResource);
 		if (isEqual(source.chat, target.chat)) {
 			throw new Error(localize('remoteMessage.self', "A chat cannot send a remote message to itself."));
