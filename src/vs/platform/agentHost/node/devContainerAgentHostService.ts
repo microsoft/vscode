@@ -80,8 +80,12 @@ const missingContainerPattern = /No such container|WSLC_E_CONTAINER_NOT_FOUND/i;
 /** How often and how far apart Docker is checked after launching Docker Desktop, as the Dev Containers extension does. */
 const DOCKER_START_POLLS = 6;
 const DOCKER_START_POLL_INTERVAL_MS = 5_000;
-/** Docker's errors when its daemon is not running, which launching Docker Desktop may fix, as the Dev Containers extension matches them. */
-const dockerNotRunningPattern = /cannot connect to the docker daemon|docker daemon is not running|internal server error for api route and version|activate the wsl integration|failed to connect to the docker api/i;
+/**
+ * Docker's errors when its daemon is not running, which launching Docker Desktop may fix, as the Dev Containers extension
+ * matches them, and the missing named pipe of a stopped Docker Desktop on Windows, which Docker's CLI may report without
+ * saying that the daemon is not running.
+ */
+const dockerNotRunningPattern = /cannot connect to the docker daemon|docker daemon is not running|internal server error for api route and version|activate the wsl integration|failed to connect to the docker api|open \/\/\.\/pipe\/[^:]*: the system cannot find the file specified/i;
 
 function getDevContainerShellArgs(workspaceFolder: string | readonly string[]): readonly string[] {
 	return ['exec', ...DEV_CONTAINER_LOG_ARGS, ...typeof workspaceFolder === 'string' ? ['--workspace-folder', workspaceFolder] : workspaceFolder, '/bin/sh'];
@@ -2103,6 +2107,10 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			}
 			if (!this._dockerStart && (!dockerNotRunningPattern.test(failure.stdout + failure.stderr) || !await this._canLaunchDocker(token))) {
 				throw this._getDockerFailure(connectionId, failure);
+			}
+			// A connection cancelled while checking whether Docker Desktop may be launched does not launch it.
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
 			}
 			if (!this._dockerStart) {
 				// Not cancelled with the connection, since other connections wait for it.

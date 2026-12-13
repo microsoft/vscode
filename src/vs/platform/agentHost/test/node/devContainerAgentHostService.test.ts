@@ -2476,6 +2476,7 @@ suite('Dev Container Agent Host Main Service', () => {
 		assert.deepStrictEqual({
 			running: await run([]),
 			started: await run([notRunning, notRunning, running]),
+			windowsPipeMissing: await run([{ stdout: '', stderr: 'error during connect: Get "http://%2F%2F.%2Fpipe%2FdockerDesktopLinuxEngine/v1.46/version": open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.\n', code: 1 }, running]),
 			neverStarted: await run(Array(7).fill(notRunning)),
 			launchDisabled: await run([notRunning], { launch: false }),
 			notInstalled: await run([notRunning], { installed: false }),
@@ -2486,6 +2487,7 @@ suite('Dev Container Agent Host Main Service', () => {
 		}, {
 			running: { result: 'connected', launches: 0, checks: 1, starting: false },
 			started: { result: 'connected', launches: 1, checks: 3, starting: true },
+			windowsPipeMissing: { result: 'connected', launches: 1, checks: 2, starting: true },
 			// The check runs once on connecting and once after each of six intervals.
 			neverStarted: { result: daemonError, launches: 1, checks: 7, starting: true },
 			launchDisabled: { result: daemonError, launches: 0, checks: 1, starting: false },
@@ -2515,6 +2517,25 @@ suite('Dev Container Agent Host Main Service', () => {
 		// Each connection checks Docker once, and the launch checks it until it runs.
 		assert.deepStrictEqual({ launches: service.dockerDesktopLaunches, checks: service.dockerVersionChecks }, { launches: 1, checks: 4 });
 	}));
+
+	test('does not launch Docker Desktop for a connection cancelled while checking whether it may', async () => {
+		const checking = new DeferredPromise<void>();
+		const installed = new DeferredPromise<boolean>();
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			protected override _isDockerDesktopInstalled(): Promise<boolean> {
+				void checking.complete();
+				return installed.p;
+			}
+		}('', false, undefined, {}));
+		service.inheritedEnvironment = {};
+		service.dockerVersionResults.push({ stdout: '', stderr: 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n', code: 1 });
+		const connecting = service.connect({ connectionId: 'cancelled', workspaceFolder: '/workspace', name: 'Project' });
+		await checking.p;
+		await service.disconnect('cancelled');
+		await installed.complete(true);
+		await assert.rejects(connecting, CancellationError);
+		assert.strictEqual(service.dockerDesktopLaunches, 0);
+	});
 
 	(process.platform === 'darwin' ? test : test.skip)('finds Apple\'s container CLI once it is installed, without a restart', async () => {
 		const folder = await mkdtemp(join(tmpdir(), 'vscode-apple-container-cli-'));
