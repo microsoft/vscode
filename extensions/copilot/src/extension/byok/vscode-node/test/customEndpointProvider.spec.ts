@@ -235,7 +235,7 @@ describe('CustomEndpointBYOKModelProvider', () => {
 			const [model] = await provider.provideLanguageModelChatInformation({
 				silent: true,
 				configuration: { models: [configuration] },
-			}, vscode.CancellationToken.None);
+			}, disposables.add(new vscode.CancellationTokenSource()).token);
 			const endpoint = await provider.createEndpoint(model);
 			expect({
 				model: model.id,
@@ -260,7 +260,7 @@ describe('CustomEndpointBYOKModelProvider', () => {
 			const models = await provider.provideLanguageModelChatInformation({
 				silent: true,
 				configuration: { models: [model('empty', ''), model('malformed', 'not a url'), model('served-coder', 'http://127.0.0.1:8000/v1?deployment=coder')] },
-			}, vscode.CancellationToken.None);
+			}, disposables.add(new vscode.CancellationTokenSource()).token);
 			const valid = models.find(m => m.id === 'served-coder');
 			expect(valid && (await provider.createEndpoint(valid)).urlOrRequestMetadata).toBe('http://127.0.0.1:8000/v1/chat/completions?deployment=coder');
 		});
