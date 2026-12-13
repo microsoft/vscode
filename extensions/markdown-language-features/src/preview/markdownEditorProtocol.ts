@@ -34,6 +34,7 @@ export function stepMarkdownEditorZoomDelta(configured: number, currentDelta: nu
 
 const editorConfiguration = z.object({
 	highlightActiveBlock: z.boolean(),
+	insertActionsEnabled: z.boolean(),
 	renderWhitespace: z.boolean(),
 	/** The line break the document uses, which the editor should insert. */
 	lineBreak: z.enum(['\n', '\r\n']),
@@ -110,6 +111,59 @@ const resolvedCodeBlockEditor = z.object({
 	presentation: z.optional(codeBlockEditorPresentation),
 	sandbox: z.optional(sandbox),
 });
+export const codeBlockEditorInsertAction = z.object({
+	label: z.optional(z.string().check(z.minLength(1))),
+	content: z.optional(z.string()),
+});
+export const codeBlockEditorInsertActions = z.readonly(z.array(codeBlockEditorInsertAction));
+
+export interface ContributedBlockInsertAction {
+	readonly id: 'drawio' | 'contributed';
+	readonly label: string;
+	readonly text: string;
+	readonly cursorOffset: number;
+}
+
+export function collectExtraBlockInsertActions(
+	providers: readonly CodeBlockEditorProviderDefinition[],
+): readonly ContributedBlockInsertAction[] {
+	const seen = new Set<string>(['mermaid', 'widget:task-progress']);
+	const actions: ContributedBlockInsertAction[] = [];
+	for (const provider of providers) {
+		const language = provider.selector.language;
+		if (!language || seen.has(language) || !provider.insertActions?.length) {
+			continue;
+		}
+		seen.add(language);
+		for (const entry of provider.insertActions) {
+			const label = entry.label ?? formatCodeBlockEditorLabel(language);
+			// Place the caret on a new line after the closing fence so the embedded editor renders immediately.
+			const text = entry.content !== undefined
+				? `\`\`\`${language}\n${entry.content}\n\`\`\`\n`
+				: `\`\`\`${language}\n\n\`\`\`\n`;
+			actions.push({
+				id: language === 'drawio' ? 'drawio' : 'contributed',
+				label,
+				text,
+				cursorOffset: text.length,
+			});
+		}
+	}
+	return actions;
+}
+
+function formatCodeBlockEditorLabel(language: string): string {
+	const normalized = language.toLowerCase();
+	if (normalized === 'drawio') {
+		return 'Draw.io';
+	}
+	return language
+		.split(/[-_:/]+/)
+		.filter(Boolean)
+		.map(part => part.charAt(0).toUpperCase() + part.slice(1))
+		.join(' ');
+}
+
 const codeBlockEditorProvider = z.object({
 	id: z.string(),
 	selector: z.union([
@@ -120,6 +174,7 @@ const codeBlockEditorProvider = z.object({
 		z.object({ kind: z.literal('static'), descriptor: resolvedCodeBlockEditor }),
 		z.object({ kind: z.literal('exportApi') }),
 	]),
+	insertActions: z.optional(codeBlockEditorInsertActions),
 });
 const highlightResult = z.object({
 	tokens: z.readonly(z.array(z.object({ length: offset, foreground: offset, fontStyle: offset }))),
@@ -159,6 +214,11 @@ const undoEditHint = z.object({
 	length: z.optional(offset),
 });
 
+const insertActionTelemetry = z.discriminatedUnion('kind', [
+	z.object({ kind: z.literal('opened'), trigger: z.enum(['button', 'shortcut']) }),
+	z.object({ kind: z.literal('executed'), trigger: z.enum(['button', 'shortcut']), actionId: z.string() }),
+]);
+
 export const markdownEditorHost = defineInterface({ id: 'markdown.editor.host' }, {
 	ready: requestType(z.object({}), z.void()),
 	history: requestType(z.object({ command: z.enum(['undo', 'redo']) }), z.void()),
@@ -187,6 +247,7 @@ export const markdownEditorHost = defineInterface({ id: 'markdown.editor.host' }
 		version,
 		images: z.array(z.object({ id: z.string(), name: z.string(), mime: z.string(), size: offset })),
 	}), z.object({ offset: z.optional(offset), version: z.optional(version) })),
+	insertActionTelemetry: notificationType(insertActionTelemetry),
 });
 
 export const markdownEditorRenderer = defineInterface({ id: 'markdown.editor.renderer' }, {

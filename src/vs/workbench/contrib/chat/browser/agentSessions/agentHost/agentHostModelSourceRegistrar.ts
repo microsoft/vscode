@@ -13,8 +13,11 @@ import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettin
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { CUSTOM_ENDPOINT_BYOK_VENDOR, findCustomEndpointModelSettings, resolveCustomEndpointRuntimeEndpoint, type CustomEndpointBridgeReason, type CustomEndpointRuntimeEndpointResolution, type ICustomEndpointModelSettings } from '../../../../../../platform/agentHost/common/byokCustomEndpoint.js';
+import { resolveModelTokenLimits } from '../../../../../../platform/agentHost/common/byokModelTokenLimits.js';
 import { ANTHROPIC_BYOK_ENDPOINT, GEMINI_BYOK_ENDPOINT, getGeminiByokModelId, getOllamaByokEndpoint, getOpenAIByokEndpoint, OPENROUTER_ANTHROPIC_BYOK_ENDPOINT, OPENROUTER_BYOK_ENDPOINT, resolveAzureRuntimeEndpoint, resolveCustomOAIRuntimeEndpoint, XAI_BYOK_ENDPOINT } from '../../../../../../platform/agentHost/common/byokVendorEndpoints.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, MAX_BYOK_ENDPOINTS_MODELS, getByokEndpointsCredentialResource, getByokEndpointsDefinitionKey, getByokModelSourceId, isByokModelSourceId, parseByokModelSourceId, readByokEndpointsDefinition, type IByokEndpoint, type IByokEndpointModel, type IByokEndpointsDefinition } from '../../../../../../platform/agentHost/common/byokModelSource.js';
+import { resolveAzureModelUrl } from '../../../../../../platform/agentHost/common/customEndpointUrl.js';
+import { resolveDefaultReasoningEffort } from '../../../../../../platform/agentHost/common/reasoningEffort.js';
 import { ModelSourceAuthRequiredReason, ModelSourceStatus, type ModelSource } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { AuthenticateTargetKind } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -27,7 +30,7 @@ import { ITelemetryService } from '../../../../../../platform/telemetry/common/t
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IAuthenticationAccessService } from '../../../../../services/authentication/browser/authenticationAccessService.js';
 import { IAuthenticationExtensionsService, IAuthenticationService, type AuthenticationSessionAccount } from '../../../../../services/authentication/common/authentication.js';
-import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
+import { ChatEntitlement, ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { getLanguageModelSecretStorageKey, getModelContextWindowTotal, ILanguageModelsService, type ILanguageModelChatMetadata } from '../../../common/languageModels.js';
 import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
 import { acceptsModelSourceFormat, ConnectionModelSourceRegistrar, type IDesiredModelSource, type IModelSourceFormat } from './agentHostConnectionModelSourceRegistrar.js';
@@ -84,16 +87,26 @@ function couldEnableByokModelSources(configurationService: IConfigurationService
  */
 const ANY_MICROSOFT_ACCOUNT: AuthenticationSessionAccount = { id: '', label: '' };
 
-/** The sources with only the models a remote agent host can reach. */
+/** The sources a remote agent host gets, without the models it must not get (see {@link isSentToRemoteHosts}). */
 function getRemoteSources(sources: readonly IByokModelSource[]): IByokModelSource[] {
 	return sources.flatMap(source => {
-		const models = source.definition.models.filter(model => isReachableFromRemoteAgentHost(model.endpoint.baseUrl));
+		const models = source.definition.models.filter(model => isSentToRemoteHosts(source, model));
 		if (!models.length) {
 			return [];
 		}
 		const definition = { ...source.definition, models };
 		return [{ ...source, definition, definitionKey: getByokEndpointsDefinitionKey(definition) }];
 	});
+}
+
+/**
+ * Whether a remote agent host gets `model` of `source`. The host calls the endpoint from its own machine, so a
+ * loopback or private address names a server there. A group that signs in with a Microsoft account gets only its
+ * models at public https endpoints: the account's token is good for every Azure resource the user can use, so it must
+ * not reach a server on the host's machine or network, or travel over plain http.
+ */
+function isSentToRemoteHosts(source: IByokModelSource, model: IByokEndpointModel): boolean {
+	return !source.microsoftAccount || isPublicHttpsUrl(model.endpoint.baseUrl);
 }
 
 /** Maps one vendor's provider groups to model sources. */
@@ -104,12 +117,28 @@ interface IByokVendorModelSources {
 	/** Whether a group without a key signs in with the user's Microsoft account instead. */
 	readonly signsInWithoutKey?: boolean;
 	/**
+	 * For a vendor whose provider in the extension lists a group's models from its `models` setting, without asking an
+	 * endpoint: whether the provider lists a model with this id and `url`. When it can't list one, it lists none of the
+	 * group's models. The groups of such a vendor are read from the configuration (see {@link getConfiguredModels}), so
+	 * their sources don't wait for the provider to start.
+	 */
+	listsConfiguredModel?(id: string, url: string): boolean;
+	/**
 	 * The endpoint the runtime calls a model at to send the same requests as the
 	 * vendor's provider in the extension, with the capabilities to advertise, or
 	 * why it can't and the model keeps using the bridge. `signsIn` says whether
 	 * the group's credential is a Microsoft account's token.
 	 */
-	resolve(group: ILanguageModelsProviderGroup, metadata: ILanguageModelChatMetadata, signsIn: boolean): IByokVendorModelResolution;
+	resolve(group: ILanguageModelsProviderGroup, metadata: IByokModelMetadata, signsIn: boolean): IByokVendorModelResolution;
+}
+
+/** What a model source entry is made from of the metadata a vendor's provider lists a model with. */
+type IByokModelMetadata = Pick<ILanguageModelChatMetadata, 'id' | 'name' | 'maxInputTokens' | 'maxOutputTokens' | 'maxContextWindowTokens' | 'configurationSchema' | 'capabilities'>;
+
+/** A model a vendor's provider lists in a group: its language model identifier, `<vendor>/<group>/<id>`, and its metadata. */
+interface IByokListedModel {
+	readonly identifier: string;
+	readonly metadata: IByokModelMetadata;
 }
 
 type IByokVendorModelResolution =
@@ -123,7 +152,7 @@ type IByokVendorModelResolution =
 type ByokModelRoute =
 	/** A host that takes the window's sources gets the model, and hasn't declined its group. */
 	| 'direct'
-	/** Only remote hosts take the window's sources, and the model's endpoint is one they can't reach. */
+	/** Only remote hosts take the window's sources, and the model signs in with a Microsoft account at an endpoint that isn't public https. */
 	| 'privateEndpoint'
 	/** Every host that got the model's group reported an error for it, as a host that can't read its definition does. */
 	| 'hostDeclined'
@@ -175,7 +204,7 @@ class ByokModelRoutes {
 }
 
 /** Resolves a model configured in the group's `models`, by the URL rules of the vendor's provider. */
-function resolveConfiguredModel(group: ILanguageModelsProviderGroup, metadata: ILanguageModelChatMetadata, resolveEndpoint: (settings: ICustomEndpointModelSettings) => CustomEndpointRuntimeEndpointResolution): IByokVendorModelResolution {
+function resolveConfiguredModel(group: ILanguageModelsProviderGroup, metadata: IByokModelMetadata, resolveEndpoint: (settings: ICustomEndpointModelSettings) => CustomEndpointRuntimeEndpointResolution): IByokVendorModelResolution {
 	const settings = findCustomEndpointModelSettings(group, metadata.id);
 	if (!settings) {
 		return { bridgeReason: 'notConfigured' };
@@ -185,12 +214,12 @@ function resolveConfiguredModel(group: ILanguageModelsProviderGroup, metadata: I
 }
 
 /** Resolves a model the vendor's provider lists itself, at the vendor's fixed endpoint. */
-function resolveListedModel(endpoint: IByokEndpoint, metadata: ILanguageModelChatMetadata, modelId?: string): IByokVendorModelResolution {
+function resolveListedModel(endpoint: IByokEndpoint, metadata: IByokModelMetadata, modelId?: string): IByokVendorModelResolution {
 	return { endpoint, ...(modelId !== undefined ? { modelId } : {}), toolCalling: metadata.capabilities?.toolCalling, vision: metadata.capabilities?.vision };
 }
 
 /** The reasoning efforts a model offers, from its configuration schema. */
-function getReasoningEfforts(metadata: ILanguageModelChatMetadata): string[] | undefined {
+function getReasoningEfforts(metadata: IByokModelMetadata): string[] | undefined {
 	return metadata.configurationSchema?.properties?.reasoningEffort?.enum?.filter((value): value is string => typeof value === 'string');
 }
 
@@ -200,9 +229,14 @@ function getReasoningEfforts(metadata: ILanguageModelChatMetadata): string[] | u
  * request settings, such as thinking budgets and output caps.
  */
 const byokVendorModelSources: readonly IByokVendorModelSources[] = [
-	{ vendor: CUSTOM_ENDPOINT_BYOK_VENDOR, requiresKey: false, resolve: (group, metadata) => resolveConfiguredModel(group, metadata, resolveCustomEndpointRuntimeEndpoint) },
-	{ vendor: 'customoai', requiresKey: false, resolve: (group, metadata) => resolveConfiguredModel(group, metadata, resolveCustomOAIRuntimeEndpoint) },
-	{ vendor: 'azure', requiresKey: true, signsInWithoutKey: true, resolve: (group, metadata, signsIn) => resolveConfiguredModel(group, metadata, settings => resolveAzureRuntimeEndpoint(metadata.id, settings, signsIn)) },
+	{ vendor: CUSTOM_ENDPOINT_BYOK_VENDOR, requiresKey: false, listsConfiguredModel: () => true, resolve: (group, metadata) => resolveConfiguredModel(group, metadata, resolveCustomEndpointRuntimeEndpoint) },
+	{ vendor: 'customoai', requiresKey: false, listsConfiguredModel: () => true, resolve: (group, metadata) => resolveConfiguredModel(group, metadata, resolveCustomOAIRuntimeEndpoint) },
+	{
+		vendor: 'azure', requiresKey: true, signsInWithoutKey: true,
+		// The provider fails to list a group with a model whose URL it can't resolve.
+		listsConfiguredModel: (id, url) => resolveAzureModelUrl(id, url) !== undefined,
+		resolve: (group, metadata, signsIn) => resolveConfiguredModel(group, metadata, settings => resolveAzureRuntimeEndpoint(metadata.id, settings, signsIn)),
+	},
 	{ vendor: 'openai', requiresKey: true, resolve: (_group, metadata) => resolveListedModel(getOpenAIByokEndpoint(!!getReasoningEfforts(metadata)?.length), metadata) },
 	{ vendor: 'anthropic', requiresKey: true, resolve: (_group, metadata) => resolveListedModel(ANTHROPIC_BYOK_ENDPOINT, metadata) },
 	{ vendor: 'gemini', requiresKey: true, resolve: (_group, metadata) => resolveListedModel(GEMINI_BYOK_ENDPOINT, metadata, getGeminiByokModelId(metadata.id)) },
@@ -214,7 +248,7 @@ const byokVendorModelSources: readonly IByokVendorModelSources[] = [
 ];
 
 /** The model source entry of a model, or `undefined` when the format can't carry it. */
-function toByokEndpointModel(identifier: string, metadata: ILanguageModelChatMetadata, resolution: Extract<IByokVendorModelResolution, { readonly endpoint: IByokEndpoint }>): IByokEndpointModel | undefined {
+function toByokEndpointModel(identifier: string, metadata: IByokModelMetadata, resolution: Extract<IByokVendorModelResolution, { readonly endpoint: IByokEndpoint }>): IByokEndpointModel | undefined {
 	const reasoningEffortSchema = metadata.configurationSchema?.properties?.reasoningEffort;
 	const reasoningEfforts = getReasoningEfforts(metadata);
 	const tokenCount = (value: number | undefined) => value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined;
@@ -247,38 +281,136 @@ function toByokEndpointModel(identifier: string, metadata: ILanguageModelChatMet
 }
 
 /**
+ * A model's settings in a group's `models`, of the types the Copilot extension's settings schema declares for what its
+ * provider lists the model with.
+ */
+interface IConfiguredModelSettings {
+	readonly id: string;
+	readonly name?: string;
+	readonly url: string;
+	readonly maxInputTokens?: number;
+	readonly maxOutputTokens: number;
+	readonly contextWindow?: number;
+	readonly supportsReasoningEffort?: readonly string[];
+	/** Not in the schema, but read by the provider when it is one of {@link supportsReasoningEffort}. */
+	readonly defaultReasoningEffort?: unknown;
+}
+
+function isRecord(value: unknown): value is { readonly [key: string]: unknown } {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isConfiguredModelSettings(value: unknown): value is IConfiguredModelSettings {
+	if (!isRecord(value)) {
+		return false;
+	}
+	const { id, name, url, maxInputTokens, maxOutputTokens, contextWindow, supportsReasoningEffort } = value;
+	const isOptionalNumber = (candidate: unknown) => candidate === undefined || typeof candidate === 'number';
+	return typeof id === 'string' && typeof url === 'string' && (name === undefined || typeof name === 'string')
+		&& typeof maxOutputTokens === 'number' && isOptionalNumber(maxInputTokens) && isOptionalNumber(contextWindow)
+		&& (supportsReasoningEffort === undefined || (Array.isArray(supportsReasoningEffort) && supportsReasoningEffort.every(effort => typeof effort === 'string')));
+}
+
+/**
+ * The models the provider of a vendor that {@link IByokVendorModelSources.listsConfiguredModel} lists in a group, read
+ * from the group's `models` with the identifiers and metadata the provider lists them with: the same token limits,
+ * reasoning efforts and default effort. `undefined` when only the provider can say: it discovers the group's models at
+ * the group's `url`, or a model's settings aren't of the types {@link IConfiguredModelSettings} reads, so the provider
+ * may list the model otherwise or fail to list the group.
+ */
+function getConfiguredModels(vendor: string, group: ILanguageModelsProviderGroup, listsModel: (id: string, url: string) => boolean): IByokListedModel[] | undefined {
+	if (group.url) {
+		return undefined;
+	}
+	if (!Array.isArray(group.models)) {
+		return [];
+	}
+	const models: IByokListedModel[] = [];
+	for (const settings of group.models) {
+		if (!isConfiguredModelSettings(settings) || !listsModel(settings.id, settings.url)) {
+			return undefined;
+		}
+		const limits = resolveModelTokenLimits(settings);
+		const reasoningEfforts = settings.supportsReasoningEffort?.length ? [...settings.supportsReasoningEffort] : undefined;
+		const defaultReasoningEffort = reasoningEfforts && resolveDefaultReasoningEffort(reasoningEfforts, typeof settings.defaultReasoningEffort === 'string' ? settings.defaultReasoningEffort : undefined, settings.id);
+		models.push({
+			identifier: `${vendor}/${group.name}/${settings.id}`,
+			metadata: {
+				id: settings.id,
+				name: settings.name ?? '',
+				maxInputTokens: limits.maxInputTokens,
+				maxOutputTokens: limits.maxOutputTokens,
+				maxContextWindowTokens: limits.contextWindow,
+				...(reasoningEfforts ? { configurationSchema: { properties: { reasoningEffort: { type: 'string', enum: reasoningEfforts, default: defaultReasoningEffort } } } } : {}),
+			},
+		});
+	}
+	return models;
+}
+
+/**
  * The window's BYOK provider groups as model sources. A group whose key is
  * written into the settings file is left out, since only keys in secret storage
  * are forwarded. A group that signs in with a Microsoft account instead is left
- * out without `microsoftAccount`. While a vendor's provider is (re)starting and
+ * out without `microsoftAccount`. The models of a vendor that
+ * {@link IByokVendorModelSources.listsConfiguredModel} are read from the
+ * configuration as its provider lists them, so they don't wait for the Copilot
+ * extension to start it, once client BYOK is confirmed allowed for the vendor:
+ * the user is confirmed `signedOut`, whom the extension always allows, or the
+ * vendor's provider has listed its models since it registered, which the
+ * extension registers it for only while it allows client BYOK. Other models
+ * are those the provider listed. While a vendor's provider is (re)starting and
  * hasn't listed its models, or failed to list a group's models, the sources from
  * `previous` are kept if their group's credential is unchanged, so an extension
  * host restart or a network error doesn't withdraw them. `routes`, when given,
  * counts why each model left out keeps using the bridge.
  */
-export function getByokModelSources(languageModelsService: ILanguageModelsService, languageModelsConfigurationService: ILanguageModelsConfigurationService, logService: ILogService, previous: readonly IByokModelSource[] = [], microsoftAccount?: AuthenticationSessionAccount, routes?: ByokModelRoutes): IByokModelSource[] {
+export function getByokModelSources(languageModelsService: ILanguageModelsService, languageModelsConfigurationService: ILanguageModelsConfigurationService, logService: ILogService, previous: readonly IByokModelSource[] = [], microsoftAccount?: AuthenticationSessionAccount, routes?: ByokModelRoutes, signedOut = false): IByokModelSource[] {
 	const configuredGroups = languageModelsConfigurationService.getLanguageModelsProviderGroups();
-	const keepPrevious = (vendor: string, group?: string) => previous.filter(source => source.vendor === vendor && (group === undefined || source.group === group)
+	const keepPrevious = (vendor: string, group: string) => previous.filter(source => source.vendor === vendor && source.group === group
 		&& configuredGroups.some(candidate => candidate.vendor === vendor && candidate.name === source.group && getAccountId(candidate, microsoftAccount) === source.accountId));
 	const sources: IByokModelSource[] = [];
+	// The metadata of each model identifier as the window first lists it: the model cache keeps the first model of a
+	// vendor with an identifier, as group `a` with model `b/c` and group `a/b` with model `c` share `<vendor>/a/b/c`.
+	const listedMetadata = new Map<string, IByokModelMetadata>();
 	for (const vendorSources of byokVendorModelSources) {
 		const { vendor } = vendorSources;
-		if (!languageModelsService.hasResolvedVendor(vendor)) {
-			sources.push(...keepPrevious(vendor));
-			continue;
-		}
-		for (const { group, modelIdentifiers, status } of languageModelsService.getLanguageModelGroups(vendor)) {
-			// The configuration file has the group's current settings, including a replaced key.
-			const configured = group && configuredGroups.find(candidate => candidate.vendor === vendor && candidate.name === group.name);
-			if (!configured) {
+		const providerGroups = languageModelsService.hasResolvedVendor(vendor) ? languageModelsService.getLanguageModelGroups(vendor) : undefined;
+		// Until client BYOK is confirmed allowed, the `clientByokEnabled` gate only has its default, so organization policy
+		// can't be known. The provider gets a group's settings only while the extension contributes the vendor with a
+		// configuration schema.
+		const listsConfiguredModel = (signedOut || providerGroups) && languageModelsService.getVendor(vendor)?.configuration ? vendorSources.listsConfiguredModel : undefined;
+		const groupNames = new Set<string>();
+		// The configuration file has each group's current settings, including a replaced key.
+		for (const configured of configuredGroups) {
+			if (configured.vendor !== vendor || groupNames.has(configured.name)) {
 				continue;
 			}
-			if (status?.severity === Severity.Error) {
-				sources.push(...keepPrevious(vendor, configured.name));
-				continue;
+			groupNames.add(configured.name);
+			let listedModels = listsConfiguredModel && getConfiguredModels(vendor, configured, listsConfiguredModel);
+			if (!listedModels) {
+				const listed = providerGroups?.find(candidate => candidate.group?.name === configured.name);
+				if (!providerGroups || listed?.status?.severity === Severity.Error) {
+					sources.push(...keepPrevious(vendor, configured.name));
+					continue;
+				}
+				if (!listed) {
+					continue;
+				}
+				listedModels = listed.modelIdentifiers.flatMap(identifier => {
+					const metadata = languageModelsService.lookupLanguageModel(identifier);
+					return metadata ? [{ identifier, metadata }] : [];
+				});
 			}
 			// A provider can list a model twice, which the window still has once.
-			const uniqueIdentifiers = new Set(modelIdentifiers);
+			const uniqueModels = new Map<string, IByokModelMetadata>();
+			for (const { identifier, metadata } of listedModels) {
+				if (!uniqueModels.has(identifier)) {
+					const first = listedMetadata.get(identifier) ?? metadata;
+					listedMetadata.set(identifier, first);
+					uniqueModels.set(identifier, first);
+				}
+			}
 			const secretKey = getLanguageModelSecretStorageKey(configured.apiKey);
 			const signsIn = signsInWithMicrosoft(configured);
 			const groupRoute: ByokModelRoute | undefined = signsIn
@@ -286,16 +418,12 @@ export function getByokModelSources(languageModelsService: ILanguageModelsServic
 				: (configured.apiKey !== undefined || vendorSources.requiresKey) && !secretKey ? 'apiKeyNotInSecretStorage' : undefined;
 			if (groupRoute) {
 				logService.trace(`[AgentHostModelSourceRegistrar] The ${vendor} group ${configured.name} keeps using the bridge: ${groupRoute}`);
-				routes?.add(vendor, groupRoute, [...uniqueIdentifiers].filter(identifier => languageModelsService.lookupLanguageModel(identifier)).length);
+				routes?.add(vendor, groupRoute, uniqueModels.size);
 				continue;
 			}
 			const models: IByokEndpointModel[] = [];
 			const identifiers = new Map<string, string>();
-			for (const identifier of uniqueIdentifiers) {
-				const metadata = languageModelsService.lookupLanguageModel(identifier);
-				if (!metadata) {
-					continue;
-				}
+			for (const [identifier, metadata] of uniqueModels) {
 				const resolution = vendorSources.resolve(configured, metadata, signsIn);
 				const model = resolution.endpoint && toByokEndpointModel(identifier, metadata, resolution);
 				let bridgeReason: ByokModelRoute;
@@ -355,11 +483,10 @@ function signsInWithMicrosoft(group: ILanguageModelsProviderGroup): boolean {
 }
 
 /**
- * Whether a remote agent host can reach `baseUrl` as this window means it: an
- * https URL on a public name or address. A loopback, private, or single-label
- * host would resolve on the agent host's machine or network instead.
+ * Whether `baseUrl` is an https URL on a public name or address, rather than a
+ * plain http URL or one on a loopback, private, link-local or single-label host.
  */
-export function isReachableFromRemoteAgentHost(baseUrl: string): boolean {
+export function isPublicHttpsUrl(baseUrl: string): boolean {
 	let url: URL;
 	try {
 		url = new URL(baseUrl);
@@ -427,7 +554,7 @@ type ByokModelRouteEvent = {
 
 type ByokModelRouteClassification = {
 	vendor: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The built-in BYOK vendor: customendpoint, customoai, azure, openai, anthropic, gemini, xai, openrouter or ollama.' };
-	route: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'direct when a connected agent host\'s runtime calls the models at their endpoints; privateEndpoint when only remote hosts are connected and none can reach them; hostDeclined when every host that got their group reported an error for it; else why they keep using the window\'s BYOK bridge: a model setting the runtime can\'t reproduce (apiType, streaming, modelOptions, requestHeaders, url, apiPath, query, responsesReasoning, thinkingBudget, thinking, reasoningEffortFormat), notConfigured, noCredential, unsupported, duplicate, tooManyModels, apiKeyNotInSecretStorage or microsoftAccountNotSignedIn.' };
+	route: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'direct when a connected agent host\'s runtime calls the models at their endpoints; privateEndpoint when only remote hosts are connected and the models sign in with a Microsoft account at endpoints that aren\'t public https; hostDeclined when every host that got their group reported an error for it; else why they keep using the window\'s BYOK bridge: a model setting the runtime can\'t reproduce (apiType, streaming, modelOptions, requestHeaders, url, apiPath, query, responsesReasoning, thinkingBudget, thinking, reasoningEffortFormat), notConfigured, noCredential, unsupported, duplicate, tooManyModels, apiKeyNotInSecretStorage or microsoftAccountNotSignedIn.' };
 	modelCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of the vendor\'s models with this route.' };
 	owner: 'lramos15';
 	comment: 'Reports, for each BYOK vendor, how many of a window\'s models agent hosts call directly and why the others keep using the bridge, once that has settled after a change, while direct endpoints are on and a host would serve them.';
@@ -440,16 +567,22 @@ type ByokModelRouteClassification = {
  * the user's Microsoft account instead gets that account's access token, as a
  * lease the window renews. The host's agent then calls the endpoints directly.
  * Models the runtime can't call the way the vendor's own provider does are left
- * out, and keep using the window's bridge.
+ * out, and keep using the window's bridge. A group whose models the
+ * configuration describes in full is registered without waiting for the
+ * Copilot extension to start the vendor's provider, once client BYOK is
+ * confirmed allowed: the user is signed out, or the provider has listed its
+ * models.
  *
  * Every window and device that has a group configured registers the same
  * source, by the group's ID and its definition. A window removes a
  * source only when the user removes it from the configuration.
  *
- * A remote agent host gets only the endpoints it can reach the same way this
- * machine does. A relayed connection is used only when it seals each key to
- * the host's own key, verified apart from the relay, so that the relay never
- * reads the keys.
+ * A remote agent host calls the endpoints from its own machine, so a loopback
+ * or private address names a server on that machine's network. It gets every
+ * model, except a Microsoft account's at an endpoint that isn't public https
+ * (see {@link isSentToRemoteHosts}). A relayed connection is used only when it
+ * seals each key to the host's own key, verified apart from the relay, so that
+ * the relay never reads the keys.
  */
 export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbenchContribution {
 
@@ -505,6 +638,10 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		);
 		this._register(Event.any(
 			Event.debounce(this._languageModelsService.onDidChangeLanguageModels, () => undefined, 500),
+			// The extension contributes the vendors whose groups are read from the configuration as it is scanned, before it starts.
+			this._languageModelsService.onDidChangeLanguageModelVendors,
+			// Whether the user is confirmed signed out, which allows reading the groups from the configuration.
+			this._chatEntitlementService.onDidChangeEntitlement,
 			onDidChangeSettings,
 		)(() => this._update()));
 		// A refreshed token changes neither the accounts nor the choice between them.
@@ -526,10 +663,12 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		const enabled = areByokModelSourcesEnabled(this._configurationService, this._chatEntitlementService);
 		const previous = this._sources;
 		const routes = enabled && this._configurationReady ? new ByokModelRoutes() : undefined;
-		this._sources = enabled ? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, this._logService, previous, this._microsoftAccount, routes) : [];
+		// Unresolved, not signed out, until the window has checked whether the user is signed in.
+		const signedOut = this._chatEntitlementService.entitlement === ChatEntitlement.Unknown;
+		this._sources = enabled ? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, this._logService, previous, this._microsoftAccount, routes, signedOut) : [];
 		this._bridgeRoutes = routes;
 		this._candidateSources = !this._experimentTriggerLogged && this._configurationReady && couldEnableByokModelSources(this._configurationService, this._chatEntitlementService)
-			? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, new NullLogService(), [], ANY_MICROSOFT_ACCOUNT)
+			? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, new NullLogService(), [], ANY_MICROSOFT_ACCOUNT, undefined, signedOut)
 			: [];
 		this._trackAccountIds();
 		// A source that disappears while this window serves its group's vendor is one the user removed from the
@@ -709,8 +848,8 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		const routes = new ByokModelRoutes(bridgeRoutes);
 		for (const source of this._sources) {
 			for (const model of source.definition.models) {
-				// A remote host gets only the endpoints it can reach (see `getRemoteSources`).
-				const reached = hosts.filter(host => host.isLocal || isReachableFromRemoteAgentHost(model.endpoint.baseUrl));
+				// A remote host doesn't get every model (see `getRemoteSources`).
+				const reached = hosts.filter(host => host.isLocal || isSentToRemoteHosts(source, model));
 				routes.add(source.vendor, !reached.length ? 'privateEndpoint' : reached.every(host => host.registrar.declines(source)) ? 'hostDeclined' : 'direct');
 			}
 		}

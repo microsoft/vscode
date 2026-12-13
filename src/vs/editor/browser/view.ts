@@ -275,7 +275,7 @@ export class View extends ViewEventHandler {
 			this._viewGpuContext = this._renderer.add(this._instantiationService.createInstance(ViewGpuContext, this._context));
 			this._viewLinesGpu = this._renderer.add(this._instantiationService.createInstance(ViewLinesGpu, this._context, this._viewGpuContext));
 		} else if (gpuAcceleration === 'editorView') {
-			this._editorViewGpu = this._instantiationService.createInstance(EditorViewGpu, this._context, this.domNode.domNode);
+			this._editorViewGpu = this._instantiationService.createInstance(EditorViewGpu, this._context, this.domNode.domNode, this._viewLines.getDomNode().domNode);
 			this._renderer.add(this._editorViewGpu.onDidChangeReady(() => {
 				this.domNode.setClassName(this._getEditorClassName());
 				// Render every part: the ones that measure text through the renderer

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AnnotationEditorType, AnnotationMode, getDocument, GlobalWorkerOptions, PasswordResponses, type PageViewport, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
-import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
+import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer, RenderingStates } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './index.css';
 
@@ -45,12 +45,40 @@ const viewer = new PDFViewer({
 	annotationMode: AnnotationMode.ENABLE,
 	annotationEditorMode: AnnotationEditorType.DISABLE,
 	imageResourcesPath: new URL('images/', import.meta.url).href,
-	// Show documents in the colors of high contrast themes, like other editors
-	pageColors: document.body.className.includes('vscode-high-contrast')
-		? { background: style.getPropertyValue('--vscode-editor-background'), foreground: style.getPropertyValue('--vscode-editor-foreground') }
-		: undefined,
 });
 linkService.setViewer(viewer);
+
+/** Sets the colors of the pages for the theme, and draws the pages again when they change. Unlike setting the document again, this keeps the search, position, zoom and focus. */
+function updatePageColors(): void {
+	// Show documents in the colors of high contrast themes, like other editors
+	const pageColors = viewer.pageColors = document.body.className.includes('vscode-high-contrast')
+		? { background: style.getPropertyValue('--vscode-editor-background'), foreground: style.getPropertyValue('--vscode-editor-foreground') }
+		: null;
+	(viewer.viewer as HTMLElement).style.setProperty('--page-bg-color', pageColors?.background ?? '');
+	// Pages get the colors that the viewer had when their document was set, and would be drawn blank once a newer document destroyed theirs
+	if (!viewer.pagesCount || JSON.stringify(viewer.getPageView(0).pageColors) === JSON.stringify(pageColors) || viewer.pdfDocument?.loadingTask.destroyed) {
+		return;
+	}
+	for (let index = 0; index < viewer.pagesCount; index++) {
+		const pageView = viewer.getPageView(index);
+		pageView.pageColors = pageColors;
+		// Draw new canvases, which replace the current ones once drawn, without hiding the text and the links like `reset` and `refresh` do, which loses their focus
+		pageView.cancelRendering({ keepAnnotationLayer: true, keepTextLayer: true });
+		pageView.renderingState = RenderingStates.INITIAL;
+		pageView.detailView?.reset({ keepCanvas: true });
+		// Drawing the page creates the layer of the selection again, with the new colors
+		pageView.drawLayer?.cancel();
+		pageView.drawLayer = null;
+	}
+	// A new document gets its zoom after pagesinit, which then draws its pages: updating before would save a location without a zoom
+	if (viewer.currentScaleValue) {
+		viewer.update();
+	}
+}
+updatePageColors();
+eventBus.on('pagesinit', updatePageColors);
+// The webview sets the classes of the body together with the variables of a new theme
+new MutationObserver(updatePageColors).observe(document.body, { attributeFilter: ['class'] });
 
 const toolbar = document.getElementById('toolbar')!;
 const pageInput = document.getElementById('pageInput') as HTMLInputElement;

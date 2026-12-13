@@ -35,6 +35,7 @@ import type { AgentHostStateManager } from '../agentHostStateManager.js';
 import type { AutomaticTitleGenerationStrategy } from '../agentHostSessionTitleController.js';
 import type { IServerToolDisplay, IServerToolDisplayResult, IServerToolGroup } from './agentServerToolHost.js';
 import { OrchestrationLimitGate, OrchestrationLimitKind, type IOrchestrationLimitAdmission } from './orchestrationLimitGate.js';
+import { matchServerToolModels } from './serverToolModelMatching.js';
 
 /**
  * Maximum `create_session` recursion depth. A user/top-level session is depth 0;
@@ -855,8 +856,7 @@ function resolveModel(modelName: string | undefined, models: readonly IAgentMode
 		return undefined;
 	}
 	const availableModels = provider === undefined ? models : models.filter(candidate => candidate.provider === provider);
-	const idMatches = availableModels.filter(candidate => candidate.id === modelName);
-	const matches = idMatches.length > 0 ? idMatches : availableModels.filter(candidate => candidate.name === modelName);
+	const matches = matchServerToolModels(modelName, availableModels);
 	if (matches.length === 0) {
 		const providerSuffix = provider === undefined ? '' : ` for provider "${provider}"`;
 		const ids = listAvailable ? getSelectableModels(availableModels).map(model => model.id) : [];

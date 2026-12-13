@@ -2140,6 +2140,14 @@ export interface MainThreadExtensionServiceShape extends IDisposable {
 	$onExtensionRuntimeError(extensionId: ExtensionIdentifier, error: SerializedError): void;
 	$setPerformanceMarks(marks: performance.PerformanceMark[]): Promise<void>;
 	$asBrowserUri(uri: UriComponents): Promise<UriComponents>;
+	/**
+	 * Resolves once the extension host holds the lock of the extension.
+	 */
+	$acquireExtensionLock(callId: string, extensionId: string): Promise<void>;
+	/**
+	 * Gives up the lock when it is held, and stops waiting for it otherwise.
+	 */
+	$releaseExtensionLock(callId: string): Promise<void>;
 }
 
 export interface SCMProviderFeatures {
@@ -2811,6 +2819,12 @@ export interface ExtHostExtensionServiceShape {
 	$updateRemoteConnectionData(connectionData: IRemoteConnectionData): Promise<void>;
 
 	$deltaExtensions(extensionsDelta: IExtensionDescriptionDelta): Promise<void>;
+
+	/**
+	 * Lets the tasks that hold an extension lock finish. This is asked for before the extension
+	 * host is told to terminate, because from then on it can no longer reach the main thread.
+	 */
+	$drainExtensionLocks(): Promise<void>;
 
 	$test_latency(n: number): Promise<number>;
 	$test_up(b: VSBuffer): Promise<number>;
@@ -4265,11 +4279,6 @@ export interface GitChangeDto {
 	readonly modifiedUri: UriComponents | undefined;
 }
 
-export interface GitDiffChangeDto extends GitChangeDto {
-	readonly insertions: number;
-	readonly deletions: number;
-}
-
 export interface GitCommitOptionsDto {
 	readonly noVerify?: boolean;
 	readonly signCommit?: boolean;
@@ -4317,8 +4326,6 @@ export interface ExtHostGitExtensionShape {
 	$openRepository(root: UriComponents): Promise<{ handle: number; rootUri: UriComponents; state: GitRepositoryStateDto } | undefined>;
 	$getRefs(handle: number, query: GitRefQueryDto, token?: CancellationToken): Promise<GitRefDto[]>;
 	$getRepositoryState(handle: number): Promise<GitRepositoryStateDto | undefined>;
-	$diffBetweenWithStats(handle: number, ref1: string, ref2: string, path?: string): Promise<GitDiffChangeDto[]>;
-	$diffBetweenWithStats2(handle: number, ref: string, path?: string): Promise<GitDiffChangeDto[]>;
 	$commitFiles(handle: number, files: UriComponents[], message: string, options?: GitCommitOptionsDto): Promise<void>;
 }
 

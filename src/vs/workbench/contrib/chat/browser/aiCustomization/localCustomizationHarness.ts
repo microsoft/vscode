@@ -18,13 +18,13 @@ import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IMcpServerConfiguration } from '../../../../../platform/mcp/common/mcpPlatformTypes.js';
-import { StorageScope } from '../../../../../platform/storage/common/storage.js';
 import { isWorkspaceFolder, IWorkspaceContextService, IWorkspaceFolder, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { IWorkbenchMcpManagementService, LocalMcpServerScope } from '../../../../services/mcp/common/mcpWorkbenchManagementService.js';
 import { IMcpWorkspaceInstallTargetService } from '../../../../services/mcp/common/mcpWorkspaceInstallTargetService.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
-import { IMcpServer, IMcpService, IMcpWorkbenchService, McpConnectionState } from '../../../mcp/common/mcpTypes.js';
+import { IMcpServer, IMcpService, IMcpWorkbenchService, IWorkbenchMcpServer, McpConnectionState } from '../../../mcp/common/mcpTypes.js';
 import { AICustomizationScope } from '../../common/aiCustomizationWorkspaceService.js';
 import { SessionType } from '../../common/chatSessionsService.js';
 import { ChatConfiguration } from '../../common/constants.js';
@@ -40,9 +40,10 @@ import { IAgentPluginRepositoryService } from '../../common/plugins/agentPluginR
 import { IMarketplaceReference, deduplicateMarketplaceReferences, parseMarketplaceReference, parseMarketplaceReferences, readConfiguredMarketplaces } from '../../common/plugins/marketplaceReference.js';
 import { readPluginContents } from '../../common/plugins/pluginContentsReader.js';
 import { IPluginInstallService } from '../../common/plugins/pluginInstallService.js';
-import { getGitHubRepositoryUri, getMarketplacePluginRepositoryUri, IMarketplacePlugin, IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
+import { getGitHubRepositoryUri, getMarketplacePluginRepositoryUri, IMarketplacePlugin, IPluginMarketplaceService, isMarketplacePluginRecommended } from '../../common/plugins/pluginMarketplaceService.js';
 import { ICustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
 import { removePluginWithMarketplaceOwnership } from '../agentPluginActions.js';
+import { getMcpCollectionProvenance, getMcpExtensionSupplier, getMcpServerDefinitionUri } from './mcpServerProvenance.js';
 import { PluginCustomizationMarketplaceProvider } from './pluginCustomizationMarketplaceProvider.js';
 
 const USER_MCP_TARGET_ID = 'user';
@@ -188,11 +189,15 @@ class LocalMarketplaceOperations extends Disposable implements ICustomizationMar
 		if (!recommended.size) {
 			return page;
 		}
-		// Recommendations name a plugin by its name and the label its marketplace was fetched with, which is the
-		// alias when the workspace's `extraKnownMarketplaces` also lists the marketplace.
+		// The query result carries the label the plugin's marketplace was fetched with, which is the alias when the
+		// workspace's `extraKnownMarketplaces` also lists the marketplace, and the name its manifest declares.
 		return {
 			...page,
-			items: page.items.map(item => recommended.has(`${getMarketplacePluginName(item)}@${item.originLabel ?? entry.marketplace.label}`) ? { ...item, recommendation: { source: 'workspace' } } : item),
+			items: page.items.map(item => isMarketplacePluginRecommended(recommended, {
+				name: getMarketplacePluginName(item),
+				marketplace: item.originLabel ?? entry.marketplace.label,
+				marketplaceName: item.installation?.kind === 'configuredPlugin' ? item.installation.marketplace : undefined,
+			}) ? { ...item, recommendation: { source: 'workspace' } } : item),
 		};
 	}
 
@@ -424,6 +429,8 @@ class LocalMcpServerOperations extends Disposable implements ICustomizationMcpSe
 		@IMcpWorkspaceInstallTargetService private readonly _workspaceInstallTargetService: IMcpWorkspaceInstallTargetService,
 		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
 		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
+		@ICustomizationMarketplaceInstallService private readonly _marketplaceInstallService: ICustomizationMarketplaceInstallService,
+		@IExtensionService extensionService: IExtensionService,
 	) {
 		super();
 		const hasWorkspace = workspaceContextService.getWorkbenchState() !== WorkbenchState.EMPTY;
@@ -432,9 +439,12 @@ class LocalMcpServerOperations extends Disposable implements ICustomizationMcpSe
 		const loaded = observableValue(this, false);
 		_mcpWorkbenchService.whenInitialLocalMcpServersLoaded.then(() => loaded.set(true, undefined), () => loaded.set(true, undefined));
 		const configuredChanged = observableSignalFromEvent(this, Event.any(_mcpWorkbenchService.onChange, _mcpWorkbenchService.onReset));
+		const extensionsChanged = observableSignalFromEvent(this, extensionService.onDidChangeExtensions);
 		this.servers = derived(this, reader => {
 			configuredChanged.read(reader);
+			extensionsChanged.read(reader);
 			const model = _mcpService.enablementModel;
+			const installations = _marketplaceInstallService.installations.read(reader);
 			const configured = new Map(_mcpWorkbenchService.local.filter(server => server.local).map(server => [server.id, server]));
 			const items: ICustomizationMcpServer[] = [];
 			const seen = new Set<string>();
@@ -442,22 +452,24 @@ class LocalMcpServerOperations extends Disposable implements ICustomizationMcpSe
 				seen.add(server.definition.id);
 				const definitions = server.readDefinitions().read(reader);
 				const workbenchServer = configured.get(server.definition.id);
-				const definitionUri = workbenchServer?.local?.mcpResource ?? definitions.collection?.presentation?.origin;
-				items.push(toLocalMcpServer(
-					server.definition.id,
-					server.definition.label,
-					workbenchServer ? getConfiguredScope(workbenchServer.local?.scope) : definitions.collection?.scope === StorageScope.WORKSPACE ? 'workspace' : 'user',
-					definitionUri,
-					workbenchServer !== undefined,
-					server.connectionState.read(reader),
-					model,
-					hasWorkspace,
-					reader,
-				));
+				let source: ILocalMcpServerSource;
+				if (workbenchServer) {
+					source = getConfiguredMcpServerSource(workbenchServer, definitions.collection?.presentation?.origin, installations);
+				} else {
+					const { scope, pluginId, extensionId } = getMcpCollectionProvenance(server.collection.id, definitions.collection);
+					const definitionUri = getMcpServerDefinitionUri(definitions);
+					source = {
+						scope,
+						...(definitionUri ? { definitionUri } : {}),
+						...(pluginId ? { pluginId } : {}),
+						...(extensionId ? { supplier: getMcpExtensionSupplier(extensionId, extensionService.extensions) } : {}),
+					};
+				}
+				items.push(toLocalMcpServer(server.definition.id, server.definition.label, source, workbenchServer !== undefined, server.connectionState.read(reader), model, hasWorkspace, reader));
 			}
 			for (const server of configured.values()) {
 				if (!seen.has(server.id)) {
-					items.push(toLocalMcpServer(server.id, server.label, getConfiguredScope(server.local?.scope), server.local?.mcpResource, true, undefined, model, hasWorkspace, reader));
+					items.push(toLocalMcpServer(server.id, server.label, getConfiguredMcpServerSource(server, undefined, installations), true, undefined, model, hasWorkspace, reader));
 				}
 			}
 			return { resolved: loaded.read(reader), items };
@@ -482,6 +494,12 @@ class LocalMcpServerOperations extends Disposable implements ICustomizationMcpSe
 		const server = this._mcpWorkbenchService.local.find(candidate => candidate.id === serverId && candidate.local);
 		if (!server) {
 			throw new Error(localize('localHarness.mcp.notRemovable', "This MCP server isn't defined in an MCP configuration file, so it can't be removed here."));
+		}
+		// A server installed from a catalog is removed with its installation.
+		const installation = this._marketplaceInstallService.installations.get().findByTarget({ kind: 'mcp', id: serverId });
+		if (installation) {
+			await this._marketplaceInstallService.uninstall(installation.resource);
+			return;
 		}
 		await this._mcpWorkbenchService.uninstall(server);
 	}
@@ -577,13 +595,28 @@ function getConfiguredScope(scope: LocalMcpServerScope | undefined): AICustomiza
 	return scope === LocalMcpServerScope.Workspace ? 'workspace' : 'user';
 }
 
-function toLocalMcpServer(id: string, label: string, scope: AICustomizationScope, definitionUri: URI | undefined, removable: boolean, connectionState: McpConnectionState | undefined, model: IEnablementModel, hasWorkspace: boolean, reader: IReader): ICustomizationMcpServer {
+/** Where a server applies, and where it comes from. */
+type ILocalMcpServerSource = Pick<ICustomizationMcpServer, 'scope' | 'description' | 'icon' | 'definitionUri' | 'pluginId' | 'supplier'>;
+
+/** Describes a server defined in an MCP configuration file, with the icon of its catalog installation or gallery entry. */
+function getConfiguredMcpServerSource(server: IWorkbenchMcpServer, collectionOrigin: URI | undefined, installations: ICustomizationMarketplaceInstallationSnapshot): ILocalMcpServerSource {
+	const definitionUri = server.local?.mcpResource ?? collectionOrigin;
+	const icon = installations.findByTarget({ kind: 'mcp', id: server.id })?.resource.icon
+		?? (server.icon ? { light: URI.parse(server.icon.light), dark: URI.parse(server.icon.dark) } : undefined);
+	return {
+		scope: getConfiguredScope(server.local?.scope),
+		...(server.description ? { description: server.description } : {}),
+		...(icon ? { icon } : {}),
+		...(definitionUri ? { definitionUri } : {}),
+	};
+}
+
+function toLocalMcpServer(id: string, label: string, source: ILocalMcpServerSource, removable: boolean, connectionState: McpConnectionState | undefined, model: IEnablementModel, hasWorkspace: boolean, reader: IReader): ICustomizationMcpServer {
 	const state = model.readEnabled(id, reader);
 	return {
 		id,
 		label,
-		scope,
-		...(definitionUri ? { definitionUri } : {}),
+		...source,
 		removable,
 		state: toMcpServerState(connectionState),
 		...(connectionState?.state === McpConnectionState.Kind.Error ? { stateMessage: connectionState.message } : {}),

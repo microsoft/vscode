@@ -55,6 +55,7 @@ import { defaultButtonStyles } from '../../../../../platform/theme/browser/defau
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { isCopilotAgentHostSessionType } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { isCreateChatTool, isCreateSessionTool, isSendMessageTool } from '../../../../../platform/agentHost/common/openSessionLink.js';
+import { isNextActionPredictionSteerMessage } from '../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { CodiconActionViewItem } from '../../../notebook/browser/view/cellParts/cellActionView.js';
 import { annotateSpecialMarkdownContent, extractSubAgentInvocationIdFromText, hasCodeblockUriTag, hasEditCodeblockUriTag } from '../../common/widget/annotations.js';
@@ -70,7 +71,7 @@ import { ChatQuestionCarouselData, maskPasswordAnswers } from '../../common/mode
 import { localChatSessionType } from '../../common/chatSessionsService.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { getExplicitFileOrImageAttachmentSummary, IChatRequestVariableEntry, isExplicitFileOrImageVariableEntry, isPasteVariableEntry } from '../../common/attachments/chatVariableEntries.js';
-import { getStickyScrollTargetItem, IChatChangesSummaryPart, IChatCodeCitations, IChatErrorDetailsPart, IChatReferences, IChatRendererContent, IChatRequestViewModel, IChatResponseViewModel, IChatViewModel, IChatWorkingProgress, isRequestVM, isResponseVM, IChatPendingDividerViewModel, isPendingDividerVM, IChatTurnPillsPart, IChatScheduledRequestViewModel, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
+import { getStickyScrollTargetItem, IChatChangesSummaryPart, IChatCodeCitations, IChatErrorDetailsPart, IChatReferences, IChatRendererContent, IChatRequestViewModel, IChatResponseViewModel, IChatViewModel, IChatWorkingProgress, isRequestVM, isResponseVM, IChatPendingDividerViewModel, isPendingDividerVM, IChatTurnPillsPart, IChatScheduledRequestViewModel, isScheduledRequestVM, IChatSuggestedRequestViewModel, isSuggestedRequestVM } from '../../common/model/chatViewModel.js';
 import { getNWords } from '../../common/model/chatWordCounter.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity, ChatResponseStats, CollapsedToolsDisplayMode, ThinkingDisplayMode } from '../../common/constants.js';
 import { getConfiguredProgressAnimation } from './chatWorkingLogo.js';
@@ -79,7 +80,7 @@ import { ClickAnimation } from '../../../../../base/browser/ui/animations/animat
 import { ForkConversationActionId } from '../actions/chatForkActions.js';
 import { MarkHelpfulActionId } from '../actions/chatTitleActions.js';
 import { focusChatModelFeedbackSurveyAction } from '../actions/chatModelFeedbackSurveyActions.js';
-import { ChatTreeItem, IChatCodeBlockInfo, IChatFileTreeInfo, IChatListItemRendererOptions, IChatResponseIdentity, IChatWidget, IChatWidgetService } from '../chat.js';
+import { ChatSuggestedRequestMenu, ChatTreeItem, IChatCodeBlockInfo, IChatFileTreeInfo, IChatListItemRendererOptions, IChatResponseIdentity, IChatWidget, IChatWidgetService } from '../chat.js';
 import { getCompactCodicon } from '../chatIcons.js';
 import { stripSystemNotificationWrapper } from '../chatRequestText.js';
 import { ChatModelFeedbackSurveyWidget } from '../feedbackSurvey/chatModelFeedbackSurveyWidget.js';
@@ -100,7 +101,7 @@ import { ChangesSummaryFileListPool, ChatCheckpointFileChangesSummaryContentPart
 import { ChatTurnPillsContentPart, IChatTurnPillsDisclosureState } from './chatContentParts/chatTurnPillsPart.js';
 import { ChatCodeCitationContentPart } from './chatContentParts/chatCodeCitationContentPart.js';
 import { ChatCollapsibleContentPart } from './chatContentParts/chatCollapsibleContentPart.js';
-import { ChatCommandButtonContentPart } from './chatContentParts/chatCommandContentPart.js';
+import { areChatCommandsEnabled, ChatCommandButtonContentPart } from './chatContentParts/chatCommandContentPart.js';
 import { ChatConfirmationContentPart } from './chatContentParts/chatConfirmationContentPart.js';
 import { DiffEditorPool, EditorPool } from './chatContentParts/chatContentCodePools.js';
 import { IChatContentPart, IChatContentPartDiffData, IChatContentPartRenderContext, InlineTextModelCollection } from './chatContentParts/chatContentParts.js';
@@ -2062,7 +2063,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			templateData.renderedParts = undefined;
 			templateData.renderedContent = undefined;
 			dom.clearNode(templateData.value);
-		} else if (isPendingDividerVM(templateData.currentElement) || isScheduledRequestVM(templateData.currentElement)) {
+		} else if (isPendingDividerVM(templateData.currentElement) || isScheduledRequestVM(templateData.currentElement) || isSuggestedRequestVM(templateData.currentElement)) {
 			dom.clearNode(templateData.value);
 		}
 		templateData.stickyScrollSource = undefined;
@@ -2149,14 +2150,14 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		// Clear pending-related classes and drag handle from previous renders
 		// Do this before element-type checks to ensure dividers also get cleaned up
-		templateData.rowContainer.classList.remove('pending-item', 'pending-divider', 'pending-request', 'scheduled-request', 'scheduled-request-editing', 'chat-pending-dragging', 'terminal-command-request', 'chat-system-notification-response', persistentFooterClassName);
+		templateData.rowContainer.classList.remove('pending-item', 'pending-divider', 'pending-request', 'suggested-request', 'scheduled-request', 'scheduled-request-editing', 'chat-pending-dragging', 'terminal-command-request', 'chat-system-notification-response', persistentFooterClassName);
 		templateData.dragHandle?.remove();
 		templateData.dragHandle = undefined;
 		delete templateData.rowContainer.dataset.pendingRequestId;
 		delete templateData.rowContainer.dataset.pendingKind;
 
 		const rowRoot = templateData.rowContainer.parentElement?.parentElement?.parentElement;
-		rowRoot?.classList.toggle('request', isRequestVM(element) || isScheduledRequestVM(element));
+		rowRoot?.classList.toggle('request', isRequestVM(element) || isScheduledRequestVM(element) || isSuggestedRequestVM(element));
 		rowRoot?.classList.toggle('response', isResponseVM(element));
 
 		// Handle pending divider with simplified rendering
@@ -2166,6 +2167,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 		if (isScheduledRequestVM(element)) {
 			this.renderScheduledRequest(element, templateData, element.editing ? !wasScheduledEditing || hadScheduledFocus : hadScheduledFocus);
+			return;
+		}
+		if (isSuggestedRequestVM(element)) {
+			this.renderSuggestedRequest(element, templateData);
 			return;
 		}
 
@@ -2330,6 +2335,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 
 		const isSystemInitiatedRequest = isRequestVM(element) && !!element.isSystemInitiated;
+		// A steer the user's assistant applied is never edited or resent as the user's own message.
+		const isAssistantSteer = isRequestVM(element) && isNextActionPredictionSteerMessage(element.agentHostMetadata);
 
 		// A chat answered by another agent than its session type's presents that agent, which is not the session type's.
 		const responseIdentity = isResponseVM(element) ? this.rendererOptions.responseIdentity : undefined;
@@ -2412,7 +2419,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.rowContainer.classList.toggle('editing', editing && !isInput);
 		templateData.rowContainer.classList.toggle('editing-input', editing && isInput);
 		templateData.requestHover.classList.toggle('editing', editing && isInput);
-		templateData.requestHover.classList.toggle('hidden', (!!this.viewModel?.editing && !editing) || isResponseVM(element) || !this.rendererOptions.editable || isSystemInitiatedRequest);
+		templateData.requestHover.classList.toggle('hidden', (!!this.viewModel?.editing && !editing) || isResponseVM(element) || !this.rendererOptions.editable || isSystemInitiatedRequest || isAssistantSteer);
 		templateData.requestHover.classList.toggle('expanded', this.configService.getValue<string>('chat.editRequests') === 'hover');
 		templateData.requestHover.classList.toggle('checkpoints-enabled', checkpointEnabled);
 		templateData.elementDisposables.add(dom.addStandardDisposableListener(templateData.rowContainer, dom.EventType.CLICK, (e) => {
@@ -2590,6 +2597,41 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				}));
 			}
 		}
+	}
+
+	private renderSuggestedRequest(element: IChatSuggestedRequestViewModel, templateData: IChatListItemTemplate): void {
+		this.preparePendingItem(templateData);
+		// Cleared before each render of the row, as for a scheduled request.
+		const store = templateData.scheduledRequestDisposables;
+		templateData.rowContainer.classList.add('suggested-request', 'interactive-request');
+		const content = dom.append(templateData.value, dom.$('.rendered-markdown'));
+		const header = dom.append(content, dom.$('.suggested-request-header'));
+		dom.append(header, dom.$(`span${ThemeIcon.asCSSSelector(Codicon.sparkle)}`, { 'aria-hidden': 'true' }));
+		const label = dom.append(header, dom.$('span.suggested-request-label', undefined, element.label));
+		label.title = localize('suggestedRequestDividerTooltip', "A suggested message: edit it, steer with it or queue it. It is never sent on its own.");
+		if (element.warning) {
+			const warning = dom.append(header, dom.$(`span.suggested-request-warning${ThemeIcon.asCSSSelector(Codicon.warning)}`));
+			warning.title = element.warning;
+			warning.setAttribute('aria-label', element.warning);
+		}
+		// Its actions stay in the row, clear of the rows around it.
+		const toolbar = store.add(templateData.instantiationService.createInstance(MenuWorkbenchToolBar, dom.append(header, dom.$('.suggested-request-actions')), ChatSuggestedRequestMenu, { menuOptions: { shouldForwardArgs: true } }));
+		toolbar.context = element;
+		const text = dom.append(content, dom.$('.suggested-request-text', undefined, element.text));
+		content.tabIndex = 0;
+		if (!this.rendererOptions.editable) {
+			return;
+		}
+		// A click on its text or Enter on the row takes it into the input to edit, as its Edit action and Tab do.
+		store.add(dom.addDisposableListener(text, dom.EventType.CLICK, () => this._onDidClickRequest.fire(templateData)));
+		store.add(dom.addDisposableListener(templateData.rowContainer, dom.EventType.KEY_DOWN, e => {
+			const ev = new StandardKeyboardEvent(e);
+			if ((e.target === content || e.target === templateData.rowContainer) && (ev.equals(KeyCode.Enter) || ev.equals(KeyCode.Space))) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				this._onDidClickRequest.fire(templateData);
+			}
+		}));
 	}
 
 	private renderScheduledRequestEditor(element: IChatScheduledRequestViewModel, templateData: IChatListItemTemplate): void {
@@ -3304,7 +3346,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			this._onDidRerender.fire(templateData);
 		}
 
-		if (!element.isPendingRequestHandoff && this.configService.getValue<string>('chat.editRequests') !== 'none' && this.rendererOptions.editable) {
+		const isAssistantSteer = isNextActionPredictionSteerMessage(element.agentHostMetadata);
+		if (!element.isPendingRequestHandoff && !isAssistantSteer && this.configService.getValue<string>('chat.editRequests') !== 'none' && this.rendererOptions.editable) {
 			templateData.elementDisposables.add(dom.addDisposableListener(templateData.rowContainer, dom.EventType.KEY_DOWN, e => {
 				const ev = new StandardKeyboardEvent(e);
 				if (ev.equals(KeyCode.Space) || ev.equals(KeyCode.Enter)) {
@@ -3348,6 +3391,11 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			const requestOriginPart = this.instantiationService.createInstance(ChatRequestOriginPart, element.sessionResource, element.origin);
 			templateData.value.appendChild(requestOriginPart.domNode);
 			templateData.elementDisposables.add(requestOriginPart);
+		}
+		if (!isStickyScrollRow && isAssistantSteer) {
+			const label = dom.append(templateData.value, dom.$('.chat-request-steered-by-assistant'));
+			dom.append(label, dom.$(`span${ThemeIcon.asCSSSelector(Codicon.sparkle)}`)).setAttribute('aria-hidden', 'true');
+			dom.append(label, dom.$('span')).textContent = localize('chat.request.steeredByAssistant', "Steered by your assistant");
 		}
 		const parts: IChatContentPart[] = [];
 		let hasRequestContent = !!requestSummary;
@@ -3429,7 +3477,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			}
 
 			container.tabIndex = 0;
-			if (!element.isPendingRequestHandoff && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
+			if (!element.isPendingRequestHandoff && !isAssistantSteer && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
 				container.classList.add('clickable');
 				store.add(dom.addDisposableListener(container, dom.EventType.CLICK, (e: MouseEvent) => {
 					if (this.viewModel?.editing?.id === element.id) {
@@ -3865,7 +3913,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			ChatSystemNotificationContentPart,
 			{ kind: 'systemNotification', content: new MarkdownString(label) },
 			this.chatContentMarkdownRenderer,
-			element.sessionResource.toString(),
+			{ parentSessionResource: element.sessionResource.toString() },
 		);
 		templateData.elementDisposables.add(notificationPart);
 		templateData.value.appendChild(notificationPart.domNode);
@@ -5535,7 +5583,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				return this.instantiationService.createInstance(ChatProgressContentPart, content, this.chatContentMarkdownRenderer, context, undefined, undefined, undefined, undefined, content.shimmer, undefined);
 			} else if (content.kind === 'systemNotification') {
 				this.finalizeCurrentThinkingPart(context, templateData);
-				return this.instantiationService.createInstance(ChatSystemNotificationContentPart, content, this.chatContentMarkdownRenderer, context.element.sessionResource.toString());
+				return this.instantiationService.createInstance(ChatSystemNotificationContentPart, content, this.chatContentMarkdownRenderer, { parentSessionResource: context.element.sessionResource.toString(), commandsEnabled: areChatCommandsEnabled(context) });
 			} else if (content.kind === 'working') {
 				if (this.isStickyProgressEnabled() && context.element === this.viewModel?.getItems().findLast(isResponseVM)) {
 					this.updateStickyProgressContent();
@@ -6664,7 +6712,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		markdownPart.addDisposable(markdownPart.onDidChangeHeight(() => this.fireItemHeightChange(templateData)));
 		if (isRequestVM(element)) {
 			markdownPart.domNode.tabIndex = 0;
-			if (!element.isPendingRequestHandoff && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
+			if (!element.isPendingRequestHandoff && !isNextActionPredictionSteerMessage(element.agentHostMetadata) && this.configService.getValue<string>('chat.editRequests') === 'inline' && this.rendererOptions.editable) {
 				markdownPart.domNode.classList.add('clickable');
 				markdownPart.addDisposable(dom.addDisposableListener(markdownPart.domNode, dom.EventType.CLICK, (e: MouseEvent) => {
 					if (this.viewModel?.editing?.id === element.id) {

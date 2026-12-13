@@ -2417,6 +2417,24 @@ suite('Dev Container Agent Host Main Service', () => {
 		assert.deepStrictEqual(service.events.slice(0, service.events.indexOf('started') + 1), ['system status', 'system start --enable-kernel-install', 'started']);
 	});
 
+	(process.platform === 'darwin' ? test : test.skip)('finds Apple\'s container CLI once it is installed, without a restart', async () => {
+		const folder = await mkdtemp(join(tmpdir(), 'vscode-apple-container-cli-'));
+		try {
+			const executable = join(folder, 'container');
+			const service = store.add(new TestDevContainerAgentHostMainService('', false, undefined, {}));
+			service.engineExecutables = undefined;
+			service.lookUpAppleContainer = true;
+			// The variable leaves out the fallback to /usr/local/bin, which may have the test machine's CLI.
+			service.inheritedEnvironment = { PATH: folder, VSCODE_CONTAINER_WRAPPER_CONTAINER_PATH: executable };
+			service.platform = 'linux';
+			const before = await service.getEngines();
+			await writeFile(executable, '#!/bin/sh\n', { mode: 0o755 });
+			assert.deepStrictEqual({ before, after: await service.getEngines() }, { before: { available: [] }, after: { available: ['appleContainer'] } });
+		} finally {
+			await rm(folder, { recursive: true, force: true });
+		}
+	});
+
 	(process.platform === 'darwin' ? test : test.skip)('finds Apple\'s container CLI as the wrapper does, also at the path of its environment variable', async () => {
 		const folder = await mkdtemp(join(tmpdir(), 'vscode-apple-container-cli-'));
 		try {

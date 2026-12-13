@@ -29,6 +29,7 @@ import { ISessionsProvidersService } from '../../../../../workbench/contrib/sess
 import { IRecentWorkspace, ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService, IWorkspaceRecency } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { WorkspacePicker } from '../../../../../workbench/contrib/sessions/browser/chat/sessionWorkspacePicker.js';
@@ -115,12 +116,9 @@ async function renderPicker(context: ComponentFixtureContext, pick: boolean, ope
 		override isNoWorkspaceChecked(): boolean { return false; }
 		override checkNoWorkspace(): void { }
 	}());
-	instantiationService.set(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
-		override readonly workspaces = constObservable(workspaces);
-		override getWorkspace(uri: URI) { return workspaces.find(candidate => candidate.uri.toString() === uri.toString()); }
-		override touchWorkspace(): void { }
-		override getRecencies() { return new ResourceMap<IWorkspaceRecency>(workspaces.map((workspace, index): [URI, IWorkspaceRecency] => [workspace.uri, { lastUsed: 10 - index }])); }
-	}());
+	instantiationService.set(ISessionWorkspacesService, new TestSessionWorkspacesService(workspaces, true, {
+		recencies: new ResourceMap<IWorkspaceRecency>(workspaces.map((workspace, index): [URI, IWorkspaceRecency] => [workspace.uri, { lastUsed: 10 - index }])),
+	}));
 	instantiationService.stub(IUriIdentityService, { extUri });
 	instantiationService.stub(IFileDialogService, {});
 	instantiationService.stub(IFileService, { onDidFilesChange: Event.None, onDidChangeFileSystemProviderRegistrations: Event.None, hasProvider: () => true, exists: async () => true, stat: async () => upcastPartial<IFileStatWithPartialMetadata>({ isDirectory: true }) });

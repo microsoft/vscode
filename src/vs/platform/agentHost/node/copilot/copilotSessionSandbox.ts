@@ -8,7 +8,9 @@ import { Sequencer } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { getErrorMessage } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { OperatingSystem } from '../../../../base/common/platform.js';
+import { normalizePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IEnvironmentService, INativeEnvironmentService } from '../../../environment/common/environment.js';
@@ -25,13 +27,13 @@ import type { IAgentProviderSendStageRecorder } from '../../common/agentHostTele
 import { CopilotCliConfigKey, copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import type { MessageAttachment, ToolDefinition } from '../../common/state/protocol/state.js';
-import { AgentHostSandboxKey } from '../../common/sandboxConfigSchema.js';
+import { AgentHostSandboxKey, readChatSandboxSource } from '../../common/sandboxConfigSchema.js';
 import { SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH, type ISandboxPathGrant, type ISessionSandboxPaths } from '../../common/sandboxPathGrant.js';
-import { ISessionDataService } from '../../common/sessionDataService.js';
+import { ISessionDataService, SESSION_ATTACHMENTS_DIRNAME } from '../../common/sessionDataService.js';
 import { getVSCodeSandboxReadRoots } from '../../common/vscodeSandboxPaths.js';
 import { IAgentConfigurationService, type IAgentChatConfigurationTarget } from '../agentConfigurationService.js';
 import { getApplicationSandboxReadRoots } from '../applicationSandboxPaths.js';
-import { getRootSandboxConfig, getSessionSandboxConfig, getSessionSandboxOverrides } from '../sessionSandbox.js';
+import { getChatSandboxBaseConfig, getSessionSandboxConfig, getSessionSandboxOverrides } from '../sessionSandbox.js';
 import { ISessionSandboxPathService } from '../sessionSandboxPathService.js';
 import { getWorkspaceSandboxScopeId, IWorkspaceSandboxPathService } from '../workspaceSandboxPathService.js';
 import type { ActionOrigin } from '../../common/state/sessionActions.js';
@@ -70,7 +72,7 @@ interface ICopilotSessionSandboxOptions {
 	readonly getAppliedPluginDirectories: () => readonly URI[];
 	/** The working directory the runtime grants when `addCurrentWorkingDirectory` is on. */
 	readonly getWorkingDirectory: () => URI | undefined;
-	/** Further working directories the SDK session was launched with; the runtime grants them read/write. */
+	/** Further working directories the SDK session was launched with; granted read/write unless restricted by policy. */
 	readonly getAdditionalWorkingDirectories: () => readonly URI[];
 	/** Authoritative launch roots; absent for workspace-less and virtual chats. */
 	readonly getWorkspaceWorkingDirectories: () => readonly URI[] | undefined;
@@ -244,7 +246,7 @@ export class CopilotSessionSandbox extends Disposable {
 
 	private _getWorkspacePaths(): ISessionSandboxPaths | undefined {
 		const enabled = getSessionSandboxOverrides(this._configurationService, this._target())[AgentHostSandboxKey.Enabled]
-			?? getRootSandboxConfig(this._configurationService)?.[AgentHostSandboxKey.Enabled];
+			?? getChatSandboxBaseConfig(this._configurationService, this._target())?.[AgentHostSandboxKey.Enabled];
 		if (enabled !== AgentSandboxEnabledValue.On) {
 			return undefined;
 		}
@@ -328,7 +330,7 @@ export class CopilotSessionSandbox extends Disposable {
 		}
 		const removed = new Set(grant.removedReadonlyPaths);
 		const paths = [
-			...getRootSandboxConfig(this._configurationService)?.[AgentHostSandboxKey.UserConfiguredPaths]?.readonlyPaths ?? [],
+			...getChatSandboxBaseConfig(this._configurationService, this._target())?.[AgentHostSandboxKey.UserConfiguredPaths]?.readonlyPaths ?? [],
 			...this._getWorkspacePaths()?.readonlyPaths ?? [],
 			...this._configurationService.getSessionSandboxPaths(this._target().session)?.readonlyPaths ?? [],
 		];
@@ -461,13 +463,40 @@ export class CopilotSessionSandbox extends Disposable {
 		return { blocked, containsWritable };
 	}
 
+	/** The session attachment directories belonging to this chat. */
+	getSessionAttachmentDirectories(): URI[] {
+		return this._getSessionDataDirectories().map(dir => normalizePath(URI.joinPath(dir, SESSION_ATTACHMENTS_DIRNAME)));
+	}
+
+	/**
+	 * Whether the effective sandbox policy blocks reading `uri` (for example because a managed
+	 * `readonlyPaths` list excludes the session attachments directory, or `deniedPaths` covers it).
+	 */
+	isPathUnreadable(uri: URI): boolean {
+		if (this._disabledForSession) {
+			return false;
+		}
+		const target = this._target();
+		const sandbox = getSessionSandboxConfig(this._configurationService, target, this._options.platform, this._getWorkspacePaths());
+		const policy = this._configurationService.getSessionSandboxPolicy(target.session);
+		const { blocked } = resolveAttachedPathGrants(this._options.platform, sandbox, policy, this._attachedPathsFor([normalizePath(uri)]), this._extensionHome);
+		return blocked.length > 0;
+	}
+
+	/** Local additional working directories in the session's target platform syntax. */
+	private _additionalWorkingDirectoryPaths(): readonly string[] {
+		return this._options.getAdditionalWorkingDirectories()
+			.filter(uri => uri.scheme === Schemas.file)
+			.map(uri => toSandboxFileSystemPath(uri, this._options.platform));
+	}
+
 	/** Uses the session's platform rather than `URI.fsPath`, whose syntax follows the OS of the current process. */
 	private _attachedPathsFor(uris: readonly URI[]): ISandboxAttachedPaths {
 		const workingDirectory = this._options.getWorkingDirectory();
 		return {
 			paths: uris.map(uri => toSandboxFileSystemPath(uri, this._options.platform)),
 			...(workingDirectory ? { workingDirectory: toSandboxFileSystemPath(workingDirectory, this._options.platform) } : {}),
-			additionalWorkingDirectories: this._options.getAdditionalWorkingDirectories().map(uri => toSandboxFileSystemPath(uri, this._options.platform)),
+			additionalWorkingDirectories: this._additionalWorkingDirectoryPaths(),
 		};
 	}
 
@@ -543,18 +572,23 @@ export class CopilotSessionSandbox extends Disposable {
 		return requestedSelection === 'off' && policy?.failClosed ? { enabled: false } : base ?? { enabled: false };
 	}
 
+	private _getSessionDataDirectories(): URI[] {
+		const target = this._target();
+		return [this._options.ownerSession.toString(), this._options.storage.toString(), ...this._configurationService.getChatAttachmentScopes(target)]
+			.filter((scope, index, scopes) => scopes.indexOf(scope) === index)
+			.map(scope => this._sessionDataService.getSessionDataDir(URI.parse(scope)));
+	}
+
 	private _computeConfig(): SandboxConfig | undefined {
 		const target = this._target();
 		const sandbox = getSessionSandboxConfig(this._configurationService, target, this._options.platform, this._getWorkspacePaths());
 		const policy = this._configurationService.getSessionSandboxPolicy(target.session);
 		const readonlyPaths = [...getVSCodeSandboxReadRoots({
 			applicationReadRoots: this._applicationReadRoots,
-			sessionDataDirectories: [this._options.ownerSession.toString(), this._options.storage.toString(), ...this._configurationService.getChatAttachmentScopes(target)]
-				.filter((scope, index, scopes) => scopes.indexOf(scope) === index)
-				.map(scope => this._sessionDataService.getSessionDataDir(URI.parse(scope))),
+			sessionDataDirectories: this._getSessionDataDirectories(),
 			shellInitDirectory: this._options.getShellInitDirectory(),
 		}), ...this._options.getAppliedPluginDirectories()].map(root => root.fsPath);
-		return buildSandboxConfigForSdk(this._options.platform, sandbox, readonlyPaths, policy, this._attachedPathsFor([...this._attachedPaths.values()]), this._extensionHome);
+		return buildSandboxConfigForSdk(this._options.platform, sandbox, readonlyPaths, policy, this._attachedPathsFor([...this._attachedPaths.values()]), this._extensionHome, this._additionalWorkingDirectoryPaths());
 	}
 
 	updateDiagnostics(config?: SandboxConfig): Promise<void> {
@@ -686,7 +720,8 @@ export class CopilotSessionSandbox extends Disposable {
 				this._options.onDidChangeRuntimeConfig?.();
 			}
 			if (!unchanged) {
-				const result = await measureAgentProviderOperation(recorder, 'sandboxRpc', () => applySandboxConfig(session, sandboxConfig, this._options.sessionId, this._logService, isResume || requestedSelection !== undefined, () => !!this._options.isSessionClosed?.(session)));
+				const sandboxSource = readChatSandboxSource(this._configurationService.getChatConfigValues(target));
+				const result = await measureAgentProviderOperation(recorder, 'sandboxRpc', () => applySandboxConfig(session, sandboxConfig, this._options.sessionId, this._logService, isResume || requestedSelection !== undefined, () => !!this._options.isSessionClosed?.(session), sandboxSource));
 				if (this._store.isDisposed || this._options.isSessionClosed?.(session)) {
 					return;
 				}

@@ -7,27 +7,28 @@ import { CancellationToken } from '../../../base/common/cancellation.js';
 import { IDisposable } from '../../../base/common/lifecycle.js';
 import { IObservable } from '../../../base/common/observable.js';
 import { URI } from '../../../base/common/uri.js';
-import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { RawContextKey } from '../../contextkey/common/contextkey.js';
 import { FileSystemProviderErrorCode } from '../../files/common/files.js';
+import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IMissionControlEnvironment } from './cloudSandboxAgentHost.js';
 import { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import { CategorizedConnectionError, type CategorizedConnectionErrorCode } from './connectionTelemetry.js';
 import type { IAgentHostDevTunnel } from './meta/agentHostDevTunnelMeta.js';
+import type { GitHubEnvironmentsHostPolicyState } from './missionControlRemoteControlPolicy.js';
 
 export const AgentHostRemoteConnectionsSettingId = 'chat.agentHost.remoteConnections';
 export const AgentHostDefaultCloneDirectorySettingId = 'chat.agentHost.defaultCloneDirectory';
 export const GitHubEnvironmentsEnabledSettingId = 'chat.agentHost.githubEnvironments.enabled';
 export const GITHUB_ENVIRONMENTS_DOCS_URL = 'https://aka.ms/vscode-agent-environments';
-export const GitHubEnvironmentsAvailabilityTreatment = 'githubEnvironmentsAvailable';
-export const GitHubEnvironmentsAvailableContext = new RawContextKey<boolean>('githubEnvironmentsAvailable', false);
+export const GitHubEnvironmentsAvailableContext = new RawContextKey<boolean>('githubEnvironmentsAvailable', true);
 
 export const IMissionControlAvailabilityService = createDecorator<IMissionControlAvailabilityService>('missionControlAvailabilityService');
 
-/** Experiment availability is independent of, and takes precedence over, user configuration. */
+/** Exposes the local Agent Host's evaluated GitHub Environments policy to the workbench. */
 export interface IMissionControlAvailabilityService {
 	readonly _serviceBrand: undefined;
-	readonly available: IObservable<boolean | undefined>;
+	/** Evaluated remote-control policy advertised by the local Agent Host, or `undefined` while unknown. */
+	readonly hostPolicy: IObservable<GitHubEnvironmentsHostPolicyState | undefined>;
 }
 export const MissionControlUseLocalCredentialsSettingId = 'chat.agentHost.experimentalMissionControl.useLocalCredentials';
 export const MissionControlUseLocalCredentialsConfigKey = 'missionControlUseLocalCredentials';
@@ -56,7 +57,7 @@ export function isGitHubEnvironmentBackend(backend: AgentHostRemoteConnectionsBa
 
 /** Why GitHub environment sharing could not be enabled. */
 export type GitHubEnvironmentSharingFailureReason =
-	/** Sharing is unavailable, e.g. because of the experiment, settings, or disabled AI features. */
+	/** Sharing is unavailable, e.g. because of settings or disabled AI features. */
 	| 'unavailable'
 	/** The Copilot account is not a GitHub.com account. */
 	| 'nonGitHubAccount'
@@ -103,18 +104,28 @@ export interface IMissionControlSharingService {
 	readonly state: IObservable<'disabled' | 'connecting' | 'enabled'>;
 	/**
 	 * Whether this computer is to be shared as a GitHub environment: the user chose to share it, as remembered across
-	 * restarts, and GitHub environments are not unavailable. Unlike {@link state}, it stays `true` while the environment
+	 * restarts, and the host policy does not prohibit sharing. Unlike {@link state}, it stays `true` while the environment
 	 * connects or registers again, e.g. after a rename.
 	 */
 	readonly enabled: IObservable<boolean>;
+	/**
+	 * Whether this computer is to be shared as a GitHub environment next to the Dev Tunnel that is its Remote Connections
+	 * method, e.g. so that its sessions can be continued in GitHub Mobile. The Dev Tunnel stays the method, and the GitHub
+	 * environment turns off with it. Choosing GitHub Environments as the method keeps sharing the GitHub environment.
+	 */
+	readonly nextToDevTunnel: IObservable<boolean>;
+	/** The ID of the GitHub account this computer is shared with as a GitHub environment, once that sharing was set up. */
+	readonly accountId: string | undefined;
 	/** Machine-local name override used when registering this environment. */
 	readonly environmentName: IObservable<string | undefined>;
 	setEnvironmentName(name: string): Promise<void>;
 	/**
 	 * Enabling waits for the latest configuration and bounded transient retries; disabling cancels pending enablement.
 	 * Enabling rejects with a cancellation error when sign-in is canceled, and with a {@link GitHubEnvironmentSharingError} for known failures.
+	 * With `nextToDevTunnel`, enabling shares this computer next to its Dev Tunnel (see {@link nextToDevTunnel}) unless
+	 * GitHub Environments already is the method.
 	 */
-	setEnabled(enabled: boolean): Promise<void>;
+	setEnabled(enabled: boolean, options?: { readonly nextToDevTunnel?: boolean }): Promise<void>;
 	/** Supplies the local folder catalogue from the window's workspace-selection surface. */
 	setProjectFolders(folders: readonly URI[]): void;
 }
@@ -133,9 +144,9 @@ export interface IRemoteGitHubEnvironmentShare {
 }
 
 /**
- * Shares directly connected remote agent hosts (SSH, WSL, tunnels) as GitHub
- * environments with this window's GitHub account, so other applications that
- * support GitHub environments can use them.
+ * Shares directly connected remote agent hosts (SSH, WSL, tunnels, Dev Containers)
+ * as GitHub environments with this window's GitHub account, so other applications
+ * that support GitHub environments can use them.
  */
 export interface IRemoteGitHubEnvironmentSharingService {
 	readonly _serviceBrand: undefined;
@@ -195,6 +206,11 @@ export interface IGitHubEnvironmentDevTunnelService {
 	getTunnel(address: string): IAgentHostDevTunnel | undefined;
 	/** Shares the computer of a connected GitHub environment through a Dev Tunnel, or resolves to the one it is shared through. */
 	share(address: string): Promise<IAgentHostDevTunnel>;
+	/**
+	 * Asks the user of the computer of a connected GitHub environment to sign in to Dev Tunnels there, after {@link share}
+	 * failed with an error whose data allows it. Resolves once that computer shows the request.
+	 */
+	requestSignIn(address: string): Promise<void>;
 	/**
 	 * Before the user disconnects from a GitHub environment whose computer is shared through a Dev Tunnel as well, asks
 	 * whether to keep the Dev Tunnel and stops it if not. Until its computer confirms the stop, the tunnel stays listed by

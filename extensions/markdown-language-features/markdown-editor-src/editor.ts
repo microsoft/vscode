@@ -15,7 +15,7 @@ import '@vscode/markdown-editor/commentWidget.css';
 import './markdownEditor.css';
 import { WebviewSyntaxHighlighter } from './syntaxHighlighter';
 import { WebviewLinkPresentationProvider } from './linkPresentationProvider';
-import { markdownEditorHost, markdownEditorRenderer, type CodeBlockEditorProviderDefinition, type MarkdownEditorConfiguration, type MarkdownEditorHost, type MarkdownEditorVersion } from '../src/preview/markdownEditorProtocol';
+import { collectExtraBlockInsertActions, markdownEditorHost, markdownEditorRenderer, type CodeBlockEditorProviderDefinition, type MarkdownEditorConfiguration, type MarkdownEditorHost, type MarkdownEditorVersion } from '../src/preview/markdownEditorProtocol';
 import { createMarkdownEditorRpcConnection, MarkdownEditorRpcTransport } from '../src/preview/markdownEditorRpc';
 import { LazyCodeBlockEditorFactory } from '../src/preview/lazyCodeBlockEditorFactory';
 import { TextOperation, WebEditorClient, diffText, type ContentEdit } from '@vscode/web-editors';
@@ -219,6 +219,7 @@ class Editor extends Disposable {
 			codeBlockEditorProviders: ({ codeBlockEditorProviders }) => {
 				this.#codeBlockEditorProviders = codeBlockEditorProviders;
 				this.#embeddedCodeEditorFactory?.updateProviders(this.#createIframeProviders(codeBlockEditorProviders));
+				this.#syncExtraBlockActions();
 			},
 			codeBlockEditorHostTransportMessage: ({ runtimeId, message }) => {
 				this.#codeBlockEditorHostTransports.get(runtimeId)?.acceptMessage(message);
@@ -307,6 +308,7 @@ class Editor extends Disposable {
 			configurationChanged: configuration => {
 				applyTypography(configuration);
 				this.#view?.highlightActiveBlock.set(configuration.highlightActiveBlock, undefined);
+				this.#controller?.insertActions.enabled.set(configuration.insertActionsEnabled, undefined);
 				this.#view?.zoomPercent.set(configuration.zoomPercent, undefined);
 				this.model.renderWhitespace.set(configuration.renderWhitespace, undefined);
 				this.model.lineBreak.set(configuration.lineBreak, undefined);
@@ -317,7 +319,7 @@ class Editor extends Disposable {
 			},
 		}));
 		applyTypography(initialState);
-		this.#createView(host, initialState.content, initialState.highlightActiveBlock, initialState.zoomPercent);
+		this.#createView(host, initialState.content, initialState.highlightActiveBlock, initialState.insertActionsEnabled, initialState.zoomPercent);
 		// The host's edits map the selection precisely; comparing texts would move it past all text between separate changes.
 		this._register(content.onDidApplyHostEdits(({ edits, content: text }) => {
 			if (typeof text === 'string' && this.#initialText === undefined && text !== this.model.sourceText.get().value) {
@@ -521,7 +523,7 @@ class Editor extends Disposable {
 		this.#readonlyFeedbackElement?.classList.remove('visible');
 	}
 
-	#createView(host: HTMLElement, content: string, highlightActiveBlock: boolean, zoomPercent: number): void {
+	#createView(host: HTMLElement, content: string, highlightActiveBlock: boolean, insertActionsEnabled: boolean, zoomPercent: number): void {
 		const model = this.model;
 		const scriptNonce = document.querySelector<HTMLMetaElement>('meta[name="vscode-markdown-editor-script-nonce"]')?.content;
 		const iframeBootstrapUrl = new URL(location.href);
@@ -632,6 +634,9 @@ class Editor extends Disposable {
 			})),
 			keyboardProfile: vscodeLocalKeyboardProfile,
 			forwardedKeyboardProfile: vscodeHostKeyboardProfile,
+			onInsertActionsTelemetry: event => {
+				this.#host.insertActionTelemetry(event);
+			},
 			historyStrategy: {
 				undo: () => this.#send('history undo', this.#host.history({ command: 'undo' })),
 				redo: () => this.#send('history redo', this.#host.history({ command: 'redo' })),
@@ -648,6 +653,8 @@ class Editor extends Disposable {
 		view.element.addEventListener('pointerdown', onPointerDown);
 		this._register({ dispose: () => view.element.removeEventListener('pointerdown', onPointerDown) });
 		let lastEditorFocus: boolean | undefined;
+		this.#controller.insertActions.enabled.set(insertActionsEnabled, undefined);
+		this.#syncExtraBlockActions();
 		const postEditorFocus = (): void => {
 			const focused = document.hasFocus() && document.activeElement === view.element;
 			if (focused === lastEditorFocus) {
@@ -849,6 +856,16 @@ class Editor extends Disposable {
 		this.#restoreScroll(host, savedViewState.scrollTop);
 	}
 
+	#syncExtraBlockActions(): void {
+		if (!this.#controller) {
+			return;
+		}
+		this.#controller.insertActions.extraBlockActions.set(
+			collectExtraBlockInsertActions(this.#codeBlockEditorProviders),
+			undefined,
+		);
+	}
+
 	#createIframeProviders(definitions: readonly CodeBlockEditorProviderDefinition[]): readonly IframeEmbeddedEditorProvider[] {
 		return [...definitions.map<IframeEmbeddedEditorProvider>(definition => ({
 			id: definition.id,
@@ -943,6 +960,7 @@ function isInitialState(value: unknown): value is InitialState {
 		&& typeof candidate.readonlyMessage === 'string'
 		&& typeof candidate.documentReadonly === 'boolean'
 		&& typeof candidate.highlightActiveBlock === 'boolean'
+		&& typeof candidate.insertActionsEnabled === 'boolean'
 		&& typeof candidate.renderWhitespace === 'boolean'
 		&& (candidate.lineBreak === '\n' || candidate.lineBreak === '\r\n')
 		&& (candidate.fontFamily === undefined || typeof candidate.fontFamily === 'string')

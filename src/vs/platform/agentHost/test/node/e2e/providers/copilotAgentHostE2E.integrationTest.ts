@@ -25,13 +25,14 @@
  */
 
 import assert from 'assert';
-import { writeFile } from 'fs/promises';
+import { mkdir, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from '../../../../../../base/common/path.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { CollectAgentHostDebugLogsExtensionMethod, type IAgentHostExtensionCommandMap } from '../../../../common/agentHostExtensionProtocol.js';
+import { AgentHostHandoffsEnabledConfigKey } from '../../../../common/agentHostSchema.js';
 import { readToolCallMeta } from '../../../../common/meta/agentToolCallMeta.js';
-import { ChatInputQuestionKind, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ROOT_STATE_URI, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, getErrorResponsePart, getInlineToolInput, type MessageAttachment } from '../../../../common/state/sessionState.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ROOT_STATE_URI, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, getErrorResponsePart, getInlineToolInput, type MessageAttachment } from '../../../../common/state/sessionState.js';
 import { ActionType, type ChatErrorAction, type ChatInputRequestedAction, type ChatToolCallCompleteAction, type ChatToolCallDeltaAction, type ChatToolCallReadyAction, type ChatToolCallStartAction, type ChatUsageAction } from '../../../../common/state/sessionActions.js';
 import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/registry.js';
 import {
@@ -170,6 +171,128 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 			],
 			response: 'preferences collected',
 		});
+	});
+
+	test('custom agent handoff runs the authored prompt after approval', async function () {
+		this.timeout(180_000);
+		assert.ok(lease);
+		const workspace = createTestDirectory(join(tmpdir(), 'ahp-copilot-handoff-'));
+		tempDirs.push(workspace);
+		const agents = join(workspace, '.github', 'agents');
+		await mkdir(agents, { recursive: true });
+		const planner = join(agents, 'planner.agent.md');
+		const implementer = join(agents, 'implementer.agent.md');
+		const followup = 'Reply with the exact sentinel from your agent instructions.';
+		await writeFile(planner, [
+			'---',
+			'name: Planner',
+			'description: Makes a short plan',
+			'tools: [view]',
+			'handoffs:',
+			'  - label: Start Implementation',
+			'    agent: Implementer',
+			`    prompt: ${followup}`,
+			'    send: false',
+			'---',
+			'Make a one-step plan. Offer the configured handoff as your final action.',
+		].join('\n'));
+		await writeFile(implementer, '---\nname: Implementer\ndescription: Returns an implementation sentinel\n---\nReply exactly "HANDOFF_IMPLEMENTER_OK". Do not call tools.');
+
+		async function setHandoffsEnabled(enabled: boolean, clientSeq: number): Promise<void> {
+			const applied = client.waitForNotification(n =>
+				isActionNotification(n, ActionType.RootConfigChanged)
+				&& getActionEnvelope(n).channel === ROOT_STATE_URI
+				&& getActionEnvelope(n).origin?.clientSeq === clientSeq,
+				30_000,
+			);
+			client.dispatch({
+				channel: ROOT_STATE_URI,
+				clientSeq,
+				action: { type: ActionType.RootConfigChanged, config: { [AgentHostHandoffsEnabledConfigKey]: enabled } },
+			});
+			await applied;
+		}
+
+		try {
+			const session = await createRealSession(client, COPILOT_CONFIG, 'copilot-handoff', createdSessions, URI.file(workspace), async () => {
+				await client.call('subscribe', { channel: ROOT_STATE_URI });
+				await setHandoffsEnabled(true, 1);
+			});
+			const chat = defaultChatChannel(session);
+			const firstTurnId = 'turn-plan';
+			client.dispatch({
+				channel: chat,
+				clientSeq: 2,
+				action: {
+					type: ActionType.ChatTurnStarted,
+					turnId: firstTurnId,
+					startedAt: new Date().toISOString(),
+					message: { text: 'Plan how to greet a visitor.', origin: { kind: MessageKind.User }, agent: { uri: URI.file(planner).toString() } },
+				},
+			});
+			const input = await client.waitForNotification(n =>
+				isActionNotification(n, ActionType.ChatInputRequested) && getActionEnvelope(n).channel === chat, 90_000);
+			const { request } = getActionEnvelope(input).action as ChatInputRequestedAction;
+			const question = request.questions?.[0];
+			assert.ok(question?.kind === ChatInputQuestionKind.SingleSelect);
+			const paused = await fetchSessionWithChat(client, session);
+			assert.deepStrictEqual({
+				options: question.options.map(option => option.label),
+				confirmationIncludesPrompt: question.message.includes(followup),
+				activeTurn: paused.activeTurn?.id,
+				queued: paused.queuedMessages ?? [],
+				generatedInstructionsReachedModel: lease.observedModelRequestBodies.some(body => body.includes('## Handoffs') && body.includes(followup)),
+			}, {
+				options: ['Start Implementation'],
+				confirmationIncludesPrompt: true,
+				activeTurn: firstTurnId,
+				queued: [],
+				generatedInstructionsReachedModel: true,
+			});
+
+			client.dispatch({
+				channel: chat,
+				clientSeq: 3,
+				action: {
+					type: ActionType.ChatInputCompleted,
+					requestId: request.id,
+					response: ChatInputResponseKind.Accept,
+					answers: {
+						[question.id]: {
+							state: ChatInputAnswerState.Submitted,
+							value: { kind: ChatInputAnswerValueKind.Selected, value: question.options[0].id },
+						},
+					},
+				},
+			});
+			const next = getActionEnvelope(await client.waitForNotification(n => {
+				if (!isActionNotification(n, ActionType.ChatTurnStarted)) {
+					return false;
+				}
+				const { channel, action } = getActionEnvelope(n);
+				return channel === chat && action.type === ActionType.ChatTurnStarted && action.turnId !== firstTurnId;
+			}, 90_000)).action;
+			assert.ok(next.type === ActionType.ChatTurnStarted);
+			await waitForChatTurnComplete(client, chat, next.turnId);
+			const finished = await fetchSessionWithChat(client, session);
+			assert.deepStrictEqual({
+				turns: finished.turns.map(turn => ({ id: turn.id, state: turn.state })),
+				followup: next.message.text,
+				origin: next.message.origin.kind,
+				agent: next.message.agent?.uri,
+				targetInstructionsReachedModel: lease.observedModelRequestBodies.at(-1)?.includes('HANDOFF_IMPLEMENTER_OK'),
+				response: finished.turns[1]?.responseParts.flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content] : []).join('').trim(),
+			}, {
+				turns: [{ id: firstTurnId, state: TurnState.Complete }, { id: next.turnId, state: TurnState.Complete }],
+				followup,
+				origin: MessageKind.Tool,
+				agent: URI.file(implementer).toString(),
+				targetInstructionsReachedModel: true,
+				response: 'HANDOFF_IMPLEMENTER_OK',
+			});
+		} finally {
+			await setHandoffsEnabled(false, 4);
+		}
 	});
 
 	test('client tool reaches ready after start and completes', async function () {

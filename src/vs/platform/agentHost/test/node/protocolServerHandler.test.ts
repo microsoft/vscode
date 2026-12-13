@@ -13,6 +13,7 @@ import { AgentConfigurationService } from '../../node/agentConfigurationService.
 import { LoadClientCertificatesExtensionMethod } from '../../common/clientCertificatesProtocol.js';
 import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, LookupClientProxyKerberosAuthorizationExtensionMethod, ResolveClientProxyExtensionMethod } from '../../common/clientProxyProtocol.js';
 import { AgentHostClientProxyCapabilityMetaKey } from '../../common/meta/agentHostClientProxyMeta.js';
+import { withModelResponsesCapabilityMeta } from '../../common/meta/agentModelResponsesMeta.js';
 import sinon from 'sinon';
 import { generateKeyPairSync, sign, type JsonWebKey } from 'crypto';
 import { EventEmitter } from 'events';
@@ -58,7 +59,8 @@ import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
 import { type AutomationOperationPrecondition, type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
-import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, DevTunnelChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult } from '../../common/agentHostExtensionProtocol.js';
+import type { IAgentHostConnectionChannelAction, IAgentHostConnectionChannelProvider } from '../../common/agentHostConnectionChannel.js';
+import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, RequestDevTunnelSignInExtensionMethod, DevTunnelChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult } from '../../common/agentHostExtensionProtocol.js';
 import { SessionArtifactType, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { supportsAgentHostCopilotExtensions } from '../../common/meta/agentHostCopilotExtensionsMeta.js';
 import { supportsAgentHostSavedChat, supportsAgentHostSavedChatContinuation } from '../../common/meta/agentHostSavedChatMeta.js';
@@ -68,7 +70,7 @@ import type { IClientArtifactIntegrationRegistry, IClientArtifactIntegrations } 
 import { PathStyle, type AutomationCapabilities, type Implementation } from '../../common/state/protocol/common/commands.js';
 import type { InvokeChangesetOperationParams } from '../../common/state/protocol/channels-changeset/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from '../../common/state/protocol/channels-automation/commands.js';
-import { ActionType, type ActionEnvelope, type ChatAction, type ClientAnnotationsAction, type ClientAutomationAction, type ClientAutomationRunAction, type ClientChangesetAction, type IRootConfigChangedAction, type ProgressParams, type SessionAction, type TerminalAction } from '../../common/state/sessionActions.js';
+import { ActionType, type ActionEnvelope, type ChatAction, type ClientAnnotationsAction, type ClientAutomationAction, type ClientAutomationRunAction, type ClientChangesetAction, type IRootConfigChangedAction, type ProgressParams, type ProtocolActionEnvelope, type SessionAction, type TerminalAction } from '../../common/state/sessionActions.js';
 import { chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { rootReducer } from '../../common/state/sessionReducers.js';
 import { AgentHostMultipleChatProvidersMetaKey } from '../../common/meta/agentHostMultipleChatProvidersMeta.js';
@@ -78,7 +80,7 @@ import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.j
 import { AuthenticateTargetKind, isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, AhpErrorCodes, AHP_UNSUPPORTED_PROTOCOL_VERSION, AHP_SESSION_NOT_FOUND, AHP_AUTH_REQUIRED, type AhpNotification, type InitializeResult, type ProtocolMessage, type JsonRpcResponse, type ReconnectResult, type ResourceListResult, type ResourceWriteParams, type ResourceWriteResult, type IStateSnapshot, type SubscribeResult } from '../../common/state/sessionProtocol.js';
 import { getModelSourceRegistrationDigest } from '../../common/agentHostCredentialSealing.js';
 import { supportsAgentHostManagedWorktrees, supportsForceWorktreeCleanup } from '../../common/meta/agentHostWorktreeCleanupMeta.js';
-import { ROOT_STATE_URI, AUTOMATION_CATALOG_URI, ChatInteractivity, ChatOriginKind, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ChangesetStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, readSessionExternal, readSessionWorkspaceless, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChangesetState, type ChatState, type Message, type RootState, type SessionState, type SessionSummary, type Turn } from '../../common/state/sessionState.js';
+import { ROOT_STATE_URI, AUTOMATION_CATALOG_URI, AGENT_UTILITY_MODEL_META_KEY, ChatInteractivity, ChatOriginKind, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ChangesetStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, readSessionExternal, readSessionWorkspaceless, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChangesetState, type ChatState, type Message, type RootState, type SessionState, type SessionSummary, type Snapshot, type Turn, MessageAttachmentKind } from '../../common/state/sessionState.js';
 import { ChatInputResponseKind, ModelSourceStatus, SessionInputRequestKind, TerminalClaimKind, type AutomationEntry, type JsonPrimitive } from '../../common/state/protocol/state.js';
 import type { ChatInputRequestWithPlanReview } from '../../common/agentHostPlanReview.js';
 import type { SessionAddedParams, SessionSummaryChangedParams } from '../../common/state/protocol/notifications.js';
@@ -133,8 +135,8 @@ import { EmptyOwnershipDatabase, createTestChatOwnershipService } from './chatOw
 import { createTestAgentService, getTestAgentServiceComposition, ProxyEnvironmentIsolatedAgentHostProxyResolver } from './agentServiceTestUtils.js';
 import { createNoopGitService, createSessionDataService } from '../common/sessionTestHelpers.js';
 import { FileSystemResources } from '../../node/resourceProviders/fileSystemResources.js';
-import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, UninstallPluginExtensionMethod, type IAgentHostCustomizationManagementService } from '../../common/agentHostCustomizationManagement.js';
-import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, SetSessionMcpServerEnabledMethod, UninstallPluginExtensionMethod, type IAgentHostCustomizationManagementService } from '../../common/agentHostCustomizationManagement.js';
+import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement, supportsSessionMcpEnablement } from '../../common/meta/agentHostCustomizationManagementMeta.js';
 import { AddMcpServerConfigurationMethod, ApplyCustomizationInstallationMethod, ListCustomizationInstallationsMethod, PrepareCustomizationInstallationMethod, RecoverCustomizationInstallationsMethod, SearchCustomizationMarketplaceMethod, type IAgentHostCatalogManagementService } from '../../common/agentHostCatalogManagement.js';
 
 // ---- Mock helpers -----------------------------------------------------------
@@ -332,7 +334,7 @@ class MockAgentService extends Disposable implements IAgentService {
 	artifactIntegrations: IArtifactIntegrationAccess | undefined;
 	artifactIntegrationClients: IClientArtifactIntegrationRegistry | undefined;
 
-	private readonly _onDidAction = new Emitter<import('../../common/state/sessionActions.js').ActionEnvelope>();
+	private readonly _onDidAction = new Emitter<import('../../common/state/sessionActions.js').ProtocolActionEnvelope>();
 	readonly onDidAction = this._onDidAction.event;
 	private readonly _onDidNotification = new Emitter<import('../../common/state/sessionActions.js').INotification>();
 	readonly onDidNotification = this._onDidNotification.event;
@@ -450,7 +452,7 @@ class MockAgentService extends Disposable implements IAgentService {
 		this.afterListSessionsSnapshot?.();
 		return result;
 	}
-	async subscribe(resource: URI, clientId: string, isActive?: () => boolean, _credentials?: IAgentHostCredentialSource, telemetryContext?: IAgentHostSessionSubscribeTelemetryContext): Promise<IStateSnapshot> {
+	async subscribe(resource: URI, clientId: string, isActive?: () => boolean, _credentials?: IAgentHostCredentialSource, telemetryContext?: IAgentHostSessionSubscribeTelemetryContext): Promise<Snapshot> {
 		this.subscribeCalls.push({ resource: resource.toString(), clientId });
 		this.subscribeTelemetryContexts.push(telemetryContext);
 		await (this.subscribeBarriers.get(resource.toString())?.p ?? this.subscribeBarrier?.p);
@@ -463,7 +465,7 @@ class MockAgentService extends Disposable implements IAgentService {
 		}
 		return snapshot;
 	}
-	getSnapshot(resource: string): IStateSnapshot | undefined {
+	getSnapshot(resource: string): Snapshot | undefined {
 		return this._stateManager.getSnapshot(resource);
 	}
 	addSubscriber(_resource: URI, _clientId: string): void { }
@@ -585,6 +587,9 @@ class MockAgentService extends Disposable implements IAgentService {
 	/** Channels for which `onResourceWatchSubscribed` should return a descriptor. */
 	readonly liveWatchDescriptors = new Map<string, import('../../common/state/sessionProtocol.js').ResourceWatchState>();
 	async createResourceWatch(_params: import('../../common/state/sessionProtocol.js').CreateResourceWatchParams): Promise<import('../../common/state/sessionProtocol.js').CreateResourceWatchResult> {
+		throw new Error('Not implemented');
+	}
+	createSearch(): void {
 		throw new Error('Not implemented');
 	}
 	onResourceWatchSubscribed(channel: string): import('../../common/state/sessionProtocol.js').ResourceWatchState | undefined {
@@ -2126,6 +2131,78 @@ suite('ProtocolServerHandler', () => {
 		});
 	});
 
+	test('serves a connection channel to each client that may see what it shows, until it unsubscribes or disconnects', async () => {
+		const log: string[] = [];
+		const emitters = new Map<string, Emitter<IAgentHostConnectionChannelAction>>();
+		(agentService as { connectionChannels?: ReadonlyMap<string, IAgentHostConnectionChannelProvider> }).connectionChannels = new Map([['x-test', {
+			open: (channel, clientId) => {
+				const key = `${channel} ${clientId}`;
+				const onDidAction = disposables.add(new Emitter<IAgentHostConnectionChannelAction>());
+				emitters.set(key, onDidAction);
+				log.push(`open ${key}`);
+				return {
+					resource: channel === 'x-test:/hidden' ? 'ahp-session:/hidden' : undefined,
+					state: { clientId },
+					onDidAction: onDidAction.event,
+					dispatch: action => log.push(`dispatch ${key} ${action.type}`),
+					dispose: () => log.push(`close ${key}`),
+				};
+			},
+		}]]);
+		const direct = connectClient('custom-direct');
+		const legacy = connectClient('custom-legacy', undefined, editorWindowAgentHostClientInfo);
+		const passive = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'custom-passive', true));
+		server.simulateConnection(passive);
+		passive.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'custom-passive' }));
+		const subscribe = async (transport: MockProtocolTransport, id: number, channel: string) => {
+			const response = waitForResponse(transport, id);
+			transport.simulateMessage(request(id, 'subscribe', { channel }));
+			const result = await response;
+			return hasKey(result, { error: true }) ? result.error.code : (result as { result: SubscribeResult }).result.snapshot?.state;
+		};
+		const fromSeq = stateManager.serverSeq;
+		const subscribed = [
+			await subscribe(direct, 2, 'x-test:/a'),
+			await subscribe(legacy, 2, 'x-test:/hidden'),
+			await subscribe(passive, 2, 'x-test:/a'),
+		];
+		const actions = (transport: MockProtocolTransport) => findNotifications(transport.sent, 'action').map(({ params }) => {
+			const envelope = params as ActionEnvelope;
+			return `${envelope.channel} ${envelope.action.type} ${envelope.serverSeq}`;
+		});
+		emitters.get('x-test:/a custom-direct')!.fire({ type: 'x-test/changed' });
+		for (const transport of [direct, passive]) {
+			transport.simulateMessage(notification('dispatchAction', { channel: 'x-test:/a', clientSeq: 1, action: { type: 'x-test/ping' } }));
+		}
+		direct.simulateMessage(notification('unsubscribe', { channel: 'x-test:/a' }));
+		emitters.get('x-test:/a custom-direct')!.fire({ type: 'x-test/changed' });
+		// A dispatch on the channel once it is closed is dropped, and never reaches the host's state.
+		direct.simulateMessage(notification('dispatchAction', { channel: 'x-test:/a', clientSeq: 2, action: { type: 'x-test/late' } }));
+		// Subscribing again continues the channel's sequence, so the client can tell the earlier subscription's actions apart.
+		await subscribe(direct, 3, 'x-test:/a');
+		emitters.get('x-test:/a custom-direct')!.fire({ type: 'x-test/again' });
+		passive.simulateClose();
+		const initialize = findResponse(direct.sent, 1) as { readonly result: InitializeResult };
+		const resubscribed = findResponse(direct.sent, 3) as { readonly result: SubscribeResult };
+		assert.deepStrictEqual({ meta: initialize.result._meta?.['vscode.customChannels'], subscribed, fromSeq: resubscribed.result.snapshot?.fromSeq, direct: actions(direct), passive: actions(passive), log, serverSeq: stateManager.serverSeq - fromSeq }, {
+			meta: ['x-test'],
+			subscribed: [{ clientId: 'custom-direct' }, AHP_SESSION_NOT_FOUND, { clientId: 'custom-passive' }],
+			fromSeq: 1,
+			direct: ['x-test:/a x-test/changed 1', 'x-test:/a x-test/again 2'],
+			serverSeq: 0,
+			passive: [],
+			log: [
+				'open x-test:/a custom-direct',
+				'open x-test:/hidden custom-legacy', 'close x-test:/hidden custom-legacy',
+				'open x-test:/a custom-passive',
+				'dispatch x-test:/a custom-direct x-test/ping',
+				'close x-test:/a custom-direct',
+				'open x-test:/a custom-direct',
+				'close x-test:/a custom-passive',
+			],
+		});
+	});
+
 	test('serves Dev Tunnel sharing and its status only to relay clients that may act for the host owner', async () => {
 		const calls: string[] = [];
 		const onDidChangeStatus = disposables.add(new Emitter<IAgentHostDevTunnelStatus>());
@@ -2147,6 +2224,10 @@ suite('ProtocolServerHandler', () => {
 				checkAuthorization();
 				calls.push('stop');
 				setStatus({});
+			},
+			async requestSignIn(checkAuthorization) {
+				checkAuthorization();
+				calls.push('signIn');
 			},
 		};
 		const results = [];
@@ -2176,7 +2257,7 @@ suite('ProtocolServerHandler', () => {
 			const initialStatus = getAgentHostDevTunnelStatus(initialize.result as InitializeResult);
 			transport.sent.length = 0;
 			const responses = [];
-			for (const message of [request(2, ShareDevTunnelExtensionMethod, {}), request(3, StopDevTunnelExtensionMethod, {})]) {
+			for (const message of [request(2, ShareDevTunnelExtensionMethod, {}), request(3, StopDevTunnelExtensionMethod, {}), request(4, RequestDevTunnelSignInExtensionMethod, {})]) {
 				const response = waitForResponse(transport, responses.length + 2);
 				transport.simulateMessage(message);
 				responses.push(await response);
@@ -2193,17 +2274,17 @@ suite('ProtocolServerHandler', () => {
 				}),
 			});
 		}
-		const unserved = { status: undefined, order: ['response 2', 'response 3'] };
-		const served = { status: {}, responses: [{ name: 'laptop', tunnelId: 'tunnel' }, null], order: ['changed laptop', 'response 2', 'changed none', 'response 3'] };
+		const unserved = { status: undefined, order: ['response 2', 'response 3', 'response 4'] };
+		const served = { status: {}, responses: [{ name: 'laptop', tunnelId: 'tunnel' }, null, null], order: ['changed laptop', 'response 2', 'changed none', 'response 3', 'response 4'] };
 		assert.deepStrictEqual({ results, calls }, {
 			results: [
-				{ connection: 'direct', ...unserved, responses: [AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied] },
-				{ connection: 'relay roots', ...unserved, responses: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound] },
-				{ connection: 'passive relay', ...unserved, responses: [JsonRpcErrorCodes.InvalidRequest, JsonRpcErrorCodes.InvalidRequest] },
+				{ connection: 'direct', ...unserved, responses: [AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied] },
+				{ connection: 'relay roots', ...unserved, responses: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound] },
+				{ connection: 'passive relay', ...unserved, responses: [JsonRpcErrorCodes.InvalidRequest, JsonRpcErrorCodes.InvalidRequest, JsonRpcErrorCodes.InvalidRequest] },
 				{ connection: 'relay', ...served },
 				{ connection: 'GitHub environment relay', ...served },
 			],
-			calls: ['share', 'stop', 'share', 'stop'],
+			calls: ['share', 'stop', 'signIn', 'share', 'stop', 'signIn'],
 		});
 	});
 
@@ -3399,6 +3480,44 @@ suite('ProtocolServerHandler', () => {
 		return { calls, marketplace };
 	}
 
+	test('validates scoped MCP writes and returns host failures without accepting a replacement list', async () => {
+		const calls: { session: string; id: string; enabled: boolean }[] = [];
+		Object.assign(agentService, {
+			setSessionMcpServerEnabled: async (session: URI, id: string, enabled: boolean) => {
+				calls.push({ session: session.toString(), id, enabled });
+				if (id === 'missing') {
+					throw new Error('MCP server no longer available');
+				}
+			},
+		});
+		const transport = connectClient('session-mcp');
+		const initialized = findResponse(transport.sent, 1);
+		assert.ok(initialized && hasKey(initialized, { result: true }));
+		const session = 'ahp-session:/opaque-mcp-session';
+		const params = [
+			{ session, id: 'server', enabled: false },
+			{ session, id: 'server', enabled: true },
+			{ session, id: 'server', enabled: 'false' },
+			{ session: '', id: 'server', enabled: false },
+			{ session: 'not a URI', id: 'server', enabled: false },
+			{ session, id: '', enabled: false },
+			{ session, id: 'server', enablement: [{ kind: 'session', enabled: false }] },
+			{ session, id: 'missing', enabled: false },
+		];
+		const responses = [];
+		for (const [index, value] of params.entries()) {
+			const response = waitForResponse(transport, index + 20);
+			transport.simulateMessage(request(index + 20, SetSessionMcpServerEnabledMethod, value));
+			const message = await response;
+			responses.push(hasKey(message, { error: true }) ? message.error?.code : null);
+		}
+		assert.deepStrictEqual({ supported: supportsSessionMcpEnablement(initialized.result as InitializeResult), calls, responses }, {
+			supported: true,
+			calls: [{ session, id: 'server', enabled: false }, { session, id: 'server', enabled: true }, { session, id: 'missing', enabled: false }],
+			responses: [null, null, ...Array(5).fill(JsonRpcErrorCodes.InvalidParams), JsonRpcErrorCodes.InternalError],
+		});
+	});
+
 	test('advertises and routes all nine plugin management extension requests', async () => {
 		const { calls, marketplace } = enablePluginManagement();
 		const transport = connectClient('plugin-management');
@@ -3479,6 +3598,8 @@ suite('ProtocolServerHandler', () => {
 	test('local ingress enables customization management without enabling general host administration', async () => {
 		const { calls } = enablePluginManagement();
 		const catalog = enableCatalogManagement();
+		const scopedCalls: boolean[] = [];
+		Object.assign(agentService, { setSessionMcpServerEnabled: async (_session: URI, _id: string, enabled: boolean) => { scopedCalls.push(enabled); } });
 		const localServer = disposables.add(new MockProtocolServer());
 		disposables.add(new ProtocolServerHandler(
 			agentService, stateManager, localServer,
@@ -3501,7 +3622,12 @@ suite('ProtocolServerHandler', () => {
 		const catalogResponse = waitForResponse(transport, 23);
 		transport.simulateMessage(request(23, ListCustomizationInstallationsMethod, { provider: 'copilotcli', session: 'ahp-session:/local' }));
 		await catalogResponse;
+		const scopedResponse = waitForResponse(transport, 24);
+		transport.simulateMessage(request(24, SetSessionMcpServerEnabledMethod, { session: 'ahp-session:/local', id: 'server', enabled: false }));
+		await scopedResponse;
 		assert.deepStrictEqual({
+			scopedSupported: supportsSessionMcpEnablement(initialized.result as InitializeResult),
+			scopedCalls,
 			supported: supportsAgentHostPluginManagement(initialized.result as InitializeResult),
 			installed: await installed,
 			calls,
@@ -3510,6 +3636,7 @@ suite('ProtocolServerHandler', () => {
 			catalogSupported: supportsAgentHostCatalogManagement(initialized.result as InitializeResult),
 			catalogCalls: catalog.calls.map(args => args.map(arg => URI.isUri(arg) ? arg.toString() : arg)),
 		}, {
+			scopedSupported: true, scopedCalls: [false],
 			supported: true, installed: { jsonrpc: '2.0', id: 20, result: null },
 			calls: [['install', 'copilotcli', { source: 'sample@test' }, undefined, undefined]],
 			errors: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound],
@@ -3523,6 +3650,10 @@ suite('ProtocolServerHandler', () => {
 		test(`does not advertise or execute plugin management for ${mode} connections`, async () => {
 			const { calls } = enablePluginManagement();
 			const catalog = enableCatalogManagement();
+			const scopedCalls: string[] = [];
+			Object.assign(agentService, {
+				setSessionMcpServerEnabled: mode === 'unavailable' ? undefined : async () => { scopedCalls.push('write'); },
+			});
 			if (mode === 'unavailable') {
 				Object.assign(agentService, { installPlugin: undefined });
 				Object.assign(agentService, { prepareCustomizationInstallation: undefined });
@@ -3557,6 +3688,17 @@ suite('ProtocolServerHandler', () => {
 				assert.ok(hasKey(message, { error: true }));
 			}
 			assert.deepStrictEqual({ supported: supportsAgentHostCatalogManagement(initialized.result as InitializeResult), calls: catalog.calls }, { supported: false, calls: [] });
+			const response = waitForResponse(transport, 60);
+			transport.simulateMessage(request(60, SetSessionMcpServerEnabledMethod, { session: 'ahp-session:/scope', id: 'server', enabled: false }));
+			const message = await response;
+			assert.deepStrictEqual({
+				supported: supportsSessionMcpEnablement(initialized.result as InitializeResult),
+				calls: scopedCalls,
+				code: hasKey(message, { error: true }) ? message.error?.code : undefined,
+			}, {
+				supported: false, calls: [],
+				code: mode === 'passive' || mode === 'local-passive' ? JsonRpcErrorCodes.InvalidRequest : JsonRpcErrorCodes.MethodNotFound,
+			});
 		});
 	}
 
@@ -5641,7 +5783,7 @@ suite('ProtocolServerHandler', () => {
 			await timeout(0);
 			transport.sent.length = 0;
 
-			const barrier = new DeferredPromise<IStateSnapshot>();
+			const barrier = new DeferredPromise<Snapshot>();
 			agentService.subscribe = async () => barrier.p;
 			const ordinary = waitForResponse(transport, 3);
 			transport.simulateMessage(request(3, 'subscribe', { channel: sessionUri }));
@@ -5916,7 +6058,7 @@ suite('ProtocolServerHandler', () => {
 
 	test('unsubscribe cancels a subscribe whose snapshot resolves successfully afterwards', async () => {
 		stateManager.createSession(makeSessionSummary());
-		const barrier = new DeferredPromise<IStateSnapshot>();
+		const barrier = new DeferredPromise<Snapshot>();
 		agentService.subscribe = async () => barrier.p;
 		const transport = connectClient('client-1');
 		transport.sent.length = 0;
@@ -6010,7 +6152,7 @@ suite('ProtocolServerHandler', () => {
 	});
 
 	test('unsubscribe cancels a subscribe whose restore rejects with a protocol error afterwards', async () => {
-		const barrier = new DeferredPromise<IStateSnapshot>();
+		const barrier = new DeferredPromise<Snapshot>();
 		agentService.subscribe = async () => barrier.p;
 		const transport = connectClient('client-1');
 		transport.sent.length = 0;
@@ -6867,6 +7009,30 @@ suite('ProtocolServerHandler', () => {
 				models: [],
 				errors: ['[ProtocolServer] Failed to discover connection-scoped models'],
 				hostToken: 'desktop-token',
+			});
+		});
+
+		test('a lane keeps the host\'s utility model recommendation only while its own catalog lists that model', async () => {
+			const f = await fixture(undefined, undefined, false);
+			stateManager.dispatchServerAction(ROOT_STATE_URI, {
+				type: ActionType.RootAgentsChanged,
+				agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], _meta: { [AGENT_UTILITY_MODEL_META_KEY]: { id: 'small' } } }],
+			});
+			agentService.getModelsForCredentials = async (provider, credentials) => credentials.getCredential({ resource })?.token === 'listed'
+				? [{ provider, id: 'small', name: 'Small', supportsVision: false, _meta: withModelResponsesCapabilityMeta(undefined) }]
+				: [{ provider, id: 'other', name: 'Other', supportsVision: false }];
+			const agentMeta = async (token: string) => {
+				const transport = f.connect(`${token}-client`);
+				await f.authenticate(transport, token);
+				transport.simulateMessage(request(4, 'subscribe', { channel: ROOT_STATE_URI }));
+				await f.scopedHandler.whenIdle();
+				const response = findResponse(transport.sent, 4);
+				assert.ok(response && hasKey(response, { result: true }));
+				return ((response.result as SubscribeResult).snapshot?.state as RootState).agents[0]._meta;
+			};
+			assert.deepStrictEqual({ listed: await agentMeta('listed'), unlisted: await agentMeta('unlisted') }, {
+				listed: { [AGENT_UTILITY_MODEL_META_KEY]: { id: 'small' } },
+				unlisted: undefined,
 			});
 		});
 
@@ -8155,7 +8321,7 @@ suite('ProtocolServerHandler', () => {
 			for (const initiallyLoaded of [false, true]) {
 				test(`${passive ? 'passive' : 'active'} relay receives an ${initiallyLoaded ? 'already loaded' : 'initially empty'} catalogue through authentication and unauthenticated reconnect without resubscribing`, async () => {
 					let catalogue = { copilot: { projects: initiallyLoaded ? ['initial-project'] : [] } };
-					const changes = disposables.add(new Emitter<ActionEnvelope>());
+					const changes = disposables.add(new Emitter<ProtocolActionEnvelope>());
 					const publish = (project: string) => {
 						catalogue = { copilot: { projects: [project] } };
 						changes.fire(stateManager.createServerActionEnvelope(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: catalogue }));
@@ -8237,7 +8403,7 @@ suite('ProtocolServerHandler', () => {
 
 		test('host settings preserve the catalogue through edits, replacement and reconnect', async () => {
 			let catalogue = { copilot: { projects: ['initial-project'] } };
-			const changes = disposables.add(new Emitter<ActionEnvelope>());
+			const changes = disposables.add(new Emitter<ProtocolActionEnvelope>());
 			const extension: IProtocolServerExtension = {
 				rootMeta: {},
 				get rootConfig() { return { schema: { type: 'object' as const, properties: {} }, values: catalogue }; },
@@ -8401,7 +8567,7 @@ suite('ProtocolServerHandler', () => {
 		});
 
 		test('keeps projected contribution actions listener-owned in live broadcasts and reconnect replay', async () => {
-			const changes = disposables.add(new Emitter<ActionEnvelope>());
+			const changes = disposables.add(new Emitter<ProtocolActionEnvelope>());
 			const extension: IProtocolServerExtension = {
 				rootMeta: {}, rootConfig: { schema: { type: 'object', properties: {} }, values: {} },
 				onDidEmitAction: changes.event, initialize: async () => { }, requests: new Map(),
@@ -8456,7 +8622,7 @@ suite('ProtocolServerHandler', () => {
 		const calls: string[] = [];
 		const project = { id: 'opaque-project-id', name: 'repo', path: '/home/testuser/owner/repo', origin: 'cloned', git: true, status: 'cloning' };
 		const action: IRootConfigChangedAction = { type: ActionType.RootConfigChanged, config: { copilot: { projects: [project] } } };
-		const projectChanges = disposables.add(new Emitter<ActionEnvelope>());
+		const projectChanges = disposables.add(new Emitter<ProtocolActionEnvelope>());
 		const projects = new class extends mock<MissionControlProjects>() {
 			override readonly onDidChange = projectChanges.event;
 			override get config() { return { schema: { type: 'object' as const, properties: {} }, values: action.config }; }

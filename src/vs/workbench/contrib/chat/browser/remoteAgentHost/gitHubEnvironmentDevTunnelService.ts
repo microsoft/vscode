@@ -32,6 +32,10 @@ function setEquals<T>(a: ReadonlySet<T>, b: ReadonlySet<T>): boolean {
 	return a.size === b.size && [...a].every(value => b.has(value));
 }
 
+function unavailableError(): Error {
+	return new Error(localize('gitHubEnvironmentDevTunnel.unavailable', "This window isn't connected to the GitHub environment, or the agent host on the environment's computer doesn't support Dev Tunnels."));
+}
+
 export class GitHubEnvironmentDevTunnelService extends Disposable implements IGitHubEnvironmentDevTunnelService {
 	declare readonly _serviceBrand: undefined;
 
@@ -128,7 +132,7 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 	async share(address: string): Promise<IAgentHostDevTunnel> {
 		const connection = this._getConnection(address);
 		if (!connection?.devTunnel.get()) {
-			throw new Error(localize('gitHubEnvironmentDevTunnel.unavailable', "This window isn't connected to the GitHub environment, or the agent host on the environment's computer doesn't support Dev Tunnels."));
+			throw unavailableError();
 		}
 		const tunnel = await connection.shareDevTunnel();
 		const environmentId = cloudSandboxEnvironmentId(address);
@@ -137,6 +141,14 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 			this._setPair(environmentId, tunnel.tunnelId);
 		}
 		return tunnel;
+	}
+
+	async requestSignIn(address: string): Promise<void> {
+		const connection = this._getConnection(address);
+		if (!connection?.devTunnel.get() || !connection.requestDevTunnelSignIn) {
+			throw unavailableError();
+		}
+		await connection.requestDevTunnelSignIn();
 	}
 
 	registerKeepTunnelHandler(handler: (address: string, tunnelId: string) => void): IDisposable {

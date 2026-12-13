@@ -34,6 +34,8 @@ import { AgentMergeSessionOverrides, AgentMergeSessionState, readAgentMergeFolde
 import { readAgentSdkSetupInfos } from '../../../../../../platform/agentHost/common/agentSdkSetup.js';
 import { AgentHostPrewarmSessionsSettingId, type IAgentCanvasInfo, IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { readSessionArtifacts } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
+import { AgentHostSessionSearch, supportsAgentHostSessionSearch } from '../../../../../../platform/agentHost/common/agentHostSessionSearch.js';
+import { focusSessionSearchExcerpt } from '../../../common/sessionSearch.js';
 import { fromAgentHostUri, identityAgentHostResourceUriMapper, type AgentHostUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import type { IAgentHostManagedWorktree } from '../../../../../../platform/agentHost/common/agentHostWorktreeCleanup.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -45,13 +47,16 @@ import { supportsAgentHostSessionImport } from '../../../../../../platform/agent
 import { supportsAgentHostSessionMove } from '../../../../../../platform/agentHost/common/meta/agentHostSessionMoveMeta.js';
 import { supportsAgentHostWorktreeDiskUsage } from '../../../../../../platform/agentHost/common/meta/agentHostWorktreeDiskUsageMeta.js';
 import { supportsAgentHostManagedWorktrees, supportsAgentHostWorktreeCleanup, supportsForceWorktreeCleanup, supportsPrepareSessionWorktreeCleanup } from '../../../../../../platform/agentHost/common/meta/agentHostWorktreeCleanupMeta.js';
-import { getCustomizationDisabledReason, isCustomizationEnabled, withCustomizationEnablement } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
+import { getCustomizationDisabledReason, isCustomizationEnabled } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { readCodexAccountInfo } from '../../../../../../platform/agentHost/common/codexAccount.js';
 import { branchChangesetLabel, buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangeset, ChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../../../platform/github/common/githubUrls.js';
-import { getEffectiveAgents } from '../../../../../../platform/agentHost/common/customAgents.js';
+import { agentHostAgentPickerStorageKey, getEffectiveAgents, resolveAgentHostAgent } from '../../../../../../platform/agentHost/common/customAgents.js';
+import { getAgentHostAgentPickerState } from './agentHostAgentSelection.js';
 import { KNOWN_MODE_VALUES, omitAutomationSessionTemplateConfigValues, SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
+import { parseUpstreamBranchName } from '../../../../../../platform/agentHost/common/agentHostGitService.js';
+import { isGitObjectId } from '../../../../../../platform/git/common/gitObjectId.js';
 import { filterSessionConfigValues, getChatConfigChain, getChatConfigWriteTarget, getEffectiveSessionApprovalValue, hasChatConfigProperties, isChatConfigProperty, mergeChatConfigChain, getSessionApprovalProperty, getSessionWorkspaceProperties, isSessionConfigWritable, readSessionApprovalLevel, readSessionIsolation, validateChatConfigWrite, validateSessionConfigWrite, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId, getChatSensitiveEditLocations, mergeChatSensitiveEditLocations, readChatSensitiveEditLocations, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
 import { applyLegacyAutomationSessionConfig } from '../../../../../../platform/agentHost/common/automationConfig.js';
@@ -71,7 +76,7 @@ import { readSessionSandboxPolicy, type ISessionSandboxPolicy } from '../../../.
 import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ResolveSessionConfigResult, type SessionConfigPropertySchema, type SessionConfigSchema, type SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, type ProtectedResourceMetadata, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, type ProtectedResourceMetadata, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, SearchLifecycleStatus, SearchResultKind, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { SessionOriginKind, type SessionOrigin } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, isChatAction, isSessionAction, NotificationType, type SessionSummaryChanges } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -103,25 +108,27 @@ import { assertAutomationSessionTemplate, IAutomationSessionTemplate } from '../
 import { fromAgentHostFileUri, getAgentHostCustomizationUri } from '../../../../chat/common/agentHostSessionCustomizations.js';
 import { AutomationModelConfiguration } from '../../../browser/automationModelConfiguration.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, getChatPermissionLevelFromDefaultConfiguration, isChatPermissionLevel, type IChatDefaultConfiguration } from '../../../../chat/common/constants.js';
+import { AgentHostSandboxConfigKey } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { getAgentHostApprovalDefault, getChatDefaultConfiguration, isAutoApprovePolicyRestricted, normalizeAgentHostApprovalConfig, normalizeSessionConfigValue } from '../../../../chat/common/agentHostConfigPolicy.js';
+import { AgentHostSandboxSource } from '../../../../../services/agentHost/common/agentHostSandboxSource.js';
 import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
 import { getRegisteredLanguageModels, getVisibleLanguageModelsForTarget, resolveConfiguredModel, resolveModelIdentifier, resolveModelIdentifierFromLanguageModels } from '../../../../chat/common/modelSelection.js';
 import { canInitializeCodexWithoutGitHub } from '../../../../../services/agentHost/browser/codexAccountService.js';
-import { buildMutableConfigSchema, IAgentHostMcpServer, IAgentHostSessionsProvider, IAgentMergeClientState, resolvedConfigsEqual } from '../../../common/agentHostSessionsProvider.js';
+import { buildMutableConfigSchema, IAgentHostMcpServer, IAgentHostSessionsProvider, IAgentMergeClientState, resolvedConfigsEqual, setSessionMcpServerEnabled } from '../../../common/agentHostSessionsProvider.js';
 import { agentHostSessionWorkspaceKey, buildAgentHostChatWorkspaceWithScratchFolders, type IFolderGitHubInfoResolver, withoutScratchFolders } from '../../../common/agentHostSessionWorkspace.js';
 import { USE_WORKTREE_SETTING, isSessionConfigComplete } from '../../../common/sessionConfig.js';
 import { linkKey } from '../../../common/sessionLinks.js';
 import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus, SessionTypeAuthRequirement, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
 import { dedupeLinks, partitionSessionArtifacts, type IRecordedGitHubReference } from './agentHostSessionArtifacts.js';
 import { AgentHostArtifactIntegrations, mapArtifactModelChats } from './agentHostArtifactIntegrations.js';
-import { AgentHostOperationSignIn } from './agentHostOperationSignIn.js';
+import { AgentHostOperationSignIn } from '../../../../chat/browser/agentSessions/agentHost/agentHostOperationSignIn.js';
 import { GitHubPullRequestArtifactWorkspaceConfiguration } from './githubPullRequestArtifactWorkspaceConfiguration.js';
 import { gitHubPullRequestMarkReadyIgnoredChecksSetting } from '../../../../../../platform/agentHost/common/githubPullRequestArtifact.js';
 import { IArtifactModel } from '../../../../../../platform/artifactIntegrations/common/artifactIntegration.js';
 import { IFocusedSessionHostService, ISessionHostService, SessionHostKind } from '../../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsRecentWorkspacesService } from '../../../browser/sessionsRecentWorkspacesService.js';
 import { SessionsListingScopeFilter } from '../../../browser/sessionScope.js';
-import { IAutomationSessionConfiguration, IChatMovedEvent, ISessionChatMoveDestination, SessionMoveRefusedError, IDeleteChatOptions, type INestedChatFolderInfo, type INestedChatWorkspace, type INestedChatWorkspaceSupport, NestedChatWorkspaceError, type IForkChatOptions, ISendRequestOptions, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionsListingScope, ISessionConfigurationSnapshot, ISessionDraftConfiguration, ISessionModelPickerOptions, ISessionModelsSnapshot, ISessionPermissionOption, type ISessionReplacedEvent, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, ICreateNewChatOptions, IHarnessPresentation, type SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
+import { IAutomationSessionConfiguration, IChatMovedEvent, ISessionChatMoveDestination, SessionMoveRefusedError, IDeleteChatOptions, type IFolderBranchInfo, type INestedChatFolderInfo, type INestedChatWorkspace, type INestedChatWorkspaceSupport, NestedChatWorkspaceError, type IForkChatOptions, ISendRequestOptions, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionsListingScope, ISessionConfigurationSnapshot, ISessionDraftConfiguration, ISessionModelPickerOptions, ISessionModelsSnapshot, ISessionPermissionOption, type ISessionReplacedEvent, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, type ISessionSearchResult, type ISessionsProviderSearch, ISessionWorktreeConfiguration, ICreateNewChatOptions, IHarnessPresentation, type SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
 import type { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { LEGACY_MIGRATION_OPEN_TIMEOUT_MS, LEGACY_MIGRATION_RESTORE_TIMEOUT_MS, reportLegacyMigrationOpen } from '../../../../chat/browser/agentSessions/agentHost/agentHostLegacyMigration.js';
 import { AgentHostChatMoveTracker } from '../../../../chat/browser/agentSessions/agentHost/agentHostChatMoveTracker.js';
@@ -578,6 +585,7 @@ function isGloballyRememberedSessionConfigKey(property: string): boolean {
 		&& property !== 'effectiveAutoTier'
 		&& property !== agentModelConfigurationReportKey
 		&& property !== SessionConfigKey.SandboxEnabled
+		&& property !== SessionConfigKey.SandboxSource
 		&& !UNSAFE_SESSION_CONFIG_KEYS.has(property);
 }
 
@@ -1218,7 +1226,7 @@ class AdditionalChat extends Disposable {
 		return this._movable;
 	}
 
-	constructor(resource: URI, summary: AgentHostChatSummary, createdAtFallback: Date, createChangesets: (workspace: IObservable<ISessionWorkspace | undefined>) => IObservable<readonly ISessionChangeset[] | undefined>, backgroundShells: IObservable<readonly IChatBackgroundShell[]>, private readonly _acquireDetails: () => IDisposable, sessionWorkspace: IObservable<ISessionWorkspace | undefined>, mapWorkingDirectoryUri: AgentHostUriMapper, isNew: boolean = false, parentChat?: URI, sessionIsArchived: IObservable<boolean> = constObservable(false), canArchive: IObservable<boolean> = constObservable(false), output?: IChatOutputObs, sessionIsReadOnly: IObservable<boolean> = constObservable(false), connectionStatus?: IObservable<RemoteAgentHostConnectionStatus>, allowOfflineDrafts: IObservable<boolean> = constObservable(false), sessionAgentProvider?: string) {
+	constructor(resource: URI, summary: AgentHostChatSummary, createdAtFallback: Date, createChangesets: (workspace: IObservable<ISessionWorkspace | undefined>) => IObservable<readonly ISessionChangeset[] | undefined>, backgroundShells: IObservable<readonly IChatBackgroundShell[]>, private readonly _acquireDetails: () => IDisposable, sessionWorkspace: IObservable<ISessionWorkspace | undefined>, workingDirectoryUris: IAgentHostResourceUriMapper, isNew: boolean = false, parentChat?: URI, sessionIsArchived: IObservable<boolean> = constObservable(false), canArchive: IObservable<boolean> = constObservable(false), output?: IChatOutputObs, sessionIsReadOnly: IObservable<boolean> = constObservable(false), connectionStatus?: IObservable<RemoteAgentHostConnectionStatus>, allowOfflineDrafts: IObservable<boolean> = constObservable(false), sessionAgentProvider?: string) {
 		super();
 		this.backendUri = URI.parse(summary.resource);
 		this._origin = summary.origin;
@@ -1246,7 +1254,7 @@ class AdditionalChat extends Disposable {
 			const gitState = output?.getScopeGitState(reader, workingDirectories);
 			return buildAgentHostChatWorkspaceWithScratchFolders(
 				sessionWorkspace.read(reader),
-				workingDirectories?.map(directory => mapWorkingDirectoryUri(URI.parse(directory))),
+				workingDirectories?.map(directory => workingDirectoryUris.fromAgentHost(URI.parse(directory))),
 				output?.scratchFolders.read(reader),
 				folders => output?.buildOwnWorkspace(folders, gitState),
 				output?.getFolderGitHubInfo(reader),
@@ -1263,7 +1271,7 @@ class AdditionalChat extends Disposable {
 			: derived<IChatCapabilities>(reader => ({ ...DEFAULT_CHAT_CAPABILITIES, canArchive: canArchive.read(reader) }));
 		const ownWorkingDirectories = derived(this, reader => {
 			const workingDirectories = this._workingDirectories.read(reader);
-			return workingDirectories && withoutScratchFolders(workingDirectories.map(directory => mapWorkingDirectoryUri(URI.parse(directory))), output?.scratchFolders.read(reader));
+			return workingDirectories && withoutScratchFolders(workingDirectories.map(directory => workingDirectoryUris.fromAgentHost(URI.parse(directory))), output?.scratchFolders.read(reader));
 		});
 		this.chat = {
 			resource,
@@ -1796,7 +1804,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		const scratchFolders = derivedOpts<readonly string[]>({ owner: this, equalsFn: arrayEquals }, reader => readSessionScratchFolders(this._metaObs.read(reader)));
 		this._scratchFolders = derived(this, reader => {
 			const folders = scratchFolders.read(reader);
-			return folders.length > 0 ? new ResourceSet(folders.map(folder => this._mapWorkingDirectory(URI.parse(folder)))) : undefined;
+			return folders.length > 0 ? new ResourceSet(this._workingDirectoriesFromAgentHost(folders)) : undefined;
 		});
 		this.isExternal = _options.externalSessionState?.(this.resource, this._store)
 			?? derived(this, reader => readSessionExternal(this._metaObs.read(reader)));
@@ -1929,7 +1937,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			const gitState = this._getChatScopeGitState(reader, workingDirectories);
 			return buildAgentHostChatWorkspaceWithScratchFolders(
 				this.workspace.read(reader),
-				workingDirectories?.map(directory => this._mapWorkingDirectory(URI.parse(directory))),
+				workingDirectories && this._workingDirectoriesFromAgentHost(workingDirectories),
 				this._scratchFolders.read(reader),
 				folders => this._buildOwnWorkspace(folders, gitState),
 				this._getFolderGitHubInfoResolver(reader),
@@ -1968,7 +1976,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			workspace: defaultChatWorkspace,
 			ownWorkingDirectories: derived(this, reader => {
 				const workingDirectories = this._defaultChatWorkingDirectories.read(reader);
-				return workingDirectories && withoutScratchFolders(workingDirectories.map(directory => this._mapWorkingDirectory(URI.parse(directory))), this._scratchFolders.read(reader));
+				return workingDirectories && withoutScratchFolders(this._workingDirectoriesFromAgentHost(workingDirectories), this._scratchFolders.read(reader));
 			}),
 			title: this._options.useSessionTitleForDefaultChat ? this.title : derived(this, reader => this._defaultChatTitleOverride.read(reader) ?? this.title.read(reader)),
 			updatedAt: this._withChatDetails(this._defaultChatUpdatedAt),
@@ -2472,7 +2480,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			this._createChatBackgroundShellsObservable(constObservable(backendUri)),
 			() => this._acquireChatDetails(this.sessionId),
 			this.workspace,
-			uri => this._mapWorkingDirectory(uri),
+			this._workingDirectoryUris,
 			this._newChatIds.has(chatId),
 			this._resolveParentChatResource(summary.origin),
 			this.isArchived,
@@ -2593,7 +2601,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		}
 		// A chat without folders of its own works in its session's: only the scratch primary of a quick chat.
 		const foldersOf = (directories: readonly string[] | undefined): readonly URI[] => directories
-			? directories.map(directory => this._mapWorkingDirectory(URI.parse(directory)))
+			? this._workingDirectoriesFromAgentHost(directories)
 			: this.isQuickChat.get() ? this.workingDirectories.slice(0, 1) : this.workingDirectories;
 		const movedScratch = foldersOf(moved.ownWorkingDirectories).filter(folder => scratch.has(folder));
 		if (movedScratch.length === 0) {
@@ -2617,7 +2625,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		}
 		const scratch = this._scratchFolders.read(reader);
 		const directories = this._defaultChatWorkingDirectories.read(reader);
-		const folders = directories ? directories.map(directory => this._mapWorkingDirectory(URI.parse(directory))) : this.workingDirectories;
+		const folders = directories ? this._workingDirectoriesFromAgentHost(directories) : this.workingDirectories;
 		return folders.find(folder => !scratch?.has(folder));
 	}
 
@@ -3226,8 +3234,8 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		return this._options.workingDirectoryUris ?? identityAgentHostResourceUriMapper;
 	}
 
-	private _mapWorkingDirectory(uri: URI): URI {
-		return this._workingDirectoryUris.fromAgentHost(uri);
+	private _workingDirectoriesFromAgentHost(directories: readonly string[]): URI[] {
+		return directories.map(directory => this._workingDirectoryUris.fromAgentHost(URI.parse(directory)));
 	}
 
 	/** A workspace of a chat's own folders, for a chat with folders of its own in a session without a workspace. */
@@ -3606,6 +3614,7 @@ interface INewSessionConstructionContext {
 	readonly providerId: string;
 	readonly icon: ThemeIcon;
 	readonly resourceScheme: string;
+	readonly rememberedAgentUri?: string;
 	/** Whether the draft's chat can add and remove folders to work in (`ISessionCapabilities.supportsChatFolders`). */
 	readonly supportsChatFolders: IObservable<boolean>;
 	/**
@@ -3626,6 +3635,7 @@ interface INewSessionConstructionContext {
 	 * present from the very first `resolveConfig`/`createSession`.
 	 */
 	readonly initialConfigValues?: Record<string, unknown>;
+	readonly resolveSandboxSource?: (connection: IAgentConnection) => Promise<string | undefined> | string | undefined;
 	readonly resolveInitialPermissionConfig?: (config: ResolveSessionConfigResult) => Record<string, unknown>;
 	readonly initialModeId?: string;
 	/**
@@ -3824,6 +3834,7 @@ class NewSession extends Disposable {
 	private readonly _activeClientScope: IAgentCustomizationScope;
 	private readonly _initialMetadata: Record<string, unknown> | undefined;
 	private readonly _initialSessionTemplate: IAutomationSessionTemplate | undefined;
+	private readonly _resolveSandboxSource: INewSessionConstructionContext['resolveSandboxSource'];
 	private readonly _resolveInitialPermissionConfig: INewSessionConstructionContext['resolveInitialPermissionConfig'];
 	private readonly _initialModeId: string | undefined;
 	private readonly _initialWorktreeConfiguration: ISessionWorktreeConfiguration | undefined;
@@ -3874,6 +3885,7 @@ class NewSession extends Disposable {
 		this._register(this._activeClientScope);
 		this._initialMetadata = ctx.initialMetadata;
 		this._initialSessionTemplate = initialSessionTemplate;
+		this._resolveSandboxSource = ctx.resolveSandboxSource;
 		this._resolveInitialPermissionConfig = ctx.resolveInitialPermissionConfig;
 		this._initialModeId = ctx.initialModeId;
 		this._initialWorktreeConfiguration = ctx.initialWorktreeConfiguration;
@@ -3893,6 +3905,7 @@ class NewSession extends Disposable {
 		const checkpoints = observableValue(this, undefined);
 		this._selectedModelId = initialModelId;
 		this._selectedAgent = ctx.initialSessionTemplate?.agent ? { uri: ctx.initialSessionTemplate.agent.uri, name: '' } : undefined;
+		this.pendingAgentRestore.set(ctx.rememberedAgentUri, undefined);
 		this._modelId = observableValue<string | undefined>(this, this._selectedModelId);
 		this._modelSource = observableValue<ChatModelSource | undefined>(this, this._selectedModelId ? ChatModelSource.Chosen : undefined);
 		const mode = observableValue<{ readonly id: string; readonly kind: string } | undefined>(this, this._selectedAgent ? { id: this._selectedAgent.uri, kind: AGENT_MODE_KIND } : undefined);
@@ -4032,13 +4045,15 @@ class NewSession extends Disposable {
 	}
 	/** Untitled skeleton title used until the first request commits the session. */
 	get untitledTitle(): string { return this._kind.untitledTitle; }
-	setSelectedAgent(agent: ISessionAgentRef | undefined, source: ISessionAgentRef | undefined = agent): void {
+	readonly pendingAgentRestore = observableValue<string | undefined>(this, undefined);
+
+	setSelectedAgent(agent: ISessionAgentRef | undefined, source: ISessionAgentRef | undefined = agent, tx?: ITransaction): void {
 		if (source?.uri !== this._selectedAgentSource?.uri) {
 			this.agentModelPreferenceApplied = false;
 		}
 		this._selectedAgent = agent;
 		this._selectedAgentSource = source;
-		this._mode.set(agent ? { id: agent.uri, kind: AGENT_MODE_KIND } : undefined, undefined);
+		this._mode.set(agent ? { id: agent.uri, kind: AGENT_MODE_KIND } : undefined, tx);
 	}
 
 	getSelectedAgent(): ISessionAgentRef | undefined { return this._selectedAgent; }
@@ -4361,7 +4376,21 @@ class NewSession extends Disposable {
 			if (!this._hasResolvedConfig || !this._config) {
 				const permissions = !this._hasResolvedConfig ? this._resolveInitialPermissionConfig?.(discovered) : undefined;
 				const worktree = !this._hasResolvedConfig ? this._getInitialWorktreeConfig(discovered) : undefined;
-				const initial = { ...filterSessionConfigValues(discovered.schema, normalizeAgentHostApprovalConfig(this._configurationService, discovered, values ?? {})), ...worktree, ...permissions };
+				const initial: Record<string, unknown> = { ...filterSessionConfigValues(discovered.schema, normalizeAgentHostApprovalConfig(this._configurationService, discovered, values ?? {})), ...worktree, ...permissions };
+				if (discovered.schema.properties[SessionConfigKey.SandboxSource] && this._resolveSandboxSource && this._initialSessionTemplate?.config?.[SessionConfigKey.SandboxSource] === undefined) {
+					try {
+						const pendingSource = this._resolveSandboxSource(connection);
+						const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+						if (seq !== this._configRequestSeq) {
+							return false;
+						}
+						if (sandboxSource) {
+							initial[SessionConfigKey.SandboxSource] = sandboxSource;
+						}
+					} catch (error) {
+						this._logService.error(`[${this._providerId}] Failed to resolve sandbox source`, error);
+					}
+				}
 				if (Object.entries(initial).some(([key, value]) => !equals(value, discovered.values[key]))) {
 					const resolveWith = (config: Record<string, unknown>) => connection.resolveSessionConfig({
 						provider: this.agentProvider,
@@ -4539,6 +4568,21 @@ class NewSession extends Disposable {
 				if (this.cancellationToken.isCancellationRequested || this._eagerCreateSuspended || !isAllowed()) {
 					return;
 				}
+				let eagerConfig = this._getEagerCreateConfigValues();
+				if (this._resolveSandboxSource && this._initialSessionTemplate?.config?.[SessionConfigKey.SandboxSource] === undefined) {
+					try {
+						const pendingSource = this._resolveSandboxSource(connection);
+						const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+						if (this.cancellationToken.isCancellationRequested || this._eagerCreateSuspended || !isAllowed()) {
+							return;
+						}
+						if (sandboxSource) {
+							eagerConfig = { ...eagerConfig, [SessionConfigKey.SandboxSource]: sandboxSource };
+						}
+					} catch (error) {
+						this._logService.error(`[${this._providerId}] Failed to resolve sandbox source for eager create`, error);
+					}
+				}
 				this._backendUri = backendUri;
 				this._connection = connection;
 				const activeClient = this._activeClientScope.activeClient(connection.clientId, connection.resourceUris).get();
@@ -4548,7 +4592,7 @@ class NewSession extends Disposable {
 					session: backendUri,
 					...(this._selectedModelId ? { model: this.getSelectedModel() } : {}),
 					workingDirectories: this.workingDirectories.length ? [...this.workingDirectories] : undefined,
-					config: this._getEagerCreateConfigValues(),
+					config: eagerConfig,
 					_meta: this._initialMetadata,
 					// MCP-style opt-in: offer to receive `progress` for any
 					// long-running bring-up (chiefly the lazy first-use SDK
@@ -4659,6 +4703,7 @@ class NewSession extends Disposable {
 	/** Release passive state while preserving the local unsent draft. */
 	suspend(): void {
 		this._eagerCreateSuspended = true;
+		this.pendingAgentRestore.set(undefined, undefined);
 		this._stateListener.clear();
 		this._chatStateListener.clear();
 		this._activeClientPublisher.clear();
@@ -4671,6 +4716,25 @@ class NewSession extends Disposable {
 	async waitForEagerCreate(): Promise<void> {
 		if (this._eagerCreateTask) {
 			await raceCancellationError(this._eagerCreateTask, this.cancellationToken);
+		}
+	}
+
+	async waitForAgentRestore(): Promise<void> {
+		if (!this.pendingAgentRestore.get()) {
+			return;
+		}
+		const subscription = this._subscription?.object;
+		if (!subscription) {
+			throw new Error(localize('agentHost.cannotRestoreAgent', "The last selected agent could not be restored. Choose an agent before sending."));
+		}
+		const subscriptionError = observableFromEvent(subscription.onDidError ?? Event.None, () => {
+			const value = subscription.value;
+			return value instanceof Error ? value : undefined;
+		});
+		const result = await waitForState(derived(reader => subscriptionError.read(reader) ?? !this.pendingAgentRestore.read(reader)),
+			result => result !== false, undefined, this.cancellationToken);
+		if (result instanceof Error) {
+			throw result;
 		}
 	}
 
@@ -5091,6 +5155,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 * frames received in {@link _attachConnectionListeners}.
 	 */
 	private readonly _downloadProgress: AgentHostDownloadProgress;
+	protected readonly _sandboxSource: AgentHostSandboxSource;
 
 	/**
 	 * Temporary sessions that have been sent (first turn dispatched) but not yet
@@ -5408,6 +5473,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			}
 		}));
 		this._downloadProgress = this._register(this._instantiationService.createInstance(AgentHostDownloadProgress));
+		this._sandboxSource = this._instantiationService.createInstance(AgentHostSandboxSource);
 		this._register(toDisposable(() => {
 			for (const cached of this._sessionCache.values()) {
 				cached.dispose();
@@ -6120,6 +6186,39 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return cached;
 	}
 
+	createSessionSearch(): ISessionsProviderSearch | undefined {
+		const connection = this.connection;
+		if (!supportsAgentHostSessionSearch(connection)) {
+			return undefined;
+		}
+		const search = new AgentHostSessionSearch(connection);
+		const results = derived(reader => {
+			// Results can arrive before the sessions they name are listed.
+			this._backendSessionsChanged.read(reader);
+			const matches: ISessionSearchResult[] = [];
+			for (const result of search.state.read(reader)?.results ?? []) {
+				if (result.kind !== SearchResultKind.Session) {
+					continue;
+				}
+				const resource = this._mapBackendSessionResource(URI.parse(result.resource));
+				const session = resource && this.getSession(resource);
+				if (session) {
+					const highlights = result.match.highlights.map(highlight => ({ start: highlight.rangeStart, end: highlight.rangeEnd }));
+					// The host matched its own title; highlight the row's title only when it shows that same text.
+					const matchInTitle = result.match.text === result.title && result.title === session.title.read(reader);
+					const excerpt = matchInTitle ? { text: result.match.text, highlights } : focusSessionSearchExcerpt(result.match.text, highlights);
+					matches.push({ session, score: result.score ?? 0, match: excerpt.text, highlights: excerpt.highlights, matchInTitle });
+				}
+			}
+			return matches;
+		});
+		const complete = derived(reader => {
+			const status = search.state.read(reader)?.lifecycle.status;
+			return status === SearchLifecycleStatus.Completed || status === SearchLifecycleStatus.Failed;
+		});
+		return { results, complete, setQuery: text => search.setQuery(text), dispose: () => search.dispose() };
+	}
+
 	protected getResourceLabelHomes(): { readonly uri: URI; readonly label: string }[] {
 		const homes: { readonly uri: URI; readonly label: string }[] = [];
 		for (const session of this.getKnownSessions()) {
@@ -6464,12 +6563,16 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (initialPermissionId && !permissionConfig && getAgentHostSessionPermissionOptions(sessionType.id, false, true).length > 0) {
 			throw new Error(`Agent '${sessionType.id}' does not support permission '${initialPermissionId}'.`);
 		}
+		const supportsBySource = !!this.getRootConfig()?.schema.properties[AgentHostSandboxConfigKey.SandboxBySource];
+		const knownSandboxSource = supportsBySource && sessionType.id === CopilotCLISessionType.id ? this._sandboxSource.getSourceId(connection?.clientConnectionKind) : undefined;
 		const initialConfigValues = {
+			...(knownSandboxSource ? { [SessionConfigKey.SandboxSource]: knownSandboxSource } : {}),
 			...baseInitialConfigValues,
 			...permissionConfig,
 			...(initialModeId ? { [SessionConfigKey.Mode]: initialModeId } : {}),
 			...(initialPullRequestUrl ? { [SessionConfigKey.PullRequestUrl]: initialPullRequestUrl } : {}),
 		};
+		const sourceWorkspace = workspace?.folders[0]?.root;
 		const activeClientScope = this._activeClientService.acquireScope(resourceScheme, workspace?.folders.map(folder => folder.root).filter(uri => !findDevContainerSample(uri)) ?? []);
 		let newSession: NewSession;
 		try {
@@ -6480,12 +6583,16 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				providerId: this.id,
 				icon: sessionType.icon,
 				resourceScheme,
+				rememberedAgentUri: !initialAutomationConfiguration && !(sourceWorkspace && findDevContainerSample(sourceWorkspace))
+					? this._storageService.get(agentHostAgentPickerStorageKey(resourceScheme), StorageScope.PROFILE)
+					: undefined,
 				// A quick chat has no workspace, and the host refuses its folders
 				supportsChatFolders: quickChat ? constObservable(false) : derived(reader => this._supportsChatFolders(sessionType.id, reader)),
 				backendSessionScheme: this._backendSessionScheme(sessionType.id),
 				authenticationPending: this.authenticationPending,
 				logService: this._logService,
 				initialConfigValues,
+				resolveSandboxSource: sessionType.id === CopilotCLISessionType.id ? targetConnection => this._resolveSandboxSource(targetConnection) : undefined,
 				initialModeId,
 				// A draft's isolation and base branch, which its template leaves to the definition
 				initialWorktreeConfiguration: quickChat || !initialAutomationConfiguration?.isolationMode && !initialAutomationConfiguration?.branch ? undefined : {
@@ -6540,9 +6647,11 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			throw err;
 		}
 		this._newSessions.set(newSession.sessionId, newSession);
+		this._restoreRememberedAgent(newSession);
 		this._unpublishedDraftSessions.add(newSession.session.resource);
 		this._onDidChangeDraftSessions.fire();
 		newSession.observeClientCustomAgents(activeClientScope.customAgents, () => {
+			this._restoreRememberedAgent(newSession);
 			this._reconcileNewSessionAgent(newSession);
 			this._onDidChangeCustomAgents.fire();
 			this._onDidChangeCustomizations.fire();
@@ -8266,7 +8375,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			const previous = newSession.getSelectedAgent();
 			const source = sources.length === 1 ? sources[0]
 				: agent && previous && isEqual(URI.parse(agent.uri), URI.parse(previous.uri)) ? newSession.getSelectedAgentSource() : agent;
-			newSession.setSelectedAgent(agent, source);
+			transaction(tx => {
+				newSession.setSelectedAgent(agent, source, tx);
+				newSession.pendingAgentRestore.set(undefined, tx);
+			});
 			this._reconcileNewSessionAgent(newSession);
 			// _sendNewSessionRequest forwards the reconciled selection in modeInstructions.
 			return;
@@ -8311,6 +8423,30 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			}
 		}
 		return [...agentsByUri.values()].sort((a, b) => a.name.localeCompare(b.name) || a.uri.toString().localeCompare(b.uri.toString()));
+	}
+
+	isRestoringAgent(sessionId: string, reader?: IReader): boolean {
+		return !!this._newSessions.get(sessionId)?.pendingAgentRestore.read(reader);
+	}
+
+	private _restoreRememberedAgent(draft: NewSession): void {
+		const uri = draft.pendingAgentRestore.get();
+		if (!uri) {
+			return;
+		}
+		const { agents, toPickerUri } = getAgentHostAgentPickerState(draft.sessionId, this);
+		const agent = resolveAgentHostAgent(agents, undefined, toPickerUri(uri));
+		const state = this._lastSessionStates.get(draft.sessionId);
+		const hasLoadingAgentCatalog = state?.customizations?.some(customization => {
+			if (customization.type === CustomizationType.Plugin) {
+				return isCustomizationEnabled(customization)
+					&& (customization.load?.kind === CustomizationLoadStatus.Loading || (!customization.load && customization.children === undefined));
+			}
+			return customization.type === CustomizationType.Directory && customization.enabled && customization.children === undefined;
+		});
+		if (agent || (state && !hasLoadingAgentCatalog)) {
+			this.setAgent(draft.sessionId, agent && { uri: agent.uri, name: agent.name });
+		}
 	}
 
 	/** The client-space identity the picker and chat modes use for a published, host-authored agent. */
@@ -8403,6 +8539,21 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return sessionState?.customizations ?? [];
 	}
 
+	observeCustomizationSnapshot(sessionId: string): IObservable<boolean | undefined> {
+		const backendSession = this.getBackendSessionResource(sessionId);
+		const subscription = backendSession && this.connection?.getSubscriptionUnmanaged(StateComponents.Session, backendSession);
+		const onDidError = subscription?.onDidError;
+		const failed = onDidError && observableFromEvent(this, onDidError, () => subscription.value instanceof Error);
+		return derived(this, reader => {
+			this._backendSessionsChanged.read(reader);
+			this._connectionChanged.read(reader);
+			if (this._lastSessionStates.has(sessionId)) {
+				return true;
+			}
+			return !this.connection || (failed ? failed.read(reader) : subscription?.value instanceof Error) ? false : undefined;
+		});
+	}
+
 	getWorkingDirectory(sessionId: string, reader?: IReader): string | undefined {
 		this._backendSessionsChanged.read(reader);
 		const sessionState = this._lastSessionStates.get(sessionId);
@@ -8481,8 +8632,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				disabledReason: getCustomizationDisabledReason(server, plugin),
 				status: server.state.kind,
 				state: server.state,
-				setEnabled: (enabled: boolean) => this.setCustomizationEnablement(sessionId, server.id,
-					withCustomizationEnablement(server.enablement, CustomizationEnablementKind.Session, { kind: CustomizationEnablementKind.Session, enabled })),
+				setEnabled: async enabled => {
+					this._assertSessionAvailable(sessionId);
+					await setSessionMcpServerEnabled(this.connection, sessionUri, server, enabled);
+				},
 				start: async () => {
 					this._assertSessionAvailable(sessionId);
 					const connection = this.connection;
@@ -9648,6 +9801,48 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		};
 	}
 
+	async resolveFolderBranches(folder: URI, sessionTypeId: string, token: CancellationToken): Promise<IFolderBranchInfo> {
+		const { schema, values } = await this.resolveSessionConfigForCreation(folder, sessionTypeId, token);
+		const { isolation, baseBranch } = getSessionWorkspaceProperties(schema);
+		const supportsWorktree = !!isolation?.schema.enum?.some(value => readSessionIsolation(isolation, value) === 'worktree');
+		if (!supportsWorktree) {
+			return { isRepository: false, headBranch: undefined, branches: [] };
+		}
+		let branches: readonly string[];
+		if (!baseBranch) {
+			branches = [];
+		} else if (baseBranch.schema.enumDynamic) {
+			const connection = this.connection;
+			if (!connection) {
+				throw new Error(localize('agentHost.sessionConfigUnavailable', "Could not resolve the Agent Host session configuration. Please try again."));
+			}
+			const result = await raceCancellationError(connection.sessionConfigCompletions({
+				provider: sessionTypeId,
+				workingDirectory: folder,
+				config: filterSessionConfigValues(schema, values),
+				property: baseBranch.key,
+				query: undefined,
+			}), token);
+			branches = result.items.map(item => item.value);
+		} else {
+			branches = (baseBranch.schema.enum ?? []).filter((value): value is string => typeof value === 'string');
+		}
+		const rawDefaultBranch = baseBranch ? values[baseBranch.key] ?? baseBranch.schema.default : undefined;
+		let headBranch: string | undefined;
+		let detachedCommit: string | undefined;
+		if (typeof rawDefaultBranch === 'string' && rawDefaultBranch) {
+			if (branches.includes(rawDefaultBranch)) {
+				headBranch = rawDefaultBranch;
+			} else if (isGitObjectId(rawDefaultBranch)) {
+				detachedCommit = rawDefaultBranch;
+			} else if (branches.length > 0) {
+				const upstream = parseUpstreamBranchName(rawDefaultBranch);
+				headBranch = upstream && branches.includes(upstream.branch) ? upstream.branch : rawDefaultBranch;
+			}
+		}
+		return { isRepository: true, headBranch, detachedCommit, branches };
+	}
+
 	async getNestedChatBranches(sessionId: string, chat: URI, folder: URI, query: string, token: CancellationToken): Promise<readonly string[]> {
 		const { connection, provider, schema, values } = await this._resolveNestedChatFolderConfig(sessionId, chat, folder, token);
 		const baseBranch = getSessionWorkspaceProperties(schema).baseBranch;
@@ -10169,12 +10364,18 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		await newSession.waitForConfigurationReady(() => this._refreshNewSessionConfig(newSession, { strict: true }));
 		await newSession.waitForEagerCreate();
+		const hasBackendSession = newSession.hasBackendSession;
+		const pendingAgentUri = newSession.pendingAgentRestore.get();
+		if (hasBackendSession) {
+			await newSession.waitForAgentRestore();
+		}
 		if (this._getNewSession(newSession.sessionId) !== newSession) {
 			throw new Error('Session was disposed before its configuration could be applied.');
 		}
 		if (!this.connection) {
 			throw new Error(this._notConnectedSendErrorMessage());
 		}
+		this._assertSessionAvailable(newSession.sessionId);
 		this._refreshSettingsDerivedNewSessionConfig(newSession);
 		const connection = this.connection;
 
@@ -10196,7 +10397,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		this._reconcileNewSessionAgent(newSession);
 		const selectedModelId = this._resolveSendModelId(chatId, newSession.getSelectedModelId());
 		const selectedModelConfiguration = newSession.modelConfiguration.getModelConfigurationForRequest(selectedModelId);
-		const selectedAgent = newSession.getSelectedAgent();
+		const fallbackAgentUri = !hasBackendSession && pendingAgentUri
+			? getAgentHostAgentPickerState(newSession.sessionId, this).toPickerUri(pendingAgentUri)
+			: undefined;
+		const selectedAgent = newSession.getSelectedAgent() ?? (fallbackAgentUri ? { uri: fallbackAgentUri, name: '' } : undefined);
 		if (selectedAgent) {
 			const source = newSession.getClientAgentSourceUri(URI.parse((newSession.getSelectedAgentSource() ?? selectedAgent).uri));
 			if (this.getCustomizations(newSession.sessionId).some(customization =>
@@ -11102,6 +11306,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		if (!previous || customizationsChanged(previous, state)) {
 			if (newSession) {
+				this._restoreRememberedAgent(newSession);
 				this._reconcileNewSessionAgent(newSession);
 			}
 			this._onDidChangeCustomAgents.fire();
@@ -12112,6 +12317,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (cached?.setMeta(meta)) {
 			this._onDidChangeSessions.fire({ added: [], removed: [], changed: [cached] });
 		}
+	}
+
+	protected _resolveSandboxSource(connection: IAgentConnection | undefined = this.connection): Promise<string | undefined> | string | undefined {
+		return connection ? this._sandboxSource.sync(connection) : undefined;
 	}
 
 	/**

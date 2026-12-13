@@ -46,27 +46,34 @@
 
 .appearance-choice[aria-checked='true']::after,
 .appearance-panel .icon-container.current::after {
-	content: '';
 	position: absolute;
 	bottom: 0;
-	left: calc(50% - 4px);
-	width: 8px;
+	left: calc(50% - 6px);
+	width: 12px;
 	height: 3px;
-	background: var(--vscode-inputOption-activeBorder);
-	border-radius: var(--vscode-cornerRadius-circle, 9999px);
+	content: '';
+	background: var(--vscode-foreground);
+	border-radius: var(--vscode-cornerRadius-circle);
 	pointer-events: none;
 }
 
 .appearance-choice:is(:hover, .hovered),
-.appearance-panel .icon-container.current:is(:hover, .hovered) {
+.appearance-panel .icon-select-box .icon-container:hover {
 	background: var(--vscode-toolbar-hoverBackground);
 }
 
-.appearance-choice:focus-visible {
-	background: var(--vscode-list-inactiveSelectionBackground);
+.appearance-choice[aria-checked='true'],
+.appearance-panel .icon-select-box .icon-container.current {
+	background: var(--vscode-inputOption-activeBackground);
+	box-shadow: inset 0 0 0 var(--vscode-strokeThickness) var(--vscode-inputOption-activeBorder);
 }
 
-/* Detail panels, hosted by the menu like a submenu */
+.appearance-panel .icon-select-box .icon-select-icons-container > .icon-container.focused:not(.current, :hover) {
+	color: inherit;
+	background: transparent;
+}
+
+/* The panel, hosted by the menu like a submenu */
 
 .appearance-panel {
 	box-sizing: border-box;
@@ -88,13 +95,14 @@
 	cursor: default;
 }
 
-/* Eight 32px choices with 2px gaps and 4px edge padding, plus the border. */
-.appearance-panel.appearance-color-panel {
-	width: 280px;
-}
-
-.appearance-panel.appearance-icon-panel {
-	width: 280px;
+/* Frosted flyouts clear the inherited menu background, so the panel paints the menu's glass itself; standalone panels get it from their menu container. */
+@supports (backdrop-filter: blur(12px)) and (background-color: color-mix(in srgb, black 92%, transparent)) {
+	@media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+		.monaco-workbench.modern-ui-frosted-glass:not(.hc-black):not(.hc-light) .monaco-submenu.monaco-menu-content > .appearance-panel {
+			background: var(--modern-ui-glass-menu-background);
+			backdrop-filter: blur(12px);
+		}
+	}
 }
 
 /* Ten presets wide: the presets, Reset to Default and More of each row */
@@ -103,17 +111,149 @@
 	border-radius: var(--vscode-cornerRadius-medium);
 }
 
+/*
+ * Embedded in a host's form, such as the Group editor: part of the host's surface, which it shows through, with no
+ * surface of its own, as wide as the host's fields
+ */
+.appearance-panel.appearance-combined-panel.embedded {
+	width: auto;
+	max-height: none;
+	overflow: visible;
+	padding: 0;
+	color: inherit;
+	background: transparent;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+}
+
+.appearance-panel.appearance-combined-panel.embedded > :not(.appearance-icon-search) {
+	margin-inline: 0;
+}
+
+.appearance-panel.embedded .appearance-presets {
+	display: block;
+	min-width: 0;
+	margin-bottom: 0;
+}
+
+.appearance-panel.embedded .appearance-preset-group {
+	justify-content: space-between;
+}
+
+.appearance-panel.embedded .appearance-row-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--vscode-spacing-size80);
+	margin-bottom: var(--vscode-spacing-size40);
+}
+
+.appearance-panel.embedded .appearance-row-label {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.appearance-panel.embedded .appearance-more {
+	width: auto;
+	height: var(--vscode-spacing-size240);
+	padding-inline: var(--vscode-spacing-size40);
+	gap: var(--vscode-spacing-size40);
+	color: inherit;
+}
+
+.appearance-panel.embedded .appearance-more[aria-expanded='true'] .codicon {
+	transform: rotate(180deg);
+}
+
+.appearance-panel.embedded > .appearance-icon-presets {
+	margin-top: var(--vscode-spacing-size160);
+}
+
+.appearance-editor-fields .appearance-panel.embedded > .appearance-icon-presets {
+	margin-top: var(--vscode-spacing-size120);
+}
+
+.appearance-editor-choices {
+	margin-top: var(--vscode-spacing-size120);
+}
+
+/* The form owns one inset for its sides and bottom, in every host; the compact modal header's height supplies the space above it */
+.appearance-editor-fields {
+	padding-inline: var(--vscode-spacing-size160);
+}
+
+.appearance-editor-label {
+	margin-bottom: var(--vscode-spacing-size40);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.monaco-inputbox.appearance-editor-name-field {
+	display: flex;
+
+	> .ibwrapper {
+		flex: 1;
+		min-width: 0;
+	}
+}
+
+.appearance-editor-icon {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	width: var(--vscode-spacing-size240);
+	min-height: var(--vscode-spacing-size240);
+}
+
+.appearance-editor-footer {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: var(--vscode-spacing-size80);
+	padding: 0 var(--vscode-spacing-size160) var(--vscode-spacing-size160);
+
+	> .monaco-button {
+		width: auto;
+		padding: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+	}
+
+}
+
+.appearance-editor {
+	height: 100%;
+}
+
+.appearance-editor-body {
+	box-sizing: border-box;
+	padding: var(--vscode-spacing-size40) 0 var(--vscode-spacing-size160);
+}
+
+.appearance-panel.appearance-combined-panel.embedded > .appearance-color-section {
+	padding: var(--vscode-spacing-size80) 0 0;
+}
+
+.appearance-panel.embedded .appearance-icons {
+	margin-inline: -15px;
+}
+
+.appearance-panel.embedded.disabled {
+	opacity: 0.5;
+}
+
 .appearance-combined-panel > .appearance-swatches {
 	margin-bottom: var(--vscode-spacing-size20, 2px);
 }
 
-.appearance-panel:focus {
+.monaco-workbench .appearance-panel.appearance-combined-panel:focus,
+.monaco-workbench .appearance-panel .appearance-choice:focus:not(:focus-visible),
+.monaco-workbench .appearance-panel .appearance-hex-header:focus:not(:focus-visible) {
 	outline: none;
 }
 
-/* Outrank the context menu's focus reset, including its vertical action bar. Menu rows keep stock focus paint. */
-.appearance-panel :focus-visible:not(.appearance-menu-row),
-.context-view.monaco-menu-container .monaco-menu-content .appearance-panel :focus-visible:not(.appearance-menu-row) {
+/* Outrank the context menu's focus reset, including its vertical action bar */
+.appearance-panel :focus-visible,
+.context-view.monaco-menu-container .monaco-action-bar.vertical .appearance-panel :focus-visible,
+.context-view.monaco-menu-container .monaco-menu-content .appearance-panel :focus-visible {
 	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px));
 }
@@ -126,7 +266,7 @@
 	outline-offset: 0;
 }
 
-.appearance-panel > :not(.appearance-footer, .appearance-icon-search),
+.appearance-panel > :not(.appearance-icon-search),
 .appearance-panel .appearance-icon-search > :not(.appearance-icons) {
 	margin-inline: var(--vscode-spacing-size40);
 }
@@ -215,8 +355,12 @@
 }
 
 /* Outside the fill, so the outline contrasts with any color */
-.appearance-panel .appearance-hex-header:focus-visible,
-.context-view.monaco-menu-container .monaco-menu-content .appearance-panel .appearance-hex-header:focus-visible {
+.monaco-workbench .appearance-panel .appearance-hex-header:focus-visible,
+.monaco-workbench .appearance-panel .appearance-hex-input:focus,
+.appearance-panel .appearance-picker [role='slider']:focus-visible,
+.context-view.monaco-menu-container .monaco-menu-content .appearance-panel .appearance-hex-header:focus-visible,
+.context-view.monaco-menu-container .monaco-menu-content .appearance-panel .appearance-hex-input:focus {
+	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
 	outline-offset: var(--vscode-strokeThickness, 1px);
 }
 
@@ -233,10 +377,6 @@
 	background: var(--vscode-input-background);
 	border: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
 	border-radius: var(--vscode-cornerRadius-xSmall);
-}
-
-.appearance-panel .appearance-hex-input:focus {
-	outline: none;
 }
 
 .appearance-panel .appearance-color-editor:not(.editing) > .appearance-hex-input,
@@ -294,71 +434,14 @@
 	margin-top: 0;
 }
 
-.appearance-panel .appearance-footer {
-	flex: none;
-	display: flex;
-	flex-direction: column;
-}
-
-/* Spaced like a separator between the menu's own items: full width, with the menu's separator margin */
-.appearance-panel .appearance-separator {
-	margin: 5px 0;
-	border-top: var(--vscode-strokeThickness) solid var(--vscode-menu-separatorBackground);
-}
-
-/*
- * After a separator, the footer rows follow it directly and the panel's bottom padding ends them, as in the menu.
- * Outranks the menu's own vertical action bar padding, whose stylesheet is added after this one.
- */
-.appearance-panel .appearance-footer-menu .monaco-action-bar.vertical.appearance-footer-actions {
-	padding-block: 0;
-}
-
-.appearance-panel .appearance-footer-actions > .actions-container > .action-item > button.action-menu-item[hidden] {
-	display: none;
-}
-
-.appearance-panel .appearance-footer-menu {
-	min-width: 0;
-	border: 0;
-	border-radius: 0;
-}
-
-/* Stock menu rows are anchors; reset the native button look so footer rows inherit the menu's colors and alignment */
-.appearance-panel .appearance-menu-row {
-	padding: 0;
-	border: 0;
-	font: inherit;
-	color: inherit;
-	background: none;
-	text-align: inherit;
-	cursor: inherit;
-}
-
-/* The menu styles its own rows with these tokens when they are focused; the panel handles its rows' events itself */
-.appearance-panel .appearance-menu-row:not([aria-disabled='true']):is(:hover, .hovered),
-.appearance-panel .appearance-menu-row:focus-visible {
-	color: var(--vscode-list-hoverForeground);
-	background-color: var(--vscode-list-hoverBackground);
-}
-
-/* Like the context view's menu, drop the native focus ring; in high contrast the menu's own rule outlines the focused item */
-.appearance-panel .appearance-menu-row:focus {
-	outline: none;
-}
-
-.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel {
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel:not(.embedded) {
 	border-color: var(--vscode-contrastBorder);
 	box-shadow: none;
 }
 
-.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice, .appearance-menu-row, .icon-container):not([aria-disabled='true'], :focus-visible):is(:hover, .hovered) {
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice, .icon-container):not([aria-disabled='true'], :focus-visible):is(:hover, .hovered) {
 	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
-}
-
-/* Menu rows keep the list hover fill under the outline, as ordinary menu rows do */
-.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice, .icon-container):not([aria-disabled='true'], :focus-visible):is(:hover, .hovered) {
 	background: transparent;
 }
 

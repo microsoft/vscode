@@ -29,7 +29,9 @@ interface IPendingRequest {
  * computer as they list it. The messages of other errors include their stacks.
  */
 function devTunnelError(reason: AgentHostDevTunnelErrorReason, message: string): ProtocolError {
-	return new ProtocolError(JSON_RPC_INTERNAL_ERROR, message, { reason } satisfies IAgentHostDevTunnelErrorData);
+	// Without a usable sign-in, the client can ask this computer's user to sign in.
+	const canRequestSignIn = reason === 'signInRequired' || reason === 'signInRejected';
+	return new ProtocolError(JSON_RPC_INTERNAL_ERROR, message, { reason, ...(canRequestSignIn ? { canRequestSignIn } : {}) } satisfies IAgentHostDevTunnelErrorData);
 }
 
 function responseError(response: { readonly error: string; readonly reason?: AgentHostDevTunnelErrorReason }): ProtocolError {
@@ -110,6 +112,20 @@ export class AgentHostDevTunnelSharing extends Disposable implements IProtocolSe
 		});
 	}
 
+	/** Not queued behind sharing: it doesn't change the tunnel, and the window resolves it once it shows the request. */
+	async requestSignIn(checkAuthorization: () => void): Promise<void> {
+		checkAuthorization();
+		const accountId = this._getAccountId();
+		if (!accountId) {
+			throw devTunnelError('notShared', 'The computer running this agent host is no longer shared as a GitHub environment.');
+		}
+		const response = await this._request('signIn', accountId);
+		checkAuthorization();
+		if (hasKey(response, { error: true })) {
+			throw responseError(response);
+		}
+	}
+
 	claim(id: string): boolean {
 		const pending = this._pending.get(id);
 		if (!pending || pending.claimed) {
@@ -133,7 +149,7 @@ export class AgentHostDevTunnelSharing extends Disposable implements IProtocolSe
 		const timers = new DisposableStore();
 		timers.add(disposableTimeout(() => {
 			if (!pending.claimed) {
-				pending.response.complete({ error: 'No VS Code window is open on the shared computer to start the Dev Tunnel.', reason: 'noWindow' });
+				pending.response.complete({ error: 'No VS Code window is open on the shared computer.', reason: 'noWindow' });
 			}
 		}, this._timeouts.claim));
 		timers.add(disposableTimeout(() => pending.response.complete({ error: 'The Dev Tunnel on the shared computer did not connect in time.', reason: 'timedOut' }), this._timeouts.completion));

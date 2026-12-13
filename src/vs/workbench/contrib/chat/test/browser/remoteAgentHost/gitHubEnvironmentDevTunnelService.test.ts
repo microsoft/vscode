@@ -43,6 +43,9 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 				calls.push('stop');
 				devTunnel.set({}, undefined);
 			}
+			override async requestDevTunnelSignIn() {
+				calls.push('request sign-in');
+			}
 		}();
 		let connected = true;
 		let stopFailures = 0;
@@ -113,6 +116,19 @@ suite('GitHubEnvironmentDevTunnelService', () => {
 			unsupported: 'unsupported',
 			disconnected: 'disconnected',
 			unlisted: undefined,
+		});
+	});
+
+	test('asks the computer of a connected GitHub environment to sign in to Dev Tunnels', async () => {
+		const { calls, create, disconnect } = fixture();
+		const service = create();
+		await service.requestSignIn(address);
+		disconnect();
+		const disconnected = await service.requestSignIn(address).then(() => 'requested', (error: Error) => error.message);
+
+		assert.deepStrictEqual({ calls, disconnected }, {
+			calls: ['request sign-in'],
+			disconnected: `This window isn't connected to the GitHub environment, or the agent host on the environment's computer doesn't support Dev Tunnels.`,
 		});
 	});
 

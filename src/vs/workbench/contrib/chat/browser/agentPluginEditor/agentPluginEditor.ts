@@ -39,9 +39,9 @@ import { DEFAULT_MARKDOWN_STYLES, renderMarkdownDocument } from '../../../markdo
 import { IWebview, IWebviewService } from '../../../webview/browser/webview.js';
 import { IAgentPlugin, IAgentPluginService } from '../../common/plugins/agentPluginService.js';
 import { IPluginInstallService } from '../../common/plugins/pluginInstallService.js';
-import { hasSourceChanged, IMarketplacePlugin, IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
+import { hasSourceChanged, IMarketplacePlugin, IPluginMarketplaceService, isPluginSourceSupported } from '../../common/plugins/pluginMarketplaceService.js';
 import { AgentPluginEditorInput } from './agentPluginEditorInput.js';
-import { AgentPluginItemKind, findInstalledPlugin, IAgentPluginItem, IInstalledPluginItem } from './agentPluginItems.js';
+import { AgentPluginItemKind, findInstalledMarketplacePlugin, findInstalledPlugin, IAgentPluginItem, IInstalledPluginItem } from './agentPluginItems.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { EnablementStatusWidget, pluginEnablementLabels } from '../enablementStatusWidget.js';
 import { InstallPluginAction, createUninstallPluginAction, createEnablePluginDropDown, createDisablePluginDropDown, createPolicyManagedEnablementAction, getPluginPolicyEnablement, EnablementDropDownAction, EnablementDropdownActionViewItem, OrganizationRequiredUninstallActionViewItem, UninstallPluginAction } from '../agentPluginActions.js';
@@ -229,17 +229,10 @@ export class AgentPluginEditor extends EditorPane {
 
 			// If this was a marketplace item, check if it got installed
 			if (item.kind === AgentPluginItemKind.Marketplace) {
-				const expectedUri = this.pluginInstallService.getPluginInstallUri({
-					name: item.name,
-					description: item.description,
-					version: item.version ?? '',
-					source: item.source,
-					sourceDescriptor: item.sourceDescriptor,
-					marketplace: item.marketplace,
-					marketplaceReference: item.marketplaceReference,
-					marketplaceType: item.marketplaceType,
-				});
-				const installedPlugin = findInstalledPlugin(allPlugins, expectedUri, item);
+				const installedPlugin = findInstalledMarketplacePlugin(allPlugins, item, plugin => this.pluginInstallService.getPluginInstallUri({
+					...plugin,
+					version: plugin.version ?? '',
+				}));
 				if (installedPlugin) {
 					currentItem = this.installedPluginToItem(installedPlugin);
 				}
@@ -339,7 +332,7 @@ export class AgentPluginEditor extends EditorPane {
 			const livePlugin = cachedMarketplace.find(mp =>
 				`${mp.marketplaceReference.canonicalId}::${mp.name}` === key
 			);
-			if (livePlugin && (hasSourceChanged(storedPlugin.sourceDescriptor, livePlugin.sourceDescriptor) || !isEqual(item.plugin.uri, this.pluginInstallService.getPluginInstallUri(livePlugin)))) {
+			if (livePlugin && isPluginSourceSupported(livePlugin.sourceDescriptor.kind) && (hasSourceChanged(storedPlugin.sourceDescriptor, livePlugin.sourceDescriptor) || !isEqual(item.plugin.uri, this.pluginInstallService.getPluginInstallUri(livePlugin)))) {
 				actions.push(this.instantiationService.createInstance(UpdatePluginEditorAction, livePlugin));
 			}
 		}

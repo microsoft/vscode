@@ -140,8 +140,9 @@ export async function openSessionInVSCode(accessor: ServicesAccessor, session: I
 }
 
 /**
- * The workspace of an editor window that shows exactly these local folders. Opening several folders creates a new untitled
- * workspace each time, which no window shows yet, so the workspace of a window that already shows them is opened instead.
+ * The workspace of an editor window that shows exactly these folders, when there are at least two and all are local
+ * (`file:`) folders; otherwise `undefined`. Opening several folders creates a new untitled workspace each time, which
+ * no window shows yet, so the workspace of a window that already shows them is opened instead.
  */
 async function findOpenWorkspaceWithFolders(folders: readonly URI[], nativeHostService: INativeHostService, sessionWorkspacesService: ISessionWorkspacesService): Promise<URI | undefined> {
 	if (folders.length < 2 || folders.some(folder => folder.scheme !== Schemas.file)) {

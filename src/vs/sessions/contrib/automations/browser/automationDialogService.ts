@@ -22,13 +22,14 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { getAutomationAfterDate } from '../../../../platform/agentHost/common/automationDisableConditions.js';
 import { AutomationDisableConditionKind } from '../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
 import { defaultButtonStyles, defaultProgressBarStyles } from '../../../../platform/theme/browser/defaultStyles.js';
-import { IAutomationSchedule } from '../../../../workbench/contrib/chat/common/automations/automation.js';
+import { IAutomationDescriptor, IAutomationSchedule } from '../../../../workbench/contrib/chat/common/automations/automation.js';
 import { automationScheduleToLocal, automationScheduleToUTC } from '../../../../workbench/contrib/chat/common/automations/schedule.js';
 import { IAutomationDialogResult, IAutomationDialogService, IShowAutomationDialogOptions } from '../../../../workbench/contrib/chat/common/automations/automationDialogService.js';
 import { AutomationRepositoryOwnershipUnavailableError, IAutomationService, ICreateAutomationOptions, IUpdateAutomationOptions } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
@@ -68,6 +69,46 @@ export const automationDialogAllowableCommands = new Set([
 	'quickInput.hide',
 	'workbench.action.closeQuickOpen',
 ]);
+
+/** Where a surface that is already modal shows the form, instead of a second dialog on top of it. */
+export interface IAutomationDialogInlineSlot {
+	readonly container: HTMLElement;
+	/** The surface's context, so its keybindings (for example Escape to close the form) apply inside the form. */
+	readonly contextKeyService: IContextKeyService;
+	/** Cancelled when the surface goes away, which closes the form without saving once a committing save finishes. */
+	readonly token: CancellationToken;
+	/** Called once when the form closes. */
+	done(saved: boolean): void;
+}
+
+/** The form shown in an inline slot, which its surface asks before navigating away from, dismissing or replacing it. */
+export interface IAutomationDialogInlineForm {
+	/** Closes the form without saving unless a save is committing, and returns whether it closed. */
+	tryClose(): boolean;
+	/** The automation a create added, once its save has committed. */
+	readonly created: IAutomationDescriptor | undefined;
+}
+
+/** A surface, such as the Automations modal, that shows the form while it is open. */
+export interface IAutomationDialogInlineHost {
+	/**
+	 * Returns where to show `form`, `undefined` to show a dialog, or `'busy'` when the form the surface shows can't
+	 * close, in which case no form opens.
+	 */
+	acquire(title: string, form: IAutomationDialogInlineForm): IAutomationDialogInlineSlot | 'busy' | undefined;
+}
+
+let inlineHost: IAutomationDialogInlineHost | undefined;
+
+/** Shows the create and edit forms in `host` while it is registered. */
+export function setAutomationDialogInlineHost(host: IAutomationDialogInlineHost): IDisposable {
+	inlineHost = host;
+	return toDisposable(() => {
+		if (inlineHost === host) {
+			inlineHost = undefined;
+		}
+	});
+}
 
 /** Labels and commands that a dialog presentation binds to its Save and Cancel buttons. */
 export interface IAutomationDialogControls {
@@ -160,6 +201,7 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 		@IHoverService private readonly hoverService: IHoverService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@IChatViewFactory private readonly chatViewFactory: IChatViewFactory,
+		@INotificationService private readonly notificationService: INotificationService,
 	) { }
 
 	/** Creates and shows the surface that hosts the form. */
@@ -198,7 +240,6 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 		const timezoneOffset = new Date().getTimezoneOffset();
 		const initialSchedule = initial && automationScheduleToLocal(initial.schedule, timezoneOffset);
 		const isEdit = !!existing;
-		const dialogTelemetry = new AutomationDialogTelemetry(this.telemetryService, isEdit ? 'update' : 'create');
 		const initialTarget = initial?.target;
 		const initialWorkspaceTarget = initialTarget?.kind === 'workspace' ? initialTarget : undefined;
 		const initialSessionConfiguration: IAutomationSessionConfiguration | undefined = initial ? {
@@ -262,7 +303,7 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 		let notificationAction: Button | undefined;
 		let activeNotificationAction: IAutomationDialogMessage['action'];
 		let renderedNotification: { readonly source: AutomationDialogMessageSource; readonly severity: IAutomationDialogMessage['severity']; readonly text: string; readonly actionLabel: string | undefined } | undefined;
-		const messagePriority: readonly AutomationDialogMessageSource[] = ['operationError', 'saveError', 'targetValidation', 'scheduleValidation', 'toolCatalogError', 'immutableSettings', 'repositoryWarning'];
+		const messagePriority: readonly AutomationDialogMessageSource[] = ['operationError', 'saveError', 'targetValidation', 'scheduleValidation', 'toolCatalogError', 'customizationsError', 'immutableSettings', 'repositoryWarning'];
 		const updateNotificationCenter = () => {
 			const candidate = messagePriority
 				.map(source => ({ source, message: dialogMessages.get(source) }))
@@ -317,6 +358,19 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 		const title = isEdit
 			? localize('automation.dialog.editTitle', "Edit automation")
 			: localize('automation.dialog.createTitle', "New automation");
+		let created: IAutomationDescriptor | undefined;
+		const inline = inlineHost?.acquire(title, {
+			tryClose: () => {
+				closeDialog(undefined);
+				return completion.isSettled;
+			},
+			get created() { return created; },
+		});
+		if (inline === 'busy') {
+			disposables.dispose();
+			return undefined;
+		}
+		const dialogTelemetry = new AutomationDialogTelemetry(this.telemetryService, isEdit ? 'update' : 'create');
 
 		const saveButtonLabel = isEdit ? localize('automation.dialog.save', "Save") : localize('automation.dialog.create', "Create");
 		const cancelButtonLabel = localize('automation.dialog.cancel', "Cancel");
@@ -392,6 +446,7 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 			saveCancellation.value?.cancel();
 			void completion.complete(result);
 			surface.dispose();
+			inline?.done(result !== undefined);
 		};
 
 		const save = async () => {
@@ -443,6 +498,10 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 				const result = buildResult(sessionConfigurationCapture);
 				if (result) {
 					if (options.commit) {
+						// An inline form that closed while the save prepared, such as when its surface took a close, must not commit.
+						if (inline && cancellation.token.isCancellationRequested) {
+							return;
+						}
 						commitInProgress = true;
 						setSaving(true, true);
 						if (cancelButton) {
@@ -450,7 +509,10 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 						}
 						surface.setCommitting(true);
 						surface.element.focus();
-						await options.commit(result);
+						const committed = await options.commit(result);
+						if (result.kind === 'create' && committed) {
+							created = committed;
+						}
 						commitInProgress = false;
 					}
 					shouldClose = true;
@@ -466,8 +528,13 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 					if (!isEdit && state.ownership === 'repository' && error instanceof AutomationRepositoryOwnershipUnavailableError) {
 						setOwnership('user');
 					}
-					showSaveError(message);
-					shouldFocusError = true;
+					if (commitInProgress && inline?.token.isCancellationRequested) {
+						// The surface closed while the save committed, so the form can't show the error.
+						this.notificationService.error(localize('automation.dialog.saveFailedAfterClose', "Automation '{0}' wasn't saved. {1}", state.name.trim(), message));
+					} else {
+						showSaveError(message);
+						shouldFocusError = true;
+					}
 				}
 			} finally {
 				if (saveCancellation.value === cancellation) {
@@ -475,6 +542,9 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 				}
 				saveInProgress = false;
 				commitInProgress = false;
+				if (inline?.token.isCancellationRequested) {
+					closeDialog(undefined);
+				}
 				if (!shouldClose && !completion.isSettled) {
 					surface.setCommitting(false);
 					if (cancelButton) {
@@ -507,9 +577,9 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 				cancelButton = buttons.cancel;
 			}
 		};
-		activeContainer.classList.add('automation-dialog-open');
-		disposables.add(toDisposable(() => activeContainer.classList.remove('automation-dialog-open')));
-		const surface = disposables.add(this.createSurface({
+		// Inline, the surface is already modal, so only the prompt editor's popups (suggest, hovers) are lifted above it.
+		disposables.add(addOpenClass(activeContainer, inline ? 'automation-dialog-inline-open' : 'automation-dialog-open'));
+		const surfaceOptions: IAutomationDialogSurfaceOptions = {
 			container: activeContainer,
 			title,
 			isCommitting: () => commitInProgress,
@@ -553,7 +623,7 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 				const scrollable = DOM.append(container, $('.automation-dialog-scrollable'));
 				const formPane = DOM.append(scrollable, $('.automation-form-pane'));
 				const form = DOM.append(formPane, $('.automation-form'));
-				const handle = renderForm(form, state, disposables, validation, () => revalidate(), this.instantiationService, this.contextKeyService, this.contextViewService, this.configurationService, this.layoutService, this.logService, this.sessionsManagementService, this.workspaceTrustRequestService, initial?.prompt ?? '', initialTarget, initialSessionConfiguration, allowedProviders, providerId => this.automationService.getProviderConfiguration?.(providerId), isEdit, { service: this.automationService, hoverService: this.hoverService, existingId: existing?.id }, error => setDialogMessage('operationError', { severity: 'error', text: getErrorMessage(error) }), this.quickInputService, setRepositoryWarningVisible, setDialogMessage, () => notificationCenter?.focus(), this.chatViewFactory.inputEditorOptions, this.formPresentation);
+				const handle = renderForm(form, state, disposables, validation, () => revalidate(), this.instantiationService, inline?.contextKeyService ?? this.contextKeyService, this.contextViewService, this.configurationService, this.layoutService, this.logService, this.sessionsManagementService, this.workspaceTrustRequestService, initial?.prompt ?? '', initialTarget, initialSessionConfiguration, allowedProviders, providerId => this.automationService.getProviderConfiguration?.(providerId), isEdit, { service: this.automationService, hoverService: this.hoverService, existingId: existing?.id }, error => setDialogMessage('operationError', { severity: 'error', text: getErrorMessage(error) }), this.quickInputService, setRepositoryWarningVisible, setDialogMessage, () => notificationCenter?.focus(), this.chatViewFactory.inputEditorOptions, this.formPresentation);
 				getPrompt = handle.getPrompt;
 				getSessionConfiguration = handle.getSessionConfiguration;
 				getBranch = handle.getBranch;
@@ -576,6 +646,9 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 					isAutomationDialogPopupTarget,
 					() => !saveInProgress && handle.acceptPromptSuggestion(),
 					() => !saveInProgress && handle.cancelInputPopup(),
+					// Inline, the rest of the surface stays usable: only keys from inside the form are handled, and Tab past
+					// the form's first or last control continues in the surface's order.
+					inline ? target => surface.element.contains(target) : undefined,
 				));
 				focusFirst = keyboardNavigation.focusFirst;
 				for (const type of [DOM.EventType.KEY_DOWN, DOM.EventType.KEY_UP]) {
@@ -610,7 +683,11 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 				};
 				revalidate();
 			},
-		}));
+		};
+		const surface = disposables.add(inline ? createInlineAutomationDialogSurface(inline.container, surfaceOptions) : this.createSurface(surfaceOptions));
+		if (inline) {
+			disposables.add(inline.token.onCancellationRequested(() => closeDialog(undefined)));
+		}
 
 		try {
 			this.didShowDialog({
@@ -626,6 +703,47 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 			disposables.dispose();
 		}
 	}
+}
+
+/**
+ * The form's body and footer shown in a surface that is already modal, keeping the dialog's
+ * call order (footer, then body). The surface owns Escape through a keybinding, so suggest
+ * widgets and pickers inside the form still close first.
+ */
+function createInlineAutomationDialogSurface(host: HTMLElement, options: IAutomationDialogSurfaceOptions): IAutomationDialogSurface {
+	const element = DOM.append(host, $('.automation-dialog.automation-dialog-inline', { role: 'region', 'aria-label': options.title, tabindex: '-1' }));
+	const body = DOM.append(element, $('.automation-dialog-body.automation-dialog-inline-body'));
+	const footerRow = DOM.append(element, $('.automation-dialog-inline-footer.dialog-buttons-row.automation-dialog-footer-row'));
+	options.renderFooter(DOM.append(footerRow, $('.dialog-buttons.automation-dialog-footer-actions')));
+	options.renderBody(body);
+	return {
+		element,
+		setCommitting: committing => element.classList.toggle('committing', committing),
+		dispose: () => element.remove(),
+	};
+}
+
+const openClassCounts = new WeakMap<HTMLElement, Map<string, number>>();
+
+/** Marks `container` with `className` until every open form that marked it closes, such as a form another replaced. */
+function addOpenClass(container: HTMLElement, className: string): IDisposable {
+	let counts = openClassCounts.get(container);
+	if (!counts) {
+		counts = new Map();
+		openClassCounts.set(container, counts);
+	}
+	const classCounts = counts;
+	classCounts.set(className, (classCounts.get(className) ?? 0) + 1);
+	container.classList.add(className);
+	return toDisposable(() => {
+		const remaining = (classCounts.get(className) ?? 1) - 1;
+		if (remaining > 0) {
+			classCounts.set(className, remaining);
+		} else {
+			classCounts.delete(className);
+			container.classList.remove(className);
+		}
+	});
 }
 
 function deriveAutomationName(prompt: string): string {

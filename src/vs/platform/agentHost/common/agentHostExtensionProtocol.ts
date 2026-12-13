@@ -40,9 +40,9 @@ import { AgentHostArtifactIntegrationsCapabilityMetaKey, AgentHostArtifactNotice
 import type { ArtifactIntegrationRequest, ArtifactIntegrationResponse, ArtifactIntegrationUpdate } from '../../artifactIntegrations/common/artifactIntegrationProtocol.js';
 import type { ArtifactIntegrationDescriptor } from '../../artifactIntegrations/common/artifactIntegration.js';
 import { AgentHostCopilotExtensionsCapabilityMetaKey } from './meta/agentHostCopilotExtensionsMeta.js';
-import type { IAgentHostCustomizationManagementCommandMap } from './agentHostCustomizationManagement.js';
+import { SetSessionMcpServerEnabledMethod, type IAgentHostCustomizationManagementCommandMap, type setSessionMcpServerEnabledParamsValidator } from './agentHostCustomizationManagement.js';
 import type { IAgentHostCatalogManagementCommandMap } from './agentHostCatalogManagement.js';
-import { AgentHostPluginManagementCapability } from './meta/agentHostCustomizationManagementMeta.js';
+import { AgentHostPluginManagementCapability, AgentHostSessionMcpEnablementCapability } from './meta/agentHostCustomizationManagementMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
@@ -192,6 +192,13 @@ export const ShareDevTunnelExtensionMethod = 'vscode/shareDevTunnel';
 /** Stops a Dev Tunnel shared with {@link ShareDevTunnelExtensionMethod}; the GitHub environment stays shared. */
 export const StopDevTunnelExtensionMethod = 'vscode/stopDevTunnel';
 /**
+ * Asks the user of the host's application to sign in to Dev Tunnels with the environment's GitHub account, after
+ * {@link ShareDevTunnelExtensionMethod} failed because the host has no usable sign-in and the error's data set
+ * `canRequestSignIn`. Resolves once a window of the host's application shows the request, without waiting for the
+ * user. Gated like {@link ShareDevTunnelExtensionMethod}.
+ */
+export const RequestDevTunnelSignInExtensionMethod = 'vscode/requestDevTunnelSignIn';
+/**
  * Host → client: the Dev Tunnel the host is shared through next to its GitHub environment changed. Params are an
  * `IAgentHostDevTunnelStatus`.
  */
@@ -263,6 +270,7 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostClientForwardingCapabilityMetaKey]?: true;
 	readonly [AgentHostCopilotExtensionsCapabilityMetaKey]?: true;
 	readonly [AgentHostPluginManagementCapability]?: true;
+	readonly [AgentHostSessionMcpEnablementCapability]?: true;
 	/** Present when this direct client may register the host as a GitHub environment; the host's current status. */
 	readonly [AgentHostGitHubEnvironmentCapabilityMetaKey]?: IAgentHostGitHubEnvironmentStatus;
 	/** Present when this relay client may ask the host to also share itself through a Dev Tunnel; the host's current status. */
@@ -442,6 +450,7 @@ export interface IAgentHostGitHubEnvironmentRegistration {
 }
 
 export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationManagementCommandMap, IAgentHostCatalogManagementCommandMap {
+	[SetSessionMcpServerEnabledMethod]: { params: ValidatorType<typeof setSessionMcpServerEnabledParamsValidator>; result: void };
 	[ListManagedWorktreesExtensionMethod]: {
 		params: ValidatorType<typeof listManagedWorktreesParamsValidator>;
 		result: IAgentHostManagedWorktree[];
@@ -477,6 +486,7 @@ export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationMa
 	};
 	[ShareDevTunnelExtensionMethod]: { params: Record<string, never>; result: IAgentHostDevTunnel };
 	[StopDevTunnelExtensionMethod]: { params: Record<string, never>; result: void };
+	[RequestDevTunnelSignInExtensionMethod]: { params: Record<string, never>; result: void };
 	[InstallSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
 	[RotateSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
 	[RemoveSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };

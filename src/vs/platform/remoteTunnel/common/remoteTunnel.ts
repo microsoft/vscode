@@ -43,9 +43,10 @@ export interface IRemoteTunnelService {
 	/**
 	 * Stops a tunnel shared next to the GitHub environment ({@link ActiveTunnelMode.secondary}), if it still is one, so
 	 * that a tunnel promoted to the sharing method in the meantime keeps running. With `unlessConnected`, a tunnel that
-	 * connected by now keeps running too, e.g. because a client got it in the meantime.
+	 * connected by now keeps running too, e.g. because a client got it in the meantime. With `onlyIfDisconnected`, also
+	 * a tunnel that is starting, or about to start, keeps running, e.g. because another request started it again.
 	 */
-	stopSecondaryTunnel(options?: { readonly unlessConnected?: boolean }): Promise<void>;
+	stopSecondaryTunnel(options?: { readonly unlessConnected?: boolean; readonly onlyIfDisconnected?: boolean }): Promise<void>;
 	getTunnelName(): Promise<string | undefined>;
 
 }

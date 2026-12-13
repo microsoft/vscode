@@ -56,6 +56,7 @@ import { ISessionsPartService } from '../../../../../workbench/services/sessions
 import { ISessionsNavigationService } from '../../../../../workbench/contrib/sessions/browser/sessionsNavigationService.js';
 import { SessionsServiceNavigationService } from '../../../../../workbench/contrib/sessions/browser/sessionsServiceNavigationService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { type ICloseChatOptions, type IOpenNewSessionOptions, type IOpenNewSessionResult, type IOpenSessionOptions, type IOpenSessionsOptions, ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
@@ -2773,10 +2774,7 @@ suite('Sessions - Actions', () => {
 				isNewSessionTargetAvailable: () => true,
 				resolveWorkspace: () => ({ providerId: 'resolved-provider', workspace: upcastPartial<ISessionWorkspace>({}) }),
 			}));
-			instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
-				enabled: constObservable(enabled),
-				getWorkspace: uri => workspaces.find(candidate => isEqual(candidate.uri, uri)),
-			}));
+			instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService(workspaces, enabled));
 			instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 				activeSession: constObservable(undefined),
 				gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
@@ -2847,10 +2845,7 @@ suite('Sessions - Actions', () => {
 			isNewSessionTargetAvailable: () => true,
 			resolveWorkspace: () => ({ providerId: 'resolved-provider', workspace: upcastPartial<ISessionWorkspace>({}) }),
 		}));
-		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
-			enabled: constObservable(true),
-			getWorkspace: uri => isEqual(uri, workspaceFile) ? workspace : undefined,
-		}));
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([workspace]));
 		instantiationService.stub(ISessionGroupsService, upcastPartial<ISessionGroupsService>({ setPendingNewSessionGroup: groupId => calls.push(`group ${groupId}`) }));
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: constObservable(undefined),

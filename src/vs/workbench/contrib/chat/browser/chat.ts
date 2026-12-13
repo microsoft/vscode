@@ -239,6 +239,9 @@ export interface IChatFileTreeInfo {
 
 export type ChatTreeItem = ChatViewModelItem;
 
+/** The actions of a suggested request's row in the chat list. */
+export const ChatSuggestedRequestMenu = new MenuId('ChatSuggestedRequest');
+
 export interface IChatContextMenuActionContext {
 	readonly $chatContextMenu: true;
 	readonly item: ChatTreeItem | null;
@@ -411,6 +414,8 @@ export interface IChatWidgetViewOptions {
 	inputPartHorizontalPadding?: number;
 	/** Model selection owned by the host instead of the input; see {@link IChatInputHostModelSelection}. */
 	hostModelSelection?: IChatInputHostModelSelection;
+	/** Attachment kinds accepted by a composer that sends to its own target rather than the widget's model. */
+	readonly draftAttachmentCapabilities?: IObservable<IChatAgentAttachmentCapabilities | undefined>;
 	/** Whether deferred notifications, such as promotions, may show in the input. Defaults to the input's own rule. */
 	deferredNotificationsEnabled?: IObservable<boolean>;
 	/**
@@ -494,6 +499,7 @@ export interface IChatAcceptInputOptions {
 	 * If Steering, also sets yieldRequested on any active request to signal it should wrap up.
 	 */
 	queue?: ChatRequestQueueKind;
+	suggestedRequestId?: string;
 	/**
 	 * Cancels the current request before sending this message instead of falling back to queueing.
 	 */
@@ -607,6 +613,7 @@ export interface IChatWidget {
 	acceptInput(query?: string, options?: IChatAcceptInputOptions): Promise<IChatResponseModel | undefined>;
 	getSelectedModelRequestOptions(): Pick<IChatSendRequestOptions, 'userSelectedModelId' | 'userSelectedModelConfiguration'>;
 	startEditing(requestId: string): void;
+	takeSuggestedRequestIntoInput(id: string): void;
 	/** Reveals and focuses the active inline editor for a scheduler-owned request ID. */
 	revealScheduledRequest(requestId: string): void;
 	cancelEditing(): Promise<void>;

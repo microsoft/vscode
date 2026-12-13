@@ -8,7 +8,14 @@ import { getErrorCode } from '../../../base/common/errors.js';
 import { hash, StringSHA1 } from '../../../base/common/hash.js';
 import { escapeRegExpCharacters } from '../../../base/common/strings.js';
 import type { URI } from '../../../base/common/uri.js';
+import { AgentSession } from './agent.js';
 import { DEFAULT_CHAT_ID, getAgentHostChatId, parseChatUri } from './state/sessionState.js';
+
+/** Owning Agent Host session and optional session-scoped hashed chat identifier for telemetry. */
+export interface ITelemetryChatIdentity {
+	readonly agentSessionId: string;
+	readonly chatSessionId?: string;
+}
 
 /** Correlates migration diagnostics without emitting the backend session URI. */
 export function getTelemetryMigrationSessionId(session: URI): string {
@@ -49,4 +56,17 @@ export function getTelemetryChatId(chat: string | URI): string {
 /** Hashes the chat identifier within its owning session; correlate it with the session identifier, not on its own. */
 export function getTelemetryChatSessionId(chat: string | URI): string {
 	return String(hash(getTelemetryChatId(chat)));
+}
+
+/** Resolves the owning session ID and optional hashed chat ID; omits chatSessionId if no chat URI is given. */
+export function getTelemetryChatIdentity(ownerSessionUri: URI | undefined, chatUri?: string | URI): ITelemetryChatIdentity | undefined {
+	if (!ownerSessionUri) {
+		return undefined;
+	}
+	const agentSessionId = AgentSession.id(ownerSessionUri);
+	if (!agentSessionId) {
+		return undefined;
+	}
+	const chatSessionId = chatUri ? getTelemetryChatSessionId(chatUri) : undefined;
+	return chatSessionId ? { agentSessionId, chatSessionId } : { agentSessionId };
 }

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotClient, CopilotClientOptions, CopilotSession, GitHubTelemetryNotification, PermissionMode, PermissionRequest, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, SpawnedStdioRuntimeConnection, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
+import type { Account, CopilotClient, CopilotClientOptions, CopilotSession, GitHubTelemetryNotification, PermissionMode, PermissionRequest, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, SpawnedStdioRuntimeConnection, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
 import type { ResolvedProxyInfo } from '@vscode/proxy-agent';
 import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -78,6 +78,7 @@ import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, COPILOT_HYDR
 import { agentModelCatalogErrorKey, agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus.js';
 import { getCopilotRuntimeOpenSslErrorMessage } from '../../node/copilot/copilotRuntimeOpenSsl.js';
 import { isAgentModelFusion, readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, readAgentModelFusionInlineChatTier } from '../../common/meta/agentModelMeta.js';
+import { hasModelResponsesCapability, isModelHidden } from '../../common/meta/agentModelResponsesMeta.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
 import { AgentHostGitHubMcpServerEnabledSettingId, buildAgentHostOTelEnv } from '../../common/agentService.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostBrowserUseEnabledConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpServersConfigKey, AgentHostProxyConfigKey, AgentHostSystemProxyEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, telemetryLevelToAgentHostConfigValue } from '../../common/agentHostSchema.js';
@@ -143,7 +144,7 @@ import { IAgentHostCheckpointService, NULL_CHECKPOINT_SERVICE } from '../../comm
 import { IAgentHostReviewService, NULL_REVIEW_SERVICE } from '../../common/agentHostReviewService.js';
 import { getCopilotHomePath, ICopilotHomeService } from '../../../environment/common/copilotHome.js';
 import { TestCopilotHomeService } from '../../../environment/test/common/testCopilotHomeService.js';
-import { readMcpServerControllingSetting, readMcpServerSource, readMcpServerSourcePlugin } from '../../common/meta/mcpCustomizationMeta.js';
+import { readMcpServerConnectorName, readMcpServerControllingSetting, readMcpServerDisplayName, readMcpServerSource, readMcpServerSourcePlugin } from '../../common/meta/mcpCustomizationMeta.js';
 import { readCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
 import { COMPUTER_USE_AVAILABILITY_KEY, COMPUTER_USE_STATUS_KEY, COMPUTER_USE_TURN_ON_REQUEST_KEY } from '../../common/computerUse.js';
 import { readComputerUseAvailability, readComputerUseStatus } from '../../common/meta/computerUse.js';
@@ -158,7 +159,7 @@ import { CopilotAgentSession, CopilotProjectExtensionRevocationError, type ICopi
 import { CopilotProjectExtensionLaunchPolicy, type ICopilotProjectExtensionLaunchAdmission, type ICopilotProjectExtensionTrustChange, type ICopilotProjectExtensionTrustReconciliation } from '../../node/copilot/copilotProjectExtensionLaunchPolicy.js';
 import { ModelCallTurnCorrelation, type IModelCallTurnCorrelationResult } from '../../node/copilot/modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation } from '../../node/copilot/turnInteractionCorrelation.js';
-import type { CompactionTurnCorrelation, ICompactionTurnCorrelationResult } from '../../node/copilot/compactionTurnCorrelation.js';
+import { CompactionTurnCorrelation, type ICompactionTurnCorrelationResult } from '../../node/copilot/compactionTurnCorrelation.js';
 import { addCopilotSandboxPath, createCopilotCliEnvironment } from '../../node/copilot/copilotCliEnvironment.js';
 import { CopilotClientStartupConfigChangedError } from '../../node/copilot/copilotFailureTelemetry.js';
 import { AgentBranchNameGenerator, getAgentBranchNameHintFromMessage, normalizeAgentBranchName } from '../../node/shared/agentBranchNameGenerator.js';
@@ -750,9 +751,11 @@ interface ITestCopilotModelInfo {
 	readonly id: string;
 	readonly name: string;
 	readonly capabilities?: {
-		readonly supports?: { readonly vision?: boolean };
+		readonly supports?: { readonly vision?: boolean; readonly toolCalls?: boolean };
 		readonly limits?: { readonly max_context_window_tokens?: number; readonly max_output_tokens?: number; readonly max_prompt_tokens?: number };
 	};
+	/** The runtime lists the model only with utility models. */
+	readonly utility?: boolean;
 	readonly policy?: { readonly state?: NonNullable<CopilotModelInfo['policy']>['state'] };
 	readonly billing?: CopilotModelInfo['billing'];
 	readonly modelPickerCategory?: CopilotModelInfo['modelPickerCategory'];
@@ -766,6 +769,8 @@ interface ITestCopilotModelInfo {
 interface ITestCopilotClient extends Pick<CopilotClient, 'start' | 'stop' | 'listSessions' | 'createSession' | 'resumeSession' | 'getSessionMetadata' | 'deleteSession'> {
 	readonly rpc: {
 		readonly user: { readonly settings: Pick<CopilotClient['rpc']['user']['settings'], 'get' | 'set'> };
+		/** Set by a test that signs in with a Microsoft account. */
+		account?: Pick<CopilotClient['rpc']['account'], 'authenticate'>;
 		readonly agents: CopilotAgentDiscovery;
 		readonly instructions: CopilotInstructionDiscovery;
 		readonly skills: CopilotSkillDiscovery;
@@ -808,6 +813,7 @@ function toSdkModelInfo(model: ITestCopilotModelInfo): CopilotModelInfo {
 			supports: {
 				vision: model.capabilities?.supports?.vision ?? false,
 				reasoningEffort: !!model.supportedReasoningEfforts?.length,
+				...(model.capabilities?.supports?.toolCalls ? { toolCalls: true } : {}),
 			},
 			limits: {
 				max_context_window_tokens: model.capabilities?.limits?.max_context_window_tokens ?? 0,
@@ -816,6 +822,7 @@ function toSdkModelInfo(model: ITestCopilotModelInfo): CopilotModelInfo {
 			},
 		},
 		...(model.policy ? { policy: { state: model.policy.state ?? 'enabled', terms: '' } } : {}),
+		...(model.utility ? { utility: true } : {}),
 		...(model.billing ? { billing: model.billing } : {}),
 		...(model.modelPickerCategory ? { modelPickerCategory: model.modelPickerCategory } : {}),
 		...(model.modelPickerPriceCategory ? { modelPickerPriceCategory: model.modelPickerPriceCategory } : {}),
@@ -991,6 +998,9 @@ class TestCopilotClient implements ITestCopilotClient {
 				list: async () => ({ marketplaces: this.pluginMarketplaces }),
 				add: async params => {
 					this.pluginMarketplaceAddRequests.push(params);
+					if (this.pluginMarketplaceAddError) {
+						throw this.pluginMarketplaceAddError;
+					}
 					return { name: this.pluginMarketplaceAddName };
 				},
 				browse: async params => {
@@ -1040,6 +1050,7 @@ class TestCopilotClient implements ITestCopilotClient {
 	pluginInstallations: Awaited<ReturnType<CopilotPlugins['list']>>['plugins'] = [];
 	pluginMarketplaces: Awaited<ReturnType<CopilotPluginMarketplaces['list']>>['marketplaces'] = [];
 	pluginMarketplaceAddName = 'marketplace';
+	pluginMarketplaceAddError: Error | undefined;
 	readonly pluginMarketplaceAddRequests: Parameters<CopilotPluginMarketplaces['add']>[0][] = [];
 	pluginMarketplaceBrowsePlugins: Awaited<ReturnType<CopilotPluginMarketplaces['browse']>>['plugins'] = [];
 	readonly pluginMarketplaceBrowseRequests: Parameters<CopilotPluginMarketplaces['browse']>[0][] = [];
@@ -1617,6 +1628,11 @@ class TestableCopilotAgent extends CopilotAgent {
 	// Keep model-refresh retries effectively instant in tests.
 	protected override readonly _modelRefreshBaseDelayMs = 1;
 	protected override readonly _modelRefreshMaxDelayMs = 2;
+
+	// Never read the indexed-search state of the machine running the tests.
+	protected override _getCopilotCacheHome(): string {
+		return '/nonexistent-copilot-cache-home';
+	}
 
 	constructor(
 		private readonly _copilotClient: ITestCopilotClient,
@@ -3150,6 +3166,37 @@ suite('CopilotAgent', () => {
 		});
 	});
 
+	test('names the GitHub credential to sign in to again when single sign-on refuses a marketplace', async () => {
+		const client = new TestCopilotClient([]);
+		const { agent, instantiationService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const accountService = instantiationService.invokeFunction(accessor => accessor.get(ICopilotAccountService));
+		// What the runtime reports for a sign-in that an organization's SAML single sign-on has not authorized.
+		const refused = 'Request session.plugins.marketplaces.add failed with message: Failed to fetch git marketplace from the provided URL. Details: Command failed: git fetch --progress origin HEAD\nremote: The \'octo\' organization has enabled or enforced SAML SSO.\nremote: To access this repository, you must re-authorize the OAuth Application \'Visual Studio Code\'.\nfatal: unable to access \'https://github.com/octo/plugins/\': The requested URL returned error: 403';
+		const missing = 'Command failed: git clone: remote: Repository not found.\nfatal: repository \'https://github.com/octo/plugins/\' not found';
+		const add = (message: string) => {
+			client.pluginMarketplaceAddError = new Error(message);
+			return agent.addPluginMarketplace(undefined, 'octo/plugins').then(() => 'added', error => ({
+				message: error.message,
+				...(error instanceof ProtocolError ? { code: error.code, data: error.data } : {}),
+			}));
+		};
+
+		const outcomes: Record<string, unknown> = { refused: await add(refused), missing: await add(missing) };
+		const microsoftAccount = stub(accountService.state, 'get').returns(upcastPartial<ReturnType<ICopilotAccountService['state']['get']>>({ kind: 'ready' }));
+		try {
+			outcomes.refusedForMicrosoftAccount = await add(refused);
+		} finally {
+			microsoftAccount.restore();
+		}
+
+		assert.deepStrictEqual(outcomes, {
+			refused: { message: 'GitHub refused access because your GitHub sign-in isn\'t authorized for the organization\'s single sign-on.', code: AhpErrorCodes.AuthRequired, data: { resources: [agent.getProtectedResources()[0]] } },
+			missing: { message: missing },
+			refusedForMicrosoftAccount: { message: refused },
+		});
+	});
+
 	for (const source of [
 		{ source: 'github', repo: 'owner/repository', ref: 'feature/beta' },
 		{ source: 'git', url: 'https://example.com/marketplace.git', ref: 'release/v1' },
@@ -4519,6 +4566,7 @@ suite('CopilotAgent', () => {
 			SessionConfigKey.Mode,
 			SessionConfigKey.Permissions,
 			SessionConfigKey.SandboxEnabled,
+			SessionConfigKey.SandboxSource,
 		].sort());
 	});
 
@@ -4611,7 +4659,7 @@ suite('CopilotAgent', () => {
 
 	test('host harness governance ignores device keys VS Code does not read', async () => {
 		const client = new TestCopilotClient([]);
-		const device = { remoteControl: { mode: 'requireSSO' } };
+		const device = { features: { computerUse: false } };
 		const server = { permissions: { deny: ['shell(rm)'] } };
 		let governed = false;
 		client.resolveManagedSettings = async () => ({
@@ -4962,6 +5010,18 @@ suite('CopilotAgent', () => {
 		}, { fresh: undefined, restored: 'off', fork: undefined, mutable: true });
 	});
 
+	test('sandboxSource survives config resolution and is inherited by independent sessions', async () => {
+		const agent = createTestAgent(disposables);
+		afterTest(() => disposeAgent(agent));
+		const resolved = await agent.resolveChatConfig({ config: { sandboxSource: 'src-parent', sandboxEnabled: 'off', autoApprove: 'default' } });
+		const inherited = agent.getInheritedChatConfig(resolved.values);
+		assert.deepStrictEqual({
+			resolvedSource: resolved.values.sandboxSource,
+			inheritedSource: inherited?.sandboxSource,
+			inheritedEnabled: inherited?.sandboxEnabled,
+		}, { resolvedSource: 'src-parent', inheritedSource: 'src-parent', inheritedEnabled: undefined });
+	});
+
 	test('sandbox session labels use restored backings and follow actual peer and descendant transfers', async () => {
 		const home = URI.file('/custom-copilot-home');
 		const sessionDataService = disposables.add(new TestSessionDataService());
@@ -5290,6 +5350,37 @@ suite('CopilotAgent', () => {
 			separateBacking: true,
 			disabledMcpServers: ['context7', 'native'],
 		});
+	});
+
+	test('resuming a session-backed chat of an AHP session launches with the client tools that session holds', async () => {
+		const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/copilot-owned-resume-`);
+		const sessionId = 'owned-resume';
+		const client = new TestCopilotClient([sdkSession(sessionId, workingDirectory)]);
+		const resumes: { readonly clientTool: boolean; readonly search: unknown }[] = [];
+		client.resumeSession = async (id, config) => {
+			resumes.push({ clientTool: (config?.tools?.definitions ?? []).some(tool => tool.name === 'window_tool'), search: config?.tools?.search });
+			return new MockCopilotSession(id) as unknown as CopilotSession;
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client, sessionDataService: disposables.add(new TestSessionDataService()), useRealResumePath: true });
+		afterTest(async () => {
+			await disposeAgent(agent);
+			await fs.rm(workingDirectory, { recursive: true, force: true });
+		});
+		await agent.authenticate('https://api.github.com', 'token');
+		// The SDK session shares the AHP session's id, so the chat resumes through the session-backed path.
+		const session = URI.parse(`ahp-session:/${sessionId}`);
+		const chat = defaultChatUri(session);
+		const context = exactChatContext(session, chat, session);
+		await agent.materializeChat(chat, context, JSON.stringify({ sdkSessionId: sessionId }));
+		const inputSchema = { type: 'object' as const, properties: {} };
+		agent.getOrCreateActiveClient(chat, context, { clientId: 'window' }).tools = [
+			{ name: 'toolSearch', description: 'Search tools', inputSchema },
+			{ name: 'window_tool', description: 'A client tool', inputSchema },
+		];
+
+		await agent.chats.sendMessage(chat, 'hello', [URI.file(workingDirectory)], undefined, undefined, undefined, context);
+
+		assert.deepStrictEqual(resumes, [{ clientTool: true, search: { enabled: true, deferThreshold: 1 } }]);
 	});
 
 	suite('discovered SDK customizations', () => {
@@ -7253,21 +7344,29 @@ suite('CopilotAgent', () => {
 	async function useMicrosoftAccount(options: { githubToken?: string; microsoft?: boolean; deferMicrosoft?: boolean; failDiscovery?: boolean; service?: 'github' | 'm365' } = {}) {
 		const client = new TestCopilotClient([], []);
 		if (!options.failDiscovery) {
-			// The runtime's login completes with one service, so the account context reaches 'ready'.
-			const service = options.service === 'm365'
-				? { kind: 'microsoft365Copilot' as const, host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365' }
-				: { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' };
+			// The runtime can save one service for the Microsoft account, so the account context reaches 'ready'.
+			const identity: Account = { kind: 'entra', host: 'https://login.example', login: 'entra-login', accountId: 'runtime-base', supportsInference: false };
+			const service: Account = options.service === 'm365'
+				? { kind: 'microsoft365Copilot', host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365', supportsInference: true, derivedFrom: identity.accountId }
+				: { kind: 'entraEmu', host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu', supportsInference: true, derivedFrom: identity.accountId };
+			client.rpc.account = {
+				authenticate: {
+					// The flow is named after the kind of account it saves.
+					begin: async request => ({ flowId: request.kind }),
+					advance: async ({ flowId }) => {
+						const account = [identity, service].find(account => account.kind === flowId);
+						return account ? { kind: 'completed', account } : { kind: 'failed', reason: 'unavailable', message: `${flowId} is unavailable` };
+					},
+					cancel: async () => { },
+				},
+			};
+			let active: Account | null = null;
 			client.createSession = async () => upcastPartial<CopilotSession>({
 				sessionId: 'setup-session',
 				rpc: upcastPartial<CopilotSession['rpc']>({
-					accounts: upcastPartial<CopilotSession['rpc']['accounts']>({
-						login: upcastPartial<CopilotSession['rpc']['accounts']['login']>({
-							begin: async () => ({ flowId: 'opaque-flow', step: { kind: 'awaiting' } }),
-							advance: async () => ({ kind: 'completed', result: { status: 'completed', host: service.host, login: service.login } }),
-							cancel: async () => { },
-						}),
-						getActive: async () => ({ ...service, supportsInference: true, derivedFrom: 'runtime-base' }),
-						setActive: async () => { throw new Error('unexpected account switch'); },
+					account: upcastPartial<CopilotSession['rpc']['account']>({
+						getActive: async () => active,
+						setActive: async request => { active = request.accountId === service.accountId ? service : null; },
 					}),
 				}),
 				disconnect: async () => { },
@@ -8858,6 +8957,244 @@ suite('CopilotAgent', () => {
 		]);
 	});
 
+	test('attributes forwarded response telemetry to owning session and executing chat across main, peer, subagent, compaction, fallback, and reassignment', async () => {
+		let nextResponse = new DeferredPromise<void>();
+		const telemetryService = new class extends RecordingTelemetryService {
+			override publicLog(eventName?: string, data?: unknown): void {
+				this.events.push({ eventName: eventName ?? '', data });
+				if (eventName === 'copilotSdk/response.success' || eventName === 'copilotSdk/response.error') {
+					const pending = nextResponse;
+					nextResponse = new DeferredPromise<void>();
+					pending.complete();
+				}
+			}
+		}();
+		const agent = createTestAgent(disposables, { copilotClient: new TestCopilotClient([]), telemetryService });
+		afterTest(() => disposeAgent(agent));
+		await agent.listChatsToMigrate();
+		const forward = getCreatedClientOptions(agent).at(-1)?.github?.onTelemetry;
+		assert.ok(forward);
+
+		const emitAndAwait = async (notification: GitHubTelemetryNotification, whileWaiting?: () => void): Promise<void> => {
+			const done = nextResponse.p;
+			forward(notification);
+			whileWaiting?.();
+			await done;
+		};
+
+		const ownerSession = AgentSession.uri('copilotcli', 'owner-session-1');
+		const otherOwnerSession = AgentSession.uri('copilotcli', 'owner-session-2');
+		const reassignedOwnerSession = AgentSession.uri('copilotcli', 'owner-reassigned');
+		const mainChat = URI.parse(buildDefaultChatUri(ownerSession));
+		const peerChat = URI.parse(buildChatUri(ownerSession, 'peer-chat-1'));
+		const subagentChat = URI.parse(buildSubagentChatUri(ownerSession, 'subagent-tool-1'));
+		const otherChat = URI.parse(buildDefaultChatUri(otherOwnerSession));
+
+		let mainOwner = ownerSession;
+		let mainActiveTurn: string | undefined = 'main-turn';
+		const mainCorrelation = new ModelCallTurnCorrelation({ timeoutMs: 0 });
+		const mainWaitedCorrelation = new ModelCallTurnCorrelation();
+		const mainCompaction = new CompactionTurnCorrelation({ timeoutMs: 0 });
+		const mainWaitedCompaction = new CompactionTurnCorrelation();
+		let useWaitedCorrelation = false;
+		let useWaitedCompaction = false;
+		const peerCorrelation = new ModelCallTurnCorrelation({ timeoutMs: 0 });
+		const otherCorrelation = new ModelCallTurnCorrelation({ timeoutMs: 0 });
+
+		setLiveChatStub(agent, 'sdk-main', {
+			sessionId: 'sdk-main',
+			get ownerSessionUri() { return mainOwner; },
+			chatChannelUri: mainChat,
+			get currentTurnId() { return mainActiveTurn; },
+			isDisposed: false,
+			get modelCallTurnCorrelation() { return useWaitedCorrelation ? mainWaitedCorrelation : mainCorrelation; },
+			get compactionTurnCorrelation() { return useWaitedCompaction ? mainWaitedCompaction : mainCompaction; },
+		}, mainChat);
+		setLiveChatStub(agent, 'sdk-peer', {
+			sessionId: 'sdk-peer',
+			ownerSessionUri: ownerSession,
+			chatChannelUri: peerChat,
+			currentTurnId: 'peer-turn',
+			isDisposed: false,
+			modelCallTurnCorrelation: peerCorrelation,
+			compactionTurnCorrelation: new CompactionTurnCorrelation({ timeoutMs: 0 }),
+		}, peerChat);
+		setLiveChatStub(agent, 'sdk-other', {
+			sessionId: 'sdk-other',
+			ownerSessionUri: otherOwnerSession,
+			chatChannelUri: otherChat,
+			currentTurnId: 'other-turn',
+			isDisposed: false,
+			modelCallTurnCorrelation: otherCorrelation,
+			compactionTurnCorrelation: new CompactionTurnCorrelation({ timeoutMs: 0 }),
+		}, otherChat);
+
+		const response = (
+			sessionId: string,
+			kind: 'response.success' | 'response.error',
+			properties: Record<string, string>,
+			modelCallId?: string,
+		): GitHubTelemetryNotification => ({
+			sessionId,
+			restricted: false,
+			event: {
+				kind,
+				...(modelCallId ? { model_call_id: modelCallId } : {}),
+				properties: { agentSessionId: 'spoofed-owner', chatSessionId: 'spoofed-chat', ...properties },
+				metrics: {},
+			},
+		});
+
+		const mainHash = getTelemetryChatSessionId(mainChat);
+		const peerHash = getTelemetryChatSessionId(peerChat);
+		const subagentHash = getTelemetryChatSessionId(subagentChat);
+		const otherHash = getTelemetryChatSessionId(otherChat);
+		assert.notStrictEqual(mainHash, peerHash);
+		assert.notStrictEqual(mainHash, subagentHash);
+
+		// 1. Main direct call (cached)
+		agent.recordModelCallTurnCorrelation(mainChat, 'call-main', 'main-turn');
+		await emitAndAwait(response('sdk-main', 'response.success', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-main'));
+
+		// 2. Peer direct call (same owner, distinct chat hash)
+		agent.recordModelCallTurnCorrelation(peerChat, 'call-peer', 'peer-turn');
+		await emitAndAwait(response('sdk-peer', 'response.success', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-peer'));
+
+		// 3. Subagent call sharing sdk-main (cached, remapped executingChat = subagentChat)
+		agent.recordModelCallTurnCorrelation(mainChat, 'call-subagent', 'sub-turn', subagentChat);
+		await emitAndAwait(response('sdk-main', 'response.success', { requestKind: 'conversation-subagent', initiatorType: 'agent' }, 'call-subagent'));
+
+		// 4. Cached call retains original owner even if owner changes before forwarding
+		agent.recordModelCallTurnCorrelation(mainChat, 'call-cached-reassigned', 'main-turn');
+		mainOwner = reassignedOwnerSession;
+		await emitAndAwait(response('sdk-main', 'response.success', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-cached-reassigned'));
+		mainOwner = ownerSession;
+
+		// 5. Waited subagent call with mid-wait owner reassignment: preserves pre-wait owner + correlated subagent chat hash
+		useWaitedCorrelation = true;
+		try {
+			await emitAndAwait(
+				response('sdk-main', 'response.success', { requestKind: 'conversation-subagent', initiatorType: 'agent' }, 'call-subagent-waited'),
+				() => {
+					mainOwner = reassignedOwnerSession;
+					agent.recordModelCallTurnCorrelation(mainChat, 'call-subagent-waited', 'sub-turn-waited', subagentChat);
+				},
+			);
+		} finally {
+			useWaitedCorrelation = false;
+			mainOwner = ownerSession;
+		}
+
+		// 6. Unmapped subagent & sampling calls (waitExpired): emit owner only, never parent chat hash
+		await emitAndAwait(response('sdk-main', 'response.success', { requestKind: 'conversation-subagent', initiatorType: 'agent' }, 'call-subagent-expired'));
+		await emitAndAwait(response('sdk-main', 'response.success', { requestKind: 'conversation-sampling', initiatorType: 'agent' }, 'call-sampling-expired'));
+
+		// 7. Direct agent call with expired wait during owner reassignment: retains pre-wait owner + main chat hash
+		const slowWait = new DeferredPromise<IModelCallTurnCorrelationResult>();
+		const origWait = mainCorrelation.wait;
+		mainCorrelation.wait = (id: string) => id === 'call-reassigned-expired' ? slowWait.p : origWait.call(mainCorrelation, id);
+		try {
+			await emitAndAwait(
+				response('sdk-main', 'response.success', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-reassigned-expired'),
+				() => {
+					mainOwner = reassignedOwnerSession;
+					slowWait.complete({ turnId: undefined, outcome: 'waitExpired', waitMs: 100 });
+				},
+			);
+		} finally {
+			mainCorrelation.wait = origWait;
+			mainOwner = ownerSession;
+		}
+
+		// 8. Compaction calls: cached between-turn, subagent (owner-only), waited with mid-wait reassignment, waited between-turn with reassignment, expired, and missingAttemptId
+		mainCompaction.record('cmp-main-between', undefined, { agentSessionId: 'owner-session-1', chatSessionId: mainHash });
+		mainCompaction.record('cmp-subagent', 'main-turn', { agentSessionId: 'owner-session-1' });
+		await emitAndAwait(response('sdk-main', 'response.success', { requestKind: 'conversation-compaction', compaction_attempt_id: 'cmp-main-between' }, 'call-cmp-1'));
+		await emitAndAwait(response('sdk-main', 'response.success', { requestKind: 'conversation-compaction', compaction_attempt_id: 'cmp-subagent' }, 'call-cmp-2'));
+		useWaitedCompaction = true;
+		try {
+			await emitAndAwait(
+				response('sdk-main', 'response.success', { requestKind: 'conversation-compaction', compaction_attempt_id: 'cmp-waited' }, 'call-cmp-waited'),
+				() => {
+					mainOwner = reassignedOwnerSession;
+					mainWaitedCompaction.record('cmp-waited', 'main-turn', { agentSessionId: 'owner-reassigned', chatSessionId: mainHash });
+				},
+			);
+			mainOwner = ownerSession;
+			await emitAndAwait(
+				response('sdk-main', 'response.success', { requestKind: 'conversation-compaction', compaction_attempt_id: 'cmp-waited-between' }, 'call-cmp-waited-between'),
+				() => {
+					mainOwner = reassignedOwnerSession;
+					mainWaitedCompaction.record('cmp-waited-between', undefined, { agentSessionId: 'owner-reassigned', chatSessionId: mainHash });
+				},
+			);
+		} finally {
+			useWaitedCompaction = false;
+			mainOwner = ownerSession;
+		}
+		await emitAndAwait(response('sdk-main', 'response.success', { requestKind: 'conversation-compaction', compaction_attempt_id: 'cmp-expired' }, 'call-cmp-3'));
+		await emitAndAwait(response('sdk-main', 'response.success', { requestKind: 'conversation-compaction' }, 'call-cmp-missing'));
+
+		// 9. Fallback paths without modelCallId: direct gets mainHash, non-direct emits owner only (both activeTurnFallback and noActiveTurn)
+		await emitAndAwait(response('sdk-main', 'response.success', { requestKind: 'conversation-agent' }));
+		await emitAndAwait(response('sdk-main', 'response.success', { requestKind: 'conversation-subagent' }));
+		mainActiveTurn = undefined;
+		await emitAndAwait(response('sdk-main', 'response.success', { requestKind: 'conversation-agent' }));
+		await emitAndAwait(response('sdk-main', 'response.success', {}));
+		mainActiveTurn = 'main-turn';
+
+		// 10. Concurrent session does not leak ownership
+		agent.recordModelCallTurnCorrelation(otherChat, 'call-other', 'other-turn');
+		await emitAndAwait(response('sdk-other', 'response.success', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-other'));
+
+		// 11. Unknown session omits both
+		await emitAndAwait(response('sdk-unknown', 'response.success', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-unknown'));
+
+		// 12. response.error receives the same host-resolved session and chat IDs (direct gets both; unmapped subagent gets owner only)
+		await emitAndAwait(response('sdk-main', 'response.error', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-err'));
+		await emitAndAwait(response('sdk-main', 'response.error', { requestKind: 'conversation-subagent', initiatorType: 'agent' }, 'call-err-subagent'));
+
+		assert.deepStrictEqual(
+			telemetryService.events
+				.filter(event => event.eventName === 'copilotSdk/response.success' || event.eventName === 'copilotSdk/response.error')
+				.map(event => {
+					const data = event.data as Record<string, unknown>;
+					return {
+						eventName: event.eventName,
+						call: data.model_call_id,
+						turnId: data.turnId,
+						outcome: data.ahCorrelationOutcome,
+						agentSessionId: data.agentSessionId,
+						chatSessionId: data.chatSessionId,
+					};
+				}),
+			[
+				{ eventName: 'copilotSdk/response.success', call: 'call-main', turnId: 'main-turn', outcome: 'mappingAvailable', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-peer', turnId: 'peer-turn', outcome: 'mappingAvailable', agentSessionId: 'owner-session-1', chatSessionId: peerHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-subagent', turnId: 'sub-turn', outcome: 'mappingAvailable', agentSessionId: 'owner-session-1', chatSessionId: subagentHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-cached-reassigned', turnId: 'main-turn', outcome: 'mappingAvailable', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-subagent-waited', turnId: 'sub-turn-waited', outcome: 'mappingWaited', agentSessionId: 'owner-session-1', chatSessionId: subagentHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-subagent-expired', turnId: undefined, outcome: 'waitExpired', agentSessionId: 'owner-session-1', chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.success', call: 'call-sampling-expired', turnId: undefined, outcome: 'waitExpired', agentSessionId: 'owner-session-1', chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.success', call: 'call-reassigned-expired', turnId: undefined, outcome: 'waitExpired', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-cmp-1', turnId: undefined, outcome: 'noOwningTurn', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-cmp-2', turnId: 'main-turn', outcome: 'mappingAvailable', agentSessionId: 'owner-session-1', chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.success', call: 'call-cmp-waited', turnId: 'main-turn', outcome: 'mappingWaited', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-cmp-waited-between', turnId: undefined, outcome: 'noOwningTurn', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-cmp-3', turnId: undefined, outcome: 'waitExpired', agentSessionId: 'owner-session-1', chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.success', call: 'call-cmp-missing', turnId: undefined, outcome: 'missingAttemptId', agentSessionId: 'owner-session-1', chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.success', call: undefined, turnId: 'main-turn', outcome: 'activeTurnFallback', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.success', call: undefined, turnId: 'main-turn', outcome: 'activeTurnFallback', agentSessionId: 'owner-session-1', chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.success', call: undefined, turnId: undefined, outcome: 'noActiveTurn', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.success', call: undefined, turnId: undefined, outcome: 'noActiveTurn', agentSessionId: 'owner-session-1', chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.success', call: 'call-other', turnId: 'other-turn', outcome: 'mappingAvailable', agentSessionId: 'owner-session-2', chatSessionId: otherHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-unknown', turnId: undefined, outcome: 'sessionNotFound', agentSessionId: undefined, chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.error', call: 'call-err', turnId: undefined, outcome: 'waitExpired', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.error', call: 'call-err-subagent', turnId: undefined, outcome: 'waitExpired', agentSessionId: 'owner-session-1', chatSessionId: undefined },
+			],
+		);
+	});
+
 	test('keeps restricted SDK events out of the generic forwarder even when restricted telemetry is enabled', async () => {
 		const client = new TestCopilotClient([]);
 		const copilotApiService = new TestCopilotApiService();
@@ -9976,7 +10313,7 @@ suite('CopilotAgent', () => {
 		await agent.authenticate('https://api.github.com', 'model-token');
 		await waitForState(agent.models, models => models.length > 0);
 
-		assert.deepStrictEqual(client.modelListRequests, [{ gitHubToken: 'model-token' }]);
+		assert.deepStrictEqual(client.modelListRequests, [{ gitHubToken: 'model-token', includeUtilityModels: true }]);
 	});
 
 	test('restarts an authenticated GitHub Enterprise client after a token change', async () => {
@@ -10024,7 +10361,7 @@ suite('CopilotAgent', () => {
 			enterpriseHosts: ['example.ghe.com', 'example.ghe.com'],
 			clientStarts: 2,
 			clientStops: 1,
-			modelListRequests: [{}, {}],
+			modelListRequests: [{ includeUtilityModels: true }, { includeUtilityModels: true }],
 			authenticationRequired: undefined,
 		});
 	});
@@ -10285,7 +10622,7 @@ suite('CopilotAgent', () => {
 	});
 
 	suite('scoped credentials', () => {
-		function setup(sessionDataService = disposables.add(new TestSessionDataService()), metadata: TestCopilotSessionMetadata[] = [], history: SessionEvent[] = [], rootConfig?: Record<string, unknown>, fixture?: { telemetryService?: ITelemetryService; copilotApiService?: ICopilotApiService; logService?: ILogService; gitHubEndpointService?: IAgentHostGitHubEndpointService; onClientCreated?: (client: TestCopilotClient, options: SpawnedCopilotClientOptions) => void }) {
+		function setup(sessionDataService = disposables.add(new TestSessionDataService()), metadata: TestCopilotSessionMetadata[] = [], history: SessionEvent[] = [], rootConfig?: Record<string, unknown>, fixture?: { telemetryService?: ITelemetryService; copilotApiService?: ICopilotApiService; logService?: ILogService; gitHubEndpointService?: IAgentHostGitHubEndpointService; onClientCreated?: (client: TestCopilotClient, options: SpawnedCopilotClientOptions) => void; beforeCreateSession?: (options: SpawnedCopilotClientOptions) => Promise<void> }) {
 			const { agent, configurationService, authenticationService } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]), sessionDataService, useRealResumePath: true, rootConfig, telemetryService: fixture?.telemetryService, copilotApiService: fixture?.copilotApiService, logService: fixture?.logService, gitHubEndpointService: fixture?.gitHubEndpointService });
 			const clients: TestCopilotClient[] = [];
 			const options: SpawnedCopilotClientOptions[] = [];
@@ -10295,6 +10632,7 @@ suite('CopilotAgent', () => {
 				const client = new TestCopilotClient(metadata, [{ id: 'gpt-4o', name: 'GPT-4o' }]);
 				client.rpc.sessions.readPersistedEvents = async () => ({ events: history, cursor: 'end', hasMore: false, cursorStatus: 'ok' });
 				client.createSession = async config => {
+					await fixture?.beforeCreateSession?.(clientOptions);
 					const runtime = new MockCopilotSession(config.sessionId);
 					runtime.historyEvents.push(...history);
 					launches.push({ kind: 'create', sessionId: runtime.sessionId, config, runtime });
@@ -10385,7 +10723,7 @@ suite('CopilotAgent', () => {
 					resources: agent.getProtectedResources().map(resource => resource.resource),
 				}, {
 					launches: ['create', 'resume'].map(kind => ({ kind, token: enterprise ? undefined : 'ordinary-token' })),
-					modelRequests: [enterprise ? {} : { gitHubToken: 'ordinary-token' }],
+					modelRequests: [enterprise ? { includeUtilityModels: true } : { gitHubToken: 'ordinary-token', includeUtilityModels: true }],
 					startupTokens: [enterprise ? 'ordinary-token' : undefined],
 					resources: [endpoints.getCopilotResource().resource, endpoints.getRepoResource().resource, copilotEntraDiscoveryResource],
 				});
@@ -11342,6 +11680,59 @@ suite('CopilotAgent', () => {
 				});
 			});
 		}
+
+		test('stops an idle scoped runtime when indexed search is turned off, waiting for a busy turn to end', async () => {
+			const { agent, clients, options, launches, configurationService } = setup();
+			const session = AgentSession.uri('copilotcli', 'scoped-indexed-search');
+			const chat = defaultChatUri(session);
+			const directory = URI.file(process.cwd());
+			const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'sponsor', expiresAt: undefined, revision: 1 }) };
+			const context = { ...exactChatContext(session, chat, session), credentials };
+			afterTest(() => disposeAgent(agent));
+			await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
+			await agent.chats.prepareTurn!(chat, 'first', [directory], context);
+			await agent.chats.sendMessage(chat, 'first', [directory], undefined, 'first', undefined, context);
+			const scopedStops = () => clients.filter((_client, index) => options[index].github?.token !== undefined).map(client => client.stopCallCount);
+
+			configurationService.updateRootConfig({ [CopilotCliConfigKey.IndexedSearch]: false });
+			await timeout(0);
+			const whileBusy = scopedStops();
+			chatEntriesBySdkId(agent).get(launches[0].sessionId)!.chatSession.discardActiveTurn();
+			await timeout(0);
+
+			assert.deepStrictEqual({ whileBusy, afterTurn: scopedStops() }, { whileBusy: [0], afterTurn: [1] });
+		});
+
+		test('leaves a scoped runtime alone while its chat is still creating its session', async () => {
+			const createStarted = new DeferredPromise<void>();
+			const releaseCreate = new DeferredPromise<void>();
+			const { agent, clients, options, launches, configurationService } = setup(undefined, [], [], undefined, {
+				beforeCreateSession: async clientOptions => {
+					if (clientOptions.github?.token !== undefined) {
+						createStarted.complete();
+						await releaseCreate.p;
+					}
+				},
+			});
+			const session = AgentSession.uri('copilotcli', 'scoped-indexed-search-creating');
+			const chat = defaultChatUri(session);
+			const directory = URI.file(process.cwd());
+			const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'sponsor', expiresAt: undefined, revision: 1 }) };
+			const context = { ...exactChatContext(session, chat, session), credentials };
+			afterTest(() => disposeAgent(agent));
+			await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
+			const prepared = agent.chats.prepareTurn!(chat, 'first', [directory], context);
+			await createStarted.p;
+			const scopedStops = () => clients.filter((_client, index) => options[index].github?.token !== undefined).map(client => client.stopCallCount);
+
+			configurationService.updateRootConfig({ [CopilotCliConfigKey.IndexedSearch]: false });
+			await timeout(0);
+			const whileCreating = scopedStops();
+			releaseCreate.complete();
+			await prepared;
+
+			assert.deepStrictEqual({ whileCreating, launches: launches.map(launch => launch.kind) }, { whileCreating: [0], launches: ['create'] });
+		});
 
 		test('scoped startup does not overwrite the legacy applied proxy watermark', async () => {
 			const { agent, options, clients, configurationService } = setup(undefined, [], [], {
@@ -13656,9 +14047,9 @@ suite('CopilotAgent', () => {
 			assert.deepStrictEqual({ catalogs, requests: client.modelListRequests }, {
 				catalogs: [['gpt-4o'], ['gpt-4o']],
 				requests: [
-					{ gitHubToken: 'token' },
-					{ gitHubToken: 'replacement-token' },
-					{ gitHubToken: 'replacement-token' },
+					{ gitHubToken: 'token', includeUtilityModels: true },
+					{ gitHubToken: 'replacement-token', includeUtilityModels: true },
+					{ gitHubToken: 'replacement-token', includeUtilityModels: true },
 				],
 			});
 		} finally {
@@ -13735,6 +14126,31 @@ suite('CopilotAgent', () => {
 		});
 	});
 
+	test('offers the account\'s tool-calling utility models for model responses only, and recommends the one its own utility requests run on', async () => {
+		const client = new TestCopilotClient([], [
+			{ id: 'gpt-4o', name: 'GPT-4o', capabilities: { supports: { toolCalls: true } } },
+			{ id: 'small-utility', name: 'Small Utility', utility: true, capabilities: { supports: { toolCalls: true } } },
+			{ id: 'other-utility', name: 'Other Utility', utility: true, capabilities: { supports: { toolCalls: true } } },
+			{ id: 'text-utility', name: 'Text Utility', utility: true },
+		]);
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		await agent.authenticate('https://api.github.com', 'token');
+		await waitForState(agent.models, models => models.length > 0);
+
+		assert.deepStrictEqual({
+			models: agent.models.get().map(model => ({ id: model.id, modelResponses: hasModelResponsesCapability(model), hidden: isModelHidden(model) })),
+			utilityModel: agent.utilityModel.get(),
+		}, {
+			models: [
+				{ id: 'gpt-4o', modelResponses: true, hidden: false },
+				{ id: 'small-utility', modelResponses: true, hidden: true },
+				{ id: 'other-utility', modelResponses: true, hidden: true },
+			],
+			utilityModel: { id: 'small-utility' },
+		});
+	});
+
 	test('coalesces concurrent refreshModels calls onto one models.list request', async () => {
 		const client = new TestCopilotClient([], [{
 			id: 'gpt-4o',
@@ -13758,7 +14174,7 @@ suite('CopilotAgent', () => {
 			requests: client.modelListRequests,
 			modelNames: agent.models.get().map(m => m.name),
 		}, {
-			requests: [{ gitHubToken: 'token' }],
+			requests: [{ gitHubToken: 'token', includeUtilityModels: true }],
 			modelNames: ['GPT-4o'],
 		});
 	});
@@ -17932,13 +18348,14 @@ suite('CopilotAgent', () => {
 
 		test('strips inherited HydraFusion and dynamic Auto tier flags and preserves unrelated environment', () => {
 			const env = createCopilotCliEnvironment({
-				COPILOT_CLI_ENABLED_FEATURE_FLAGS: 'COMPUTER_USE, HYDRAFUSION, HYDRAFUSION_ROLLOUT, HYDRAFUSION_PLAN_V2, hydrafusion_sticky_root, HYDRAFUSION_INTERRUPTED_COMMIT, DYNAMIC_AUTO_TIERS',
+				COPILOT_CLI_ENABLED_FEATURE_FLAGS: 'COMPUTER_USE, HYDRAFUSION, HYDRAFUSION_ROLLOUT, HYDRAFUSION_PLAN_V2, hydrafusion_sticky_root, HYDRAFUSION_INTERRUPTED_COMMIT, HYDRAFUSION_HISTORY_SCORING, DYNAMIC_AUTO_TIERS',
 				DYNAMIC_AUTO_TIERS: 'true',
 				HYDRAFUSION: 'true',
 				HYDRAFUSION_ROLLOUT: 'true',
 				HYDRAFUSION_PLAN_V2: 'true',
 				HYDRAFUSION_STICKY_ROOT: 'true',
 				HYDRAFUSION_INTERRUPTED_COMMIT: 'true',
+				HYDRAFUSION_HISTORY_SCORING: 'true',
 				COMPUTER_USE: 'true',
 				PATH: '/usr/bin',
 			});
@@ -17950,6 +18367,7 @@ suite('CopilotAgent', () => {
 				hydraFusionV2: env['HYDRAFUSION_PLAN_V2'],
 				hydraFusionStickyRoot: env['HYDRAFUSION_STICKY_ROOT'],
 				hydraFusionInterruptedCommit: env['HYDRAFUSION_INTERRUPTED_COMMIT'],
+				hydraFusionHistoryScoring: env['HYDRAFUSION_HISTORY_SCORING'],
 				featureFlags: env['COPILOT_CLI_ENABLED_FEATURE_FLAGS'],
 				computerUse: env['COMPUTER_USE'],
 				path: env['PATH'],
@@ -17960,6 +18378,7 @@ suite('CopilotAgent', () => {
 				hydraFusionV2: undefined,
 				hydraFusionStickyRoot: undefined,
 				hydraFusionInterruptedCommit: undefined,
+				hydraFusionHistoryScoring: undefined,
 				featureFlags: 'COMPUTER_USE',
 				computerUse: 'true',
 				path: '/usr/bin',
@@ -18777,7 +19196,7 @@ suite('CopilotAgent', () => {
 			assert.strictEqual(getCreatedClientOptions(agent).at(-1)?.runtime?.env?.['ANTHROPIC_ADVISOR'], 'true');
 		});
 
-		test('allows repository-size-gated tgrep by default and ignores the removed opt-out', async () => {
+		test('allows repository-size-gated tgrep by default, honors the indexed search opt-out, and ignores the removed tgrep key', async () => {
 			const readTgrepEnv = async (rootConfig: Record<string, unknown>) => {
 				const { agent } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]), rootConfig });
 				try {
@@ -18792,11 +19211,26 @@ suite('CopilotAgent', () => {
 
 			assert.deepStrictEqual({
 				default: await readTgrepEnv({}),
+				optOut: await readTgrepEnv({ [CopilotCliConfigKey.IndexedSearch]: false }),
 				legacyOptOut: await readTgrepEnv({ tgrep: false }),
 			}, {
 				default: { useTgrep: undefined, useBuiltinRipgrep: undefined },
+				optOut: { useTgrep: 'false', useBuiltinRipgrep: 'false' },
 				legacyOptOut: { useTgrep: undefined, useBuiltinRipgrep: undefined },
 			});
+		});
+
+		test('restarts the client with indexed search disabled when the opt-out changes', async () => {
+			const client = new TestCopilotClient([]);
+			const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: client });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			await agent.listChatsToMigrate();
+
+			configurationService.updateRootConfig({ [CopilotCliConfigKey.IndexedSearch]: false });
+			await agent.listChatsToMigrate();
+
+			assert.deepStrictEqual(getCreatedClientOptions(agent).map(options => options.runtime?.env?.['USE_TGREP']), [undefined, 'false']);
 		});
 
 		test('publishes only the HydraFusion models CAPI\'s tiers let the account run, and none once CAPI provides no tiers', async () => {
@@ -25489,6 +25923,56 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('whole-list customization publishes keep the last live default chat\'s Connector servers, stopped, after it goes away', async () => {
+			const workspace = URI.file('/workspace');
+			const { agent, instantiationService, stateManager } = createTestAgentContext(disposables, {
+				fileService: createInMemoryFileService(disposables, Schemas.file),
+				sessionDataService: disposables.add(new TestSessionDataService()),
+				rootConfig: { [AgentHostGitHubMcpServerEnabledConfigKey]: false },
+			});
+			afterTest(() => disposeAgent(agent));
+			const sessionUri = AgentSession.uri('copilotcli', 'test-session-1');
+			await provisionSession(agent, { session: sessionUri, workingDirectories: [workspace] });
+			stateManager.createSession({
+				resource: sessionUri.toString(), provider: 'copilotcli', title: 'Test', status: SessionStatus.Idle,
+				createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(), workingDirectories: [workspace.toString()],
+				defaultChat: buildDefaultChatUri(sessionUri.toString()),
+			});
+			const publications: Customization[][] = [];
+			disposables.add(agent.onDidChatProgress(signal => {
+				if (signal.kind === 'action' && signal.resource.toString() === sessionUri.toString()) {
+					stateManager.dispatchServerAction(sessionUri.toString(), signal.action as SessionAction);
+					if (signal.action.type === ActionType.SessionCustomizationsChanged) {
+						publications.push(signal.action.customizations);
+					}
+				}
+			}));
+			const activeClient = agent['_getOrCreateActiveClient'](sessionUri, workspace);
+			const { session } = createAgentSessionThroughAgent(agent, instantiationService, { workingDirectory: workspace });
+			agent['_registerLiveChat'](URI.parse(buildDefaultChatUri(sessionUri)), session, activeClient);
+			await session['_setCopilotConnectorServers']({ servers: new Map([['connector-mail', { connectorName: 'mail', displayName: 'Work Mail' }]]), authorizationRequired: false });
+			session['_applyMcpServerList']([
+				{ name: 'connector-mail', status: 'connected', source: 'managed' },
+				{ name: 'user-server', status: 'connected', source: 'user' },
+			]);
+			const snapshot = (customizations: readonly Customization[]) => customizations
+				.filter(item => item.type === CustomizationType.McpServer)
+				.map(item => ({ name: item.name, connector: readMcpServerConnectorName(item), displayName: readMcpServerDisplayName(item), state: item.state.kind, hasChannel: !!item.channel }));
+			await activeClient.pluginController.sync('client', []);
+			const live = snapshot(publications.at(-1) ?? []);
+
+			await agent['_destroyLiveSession'](session);
+			await activeClient.pluginController.sync('another-client', []);
+
+			assert.deepStrictEqual({ live, afterDestroy: snapshot(publications.at(-1) ?? []) }, {
+				live: [
+					{ name: 'connector-mail', connector: 'mail', displayName: 'Work Mail', state: McpServerStatus.Starting, hasChannel: false },
+					{ name: 'user-server', connector: undefined, displayName: undefined, state: McpServerStatus.Starting, hasChannel: false },
+				],
+				afterDestroy: [{ name: 'connector-mail', connector: 'mail', displayName: 'Work Mail', state: McpServerStatus.Stopped, hasChannel: false }],
+			});
+		});
+
 		test('getSessionCustomizations includes root MCP servers before materialization', async () => {
 			const { agent } = createTestAgentContext(disposables, {
 				rootConfig: {
@@ -27945,7 +28429,7 @@ suite('CopilotAgent', () => {
 				clientToken: undefined,
 				configToken: 'connector-session-token',
 				hasTokenProvider: false,
-				connectorFlags: { AUTO_APPROVAL: true, CATALOG_SEARCH: true, AGENT_FINDER_SKILL_INSTALL: true, AGENT_FINDER_PLUGIN_INSTALL: true, CONNECTORS: true, MCP_SKILLS: true, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, HYDRAFUSION: true, HYDRAFUSION_ROLLOUT: true, HYDRAFUSION_INTERRUPTED_COMMIT: true, HYDRAFUSION_STAGED_STREAMING: true, HYDRAFUSION_PLAN_V2: true, HYDRAFUSION_STICKY_ROOT: true, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, CODE_REVIEW_PLUGIN: false, MANAGED_MCP_SERVERS: true },
+				connectorFlags: { AUTO_APPROVAL: true, CATALOG_SEARCH: true, AGENT_FINDER_SKILL_INSTALL: true, AGENT_FINDER_PLUGIN_INSTALL: true, CONNECTORS: true, MCP_SKILLS: true, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, HYDRAFUSION: true, HYDRAFUSION_ROLLOUT: true, HYDRAFUSION_INTERRUPTED_COMMIT: true, HYDRAFUSION_STAGED_STREAMING: true, HYDRAFUSION_PLAN_V2: true, HYDRAFUSION_STICKY_ROOT: true, HYDRAFUSION_HISTORY_SCORING: false, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, CODE_REVIEW_PLUGIN: false, MANAGED_MCP_SERVERS: true },
 			});
 		});
 

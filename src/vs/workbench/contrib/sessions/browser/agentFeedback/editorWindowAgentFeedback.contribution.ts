@@ -38,6 +38,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 			description: localize('chat.experimental.agentFeedback.enabled', "Controls whether you can add feedback for the agent to the files that the chat shown in an editor window changed, as you can in the Agents window."),
 		},
 	},

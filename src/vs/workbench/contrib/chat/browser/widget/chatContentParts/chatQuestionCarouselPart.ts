@@ -24,6 +24,7 @@ import { InputBox } from '../../../../../../base/browser/ui/inputbox/inputBox.js
 import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Checkbox } from '../../../../../../base/browser/ui/toggle/toggle.js';
 import { IChatQuestion, IChatQuestionCarousel, IChatQuestionAnswerValue, IChatQuestionValidation, IChatSingleSelectAnswer, IChatMultiSelectAnswer } from '../../../common/chatService/chatService.js';
+import { IChatInputAnswerSurface, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, suggestedAnswerForQuestion } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { findQuestionValidationFailure, getDisplayedQuestionText, getOptionsWithDefaultsFirst, isBooleanQuestion } from '../../../common/chatService/chatQuestionCarouselHelpers.js';
 import { CHAT_QUESTION_PASSWORD_MASK, ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
@@ -184,6 +185,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 	private _isSkipped = false;
 
+	private readonly _answerClaim = this._register(new MutableDisposable<IChatInputAnswerSurface>());
+	/** Questions the user has answered themselves: a suggestion selects options only in the others. */
+	private readonly _touched = new Set<string>();
+
 	private readonly _textAnswerEditors: Map<string, ChatQuestionAnswerEditor> = new Map();
 	private readonly _singleSelectItems: Map<string, { items: HTMLElement[]; selectedIndex: number; optionIndices: number[] }> = new Map();
 	private readonly _multiSelectCheckboxes: Map<string, { checkboxes: Checkbox[]; optionIndices: number[] }> = new Map();
@@ -219,6 +224,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@ITerminalChatService private readonly _terminalChatService: ITerminalChatService,
+		@IChatInputSuggestionService suggestions: IChatInputSuggestionService,
 	) {
 		super();
 
@@ -240,6 +246,28 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}));
 		this._register({ dispose: () => { this._inChatQuestionCarouselContextKey.reset(); this._chatQuestionCarouselHasTerminalContextKey.reset(); } });
 
+		const session = this.sessionResource;
+		const responseIsComplete = !!this._context && isResponseVM(this._context.element) && this._context.element.isComplete;
+		if (session && !carousel.isUsed && !responseIsComplete) {
+			const claim = this._answerClaim.value = suggestions.claimAnswerSurface(session, 'answer', carousel.resolveId);
+			this._register(claim.onDidChangeAnswer(() => {
+				const question = this.carousel.questions[this._currentIndex];
+				if (question && !this.carousel.isUsed) {
+					// A new suggestion often comes while the user is typing an answer: keep their focus and caret.
+					const typing = ([this._freeformAnswerEditors, this._textAnswerEditors] as const)
+						.flatMap(editors => [...editors].filter(([, e]) => e.hasFocus()).map(([id, e]) => ({ editors, id, caret: e.caretOffset() })))[0];
+					if (!this._touched.has(question.id) && !question.password) {
+						this._answers.delete(question.id);
+					}
+					this.renderCurrentQuestion();
+					this.saveCurrentAnswer();
+					if (typing) {
+						typing.editors.get(typing.id)?.focusAt(typing.caret);
+					}
+				}
+			}));
+		}
+
 		// Set up accessibility attributes for the carousel container
 		this.domNode.tabIndex = 0;
 		this.domNode.setAttribute('role', 'region');
@@ -259,6 +287,8 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			if (carousel.draftAnswers) {
 				for (const [key, value] of Object.entries(carousel.draftAnswers)) {
 					this._answers.set(key, value);
+					// A restored draft may hold the user's own choice, which a suggestion must not replace.
+					this._touched.add(key);
 				}
 			}
 		}
@@ -272,7 +302,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 		// If carousel was already used OR the response is complete, show summary of answers
 		// When response is complete, the carousel can no longer be interacted with
-		const responseIsComplete = !!this._context && isResponseVM(this._context.element) && this._context.element.isComplete;
 		if (carousel.isUsed || responseIsComplete) {
 			this._isSkipped = true;
 			this.domNode.classList.add('chat-question-carousel-used');
@@ -449,7 +478,13 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			return;
 		}
 
-		this.carousel.draftAnswers = Object.fromEntries(this.getAnswersWithoutPasswords().entries());
+		const draft = this.getAnswersWithoutPasswords();
+		const question = this.carousel.questions[this._currentIndex];
+		if (question && !this._touched.has(question.id) && this.suggestionFor(question)) {
+			// Restored draft answers are user choices, not a pending suggestion's initial selection.
+			draft.delete(question.id);
+		}
+		this.carousel.draftAnswers = Object.fromEntries(draft);
 		this.carousel.draftCurrentIndex = this._currentIndex;
 		this.carousel.draftCollapsed = this._isCollapsed;
 	}
@@ -465,6 +500,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	}
 
 	private submitAnswers(): void {
+		this.reportAnswer(this._answers);
 		this._options.onSubmit(new Map(this._answers), true);
 		for (const question of this.carousel.questions) {
 			if (question.password && this._answers.has(question.id)) {
@@ -478,6 +514,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._isCollapsed = !this._isCollapsed;
 		this.persistDraftState();
 		this.updateCollapsedPresentation();
+		if (!this._isCollapsed && this.suggestionFor(this.carousel.questions[this._currentIndex])) {
+			// Collapsed, the suggestion was neither reported shown nor offered as ghost text.
+			this.renderCurrentQuestion();
+		}
 		this._onDidChangeHeight.fire();
 	}
 
@@ -556,6 +596,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const newIndex = this._currentIndex + delta;
 		if (newIndex >= 0 && newIndex < this.carousel.questions.length) {
 			this.saveCurrentAnswer();
+			this.markCurrentAnswered();
 			this._currentIndex = newIndex;
 			this.persistDraftState();
 			this.renderCurrentQuestion(true);
@@ -569,6 +610,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	 */
 	private handleNextOrSubmit(): void {
 		this.saveCurrentAnswer();
+		this.markCurrentAnswered();
 
 		if (!this.validateCurrentQuestion()) {
 			return;
@@ -628,6 +670,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 
 		this._isSkipped = true;
+		this._answerClaim.clear();
 		this.domNode.classList.add('chat-question-carousel-used');
 
 		// Dispose interactive UI and clear DOM
@@ -756,6 +799,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this.saveCurrentAnswer();
 		this._options.onDidDismiss?.(this.getAnswersWithoutPasswords());
 		this._isSkipped = true;
+		this._answerClaim.clear();
 
 		this._options.onSubmit(undefined, byUser);
 
@@ -1372,10 +1416,73 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 	}
 
+	private get sessionResource(): URI | undefined {
+		return this._options.sessionResource ?? this._context?.element?.sessionResource;
+	}
+
+	/** Moving on from a question keeps the answer the user saw there: a later suggestion doesn't change it. */
+	private markCurrentAnswered(): void {
+		const question = this.carousel.questions[this._currentIndex];
+		if (question) {
+			this._touched.add(question.id);
+		}
+	}
+
+	private suggestionFor(question: IChatQuestion): IChatInputSuggestionQuestionAnswer | undefined {
+		return suggestedAnswerForQuestion(this._answerClaim.value?.answer, this.carousel.questions.indexOf(question), this.carousel.questions.length);
+	}
+
+	private suggestedOwnWords(question: IChatQuestion): string | undefined {
+		if (this._touched.has(question.id) || question.password || (question.type !== 'text' && question.allowFreeformInput === false)) {
+			return undefined;
+		}
+		return this.suggestionFor(question)?.freeform?.trim() || undefined;
+	}
+
+	/** Words saved as the question's answer, unless they are the suggestion's, saved for a submit as is: those stay ghost text. */
+	private typedWords(question: IChatQuestion, words: string | undefined): string | undefined {
+		return words !== undefined && words === this.suggestedOwnWords(question) ? undefined : words;
+	}
+
+	private isSuggestedOption(question: IChatQuestion, label: string): boolean {
+		return !!this.suggestionFor(question)?.selectedOptions?.some(o => o === label || label.startsWith(`${o} - `));
+	}
+
+	private markSuggestedOption(listItem: HTMLElement, label: string, question: IChatQuestion): void {
+		if (this.isSuggestedOption(question, label)) {
+			listItem.classList.add('chat-question-list-item-suggested');
+			const marker = dom.$('span.chat-question-suggested-marker' + ThemeIcon.asCSSSelector(Codicon.sparkle));
+			marker.title = localize('chat.questionCarousel.suggested', "Suggested");
+			listItem.appendChild(marker);
+			const current = listItem.getAttribute('aria-label') ?? label;
+			listItem.setAttribute('aria-label', localize('chat.questionCarousel.suggestedAria', "{0} (suggested)", current));
+			if (!this._isCollapsed) {
+				this._answerClaim.value?.reportInteraction('shown');
+			}
+		}
+	}
+
+	private reportAnswer(answers: ReadonlyMap<string, IChatQuestionAnswerValue>): void {
+		if (!this._answerClaim.value) {
+			return;
+		}
+		const byQuestion = this.carousel.questions.map(question => {
+			// A password never leaves the carousel: the suggestion's owner learns only the other answers.
+			const value = question.password ? undefined : answers.get(question.id);
+			if (typeof value !== 'object') {
+				return { selected: [], words: value ?? '' };
+			}
+			const picked = hasKey(value, { selectedValues: true }) ? value.selectedValues : value.selectedValue ? [value.selectedValue] : [];
+			return { selected: picked.map(v => question.options?.find(o => o.value === v || o.id === v)?.label ?? v), words: value.freeformValue ?? '' };
+		});
+		this._answerClaim.value.submit(byQuestion.flatMap(q => q.selected), byQuestion.map(q => q.words).filter(Boolean).join('\n'), byQuestion);
+		this._answerClaim.clear();
+	}
+
 	/**
 	 * Creates an answer editor in the container, tied to the lifetime of the rendered question.
 	 */
-	private createAnswerEditor(container: HTMLElement, placeholder: string, initialValue: string | undefined): ChatQuestionAnswerEditor {
+	private createAnswerEditor(container: HTMLElement, placeholder: string, initialValue: string | undefined, question: IChatQuestion): ChatQuestionAnswerEditor {
 		const editor = this._inputBoxes.add(this._instantiationService.createInstance(ChatQuestionAnswerEditor, container, {
 			placeholder,
 			ariaLabel: placeholder,
@@ -1385,6 +1492,26 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}));
 		this._inputBoxes.add(editor.onDidChangeHeight(() => this._onDidChangeHeight.fire()));
 		this._inputBoxes.add(editor.onDidPressEnter(() => this.handleNextOrSubmit()));
+		const carousel = this.carousel;
+		if (carousel instanceof ChatQuestionCarouselData) {
+			this._inputBoxes.add(editor.onDidChangeValue(value => carousel.onDidChangeAnswerText?.(question.id, value)));
+		}
+		const index = this.carousel.questions.indexOf(question);
+		const claim = this._answerClaim.value;
+		const model = editor.editor.getModel();
+		if (claim && model) {
+			this._inputBoxes.add(claim.bindAnswerBox(model, index, this.carousel.questions.length));
+			this._inputBoxes.add(editor.editor.onDidFocusEditorText(() => claim.focusAnswer(index)));
+			this._inputBoxes.add(editor.editor.onDidBlurEditorText(() => claim.focusAnswer(index, false)));
+			// A focused box that goes away, as the carousel moves to another question, may not blur first.
+			this._inputBoxes.add(toDisposable(() => claim.focusAnswer(index, false)));
+		}
+		// A pick-one question takes an option or a custom answer, not both: beside a suggested pick, no words are offered.
+		const suggestion = this.suggestionFor(question);
+		if (suggestion?.freeform && !this._isCollapsed && !(question.type === 'singleSelect' && suggestion.selectedOptions?.length)) {
+			// Shown at once, not only on focus, so a suggested answer of NAP's own words is seen like a suggested pick.
+			editor.enableSuggestions();
+		}
 		return editor;
 	}
 
@@ -1395,13 +1522,17 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 
 		// Restore previous answer if exists
-		const previousAnswer = this._answers.get(question.id);
+		const savedAnswer = this._answers.get(question.id);
+		const previousAnswer = savedAnswer !== undefined ? this.typedWords(question, String(savedAnswer)) : undefined;
 		const initialValue = previousAnswer !== undefined
-			? String(previousAnswer)
+			? previousAnswer
 			: question.defaultValue !== undefined ? String(question.defaultValue) : undefined;
 
-		const editor = this.createAnswerEditor(container, localize('chat.questionCarousel.enterText', 'Enter your answer'), initialValue);
-		this._inputBoxes.add(editor.onDidChangeValue(() => this.saveCurrentAnswer()));
+		const editor = this.createAnswerEditor(container, localize('chat.questionCarousel.enterText', 'Enter your answer'), initialValue, question);
+		this._inputBoxes.add(editor.onDidChangeValue(() => {
+			this._touched.add(question.id);
+			this.saveCurrentAnswer();
+		}));
 
 		this._textAnswerEditors.set(question.id, editor);
 		this._focusAnswer = () => editor.focus();
@@ -1452,7 +1583,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		// Restore previous answer if exists
 		const previousAnswer = this._answers.get(question.id);
 		const prevSingle = typeof previousAnswer === 'object' && previousAnswer !== null && hasKey(previousAnswer, { selectedValue: true }) ? previousAnswer as IChatSingleSelectAnswer : undefined;
-		const previousFreeform = prevSingle?.freeformValue;
+		const previousFreeform = this.typedWords(question, prevSingle?.freeformValue);
 		const previousSelectedValue = prevSingle?.selectedValue;
 
 		// Get default option id (for singleSelect, defaultValue is a single string)
@@ -1467,6 +1598,16 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				selectedIndex = index;
 			}
 		});
+		// Until the user answers it, a suggested pick is the selection, so submitting as is sends it.
+		const suggestedIndex = this._touched.has(question.id) ? -1 : orderedOptions.findIndex(({ option }) => this.isSuggestedOption(question, option.label));
+		if (suggestedIndex !== -1) {
+			selectedIndex = suggestedIndex;
+		} else if (this.suggestedOwnWords(question)) {
+			// A suggested answer in the user's own words selects no option, so it isn't mistaken for the agent's default
+			// or for the option the carousel selected before the suggestion came. A user's own pick marks the question
+			// answered, so it never gets here.
+			selectedIndex = -1;
+		}
 
 		const listbox = new ChatCardListbox(selectContainer, question.title, 'selected');
 		this._focusAnswer = () => listbox.focus();
@@ -1480,7 +1621,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				indicator.classList.toggle('codicon-check', isSelected);
 			});
 		};
-		const updateSelection = (newIndex: number) => {
+		const updateSelection = (newIndex: number, byUser = true) => {
+			if (byUser) {
+				this._touched.add(question.id);
+			}
 			paintSelection(newIndex);
 			// Update tracked state
 			const data = this._singleSelectItems.get(question.id);
@@ -1524,6 +1668,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			}
 			listItem.appendChild(label);
 			listItem.appendChild(indicator);
+			this.markSuggestedOption(listItem, option.label, question);
 
 			// Selecting an option answers with it, ignoring any custom answer, and goes to the next question
 			this._inputBoxes.add(dom.addDisposableListener(listItem, dom.EventType.CLICK, (e: MouseEvent) => {
@@ -1560,7 +1705,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			freeformContainer.appendChild(freeformNumber);
 			container.appendChild(freeformContainer);
 
-			const capturedFreeform = this.createAnswerEditor(freeformContainer, localize('chat.questionCarousel.enterCustomAnswer', 'Enter custom answer'), previousFreeform ?? this._ignoredFreeformValues.get(question.id));
+			const capturedFreeform = this.createAnswerEditor(freeformContainer, localize('chat.questionCarousel.enterCustomAnswer', 'Enter custom answer'), previousFreeform ?? this._ignoredFreeformValues.get(question.id), question);
 			freeformEditor = capturedFreeform;
 			// The saved answer leaves out text that a selected option overrides, so keep it here when the question is unrendered.
 			this._inputBoxes.add(toDisposable(() => {
@@ -1638,16 +1783,16 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}));
 
 		// Focus the list itself, not an option: `aria-activedescendant` is only honoured on the
-		// focused element. Or the custom answer editor, when it already has content.
+		// focused element. Or the custom answer editor, when it already has content or a suggested answer in the user's own words.
 		if (this._shouldAutoFocus()) {
-			if (freeformEditor && previousFreeform) {
+			if (freeformEditor && (previousFreeform || (selectedIndex < 0 && this.suggestedOwnWords(question)))) {
 				const capturedFreeform = freeformEditor;
 				this._inputBoxes.add(dom.runAtThisOrScheduleAtNextAnimationFrame(dom.getWindow(capturedFreeform.domNode), () => {
 					capturedFreeform.focus();
 				}));
 			} else if (listItems.length > 0) {
 				if (selectedIndex < 0 && this._options.shouldAutoSelectFirstOption !== false) {
-					updateSelection(0);
+					updateSelection(0, false);
 				}
 				this._inputBoxes.add(dom.runAtThisOrScheduleAtNextAnimationFrame(dom.getWindow(selectContainer), () => {
 					listbox.focus();
@@ -1668,7 +1813,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		// Restore previous answer if exists
 		const previousAnswer = this._answers.get(question.id);
 		const prevMulti = typeof previousAnswer === 'object' && previousAnswer !== null && hasKey(previousAnswer, { selectedValues: true }) ? previousAnswer as IChatMultiSelectAnswer : undefined;
-		const previousFreeform = prevMulti?.freeformValue;
+		const previousFreeform = this.typedWords(question, prevMulti?.freeformValue);
 		const previousSelectedValues = prevMulti?.selectedValues ?? [];
 
 		// Get default option ids (for multiSelect, defaultValue can be string or string[])
@@ -1682,10 +1827,18 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this._focusAnswer = () => listItems[focusedIndex]?.focus();
 		let firstCheckedIndex = -1;
 
+		// Until the user answers it, the suggested picks are the selection, so submitting as is sends them.
+		const suggestedPicks = !this._touched.has(question.id) && orderedOptions.some(({ option }) => this.isSuggestedOption(question, option.label));
+		// A suggested answer only in the user's own words checks no option, not even the agent's defaults.
+		const ownWordsOnly = !suggestedPicks && !!this.suggestedOwnWords(question);
 		orderedOptions.forEach(({ option }, index) => {
 			// Determine initial checked state
 			let isChecked = false;
-			if (previousSelectedValues && previousSelectedValues.length > 0) {
+			if (suggestedPicks) {
+				isChecked = this.isSuggestedOption(question, option.label);
+			} else if (ownWordsOnly) {
+				isChecked = false;
+			} else if (previousSelectedValues && previousSelectedValues.length > 0) {
 				isChecked = previousSelectedValues.includes(option.value);
 			} else if (!previousFreeform && defaultOptionIds.includes(option.id)) {
 				isChecked = true;
@@ -1725,6 +1878,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				label.textContent = option.label;
 			}
 			listItem.appendChild(label);
+			this.markSuggestedOption(listItem, option.label, question);
 
 			if (isChecked) {
 				listItem.classList.add('checked');
@@ -1735,6 +1889,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 			// Sync checkbox state with list item visual state
 			this._inputBoxes.add(checkbox.onChange(() => {
+				this._touched.add(question.id);
 				listItem.classList.toggle('checked', checkbox.checked);
 				listItem.setAttribute('aria-selected', String(checkbox.checked));
 				this.saveCurrentAnswer();
@@ -1775,9 +1930,12 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			freeformContainer.appendChild(freeformNumber);
 			container.appendChild(freeformContainer);
 
-			const capturedFreeform = this.createAnswerEditor(freeformContainer, localize('chat.questionCarousel.enterCustomAnswer', 'Enter custom answer'), previousFreeform);
+			const capturedFreeform = this.createAnswerEditor(freeformContainer, localize('chat.questionCarousel.enterCustomAnswer', 'Enter custom answer'), previousFreeform, question);
 			freeformEditor = capturedFreeform;
-			this._inputBoxes.add(capturedFreeform.onDidChangeValue(() => this.saveCurrentAnswer()));
+			this._inputBoxes.add(capturedFreeform.onDidChangeValue(() => {
+				this._touched.add(question.id);
+				this.saveCurrentAnswer();
+			}));
 			// Up from the start of the custom answer moves to the last option, keeping the custom answer
 			this._inputBoxes.add(capturedFreeform.onDidPressUpAtStart(() => {
 				if (listItems.length) {
@@ -1833,9 +1991,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			}
 		}));
 
-		// Focus on the appropriate row when rendered or the custom answer editor if it has content
+		// Focus on the appropriate row when rendered or the custom answer editor if it has content or a suggested answer in the user's own words
 		if (this._shouldAutoFocus()) {
-			if (freeformEditor && previousFreeform) {
+			if (freeformEditor && (previousFreeform || ownWordsOnly)) {
 				const capturedFreeform = freeformEditor;
 				this._inputBoxes.add(dom.runAtThisOrScheduleAtNextAnimationFrame(dom.getWindow(capturedFreeform.domNode), () => {
 					capturedFreeform.focus();
@@ -1862,6 +2020,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 					return this._passwordInputs.get(question.id)?.value;
 				}
 				const answerEditor = this._textAnswerEditors.get(question.id);
+				const suggested = answerEditor && !answerEditor.value ? this.suggestedOwnWords(question) : undefined;
+				if (suggested) {
+					return suggested;
+				}
 				return answerEditor?.value ?? (typeof question.defaultValue === 'string' ? question.defaultValue : Array.isArray(question.defaultValue) ? { selectedValues: question.defaultValue } : undefined);
 			}
 
@@ -1874,7 +2036,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 					selectedValue = originalIndex !== undefined ? question.options?.[originalIndex]?.value : undefined;
 				}
 
-				const freeformValue = this._freeformAnswerEditors.get(question.id)?.value || undefined;
+				const freeformValue = this._freeformAnswerEditors.get(question.id)?.value || (selectedValue === undefined ? this.suggestedOwnWords(question) : undefined);
 				if (selectedValue === undefined && freeformValue) {
 					return { selectedValue: undefined, freeformValue } satisfies IChatSingleSelectAnswer;
 				}
@@ -1904,8 +2066,8 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 					});
 				}
 
-				// Always include freeform value for multi-select questions
-				const freeformValue = this._freeformAnswerEditors.get(question.id)?.value || undefined;
+				// Always include freeform value for multi-select questions, and the suggestion's own words until the user answers
+				const freeformValue = this._freeformAnswerEditors.get(question.id)?.value || this.suggestedOwnWords(question);
 
 				// Return whatever was selected - defaults are applied at render time when
 				// checkboxes are initially checked, so empty selection means user unchecked all

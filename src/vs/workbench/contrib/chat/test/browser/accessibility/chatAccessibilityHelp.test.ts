@@ -15,6 +15,13 @@ import { isResponseSelectionSupported } from '../../../browser/chat.js';
 suite('Chat Accessibility Help', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('explains suggested request shortcuts and that drafts are not sent automatically', () => {
+		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true);
+		assert.ok(help.includes('<keybinding:workbench.action.chat.takeSuggestedRequestIntoInput>'));
+		assert.ok(help.includes('<keybinding:workbench.action.chat.dismissSuggestedRequest>'));
+		assert.ok(help.includes('not sent until you send it'));
+	});
+
 	test('keeps confirmation and reading guidance without implementation guarantees', () => {
 		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true);
 		assert.deepStrictEqual({
