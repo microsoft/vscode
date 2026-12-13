@@ -1030,7 +1030,8 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 				}
 				this._logService.info(`${LOG_PREFIX} Remote platform: ${platform.os}-${platform.arch}`);
 				reportProgress(localize('sshProgressInstallingCLI', "Checking remote CLI installation..."));
-				const cliInstallation = await this._ensureCLIInstalled(sshClient, platform, reportProgress);
+				const proxyEnvironment = this._getDownloadProxyEnvironment(connectionKey);
+				const cliInstallation = await this._ensureCLIInstalled(sshClient, platform, reportProgress, proxyEnvironment);
 				cliBin = cliInstallation.cliBin;
 				cliDataDir = getRemoteCLIDataDir(this._serverDataFolderName);
 
@@ -1048,7 +1049,6 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 					const spawnCommand = buildAgentHostSpawnCommand(cliBin, this._serverDataFolderName, userDataPath, this._effectiveTelemetryLevel);
 					reportProgress(localize('sshProgressStartingAgent', "Starting remote agent host..."));
 					this._logService.info(`${LOG_PREFIX} Spawning dedicated standalone agent host: ${spawnCommand}`);
-					const proxyEnvironment = this._getDownloadProxyEnvironment(connectionKey);
 					// Fire-and-forget: the spawned process is self-managed via
 					// --idle-timeout and outlives this exec channel, so we must
 					// not await its stream closing — only poll the registry for
@@ -2501,8 +2501,10 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 	 *
 	 * Returns the resolved CLI binary path and its install outcome.
 	 */
-	private async _ensureCLIInstalled(client: SSHClient, platform: { os: string; arch: string }, reportProgress: (message: string) => void): Promise<IRemoteAgentHostCliInstallResult> {
+	private async _ensureCLIInstalled(client: SSHClient, platform: { os: string; arch: string }, reportProgress: (message: string) => void, proxyEnvironment: string): Promise<IRemoteAgentHostCliInstallResult> {
 		return ensureRemoteAgentHostCliInstalled(bindSshExec(client), platform, {
+			// Pass credentials on stdin so they do not appear in the SSH command or its error messages.
+			downloadExec: proxyEnvironment ? (command, opts) => sshExec(client, 'sh -s', { ...opts, input: `${proxyEnvironment}\n${command}\n` }) : undefined,
 			serverDataFolderName: this._serverDataFolderName,
 			quality: this._quality,
 			commit: this._commit,
