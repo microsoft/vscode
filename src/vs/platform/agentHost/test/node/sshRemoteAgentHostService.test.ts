@@ -19,6 +19,7 @@ import { join } from '../../../../base/common/path.js';
 import { isWindows } from '../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
+import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { TelemetryConfiguration } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
@@ -86,6 +87,7 @@ function discoveryResponses(entries: readonly IAgentHostEndpointMetadata[], user
 class MockSSHChannel {
 	readonly stderr = { on: () => { } };
 	on(_event: string, _listener?: (...args: never[]) => void): this { return this; }
+	constructor(readonly end: (input: string) => void = () => { }) { }
 	close(): void { }
 }
 
@@ -95,6 +97,7 @@ class MockSSHChannel {
  */
 class MockSSHClient {
 	readonly execCalls: string[] = [];
+	readonly execInputs: string[] = [];
 	ended = false;
 	hangExec = false;
 
@@ -148,7 +151,7 @@ class MockSSHClient {
 			return this;
 		}
 		const response = this._execResponses.shift() ?? { stdout: '', code: 0 };
-		const channel = new MockSSHChannel();
+		const channel = new MockSSHChannel(input => this.execInputs.push(input));
 		// Simulate async SSH exec: resolve immediately via microtask
 		queueMicrotask(() => {
 			// Fire data events
@@ -544,8 +547,11 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let service: TestableSSHRemoteAgentHostMainService;
+	let configuration: TestConfigurationService;
 
 	setup(() => {
+		configuration = new TestConfigurationService();
+		disposables.add(configuration.onDidChangeConfigurationEmitter);
 		const logService = new NullLogService();
 		const productService: Pick<IProductService, '_serviceBrand' | 'quality' | 'dataFolderName'> = {
 			_serviceBrand: undefined,
@@ -556,6 +562,7 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 			logService,
 			productService as IProductService,
 			NullTelemetryService,
+			configuration,
 		);
 		disposables.add(service);
 	});
@@ -851,6 +858,33 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 		assert.ok(execCalls.some(c => c.includes('--idle-timeout 300')), `should spawn with idle timeout; saw: ${JSON.stringify(execCalls)}`);
 		assert.ok(execCalls.some(c => c.includes('--new-instance')), `spawn must request a genuinely new instance; saw: ${JSON.stringify(execCalls)}`);
 		assert.ok(execCalls.some(c => c.includes('--telemetry-level off')), `spawn must apply telemetry disablement; saw: ${JSON.stringify(execCalls)}`);
+	});
+
+	test('sends the configured download proxy over stdin only for the selected SSH host', async () => {
+		const proxy = 'http://user:p%40ss@proxy.example.test:3128';
+		await configuration.setUserConfiguration('chat.sshRemoteAgentHostProxies', {
+			'ssh:myhost': { httpsProxy: proxy },
+			'ssh:other': { httpProxy: 'http://other.example.test:3128' },
+		});
+		const newEntry = makeEndpoint({ type: 'standalone', pid: 555, instanceId: 'proxied-agent' });
+		service.execResponses = [
+			...discoveryResponses([]),
+			{ stdout: '', code: 0 },
+			{ stdout: agentEndpointsStdout([newEntry]), code: 0 },
+		];
+
+		await service.connect(makeConfig({ sshConfigHost: 'myhost' }));
+		const { execCalls, execInputs } = service.mockClients[0];
+		assert.deepStrictEqual({
+			sshCommand: execCalls.find(command => command === 'sh -s'),
+			proxyInCommand: execCalls.some(command => command.includes(proxy)),
+			inputCount: execInputs.length,
+			proxyInInput: execInputs[0]?.includes(proxy),
+			otherProxyInInput: execInputs[0]?.includes('other.example.test'),
+			newInstance: execInputs[0]?.includes('--new-instance'),
+		}, {
+			sshCommand: 'sh -s', proxyInCommand: false, inputCount: 1, proxyInInput: true, otherProxyInInput: false, newInstance: true,
+		});
 	});
 
 	test('reuses the single live standalone deterministically without a picker', async () => {
