@@ -118,6 +118,13 @@ parts:
       done
       patchelf --print-rpath "$CRAFT_PRIME/usr/share/@@NAME@@/chrome_crashpad_handler"
       ARCH_TRIPLET="@@MULTIARCH@@"
+      # Snapcraft sets NODEFLIB, but Vulkan manifests name drivers by soname. Prefer bundled Mesa,
+      # then allow host drivers such as NVIDIA, whose Vulkan driver also loads its vendor library via EGL.
+      DRIVER_RPATH="/snap/core24/current/lib/$ARCH_TRIPLET:/usr/lib/$ARCH_TRIPLET:/usr/lib64:/usr/lib"
+      patchelf --force-rpath --set-rpath '$ORIGIN:'"$DRIVER_RPATH" \
+        "$CRAFT_PRIME/usr/lib/$ARCH_TRIPLET/libvulkan.so.1" "$CRAFT_PRIME/usr/lib/$ARCH_TRIPLET/libEGL.so.1"
+      patchelf --force-rpath --set-rpath '$ORIGIN/../../lib/'"$ARCH_TRIPLET:$DRIVER_RPATH" \
+        "$CRAFT_PRIME/usr/share/@@NAME@@/libvulkan.so.1"
       for f in "$CRAFT_PRIME/usr/lib/$ARCH_TRIPLET"/libpulse.so.0.*; do
         if [ -f "$f" ] && [ ! -L "$f" ]; then
           patchelf --force-rpath --set-rpath '$ORIGIN:$ORIGIN/pulseaudio:/snap/core24/current/lib/'"$ARCH_TRIPLET" "$f"
