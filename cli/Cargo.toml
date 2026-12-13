@@ -58,7 +58,7 @@ ahp-types = "1.0.0"
 [build-dependencies]
 serde = { version="1.0.163", features = ["derive"] }
 serde_json = "1.0.96"
-winresource = "0.1"
+winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 regex = { version = "1.8.3", default-features = false, features = ["std", "unicode-perl"] }
