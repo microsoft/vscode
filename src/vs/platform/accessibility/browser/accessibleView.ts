@@ -72,6 +72,7 @@ export const enum AccessibleViewProviderId {
 	Survey = 'survey',
 	Automations = 'automations',
 	AgentsWindowExtensions = 'agentsWindowExtensions',
+	CustomizationsPanel = 'customizationsPanel',
 	ConnectionDiagnostics = 'connectionDiagnostics',
 	SessionPorts = 'sessionPorts',
 	SessionDesktop = 'sessionDesktop',

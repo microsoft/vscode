@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Limiter, raceTimeout, RunOnceScheduler, SequencerByKey } from '../../../../../../base/common/async.js';
+import { Limiter, raceCancellationError, raceTimeout, RunOnceScheduler, SequencerByKey } from '../../../../../../base/common/async.js';
 import { coalesce } from '../../../../../../base/common/arrays.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { isPassiveRelayConnection } from '../../../../../../platform/agentHost/common/meta/relayConnectionMeta.js';
@@ -63,7 +63,7 @@ import { DevContainerAgentHostSessionsProvider } from '../../agentHost/browser/d
 import type { AgentHostSessionAdapter } from '../../agentHost/browser/baseAgentHostSessionsProvider.js';
 import { mapProtocolStatus } from '../../agentHost/browser/agentHostDiffs.js';
 import { ReconnectableAgentHostAutomationStore } from '../../agentHost/browser/reconnectableAgentHostAutomationStore.js';
-import type { INestedChatFolderInfo, INestedChatWorkspace, ISendRequestOptions, ISessionsProviderAutomations, SessionResourceResolveReason, ICreateNewChatOptions } from '../../../common/sessionsProvider.js';
+import type { IFolderBranchInfo, INestedChatFolderInfo, INestedChatWorkspace, ISendRequestOptions, ISessionsProviderAutomations, SessionResourceResolveReason, ICreateNewChatOptions } from '../../../common/sessionsProvider.js';
 import { remoteAgentHostSessionTypeAuthorityPrefix, remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { readAgentDevContainerWorktreeMetadata } from '../../../../../../platform/agentHost/common/meta/agentDevContainerWorktreeMeta.js';
 import { INewSessionComposerService } from '../../../browser/newSessionComposerService.js';
@@ -599,6 +599,11 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	override async resolveNestedChatFolder(sessionId: string, chat: URI, folder: URI, token: CancellationToken): Promise<INestedChatFolderInfo> {
 		await this._ensureDevContainerConnection();
 		return super.resolveNestedChatFolder(sessionId, chat, folder, token);
+	}
+
+	override async resolveFolderBranches(folder: URI, sessionTypeId: string, token: CancellationToken): Promise<IFolderBranchInfo> {
+		await raceCancellationError(this._ensureDevContainerConnection(), token);
+		return super.resolveFolderBranches(folder, sessionTypeId, token);
 	}
 
 	override async getNestedChatBranches(sessionId: string, chat: URI, folder: URI, query: string, token: CancellationToken): Promise<readonly string[]> {

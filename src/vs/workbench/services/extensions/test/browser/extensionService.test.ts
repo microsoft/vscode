@@ -7,6 +7,8 @@ import assert from 'assert';
 import { Event } from '../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -33,13 +35,15 @@ import { IUserDataProfilesService, UserDataProfilesService } from '../../../../.
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustEnablementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
-import { IWebExtensionsScannerService, IWorkbenchExtensionEnablementService, IWorkbenchExtensionManagementService } from '../../../extensionManagement/common/extensionManagement.js';
-import { BrowserExtensionHostKindPicker } from '../../browser/extensionService.js';
+import { EnablementState, IWebExtensionsScannerService, IWorkbenchExtensionEnablementService, IWorkbenchExtensionManagementService } from '../../../extensionManagement/common/extensionManagement.js';
+import { BrowserExtensionHostFactory, BrowserExtensionHostKindPicker } from '../../browser/extensionService.js';
+import { IWebWorkerExtensionHostDataProvider } from '../../browser/webWorkerExtensionHost.js';
 import { AbstractExtensionService, IExtensionHostFactory, ResolvedExtensions } from '../../common/abstractExtensionService.js';
+import { IReadOnlyExtensionDescriptionRegistry } from '../../common/extensionDescriptionRegistry.js';
 import { ExtensionHostKind, ExtensionRunningPreference } from '../../common/extensionHostKind.js';
 import { IExtensionHostManager } from '../../common/extensionHostManagers.js';
 import { ExtensionManifestPropertiesService, IExtensionManifestPropertiesService } from '../../common/extensionManifestPropertiesService.js';
-import { ExtensionRunningLocation } from '../../common/extensionRunningLocation.js';
+import { ExtensionRunningLocation, LocalWebWorkerRunningLocation } from '../../common/extensionRunningLocation.js';
 import { ExtensionRunningLocationTracker } from '../../common/extensionRunningLocationTracker.js';
 import { ActivationKind, IExtensionHost, IExtensionService, IWillActivateEvent } from '../../common/extensions.js';
 import { ExtensionsProposedApi } from '../../common/extensionsProposedApi.js';
@@ -130,6 +134,75 @@ suite('BrowserExtensionService', () => {
 		assert.deepStrictEqual(BrowserExtensionHostKindPicker.pickRunningLocation(['workspace', 'web', 'ui'], false, true, ExtensionRunningPreference.None), ExtensionHostKind.Remote);
 		assert.deepStrictEqual(BrowserExtensionHostKindPicker.pickRunningLocation(['workspace', 'web', 'ui'], true, false, ExtensionRunningPreference.None), ExtensionHostKind.LocalWebWorker);
 		assert.deepStrictEqual(BrowserExtensionHostKindPicker.pickRunningLocation(['workspace', 'web', 'ui'], true, true, ExtensionRunningPreference.None), ExtensionHostKind.Remote);
+	});
+
+	test('initial web worker extensions exclude extensions that will run remotely', async () => {
+		const logService = new NullLogService();
+		const extensionKinds: Record<string, ExtensionKind[]> = {
+			'pub.uiAndWorkspace': ['ui', 'workspace', 'web'],
+			'pub.ui': ['ui', 'web'],
+		};
+		const createExtension = (id: string, scheme: string) => <IExtensionDescription>{
+			identifier: new ExtensionIdentifier(id),
+			extensionLocation: URI.from({ scheme, path: `/extensions/${id}` }),
+			publisher: 'pub',
+			name: id.substring('pub.'.length),
+			version: '1.0.0',
+			engines: { vscode: '*' },
+			isBuiltin: true,
+		};
+		const localExtensions = Object.keys(extensionKinds).map(id => createExtension(id, Schemas.http));
+		const remoteExtensions = Object.keys(extensionKinds).map(id => createExtension(id, Schemas.vscodeRemote));
+
+		const runningLocations = new ExtensionRunningLocationTracker(
+			{ getAllExtensionDescriptions: () => [] } as unknown as IReadOnlyExtensionDescriptionRegistry,
+			new BrowserExtensionHostKindPicker(logService),
+			<IWorkbenchEnvironmentService>{ extensionDevelopmentKind: undefined },
+			new TestConfigurationService(),
+			logService,
+			new class extends mock<IExtensionManifestPropertiesService>() {
+				override getExtensionKind(extension: IExtensionDescription): ExtensionKind[] { return extensionKinds[extension.identifier.value]; }
+			}
+		);
+		const extensionEnablementService = new class extends mock<IWorkbenchExtensionEnablementService>() {
+			override getEnablementStates(extensions: IExtension[]): EnablementState[] { return extensions.map(() => EnablementState.EnabledGlobally); }
+			override isEnabledEnablementState(): boolean { return true; }
+		};
+		const extensionsProposedApi = new class extends mock<ExtensionsProposedApi>() {
+			override updateEnabledApiProposals(): void { }
+		};
+
+		const getInitialWebWorkerExtensions = async (scannedRemoteExtensions: IExtensionDescription[]) => {
+			let dataProvider: IWebWorkerExtensionHostDataProvider | undefined;
+			const instantiationService = new class extends mock<IInstantiationService>() {
+				override createInstance<T>(_ctor: unknown, ...args: unknown[]): T {
+					dataProvider = args[2] as IWebWorkerExtensionHostDataProvider;
+					return <T>{};
+				}
+			};
+			const factory = new BrowserExtensionHostFactory(
+				extensionsProposedApi,
+				async () => localExtensions,
+				async () => scannedRemoteExtensions,
+				async () => { throw new Error('Not expected'); },
+				instantiationService,
+				new (mock<IRemoteAgentService>())(),
+				new (mock<IRemoteAuthorityResolverService>())(),
+				extensionEnablementService,
+				logService
+			);
+			factory.createExtensionHost(runningLocations, new LocalWebWorkerRunningLocation(0), true);
+			const { extensions } = await dataProvider!.getInitData();
+			return extensions.myExtensions.map(id => id.value);
+		};
+
+		assert.deepStrictEqual({
+			withRemoteExtensions: await getInitialWebWorkerExtensions(remoteExtensions),
+			withoutRemoteExtensions: await getInitialWebWorkerExtensions([]),
+		}, {
+			withRemoteExtensions: ['pub.ui'],
+			withoutRemoteExtensions: ['pub.uiAndWorkspace', 'pub.ui'],
+		});
 	});
 });
 

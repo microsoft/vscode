@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { vArray, vBoolean, vEnum, vLiteral, vNumber, vObj, vOptionalProp, vString, type ValidatorType } from '../../../base/common/validation.js';
-import { servesAgentHostCustomChannel } from './meta/agentHostCustomChannelsMeta.js';
+import { servesAgentHostConnectionChannel } from './meta/agentHostConnectionChannelsMeta.js';
 
 const answerFieldValidator = vObj({
 	field: vOptionalProp(vString()),
@@ -99,7 +99,7 @@ export interface IAgentHostNextActionReportedSession {
 
 /**
  * Each chat's suggestions are on a channel of their own, `x-vscode-nap:/<chat URI>`, which the host serves over AHP's
- * `subscribe`, `dispatchAction`, `action` and `unsubscribe` as a custom channel. AHP reserves `x-` names for such
+ * `subscribe`, `dispatchAction`, `action` and `unsubscribe` as a connection channel. AHP reserves `x-` names for such
  * channels, so it never defines them itself. A window subscribes while it shows the chat or the chat runs, and the
  * host serves it only to clients that may see the chat.
  */
@@ -107,7 +107,7 @@ export const NextActionPredictionChannelScheme = 'x-vscode-nap';
 
 /** Whether the host serves `x-vscode-nap:` channels to this client. */
 export function supportsAgentHostNextActionPrediction(result: { readonly _meta?: Readonly<Record<string, unknown>> } | undefined): boolean {
-	return servesAgentHostCustomChannel(result, NextActionPredictionChannelScheme);
+	return servesAgentHostConnectionChannel(result, NextActionPredictionChannelScheme);
 }
 
 export function nextActionPredictionChannel(chat: string): string {

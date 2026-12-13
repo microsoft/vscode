@@ -14,7 +14,8 @@ import { autorun, IObservable, IReader, observableSignalFromEvent, observableVal
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { IExtUri } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { hasKey } from '../../../../base/common/types.js';
+import { hasKey, isDefined } from '../../../../base/common/types.js';
+import { IMatch } from '../../../../base/common/filters.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuRegistry, MenuId, registerAction2, MenuItemAction, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
@@ -79,6 +80,8 @@ import { logSessionsInteraction, SessionsInteractionSource } from '../../../../w
 import { NEW_SESSION_ACTION_ID, NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { IWindowCommandContext } from '../../../../workbench/common/windowCommandContext.js';
 import { groupSessionsForPicker } from './sessionsPicker.js';
+import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { SessionSearchModel } from '../../../../workbench/contrib/sessions/common/sessionSearch.js';
 import { getSessionConversationActionId, SESSION_CONVERSATION_SIDE_CHATS_GROUP } from '../../../../workbench/contrib/sessions/browser/sessionConversationGroups.js';
 import { SessionsList } from '../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
 import { ISessionChatItem, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemCanRenameContext, SessionChatItemHasMoveDestinationContext, SessionChatItemIsUntitledContext, SessionItemHasMoveDestinationContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionsGrouping, SessionsListFocusedChatItemContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
@@ -157,6 +160,7 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 		const quickInputService = accessor.get(IQuickInputService);
 		const sessionsListModelService = accessor.get(ISessionsListModelService);
 		const sessionsManagementService = accessor.get(ISessionsManagementService);
+		const sessionsProvidersService = accessor.get(ISessionsProvidersService);
 		const contextKeyService = accessor.get(IContextKeyService);
 		const composerService = accessor.get(INewSessionComposerService);
 
@@ -211,7 +215,11 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 		};
 
 		const picker = quickInputService.createQuickPick<ISessionPickItem>({ useSeparators: true });
-		picker.placeholder = localize('searchSessions', "Search sessions by name or folder");
+		// Hosts that can search also find sessions by their messages, which matching on labels and details cannot.
+		const providerSearches = sessionsProvidersService.getProviders().map(provider => provider.createSessionSearch?.()).filter(isDefined);
+		picker.placeholder = providerSearches.length
+			? localize('searchSessionsWithMessages', "Search sessions by name, folder, or message")
+			: localize('searchSessions', "Search sessions by name or folder");
 		picker.canAcceptInBackground = true;
 		// Match on the detail row too so sessions can be found by their folder.
 		picker.matchOnDetail = true;
@@ -220,6 +228,8 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 
 		const disposables = new DisposableStore();
 		disposables.add(picker);
+		const search = disposables.add(new SessionSearchModel(providerSearches));
+		disposables.add(picker.onDidChangeValue(value => search.setQuery(value)));
 		const sessionsChanged = observableSignalFromEvent('sessionsPickerSessionsChanged', sessionsManagementService.onDidChangeSessions);
 		disposables.add(autorun(reader => {
 			sessionsChanged.read(reader);
@@ -230,14 +240,28 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 				label: `$(add) ${localize('newSession', "New Session")}`,
 				session: undefined,
 			}];
+			// The hosts' matches: those in a session's title show in its usual place, those only in a message after the rest.
+			const searchResults = search.results.read(reader) ?? [];
+			const titleMatches = new Map<string, IMatch[]>();
+			const messageMatches = searchResults.filter(result => {
+				if (result.matchInTitle || result.match === result.session.title.read(reader)) {
+					titleMatches.set(result.session.sessionId, [...result.highlights]);
+					return false;
+				}
+				return true;
+			});
 			let firstSessionItem: ISessionPickItem | undefined;
+			const shownSessions = new Set<string>();
 			const appendSessions = (label: string, sessions: readonly ISession[]): void => {
 				if (sessions.length === 0) {
 					return;
 				}
 				items.push({ type: 'separator', label });
 				for (const session of sessions) {
-					const item = toPickItem(session, reader);
+					const highlights = titleMatches.get(session.sessionId);
+					// Always shown when the host matched its title, which the picker's own filter may not match.
+					const item: ISessionPickItem = highlights ? { ...toPickItem(session, reader), alwaysShow: true, highlights: { label: highlights } } : toPickItem(session, reader);
+					shownSessions.add(session.sessionId);
 					firstSessionItem ??= item;
 					items.push(item);
 				}
@@ -248,6 +272,18 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 			appendSessions(localize('recentlyOpened', "recently opened"), sessionGroups.recent);
 			appendSessions(localize('otherSessions', "other sessions"), sessionGroups.other);
 
+			// Matches the groups above do not show, such as done sessions, and sessions found only by a message.
+			const otherMatches = searchResults.filter(result => !shownSessions.has(result.session.sessionId) || messageMatches.includes(result));
+			if (otherMatches.length) {
+				items.push({ type: 'separator', label: localize('sessionsPickerOtherMatches', "other matches") });
+				for (const result of otherMatches) {
+					const highlights = titleMatches.get(result.session.sessionId);
+					// Always shown: the picker's own filter may not match the query as the host did.
+					items.push(highlights
+						? { ...toPickItem(result.session, reader), id: `match:${result.session.sessionId}`, alwaysShow: true, highlights: { label: highlights } }
+						: { ...toPickItem(result.session, reader), id: `message:${result.session.sessionId}`, detail: `$(${Codicon.blank.id}) $(${Codicon.comment.id}) ${result.match}`, alwaysShow: true });
+				}
+			}
 			const activeItemId = picker.activeItems[0]?.id;
 			picker.items = items;
 			const activeItem = activeItemId

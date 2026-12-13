@@ -698,6 +698,86 @@ suite('buildSandboxConfigForSdk', () => {
 			}, { config: undefined, grants: { granted: [], blocked: [], containsWritable: [] } });
 		});
 	});
+
+	suite('additionalWorkingDirectories', () => {
+		test('grants normalized, deduplicated additional roots as readwritePaths across platforms', () => {
+			assert.deepStrictEqual({
+				linux: buildSandboxConfigForSdk('linux', sandbox('linux', AgentSandboxEnabledValue.On, { readwritePaths: ['/existing/'] }), undefined, undefined, undefined, undefined, ['/existing', '/repo-b/', '/repo-b/./', '/repo-c/sub/..', ''])?.userPolicy?.filesystem,
+				darwin: buildSandboxConfigForSdk('darwin', sandbox('darwin', AgentSandboxEnabledValue.On, { readwritePaths: ['/Users/u/RepoA'] }), undefined, undefined, undefined, undefined, ['/users/u/repoa', '/Users/u/RepoB/', '/users/u/repob'])?.userPolicy?.filesystem,
+				win32: buildSandboxConfigForSdk('win32', sandbox('win32', AgentSandboxEnabledValue.On, { readwritePaths: ['C:/Work/RepoA'] }), undefined, undefined, undefined, undefined, ['c:\\work\\repoa', 'C:/Work/RepoB/', 'c:/work/repob'])?.userPolicy?.filesystem,
+			}, {
+				linux: { readwritePaths: ['/existing/', '/repo-b', '/repo-c'] },
+				darwin: { readwritePaths: ['/Users/u/RepoA', '/Users/u/RepoB'] },
+				win32: { readwritePaths: ['C:\\Work\\RepoA', 'C:\\Work\\RepoB'] },
+			});
+		});
+
+		test('respects sandbox enablement and managed readwritePaths policy', () => {
+			const enabled = sandbox('linux', AgentSandboxEnabledValue.On);
+			const roots = ['/repo-b', '/repo-c'];
+			assert.deepStrictEqual({
+				off: buildSandboxConfigForSdk('linux', sandbox('linux', AgentSandboxEnabledValue.Off), undefined, undefined, undefined, undefined, roots),
+				managedEmptyList: buildSandboxConfigForSdk('linux', enabled, undefined, { enabled: true, readwritePaths: [] }, undefined, undefined, roots)?.userPolicy?.filesystem,
+				managedAllowlist: buildSandboxConfigForSdk('linux', sandbox('linux', AgentSandboxEnabledValue.On, { readwritePaths: ['/managed'] }), undefined, { enabled: true, readwritePaths: ['/managed'] }, undefined, undefined, roots)?.userPolicy?.filesystem,
+			}, {
+				off: undefined,
+				managedEmptyList: undefined,
+				managedAllowlist: { readwritePaths: ['/managed'] },
+			});
+		});
+
+		test('escapes literal dollar signs before comparing and adding readwritePaths', () => {
+			const config = sandbox('linux', AgentSandboxEnabledValue.On, {
+				deniedPaths: ['/blocked/$$SECRET'],
+				readonlyPaths: ['/ro/$$TAG'],
+				readwritePaths: ['/work/$$EXISTING/'],
+			});
+			assert.deepStrictEqual({
+				linux: buildSandboxConfigForSdk('linux', config, undefined, undefined, undefined, undefined, [
+					'/blocked/$SECRET/repo',
+					'/ro/$TAG',
+					'/work/$EXISTING',
+					'/work/$HOME/repo',
+					'/work/$HOME/repo/',
+				])?.userPolicy?.filesystem,
+				win32: buildSandboxConfigForSdk('win32', sandbox('win32', AgentSandboxEnabledValue.On, { readwritePaths: ['C:\\Work\\$$Existing'] }), undefined, undefined, undefined, undefined, [
+					'c:/work/$existing',
+					'C:/Work/$TEMP/Repo/',
+				])?.userPolicy?.filesystem,
+			}, {
+				linux: {
+					deniedPaths: ['/blocked/$$SECRET'],
+					readonlyPaths: ['/ro/$$TAG'],
+					readwritePaths: ['/work/$$EXISTING/', '/work/$$HOME/repo'],
+				},
+				win32: {
+					readwritePaths: ['C:\\Work\\$$Existing', 'C:\\Work\\$$TEMP\\Repo'],
+				},
+			});
+		});
+
+		test('respects denied and readonly ancestors while still granting roots with restricted children', () => {
+			const config = sandbox('linux', AgentSandboxEnabledValue.On, {
+				deniedPaths: ['/blocked', '~/secret', '/repo-ok/.env'],
+				readonlyPaths: ['/readonly-parent', '/repo-ok/generated'],
+			});
+			assert.deepStrictEqual(
+				buildSandboxConfigForSdk('linux', config, ['/repo-ok'], undefined, undefined, undefined, [
+					'/blocked',
+					'/blocked/repo',
+					`${homedir()}/secret/repo`,
+					'/readonly-parent',
+					'/readonly-parent/repo',
+					'/repo-ok',
+				])?.userPolicy?.filesystem,
+				{
+					deniedPaths: ['/blocked', '~/secret', '/repo-ok/.env'],
+					readonlyPaths: ['/readonly-parent', '/repo-ok/generated'],
+					readwritePaths: ['/repo-ok'],
+				},
+			);
+		});
+	});
 });
 
 suite('getAttachedLocalPaths', () => {

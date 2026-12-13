@@ -319,7 +319,7 @@ suite('Nested session status', () => {
 				couldShowSessionHeaderStatus([archived.session], undefined, false, new Set([archived.session.sessionId])),
 			],
 		}, {
-			own: NestedStatusCategory.Working,
+			own: NestedStatusCategory.PullRequestAttention,
 			workingWithCI: NestedStatusCategory.PullRequestAttention,
 			failure: NestedStatusCategory.Failed,
 			input: NestedStatusCategory.NeedsInput,
@@ -928,6 +928,27 @@ suite('Nested session status', () => {
 			originalHoverReused: true,
 			fallback: undefined,
 		});
+	});
+
+	test('keyboard hover opens the row hover when nested status is off', () => {
+		const fixture = buildTestSession({ id: 'hover-off', title: 'Parent', workspace: 'project' });
+		let shown: IHoverOptions | undefined;
+		const hoverService: IHoverService = {
+			...NullHoverService,
+			showInstantHover: options => {
+				shown = options;
+				return { isDisposed: false, dispose: () => { } };
+			},
+		};
+		const configuration = new TestConfigurationService({ [SESSIONS_LIST_NESTED_STATUS_SETTING]: false });
+		const { list, harness } = createList([fixture.session], { enabled: true, configuration, hoverService });
+		const element = list.getItem({ session: fixture.session.resource });
+		const row = list.getItemRow({ session: fixture.session.resource });
+		assert.ok(element && row);
+		harness.store.add(list.statusConfig!.registerRowHover(element, row, () => ({ content: 'Details' })));
+		list.setFocusedItem({ session: fixture.session.resource });
+		list.showFocusedItemHover();
+		assert.deepStrictEqual({ target: shown?.target === row, trap: shown?.trapFocus }, { target: true, trap: true });
 	});
 
 	test('updates a virtualized session height before scrolling it into view', () => {

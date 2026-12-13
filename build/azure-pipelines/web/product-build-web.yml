@@ -168,6 +168,7 @@ jobs:
       - ${{ if eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
         - task: AzureCLI@2
           displayName: Fetch secrets from Azure
+          condition: and(succeeded(), eq(lower(variables['VSCODE_PUBLISH']), 'true'))
           inputs:
             azureSubscription: vscode
             scriptType: pscore

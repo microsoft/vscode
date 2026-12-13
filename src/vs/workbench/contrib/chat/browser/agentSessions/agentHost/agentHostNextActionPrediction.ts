@@ -15,7 +15,7 @@ import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { agentHostNextActionPredictionStateValidator, isNextActionInteractionReason, nextActionPredictionChannel, NextActionPredictionActionType, supportsAgentHostNextActionPrediction, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
-import type { IAgentHostCustomChannelSubscription } from '../../../../../../platform/agentHost/common/agentHostCustomChannel.js';
+import type { IAgentHostConnectionChannelSubscription } from '../../../../../../platform/agentHost/common/agentHostConnectionChannel.js';
 import { NotificationType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { SessionStatus, type SessionSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -136,7 +136,7 @@ class ChatEntry {
 /** A chat's `x-vscode-nap:` channel on the host that serves the chat. */
 interface IChatChannel {
 	readonly chat: string;
-	readonly subscription: IAgentHostCustomChannelSubscription;
+	readonly subscription: IAgentHostConnectionChannelSubscription;
 	/** What the window last sent of what it shows of the chat, until the host forgets it. */
 	presenceKey: string | undefined;
 	dispose(): void;
@@ -358,7 +358,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 
 	private _supports(): boolean {
 		const connection = this._connection;
-		return !!connection.subscribeCustomChannel && connection.connectionAvailable?.get() !== false && supportsAgentHostNextActionPrediction(connection.initializeResult.get());
+		return !!connection.subscribeConnectionChannel && connection.connectionAvailable?.get() !== false && supportsAgentHostNextActionPrediction(connection.initializeResult.get());
 	}
 
 	private _enabled(): boolean {
@@ -379,7 +379,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 
 	private _watchConnection(): void {
 		const connection = this._connection;
-		if (!connection.subscribeCustomChannel) {
+		if (!connection.subscribeConnectionChannel) {
 			return;
 		}
 		const runs = new Map<string, SessionRun>();
@@ -473,7 +473,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 	}
 
 	private _openChannel(chat: string): void {
-		const subscription = this._connection.subscribeCustomChannel!(nextActionPredictionChannel(chat));
+		const subscription = this._connection.subscribeConnectionChannel!(nextActionPredictionChannel(chat));
 		const store = new DisposableStore();
 		store.add(subscription);
 		const channel: IChatChannel = { chat, subscription, presenceKey: undefined, dispose: () => store.dispose() };

@@ -7,27 +7,28 @@ import { CancellationToken } from '../../../base/common/cancellation.js';
 import { IDisposable } from '../../../base/common/lifecycle.js';
 import { IObservable } from '../../../base/common/observable.js';
 import { URI } from '../../../base/common/uri.js';
-import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { RawContextKey } from '../../contextkey/common/contextkey.js';
 import { FileSystemProviderErrorCode } from '../../files/common/files.js';
+import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IMissionControlEnvironment } from './cloudSandboxAgentHost.js';
 import { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import { CategorizedConnectionError, type CategorizedConnectionErrorCode } from './connectionTelemetry.js';
 import type { IAgentHostDevTunnel } from './meta/agentHostDevTunnelMeta.js';
+import type { GitHubEnvironmentsHostPolicyState } from './missionControlRemoteControlPolicy.js';
 
 export const AgentHostRemoteConnectionsSettingId = 'chat.agentHost.remoteConnections';
 export const AgentHostDefaultCloneDirectorySettingId = 'chat.agentHost.defaultCloneDirectory';
 export const GitHubEnvironmentsEnabledSettingId = 'chat.agentHost.githubEnvironments.enabled';
 export const GITHUB_ENVIRONMENTS_DOCS_URL = 'https://aka.ms/vscode-agent-environments';
-export const GitHubEnvironmentsAvailabilityTreatment = 'githubEnvironmentsAvailable';
-export const GitHubEnvironmentsAvailableContext = new RawContextKey<boolean>('githubEnvironmentsAvailable', false);
+export const GitHubEnvironmentsAvailableContext = new RawContextKey<boolean>('githubEnvironmentsAvailable', true);
 
 export const IMissionControlAvailabilityService = createDecorator<IMissionControlAvailabilityService>('missionControlAvailabilityService');
 
-/** Experiment availability is independent of, and takes precedence over, user configuration. */
+/** Exposes the local Agent Host's evaluated GitHub Environments policy to the workbench. */
 export interface IMissionControlAvailabilityService {
 	readonly _serviceBrand: undefined;
-	readonly available: IObservable<boolean | undefined>;
+	/** Evaluated remote-control policy advertised by the local Agent Host, or `undefined` while unknown. */
+	readonly hostPolicy: IObservable<GitHubEnvironmentsHostPolicyState | undefined>;
 }
 export const MissionControlUseLocalCredentialsSettingId = 'chat.agentHost.experimentalMissionControl.useLocalCredentials';
 export const MissionControlUseLocalCredentialsConfigKey = 'missionControlUseLocalCredentials';
@@ -56,7 +57,7 @@ export function isGitHubEnvironmentBackend(backend: AgentHostRemoteConnectionsBa
 
 /** Why GitHub environment sharing could not be enabled. */
 export type GitHubEnvironmentSharingFailureReason =
-	/** Sharing is unavailable, e.g. because of the experiment, settings, or disabled AI features. */
+	/** Sharing is unavailable, e.g. because of settings or disabled AI features. */
 	| 'unavailable'
 	/** The Copilot account is not a GitHub.com account. */
 	| 'nonGitHubAccount'
@@ -103,7 +104,7 @@ export interface IMissionControlSharingService {
 	readonly state: IObservable<'disabled' | 'connecting' | 'enabled'>;
 	/**
 	 * Whether this computer is to be shared as a GitHub environment: the user chose to share it, as remembered across
-	 * restarts, and GitHub environments are not unavailable. Unlike {@link state}, it stays `true` while the environment
+	 * restarts, and the host policy does not prohibit sharing. Unlike {@link state}, it stays `true` while the environment
 	 * connects or registers again, e.g. after a rename.
 	 */
 	readonly enabled: IObservable<boolean>;

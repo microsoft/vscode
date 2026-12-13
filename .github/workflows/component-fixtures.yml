@@ -468,7 +468,6 @@ jobs:
     needs:
       - screenshots
     permissions:
-      actions: read
       id-token: write
     runs-on: *runner
     steps:

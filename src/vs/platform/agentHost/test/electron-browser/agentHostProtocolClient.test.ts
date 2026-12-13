@@ -78,7 +78,8 @@ import type { IAgentHostFirstResponseDiagnostic } from '../../common/otel/agentH
 import { AgentHostAuthenticationPendingError } from '../../common/agentHostAdvertisedAuthentication.js';
 import type { IMissionControlCredentialSealingRequest } from '../../common/agentService.js';
 import { getModelSourceRegistrationDigest } from '../../common/agentHostCredentialSealing.js';
-import { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement, AgentHostCatalogManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement, AgentHostCatalogManagementCapability, AgentHostSessionMcpEnablementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { SetSessionMcpServerEnabledMethod } from '../../common/agentHostCustomizationManagement.js';
 import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 
 // Settings used to exercise declarative agent-host mirroring. Registered by this
@@ -4826,6 +4827,33 @@ suite('AgentHostProtocolClient', () => {
 		assert.strictEqual(transport.sentMessages.length, before);
 	});
 
+	test('sends only scoped MCP intent and confirms or rejects the host response', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostSessionMcpEnablementCapability]: true });
+		transport.sentMessages.length = 0;
+		const session = URI.parse('vendor-session://host/opaque');
+		const outcomes: boolean[] = [];
+		for (const [index, enabled] of [false, true].entries()) {
+			let settled = false;
+			const pending = client.setSessionMcpServerEnabled!(session, 'opaque server', enabled).finally(() => { settled = true; });
+			await Promise.resolve();
+			outcomes.push(settled);
+			transport.fireMessage({ jsonrpc: '2.0', id: index + 2, result: null });
+			await pending;
+			outcomes.push(settled);
+		}
+		const rejected = client.setSessionMcpServerEnabled!(session, 'opaque server', false);
+		transport.fireMessage({ jsonrpc: '2.0', id: 4, error: { code: JsonRpcErrorCodes.InvalidRequest, message: 'Host refused' } });
+		await assert.rejects(rejected, /Host refused/);
+		assert.deepStrictEqual({ requests: transport.sentMessages, outcomes }, {
+			requests: [false, true, false].map((enabled, index) => ({
+				jsonrpc: '2.0', id: index + 2, method: SetSessionMcpServerEnabledMethod,
+				params: { session: session.toString(), id: 'opaque server', enabled },
+			})),
+			outcomes: [false, true, false, true],
+		});
+	});
+
 	test('routes typed catalog transactions and native MCP requests without replaying failures', async () => {
 		const { client, transport } = createClient();
 		await connectClient(client, transport, { [AgentHostCatalogManagementCapability]: true });
@@ -4889,7 +4917,7 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
-	test('a custom channel takes the actions after each snapshot, apart from every other action, and subscribes again after a reconnect or relay re-authentication', async () => {
+	test('a connection channel takes the actions after each snapshot, apart from every other action, and subscribes again after a reconnect or relay re-authentication', async () => {
 		const connections: TestProtocolTransport[] = [];
 		const trust = createWorkspaceTrustServices();
 		const client = disposables.add(new AgentHostProtocolClient('test.example:1234', () => {
@@ -4912,7 +4940,7 @@ suite('AgentHostProtocolClient', () => {
 			workspaceTrustEnablementService, trust.management, trust.request, nullAssignmentService));
 		await client.connect();
 		const received: unknown[] = [];
-		const subscription = client.subscribeCustomChannel('x-test:/c');
+		const subscription = client.subscribeConnectionChannel('x-test:/c');
 		disposables.add(subscription.onDidSnapshot(state => received.push(state)));
 		disposables.add(subscription.onDidAction(action => received.push(action.type)));
 		const others: string[] = [];
@@ -4928,7 +4956,7 @@ suite('AgentHostProtocolClient', () => {
 		const reconnected = Event.toPromise(client.onDidReconnect);
 		connections[0].fireClose();
 		// A subscription made while the client reconnects subscribes once.
-		disposables.add(client.subscribeCustomChannel('x-test:/d'));
+		disposables.add(client.subscribeConnectionChannel('x-test:/d'));
 		await reconnected;
 		await timeout(0);
 		// A relay client re-authenticates on the same connection, after the host closed its channels.
@@ -5014,6 +5042,11 @@ suite('AgentHostProtocolClient', () => {
 	}
 
 	for (const capability of [undefined, false, 'true', {}]) {
+		test(`keeps scoped MCP writes unavailable without a valid capability (${JSON.stringify(capability)})`, async () => {
+			const { client, transport } = createClient();
+			await connectClient(client, transport, { [AgentHostSessionMcpEnablementCapability]: capability });
+			assert.strictEqual(client.setSessionMcpServerEnabled, undefined);
+		});
 		test(`keeps catalog management unavailable without a valid capability (${JSON.stringify(capability)})`, async () => {
 			const { client, transport } = createClient();
 			await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true, [AgentHostCatalogManagementCapability]: capability });

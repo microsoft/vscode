@@ -19,9 +19,9 @@ import { ILogService, NullLogService } from '../../../../../../../platform/log/c
 import { ITelemetryService } from '../../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IAuthenticationService } from '../../../../../../services/authentication/common/authentication.js';
-import { CHAT_SETUP_ACTION_ID } from '../../../../../chat/browser/actions/chatActions.js';
-import { IRemoteAgentHostConnectionCustomizationService } from '../../../../../chat/browser/remoteAgentHost/remoteAgentHostConnectionCustomization.js';
-import { AgentHostOperationSignIn } from '../../browser/agentHostOperationSignIn.js';
+import { CHAT_SETUP_ACTION_ID } from '../../../../browser/actions/chatActions.js';
+import { AgentHostOperationSignIn } from '../../../../browser/agentSessions/agentHost/agentHostOperationSignIn.js';
+import { IRemoteAgentHostConnectionCustomizationService } from '../../../../browser/remoteAgentHost/remoteAgentHostConnectionCustomization.js';
 
 suite('AgentHostOperationSignIn', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

@@ -132,16 +132,20 @@ suite('AgentHostConfigurationSync', () => {
 			{ userValue: true },
 			{ userValue: false, workspaceValue: true },
 			{ policyValue: false, userValue: true },
+			// An experiment treatment changes the default.
+			{ defaultValue: true },
+			{ defaultValue: true, userValue: false },
 		];
 		const results = [AgentHostConfigurationSyncTarget.Local, AgentHostConfigurationSyncTarget.RemoteExtensionHost, AgentHostConfigurationSyncTarget.Remote].map(target =>
 			layers.map(value => resolveAgentHostConfigurationSyncPatch(createConfigurationService({
 				[CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING]: value,
 			}), target)[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]));
 		assert.deepStrictEqual(results, [
-			[false, false, true, false, false],
-			[false, false, true, false, false],
-			[false, false, true, false, false],
+			[false, false, true, false, false, true, false],
+			[false, false, true, false, false, true, false],
+			[false, false, true, false, false, true, false],
 		]);
+		assert.deepStrictEqual(automationBackgroundConfigurationProperties[CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING].experiment, { mode: 'auto' });
 	});
 
 	for (const target of [AgentHostConfigurationSyncTarget.Local, AgentHostConfigurationSyncTarget.Remote]) {

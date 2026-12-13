@@ -1211,13 +1211,23 @@ export class ActionListWidget<T> extends Disposable {
 							: label;
 						const standaloneToggle = element.standaloneToggle;
 						if (standaloneToggle) {
+							let name = stripNewlines(standaloneToggle.label);
+							if (element.badge) {
+								name = element.badgeBeforeLabel
+									? stripNewlines(element.badge) + ', ' + name
+									: name + ', ' + stripNewlines(element.badge);
+							}
 							const getLabel = (checked: boolean) => {
-								const label = checked
-									? localize('actionList.standaloneToggle.on', "{0}, on", standaloneToggle.label)
-									: localize('actionList.standaloneToggle.off', "{0}, off", standaloneToggle.label);
-								return withSubmenuHint(standaloneToggle.disabled && standaloneToggle.title
-									? localize('actionList.standaloneToggle.disabledReason', "{0}, {1}", label, stripNewlines(standaloneToggle.title))
-									: label);
+								let label = checked
+									? localize('actionList.standaloneToggle.on', "{0}, on", name)
+									: localize('actionList.standaloneToggle.off', "{0}, off", name);
+								if (standaloneToggle.disabled && standaloneToggle.title) {
+									label = localize('actionList.standaloneToggle.disabledReason', "{0}, {1}", label, stripNewlines(standaloneToggle.title));
+								}
+								if (element.ariaDescription) {
+									label = label + ', ' + stripNewlines(element.ariaDescription);
+								}
+								return withSubmenuHint(label);
 							};
 							return standaloneToggle.checkedObservable?.map(getLabel) ?? getLabel(standaloneToggle.checked);
 						}

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CommentModeController, CommentsModel, CommentsView, EditorController, EditorModel, EditorView, GutterMarker, OffsetRange, Selection, StringEdit, StringReplacement, StringValue, commands, findNodeOffsetById, vscodeHostKeyboardProfile, vscodeLocalKeyboardProfile, type CodeBlockAstNode, type InsertAction, type LinkPresentationKind } from '@vscode/markdown-editor';
+import { CommentModeController, CommentsModel, CommentsView, EditorController, EditorModel, EditorView, GutterMarker, OffsetRange, Selection, StringEdit, StringReplacement, StringValue, commands, findNodeOffsetById, vscodeHostKeyboardProfile, vscodeLocalKeyboardProfile, type CodeBlockAstNode, type LinkPresentationKind } from '@vscode/markdown-editor';
 import type { IframeEmbeddedEditorHostTransport, IframeEmbeddedEditorProvider, ResolvedIframeEmbeddedEditor } from '@vscode/markdown-editor/web-editors';
 import { Disposable, autorun, observableValue, transaction } from '@vscode/observables';
 import { HubRpcConnection } from '@vscode/hubrpc';
@@ -15,7 +15,7 @@ import '@vscode/markdown-editor/commentWidget.css';
 import './markdownEditor.css';
 import { WebviewSyntaxHighlighter } from './syntaxHighlighter';
 import { WebviewLinkPresentationProvider } from './linkPresentationProvider';
-import { markdownEditorHost, markdownEditorRenderer, type CodeBlockEditorProviderDefinition, type MarkdownEditorConfiguration, type MarkdownEditorHost, type MarkdownEditorVersion } from '../src/preview/markdownEditorProtocol';
+import { collectExtraBlockInsertActions, markdownEditorHost, markdownEditorRenderer, type CodeBlockEditorProviderDefinition, type MarkdownEditorConfiguration, type MarkdownEditorHost, type MarkdownEditorVersion } from '../src/preview/markdownEditorProtocol';
 import { createMarkdownEditorRpcConnection, MarkdownEditorRpcTransport } from '../src/preview/markdownEditorRpc';
 import { LazyCodeBlockEditorFactory } from '../src/preview/lazyCodeBlockEditorFactory';
 import { TextOperation, WebEditorClient, diffText, type ContentEdit } from '@vscode/web-editors';
@@ -860,30 +860,10 @@ class Editor extends Disposable {
 		if (!this.#controller) {
 			return;
 		}
-		const seen = new Set<string>(['mermaid', 'widget:task-progress']);
-		const actions: InsertAction[] = [];
-		for (const provider of this.#codeBlockEditorProviders) {
-			const language = provider.selector.language;
-			if (!language || seen.has(language)) {
-				continue;
-			}
-			seen.add(language);
-			const entries = provider.insertActions ?? [{}];
-			for (const entry of entries) {
-				const label = entry.label ?? formatCodeBlockEditorLabel(language);
-				// Place the caret on a new line after the closing fence so the embedded editor renders immediately.
-				const text = entry.content !== undefined
-					? `\`\`\`${language}\n${entry.content}\n\`\`\`\n`
-					: `\`\`\`${language}\n\n\`\`\`\n`;
-				actions.push({
-					id: language === 'drawio' ? 'drawio' : 'contributed',
-					label,
-					text,
-					cursorOffset: text.length,
-				});
-			}
-		}
-		this.#controller.insertActions.extraBlockActions.set(actions, undefined);
+		this.#controller.insertActions.extraBlockActions.set(
+			collectExtraBlockInsertActions(this.#codeBlockEditorProviders),
+			undefined,
+		);
 	}
 
 	#createIframeProviders(definitions: readonly CodeBlockEditorProviderDefinition[]): readonly IframeEmbeddedEditorProvider[] {
@@ -1061,18 +1041,6 @@ function toStringEdit(edits: readonly ContentEdit[]): StringEdit | undefined {
 		delta += edit.newText.length - edit.length;
 		return StringReplacement.replace(new OffsetRange(start, start + edit.length), edit.newText);
 	}));
-}
-
-function formatCodeBlockEditorLabel(language: string): string {
-	const normalized = language.toLowerCase();
-	if (normalized === 'drawio') {
-		return 'Draw.io';
-	}
-	return language
-		.split(/[-_:/]+/)
-		.filter(Boolean)
-		.map(part => part.charAt(0).toUpperCase() + part.slice(1))
-		.join(' ');
 }
 
 new Editor(document.getElementById('editor')!, readInitialState());
