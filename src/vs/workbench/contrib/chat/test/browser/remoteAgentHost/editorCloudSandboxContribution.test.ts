@@ -1263,6 +1263,7 @@ suite('Editor cloud sandbox discovery', () => {
 		const h = createHarness(store, { storageService, chatVisible: false, listSessions: () => pending.p });
 		h.contribution.materializeTasks = false;
 		await Promise.all(h.initialRefreshes);
+		await timeout(0);
 		const before = { network: [...h.networkCalls], items: h.items().map(item => item.resource.toString()) };
 		const content = store.add(await h.contentProviders.get(CLOUD_SANDBOX_TASK_SCHEME)!.provideChatSessionContent(resource, CancellationToken.None));
 		await pending.complete({ kind: 'complete', sessions: [discovered] });
@@ -2042,6 +2043,7 @@ suite('Editor cloud sandbox discovery', () => {
 	test('already-visible Chat starts exactly one initial scan across controller registrations', async () => {
 		const h = createHarness(store);
 		await Promise.all(h.initialRefreshes);
+		await timeout(0);
 		assert.deepStrictEqual({ network: h.networkCalls, items: h.items().map(item => item.label) }, { network: ['feed', 'list'], items: [discovered.name] });
 	});
 
@@ -3910,6 +3912,7 @@ suite('Editor cloud sandbox discovery', () => {
 			},
 		});
 		await started.p;
+		await timeout(0);
 		const before = restored.items().map(item => [item.resource.toString(), item.label, item.status]);
 		const offlineTrusted = (await restored.workspaceTrust.getUriTrustInfo(toAgentHostUri(URI.file('/workspaces/repo'), authority))).trusted;
 		await pending.complete({
