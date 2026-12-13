@@ -1744,29 +1744,32 @@ suite('AgentHostClientTools', () => {
 				const { handler, connection } = createHandlerWithMocks(disposables, tools, { toolSets: [lateToolSet] }, undefined, startupToolsRegistered);
 				const chat = disposables.add(await handler.provideChatSessionContent(URI.parse('agent-host-copilot:/session-1'), CancellationToken.None));
 				assert.ok(chat.prepareForClientTools);
+				const preparingAt = Date.now();
 				const prepared = chat.prepareForClientTools(CancellationToken.None);
 				await beforeStartupToolsRegistered(tools);
 				await prepared;
-				return connection.dispatchedActions.flatMap(({ action }) => action.type === ActionType.SessionActiveClientSet
-					? [action.activeClient.tools.map(tool => tool.name)]
-					: []);
+				return {
+					published: connection.dispatchedActions.flatMap(({ action }) => action.type === ActionType.SessionActiveClientSet
+						? [action.activeClient.tools.map(tool => tool.name)]
+						: []),
+					waitedMs: Date.now() - preparingAt,
+				};
 			}
 
 			test('a turn started before startup tools are registered publishes them', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 				const startupToolsRegistered = new DeferredPromise<void>();
-				const published = await prepareTurn(startupToolsRegistered.p, async tools => {
+				const result = await prepareTurn(startupToolsRegistered.p, async tools => {
 					await timeout(1_000);
 					// Registration announces the change only after a debounce.
 					tools.push(lateTool);
 					startupToolsRegistered.complete();
 				});
-				assert.deepStrictEqual(published, [['lateTool']]);
+				assert.deepStrictEqual(result, { published: [['lateTool']], waitedMs: 1_000 });
 			}));
 
 			test('a turn stops waiting for startup tools after a bounded time', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-				const startedAt = Date.now();
-				const published = await prepareTurn(new Promise<void>(() => { }), async () => { });
-				assert.deepStrictEqual({ published, waited: Date.now() - startedAt >= 5_000 }, { published: [[]], waited: true });
+				const result = await prepareTurn(new Promise<void>(() => { }), async () => { });
+				assert.deepStrictEqual(result, { published: [[]], waitedMs: 5_000 });
 			}));
 		});
 
