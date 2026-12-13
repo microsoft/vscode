@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { findGit, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir, stripCommitMessageComments, Repository } from '../git';
-import { RefType } from '../api/git.constants';
+import { GitErrorCodes, RefType } from '../api/git.constants';
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -140,6 +140,73 @@ suite('git', () => {
 					stagedAfterRevert: ['t.md'],
 					stagedAfterRestore: ['t.md']
 				});
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
+		test('keeps the staged file mode when staging or unstaging selected ranges', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-stage-mode-'));
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				await git.exec(directory, ['config', 'user.name', 'Stage Tester']);
+				await git.exec(directory, ['config', 'user.email', 'stage@example.com']);
+				await git.exec(directory, ['config', 'commit.gpgsign', 'false']);
+
+				const dotGit = await git.getRepositoryDotGit(directory);
+				const repository = git.open(directory, undefined, dotGit, logger);
+				const encoder = new TextEncoder();
+				const getMode = async (file: string) => (await git.exec(directory, ['ls-files', '--stage', '--', `:(literal)${file}`])).stdout.split(' ')[0];
+
+				await fs.promises.writeFile(path.join(directory, 'committed.sh'), 'one\n');
+				await git.exec(directory, ['add', 'committed.sh']);
+				await git.exec(directory, ['commit', '-m', 'initial']);
+				await git.exec(directory, ['update-index', '--chmod=+x', 'committed.sh']);
+				await repository.stage(path.join(directory, 'committed.sh'), encoder.encode('one\ntwo\n'));
+				const stagedMode = await getMode('committed.sh');
+
+				await fs.promises.writeFile(path.join(directory, 'added.sh'), 'one\ntwo\n');
+				await git.exec(directory, ['add', 'added.sh']);
+				await git.exec(directory, ['update-index', '--chmod=+x', 'added.sh']);
+				await repository.stage(path.join(directory, 'added.sh'), encoder.encode('one\n'));
+				const unstagedMode = await getMode('added.sh');
+
+				// As a glob, `x[0].sh` also matches `x0.sh`, which comes first in the index.
+				await fs.promises.writeFile(path.join(directory, 'x0.sh'), 'one\n');
+				await fs.promises.writeFile(path.join(directory, 'x[0].sh'), 'one\n');
+				await git.exec(directory, ['add', '--', 'x0.sh', ':(literal)x[0].sh']);
+				await git.exec(directory, ['update-index', '--chmod=+x', 'x0.sh']);
+				await repository.stage(path.join(directory, 'x[0].sh'), encoder.encode('one\ntwo\n'));
+				const globNameMode = await getMode('x[0].sh');
+
+				assert.deepStrictEqual({ stagedMode, unstagedMode, globNameMode }, {
+					stagedMode: '100755',
+					unstagedMode: '100755',
+					globNameMode: '100644'
+				});
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
+		test('does not stage selected ranges of a file that is no longer in the index', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-stage-unknown-'));
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				await git.exec(directory, ['config', 'user.name', 'Stage Tester']);
+				await git.exec(directory, ['config', 'user.email', 'stage@example.com']);
+				await git.exec(directory, ['config', 'commit.gpgsign', 'false']);
+
+				const dotGit = await git.getRepositoryDotGit(directory);
+				const repository = git.open(directory, undefined, dotGit, logger);
+
+				await git.exec(directory, ['commit', '--allow-empty', '-m', 'initial']);
+				await fs.promises.writeFile(path.join(directory, 'removed.txt'), 'one\n');
+				await git.exec(directory, ['add', 'removed.txt']);
+				await git.exec(directory, ['rm', '--cached', 'removed.txt']);
+
+				await assert.rejects(repository.stage(path.join(directory, 'removed.txt'), new TextEncoder().encode('one\ntwo\n')), { gitErrorCode: GitErrorCodes.UnknownPath });
+				assert.strictEqual((await git.exec(directory, ['ls-files', '--', 'removed.txt'])).stdout, '');
 			} finally {
 				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 			}

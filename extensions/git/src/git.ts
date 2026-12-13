@@ -2161,23 +2161,15 @@ export class Repository {
 			});
 		}
 
-		const treeish = await this.getCommit('HEAD').then(() => 'HEAD', () => '');
-		let mode: string;
-		let add: string = '';
+		const elements = await this.lsfiles(`:(literal)${relativePath}`);
 
-		try {
-			const details = await this.getObjectDetails(treeish, path);
-			mode = details.mode;
-		} catch (err) {
-			if (err.gitErrorCode !== GitErrorCodes.UnknownPath) {
-				throw err;
-			}
-
-			mode = '100644';
-			add = '--add';
+		if (elements.length === 0) {
+			throw new GitError({ message: 'Path not known by git', gitErrorCode: GitErrorCodes.UnknownPath });
 		}
 
-		await this.exec(['update-index', add, '--cacheinfo', mode, hash, relativePath]);
+		const { mode } = elements[0];
+
+		await this.exec(['update-index', '--cacheinfo', mode, hash, relativePath]);
 	}
 
 	async checkout(treeish: string, paths: string[], opts: { track?: boolean; detached?: boolean } = Object.create(null)): Promise<void> {
