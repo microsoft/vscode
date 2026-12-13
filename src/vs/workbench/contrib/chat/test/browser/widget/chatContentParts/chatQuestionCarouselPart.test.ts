@@ -258,14 +258,14 @@ suite('ChatQuestionCarouselPart', () => {
 
 		test('copies each question code block without fences or surrounding markdown', async () => {
 			const clipboard = new TestClipboardService();
-			const commands = ["printf 'copy-test\\n'", '  printf "<>&"\n\tprintf "second line"  '];
-			const message = `Review **these commands**:\n\n\`\`\`bash\n${commands[0]}\n\`\`\`\n\n\`\`\`\n${commands[1]}\n\`\`\``;
+			const commands = ["printf 'copy-test\\n'", '  printf "<>&"\n\tprintf "second line"  ', 'echo $(pwd)'];
+			const message = `Review **these commands**:\n\n\`\`\`bash\n${commands[0]}\n\`\`\`\n\n\`\`\`\n${commands[1]}\n\`\`\`\n\n\`\`\`bash\n${commands[2]}\n\`\`\``;
 			const carousel = createMockCarousel([{
 				id: 'q1', type: 'text', title: 'Question',
 				message: `Question ${message}`,
-				detailedMessage: new MarkdownString(`Detailed ${message}`),
+				detailedMessage: new MarkdownString(`Detailed ${message}`, { supportThemeIcons: true }),
 			}]);
-			carousel.message = new MarkdownString(`Carousel ${message}`);
+			carousel.message = new MarkdownString(`Carousel ${message}`, { supportThemeIcons: true });
 			createWidget(carousel, undefined, mainWindow.document.body, instantiationService => {
 				instantiationService.stub(IClipboardService, clipboard);
 			});

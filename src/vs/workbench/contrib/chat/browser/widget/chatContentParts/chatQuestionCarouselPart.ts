@@ -957,13 +957,20 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	/** Renders question text as chat markdown, with tables that scroll sideways instead of being clipped by the card. */
 	private renderQuestionMarkdown(selector: string, markdown: IMarkdownString, store: DisposableStore): HTMLElement {
 		const container = dom.$(selector);
+		const codeBlocks: string[] = [];
 		const rendered = store.add(this._markdownRenderer.render(markdown, {
 			markedOptions: { gfm: true, breaks: true },
+			markedExtensions: [{
+				walkTokens: token => {
+					if (token.type === 'code') {
+						codeBlocks.push(token.text);
+					}
+				},
+			}],
 			asyncRenderCallback: () => this._onDidChangeHeight.fire(),
 		}));
-		// Capture the plain code before asynchronous syntax highlighting replaces the placeholders.
-		for (const codeBlock of rendered.element.querySelectorAll<HTMLElement>('.code[data-code]')) {
-			const code = codeBlock.textContent ?? '';
+		for (const [index, codeBlock] of rendered.element.querySelectorAll<HTMLElement>('.code[data-code]').entries()) {
+			const code = codeBlocks[index];
 			const wrapper = dom.$('.chat-question-code-block');
 			codeBlock.replaceWith(wrapper);
 			const actions = dom.append(wrapper, dom.$('.chat-question-code-block-actions'));
