@@ -7,18 +7,21 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { LRUCache } from '../../../../base/common/map.js';
+import { getComparisonKey } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { SendRemoteMessageToolReferenceName } from '../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
-import { maxRemoteMessageLength, parseSendRemoteMessageOptions, RemoteSessionMessageRouter } from './remoteSessionMessageRouter.js';
+import { IRemoteMessageApproval, ISendRemoteMessageOptions, maxRemoteMessageLength, parseSendRemoteMessageOptions, RemoteSessionMessageRouter } from './remoteSessionMessageRouter.js';
 import { assertRemoteSessionCaller } from './remoteSessionSource.js';
 import { remoteSessionToolsWhen } from '../common/remoteSessions.js';
 
 export class SendRemoteMessageTool extends Disposable implements IToolImpl {
 	private readonly router: RemoteSessionMessageRouter;
+	private readonly copiedLinkApprovals = new LRUCache<string, { readonly source: string; readonly options: ISendRemoteMessageOptions; readonly target: IRemoteMessageApproval }>(100);
 
 	constructor(
 		@IInstantiationService instantiationService: IInstantiationService,
@@ -61,18 +64,28 @@ export class SendRemoteMessageTool extends Disposable implements IToolImpl {
 		assertRemoteSessionCaller(context.chatSessionResource);
 		const copiedLink = this.isProductLink(options.session);
 		const target = await this.router.prepareTarget(context.chatSessionResource, options.session, token, copiedLink ? this.productService.urlProtocol : undefined);
+		if (copiedLink) {
+			this.copiedLinkApprovals.set(context.toolCallId, { source: getComparisonKey(context.chatSessionResource), options, target });
+		}
 		const message = new MarkdownString().appendText(localize('remoteMessage.confirmation', "Send this message to {0} on {1}? It will use the target chat's existing permissions and queue behind any active or pending turns.", target.chat, target.host.label));
 		message.appendText(`\n\n${options.message}`);
 		return {
 			invocationMessage: localize('remoteMessage.invocation', "Sending a remote message"),
 			pastTenseMessage: localize('remoteMessage.past', "Processed a remote message"),
-			// Carry the resolved destination through approval so a copied URL cannot resolve to a different host at send time.
-			...(copiedLink ? { toolSpecificData: { kind: 'sessionCreated', openLink: target.openLink, label: target.host.label, isChat: true } as const } : {}),
 			confirmationMessages: {
 				title: localize('remoteMessage.confirmationTitle', "Send Remote Message"),
 				message,
 			},
 		};
+	}
+
+	override dispose(): void {
+		this.copiedLinkApprovals.clear();
+		super.dispose();
+	}
+
+	handleConfirmationDenied(invocation: IToolInvocation): void {
+		this.copiedLinkApprovals.delete(invocation.callId);
 	}
 
 	private isProductLink(reference: string): boolean {
@@ -85,16 +98,19 @@ export class SendRemoteMessageTool extends Disposable implements IToolImpl {
 			throw new Error(localize('remoteMessage.missingContext', "Remote messaging requires an originating chat."));
 		}
 		assertRemoteSessionCaller(invocation.context.sessionResource);
-		let session = options.session;
-		if (this.isProductLink(session)) {
-			if (invocation.toolSpecificData?.kind !== 'sessionCreated') {
+		let approval: IRemoteMessageApproval | undefined;
+		if (this.isProductLink(options.session)) {
+			const prepared = this.copiedLinkApprovals.get(invocation.callId);
+			if (!prepared || prepared.source !== getComparisonKey(invocation.context.sessionResource)
+				|| prepared.options.session !== options.session || prepared.options.message !== options.message) {
 				throw new Error(localize('remoteMessage.unpreparedLink', "The copied session link has no confirmed destination."));
 			}
-			session = invocation.toolSpecificData.openLink;
+			approval = prepared.target;
 		}
-		const result = await this.router.send(invocation.context.sessionResource, { ...options, session }, invocation.callId, token);
+		const result = await this.router.send(invocation.context.sessionResource, options, invocation.callId, token, approval);
 		return {
 			content: [{ kind: 'text', value: JSON.stringify(result) }],
+			...(approval ? { toolSpecificData: { kind: 'sessionCreated', openLink: result.openLink, label: result.host.label, isChat: true } as const } : {}),
 			toolResultMessage: result.status === 'queued'
 				? localize('remoteMessage.queued', "Queued a message on {0}", result.host.label)
 				: localize('remoteMessage.sent', "Sent a message on {0}", result.host.label),

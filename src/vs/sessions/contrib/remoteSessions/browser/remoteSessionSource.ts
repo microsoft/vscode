@@ -81,7 +81,12 @@ export async function resolveRemoteSessionReference(reference: string, connectio
 		}
 		const authority = parseOpenSessionLinkConnectionAuthority(resource);
 		let qualified: URI | undefined;
-		if (authority) {
+		const frontendIdentity = copiedLink ? connectionsService.resolveSessionResourceIdentity(session) : undefined;
+		if (frontendIdentity?.backendSessionIsAdvertised) {
+			if (!authority || authority === frontendIdentity.connectionAuthority) {
+				qualified = session;
+			}
+		} else if (authority) {
 			qualified = connectionsService.findSessionResource(session, authority);
 		} else if (copiedLink) {
 			// Navigation links can omit the host. Require exactly one advertised session before allowing a write.
