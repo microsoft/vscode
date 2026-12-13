@@ -675,7 +675,9 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		}
 	}());
 	const fileWatchers = new Map<string, Set<Emitter<FileChangesEvent>>>();
+	const uncorrelatedFileChanges = store.add(new Emitter<FileChangesEvent>());
 	instantiationService.stub(IFileService, options?.fileService ?? new class extends mock<IFileService>() {
+		override readonly onDidFilesChange = uncorrelatedFileChanges.event;
 		override hasProvider(resource: URI): boolean {
 			return resource.scheme === Schemas.file;
 		}
@@ -901,6 +903,9 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 			for (const emitter of fileWatchers.get(extUriBiasedIgnorePathCase.getComparisonKey(watchedUri)) ?? []) {
 				emitter.fire(event);
 			}
+		},
+		fireUncorrelatedFileChange: (changedUri: URI, type: FileChangeType = FileChangeType.UPDATED) => {
+			uncorrelatedFileChanges.fire(new FileChangesEvent([{ resource: changedUri, type }], false));
 		},
 		updateRepositoryRemotes: (repo: ITestRepository, remotes: readonly ILocalGitRemote[]) => {
 			repo.remotes = [...remotes];
@@ -3312,6 +3317,156 @@ suite('Editor cloud sandbox discovery', () => {
 			errors: [],
 		});
 	});
+
+	test('reacts to uncorrelated onDidFilesChange events for extension-provided filesystems', async () => {
+		const extFolder = URI.from({ scheme: 'ext-fs', authority: 'remote', path: '/ext/project' });
+		const configUri = URI.joinPath(extFolder, '.git', 'config');
+		let configContent = '[remote "origin"]\n\turl = https://github.com/example/project.git\n';
+		const onDidFilesChange = store.add(new Emitter<FileChangesEvent>());
+		const fileService = new class extends mock<IFileService>() {
+			override readonly onDidFilesChange = onDidFilesChange.event;
+			override hasProvider(resource: URI): boolean {
+				return resource.scheme === 'ext-fs';
+			}
+			override async stat(resource: URI): Promise<IFileStatWithMetadata> {
+				if (extUriBiasedIgnorePathCase.isEqual(resource, URI.joinPath(extFolder, '.git'))) {
+					return upcastPartial<IFileStatWithMetadata>({ isDirectory: true, resource });
+				}
+				throw new FileOperationError('not found', FileOperationResult.FILE_NOT_FOUND);
+			}
+			override async readFile(resource: URI): Promise<IFileContent> {
+				if (extUriBiasedIgnorePathCase.isEqual(resource, configUri)) {
+					return upcastPartial<IFileContent>({ resource, value: VSBuffer.fromString(configContent) });
+				}
+				throw new FileOperationError('not found', FileOperationResult.FILE_NOT_FOUND);
+			}
+			override createWatcher() {
+				// Extension-provided filesystems emit uncorrelated events on fileService.onDidFilesChange instead.
+				return { onDidChange: Event.None, dispose: () => { } };
+			}
+		}();
+		const h = createHarness(store, {
+			workspaceFolders: [extFolder],
+			repositories: [],
+			scmRepositories: [],
+			localGitService: new NullLocalGitService(),
+			fileService,
+		});
+		const controller = h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!;
+		const added = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.addedOrUpdated?.length));
+		await h.refresh();
+		await added;
+		const before = h.items().map(item => item.resource.path);
+
+		configContent = '[remote "origin"]\n\turl = https://github.com/other/project.git\n';
+		const removed = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.removed?.length));
+		onDidFilesChange.fire(new FileChangesEvent([{ resource: configUri, type: FileChangeType.UPDATED }], false));
+		await removed;
+
+		assert.deepStrictEqual({ before, after: h.items() }, { before: ['/original-task'], after: [] });
+	});
+
+	test('reads remotes after subscribing when .git/config changes during findGitConfig and lets a newer watcher event win', async () => {
+		const statGate = new DeferredPromise<void>();
+		const configUri = URI.joinPath(workspaceFolder, '.git', 'config');
+		const watcherEmitter = store.add(new Emitter<FileChangesEvent>());
+		const uncorrelatedEmitter = store.add(new Emitter<FileChangesEvent>());
+		let currentRemotes: readonly ILocalGitRemote[] = [{ name: 'origin', fetchUrl: 'https://github.com/other/project.git' }];
+		const fileService = new class extends mock<IFileService>() {
+			override readonly onDidFilesChange = uncorrelatedEmitter.event;
+			override hasProvider(resource: URI): boolean {
+				return resource.scheme === Schemas.file;
+			}
+			override async stat(resource: URI): Promise<IFileStatWithMetadata> {
+				if (extUriBiasedIgnorePathCase.isEqual(resource, URI.joinPath(workspaceFolder, '.git'))) {
+					await statGate.p;
+					return upcastPartial<IFileStatWithMetadata>({ isDirectory: true, resource });
+				}
+				throw new FileOperationError('not found', FileOperationResult.FILE_NOT_FOUND);
+			}
+			override createWatcher() {
+				return { onDidChange: watcherEmitter.event, dispose: () => { } };
+			}
+		}();
+		let fetchCount = 0;
+		const firstFetchGate = new DeferredPromise<void>();
+		const h = createHarness(store, {
+			workspaceFolders: [workspaceFolder],
+			repositories: [],
+			scmRepositories: [],
+			fileService,
+			localGitService: new class extends mock<ILocalGitService>() {
+				override async getRepositoryRoot(): Promise<string | undefined> {
+					return workspaceFolder.fsPath;
+				}
+				override async getFetchRemotes(): Promise<readonly ILocalGitRemote[]> {
+					const call = ++fetchCount;
+					if (call === 1) {
+						// Simulate a slow post-subscribe read that gets superseded by a newer watcher event.
+						await firstFetchGate.p;
+						return [{ name: 'origin', fetchUrl: 'https://github.com/stale/project.git' }];
+					}
+					return currentRemotes;
+				}
+				override async cancel(): Promise<void> { }
+			}(),
+		});
+		const controller = h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!;
+		await h.refresh();
+		assert.deepStrictEqual({ items: h.items(), fetchCount }, { items: [], fetchCount: 0 });
+
+		// Edit .git/config while findGitConfig is in flight, then complete findGitConfig.
+		currentRemotes = [{ name: 'origin', fetchUrl: 'https://github.com/example/project.git' }];
+		await statGate.complete();
+		await timeout(0);
+		assert.strictEqual(fetchCount, 1);
+
+		// Fire a newer watcher event while the post-subscribe read (call 1) is still pending.
+		const added = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.addedOrUpdated?.length));
+		watcherEmitter.fire(new FileChangesEvent([{ resource: configUri, type: FileChangeType.UPDATED }], false));
+		await added;
+		// Completing the superseded first fetch must not overwrite the newer result.
+		await firstFetchGate.complete();
+		await timeout(0);
+
+		assert.deepStrictEqual(h.items().map(item => item.resource.path), ['/original-task']);
+	});
+
+	test('updates repository scope on uncorrelated onDidFilesChange through the default harness', async () => {
+		const localRepository = repository(['https://github.com/example/project.git']);
+		const h = createHarness(store, { repositories: [localRepository] });
+		await h.refresh();
+		const controller = h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!;
+		const before = h.items().map(item => item.resource.path);
+
+		localRepository.remotes = [{ name: 'origin', fetchUrl: 'https://github.com/other/project.git' }];
+		const removed = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.removed?.length));
+		h.fireUncorrelatedFileChange(URI.joinPath(workspaceFolder, '.git', 'config'));
+		await removed;
+
+		assert.deepStrictEqual({ before, after: h.items() }, { before: ['/original-task'], after: [] });
+	});
+
+	for (const folder of [URI.file('/link/project'), URI.file('/link/project/src')]) {
+		test(`matches symlinked workspace ${folder.path} when logical root is preserved`, async () => {
+			const linkedRoot = URI.file('/link/project');
+			const h = createHarness(store, {
+				workspaceFolders: [folder],
+				repositories: [repository(['https://github.com/example/project.git'], linkedRoot)],
+				scmRepositories: [],
+			});
+			await h.refresh();
+			assert.deepStrictEqual({
+				items: h.items().map(item => item.resource.path),
+				repositoryOptions: h.repositoryOptions(),
+				errors: h.calls.repositoryErrors,
+			}, {
+				items: ['/original-task'],
+				repositoryOptions: [],
+				errors: [],
+			});
+		});
+	}
 
 	test('does not use repositories outside the workspace', async () => {
 		const h = createHarness(store, { workspaceFolders: [URI.file('/local/unrelated')] });

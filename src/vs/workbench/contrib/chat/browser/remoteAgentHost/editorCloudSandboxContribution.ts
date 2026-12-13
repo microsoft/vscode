@@ -14,10 +14,12 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { autorun, derived, derivedOpts, IObservable, ISettableObservable, mapObservableArrayCached, observableFromEvent, observableSignalFromEvent, observableValue, observableValueOpts, waitForState } from '../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { generateUuid } from '../../../../../base/common/uuid.js';
 import { localize } from '../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
@@ -29,9 +31,9 @@ import { CommandsRegistry } from '../../../../../platform/commands/common/comman
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { FileChangesEvent, IFileService } from '../../../../../platform/files/common/files.js';
 import { findGitConfig, IResolvedGitRepositoryRemotes, resolveGitRepositoryRemotes } from '../../../../../platform/git/common/gitRepositoryRemotes.js';
-import { ILocalGitRemote, ILocalGitService } from '../../../../../platform/git/common/localGitService.js';
+import { ILocalGitRemote, ILocalGitService, NullLocalGitService } from '../../../../../platform/git/common/localGitService.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -376,8 +378,21 @@ export class EditorCloudSandboxSessionContribution extends CloudSandboxSessionCo
 		store.add(toDisposable(() => cts.dispose(true)));
 		const refresh = store.add(new MutableDisposable());
 
-		const resolveRemotes = async (token: CancellationToken): Promise<IResolvedGitRepositoryRemotes | undefined> => {
+		const resolveRemotes = async (token: CancellationToken, knownLocalRoot?: URI): Promise<IResolvedGitRepositoryRemotes | undefined> => {
 			try {
+				if (knownLocalRoot && knownLocalRoot.scheme === Schemas.file && !(this._localGitService instanceof NullLocalGitService)) {
+					const operationId = generateUuid();
+					const listener = token.onCancellationRequested(() => {
+						listener.dispose();
+						void this._localGitService.cancel(operationId).catch(() => { });
+					});
+					try {
+						const remotes = await this._localGitService.getFetchRemotes(operationId, knownLocalRoot.fsPath);
+						return token.isCancellationRequested ? undefined : { rootUri: knownLocalRoot, remotes };
+					} finally {
+						listener.dispose();
+					}
+				}
 				const resolved = await resolveGitRepositoryRemotes(root, this._localGitService, this._fileService, token, { includeUpstreamRemote: false });
 				if (token.isCancellationRequested) {
 					return undefined;
@@ -396,45 +411,121 @@ export class EditorCloudSandboxSessionContribution extends CloudSandboxSessionCo
 			}
 		};
 
+		const scheduleRefresh = (knownLocalRoot?: URI): void => {
+			const nextCts = new CancellationTokenSource(cts.token);
+			refresh.value = toDisposable(() => nextCts.dispose(true));
+			void (async () => {
+				const refreshed = await resolveRemotes(nextCts.token, knownLocalRoot);
+				if (!nextCts.token.isCancellationRequested) {
+					result.set({ remotes: refreshed?.remotes }, undefined);
+				}
+			})();
+		};
+
+		const subscribeConfigWatcher = (configUri: URI): void => {
+			if (!this._fileService.hasProvider(configUri)) {
+				return;
+			}
+			const onConfigChange = (e: FileChangesEvent) => {
+				if (!e.contains(configUri)) {
+					return;
+				}
+				scheduleRefresh();
+			};
+			const watcher = store.add(this._fileService.createWatcher(configUri, { recursive: false, excludes: [] }));
+			store.add(watcher.onDidChange(onConfigChange));
+			// Extension-provided filesystems emit uncorrelated changes that the correlated watcher skips.
+			store.add(this._fileService.onDidFilesChange(onConfigChange));
+		};
+
 		void (async () => {
-			const resolved = await resolveRemotes(cts.token);
-			if (cts.token.isCancellationRequested) {
-				return;
-			}
-			if (!resolved) {
-				result.set({ remotes: undefined }, undefined);
-				return;
-			}
-			let configUri = resolved.configUri;
-			if (!configUri && this._fileService.hasProvider(resolved.rootUri)) {
+			const useLocalGit = root.scheme === Schemas.file && !(this._localGitService instanceof NullLocalGitService);
+			let rootUri: URI | undefined;
+			let configUri: URI | undefined;
+
+			if (useLocalGit) {
+				const operationId = generateUuid();
+				const listener = cts.token.onCancellationRequested(() => {
+					listener.dispose();
+					void this._localGitService.cancel(operationId).catch(() => { });
+				});
 				try {
-					configUri = (await findGitConfig(this._fileService, resolved.rootUri, cts.token))?.configUri;
+					const repoRoot = await this._localGitService.getRepositoryRoot(operationId, root.fsPath);
+					if (cts.token.isCancellationRequested) {
+						return;
+					}
+					if (!repoRoot) {
+						result.set({ remotes: undefined }, undefined);
+						return;
+					}
+					rootUri = URI.file(repoRoot);
 				} catch (error) {
 					if (cts.token.isCancellationRequested || isCancellationError(error)) {
 						return;
 					}
-					this._editorLogService.warn('[CloudSandbox] Failed to locate git config for workspace repository', resolved.rootUri.toString(), error);
+					this._editorLogService.warn('[CloudSandbox] Failed to resolve workspace repository', root.toString(), error);
+					result.set({ remotes: undefined }, undefined);
+					return;
+				} finally {
+					listener.dispose();
+				}
+
+				if (!extUriBiasedIgnorePathCase.isEqualOrParent(root, rootUri)) {
+					this._editorLogService.warn('[CloudSandbox] Ignoring repository outside the requested workspace folder', root.toString(), rootUri.toString());
+					result.set({ remotes: undefined }, undefined);
+					return;
+				}
+
+				if (this._fileService.hasProvider(rootUri)) {
+					try {
+						configUri = (await findGitConfig(this._fileService, rootUri, cts.token))?.configUri;
+					} catch (error) {
+						if (cts.token.isCancellationRequested || isCancellationError(error)) {
+							return;
+						}
+						this._editorLogService.warn('[CloudSandbox] Failed to locate git config for workspace repository', rootUri.toString(), error);
+					}
+				}
+			} else {
+				if (!this._fileService.hasProvider(root)) {
+					result.set({ remotes: undefined }, undefined);
+					return;
+				}
+				try {
+					const location = await findGitConfig(this._fileService, root, cts.token);
+					if (cts.token.isCancellationRequested) {
+						return;
+					}
+					if (!location) {
+						result.set({ remotes: undefined }, undefined);
+						return;
+					}
+					if (!extUriBiasedIgnorePathCase.isEqualOrParent(root, location.rootUri)) {
+						this._editorLogService.warn('[CloudSandbox] Ignoring repository outside the requested workspace folder', root.toString(), location.rootUri.toString());
+						result.set({ remotes: undefined }, undefined);
+						return;
+					}
+					rootUri = location.rootUri;
+					configUri = location.configUri;
+				} catch (error) {
+					if (cts.token.isCancellationRequested || isCancellationError(error)) {
+						return;
+					}
+					this._editorLogService.warn('[CloudSandbox] Failed to resolve workspace repository', root.toString(), error);
+					result.set({ remotes: undefined }, undefined);
+					return;
 				}
 			}
+
 			if (cts.token.isCancellationRequested) {
 				return;
 			}
-			if (configUri && this._fileService.hasProvider(configUri)) {
-				const watcher = store.add(this._fileService.createWatcher(configUri, { recursive: false, excludes: [] }));
-				store.add(watcher.onDidChange(e => {
-					if (!e.contains(configUri)) {
-						return;
-					}
-					const nextCts = new CancellationTokenSource(cts.token);
-					refresh.value = toDisposable(() => nextCts.dispose(true));
-					void resolveRemotes(nextCts.token).then(refreshed => {
-						if (!nextCts.token.isCancellationRequested) {
-							result.set({ remotes: refreshed?.remotes }, undefined);
-						}
-					});
-				}));
+			if (configUri) {
+				subscribeConfigWatcher(configUri);
 			}
-			result.set({ remotes: resolved.remotes }, undefined);
+			// Read remotes after subscribing through the shared refresh slot so edits during
+			// `findGitConfig` are captured and any newer event-driven lookup cancels this read and wins.
+			scheduleRefresh(useLocalGit ? rootUri : undefined);
 		})();
 
 		return result;
