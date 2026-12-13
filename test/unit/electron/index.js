@@ -467,15 +467,18 @@ app.on('ready', async () => {
 	// A second view lets tests blur the page without stealing desktop focus.
 	/** @type {Map<number, import('electron').WebContentsView>} */
 	const focusTestViews = new Map();
+	const namedKeyCodes = new Map([
+		['Tab', 9], ['Enter', 13], ['End', 35], ['Home', 36], ['ArrowUp', 38], ['ArrowDown', 40]
+	]);
 	// Dispatch through Chromium so default actions (in particular Tab traversal) have completed on return.
 	ipcMain.handle('vscode:test-press-key', async ({ sender }, shortcut) => {
-		const match = /^(Shift\+)?(Tab|Enter|ArrowDown|ArrowUp|End|[a-z])$/.exec(shortcut);
-		if (!match) {
+		const shift = shortcut.startsWith('Shift+');
+		const key = shift ? shortcut.slice('Shift+'.length) : shortcut;
+		const letter = /^[a-z]$/.test(key);
+		const keyCode = letter ? key.toUpperCase().charCodeAt(0) : namedKeyCodes.get(key);
+		if (keyCode === undefined) {
 			throw new Error(`Unsupported test key: ${shortcut}`);
 		}
-		const [, shift, key] = match;
-		const letter = key.length === 1;
-		const keyCode = letter ? key.toUpperCase().charCodeAt(0) : { Tab: 9, Enter: 13, End: 35, ArrowUp: 38, ArrowDown: 40 }[key];
 		const text = letter ? (shift ? key.toUpperCase() : key) : key === 'Enter' ? '\r' : '';
 		const params = { key: letter && shift ? key.toUpperCase() : key, code: letter ? 'Key' + key.toUpperCase() : key, windowsVirtualKeyCode: keyCode, modifiers: shift ? 8 : 0 };
 		const attach = !sender.debugger.isAttached();
