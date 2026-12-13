@@ -249,12 +249,12 @@ export class PagedList<T> implements IDisposable {
 		this.list.focusPrevious(n, loop);
 	}
 
-	focusNextPage(): Promise<void> {
-		return this.list.focusNextPage();
+	focusNextPage(browserEvent?: UIEvent): Promise<void> {
+		return this.list.focusNextPage(browserEvent);
 	}
 
-	focusPreviousPage(): Promise<void> {
-		return this.list.focusPreviousPage();
+	focusPreviousPage(browserEvent?: UIEvent): Promise<void> {
+		return this.list.focusPreviousPage(browserEvent);
 	}
 
 	focusLast(): void {

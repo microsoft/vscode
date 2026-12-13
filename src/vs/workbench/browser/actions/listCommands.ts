@@ -8,7 +8,7 @@ import { ServicesAccessor } from '../../../platform/instantiation/common/instant
 import { KeybindingsRegistry, KeybindingWeight } from '../../../platform/keybinding/common/keybindingsRegistry.js';
 import { List } from '../../../base/browser/ui/list/listWidget.js';
 import { NotSelectableGroupId } from '../../../base/browser/ui/list/list.js';
-import { getSelectionNavigationState, WorkbenchListFocusContextKey, IListService, WorkbenchListSupportsMultiSelectContextKey, ListWidget, WorkbenchListHasSelectionOrFocus, getSelectionKeyboardEvent, WorkbenchListWidget, WorkbenchListSelectionNavigation, WorkbenchTreeElementCanCollapse, WorkbenchTreeElementHasParent, WorkbenchTreeElementHasChild, WorkbenchTreeElementCanExpand, RawWorkbenchListFocusContextKey, WorkbenchTreeFindOpen, WorkbenchListSupportsFind, WorkbenchListScrollAtBottomContextKey, WorkbenchListScrollAtTopContextKey, WorkbenchTreeStickyScrollFocused } from '../../../platform/list/browser/listService.js';
+import { getSelectionNavigationState, navigatePage, WorkbenchListFocusContextKey, IListService, WorkbenchListSupportsMultiSelectContextKey, ListWidget, WorkbenchListHasSelectionOrFocus, getSelectionKeyboardEvent, WorkbenchListWidget, WorkbenchListSelectionNavigation, WorkbenchTreeElementCanCollapse, WorkbenchTreeElementHasParent, WorkbenchTreeElementHasChild, WorkbenchTreeElementCanExpand, RawWorkbenchListFocusContextKey, WorkbenchTreeFindOpen, WorkbenchListSupportsFind, WorkbenchListScrollAtBottomContextKey, WorkbenchListScrollAtTopContextKey, WorkbenchTreeStickyScrollFocused } from '../../../platform/list/browser/listService.js';
 import { PagedList } from '../../../base/browser/ui/list/listPaging.js';
 import { equals, range } from '../../../base/common/arrays.js';
 import { ContextKeyExpr } from '../../../platform/contextkey/common/contextkey.js';
@@ -36,7 +36,10 @@ function ensureDOMFocus(widget: ListWidget | undefined): void {
 	}
 }
 
-async function updateFocus(widget: WorkbenchListWidget, updateFocusFn: (widget: WorkbenchListWidget) => void | Promise<void>): Promise<void> {
+// A page interrupted by a newer focus move returns false to skip selection, reveal and DOM focus.
+type UpdateFocus = (widget: WorkbenchListWidget) => void | Promise<void | boolean>;
+
+async function updateFocus(widget: WorkbenchListWidget, updateFocusFn: UpdateFocus): Promise<void | boolean> {
 	if (!WorkbenchListSelectionNavigation.getValue(widget.contextKeyService)) {
 		return updateFocusFn(widget);
 	}
@@ -45,9 +48,12 @@ async function updateFocus(widget: WorkbenchListWidget, updateFocusFn: (widget: 
 	const selection = widget.getSelection();
 	const navigation = getSelectionNavigationState(widget);
 	const selectionVersion = navigation?.selectionVersion;
-	const followFocus = equals(focus, selection) || navigation?.followsFocus;
+	// A passive tree refresh can silently remove the previously selected row.
+	const followFocus = equals(focus, selection) || (selection.length === 1 && navigation?.followsFocus);
 
-	await updateFocusFn(widget);
+	if (await updateFocusFn(widget) === false) {
+		return false;
+	}
 
 	// A newer selection takes precedence even if it returned to the original row.
 	if (!followFocus || selection.length > 1 || navigation?.selectionVersion !== selectionVersion) {
@@ -69,12 +75,14 @@ async function updateFocus(widget: WorkbenchListWidget, updateFocusFn: (widget: 
 	widget.setSelection(newFocus, fakeKeyboardEvent);
 }
 
-async function navigate(widget: WorkbenchListWidget | undefined, updateFocusFn: (widget: WorkbenchListWidget) => void | Promise<void>): Promise<void> {
+async function navigate(widget: WorkbenchListWidget | undefined, updateFocusFn: UpdateFocus): Promise<void> {
 	if (!widget) {
 		return;
 	}
 
-	await updateFocus(widget, updateFocusFn);
+	if (await updateFocus(widget, updateFocusFn) === false) {
+		return;
+	}
 
 	const listFocus = widget.getFocus();
 
@@ -160,10 +168,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	when: WorkbenchListFocusContextKey,
 	primary: KeyCode.PageDown,
 	handler: (accessor) => {
-		navigate(accessor.get(IListService).lastFocusedList, async widget => {
-			const fakeKeyboardEvent = new KeyboardEvent('keydown');
-			await widget.focusNextPage(fakeKeyboardEvent);
-		});
+		navigate(accessor.get(IListService).lastFocusedList, widget => navigatePage(widget, 'down'));
 	}
 });
 
@@ -173,10 +178,7 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	when: WorkbenchListFocusContextKey,
 	primary: KeyCode.PageUp,
 	handler: (accessor) => {
-		navigate(accessor.get(IListService).lastFocusedList, async widget => {
-			const fakeKeyboardEvent = new KeyboardEvent('keydown');
-			await widget.focusPreviousPage(fakeKeyboardEvent);
-		});
+		navigate(accessor.get(IListService).lastFocusedList, widget => navigatePage(widget, 'up'));
 	}
 });
 

@@ -1955,9 +1955,11 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 			if (this.view.getScrollTop() !== previousScrollTop) {
 				this.clearFocusForPageNavigation();
 
-				// Let the scroll event listener run
+				// A newer focus move during scrolling takes precedence over this page.
 				await timeout(0);
-				await this.focusNextPage(browserEvent, filter);
+				if (!this.getFocus().length) {
+					await this.focusNextPage(browserEvent, filter);
+				}
 			}
 		}
 	}
@@ -1990,9 +1992,11 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 			if (this.view.getScrollTop() + getPaddingTop() !== previousScrollTop) {
 				this.clearFocusForPageNavigation();
 
-				// Let the scroll event listener run
+				// A newer focus move during scrolling takes precedence over this page.
 				await timeout(0);
-				await this.focusPreviousPage(browserEvent, filter, getPaddingTop);
+				if (!this.getFocus().length) {
+					await this.focusPreviousPage(browserEvent, filter, getPaddingTop);
+				}
 			}
 		}
 	}

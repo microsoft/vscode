@@ -43,6 +43,68 @@ suite('List commands', () => {
 		return { instantiationService, listService, runCommand };
 	}
 
+	for (const { key, removeSelection } of [
+		{ key: 'PageDown', removeSelection: false },
+		{ key: 'PageUp', removeSelection: false },
+		{ key: 'PageDown', removeSelection: true },
+		{ key: 'PageUp', removeSelection: true }
+	]) {
+		testWithNativeKeys(`${key} yields to row action focus during scrolling (selected row removed: ${removeSelection})`, async pressKey => {
+			const { instantiationService, listService, runCommand } = createServices();
+			const panel = document.body.appendChild($('div'));
+			store.add(toDisposable(() => panel.remove()));
+			const actionRenderer = { ...renderer, renderTemplate: (container: HTMLElement) => container.appendChild($('span', { role: 'button', tabindex: 0 }, 'Show')) };
+			const list: WorkbenchList<number> = listService.lastFocusedList = store.add(instantiationService.createInstance(WorkbenchList<number>, 'test', panel, delegate, [actionRenderer], { selectionNavigation: true, smoothScrolling: false }));
+			list.layout(40, 300);
+			list.splice(0, 0, [1, 2, 3, 4, 5, 6]);
+			const down = key === 'PageDown';
+			const start = down ? 1 : 4;
+			const boundary = down ? 3 : 2;
+			list.scrollTop = down ? 0 : 80;
+			list.setFocus([start]);
+			list.setSelection([start]);
+			list.domFocus();
+			const opened: number[] = [];
+			store.add(list.onDidOpen(e => opened.push(e.element!)));
+			store.add(addDisposableListener(panel, 'keydown', e => {
+				if (e.key === key || e.key === 'Home') {
+					e.preventDefault();
+					runCommand(e.key === 'Home' ? 'list.focusFirst' : `list.focus${key}`);
+				}
+			}));
+
+			// A microtask runs after the temporary focus clear, before the real scroll timeout.
+			// Capture the outer page promise so the assertions also wait for recursive paging.
+			const page = spy(list, down ? 'focusNextPage' : 'focusPreviousPage');
+			const expectedSelection = removeSelection ? [] : [start];
+			const interrupted = Event.toPromise(list.onDidChangeFocus).then(event => {
+				assert.deepStrictEqual(event.indexes, []);
+				if (removeSelection) {
+					list.splice(start, 1);
+				}
+				const action = panel.querySelector<HTMLElement>(`[data-index="${boundary}"] [role=button]`)!;
+				action.focus();
+				assert.strictEqual(document.activeElement, action);
+				assert.deepStrictEqual(list.getSelection(), expectedSelection);
+				assert.deepStrictEqual(opened, []);
+				return action;
+			});
+			await pressKey(key);
+			assert.ok(page.called);
+			const action = await interrupted;
+			await page.firstCall.returnValue;
+			await timeout(0);
+			assert.deepStrictEqual(opened, []);
+			assert.deepStrictEqual(list.getSelection(), expectedSelection);
+			assert.deepStrictEqual(list.getFocus(), [boundary]);
+			assert.strictEqual(document.activeElement, action);
+			await pressKey('Home');
+			assert.deepStrictEqual(list.getFocus(), [0]);
+			assert.deepStrictEqual(list.getSelection(), removeSelection ? [] : [0]);
+			assert.deepStrictEqual(opened, removeSelection ? [] : [1]);
+		});
+	}
+
 	testWithNativeKeys('appending rows after Tab preserves selection navigation', async pressKey => {
 		const { instantiationService, listService, runCommand } = createServices();
 		const panel = document.body.appendChild($('div'));

@@ -146,6 +146,33 @@ export function getSelectionNavigationState(widget: ListWidget): Readonly<ISelec
 	return selectionNavigationStates.get(widget);
 }
 
+export async function navigatePage(widget: WorkbenchListWidget, direction: 'up' | 'down'): Promise<boolean> {
+	const event = new KeyboardEvent('keydown');
+	const state = selectionNavigationStates.get(widget);
+	const followsFocus = state?.followsFocus;
+	const selectionVersion = state?.selectionVersion;
+	let interrupted = false;
+	// Listen on the underlying list to avoid resolving a placeholder.
+	const list = widget instanceof PagedList ? widget.widget : widget;
+	const listener = list.onDidChangeFocus((change: { browserEvent?: UIEvent; isSplice?: boolean }) => {
+		if (change.browserEvent === event || change.isSplice || !widget.getFocus().length) {
+			return;
+		}
+
+		// The temporary focus clear must not break selection following after Tab.
+		if (!interrupted && state && followsFocus && state.selectionVersion === selectionVersion && isListActionFocusChange(change.browserEvent)) {
+			state.followsFocus = true;
+		}
+		interrupted = true;
+	});
+	try {
+		await (direction === 'down' ? widget.focusNextPage(event) : widget.focusPreviousPage(event));
+		return !interrupted;
+	} finally {
+		listener.dispose();
+	}
+}
+
 export function isListActionFocusChange(browserEvent: UIEvent | undefined): boolean {
 	// In a shadow root DOMFocusController may see the action only on keydown.
 	return browserEvent?.type === 'focusin' || (isKeyboardEvent(browserEvent) && isHTMLElement(browserEvent.target) && !!browserEvent.target.shadowRoot);
