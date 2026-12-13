@@ -31,6 +31,10 @@ suite('byokResponsesTranslation', () => {
 			reasoning: { effort: 'high' },
 			temperature: 0.5,
 			top_p: 0.9,
+			min_p: 0.05,
+			top_k: 40,
+			presence_penalty: 0.3,
+			repetition_penalty: 1.1,
 			max_output_tokens: 256,
 			input: [
 				{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
@@ -66,7 +70,7 @@ suite('byokResponsesTranslation', () => {
 			],
 			previousResponseId: 'resp_previous',
 			reasoningEffort: 'high',
-			modelOptions: { temperature: 0.5, top_p: 0.9, max_tokens: 256 },
+			modelOptions: { temperature: 0.5, top_p: 0.9, min_p: 0.05, top_k: 40, presence_penalty: 0.3, repetition_penalty: 1.1, max_tokens: 256 },
 		});
 	});
 

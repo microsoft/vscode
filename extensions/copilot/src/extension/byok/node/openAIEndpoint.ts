@@ -336,7 +336,7 @@ export class OpenAIEndpoint extends ChatEndpoint {
 			return body;
 		}
 
-		for (const key of ['temperature', 'top_p'] as const) {
+		for (const key of ['temperature', 'top_p', 'min_p', 'top_k', 'presence_penalty', 'repetition_penalty'] as const) {
 			const requestValue = options.requestOptions?.[key];
 			if (requestValue !== undefined) {
 				body[key] = requestValue;
