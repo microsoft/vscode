@@ -13,6 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IMenu, IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ExtensionGalleryManifestStatus, IExtensionGalleryManifestService } from '../../../../../platform/extensionManagement/common/extensionGalleryManifest.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
@@ -22,7 +23,7 @@ import { IExtensionService } from '../../../../services/extensions/common/extens
 import { IExtensionManagementServerService } from '../../../../services/extensionManagement/common/extensionManagement.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
-import { IActiveNotebookEditor } from '../../browser/notebookBrowser.js';
+import { IActiveNotebookEditor, IPYNB_VIEW_TYPE } from '../../browser/notebookBrowser.js';
 import { NotebookKernelService } from '../../browser/services/notebookKernelServiceImpl.js';
 import { KernelPickerMRUStrategy } from '../../browser/viewParts/notebookKernelQuickPickStrategy.js';
 import { NotebookTextModel } from '../../common/model/notebookTextModel.js';
@@ -57,8 +58,8 @@ class RecordingQuickPick<T extends IQuickPickItem> extends Disposable {
 		}
 	}
 
-	acceptFirst(): void {
-		this.selectedItems = this.items.filter((item): item is T => item.type !== 'separator').slice(0, 1);
+	acceptFirst(items: readonly QuickPickInput<T>[] = this.items): void {
+		this.selectedItems = items.filter((item): item is T => item.type !== 'separator').slice(0, 1);
 		this.acceptEvent.fire({ inBackground: false });
 	}
 }
@@ -66,7 +67,7 @@ class RecordingQuickPick<T extends IQuickPickItem> extends Disposable {
 suite('Notebook kernel source picker', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createPicker() {
+	function createPicker(galleryEnabled = true, viewType = 'test') {
 		const changes = store.add(new Emitter<void>());
 		const requests: DeferredPromise<INotebookKernelSourceAction[]>[] = [];
 		const requested = store.add(new Emitter<void>());
@@ -77,8 +78,8 @@ suite('Notebook kernel source picker', () => {
 			upcastPartial<IMenuService>({ createMenu: () => upcastPartial<IMenu>({ onDidChange: Event.None, getActions: () => [], dispose: () => { } }) }),
 			contextKeyService,
 		));
-		store.add(kernelService.registerKernelSourceActionProvider('test', {
-			viewType: 'test',
+		store.add(kernelService.registerKernelSourceActionProvider(viewType, {
+			viewType,
 			onDidChangeSourceActions: changes.event,
 			provideKernelSourceActions: () => {
 				const request = new DeferredPromise<INotebookKernelSourceAction[]>();
@@ -99,21 +100,33 @@ suite('Notebook kernel source picker', () => {
 			}
 		};
 		const executed: { id: string; args: unknown[] }[] = [];
+		let localExtensionQueries = 0;
+		let galleryStatus = galleryEnabled ? ExtensionGalleryManifestStatus.Available : ExtensionGalleryManifestStatus.Unavailable;
+		const galleryStatusChanges = store.add(new Emitter<ExtensionGalleryManifestStatus>());
 		const strategy = new KernelPickerMRUStrategy(
 			kernelService, upcastPartial<IProductService>({}), quickInput, upcastPartial<ILabelService>({}), new NullLogService(),
-			upcastPartial<IExtensionsWorkbenchService>({}), upcastPartial<IExtensionService>({ extensions: [] }),
+			upcastPartial<IExtensionsWorkbenchService>({ installed: [], queryLocal: async () => { localExtensionQueries++; return []; } }), upcastPartial<IExtensionService>({ extensions: [] }),
 			upcastPartial<IExtensionManagementServerService>({}),
 			upcastPartial<ICommandService>({ executeCommand: async <T>(id: string, ...args: unknown[]) => { executed.push({ id, args }); return 'selected-kernel' as T; } }),
 			upcastPartial<INotebookKernelHistoryService>({ getKernels: () => ({ selected: undefined, all: [] }) }), upcastPartial<IOpenerService>({}),
+			upcastPartial<IExtensionGalleryManifestService>({
+				get extensionGalleryManifestStatus() { return galleryStatus; },
+				onDidChangeExtensionGalleryManifestStatus: galleryStatusChanges.event
+			}),
 		);
 		const editor = upcastPartial<IActiveNotebookEditor>({
-			textModel: upcastPartial<NotebookTextModel>({ uri: URI.parse('test:///notebook'), notebookType: 'test', viewType: 'test', metadata: {}, cells: [] }),
+			textModel: upcastPartial<NotebookTextModel>({ uri: URI.parse('test:///notebook'), notebookType: viewType, viewType, metadata: { metadata: { language_info: { name: 'python' } } }, cells: [] }),
 			scopedContextKeyService: contextKeyService,
 		});
 		const action: INotebookKernelSourceAction = { label: 'Current source', command: { title: 'Select', id: 'test.kernel', arguments: [{ label: 'current' }] } };
 		const oldAction: INotebookKernelSourceAction = { label: 'Old source', command: 'test.oldKernel' };
 		return {
 			strategy, editor, picks, changes, executed, action, oldAction,
+			get localExtensionQueries() { return localExtensionQueries; },
+			setGalleryStatus(status: ExtensionGalleryManifestStatus) {
+				galleryStatus = status;
+				galleryStatusChanges.fire(status);
+			},
 			async request(index: number) {
 				while (requests.length <= index) {
 					await Event.toPromise(requested.event);
@@ -126,6 +139,108 @@ suite('Notebook kernel source picker', () => {
 			},
 		};
 	}
+
+	for (const galleryEnabled of [false, true]) {
+		test(`only shows Python/Jupyter and Marketplace choices when a gallery is available (${galleryEnabled})`, async () => {
+			const fixture = createPicker(galleryEnabled, IPYNB_VIEW_TYPE);
+			const result = fixture.strategy.showQuickPick(fixture.editor);
+			await fixture.request(0);
+			const pick = fixture.picks[1];
+			try {
+				await fixture.complete(0, []);
+				assert.deepStrictEqual({
+					ids: pick.items.map(item => item.type === 'separator' ? undefined : item.id),
+					busy: pick.busy,
+					localExtensionQueries: fixture.localExtensionQueries
+				}, {
+					ids: galleryEnabled ? ['installSuggested', 'install'] : [],
+					busy: false,
+					localExtensionQueries: galleryEnabled ? 1 : 0
+				});
+			} finally {
+				pick.hide();
+				await result;
+			}
+		});
+	}
+
+	test('keeps non-gallery kernel source actions available without a gallery', async () => {
+		const fixture = createPicker(false);
+		const result = fixture.strategy.showQuickPick(fixture.editor);
+		await fixture.request(0);
+		const pick = fixture.picks[1];
+		try {
+			await fixture.complete(0, [fixture.action]);
+			assert.deepStrictEqual(pick.items.map(item => item.label), [fixture.action.label]);
+			pick.acceptFirst();
+			assert.strictEqual(await result, true);
+			assert.deepStrictEqual(fixture.executed, [{ id: 'test.kernel', args: [{ label: 'current' }] }]);
+		} finally {
+			pick.hide();
+			await result;
+		}
+	});
+
+	test('refreshes the open picker when the gallery becomes available or requires sign-in', async () => {
+		const fixture = createPicker(false, IPYNB_VIEW_TYPE);
+		const result = fixture.strategy.showQuickPick(fixture.editor);
+		await fixture.request(0);
+		const pick = fixture.picks[1];
+		const itemIds = () => pick.items.map(item => item.type === 'separator' ? undefined : item.id);
+		try {
+			await fixture.complete(0, []);
+			assert.deepStrictEqual(itemIds(), []);
+			fixture.setGalleryStatus(ExtensionGalleryManifestStatus.Available);
+			await fixture.request(1);
+			await fixture.complete(1, []);
+			assert.deepStrictEqual(itemIds(), ['installSuggested', 'install']);
+			fixture.setGalleryStatus(ExtensionGalleryManifestStatus.RequiresSignIn);
+			assert.deepStrictEqual(itemIds(), []);
+			await fixture.request(2);
+			await fixture.complete(2, []);
+			assert.deepStrictEqual(itemIds(), []);
+			assert.strictEqual(pick.busy, false);
+		} finally {
+			pick.hide();
+			await result;
+		}
+	});
+
+	test('does not use a stale marketplace item when gallery access is lost', async () => {
+		const fixture = createPicker(true, IPYNB_VIEW_TYPE);
+		const result = fixture.strategy.showQuickPick(fixture.editor);
+		await fixture.request(0);
+		const pick = fixture.picks[1];
+		try {
+			await fixture.complete(0, []);
+			const items = pick.items;
+			assert.strictEqual(items.length, 2);
+			fixture.setGalleryStatus(ExtensionGalleryManifestStatus.AccessDenied);
+			pick.acceptFirst(items);
+			assert.strictEqual(await result, false);
+		} finally {
+			pick.hide();
+			await result;
+		}
+	});
+
+	test('does not mistake a kernel source command for the marketplace action', async () => {
+		const fixture = createPicker(true, IPYNB_VIEW_TYPE);
+		const result = fixture.strategy.showQuickPick(fixture.editor);
+		await fixture.request(0);
+		const pick = fixture.picks[1];
+		try {
+			await fixture.complete(0, [{ label: 'Install a kernel', command: 'install' }]);
+			fixture.setGalleryStatus(ExtensionGalleryManifestStatus.AccessDenied);
+			assert.deepStrictEqual(pick.items.map(item => item.label), ['Install a kernel']);
+			pick.acceptFirst();
+			assert.strictEqual(await result, true);
+			assert.deepStrictEqual(fixture.executed.map(command => command.id), ['install']);
+		} finally {
+			pick.hide();
+			await result;
+		}
+	});
 
 	for (const initialPending of [true, false]) {
 		test(`keeps newer source actions when an older ${initialPending ? 'initial calculation' : 'refresh'} finishes last`, async () => {
