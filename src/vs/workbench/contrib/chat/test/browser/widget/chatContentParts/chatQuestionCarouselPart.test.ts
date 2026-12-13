@@ -243,7 +243,7 @@ suite('ChatQuestionCarouselPart', () => {
 					const element = widget.domNode.querySelector(selector)!;
 					return {
 						breaks: element.querySelectorAll('br').length,
-						items: [...element.querySelectorAll('li')].map(item => item.textContent),
+						items: [...element.querySelectorAll('li:not(.action-item)')].map(item => item.textContent),
 					};
 				}),
 				codeBlocks,
@@ -258,7 +258,7 @@ suite('ChatQuestionCarouselPart', () => {
 
 		test('copies each question code block without fences or surrounding markdown', async () => {
 			const clipboard = new TestClipboardService();
-			const commands = ["printf 'copy-test\\n'", '  printf "<>&"\n\tprintf "second line"  ', 'echo $(pwd)'];
+			const commands = ["printf 'copy-test\\n'", '  printf "<>&\t"\n    printf "second line"  ', 'echo $(pwd)'];
 			const message = `Review **these commands**:\n\n\`\`\`bash\n${commands[0]}\n\`\`\`\n\n\`\`\`\n${commands[1]}\n\`\`\`\n\n\`\`\`bash\n${commands[2]}\n\`\`\``;
 			const carousel = createMockCarousel([{
 				id: 'q1', type: 'text', title: 'Question',
