@@ -16,6 +16,7 @@ import { raceTimeout } from '../../../base/common/async.js';
 import { CancellationError, getErrorCode } from '../../../base/common/errors.js';
 import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
+import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { ILogService } from '../../log/common/log.js';
 import { IProductService } from '../../product/common/productService.js';
 import { ITelemetryService, TelemetryConfiguration } from '../../telemetry/common/telemetry.js';
@@ -23,6 +24,7 @@ import {
 	ISSHRemoteAgentHostMainService,
 	SSHAuthMethod,
 	computeSSHConnectionKey,
+	SSHRemoteAgentHostProxiesSettingId,
 	type ISSHAgentHostConfig,
 	type ISSHAgentHostConfigSanitized,
 	type ISSHConnectProgress,
@@ -439,7 +441,7 @@ function isEncryptedPrivateKey(key: Buffer): boolean {
 	return !!cipher && cipher.value !== 'none';
 }
 
-function sshExec(client: SSHClient, command: string, opts?: { ignoreExitCode?: boolean }): Promise<{ stdout: string; stderr: string; code: number }> {
+function sshExec(client: SSHClient, command: string, opts?: { ignoreExitCode?: boolean; input?: string }): Promise<{ stdout: string; stderr: string; code: number }> {
 	return new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) => {
 		client.exec(command, (err: Error | undefined, stream: SSHChannel) => {
 			if (err) {
@@ -471,6 +473,9 @@ function sshExec(client: SSHClient, command: string, opts?: { ignoreExitCode?: b
 			stream.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
 			stream.on('error', (streamErr: Error) => finish(streamErr, undefined));
 			stream.on('close', (code: number) => finish(undefined, code));
+			if (opts?.input !== undefined) {
+				stream.end(opts.input);
+			}
 		});
 	});
 }
@@ -922,6 +927,7 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 		@ILogService private readonly _logService: ILogService,
 		@IProductService private readonly _productService: IProductService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
+		@IConfigurationService private readonly _configurationService?: IConfigurationService,
 		private readonly _jumpFactory: { create: typeof createSSHProxyJump } = { create: createSSHProxyJump },
 	) {
 		super();
@@ -1042,11 +1048,17 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 					const spawnCommand = buildAgentHostSpawnCommand(cliBin, this._serverDataFolderName, userDataPath, this._effectiveTelemetryLevel);
 					reportProgress(localize('sshProgressStartingAgent', "Starting remote agent host..."));
 					this._logService.info(`${LOG_PREFIX} Spawning dedicated standalone agent host: ${spawnCommand}`);
+					const proxyEnvironment = this._getDownloadProxyEnvironment(connectionKey);
 					// Fire-and-forget: the spawned process is self-managed via
 					// --idle-timeout and outlives this exec channel, so we must
 					// not await its stream closing — only poll the registry for
 					// the new entry it publishes.
-					exec(spawnCommand, { ignoreExitCode: true }).catch(err => {
+					// Keep proxy credentials out of the SSH exec command and process arguments. A POSIX
+					// script on stdin also works when the account's login shell is csh or tcsh.
+					const spawn = proxyEnvironment
+						? sshExec(sshClient, 'sh -s', { ignoreExitCode: true, input: `${proxyEnvironment}\nexec ${spawnCommand}\n` })
+						: exec(spawnCommand, { ignoreExitCode: true });
+					spawn.catch(err => {
 						this._logService.warn(`${LOG_PREFIX} Spawn command for dedicated agent host reported an error: ${err instanceof Error ? err.message : String(err)}`);
 					});
 					reportProgress(localize('sshProgressAwaitingAgent', "Waiting for the new agent host to register..."));
@@ -2452,6 +2464,22 @@ export class SSHRemoteAgentHostMainService extends Disposable implements ISSHRem
 		return createWebSocketRelayForEndpoint(nativeRequire, client, endpoint, relayCliBin, relayCliDataDir, relayInstanceId, relayUserDataPath, connectionToken, this._logService, onMessage, onClose, onActivity);
 	}
 
+
+	private _getDownloadProxyEnvironment(connectionKey: string): string {
+		const proxies = this._configurationService?.getValue<Record<string, { httpProxy?: string; httpsProxy?: string }>>(SSHRemoteAgentHostProxiesSettingId);
+		const proxy = proxies && Object.hasOwn(proxies, connectionKey) ? proxies[connectionKey] : undefined;
+		const assignments: string[] = [];
+		for (const [name, value] of [['http_proxy', proxy?.httpProxy], ['https_proxy', proxy?.httpsProxy]] as const) {
+			const url = typeof value === 'string' && value ? URL.parse(value) : undefined;
+			if (url && (url.protocol === 'http:' || url.protocol === 'https:')) {
+				const escaped = shellEscape(url.href);
+				assignments.push(`${name}=${escaped}`, `${name.toUpperCase()}=${escaped}`);
+			} else if (value) {
+				throw new Error(localize('sshInvalidDownloadProxy', "The {0} download proxy for this SSH host must be an HTTP or HTTPS URL.", name));
+			}
+		}
+		return assignments.length ? `export ${assignments.join(' ')}` : '';
+	}
 
 	/**
 	 * Resolve which CLI binary to run on the remote.
