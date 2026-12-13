@@ -174,7 +174,7 @@
 			}
 		},
 		"copilotInferenceUrl": {
-			"description": "Base URL for GitHub Copilot inference only: chat completions, Anthropic messages, and HTTP/WebSocket responses. Only supported for user bearer authentication; a nonblank URL fails model-turn preparation for HMAC/service authentication, including HMAC credential helpers. Authentication, token refresh, model discovery, and other control-plane services keep their original endpoints. Does not enable offline mode or affect BYOK/Azure providers. Requires an absolute HTTPS URL with a host; HTTP is allowed only for localhost or literal loopback IP addresses. May include a path prefix, but not embedded credentials, a query, or a fragment. Leading/trailing whitespace and trailing slashes are normalized. Unset or blank uses the normal inference endpoint. Device policy takes precedence over server policy, then policy-helper settings; a blank value in a higher-priority channel overrides lower-priority URLs. User and repository settings cannot set this property. Only use a trusted gateway: inference requests carry Copilot credentials and session tokens. Changes apply to subsequently prepared model turns; an in-flight request keeps its captured route.",
+			"description": "Base URL for GitHub Copilot inference (chat completions, Anthropic messages, and HTTP/WebSocket responses) and optional gateway model discovery (`/v1/models`, or `/models` when the URL already ends in `/v1`). Only supported for user bearer authentication; a nonblank URL fails model-turn preparation for HMAC/service authentication, including HMAC credential helpers. Authentication, token refresh, and other control-plane services keep their original endpoints. Does not enable offline mode or affect BYOK/Azure providers. Requires an absolute HTTPS URL with a host; HTTP is allowed only for localhost or literal loopback IP addresses. May include a path prefix, but not embedded credentials, a query, or a fragment. Leading/trailing whitespace and trailing slashes are normalized. Unset or blank uses the normal inference endpoint. Device policy takes precedence over server policy, then policy-helper settings; a blank value in a higher-priority channel overrides lower-priority URLs. User and repository settings cannot set this property. Only use a trusted gateway: inference requests carry Copilot credentials and session tokens. Changes apply to subsequently prepared model turns; an in-flight request keeps its captured route.",
 			"type": "string",
 			"x-composition": {
 				"strategy": "highest-layer-wins"
@@ -1470,11 +1470,32 @@
 									}
 								},
 								"extraMachLookups": {
-									"description": "Exact macOS Mach service names that sandboxed processes may look up. Patterns are not supported. Managed policy can only shrink the effective grant (intersection).",
+									"description": "Additional macOS Mach service names or dot-terminated prefixes ending in .* that sandboxed processes may look up. Managed policy can only shrink the effective grant (intersection).",
 									"type": "array",
 									"items": {
 										"type": "string",
-										"pattern": "^[A-Za-z0-9._@-]{1,127}$"
+										"minLength": 1,
+										"maxLength": 127,
+										"pattern": "^(?:[A-Za-z0-9._@-]+|[A-Za-z0-9_@-]+(?:\\.[A-Za-z0-9_@-]+)*\\.\\*)$",
+										"not": {
+											"pattern": "^(?:com\\.\\*|com\\.microsoft\\.\\*|com\\.microsoft\\.mxc\\.\\*|com\\.microsoft\\.mxc\\.run\\..*)$"
+										}
+									},
+									"x-composition": {
+										"strategy": "allowlist-intersection"
+									}
+								},
+								"extraMachRegisters": {
+									"description": "Additional macOS Mach service names or dot-terminated prefixes ending in .* that sandboxed processes may register globally. Managed policy can only shrink the effective grant (intersection).",
+									"type": "array",
+									"items": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 127,
+										"pattern": "^(?:[A-Za-z0-9._@-]+|[A-Za-z0-9_@-]+(?:\\.[A-Za-z0-9_@-]+)*\\.\\*)$",
+										"not": {
+											"pattern": "^(?:com\\.\\*|com\\.microsoft\\.\\*|com\\.microsoft\\.mxc\\.\\*|com\\.microsoft\\.mxc\\.run\\..*)$"
+										}
 									},
 									"x-composition": {
 										"strategy": "allowlist-intersection"
