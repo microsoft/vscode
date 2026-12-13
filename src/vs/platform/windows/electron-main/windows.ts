@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import electron, { Display, Rectangle } from 'electron';
+import { Sequencer } from '../../../base/common/async.js';
 import { Color } from '../../../base/common/color.js';
 import { Event } from '../../../base/common/event.js';
 import { join } from '../../../base/common/path.js';
@@ -162,6 +163,22 @@ export function isHiddenWindowMode(environmentMainService: IEnvironmentMainServi
  */
 export function isBackgroundThrottlingAllowed(environmentMainService: IEnvironmentMainService, allowed: boolean): boolean {
 	return allowed && !isHiddenWindowMode(environmentMainService);
+}
+
+// GTK gives only the newest modal dialog input, even when the dialogs have different parents.
+const linuxWindowRecovery = isLinux ? new Sequencer() : undefined;
+
+export function runWindowRecovery(window: ICodeWindow, recover: () => Promise<void>): Promise<void> {
+	if (!linuxWindowRecovery) {
+		return recover();
+	}
+
+	const config = window.config;
+	return linuxWindowRecovery.queue(async () => {
+		if (window.win && !window.win.isDestroyed() && window.config === config) {
+			await recover();
+		}
+	});
 }
 
 /**

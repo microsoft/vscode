@@ -6,7 +6,8 @@
 import assert from 'assert';
 import type { BrowserWindow, BrowserWindowConstructorOptions, WebContents } from 'electron';
 import sinon from 'sinon';
-import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
+import { DeferredPromise } from '../../../../base/common/async.js';
+import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../configuration/common/configuration.js';
@@ -17,14 +18,14 @@ import { NullLogService } from '../../../log/common/log.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { InMemoryTestStateMainService } from '../../../test/electron-main/workbenchTestServices.js';
 import { IThemeMainService } from '../../../theme/electron-main/themeMainService.js';
-import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT, getMacOSWindowControlsPosition } from '../../../window/common/window.js';
-import { IWindowState, WindowMode } from '../../../window/electron-main/window.js';
+import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT, getMacOSWindowControlsPosition, INativeWindowConfiguration } from '../../../window/common/window.js';
+import { ICodeWindow, IWindowState, WindowMode } from '../../../window/electron-main/window.js';
 import { URI } from '../../../../base/common/uri.js';
 import { NativeParsedArgs } from '../../../environment/common/argv.js';
 import { FocusMode } from '../../../native/common/native.js';
 import { release } from 'os';
 import { BaseWindow } from '../../electron-main/windowImpl.js';
-import { defaultBrowserWindowOptions, getAuxiliaryWindowRestoreMode, getClaimedAuxiliaryWindowMode, isBackgroundThrottlingAllowed, isHiddenWindowMode } from '../../electron-main/windows.js';
+import { defaultBrowserWindowOptions, getAuxiliaryWindowRestoreMode, getClaimedAuxiliaryWindowMode, isBackgroundThrottlingAllowed, isHiddenWindowMode, runWindowRecovery } from '../../electron-main/windows.js';
 
 const displayBounds = { x: 0, y: 0, width: 1440, height: 900 };
 const workArea = { x: 0, y: 25, width: 1440, height: 875 };
@@ -48,6 +49,54 @@ class TestWindow extends BaseWindow {
 		return false;
 	}
 }
+
+suite('Window recovery', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createWindow(): ICodeWindow {
+		return upcastPartial<ICodeWindow>({ win: upcastPartial<BrowserWindow>({ isDestroyed: () => false }) });
+	}
+
+	test('only Linux waits for the previous window to finish recovering', async () => {
+		const answer = new DeferredPromise<void>();
+		const events: string[] = [];
+		const first = runWindowRecovery(createWindow(), async () => {
+			events.push('first dialog');
+			await answer.p;
+			events.push('first reopened');
+		});
+		const second = runWindowRecovery(createWindow(), async () => {
+			events.push('second dialog');
+		});
+
+		await answer.complete();
+		await Promise.all([first, second]);
+		assert.deepStrictEqual(events, isLinux
+			? ['first dialog', 'first reopened', 'second dialog']
+			: ['first dialog', 'second dialog', 'first reopened']);
+	});
+
+	if (isLinux) {
+		test('skips windows closed or reloaded while waiting for recovery', async () => {
+			const answer = new DeferredPromise<void>();
+			const first = runWindowRecovery(createWindow(), () => answer.p);
+			const closed = { win: createWindow().win };
+			const reloaded = { win: createWindow().win, config: upcastPartial<INativeWindowConfiguration>({}) };
+			const shown: string[] = [];
+			const pending = [
+				runWindowRecovery(upcastPartial<ICodeWindow>(closed), async () => { shown.push('closed'); }),
+				runWindowRecovery(upcastPartial<ICodeWindow>(reloaded), async () => { shown.push('reloaded'); }),
+				runWindowRecovery(createWindow(), async () => { shown.push('next'); })
+			];
+
+			closed.win = null;
+			reloaded.config = upcastPartial<INativeWindowConfiguration>({});
+			await answer.complete();
+			await Promise.all([first, ...pending]);
+			assert.deepStrictEqual(shown, ['next']);
+		});
+	}
+});
 
 suite('Window options - always on top', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
