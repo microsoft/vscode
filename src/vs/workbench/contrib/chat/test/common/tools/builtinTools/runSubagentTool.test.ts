@@ -299,22 +299,42 @@ suite('RunSubagentTool', () => {
 			}
 		}
 
-		test('does not fall back to root history for an unknown calling subagent', async () => {
-			const capturedRequests: IChatAgentRequest[] = [];
-			const { tool } = createInvokableTool({
-				allowInvocationsFromSubagents: true,
-				capturedRequests,
-				requests: [createRequest('private root context')],
+		for (const subAgentInvocationId of ['unknown-subagent', undefined]) {
+			test(`does not fall back to root history for an unknown calling subagent (subAgentInvocationId: ${subAgentInvocationId})`, async () => {
+				const capturedRequests: IChatAgentRequest[] = [];
+				const { tool } = createInvokableTool({
+					allowInvocationsFromSubagents: true,
+					capturedRequests,
+					requests: [createRequest('private root context')],
+				});
+				const invocation = createInvocation(sessionResource);
+				invocation.context = { sessionResource, requestId: 'unknown-subagent-request' };
+				invocation.subAgentInvocationId = subAgentInvocationId;
+				invocation.parameters = { prompt: 'task', description: 'test', includeHistory: true };
+				const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+				assert.deepStrictEqual({ capturedRequests, content: result.content }, {
+					capturedRequests: [],
+					content: [{ kind: 'text', value: 'Error invoking subagent: Cannot share history because the calling subagent is no longer running.' }],
+				});
 			});
-			const invocation = createInvocation(sessionResource);
-			invocation.context = { sessionResource, requestId: 'unknown-subagent-request' };
-			invocation.subAgentInvocationId = 'unknown-subagent';
-			invocation.parameters = { prompt: 'task', description: 'test', includeHistory: true };
-			const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
-			assert.deepStrictEqual({ capturedRequests, content: result.content }, {
+		}
+
+		test('shares root history when the caller is the current root request', async () => {
+			const { tool, mockChatAgentService } = createInvokableTool({
+				allowInvocationsFromSubagents: false,
 				capturedRequests: [],
-				content: [{ kind: 'text', value: 'Error invoking subagent: Cannot share history because the calling subagent is no longer running.' }],
+				requests: [createRequest('root context')],
 			});
+			const histories: IChatAgentHistoryEntry[][] = [];
+			mockChatAgentService.invokeAgent = async (_id, _request, _progress, history) => {
+				histories.push(history);
+				return {};
+			};
+			const invocation = createInvocation(sessionResource);
+			invocation.context = { sessionResource, requestId: 'root context' };
+			invocation.parameters = { prompt: 'task', description: 'test', includeHistory: true };
+			await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+			assert.deepStrictEqual(histories.map(history => history.map(entry => entry.request.message)), [['root context']]);
 		});
 	});
 

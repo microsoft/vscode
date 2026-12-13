@@ -191,7 +191,9 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 			let subagent: ICustomAgent | undefined;
 			let resolvedModelName: string | undefined;
 			const callingSubagent = this.getRunningSubagent(invocation.context.requestId);
-			if (args.includeHistory === true && invocation.subAgentInvocationId && !callingSubagent) {
+			const callerRequestId = invocation.context.requestId;
+			const isUnresolvedSubagentCaller = !callingSubagent && (!!invocation.subAgentInvocationId || (callerRequestId !== undefined && callerRequestId !== request.id));
+			if (args.includeHistory === true && isUnresolvedSubagentCaller) {
 				throw new Error('Cannot share history because the calling subagent is no longer running.');
 			}
 			const history = args.includeHistory === true
