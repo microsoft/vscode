@@ -81,9 +81,6 @@ node .github/skills/azure-pipelines/azure-pipeline.ts queue --branch my-feature-
 
 # Queue with custom parameters
 node .github/skills/azure-pipelines/azure-pipeline.ts queue --parameter "VSCODE_BUILD_WEB=false" --parameter "VSCODE_PUBLISH=false"
-
-# Parameter value with spaces
-node .github/skills/azure-pipelines/azure-pipeline.ts queue --parameter "VSCODE_BUILD_TITLE_PREFIX=My Validation "
 ```
 
 > **Important**: Before queueing a new build, cancel any previous builds on the same branch that you no longer need. This frees up build agents and reduces resource waste:
@@ -109,15 +106,11 @@ node .github/skills/azure-pipelines/azure-pipeline.ts queue --parameter "VSCODE_
 | Name | Type | Default | Allowed Values | Description |
 |------|------|---------|----------------|-------------|
 | `VSCODE_QUALITY` | string | `insider` | `exploration`, `insider`, `stable` | Build quality channel |
-| `VSCODE_BUILD_TITLE_PREFIX` | string | `none` | any | Prefix of the build title |
-| `NPM_REGISTRY` | string | `https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/npm/registry/` | any URL | Custom npm registry |
-| `CARGO_REGISTRY` | string | `sparse+https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/Cargo/index/` | any URL | Custom Cargo registry |
 | `VSCODE_BUILD_WIN32` | boolean | `true` | `true`, `false` | Build Windows x64 |
 | `VSCODE_BUILD_WIN32_ARM64` | boolean | `true` | `true`, `false` | Build Windows arm64 |
 | `VSCODE_BUILD_LINUX` | boolean | `true` | `true`, `false` | Build Linux x64 |
 | `VSCODE_BUILD_LINUX_SNAP` | boolean | `true` | `true`, `false` | Build Linux x64 Snap |
 | `VSCODE_BUILD_LINUX_ARM64` | boolean | `true` | `true`, `false` | Build Linux arm64 |
-| `VSCODE_BUILD_LINUX_ARMHF` | boolean | `true` | `true`, `false` | Build Linux armhf |
 | `VSCODE_BUILD_ALPINE` | boolean | `true` | `true`, `false` | Build Alpine x64 |
 | `VSCODE_BUILD_ALPINE_ARM64` | boolean | `true` | `true`, `false` | Build Alpine arm64 |
 | `VSCODE_BUILD_MACOS` | boolean | `true` | `true`, `false` | Build macOS x64 |
@@ -126,7 +119,6 @@ node .github/skills/azure-pipelines/azure-pipeline.ts queue --parameter "VSCODE_
 | `VSCODE_BUILD_WEB` | boolean | `true` | `true`, `false` | Build Web artifacts |
 | `VSCODE_PUBLISH` | boolean | `true` | `true`, `false` | Publish to builds.code.visualstudio.com |
 | `VSCODE_RELEASE` | boolean | `false` | `true`, `false` | Trigger release flow if successful |
-| `VSCODE_STEP_ON_IT` | boolean | `false` | `true`, `false` | Skip tests |
 | `VSCODE_USE_LEGACY_OSS_NOTICE` | boolean | `false` | `true`, `false` | Keep the legacy mixin ThirdPartyNotices.txt instead of the Component Governance notice |
 
 Example: run the CI build (quality checks and the Windows, Linux and macOS CI test jobs) of the current branch, which never signs or publishes:
@@ -163,7 +155,7 @@ node .github/skills/azure-pipelines/azure-pipeline.ts status --watch 60
 | `--branch <name>` | Filter builds by branch name (shows last 20 builds for branch) |
 | `--reason <reason>` | Filter builds by reason: `manual`, `individualCI`, `batchedCI`, `schedule`, `pullRequest` |
 | `--definition <id>` | Pipeline definition ID (default: 111) |
-| `--watch [seconds]` | Continuously poll status until build completes (default: 30s) |
+| `--watch [seconds]` | Continuously poll status until build completes (default: 30s); exits non-zero unless the build succeeded |
 | `--download-log <id>` | Download a specific log to /tmp |
 | `--download-artifact <name>` | Download artifact to /tmp |
 | `--json` | Output raw JSON for programmatic consumption |

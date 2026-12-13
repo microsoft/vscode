@@ -166,7 +166,7 @@ export class RemoteWorkspaceHandoffService extends Disposable implements IRemote
 			return { unavailableReason: host.unavailableReason };
 		}
 		// eslint-disable-next-line local/code-agent-host-uri-mapping -- names a folder of a remote agent host that may not be connected yet, as its provider does
-		return { folderUri: toAgentHostUri(URI.from({ scheme: Schemas.file, path: folder.path }), host.connectionAuthority) };
+		return { folderUri: toAgentHostUri(URI.from({ scheme: Schemas.file, path: folder.path }), host.connectionAuthority), connected: host.connected };
 	}
 
 	async resolveHost(remoteAuthority: string, token: CancellationToken): Promise<RemoteAgentHostHandoffResult> {

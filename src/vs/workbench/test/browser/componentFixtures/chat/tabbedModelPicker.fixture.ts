@@ -990,6 +990,16 @@ export default defineThemedFixtureGroup({ path: 'chat/input/tabbedModelPicker' }
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => renderPicker(context, { models: COPILOT_FUSION_FULL_PRICE_MODELS, selectedModelId: 'agent-host-copilotcli/gpt-5-5', entitlement: ChatEntitlement.Pro }),
 	}),
+	/** Copilot Fusion as the organization default, with a saved effort level: its discount and Org default badges leave room for the whole effort level button. */
+	PickerCopilotFusionOrgDefault: defineComponentFixture({
+		render: context => renderPicker(context, {
+			models: COPILOT_FUSION_MODELS,
+			selectedModelId: COPILOT_FUSION_MODEL.identifier,
+			managedDefaultModel: 'auto',
+			configured: { [COPILOT_FUSION_MODEL.identifier]: { reasoningEffort: 'hydrafusion' } },
+			entitlement: ChatEntitlement.Pro,
+		}),
+	}),
 	/** HydraFusion's details, with Default and Max as its tiers, before either is chosen. */
 	PickerHydraFusionDetails: defineComponentFixture({
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],

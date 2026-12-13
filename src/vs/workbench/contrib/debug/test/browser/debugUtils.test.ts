@@ -8,7 +8,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { OperatingSystem } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfig, IDebugSession } from '../../common/debug.js';
-import { formatPII, getEffectiveConfigForPlatform, getEffectivePresentationForConfig, getExactExpressionStartAndEnd, getVisibleAndSorted, stopSessionsAndWaitForEnd } from '../../common/debugUtils.js';
+import { formatPII, getEffectiveConfigForPlatform, getEffectivePresentationForConfig, getExactExpressionStartAndEnd, getVisibleAndSorted, isSessionAttach, stopSessionsAndWaitForEnd } from '../../common/debugUtils.js';
 
 function platformSection(os: OperatingSystem, value: NonNullable<IConfig['windows']>): Pick<IConfig, 'windows' | 'osx' | 'linux'> {
 	switch (os) {
@@ -207,6 +207,13 @@ suite('Debug - Utils', () => {
 		assert.strictEqual(sorted[7].name, 'p');
 		assert.strictEqual(sorted[8].name, 'a');
 
+	});
+
+	test('isSessionAttach', () => {
+		const attach = { configuration: { type: 'node', request: 'attach' } } as IDebugSession;
+		const inStopAllCompound = { ...attach, compoundRoot: {} } as IDebugSession;
+		const childOfStopAllCompound = { ...attach, parentSession: inStopAllCompound } as IDebugSession;
+		assert.deepStrictEqual([attach, inStopAllCompound, childOfStopAllCompound].map(isSessionAttach), [true, false, false]);
 	});
 
 	suite('stopSessionsAndWaitForEnd', () => {

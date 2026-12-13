@@ -10,6 +10,7 @@ import { getComparisonKey } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
+import { isGitObjectId } from '../../../../platform/git/common/gitObjectId.js';
 import { RepositoryRef } from '../../../../platform/github/common/client/types.js';
 import { IContentClient } from '../../../../platform/github/common/content/content.js';
 import { GitHubRequestError } from '../../../../platform/github/common/githubTypes.js';
@@ -121,8 +122,8 @@ export class BrowserPluginGitCommandService implements IPluginGitService {
 		const session = await getExistingGitHubAuthenticationSession(this._authenticationService, this._logService);
 		const requestedRef = treeish.trim();
 
-		// 40-hex SHA refs skip the resolveSha round-trip (clone pins to the SHA already).
-		const isFullSha = /^[0-9a-f]{40}$/i.test(requestedRef);
+		// Full SHA refs skip the resolveSha round-trip (clone pins to the SHA already).
+		const isFullSha = isGitObjectId(requestedRef);
 		if (isFullSha && requestedRef.toLowerCase() === entry.sha.toLowerCase()) {
 			return;
 		}
@@ -136,8 +137,8 @@ export class BrowserPluginGitCommandService implements IPluginGitService {
 
 	async checkoutCommit(repoDir: URI, commit: string, token?: CancellationToken): Promise<void> {
 		const expectedCommit = commit.trim().toLowerCase();
-		if (!/^[0-9a-f]{40}$/.test(expectedCommit)) {
-			throw new Error(localize('pluginsInvalidPinnedCommit', "Pinned plugin commit '{0}' is not a full SHA-1 hash.", commit));
+		if (!isGitObjectId(expectedCommit)) {
+			throw new Error(localize('pluginsInvalidPinnedCommit', "Pinned plugin commit '{0}' is not a full commit hash.", commit));
 		}
 
 		const entry = this._getCacheEntry(repoDir);
@@ -170,7 +171,7 @@ export class BrowserPluginGitCommandService implements IPluginGitService {
 		}
 		// Reject unrelated SHAs so callers notice they got a cache hit instead of `git rev-parse`.
 		const trimmed = ref.trim();
-		const isFullSha = /^[0-9a-f]{40}$/i.test(trimmed);
+		const isFullSha = isGitObjectId(trimmed);
 		if (isFullSha && trimmed.toLowerCase() !== entry.sha.toLowerCase()) {
 			throw new Error(`Cannot resolve ref '${ref}' in tree-cached plugin: only HEAD/${entry.sha} is materialised`);
 		}

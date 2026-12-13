@@ -54,6 +54,7 @@ interface ICloudAutomationCatalogueItem {
 /** Adapts the account-bound cloud store to the provider-neutral Automation contract. */
 export class CloudAutomationStore extends Disposable implements ISessionsProviderAutomations {
 	private readonly store = observableValue<GitHubCloudAutomationStore | undefined>(this, undefined);
+	readonly taskAccess = derived(this, reader => this.store.read(reader)?.taskAccess.read(reader));
 	private readonly modelsRequested = observableValue(this, false);
 	private readonly modelCatalog = derived(this, reader => this.store.read(reader)?.modelCatalog.read(reader));
 	get onDidChangeModels(): Event<void> {
@@ -76,7 +77,10 @@ export class CloudAutomationStore extends Disposable implements ISessionsProvide
 	readonly catalogueState = derived<AutomationCatalogueState>(this, reader =>
 		this.refreshError.read(reader) ? 'error' : this.store.read(reader)?.catalogueState.read(reader)
 			?? (this.enabled.read(reader) && !this.accountInitialized.read(reader) ? 'loading' : 'unavailable'));
-	readonly unavailableReason = this.refreshError;
+	readonly unavailableReason = derived(this, reader => this.refreshError.read(reader)
+		?? (this.enabled.read(reader) && this.accountInitialized.read(reader) && !this.store.read(reader)
+			? localize('cloudAutomations.unavailable', "Sign in to GitHub.com and enable cloud automations before continuing.")
+			: undefined));
 	readonly unavailableMessage = localize('cloudAutomations.unavailableMessage', "GitHub Cloud automations are unavailable.");
 	readonly canCreateAutomation = derived(this, reader =>
 		this.enabled.read(reader) && this.catalogueState.read(reader) === 'ready' && this.store.read(reader)?.mutationUncertain.read(reader) === false);
@@ -294,7 +298,12 @@ export class CloudAutomationStore extends Disposable implements ISessionsProvide
 
 	private async refreshCatalogueAndHistory(options?: IAutomationRefreshOptions): Promise<void> {
 		await this.accountInitialization;
-		const store = this.requireStore();
+		const account = this.defaultAccountService.currentDefaultAccount;
+		const store = account && !asGitHubAccount(account) ? this.requireStore() : this.store.get();
+		if (!store) {
+			this.historyState.set('unavailable', undefined);
+			return;
+		}
 		this.logService.trace('[CloudAutomations] Definition refresh started');
 		try {
 			await store.refresh(options);

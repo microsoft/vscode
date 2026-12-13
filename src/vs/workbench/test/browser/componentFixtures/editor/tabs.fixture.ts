@@ -699,6 +699,37 @@ function createLayoutFixtures() {
 			fileIconTheme: 'vs-minimal',
 			render: render(true, {}),
 		}),
+		FileIconsModernColor: defineComponentFixture({
+			fileIconTheme: 'vscode-modern-color-icons',
+			additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+			render: render(true, {
+				editors: [
+					{ resource: file('/project/app.css'), pinned: true },
+					{ resource: file('/project/app.less'), pinned: true },
+					{ resource: file('/project/app.js'), pinned: true },
+					{ resource: file('/project/data.csv'), pinned: true },
+					{ resource: file('/project/main.asm'), pinned: true, active: true },
+					{ resource: file('/project/report.pdf'), pinned: true },
+					{ resource: file('/project/app.cake'), pinned: true },
+					{ resource: file('/project/.gitignore'), pinned: true },
+					{ resource: file('/project/.npmignore'), pinned: true },
+					{ resource: file('/project/unknown'), pinned: true },
+					{
+						resource: URI.from({ scheme: Schemas.walkThrough, authority: 'vscode_getting_started_page' }),
+						name: 'Welcome',
+						pinned: true,
+					},
+				],
+				width: 1170,
+			}),
+			expectedVisualDescriptions: [
+				'CSS and JavaScript use their recognizable project marks, while Less uses its compact brace icon in Less navy.',
+				'Neutral icon shapes follow the tab foreground, while the CSV, PDF and Cake icons retain their brand colors.',
+				'The Git and npm ignore slashes follow the tab foreground without recoloring their logos.',
+				'White details in neutral shapes remain readable as transparent cutouts in both themes.',
+				'The Welcome tab shows one product icon without an overlapping generic file icon.',
+			],
+		}),
 		FileIconsModernWelcome: defineComponentFixture({
 			fileIconTheme: 'vscode-modern-icons',
 			render: render(true, {
@@ -805,7 +836,7 @@ function renderNewTabButtonWrapped(modernUI: boolean, editorTabStyle: ModernUIEd
 		let previousLayout: string | undefined;
 		await waitForFixtureCondition(() => {
 			const tabs = Array.from(ctx.container.querySelectorAll<HTMLElement>('.tabs-container > .tab'));
-			const add = ctx.container.querySelector<HTMLElement>('.tabs-bar-add-tab:not(.hidden)');
+			const add = ctx.container.querySelector<HTMLElement>('.tabs-bar-add-tab');
 			const strip = ctx.container.querySelector<HTMLElement>('.tabs-and-actions-container.wrapping');
 			if (tabs.length !== 4 || !add || !strip || tabs.some(tab => tab.offsetHeight === 0)) {
 				return false;

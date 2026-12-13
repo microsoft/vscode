@@ -15,6 +15,7 @@ import { ITextModel } from '../../../../editor/common/model.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { localize } from '../../../../nls.js';
+import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
@@ -151,10 +152,12 @@ export class MarkdownEditorPromotion extends Disposable {
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IExtensionService extensionService: IExtensionService,
 		@IOnboardingScenarioService onboardingService: IOnboardingScenarioService,
+		@IAccessibilityService accessibilityService: IAccessibilityService,
 	) {
 		super();
 
 		const activeEditor = observableFromEvent(this, editorService.onDidActiveEditorChange, () => editorService.activeEditor);
+		const screenReaderOptimized = observableFromEvent(this, accessibilityService.onDidChangeScreenReaderOptimized, () => accessibilityService.isScreenReaderOptimized());
 
 		const usedMarkdownEditor = observableValue(this, storageService.getBoolean(USED_MARKDOWN_EDITOR_STORAGE_KEY, StorageScope.PROFILE, false));
 		this._register(autorun(reader => {
@@ -290,6 +293,9 @@ export class MarkdownEditorPromotion extends Disposable {
 		};
 
 		const nudge = derivedOpts<IMarkdownEditorNudge | undefined>({ owner: this, equalsFn: isSameNudge }, reader => {
+			if (screenReaderOptimized.read(reader)) {
+				return undefined;
+			}
 			layoutChanged.read(reader);
 			sidePreviewStateChanged.read(reader);
 			editedResourcesChanged.read(reader);
@@ -334,10 +340,10 @@ export class MarkdownEditorPromotion extends Disposable {
 		this._register(autorun(reader => {
 			layoutChanged.read(reader);
 			const shown = shownNudge.read(reader);
-			const isCurrent = !shown || (
+			const isCurrent = !screenReaderOptimized.read(reader) && (!shown || (
 				shown.group.activeEditor === shown.editor
 				&& (!shown.sidePreview || shown.sidePreview.group.activeEditor === shown.sidePreview.editor)
-			);
+			));
 			nudgeOutdated.set(!isCurrent);
 		}));
 

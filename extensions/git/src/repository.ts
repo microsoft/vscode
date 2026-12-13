@@ -555,6 +555,10 @@ class ResourceCommandResolver {
 	}
 
 	private getRightResource(resource: Resource): ModifiedOrOriginal {
+		if (resource.type === Status.TYPE_CHANGED && resource.resourceGroupType === ResourceGroupType.Index) {
+			return { modified: toGitUri(resource.resourceUri, '') };
+		}
+
 		switch (resource.type) {
 			case Status.INDEX_MODIFIED:
 			case Status.INDEX_ADDED:
@@ -663,13 +667,6 @@ export class Repository implements Disposable {
 
 	private _onDidChangeCommitTemplate = new EventEmitter<void>();
 	readonly onDidChangeCommitTemplate: Event<void> = this._onDidChangeCommitTemplate.event;
-
-	private _onDidResetCommitMessage = new EventEmitter<string>();
-	/**
-	 * Fires with the message that the next commit starts from: the message of the rebase commit when a rebase stops at
-	 * a commit, an empty message when the rebase ends, and the commit template after a commit with a message.
-	 */
-	readonly onDidResetCommitMessage: Event<string> = this._onDidResetCommitMessage.event;
 
 	private _onDidCheckStatusLimit = new EventEmitter<void>();
 	/**
@@ -794,9 +791,9 @@ export class Repository implements Disposable {
 
 	set rebaseCommit(rebaseCommit: Commit | undefined) {
 		if (this._rebaseCommit && !rebaseCommit) {
-			this.resetCommitMessage('');
+			this.inputBoxValue = '';
 		} else if (rebaseCommit && (!this._rebaseCommit || this._rebaseCommit.hash !== rebaseCommit.hash)) {
-			this.resetCommitMessage(rebaseCommit.message);
+			this.inputBoxValue = rebaseCommit.message;
 		}
 
 		const shouldUpdateContext = !!this._rebaseCommit !== !!rebaseCommit;
@@ -813,7 +810,9 @@ export class Repository implements Disposable {
 
 	/**
 	 * The commit message in the input box of the source control, or while the repository is detached, the one that the
-	 * next source control starts with.
+	 * next source control starts with. The repository also resets it to the message that the next commit starts from:
+	 * the message of the rebase commit when a rebase stops at a commit, an empty message when the rebase ends, and the
+	 * commit template after a commit with a message.
 	 */
 	get inputBoxValue(): string {
 		return this.isAttached ? this._sourceControl.inputBox.value : this.commitMessage ?? '';
@@ -825,16 +824,6 @@ export class Repository implements Disposable {
 		} else {
 			this.commitMessage = value;
 		}
-	}
-
-	/**
-	 * Resets the commit message of the source control, or of the next one while the repository is detached.
-	 */
-	private resetCommitMessage(message: string): void {
-		if (!this.isAttached) {
-			this.commitMessage = message;
-		}
-		this._onDidResetCommitMessage.fire(message);
 	}
 
 	private _mergeInProgress: boolean = false;
@@ -1443,7 +1432,7 @@ export class Repository implements Disposable {
 
 	private async commitOperationCleanup(message: string | undefined, indexResources: string[], workingGroupResources: string[]) {
 		if (message) {
-			this.resetCommitMessage(await this.getInputTemplate());
+			this.inputBoxValue = await this.getInputTemplate();
 		}
 		this.closeDiffEditors(indexResources, workingGroupResources);
 
@@ -2220,7 +2209,12 @@ export class Repository implements Disposable {
 
 	async deleteWorktree(path: string, options?: { force?: boolean; label?: string }): Promise<void> {
 		await this.run(Operation.Worktree(false), async () => {
-			const worktree = this.repositoryResolver.getRepository(path);
+			// The resolver also returns the repository that contains a path, such as the main
+			// repository of a worktree that lies inside it, so only take an exact match.
+			const repository = this.repositoryResolver.getRepository(path);
+			const worktree = repository && (pathEquals(repository.root, path) || (repository.rootRealPath !== undefined && pathEquals(repository.rootRealPath, path)))
+				? repository
+				: undefined;
 
 			const deleteWorktree = async (options?: { force?: boolean }): Promise<void> => {
 				await this.repository.deleteWorktree(path, options);
@@ -3078,11 +3072,20 @@ export class Repository implements Disposable {
 		const limit = scopedConfig.get<number>('statusLimit', 10000);
 		const similarityThreshold = scopedConfig.get<number>('similarityThreshold', 50);
 
+		const isIndexLockedAtStart = await this.isIndexLocked();
 		const start = new Date().getTime();
 		const { status, statusLength, didHitLimit } = await this.repository.getStatus({ limit, ignoreSubmodules, similarityThreshold, untrackedChanges, cancellationToken });
 		const totalTime = new Date().getTime() - start;
 
-		this.isRepositoryHuge = didHitLimit ? { limit } : false;
+		// Another git operation, such as the checkout of `git worktree add`, can hold the index lock while git status runs:
+		// until it writes the index, every file shows up as changed. Such a result neither warns nor marks the repository
+		// as huge, which would ignore the file changes that refresh it once the operation is done.
+		const isLimitTransient = didHitLimit && (isIndexLockedAtStart || await this.isIndexLocked());
+		if (isLimitTransient) {
+			this.logger.info('[Repository][getStatus] Ignoring the status limit because another git operation held the index lock');
+		}
+
+		this.isRepositoryHuge = didHitLimit && !isLimitTransient ? { limit } : false;
 
 		if (didHitLimit) {
 			/* __GDPR__
@@ -3119,7 +3122,7 @@ export class Repository implements Disposable {
 		const shouldIgnore = config.get<boolean>('ignoreLimitWarning') === true;
 		const useIcons = !config.get<boolean>('decorations.enabled', true);
 
-		if (didHitLimit && !shouldIgnore && !this.didWarnAboutLimit) {
+		if (didHitLimit && !isLimitTransient && !shouldIgnore && !this.didWarnAboutLimit) {
 			const knownHugeFolderPaths = await this.findKnownHugeFolderPathsToIgnore();
 			const gitWarn = getSafeNotificationMessage(
 				l10n.t('The git repository at "{0}" has too many active changes, only a subset of Git features will be enabled.', this.repository.root),
@@ -3198,6 +3201,7 @@ export class Repository implements Disposable {
 				case 'D': indexGroup.push(new Resource(this.resourceCommandResolver, ResourceGroupType.Index, uri, Status.INDEX_DELETED, useIcons, undefined, this.kind)); break;
 				case 'R': indexGroup.push(new Resource(this.resourceCommandResolver, ResourceGroupType.Index, uri, Status.INDEX_RENAMED, useIcons, renameUri, this.kind)); break;
 				case 'C': indexGroup.push(new Resource(this.resourceCommandResolver, ResourceGroupType.Index, uri, Status.INDEX_COPIED, useIcons, renameUri, this.kind)); break;
+				case 'T': indexGroup.push(new Resource(this.resourceCommandResolver, ResourceGroupType.Index, uri, Status.TYPE_CHANGED, useIcons, undefined, this.kind)); break;
 			}
 
 			switch (raw.y) {
@@ -3243,6 +3247,11 @@ export class Repository implements Disposable {
 	private isCherryPickInProgress(): Promise<boolean> {
 		const cherryPickHeadPath = path.join(this.repository.dotGit.path, 'CHERRY_PICK_HEAD');
 		return new Promise<boolean>(resolve => fs.exists(cherryPickHeadPath, resolve));
+	}
+
+	private isIndexLocked(): Promise<boolean> {
+		const indexLockPath = path.join(this.repository.dotGit.path, 'index.lock');
+		return new Promise<boolean>(resolve => fs.exists(indexLockPath, resolve));
 	}
 
 	private async maybeAutoStash<T>(runOperation: () => Promise<T>): Promise<T> {

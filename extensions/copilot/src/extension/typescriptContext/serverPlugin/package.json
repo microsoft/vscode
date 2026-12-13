@@ -6,9 +6,6 @@
 	"author": "MS",
 	"license": "MIT",
 	"main": "./dist/main.js",
-	"devdependencies": {
-		"typescript": "5.5.4"
-	},
 	"scripts": {
 		"compile": "node ../../../../node_modules/tsx/dist/cli.mjs .esbuild.ts",
 		"bootstrap": "pnpm run compile && pnpm pack --pack-destination ../../../../bootstrap"

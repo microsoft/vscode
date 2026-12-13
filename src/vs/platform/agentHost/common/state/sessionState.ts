@@ -12,6 +12,8 @@
 
 import { distinct } from '../../../../base/common/arrays.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
+import { Schemas } from '../../../../base/common/network.js';
+import { ExtUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase, type IExtUri } from '../../../../base/common/resources.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { isUUID } from '../../../../base/common/uuid.js';
 import { URI as ResourceURI } from '../../../../base/common/uri.js';
@@ -22,6 +24,7 @@ import { isAgentWorkspaceContinuationMessage } from '../meta/agentWorkspaceConti
 import { readToolCallMeta } from '../meta/agentToolCallMeta.js';
 import { readUsageInfoMeta, type UsageInfoMeta } from '../meta/agentUsageMeta.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript } from '../meta/agentMessageMeta.js';
+import { readWorkingDirectoryKeyPolicy } from '../meta/agentWorkingDirectoryKeyPolicyMeta.js';
 export { readUsageInfoMeta, type UsageInfoMeta } from '../meta/agentUsageMeta.js';
 export { getInlineToolInput } from '../partialToolInput.js';
 export { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, readMessageSystemInitiatedLabel, withMessageHiddenFromTranscript, withMessageRequestHiddenFromTranscript, withMessageSystemInitiatedLabel } from '../meta/agentMessageMeta.js';
@@ -67,6 +70,11 @@ import {
 	type UsageInfo,
 	type Message,
 } from './protocol/state.js';
+
+import {
+	MODEL_RESPONSE_CHANNEL_SCHEME,
+	type ModelResponseState,
+} from './protocol/extensions/ext-model-responses/state.js';
 
 // Re-export everything from the protocol state module
 export {
@@ -262,8 +270,9 @@ export interface ITurnTokenTotal {
 }
 
 export interface IModelRoutedInfo {
+	/** The key of the router in its model id: its name, for a router in the host's folders. */
 	readonly router: string;
-	/** The router's display name, when its file gives one. */
+	/** What the router is shown as, when that is not {@link router}: its display name, or the name of a router a client registered. */
 	readonly routerLabel?: string;
 	/** The chosen route's name, when it has one. A chat stays on a named route by this name. */
 	readonly routeName?: string;
@@ -479,6 +488,49 @@ export function isAhpResourceWatchChannel(uri: string): boolean {
 	} catch {
 		return false;
 	}
+}
+
+export {
+	AGENT_UTILITY_MODEL_META_KEY,
+	MODEL_IS_HIDDEN_META_KEY,
+	MODEL_RESPONSE_CHANNEL_SCHEME,
+	MODEL_RESPONSES_META_KEY,
+	ModelInputPartKind,
+	ModelMessageRole,
+	ModelResponseErrorType,
+	ModelResponseLifecycleStatus,
+	ModelStopReason,
+	type ModelAssistantMessage,
+	type ModelAssistantPart,
+	type ModelDataPart,
+	type ModelMessage,
+	type ModelResponseCompletedLifecycleState,
+	type ModelResponseFailedLifecycleState,
+	type ModelResponseLifecycleState,
+	type ModelResponseRunningLifecycleState,
+	type ModelResponseState,
+	type ModelResponsesAgentMeta,
+	type ModelResponsesCapability,
+	type ModelResponsesModelMeta,
+	type ModelSystemMessage,
+	type ModelTextPart,
+	type ModelToolCall,
+	type ModelToolCallResponsePart,
+	type ModelToolResultContent,
+	type ModelToolResultPart,
+	type ModelUserMessage,
+	type ModelUserPart,
+} from './protocol/extensions/ext-model-responses/state.js';
+
+/** Scheme of model response channels (`x-model-response:/<id>`), which a client creates with `x-createModelResponse`. */
+export const AHP_MODEL_RESPONSE_SCHEME = MODEL_RESPONSE_CHANNEL_SCHEME;
+
+/**
+ * Returns `true` when `uri` identifies a model response channel. Such a channel is private to the connection that
+ * created it and never survives the loss of that connection, so it is never part of `reconnect`.
+ */
+export function isAhpModelResponseChannel(uri: string): boolean {
+	return uri.startsWith(`${AHP_MODEL_RESPONSE_SCHEME}:`);
 }
 
 /**
@@ -869,6 +921,7 @@ export const enum StateComponents {
 	AutomationCatalog,
 	AutomationRun,
 	Canvas,
+	ModelResponse,
 }
 
 export type ComponentToState = {
@@ -881,6 +934,7 @@ export type ComponentToState = {
 	[StateComponents.AutomationCatalog]: AutomationState;
 	[StateComponents.AutomationRun]: AutomationRunState;
 	[StateComponents.Canvas]: CanvasState;
+	[StateComponents.ModelResponse]: ModelResponseState;
 };
 
 // ---- Default chat URI helpers ----------------------------------------------
@@ -1124,6 +1178,17 @@ export const SESSION_META_GIT_DATA_KEY = 'gitData';
 
 /** Host-authored scope ids keyed by their exact backend working-directory list. */
 export const SESSION_META_WORKING_DIRECTORY_SCOPE_IDS_KEY = 'workingDirectoryScopeIds';
+
+const fileMatchCaseUriComparer = new ExtUri(uri => uri.scheme !== Schemas.file);
+
+/** The comparer that derives working-directory keys the way the session's host does. */
+function getHostWorkingDirectoryUriComparer(meta: SessionSummaryMeta | undefined): IExtUri {
+	switch (readWorkingDirectoryKeyPolicy(meta)) {
+		case 'ignoreCase': return extUriIgnorePathCase;
+		case 'matchCase': return fileMatchCaseUriComparer;
+		default: return extUriBiasedIgnorePathCase;
+	}
+}
 
 /**
  * Reserved key under {@link SessionMeta} for a single {@link ISessionGitHubState}
@@ -1655,7 +1720,7 @@ function workingDirectoryScopeKey(workingDirectories: readonly string[]): string
 }
 
 export function readWorkingDirectoryScopeId(meta: SessionSummaryMeta | undefined, workingDirectories: readonly string[]): string {
-	return readWorkingDirectoryScopeIds(meta).get(workingDirectoryScopeKey(workingDirectories)) ?? getWorkingDirectoryScopeId(workingDirectories);
+	return readWorkingDirectoryScopeIds(meta).get(workingDirectoryScopeKey(workingDirectories)) ?? getWorkingDirectoryScopeId(workingDirectories, getHostWorkingDirectoryUriComparer(meta));
 }
 
 export function withWorkingDirectoryScopeId(meta: SessionSummaryMeta | undefined, workingDirectories: readonly string[], scopeId = getWorkingDirectoryScopeId(workingDirectories)): SessionSummaryMeta | undefined {
@@ -1785,7 +1850,7 @@ export function readWorkingDirectoryKeys(meta: SessionSummaryMeta | undefined): 
 }
 
 export function readWorkingDirectoryKey(meta: SessionSummaryMeta | undefined, workingDirectory: string): string {
-	return readWorkingDirectoryKeys(meta).get(workingDirectory) ?? getWorkingDirectoryKey(workingDirectory);
+	return readWorkingDirectoryKeys(meta).get(workingDirectory) ?? getWorkingDirectoryKey(workingDirectory, getHostWorkingDirectoryUriComparer(meta));
 }
 
 export function withWorkingDirectoryKey(meta: SessionSummaryMeta | undefined, workingDirectory: string, folderKey = getWorkingDirectoryKey(workingDirectory)): SessionSummaryMeta | undefined {

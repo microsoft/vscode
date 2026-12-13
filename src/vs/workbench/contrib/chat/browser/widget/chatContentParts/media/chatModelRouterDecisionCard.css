@@ -1,0 +1,231 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.chat-model-router-decision-card {
+	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+	border-radius: var(--vscode-cornerRadius-medium);
+	margin-bottom: var(--vscode-spacing-size160);
+	overflow: hidden;
+}
+
+.chat-model-router-decision-card-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size120);
+}
+
+.chat-model-router-decision-card-heading {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	column-gap: var(--vscode-spacing-size80);
+}
+
+.chat-model-router-decision-card-title {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.chat-model-router-decision-card-effort,
+.chat-model-router-decision-card-label,
+.chat-model-router-decision-card-prompt {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-chat-font-size-body-s);
+}
+
+.chat-model-router-decision-card-reason > p {
+	margin: 0;
+}
+
+/*
+ * The names, models, bars, numbers and states of the routes line up in columns of their own. The columns are
+ * shares of the card and not as wide as what is in them, so that the routes under the fold line up with the
+ * ones above it. In a narrow chat they give way before the bars do.
+ */
+.chat-model-router-decision-card-routes {
+	display: grid;
+	grid-template-columns: minmax(0, 22%) minmax(0, 30%) minmax(24px, 1fr) 5ch minmax(0, 5.5em);
+	gap: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
+}
+
+/* A fold already sets this size on what is under it. The size is relative, so setting it there again would shrink the text twice. */
+.chat-model-router-decision-card-body > .chat-model-router-decision-card-routes {
+	font-size: var(--vscode-chat-font-size-body-s);
+}
+
+.chat-model-router-decision-card-route {
+	display: grid;
+	grid-column: 1 / -1;
+	grid-template-columns: subgrid;
+	align-items: center;
+}
+
+.chat-model-router-decision-card-route-name {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	overflow-wrap: anywhere;
+}
+
+.chat-model-router-decision-card-route-model {
+	color: var(--vscode-descriptionForeground);
+	overflow-wrap: anywhere;
+}
+
+.chat-model-router-decision-card-route-track {
+	height: var(--vscode-spacing-size60);
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--vscode-cornerRadius-xSmall);
+	background-color: color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+	overflow: hidden;
+}
+
+.chat-model-router-decision-card-route-bar {
+	display: block;
+	height: 100%;
+	background-color: var(--vscode-charts-blue);
+}
+
+/* How well the routes matched did not decide the turn, so the bars carry no emphasis. */
+.chat-model-router-decision-card-routes.unused .chat-model-router-decision-card-route-bar {
+	background-color: var(--vscode-descriptionForeground);
+}
+
+.chat-model-router-decision-card-route-percent {
+	font-variant-numeric: tabular-nums;
+	text-align: end;
+	white-space: nowrap;
+}
+
+.chat-model-router-decision-card-route-state {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+/* A fold inside the card is spaced by the card, and its text is the card's own size. */
+.chat-model-router-decision-card-body > .chat-system-notification-disclosure {
+	margin-bottom: 0;
+	padding-top: 0;
+}
+
+.chat-model-router-decision-card-body > .chat-system-notification-disclosure > .chat-system-notification-disclosure-body {
+	margin-left: 0;
+	color: var(--vscode-foreground);
+}
+
+.chat-model-router-decision-card-footer {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+}
+
+.chat-model-router-decision-card-footer > .monaco-button {
+	width: fit-content;
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size80);
+}
+
+/* The request to the decision model, under its fold: a line about the call, then a fold for each of its parts. */
+.chat-model-router-decision-request {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size40);
+}
+
+.chat-model-router-decision-request-meta {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+	color: var(--vscode-descriptionForeground);
+}
+
+/* A fold in the request is spaced by the request, and has the size and the colour of the text around it. */
+.chat-model-router-decision-request .chat-system-notification-disclosure {
+	margin-bottom: 0;
+	padding-top: 0;
+	color: inherit;
+	font-size: inherit;
+}
+
+.chat-model-router-decision-request-name {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.chat-model-router-decision-request-hint {
+	margin-left: var(--vscode-spacing-size80);
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-model-router-decision-request-label {
+	margin-top: var(--vscode-spacing-size40);
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-model-router-decision-request-input {
+	padding: var(--vscode-spacing-size80);
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-textCodeBlock-background);
+	font-family: var(--monaco-monospace-font);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.chat-model-router-decision-request-question p {
+	margin: 0 0 var(--vscode-spacing-size40);
+}
+
+/* The instructions are the same for every router, apart from what they have of this one, so they stand back. */
+.chat-model-router-decision-request-instructions {
+	padding-left: var(--vscode-spacing-size80);
+	border-left: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+	color: var(--vscode-descriptionForeground);
+	white-space: pre-wrap;
+}
+
+.chat-model-router-decision-request-instructions > p > span + .monaco-button {
+	margin-left: var(--vscode-spacing-size40);
+}
+
+.chat-model-router-decision-request-text {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.chat-model-router-decision-request-pairs {
+	display: grid;
+	grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+	gap: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+}
+
+.chat-model-router-decision-request-pair {
+	display: grid;
+	grid-column: 1 / -1;
+	grid-template-columns: subgrid;
+}
+
+.chat-model-router-decision-request-pair-name {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	overflow-wrap: anywhere;
+}
+
+.chat-model-router-decision-request-pair-description {
+	color: var(--vscode-descriptionForeground);
+	overflow-wrap: anywhere;
+}
+
+/* A button that reads as a link in the text around it. */
+.chat-model-router-decision-request-link.monaco-button {
+	display: inline-flex;
+	width: fit-content;
+	padding: 0;
+	border: none;
+	color: var(--vscode-textLink-foreground);
+}
+
+.chat-model-router-decision-request-link.monaco-button:hover {
+	color: var(--vscode-textLink-activeForeground);
+	text-decoration: underline;
+}

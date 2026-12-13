@@ -1,0 +1,22 @@
+name: Code OSS (workspace images of release branches)
+
+# Builds the workspace images of release branches with pr-workspace-images.yml, so that the pull
+# requests to a release branch, and the pushes of component-fixtures.yml to it, start from an image of
+# the branch (see .github/workflows/workspace_image/README.md). The images of main rarely fit them: main
+# changes the native build inputs that image.ts compares, such as the allowBuilds of pnpm-workspace.yaml,
+# within a day of a cut. Most of these pull requests open on the day of the cut, and release branches get
+# few pushes, so every push builds the images, including the push that creates the branch, instead of
+# only those that change an input of the images, like on main.
+on:
+  push:
+    branches:
+      - 'release/*'
+
+permissions: {}
+
+jobs:
+  images:
+    name: Images
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pr-workspace-images.yml

@@ -650,16 +650,11 @@ suite('FileEditTracker', () => {
 	}
 
 	test('Write to non-existent file records kind=create with removed=0', async () => {
-		// When a file did not exist before the edit, the tracker clamps
-		// `removed` to 0 (the differ otherwise reports 1 for an empty
-		// before-content vs. a one-line after-content) and records
-		// `kind=create` instead of `edit`. `added` is passed through
-		// from the diff service unchanged.
 		const services = new ServiceCollection();
 		services.set(ILogService, new NullLogService());
 		services.set(IFileService, fileService);
 		services.set(IAgentHostFileEditCoordinator, fileEditCoordinator);
-		services.set(IDiffComputeService, new TestDiffComputeService({ added: 1, removed: 1, changes: [] }));
+		services.set(IDiffComputeService, new TestDiffComputeService(computeDiffCounts('', 'fresh', 5000)));
 		services.set(ISessionDataService, createSessionDataService(db));
 		services.set(IAgentEditAttributionService, new NullAgentEditAttributionService());
 		services.set(IEditSurvivalReporterFactory, new NullEditSurvivalReporterFactory());

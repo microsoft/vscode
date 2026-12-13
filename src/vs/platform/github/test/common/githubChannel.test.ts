@@ -2327,6 +2327,37 @@ suite('GitHub authenticated IPC clients', () => {
 			assert.deepStrictEqual(await client.tasks.connectFeed(cancellationToken()), feed);
 		});
 
+		test('environment port operations preserve the approved gateway and private response shape through IPC', async () => {
+			const forwarded = { port: 3030, url: 'https://preview.example.test', visibility: 'private' };
+			const requests: { path: string; method: string | undefined; body: NonNullable<Parameters<RequestFetch>[1]>['body'] }[] = [];
+			const { connect } = setup(async (input, init = {}) => {
+				const path = new URL(String(input)).pathname;
+				if (path === '/user') {
+					return Response.json({ id: 101 });
+				}
+				requests.push({ path, method: init.method, body: init.body });
+				return init.method === 'DELETE' ? new Response(null, { status: 204 })
+					: Response.json(init.method === 'PUT' ? forwarded : { ports: [forwarded] });
+			});
+			const { broker, remote } = connect();
+			broker.options = {
+				...broker.options,
+				missionControl: { endpoint: { ...options.endpoint, portsApiBaseUri: 'https://api.github.com/cmc_internal/api/agents' } },
+			};
+			const client = store.add(await remote.acquireClient(authorization, cancellationToken()));
+			const port = await client.environments.forwardPort('env', 3030, cancellationToken());
+			const ports = await client.environments.listPorts('env', cancellationToken());
+			await client.environments.stopForwardingPort('env', 3030, cancellationToken());
+			assert.deepStrictEqual({ port, ports, requests }, {
+				port: forwarded, ports: [forwarded],
+				requests: [
+					{ path: '/cmc_internal/api/agents/environments/env/ports/3030', method: 'PUT', body: '{"visibility":"private"}' },
+					{ path: '/cmc_internal/api/agents/environments/env/ports', method: 'GET', body: undefined },
+					{ path: '/cmc_internal/api/agents/environments/env/ports/3030', method: 'DELETE', body: undefined },
+				],
+			});
+		});
+
 		test('bounded task lists retain full tasks and conservative metadata through IPC', async () => {
 			const requests: { host: string; path: string; cursor: string | null; repository: string | null }[] = [];
 			const { client } = await acquire(async input => {

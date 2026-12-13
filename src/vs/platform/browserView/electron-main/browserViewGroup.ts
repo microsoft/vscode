@@ -198,11 +198,11 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 		this.debugger.registerTarget(target);
 
 		// Register sub-targets of the view
-		for (const targetInfo of view.debugger.knownTargets.values()) {
-			this.debugger.registerTarget(new BrowserViewCDPTarget(view, targetInfo));
+		for (const subTarget of target.subTargets) {
+			this.debugger.registerTarget(subTarget);
 		}
-		store.add(view.debugger.onTargetDiscovered(targetInfo => {
-			this.debugger.registerTarget(new BrowserViewCDPTarget(view, targetInfo));
+		store.add(target.onDidAddSubTarget(subTarget => {
+			this.debugger.registerTarget(subTarget);
 		}));
 
 		// Some sessions won't go through the proxy -- e.g. when auto-attaching to workers.
@@ -214,8 +214,8 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 
 	/**
 	 * Remove a {@link BrowserView} from this group.
-	 * Disposes the associated {@link BrowserViewCDPTarget}, which cascades
-	 * destruction to sub-targets and sessions via {@link ICDPTarget.onClose}.
+	 * Disposes the associated {@link BrowserViewCDPTarget}, which first disposes
+	 * the sub-targets it owns (each with its sessions), then its own sessions.
 	 */
 	async removeView(viewId: string): Promise<void> {
 		const view = this.views.get(viewId);
@@ -246,8 +246,8 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 	}
 
 	getWindowForTarget(target: ICDPTarget): { windowId: number; bounds: CDPWindowBounds } {
-		if (!(target instanceof BrowserViewCDPTarget)) {
-			throw new Error('Can only get window for BrowserView targets');
+		if (!this._isPageTarget(target)) {
+			throw new Error('Can only get window for BrowserView page targets');
 		}
 
 		const view = target.view.getWebContentsView();
@@ -310,20 +310,25 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 	}
 
 	async activateTarget(target: ICDPTarget): Promise<void> {
-		if (!(target instanceof BrowserViewCDPTarget)) {
-			throw new Error('Can only activate BrowserView targets');
+		if (!this._isPageTarget(target)) {
+			throw new Error('Can only activate BrowserView page targets');
 		}
 		// TODO@kycutler
 	}
 
 	async closeTarget(target: ICDPTarget): Promise<boolean> {
-		if (!(target instanceof BrowserViewCDPTarget)) {
-			throw new Error('Can only close BrowserView targets');
+		if (!this._isPageTarget(target)) {
+			throw new Error('Can only close BrowserView page targets');
 		}
 
 		await this.removeView(target.view.id);
 		await this.browserViewMainService.destroyBrowserView(target.view.id);
 		return true;
+	}
+
+	private _isPageTarget(target: ICDPTarget): target is BrowserViewCDPTarget {
+		return target instanceof BrowserViewCDPTarget
+			&& this.viewTargets.get(target.view.id) === target;
 	}
 
 	// Browser context management

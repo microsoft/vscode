@@ -22,18 +22,19 @@ import './modelPicker.js';
 import './newSessionOnboardingTargets.js';
 import './newSessionPickerTryout.js';
 import './agentHostDelegation.js';
-import './newSessionFolderQuickPickAction.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { INewSessionComposerService, NewSessionComposerService } from '../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ISessionsTasksService, SessionsTasksService } from './sessionsTasksService.js';
 import { ISessionTaskRunnerRegistry, SessionTaskRunnerRegistry } from './sessionTaskRunner.js';
-import { AgenticPromptsService } from './promptsService.js';
-import { IPromptsService } from '../../../../workbench/contrib/chat/common/promptSyntax/service/promptsService.js';
+import { AgenticSkillsService } from './agenticSkillsService.js';
+import { IAgenticSkillsService } from '../../../../workbench/contrib/chat/common/promptSyntax/service/agenticSkillsService.js';
 import { IAICustomizationWorkspaceService } from '../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 import { ICustomizationHarnessService } from '../../../../workbench/contrib/chat/common/customizationHarnessService.js';
 import { SessionsAICustomizationWorkspaceService } from './aiCustomizationWorkspaceService.js';
 import { SessionsCustomizationHarnessService } from './customizationHarnessService.js';
+import { IActiveChatSessionService } from '../../../../workbench/contrib/chat/common/activeChatSessionService.js';
+import { SessionsActiveChatSessionService } from './activeChatSessionService.js';
 import { CHAT_CATEGORY } from '../../../../workbench/contrib/chat/browser/actions/chatActions.js';
 import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { AccessibleViewRegistry } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
@@ -47,7 +48,8 @@ import { AGENT_HOST_RUN_WORKTREE_CREATED_TASKS_SETTING } from './worktreeCreated
 import { AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING } from '../../../../workbench/contrib/sessions/browser/chat/sessionsChatHistory.js';
 import '../../sessions/browser/mobile/mobileOverlayContribution.js';
 import { IsSessionsWindowContext } from '../../../../workbench/common/contextkeys.js';
-import { AGENT_SESSIONS_RESPONSE_SELECTION_MENU_SETTING, COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING, COMPARE_AGENTS_ENABLED_SETTING, COMPARE_AGENTS_OPEN_IN_GRID_SETTING, COMPARE_AGENTS_SHOW_PICKER_HINT_SETTING, COMPARE_AGENTS_SHOW_SPOTLIGHT_SETTING, COMPARE_AGENTS_TOOLS_ENABLED_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING, NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING, NEW_SESSION_WELCOME_GRAPHIC_SETTING, NEW_SESSION_WELCOME_GRAPHICS, NEW_SESSION_WELCOME_MESSAGES_SETTING, NEW_SESSION_WELCOME_NAME_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, REMOTE_ENVIRONMENTS_SHARING_SETUP_SETTING, REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../../../../workbench/contrib/sessions/common/chatConstants.js';
+import { sessionsListConfigurationProperties } from '../../../../workbench/contrib/sessions/browser/sessionsConfiguration.js';
+import { AGENT_SESSIONS_RESPONSE_SELECTION_MENU_SETTING, COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING, COMPARE_AGENTS_ENABLED_SETTING, COMPARE_AGENTS_OPEN_IN_GRID_SETTING, COMPARE_AGENTS_SHOW_PICKER_HINT_SETTING, COMPARE_AGENTS_SHOW_SPOTLIGHT_SETTING, COMPARE_AGENTS_TOOLS_ENABLED_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING, NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING, NEW_SESSION_WELCOME_GRAPHIC_SETTING, NEW_SESSION_WELCOME_MESSAGES_SETTING, NEW_SESSION_WELCOME_NAME_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { DesktopLayoutContext, IsPhoneLayoutContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { SESSION_ACTIVITY_BAR_SETTING } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { TOGGLE_SESSION_ACTIVITY_BAR_COMMAND_ID } from '../../../browser/layoutActions.js';
@@ -350,7 +352,7 @@ registerWorkbenchContribution2(AgentHostSandboxNotifications.ID, AgentHostSandbo
 registerWorkbenchContribution2(ActiveSessionChatRevealerContribution.ID, ActiveSessionChatRevealerContribution, WorkbenchPhase.AfterRestored);
 
 // register services
-registerSingleton(IPromptsService, AgenticPromptsService, InstantiationType.Delayed);
+registerSingleton(IAgenticSkillsService, AgenticSkillsService, InstantiationType.Delayed);
 registerSingleton(ISessionTaskRunnerRegistry, SessionTaskRunnerRegistry, InstantiationType.Delayed);
 registerSingleton(ISessionsTasksService, SessionsTasksService, InstantiationType.Delayed);
 registerSingleton(INewChatVoiceTargetService, NewChatVoiceTargetService, InstantiationType.Delayed);
@@ -361,6 +363,7 @@ CommandsRegistry.registerCommand(ADD_SESSION_REFERENCE_COMMAND, (_accessor, args
 registerReplacePromptTemplatePlaceholderCommand();
 registerSingleton(IAICustomizationWorkspaceService, SessionsAICustomizationWorkspaceService, InstantiationType.Delayed);
 registerSingleton(ICustomizationHarnessService, SessionsCustomizationHarnessService, InstantiationType.Delayed);
+registerSingleton(IActiveChatSessionService, SessionsActiveChatSessionService, InstantiationType.Delayed);
 registerSingleton(ISessionsChatViewStateService, SessionsChatViewStateService, InstantiationType.Delayed);
 registerSingleton(IChatResponseFileChangesService, SessionsChatResponseFileChangesService, InstantiationType.Delayed);
 registerSingleton(INewSessionComposerService, NewSessionComposerService, InstantiationType.Delayed);
@@ -405,7 +408,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		},
 		[COMPARE_AGENTS_TOOLS_ENABLED_SETTING]: {
 			type: 'boolean',
-			default: false,
+			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
@@ -453,125 +456,23 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			scope: ConfigurationScope.APPLICATION,
 			description: localize('chat.agentSessions.scopedInputHistory', "Controls whether chat input history in the Agents Window is scoped to the current session. Disable this to use shared input history across sessions."),
 		},
-		[WORKSPACE_OPT_OUT_SETTING]: {
+		[WORKSPACE_OPT_OUT_SETTING]: sessionsListConfigurationProperties[WORKSPACE_OPT_OUT_SETTING],
+		[ENVIRONMENT_PICKER_SETTING]: sessionsListConfigurationProperties[ENVIRONMENT_PICKER_SETTING],
+		[ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]: sessionsListConfigurationProperties[ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING],
+		[REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING]: {
 			type: 'boolean',
 			default: false,
 			scope: ConfigurationScope.WINDOW,
-			description: localize('sessions.chat.experimental.workspaceOptOut', "Controls whether hovering over or focusing the workspace picker shows a button to chat without a workspace. Requires a compatible harness and environment. Chat remains available in the workspace list when this setting is disabled."),
+			description: localize('sessions.chat.remoteEnvironments.sharingMethodDescriptions', "Controls whether the This Computer section of the Remote Environments editor describes each connection method below its name and, while sharing, says how to connect from another device."),
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
 		},
-		[ENVIRONMENT_PICKER_SETTING]: {
-			type: 'boolean',
-			default: true,
-			scope: ConfigurationScope.WINDOW,
-			description: localize('sessions.chat.experimental.environmentPicker', "Controls whether a separate Environment picker chooses where new sessions run in the desktop Agents Window. When disabled, environment choices remain in the workspace and harness pickers."),
-			experiment: { mode: 'auto' },
-		},
-		[ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]: {
-			type: 'boolean',
-			default: true,
-			scope: ConfigurationScope.WINDOW,
-			description: localize('sessions.chat.experimental.environmentPickerManageRemotes', "Controls whether Remote Environments management and its picker visibility preferences are enabled. Adds a command, a Sessions menu entry, and a Manage Remote Environments entry when the Environment picker and remote agent hosts are enabled. When disabled, saved visibility preferences are ignored but retained."),
-			tags: ['experimental'],
-			experiment: { mode: 'auto' },
-		},
-		[REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING]: {
-			type: 'boolean',
-			default: true,
-			scope: ConfigurationScope.WINDOW,
-			description: localize('sessions.chat.experimental.remoteEnvironmentsThisComputer', "Controls whether the Remote Environments editor shows a This Computer section for choosing how this computer is shared with other devices. Requires Remote Environments management."),
-			tags: ['experimental'],
-			experiment: { mode: 'auto' },
-		},
-		[REMOTE_ENVIRONMENTS_SHARING_SETUP_SETTING]: {
-			type: 'boolean',
-			default: false,
-			scope: ConfigurationScope.WINDOW,
-			description: localize('sessions.chat.remoteEnvironments.sharingSetup', "Controls whether the This Computer section of the Remote Environments editor sets up sharing in an expandable form where you compare connection methods and then select Start Sharing, instead of applying each connection method as soon as you select it."),
-			tags: ['experimental'],
-			experiment: { mode: 'auto' },
-		},
-		[NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING]: {
-			type: 'boolean',
-			default: true,
-			scope: ConfigurationScope.APPLICATION,
-			description: localize('sessions.chat.experimental.newSessionComposerOptionsExpanded', "Controls whether session options are expanded before you first expand or collapse them. Your last choice takes precedence afterward."),
-			tags: ['experimental'],
-			experiment: { mode: 'auto' },
-		},
-		[COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING]: {
-			type: 'boolean',
-			default: false,
-			scope: ConfigurationScope.APPLICATION,
-			description: localize('sessions.chat.experimental.collapsedSessionOptionsShowIcons', "Controls whether the collapsed session options above the new-session input keep the repository and harness pickers as icons, so they stay accessible without their labels. When disabled, collapsing hides these controls entirely."),
-			tags: ['experimental'],
-			experiment: { mode: 'auto' },
-		},
-		[NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING]: {
-			type: 'boolean',
-			default: false,
-			scope: ConfigurationScope.APPLICATION,
-			description: localize('sessions.chat.experimental.connectorRecommendations', "Controls whether the new-session composer recommends connectors that can add work context to chats."),
-			tags: ['experimental'],
-			experiment: { mode: 'auto' },
-		},
-		[NEW_SESSION_WELCOME_PHRASES_SETTING]: {
-			type: 'boolean',
-			default: true,
-			scope: ConfigurationScope.APPLICATION,
-			description: localize('sessions.chat.experimental.welcomePhrases', "Controls whether rotating welcome phrases are shown above the new-session composer."),
-			tags: ['experimental'],
-			experiment: { mode: 'auto' },
-		},
-		[NEW_SESSION_WELCOME_GRAPHIC_SETTING]: {
-			type: 'string',
-			enum: [...NEW_SESSION_WELCOME_GRAPHICS],
-			enumDescriptions: [
-				localize('sessions.chat.welcomeGraphic.none', "Show no graphic."),
-				localize('sessions.chat.welcomeGraphic.windowOverview', "Show an animation in which the single task of the editor window becomes several tasks side by side in the Agents window."),
-				localize('sessions.chat.welcomeGraphic.windowOverviewStatic', "Show the single task of the editor window next to several tasks side by side in the Agents window."),
-				localize('sessions.chat.welcomeGraphic.workingCopies', "Show an animation in which a project becomes sessions that work in separate copies of that project and in another project."),
-				localize('sessions.chat.welcomeGraphic.workingCopiesStatic', "Show a project in the editor window next to sessions that work in separate copies of that project and in another project in the Agents window."),
-				localize('sessions.chat.welcomeGraphic.windowComparison', "Show an animated comparison of one task at a time in the editor window with parallel tasks across copies and projects in the Agents window."),
-			],
-			default: 'none',
-			scope: ConfigurationScope.APPLICATION,
-			description: localize('sessions.chat.welcomeGraphic', "Controls which graphic is shown above the welcome message of a new session until you have started two sessions in the Agents window."),
-			tags: ['advanced', 'experimental'],
-			experiment: { mode: 'auto' },
-		},
-		[NEW_SESSION_WELCOME_NAME_SETTING]: {
-			type: 'string',
-			default: '',
-			scope: ConfigurationScope.APPLICATION,
-			description: localize('sessions.chat.experimental.welcomeName', "Specifies the name used in new-session welcome messages. Leave empty to use the first name from your signed-in GitHub profile when available; otherwise, welcome messages omit the name."),
-			tags: ['experimental'],
-		},
-		[NEW_SESSION_WELCOME_MESSAGES_SETTING]: {
-			type: 'object',
-			default: {
-				mode: 'append',
-				phrases: []
-			},
-			properties: {
-				mode: {
-					type: 'string',
-					enum: ['replace', 'append'],
-					default: 'append',
-					description: localize('sessions.chat.experimental.welcomeMessages.mode', "'replace' uses only your phrases; 'append' adds your phrases to the defaults."),
-				},
-				phrases: {
-					type: 'array',
-					items: { type: 'string' },
-					default: [],
-					markdownDescription: localize('sessions.chat.experimental.welcomeMessages.phrases', "Welcome phrases shown above the new-session composer. Use `${name}` to position the welcome name, for example `Back at it, ${name}`. When no name is known, `${name}` and its surrounding separator are removed."),
-				}
-			},
-			additionalProperties: false,
-			markdownDescription: localize('sessions.chat.experimental.welcomeMessages', "Customize the welcome phrases shown above the new-session composer. Use `\"mode\": \"replace\"` to use only your phrases, or `\"mode\": \"append\"` to add them to the defaults. Use `${name}` inside a phrase to position the welcome name."),
-			scope: ConfigurationScope.APPLICATION,
-			tags: ['experimental'],
-		},
+		[NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING]: sessionsListConfigurationProperties[NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING],
+		[COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING]: sessionsListConfigurationProperties[COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING],
+		[NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING]: sessionsListConfigurationProperties[NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING],
+		[NEW_SESSION_WELCOME_PHRASES_SETTING]: sessionsListConfigurationProperties[NEW_SESSION_WELCOME_PHRASES_SETTING],
+		[NEW_SESSION_WELCOME_GRAPHIC_SETTING]: sessionsListConfigurationProperties[NEW_SESSION_WELCOME_GRAPHIC_SETTING],
+		[NEW_SESSION_WELCOME_NAME_SETTING]: sessionsListConfigurationProperties[NEW_SESSION_WELCOME_NAME_SETTING],
+		[NEW_SESSION_WELCOME_MESSAGES_SETTING]: sessionsListConfigurationProperties[NEW_SESSION_WELCOME_MESSAGES_SETTING],
 	},
 });

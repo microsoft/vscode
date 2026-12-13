@@ -209,6 +209,14 @@ export abstract class AbstractExtensionService extends Disposable implements IEx
 		}));
 
 		this._register(this._lifecycleService.onWillShutdown(event => {
+			// Tasks that hold an extension lock get to finish before their extension host is stopped.
+			// This is a joiner of its own so that a window that takes long to close says what it is
+			// waiting for. Known gap: the storage of the window closes as soon as the shutdown starts,
+			// so what such a task stores after that, a secret for example, is not saved.
+			event.join(this._extensionHostManagers.drainExtensionLocks(), {
+				id: 'join.drainExtensionLocks',
+				label: nls.localize('drainExtensionLocks', "Waiting for extensions to finish their work"),
+			});
 			if (this._remoteAgentService.getConnection()) {
 				event.join(async () => {
 					// We need to disconnect the management connection before killing the local extension host.
@@ -1335,6 +1343,10 @@ class ExtensionHostCollection extends Disposable {
 	}
 
 	public async stopAllInReverse(): Promise<void> {
+		// The tasks that hold an extension lock finish before any extension host is told to
+		// terminate, because from then on an extension host can no longer reach the window.
+		await this.drainExtensionLocks();
+
 		// See https://github.com/microsoft/vscode/issues/152204
 		// Dispose extension hosts in reverse creation order because the local extension host
 		// might be critical in sustaining a connection to the remote extension host
@@ -1344,6 +1356,14 @@ class ExtensionHostCollection extends Disposable {
 			manager.dispose();
 		}
 		this._extensionHostManagers = [];
+	}
+
+	/**
+	 * All extension hosts drain at the same time, so that stopping them takes no longer than the
+	 * time one extension host gets.
+	 */
+	public async drainExtensionLocks(): Promise<void> {
+		await Promise.all(this._extensionHostManagers.map(manager => manager.extensionHost.drainExtensionLocks()));
 	}
 
 	public async stopOne(extensionHostManager: IExtensionHostManager): Promise<void> {

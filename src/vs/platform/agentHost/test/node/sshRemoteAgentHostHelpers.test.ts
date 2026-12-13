@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { TelemetryConfiguration } from '../../../telemetry/common/telemetry.js';
@@ -17,10 +18,12 @@ import {
 	buildCLIDownloadUrl,
 	buildCleanupOldCLIsCommand,
 	buildFindFallbackCLICommand,
+	cliVersionSupportsClientForwarding,
 	filterLiveAgentHostEndpoints,
 	findNewAgentHostEndpoint,
 	formatAgentHostUrlHost,
 	getNewAgentHostRegistrationTimeoutMs,
+	getRemoteAgentHostLogFile,
 	getRemoteCLIArchiveName,
 	getRemoteCLIBin,
 	getRemoteCLIDataDir,
@@ -497,11 +500,14 @@ suite('SSH Remote Agent Host Helpers', () => {
 			);
 		});
 
-		test('honors a custom idle timeout', () => {
-			assert.strictEqual(
-				buildAgentHostSpawnCommand('~/.vscode-server/code', '.vscode-server', '/home/user/.vscode-remote', TelemetryConfiguration.ON, 60),
+		test('honors a custom idle timeout and client forwarding', () => {
+			assert.deepStrictEqual([
+				buildAgentHostSpawnCommand('~/.vscode-server/code', '.vscode-server', '/home/user/.vscode-remote', TelemetryConfiguration.ON, { idleTimeoutSec: 60 }),
+				buildAgentHostSpawnCommand('~/.vscode-server/code', '.vscode-server', '/home/user/.vscode-remote', TelemetryConfiguration.ON, { clientForwarding: true }),
+			], [
 				'~/.vscode-server/code --cli-data-dir ~/.vscode-server/cli --telemetry-level all agent host --port 0 --server-data-dir ~/.vscode-server --new-instance --user-data-dir \'/home/user/.vscode-remote\' --idle-timeout 60',
-			);
+				'~/.vscode-server/code --cli-data-dir ~/.vscode-server/cli --telemetry-level all agent host --port 0 --server-data-dir ~/.vscode-server --new-instance --user-data-dir \'/home/user/.vscode-remote\' --idle-timeout 300 --client-forwarding',
+			]);
 		});
 
 		test('propagates telemetry disablement to a new dedicated agent host', () => {
@@ -512,14 +518,30 @@ suite('SSH Remote Agent Host Helpers', () => {
 		});
 
 		test('rejects unsafe idle timeout values', () => {
-			assert.throws(() => buildAgentHostSpawnCommand('~/.vscode-server/code', '.vscode-server', '/x', TelemetryConfiguration.ON, 0), /Unsafe idle timeout/);
-			assert.throws(() => buildAgentHostSpawnCommand('~/.vscode-server/code', '.vscode-server', '/x', TelemetryConfiguration.ON, -1), /Unsafe idle timeout/);
-			assert.throws(() => buildAgentHostSpawnCommand('~/.vscode-server/code', '.vscode-server', '/x', TelemetryConfiguration.ON, 1.5), /Unsafe idle timeout/);
+			assert.throws(() => buildAgentHostSpawnCommand('~/.vscode-server/code', '.vscode-server', '/x', TelemetryConfiguration.ON, { idleTimeoutSec: 0 }), /Unsafe idle timeout/);
+			assert.throws(() => buildAgentHostSpawnCommand('~/.vscode-server/code', '.vscode-server', '/x', TelemetryConfiguration.ON, { idleTimeoutSec: -1 }), /Unsafe idle timeout/);
+			assert.throws(() => buildAgentHostSpawnCommand('~/.vscode-server/code', '.vscode-server', '/x', TelemetryConfiguration.ON, { idleTimeoutSec: 1.5 }), /Unsafe idle timeout/);
 		});
 
 		test('always includes --new-instance so an existing standalone is never silently reused', () => {
 			const cmd = buildAgentHostSpawnCommand('~/.vscode-server/code', '.vscode-server', '/x', TelemetryConfiguration.ON);
 			assert.ok(cmd.includes(' --new-instance '), 'spawn command must request a genuinely new instance, not reuse an existing standalone');
+		});
+	});
+
+	suite('cliVersionSupportsClientForwarding', () => {
+		test('accepts CLIs from 1.149 on and those built from sources', () => {
+			const commit = 'd8b0b6fc93e3027e3dae61d348d73f8b3f33c59c';
+			assert.deepStrictEqual([
+				`code-insiders 1.148.0 (commit ${commit})`,
+				`code-insiders 1.149.0 (commit ${commit})\n`,
+				`code 1.149.2 (commit ${commit})`,
+				`code-insiders 1.150.0 (commit ${commit})`,
+				`code 2.0.0 (commit ${commit})`,
+				'code-oss dev (commit unknown)',
+				'0.9.149.0',
+				'',
+			].map(cliVersionSupportsClientForwarding), [false, true, true, true, true, true, false, false]);
 		});
 	});
 
@@ -800,5 +822,37 @@ suite('SSH Remote Agent Host Helpers', () => {
 			);
 			assert.deepStrictEqual(polls, 1);
 		});
+
+		test('includes the redacted end of the remote agent host log when registration times out', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const before = [makeEndpoint({ type: 'standalone', pid: 1, instanceId: 'old' })];
+			const logFile = getRemoteAgentHostLogFile('.vscode-server', 'insider');
+			const tailCommands: string[] = [];
+			const createExec = (tail: () => string | Promise<string>): ISshExec => async command => {
+				if (command.startsWith('tail ')) {
+					tailCommands.push(command);
+					return { stdout: await tail(), stderr: '', code: 0 };
+				}
+				return { stdout: JSON.stringify({ userDataPath: '/x', endpoints: before }), stderr: '', code: 0 };
+			};
+			const timeoutError = (exec: ISshExec) => waitForNewStandaloneEndpoint(exec, '~/.vscode-server/code', '~/.vscode-server/cli', '/x', before, { intervalMs: 1, timeoutMs: 1, logFile })
+				.then(() => undefined, (err: Error) => err.message.replace(/after \d+ms/, 'after <n>ms'));
+
+			const withLog = await timeoutError(createExec(() => '[info] Downloading server...\n[error] Error downloading server from https://update.code.visualstudio.com/commit:abc/server-linux-x64/insider?sig=secret: connection refused\n'));
+			const longLog = await timeoutError(createExec(() => `${'x'.repeat(800)}\nlast line`));
+			const emptyLog = await timeoutError(createExec(() => ''));
+			const unreadableLog = await timeoutError(createExec(() => { throw new Error('channel closed'); }));
+			const hangingRead = await timeoutError(createExec(() => new Promise<string>(() => { })));
+
+			const message = 'Timed out waiting for the newly spawned agent host to register itself after <n>ms (deadline 1ms)';
+			const logHeader = 'Remote agent host log (~/.vscode-server/cli/agent-host-insider.log):';
+			assert.deepStrictEqual({ tailCommands, withLog, longLog, emptyLog, unreadableLog, hangingRead }, {
+				tailCommands: Array(5).fill('tail -n 10 ~/.vscode-server/cli/agent-host-insider.log'),
+				withLog: `${message}\n${logHeader}\n[info] Downloading server...\n[error] Error downloading server from https://update.code.visualstudio.com/commit:abc/server-linux-x64/insider?<redacted> connection refused`,
+				longLog: `${message}\n${logHeader}\n...${'x'.repeat(690)}\nlast line`,
+				emptyLog: message,
+				unreadableLog: message,
+				hangingRead: message,
+			});
+		}));
 	});
 });

@@ -231,6 +231,8 @@ export class ArtifactIntegrationServer extends Disposable implements IArtifactIn
 export class ArtifactIntegrationClient extends Disposable implements IArtifactIntegrationAccess {
 	private readonly leases = this._register(new DisposableMap<string, DisposableStore>());
 	private readonly restorers = new Map<string, { readonly details: boolean; readonly restore: () => Promise<void> }>();
+	/** Accepts the updates of each open subscription, so that one transport listener serves every subscription. */
+	private readonly updateHandlers = new Map<string, (update: ArtifactIntegrationUpdate) => void>();
 	private readonly referenceCounts = new Map<string, number>();
 	private readonly restoring = new Sequencer();
 	private readonly disposed = observableValue(this, false);
@@ -238,6 +240,11 @@ export class ArtifactIntegrationClient extends Disposable implements IArtifactIn
 
 	constructor(private readonly transport: IArtifactIntegrationTransport, private readonly logService: ILogService) {
 		super();
+		this._register(transport.onDidUpdate(update => {
+			if (isRecord(update) && typeof update.subscription === 'string') {
+				this.updateHandlers.get(update.subscription)?.(update);
+			}
+		}));
 		this._register(autorun(reader => {
 			if (transport.available?.read(reader) === false) {
 				this.epoch++;
@@ -268,9 +275,7 @@ export class ArtifactIntegrationClient extends Disposable implements IArtifactIn
 		const authenticating = observableValue<ReadonlySet<string>>(this, new Set());
 		let revision = -1;
 		const accept = (update: ArtifactIntegrationUpdate) => {
-			// Every subscription hears every update, so route on the cheap fields before validating the payload.
-			if (store.isDisposed || !isRecord(update) || update.subscription !== subscription || update.kind !== 'artifact'
-				|| update.revision <= revision || !isArtifactIntegrationUpdate(update)) {
+			if (store.isDisposed || update.kind !== 'artifact' || update.revision <= revision || !isArtifactIntegrationUpdate(update)) {
 				return;
 			}
 			revision = update.revision;
@@ -279,7 +284,7 @@ export class ArtifactIntegrationClient extends Disposable implements IArtifactIn
 				value.set(update.snapshot, undefined);
 			}
 		};
-		store.add(this.transport.onDidUpdate(accept));
+		this.updateHandlers.set(subscription, accept);
 		try {
 			const response = await this.request({ kind: 'acquire', subscription, session, artifactId });
 			if (response.kind !== 'artifact' || response.subscription !== subscription || store.isDisposed) {
@@ -427,8 +432,7 @@ export class ArtifactIntegrationClient extends Disposable implements IArtifactIn
 		const value = observableValue<ArtifactDetails | undefined>(this, undefined);
 		let revision = -1;
 		const accept = (update: ArtifactIntegrationUpdate) => {
-			if (store.isDisposed || !isRecord(update) || update.subscription !== subscription || update.kind !== 'details'
-				|| update.revision <= revision || !isArtifactIntegrationUpdate(update)) {
+			if (store.isDisposed || update.kind !== 'details' || update.revision <= revision || !isArtifactIntegrationUpdate(update)) {
 				return;
 			}
 			revision = update.revision;
@@ -437,7 +441,7 @@ export class ArtifactIntegrationClient extends Disposable implements IArtifactIn
 				value.set(update.details, undefined);
 			}
 		};
-		store.add(this.transport.onDidUpdate(accept));
+		this.updateHandlers.set(subscription, accept);
 		try {
 			const response = await this.request({ kind: 'details', subscription, parent, integrationId, detailsId });
 			if (response.kind !== 'details' || response.subscription !== subscription || store.isDisposed) {
@@ -485,6 +489,7 @@ export class ArtifactIntegrationClient extends Disposable implements IArtifactIn
 		this.referenceCounts.set(subscription, 1);
 		store.add(toDisposable(() => {
 			this.restorers.delete(subscription);
+			this.updateHandlers.delete(subscription);
 			this.referenceCounts.delete(subscription);
 			void this.transport.request({ kind: 'release', subscription }).catch(error => this.logService.warn('[ArtifactIntegrations] Subscription release failed', error));
 		}));
