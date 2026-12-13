@@ -182,7 +182,11 @@ function bindSelectionNavigation(widget: ListWidget, contextKeyService: IContext
 	// PagedList maps change events to model items, which may still be loading.
 	const list = widget instanceof PagedList ? widget.widget : widget;
 	list.onDidChangeSelection(event => update(event, 'selection'), undefined, disposables);
-	list.onDidChangeFocus(event => update(event, 'focus'), undefined, disposables);
+	// Page navigation clears focus while scrolling, before the placeholder is known.
+	const onDidChangeFocus = widget instanceof PagedList
+		? Event.filter(widget.widget.onDidChangeFocus, event => !widget.widget.isPageNavigationFocusClear(event))
+		: widget.onDidChangeFocus;
+	onDidChangeFocus(event => update(event, 'focus'), undefined, disposables);
 }
 
 function createScopedContextKeyService(contextKeyService: IContextKeyService, widget: ListWidget, disposables: DisposableStore | IDisposable[]): IScopedContextKeyService {

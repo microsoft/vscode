@@ -9,6 +9,7 @@ import { $, addDisposableListener } from '../../../../base/browser/dom.js';
 import { IListAccessibilityProvider } from '../../../../base/browser/ui/list/listWidget.js';
 import { IIdentityProvider, IListRenderer, IListVirtualDelegate, NotSelectableGroupId } from '../../../../base/browser/ui/list/list.js';
 import { ITreeRenderer } from '../../../../base/browser/ui/tree/tree.js';
+import { Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { IterativePagedModel } from '../../../../base/common/paging.js';
 import { nativeTabVisits, testWithNativeKeys } from '../../../../base/test/browser/nativeKeyboard.js';
@@ -107,6 +108,62 @@ suite('List commands', () => {
 		}
 		assert.strictEqual(get.calledWith(2), false);
 	});
+
+	for (const key of ['PageDown', 'PageUp']) {
+		testWithNativeKeys(`${key} scrolling to a placeholder preserves selection navigation`, async pressKey => {
+			const { instantiationService, listService, runCommand } = createServices();
+			const panel = document.body.appendChild($('div'));
+			store.add(toDisposable(() => panel.remove()));
+			const list: WorkbenchPagedList<number> = listService.lastFocusedList = store.add(instantiationService.createInstance(WorkbenchPagedList<number>, 'test', panel, delegate, [{ ...renderer, renderPlaceholder: () => { } }], { selectionNavigation: true, smoothScrolling: false }));
+			list.layout(40, 300);
+			const down = key === 'PageDown';
+			const start = down ? 1 : 4;
+			const placeholder = down ? 3 : 2;
+			list.model = {
+				length: 6,
+				onDidIncrementLength: Event.None,
+				isResolved: index => index !== placeholder,
+				get: index => {
+					assert.notStrictEqual(index, placeholder);
+					return index + 1;
+				},
+				resolve: () => new Promise<never>(() => { })
+			};
+			const opened: number[] = [];
+			store.add(list.onDidOpen(e => opened.push(e.element!)));
+			store.add(addDisposableListener(panel, 'keydown', event => {
+				if (event.key === key || event.key === 'Home') {
+					event.preventDefault();
+					runCommand(event.key === 'Home' ? 'list.focusFirst' : 'list.focus' + key);
+				}
+			}));
+			list.scrollTop = down ? 0 : 80;
+			list.setFocus([start]);
+			list.setSelection([start]);
+			list.domFocus();
+			const reached = Event.toPromise(Event.filter(list.widget.onDidChangeFocus, e => e.indexes[0] === placeholder));
+			await pressKey(key);
+			await reached;
+			assert.deepStrictEqual(list.getSelection(), [start]);
+			assert.deepStrictEqual(opened, []);
+			await pressKey('Home');
+			assert.deepStrictEqual(list.getSelection(), [0]);
+			assert.deepStrictEqual(opened, [1]);
+
+			// A listener deliberately clearing focus during the scroll must still reset navigation.
+			list.scrollTop = down ? 0 : 80;
+			list.setFocus([start]);
+			list.setSelection([start]);
+			store.add(Event.once(list.widget.onDidChangeFocus)(() => list.setFocus([])));
+			const reachedAgain = Event.toPromise(Event.filter(list.widget.onDidChangeFocus, e => e.indexes[0] === placeholder));
+			await pressKey(key);
+			await reachedAgain;
+			await pressKey('Home');
+			assert.deepStrictEqual(list.getFocus(), [0]);
+			assert.deepStrictEqual(list.getSelection(), [start]);
+			assert.deepStrictEqual(opened, [1]);
+		});
+	}
 
 	test('Shift+Arrow starts a new tree selection when the focus moved away from the selection', () => {
 		const { instantiationService, listService, runCommand } = createServices();

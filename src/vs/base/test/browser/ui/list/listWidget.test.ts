@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { $, addDisposableListener } from '../../../../browser/dom.js';
 import { IListRenderer, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
-import { DefaultStyleController, List, unthemedListStyles } from '../../../../browser/ui/list/listWidget.js';
+import { DefaultStyleController, IListOptions, List, unthemedListStyles } from '../../../../browser/ui/list/listWidget.js';
 import { Toggle, unthemedToggleStyles } from '../../../../browser/ui/toggle/toggle.js';
 import { range } from '../../../../common/arrays.js';
 import { timeout } from '../../../../common/async.js';
@@ -21,7 +21,7 @@ suite('ListWidget', function () {
 		return createList(rows);
 	}
 
-	function createList(rows: HTMLElement[][], rowHeight = 20, scrollToActiveElement = false): List<number> {
+	function createList(rows: HTMLElement[][], rowHeight = 20, options: IListOptions<number> = {}): List<number> {
 		const container = document.body.appendChild($('div', { style: 'height: 100px; width: 400px' }));
 		store.add(toDisposable(() => container.remove()));
 		const delegate: IListVirtualDelegate<number> = {
@@ -34,16 +34,48 @@ suite('ListWidget', function () {
 			renderElement(element, index, container) { container.replaceChildren(...rows[element]); },
 			disposeTemplate() { }
 		};
-		const list = store.add(new List('test', container, delegate, [renderer], { scrollToActiveElement }));
+		const list = store.add(new List('test', container, delegate, [renderer], options));
 		list.layout(100, 400);
 		list.splice(0, 0, range(rows.length));
 		list.focusFirst();
 		return list;
 	}
 
+	testWithNativeKeys('type navigation starts a new prefix after the idle timeout', async pressKey => {
+		const list = createList([[], [], []], 20, {
+			typeNavigationEnabled: true,
+			keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: index => ['Other', 'Alpha', 'Beta'][index] }
+		});
+		list.domFocus();
+		await pressKey('a');
+		assert.deepStrictEqual(list.getFocus(), [1]);
+		await timeout(900);
+		await pressKey('b');
+		assert.deepStrictEqual(list.getFocus(), [2]);
+	});
+
+	testWithNativeKeys('disposing during a canceled Tab restores the row synchronously', async pressKey => {
+		const input = $('input');
+		const list = createListWithRows([input]);
+		const root = list.getHTMLElement();
+		const row = input.closest<HTMLElement>('.monaco-list-row')!;
+		row.tabIndex = -1;
+		let restored: number | undefined;
+		root.addEventListener('keydown', event => event.preventDefault(), { once: true });
+		row.addEventListener('focus', () => {
+			list.dispose();
+			restored = row.tabIndex;
+		}, { once: true });
+		list.domFocus();
+		await pressKey('Tab');
+		assert.strictEqual(restored, -1);
+		await timeout(0);
+		assert.notStrictEqual(document.activeElement, root);
+	});
+
 	testWithNativeKeys('Tab into a long row keeps a visible control in view', async pressKey => {
 		const input = $('input');
-		const list = createList([[$('div', { style: 'height: 150px' }), input]], 400, true);
+		const list = createList([[$('div', { style: 'height: 150px' }), input]], 400, { scrollToActiveElement: true });
 		list.domFocus();
 		list.scrollTop = 140;
 		const positions: number[] = [];

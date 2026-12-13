@@ -468,7 +468,7 @@ app.on('ready', async () => {
 	/** @type {Map<number, import('electron').WebContentsView>} */
 	const focusTestViews = new Map();
 	const namedKeyCodes = new Map([
-		['Tab', 9], ['Enter', 13], ['End', 35], ['Home', 36], ['ArrowUp', 38], ['ArrowDown', 40]
+		['Tab', 9], ['Enter', 13], ['PageUp', 33], ['PageDown', 34], ['End', 35], ['Home', 36], ['ArrowUp', 38], ['ArrowDown', 40]
 	]);
 	// Dispatch through Chromium so default actions (in particular Tab traversal) have completed on return.
 	ipcMain.handle('vscode:test-press-key', async ({ sender }, shortcut) => {

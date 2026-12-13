@@ -20,7 +20,7 @@ import { memoize } from '../../../common/decorators.js';
 import { Emitter, Event, EventBufferer } from '../../../common/event.js';
 import { matchesFuzzy2, matchesPrefix } from '../../../common/filters.js';
 import { KeyCode } from '../../../common/keyCodes.js';
-import { DisposableStore, dispose, IDisposable } from '../../../common/lifecycle.js';
+import { DisposableStore, dispose, IDisposable, toDisposable } from '../../../common/lifecycle.js';
 import { clamp } from '../../../common/numbers.js';
 import * as platform from '../../../common/platform.js';
 import { ScrollbarVisibility, ScrollEvent } from '../../../common/scrollable.js';
@@ -535,15 +535,18 @@ class TypeNavigationController<T> implements IDisposable {
 
 		let typing = false;
 
-		const onChar = Event.chain(this.enabledDisposables.add(new DomEmitter(this.view.domNode, 'keydown')).event, $ =>
+		const onPrintable = Event.chain(this.enabledDisposables.add(new DomEmitter(this.view.domNode, 'keydown')).event, $ =>
 			$.filter(e => !isListControlKeyEvent(e))
 				.filter(() => this.mode === TypeNavigationMode.Automatic || this.triggered)
 				.map(event => new StandardKeyboardEvent(event))
 				.filter(e => typing || this.keyboardNavigationEventFilter(e))
 				.filter(e => this.delegate.mightProducePrintableCharacter(e))
-				.forEach(e => EventHelper.stop(e, true))
-				.map(event => event.browserEvent.key)
 		);
+		// Share the result so stopping the key does not hide it from the idle timer.
+		const onChar = Event.map(onPrintable, event => {
+			EventHelper.stop(event, true);
+			return event.browserEvent.key;
+		}, this.enabledDisposables);
 
 		const onClear = Event.debounce<string, null>(onChar, () => null, 800, undefined, undefined, undefined, this.enabledDisposables);
 		const onInput = Event.reduce<string | null, string | null>(Event.any(onChar, onClear), (r, i) => i === null ? null : ((r || '') + i), undefined, this.enabledDisposables);
@@ -702,17 +705,9 @@ class DOMFocusController<T> implements IDisposable {
 		// Start the browser's default Tab action at the focused row. A zero-index starting
 		// point keeps positive tab stops before it, including those inside the row.
 		const previousTabIndex = focusedDomElement.getAttribute('tabindex');
-		focusedDomElement.tabIndex = 0;
-		this.view.focusRowForTab(focusedDomElement);
-
-		// Restore the row on blur so a rapid Shift+Tab cannot return to the temporary stop.
+		const tab = this.disposables.add(new DisposableStore());
 		const targetWindow = getWindow(focusedDomElement);
-		const restoreTabIndex = () => {
-			blurListener.dispose();
-			targetWindow.clearTimeout(fallback);
-			if (e.browserEvent.defaultPrevented && isActiveElement(focusedDomElement)) {
-				this.view.domNode.focus({ preventScroll: true });
-			}
+		tab.add(toDisposable(() => {
 			if (previousTabIndex !== '0' && focusedDomElement.getAttribute('tabindex') === '0') {
 				if (previousTabIndex === null) {
 					focusedDomElement.removeAttribute('tabindex');
@@ -720,10 +715,20 @@ class DOMFocusController<T> implements IDisposable {
 					focusedDomElement.setAttribute('tabindex', previousTabIndex);
 				}
 			}
-		};
-		const blurListener = addDisposableListener(focusedDomElement, 'blur', restoreTabIndex);
+		}));
+		// Restore on blur before a rapid Shift+Tab can return to the temporary stop.
+		tab.add(addDisposableListener(focusedDomElement, 'blur', () => this.disposables.delete(tab)));
 		// A canceled Tab can leave focus on the row without firing blur.
-		const fallback = targetWindow.setTimeout(restoreTabIndex, 0);
+		const fallback = targetWindow.setTimeout(() => {
+			if (e.browserEvent.defaultPrevented && isActiveElement(focusedDomElement)) {
+				this.view.domNode.focus({ preventScroll: true });
+			}
+			this.disposables.delete(tab);
+		}, 0);
+		tab.add(toDisposable(() => targetWindow.clearTimeout(fallback)));
+
+		focusedDomElement.tabIndex = 0;
+		this.view.focusRowForTab(focusedDomElement);
 	}
 
 	dispose() {
@@ -1908,6 +1913,22 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 		}
 	}
 
+	private pageNavigationFocusClear: number[] | undefined;
+
+	isPageNavigationFocusClear(event: IListEvent<T>): boolean {
+		// A listener can issue its own setFocus([]) during the temporary clear.
+		return event.indexes === this.pageNavigationFocusClear;
+	}
+
+	private clearFocusForPageNavigation(): void {
+		this.pageNavigationFocusClear = [];
+		try {
+			this.setFocus(this.pageNavigationFocusClear);
+		} finally {
+			this.pageNavigationFocusClear = undefined;
+		}
+	}
+
 	async focusNextPage(browserEvent?: UIEvent, filter?: (element: T) => boolean): Promise<void> {
 		let lastPageIndex = this.view.indexAt(this.view.getScrollTop() + this.view.renderHeight);
 		lastPageIndex = lastPageIndex === 0 ? 0 : lastPageIndex - 1;
@@ -1932,7 +1953,7 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 			this.view.setScrollTop(nextpageScrollTop);
 
 			if (this.view.getScrollTop() !== previousScrollTop) {
-				this.setFocus([]);
+				this.clearFocusForPageNavigation();
 
 				// Let the scroll event listener run
 				await timeout(0);
@@ -1967,7 +1988,7 @@ export class List<T> implements ISpliceable<T>, IDisposable {
 			this.view.setScrollTop(scrollTop - this.view.renderHeight - paddingTop);
 
 			if (this.view.getScrollTop() + getPaddingTop() !== previousScrollTop) {
-				this.setFocus([]);
+				this.clearFocusForPageNavigation();
 
 				// Let the scroll event listener run
 				await timeout(0);
