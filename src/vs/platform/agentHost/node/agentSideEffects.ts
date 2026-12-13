@@ -5,6 +5,7 @@
 
 import { getTelemetryChatSessionId } from '../common/agentTelemetryCorrelation.js';
 import { readUsageInfoMeta } from '../common/meta/agentUsageMeta.js';
+import { withAgentUtilityModelMeta } from '../common/meta/agentModelResponsesMeta.js';
 import { getErrorCode, getErrorMessage } from '../../../base/common/errors.js';
 import { isThenable, RunOnceScheduler } from '../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
@@ -29,7 +30,7 @@ import { resolveAgentMessageProvenance } from '../common/agentMessageProvenance.
 import { getPendingSteeringMessages } from '../common/agentSessionMessage.js';
 import { isRenameChatTool } from '../common/serverToolNames.js';
 import { type AgentHostPrewarmSkipReason, type CodexModelProvider, AgentHostLaunchKind, createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
-import { AgentModelSourceUnavailableError, AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type IAgentTurnModelDecision, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
+import { AgentApprovalRequirement, AgentModelSourceUnavailableError, AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type IAgentTurnModelDecision, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
 import { readCodexSessionModel, withCodexSessionModel } from '../common/meta/codexSessionModel.js';
 import { isPresentationOnlyToolCall, readToolCallMeta, toToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { isAgentMergeMessage } from '../common/meta/agentMergeMessageMeta.js';
@@ -109,7 +110,8 @@ import './localCommands/localChatCommands.contribution.js';
 import { SessionPermissionManager, type IToolApprovalEvent } from './sessionPermissions.js';
 import { stripProxyErrorMarker, toChatErrorMeta, tryParseForwardedChatError } from './shared/proxyChatError.js';
 import { IAgentHostPeerChatPersistenceService } from './agentHostPeerChatStore.js';
-import { targetForMcpServer, targetForMcpSkill, targetForPlugin } from './shared/customizationEnablementGate.js';
+import { publishedCustomizationEnablement, targetForMcpServer, targetForMcpSkill, targetForPlugin } from './shared/customizationEnablementGate.js';
+import { sessionReducer } from '../common/state/sessionReducers.js';
 import { IAgentHostWorktreeIsolation } from './shared/worktreeIsolation.js';
 import { IAgentHostWorktreeCleanupService } from './agentHostWorktreeCleanupService.js';
 import { IAgentHostChatOwnershipService, mintSubagentChatUri } from './agentHostChatOwnershipService.js';
@@ -619,7 +621,9 @@ export class AgentSideEffects extends Disposable {
 			const d = a.getDescriptor();
 			const protectedResources = a.getProtectedResources(reader);
 			const models = reader ? a.models.read(reader) : a.models.get();
+			const utilityModel = reader ? a.utilityModel?.read(reader) : a.utilityModel?.get();
 			const customizations = a.getCustomizations?.();
+			const agentMeta = withAgentUtilityModelMeta(undefined, utilityModel);
 			return {
 				provider: d.provider, displayName: d.displayName, description: d.description, models: models.map(m => ({
 					id: m.id,
@@ -637,6 +641,7 @@ export class AgentSideEffects extends Disposable {
 				customizations: customizations?.length ? [...customizations] : undefined,
 				protectedResources: protectedResources.length > 0 ? protectedResources : undefined,
 				capabilities: d.capabilities ? { ...d.capabilities } : undefined,
+				...(agentMeta ? { _meta: agentMeta } : {}),
 			};
 		});
 		if (equals(this._lastAgentInfos, infos)) {
@@ -1717,7 +1722,7 @@ export class AgentSideEffects extends Disposable {
 	// ---- Side-effect handlers --------------------------------------------------
 
 	/**
-	 * Applies host deny rules, then auto-approval; a reviewer-required confirmation is approved only by a saved allow rule.
+	 * Applies host deny rules, then auto-approval as restricted by the signal's {@link AgentApprovalRequirement}.
 	 * An undefined `autoApproval` leaves the decision to the user unless denied.
 	 * Decides synchronously when neither check needs to await, so those confirmations are not delayed by an extra tick.
 	 */
@@ -1736,6 +1741,7 @@ export class AgentSideEffects extends Disposable {
 			requestSandboxBypass: e.requestSandboxBypass,
 			shellLanguage: e.shellLanguage,
 			shellReadOnly: e.shellReadOnly,
+			approvalRequirement: e.approvalRequirement,
 		};
 		// A write to a read-only host snapshot under the session attachments dir must be refused when
 		// we get an interactive confirmation for it (#331154), so decide this before (and instead of)
@@ -1748,11 +1754,11 @@ export class AgentSideEffects extends Disposable {
 			if (denied) {
 				return { denied: 'permissions' };
 			}
-			if (e.managedApprovalRequired) {
+			// getAutoApproval never approves a managed ask either; deciding here keeps it synchronous.
+			if (e.approvalRequirement === AgentApprovalRequirement.Managed) {
 				return {};
 			}
-			// A reviewer's confirmation requirement outranks Allow All and implicit host defaults, but not a rule the user saved.
-			return this._permissionManager.getAutoApproval(approvalEvent, sessionKey, { explicitRulesOnly: e.requiresUserConfirmation === true }).then(autoApproval => ({ autoApproval }));
+			return this._permissionManager.getAutoApproval(approvalEvent, sessionKey).then(autoApproval => ({ autoApproval }));
 		};
 		const denied = this._permissionManager.isDeniedByPermissions(approvalEvent, sessionKey);
 		return isThenable(denied) ? denied.then(decide) : decide(denied);
@@ -2018,7 +2024,7 @@ export class AgentSideEffects extends Disposable {
 					this._turnTracker.toolCallEnded(channel, action.turnId, action.toolCallId);
 				}
 				const route = this._toolCallAgents.get(toolCallKey);
-				const managedApprovalRequired = route?.confirmation?.signal.managedApprovalRequired === true;
+				const managedApprovalRequired = route?.confirmation?.signal.approvalRequirement === AgentApprovalRequirement.Managed;
 				if (route) {
 					this._toolCallAgents.delete(toolCallKey);
 					const agent = this._options.agents.get().find(a => a.id === route.agentId);
@@ -2243,6 +2249,29 @@ export class AgentSideEffects extends Disposable {
 			}
 		}
 		this._chatContributions.didApplyClientAction({ channel, session: sessionChannel, action, clientId, clientContext, ...(credentials ? { credentials } : {}) });
+	}
+
+	async setSessionMcpServerEnabled(session: URI, id: string, enabled: boolean): Promise<void> {
+		const channel = session.toString();
+		await this._customizationEnablementService.initializeSession(channel);
+		const state = this._stateManager.getSessionState(channel);
+		const owners = this._options.getAgent(channel)?.getMcpServerOwners?.(session);
+		const candidate = getCustomizationEnablementCandidates(state?.customizations, owners).find(entry => entry.customization.id === id);
+		if (!state || candidate?.customization.type !== CustomizationType.McpServer) {
+			throw new Error(localize('agentHost.mcpServerNoLongerAvailable', "This MCP server is no longer available in the session."));
+		}
+		const server = candidate.customization;
+		const target = targetForMcpServer(server, candidate.owningPluginUri, false);
+		const resolution = this._customizationEnablementService.setEnablement(channel, target, CustomizationEnablementKind.Session, enabled);
+		const enablement = publishedCustomizationEnablement(resolution, server.enablement);
+		if (!equals(enablement ?? [], server.enablement ?? [])) {
+			// Publish the containing row, not another toggle: the latter persists a full replacement.
+			const updated = sessionReducer(state, { type: ActionType.SessionCustomizationToggled, id, enablement: [...(enablement ?? [])] });
+			const container = updated.customizations?.find((item, index) => item !== state.customizations?.[index]);
+			if (container) {
+				this._stateManager.dispatchServerAction(channel, { type: ActionType.SessionCustomizationUpdated, customization: container });
+			}
+		}
 	}
 
 	private _recordCustomizationEnablement(session: ProtocolURI, candidate: ICustomizationEnablementCandidate, enablement: readonly CustomizationEnablement[]): void {

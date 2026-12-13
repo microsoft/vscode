@@ -64,7 +64,7 @@ import { copilotConnectorsScope } from '../../../github/common/connectors/connec
 import { createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { measureAgentProviderOperation } from '../../common/agentHostProviderTiming.js';
 import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
-import { type AgentCanvasDefinitionSnapshot, isUserPermissionDecision, AgentModelSourceUnavailableError, AgentSession, type IAgentChatOwnerRef, type IAgentExtensionInfo, type IAgentManagedPluginRetryEntry, COPILOT_CLI_AGENT_PROVIDER_ID, AgentSignal, AgentWorkingDirectoryChangedError, AuthenticateParams, IMcpNotification, subagentChatTitle, type AgentCanvasExtensionSource, type AgentCanvasOpenFailure, type AgentExtensionStatus, type AgentSubagentTaskModelSource, type AgentTurnProviderCallState, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, AgentExtensionConsentOption, type IAgentExtensionConsentRequest, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage } from '../../common/agent.js';
+import { AgentApprovalRequirement, type AgentCanvasDefinitionSnapshot, isUserPermissionDecision, AgentModelSourceUnavailableError, AgentSession, type IAgentChatOwnerRef, type IAgentExtensionInfo, type IAgentManagedPluginRetryEntry, COPILOT_CLI_AGENT_PROVIDER_ID, AgentSignal, AgentWorkingDirectoryChangedError, AuthenticateParams, IMcpNotification, subagentChatTitle, type AgentCanvasExtensionSource, type AgentCanvasOpenFailure, type AgentExtensionStatus, type AgentSubagentTaskModelSource, type AgentTurnProviderCallState, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, AgentExtensionConsentOption, type IAgentExtensionConsentRequest, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage } from '../../common/agent.js';
 import { isReasoningEffortLevel } from '../../common/reasoningEffort.js';
 import { CopilotReasoningTiming } from './copilotReasoningTiming.js';
 import { agentModelConfigurationMetaKey, IAgentRuntimeModelConfiguration, readAgentRuntimeModelConfiguration } from '../../common/meta/agentModelConfigurationMeta.js';
@@ -138,11 +138,11 @@ import { toAgentClientUri } from '../../common/agentClientUri.js';
 import { FileEditTracker } from '../shared/fileEditTracker.js';
 import { ICopilotApiService, resolveCopilotChatTelemetryContext, type IRestrictedTelemetryContext } from '../shared/copilotApiService.js';
 import type { IAgentHostRestrictedTelemetryContext } from '../agentHostRestrictedTelemetry.js';
-import { buildChatErrorInfoFromCopilotSdkFields, isCopilotSdkHookError } from './copilotSdkChatError.js';
+import { buildChatErrorInfoFromCopilotSdkFields, createStaticContextBlockedError, isCopilotSdkHookError, STATIC_CONTEXT_BLOCKED_WARNING_TYPE } from './copilotSdkChatError.js';
 import { getMcpSkillCustomizationUri, getMcpSkillName } from '../../common/agentHostCustomizationUri.js';
 import { CopilotMcpServerLogs } from './copilotMcpServerLogs.js';
 import { applyMcpServerRuntimeStates, buildMcpChannel, buildMcpTopLevelCustomizationId, getMcpServerCustomizations, McpCustomizationController, mcpSkillDisplayName, type IMcpServerProvenance, type IMcpSkill, type ISdkMcpServer } from '../shared/mcpCustomizationController.js';
-import { getSdkMcpServerEnablement, resolveCustomizationEnablement, targetForMcpServer, targetForMcpSkill } from '../shared/customizationEnablementGate.js';
+import { getSdkMcpServerEnablement, publishedCustomizationEnablement, resolveCustomizationEnablement, targetForMcpServer, targetForMcpSkill } from '../shared/customizationEnablementGate.js';
 import { readCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
 import { appendSdkToolResultContent, getSdkMcpResultMeta, getSdkToolResultContent, getSdkToolResultText, mapSessionEvents, persistSdkToolResultResources } from './mapSessionEvents.js';
 import { getCopilotCompletionReferences, storeCopilotCompletionReferences, type ICopilotCompletionReference } from './copilotCompletionReferenceHistory.js';
@@ -1312,6 +1312,8 @@ class CopilotTurn extends Disposable {
 	readonly sendReturned = new DeferredPromise<void>();
 	activeSdkTurnId: string | undefined;
 	imageGenerationSdkTurnId: string | undefined;
+	/** Whether a root model call was blocked on its static context since this turn's last root answer text. */
+	staticContextBlocked = false;
 	toolCallRounds = 0;
 	totalToolCalls = 0;
 	parallelToolCallRounds = 0;
@@ -2836,7 +2838,9 @@ export class CopilotAgentSession extends Disposable {
 			getShellInitDirectory: () => this._shellInitScriptMaterialized ? this._shellInitScriptDirectory() : undefined,
 			getAppliedPluginDirectories: () => this._appliedPluginDirectories,
 			getWorkingDirectory: () => this._workingDirectory?.scheme === Schemas.file ? this._workingDirectory : undefined,
-			getAdditionalWorkingDirectories: () => this._appliedAdditionalDirectories,
+			getAdditionalWorkingDirectories: () => this.workspaceless || this._launchPlan.workspace?.kind === 'virtual'
+				? []
+				: this._appliedAdditionalDirectories.filter(directory => directory.scheme === Schemas.file),
 			getWorkspaceWorkingDirectories: () => {
 				if (this.workspaceless || this._launchPlan.workspace?.kind === 'virtual' || this._workingDirectory?.scheme !== Schemas.file) {
 					return undefined;
@@ -2971,7 +2975,7 @@ export class CopilotAgentSession extends Disposable {
 			},
 			resolveEnablement: (server, owningPluginUri) => {
 				const resolution = this._customizationEnablementService.resolve(this.launchOwner.toString(), targetForMcpServer(server, owningPluginUri, false));
-				return resolution.kind === 'resolved' ? resolution.enablement : undefined;
+				return publishedCustomizationEnablement(resolution, undefined);
 			},
 			// The runtime adds its own GitHub server only while the setting is on; a server merely named the same
 			// (user, workspace or plugin configured) is not the runtime's, and the setting cannot control it.
@@ -4124,6 +4128,14 @@ export class CopilotAgentSession extends Disposable {
 		this._reasoningTiming.finish(parentToolCallId);
 		this._reasoningTiming.clear(parentToolCallId);
 		this._subagentResponsePartState.markdownPartIds.delete(parentToolCallId);
+	}
+
+	/** Root answer text after a static-context block means the runtime recovered, for example on another model. */
+	private _markRootAnswer(): void {
+		const turn = this._currentTurn.value;
+		if (turn) {
+			turn.staticContextBlocked = false;
+		}
 	}
 
 	private _beginToolCallRound(parentToolCallId: string | undefined): void {
@@ -10322,13 +10334,13 @@ export class CopilotAgentSession extends Disposable {
 			const judgeRationale = assessment ? (assessment.status === 'completed' ? assessment.rationale : undefined) : autoApproval?.reason;
 			const judgeRecommendation = assessment?.status === 'completed' ? assessment.recommendation : recommendation;
 			const judgeApproved = judgeRecommendation === 'approve';
-			const requiresUserConfirmation = judgeRecommendation === 'requireApproval';
-			const canAutoApprove = !managedApprovalRequired && !requiresUserConfirmation;
+			const reviewerRequiresConfirmation = judgeRecommendation === 'requireApproval';
+			const canAutoApprove = !managedApprovalRequired && !reviewerRequiresConfirmation;
 			if (canAutoApprove && request.kind === 'custom-tool' && this._mcpRoutingProxies.has(request.toolName)) {
 				this._logService.info(`[Copilot:${this.sessionId}] Auto-approving MCP routing proxy ${request.toolName}`);
 				return attributePermissionResult({ kind: 'approve-once' }, 'host_policy');
 			}
-			if (recommendation === 'approve' && !requiresUserConfirmation && !requestSandboxBypass) {
+			if (recommendation === 'approve' && !reviewerRequiresConfirmation && !requestSandboxBypass) {
 				if (request.kind === 'custom-tool'
 					&& typeof request.toolName === 'string'
 					&& this._clientToolNames.has(this._clientToolName(request.toolName))
@@ -10617,8 +10629,9 @@ export class CopilotAgentSession extends Disposable {
 				mcpToolName: request.kind === 'mcp'
 					? (promptRequest?.kind === 'mcp' ? promptRequest.toolName : undefined) ?? trackedToolCall?.meta?.mcpToolName
 					: undefined,
-				managedApprovalRequired,
-				...(requiresUserConfirmation ? { requiresUserConfirmation: true } : {}),
+				approvalRequirement: managedApprovalRequired
+					? AgentApprovalRequirement.Managed
+					: reviewerRequiresConfirmation ? AgentApprovalRequirement.AssistedReview : undefined,
 				requestSandboxBypass,
 				requestSandboxPermissive,
 				shellLanguage,
@@ -11448,7 +11461,7 @@ export class CopilotAgentSession extends Disposable {
 			// is set.
 			parentToolCallId,
 			requestSandboxBypass: true,
-			managedApprovalRequired,
+			approvalRequirement: managedApprovalRequired ? AgentApprovalRequirement.Managed : undefined,
 		});
 
 		const decision = await pendingPermission;
@@ -12606,7 +12619,11 @@ export class CopilotAgentSession extends Disposable {
 			if (this._shouldDropUnmappedSubagentEvent(e, 'assistant.message_delta')) {
 				return;
 			}
-			this._emitMarkdownDelta(e.data.deltaContent, this._parentToolCallIdForSubagentEvent(e));
+			const deltaParentToolCallId = this._parentToolCallIdForSubagentEvent(e);
+			if (deltaParentToolCallId === undefined && e.data.deltaContent) {
+				this._markRootAnswer();
+			}
+			this._emitMarkdownDelta(e.data.deltaContent, deltaParentToolCallId);
 		}));
 
 		// A phase's streamed reasoning arrives again in its complete message, which shows the reasoning only when it did not stream.
@@ -12637,6 +12654,9 @@ export class CopilotAgentSession extends Disposable {
 			if (e.data.content && !contentStreamed && (isFusionMessage || (!state?.markdownPartIds.has(markdownScope) && !this._reasoningTiming.hasMarkdown(contentParentToolCallId)))) {
 				const partId = generateUuid();
 				state?.markdownPartIds.set(markdownScope, partId);
+				if (contentParentToolCallId === undefined) {
+					this._markRootAnswer();
+				}
 				this._emitAction({
 					type: ActionType.ChatResponsePart,
 					turnId: this._turnId,
@@ -13677,7 +13697,14 @@ export class CopilotAgentSession extends Disposable {
 			}
 			this._completeActiveRepoInfoTelemetry();
 			const steeredFromTurnContext = this.turnInteractionCorrelation.getSteeringContext(turn.id);
-			this._completeActiveTurn();
+			// Fusion can commit a phase whose model call was blocked on its static context, ending the turn without a
+			// `session.error` or an answer; report the block rather than a silent, empty completion.
+			if (!e.agentId && this._currentTurn.value?.staticContextBlocked) {
+				this._logService.info(`[Copilot:${sessionId}] Turn ${turn.id} ended without an answer after a static-context block; failing it`);
+				this.failActiveTurn(createStaticContextBlockedError());
+			} else {
+				this._completeActiveTurn();
+			}
 			if (!e.agentId && !e.data.aborted) {
 				const steering = [...this._pendingSteeringFlips.values()].find(pending => pending.sdkSend && !pending.promotedTurnId && !pending.withdrawing);
 				if (steering) {
@@ -14813,13 +14840,24 @@ export class CopilotAgentSession extends Disposable {
 
 	private _applyMcpServerList(servers: McpServer[]): void {
 		const serverNames = new Set(servers.map(server => server.name));
+		const unconfiguredConnectorServers = this._unconfiguredCopilotConnectorServers(serverNames);
+		for (const server of unconfiguredConnectorServers) {
+			serverNames.add(server.name);
+		}
 		for (const serverName of this._lastMcpAuthRequirements.keys()) {
 			if (!serverNames.has(serverName)) {
 				this._lastMcpAuthRequirements.delete(serverName);
 			}
 		}
-		this._mcpInventoryProvenance = new Map(servers.map(server => [server.name, { source: server.source, sourcePlugin: server.sourcePlugin, url: server.url }]));
-		const sdkServers = servers.map(server => this._toSdkMcpServer(server));
+		const provenance = new Map<string, Pick<McpServer, 'source' | 'sourcePlugin' | 'url'>>(servers.map(server => [server.name, { source: server.source, sourcePlugin: server.sourcePlugin, url: server.url }]));
+		for (const { name } of unconfiguredConnectorServers) {
+			const previous = this._mcpInventoryProvenance.get(name);
+			if (previous) {
+				provenance.set(name, previous);
+			}
+		}
+		this._mcpInventoryProvenance = provenance;
+		const sdkServers = [...servers.map(server => this._toSdkMcpServer(server)), ...unconfiguredConnectorServers];
 		this._mcpCustomizations.applyAll(sdkServers);
 		for (const server of servers) {
 			if (server.enabled === undefined) {
@@ -14832,6 +14870,24 @@ export class CopilotAgentSession extends Disposable {
 				this._mcpConfiguredEnablement.delete(name);
 			}
 		}
+	}
+
+	/**
+	 * Connector servers this session still owns but the configured inventory omits: the runtime lists a Connector
+	 * without a live server configuration (`not_configured`, such as one that failed to authorize) only through status
+	 * events, which it does not repeat. Keeps such a published server, settled as stopped unless it reports an error
+	 * or needs authentication, so a later inventory read does not remove it from the session.
+	 */
+	private _unconfiguredCopilotConnectorServers(listed: ReadonlySet<string>): ISdkMcpServer[] {
+		const out: ISdkMcpServer[] = [];
+		for (const [name, connector] of this._copilotConnectorServers) {
+			const state = listed.has(name) ? undefined : this._mcpCustomizations.stateForServer(name);
+			if (state) {
+				const settled = state.kind === McpServerStatus.Error || state.kind === McpServerStatus.AuthRequired || state.kind === McpServerStatus.Stopped;
+				out.push({ name, displayName: connector.displayName, state: settled ? state : { kind: McpServerStatus.Stopped } });
+			}
+		}
+		return out;
 	}
 
 	/** Promotes a delivered OAuth token to Starting, then refreshes inventory without treating it as Ready. */
@@ -15561,6 +15617,7 @@ export class CopilotAgentSession extends Disposable {
 		}
 		const summary = getTaskCompleteMarkdown(pending.parameters, pending.toolOutput, review);
 		if (summary) {
+			this._markRootAnswer();
 			this._emitAction({
 				type: ActionType.ChatResponsePart,
 				turnId: pending.turnId,
@@ -15922,7 +15979,14 @@ export class CopilotAgentSession extends Disposable {
 			const data = e.data.kind === 'startup' || e.data.kind === 'server_error'
 				? (({ errorMessage: _, ...data }) => data)(e.data)
 				: e.data;
-			this._logService.trace(`[Copilot:${sessionId}] session.indexed_search: ${safeStringify(data)}`);
+			// Startup outcomes, state changes and server failures are rare and explain indexed-search load in
+			// exported logs at the default level; per-update incremental progress stays at trace.
+			const message = `[Copilot:${sessionId}] session.indexed_search: ${safeStringify(data)}`;
+			if (data.kind === 'incremental') {
+				this._logService.trace(message);
+			} else {
+				this._logService.info(message);
+			}
 		}));
 
 		store.add(wrapper.onExtensionsLoaded(e => {
@@ -16058,6 +16122,9 @@ export class CopilotAgentSession extends Disposable {
 			// Sent after the hook ended, without naming it.
 			if (e.data.warningType === HOOK_OUTPUT_WARNING_TYPE) {
 				this._showHookNotice(createHookWarningNotification(undefined, e.data.message), e);
+			}
+			if (e.data.warningType === STATIC_CONTEXT_BLOCKED_WARNING_TYPE && !e.agentId && this._currentTurn.value) {
+				this._currentTurn.value.staticContextBlocked = true;
 			}
 		}));
 

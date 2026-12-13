@@ -19913,6 +19913,44 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('resolveFolderBranches resolves git repository state, upstream default branch, detached HEAD, unborn repos, and non-git folders', async () => {
+		const provider = createProvider(disposables, agentHost);
+		const folder = URI.file('/workspace/repo');
+
+		agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: 'worktree', branch: 'origin/main' } };
+		agentHost.branchCompletionItems = [{ value: 'main', label: 'main' }, { value: 'feature/a', label: 'feature/a' }];
+		const normalizedUpstream = await provider.resolveFolderBranches(folder, 'copilotcli', CancellationToken.None);
+
+		const detachedSha = '0123456789abcdef0123456789abcdef01234567';
+		agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: 'worktree', branch: detachedSha } };
+		const detached = await provider.resolveFolderBranches(folder, 'copilotcli', CancellationToken.None);
+
+		agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: 'worktree', branch: 'main' } };
+		agentHost.branchCompletionItems = [];
+		const unborn = await provider.resolveFolderBranches(folder, 'copilotcli', CancellationToken.None);
+
+		const completionsBeforeNonGit = agentHost.branchCompletionRequests.length;
+		agentHost.resolveSessionConfigResult = {
+			schema: createVSCodeSessionConfigSchema({ isolation: { type: 'string', title: 'Isolation', enum: ['folder'], default: 'folder', sessionMutable: false } }),
+			values: { isolation: 'folder' },
+		};
+		const nonGit = await provider.resolveFolderBranches(folder, 'copilotcli', CancellationToken.None);
+
+		assert.deepStrictEqual({
+			normalizedUpstream,
+			detached,
+			unborn,
+			nonGit,
+			nonGitSkippedCompletions: agentHost.branchCompletionRequests.length === completionsBeforeNonGit,
+		}, {
+			normalizedUpstream: { isRepository: true, headBranch: 'main', detachedCommit: undefined, branches: ['main', 'feature/a'] },
+			detached: { isRepository: true, headBranch: undefined, detachedCommit: detachedSha, branches: ['main', 'feature/a'] },
+			unborn: { isRepository: true, headBranch: undefined, detachedCommit: undefined, branches: [] },
+			nonGit: { isRepository: false, headBranch: undefined, branches: [] },
+			nonGitSkippedCompletions: true,
+		});
+	});
+
 	test('a failed leased chat does not inherit parent permissions and can be explicitly reacquired', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const { provider, peer, peerSummary } = perChatSession('leased-config-error', true);
 		await timeout(0);

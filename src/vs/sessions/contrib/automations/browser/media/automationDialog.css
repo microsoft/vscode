@@ -903,6 +903,7 @@
 }
 
 .automation-cron-caption {
+	visibility: hidden;
 	position: absolute;
 	left: 50%;
 	bottom: 0;
@@ -911,6 +912,11 @@
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-label3, 10px);
 	line-height: 1;
+}
+
+.automation-cron-segment:hover .automation-cron-caption,
+.automation-cron-segment:focus-within .automation-cron-caption {
+	visibility: visible;
 }
 
 .automation-cron-segments:focus-within {

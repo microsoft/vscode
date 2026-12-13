@@ -8,8 +8,8 @@ import { IAgentConnection } from '../../../../../../platform/agentHost/common/ag
 import { AuthRequiredReason } from '../../../../../../platform/agentHost/common/state/protocol/notifications.js';
 import type { ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
-import { AgentHostInteractiveAuthentication } from '../../../../chat/browser/agentSessions/agentHost/agentHostAuth.js';
-import { authenticateWithConnectionCustomization, IRemoteAgentHostConnectionCustomizationService } from '../../../../chat/browser/remoteAgentHost/remoteAgentHostConnectionCustomization.js';
+import { authenticateWithConnectionCustomization, IRemoteAgentHostConnectionCustomizationService } from '../../remoteAgentHost/remoteAgentHostConnectionCustomization.js';
+import { AgentHostInteractiveAuthentication } from './agentHostAuth.js';
 
 /**
  * Signs the user in to protected resources an agent host requires for an operation they started, such as repository
@@ -27,7 +27,7 @@ export class AgentHostOperationSignIn {
 		this._authentication = instantiationService.createInstance(AgentHostInteractiveAuthentication);
 	}
 
-	async signIn(connection: IAgentConnection, resources: readonly ProtectedResourceMetadata[], isCurrent: () => boolean): Promise<void> {
+	async signIn(connection: Pick<IAgentConnection, 'authenticate'>, resources: readonly ProtectedResourceMetadata[], isCurrent: () => boolean): Promise<void> {
 		const customization = this._remoteAddress ? this._connectionCustomizations.get(this._remoteAddress) : undefined;
 		for (const resource of resources) {
 			const outcome = await this._authentication.request(resource, {

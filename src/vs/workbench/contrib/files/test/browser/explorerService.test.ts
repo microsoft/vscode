@@ -45,6 +45,7 @@ suite('Files - ExplorerService', () => {
 	let calls: string[];
 	let visibilityChecks: string[];
 	let focusDuringRender: boolean;
+	let failToStartEditing: boolean;
 
 	const editableData: IEditableData = {
 		validationMessage: () => null,
@@ -56,6 +57,7 @@ suite('Files - ExplorerService', () => {
 		contextItems = [];
 		visibilityChecks = [];
 		focusDuringRender = false;
+		failToStartEditing = false;
 		focusChanged = store.add(new Emitter<boolean>());
 		fileService = store.add(new TestFileService());
 		const configurationService = new TestConfigurationService({ explorer: { autoReveal: false } });
@@ -69,6 +71,9 @@ suite('Files - ExplorerService', () => {
 		explorerService.registerView(new class extends mock<IExplorerView>() {
 			override async setEditable(_stat: ExplorerItem, isEditing: boolean): Promise<void> {
 				calls.push(isEditing ? 'start editing' : 'finish editing');
+				if (isEditing && failToStartEditing) {
+					throw new Error('Data tree node not found');
+				}
 				if (isEditing && focusDuringRender) {
 					focusChanged.fire(true);
 				}
@@ -723,6 +728,27 @@ suite('Files - ExplorerService', () => {
 				children: [],
 			},
 			calls: ['start editing', 'finish editing', 'start editing', 'finish editing', 'refresh'],
+		});
+	});
+
+	test('cancels the edit session when the view fails to start editing', async () => {
+		const root = explorerService.roots[0];
+		const finished: { value: string; success: boolean }[] = [];
+		failToStartEditing = true;
+		await explorerService.setEditable(item, {
+			validationMessage: () => null,
+			onFinish: async (value, success) => {
+				finished.push({ value, success });
+				root.removeChild(item);
+				await explorerService.setEditable(item, null);
+			},
+		});
+
+		assert.deepStrictEqual({ finished, calls, editing: explorerService.isEditable(undefined), children: [...root.children.keys()] }, {
+			finished: [{ value: '', success: false }],
+			calls: ['start editing', 'finish editing'],
+			editing: false,
+			children: [],
 		});
 	});
 

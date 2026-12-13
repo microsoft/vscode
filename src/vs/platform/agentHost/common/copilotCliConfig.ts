@@ -49,6 +49,11 @@ export const enum CopilotCliConfigKey {
 	RubberDuck = 'rubberDuck',
 	/** Enable the provider-native Claude Advisor tool. Off by default. */
 	ClaudeAdvisor = 'claudeAdvisor',
+	/**
+	 * Let the runtime use its size-gated indexed search (tgrep). On by default; `false` opts out.
+	 * Deliberately not the removed `tgrep` key, which older hosts read as a force-enable.
+	 */
+	IndexedSearch = 'indexedSearch',
 	/** Offer the runtime's `search_code_subagent` tool to Copilot SDK sessions. Off by default. */
 	SearchSubagent = 'searchSubagent',
 	SearchSubagentGrepNudge = 'searchSubagentGrepNudge',
@@ -71,8 +76,10 @@ export const enum CopilotCliConfigKey {
 	SessionSyncExcludeRepositories = 'sessionSyncExcludeRepositories',
 	/** Apply Opus 4.8-tuned system-prompt overrides on Opus 4.8 models. Off by default. */
 	Opus48Prompt = 'opus48Prompt',
-	/** Opt Copilot SDK sessions into the runtime's adaptive Anthropic prompt cache. Off by default. */
-	AdaptivePromptCache = 'adaptivePromptCache',
+	/** Runtime adaptive Anthropic prompt-cache arm for Copilot SDK sessions; empty uses the runtime default. */
+	AdaptivePromptCacheVariant = 'adaptivePromptCacheVariant',
+	/** Start threshold compaction when a run ends, while the prompt cache is warm. Off by default. */
+	CompactionAtRunEnd = 'compactionAtRunEnd',
 	/** Runtime context management variant for Copilot SDK sessions; empty uses the runtime default. */
 	ContextManagementVariant = 'contextManagementVariant',
 	/** Send recent user messages to CAPI so HydraFusion scores short follow-ups in context. Off by default. */
@@ -157,6 +164,8 @@ export function normalizeCopilotPolicyHelperConfig(value: unknown): ICopilotPoli
 
 export const CopilotClaudeAdvisorEnabledSettingId = 'chat.copilot.claudeAdvisor.enabled';
 
+export const CopilotIndexedSearchEnabledSettingId = 'chat.copilot.indexedSearch.enabled';
+
 export const CopilotSearchSubagentEnabledSettingId = 'chat.copilot.searchSubagent.enabled';
 export const CopilotSearchSubagentGrepNudgeSettingId = 'chat.copilot.searchSubagent.grepNudge.enabled';
 /** Selects the image model offered to Copilot agents, or turns image generation off. */
@@ -179,7 +188,12 @@ export const CopilotLocalIndexEnabledSettingId = 'github.copilot.chat.localIndex
 
 export const AgentHostOpus48PromptEnabledSettingId = 'chat.agentHost.opus48Prompt.enabled';
 
-export const CopilotAdaptivePromptCacheEnabledSettingId = 'chat.copilot.adaptivePromptCache.enabled';
+export const CopilotAdaptivePromptCacheVariantSettingId = 'chat.copilot.adaptivePromptCache.variant';
+
+/** The runtime's adaptive Anthropic prompt-cache arms, in the order each phase adds to the previous one. */
+export const copilotAdaptivePromptCacheVariants = ['off', 'ttl_select', 'ttl_select_refresh', 'ttl_select_refresh_keepalive'] as const;
+
+export const CopilotCompactionAtRunEndEnabledSettingId = 'chat.copilot.compactionAtRunEnd.enabled';
 
 export const CopilotContextManagementVariantSettingId = 'chat.copilot.contextManagement.variant';
 
@@ -369,6 +383,12 @@ export const copilotCliConfigSchema = createSchema({
 		description: localize('agentHost.config.claudeAdvisor.description', "When enabled, Copilot SDK sessions using supported Claude models expose the provider-native Advisor tool."),
 		default: false,
 	}),
+	[CopilotCliConfigKey.IndexedSearch]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.indexedSearch.title', "Indexed Search"),
+		description: localize('agentHost.config.indexedSearch.description', "When enabled, Copilot SDK sessions can use the runtime's indexed search (tgrep) for code search in large local Git repositories. When disabled, searches read files directly with ripgrep. Changing this value restarts the Copilot SDK client after active turns finish."),
+		default: true,
+	}),
 	[CopilotCliConfigKey.SearchSubagent]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.searchSubagent.title', "Search Subagent"),
@@ -448,10 +468,16 @@ export const copilotCliConfigSchema = createSchema({
 		description: localize('agentHost.config.opus48Prompt.description', "When enabled, Copilot SDK sessions running a Claude Opus 4.8 model apply Opus 4.8-tuned system-prompt section overrides on top of the default system message."),
 		default: false,
 	}),
-	[CopilotCliConfigKey.AdaptivePromptCache]: schemaProperty<boolean>({
+	[CopilotCliConfigKey.AdaptivePromptCacheVariant]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.config.adaptivePromptCacheVariant.title', "Adaptive Prompt Cache Variant"),
+		description: localize('agentHost.config.adaptivePromptCacheVariant.description', "Selects how Copilot SDK sessions using Claude models choose a 5-minute or 1-hour prompt cache lifetime. Empty uses the runtime default."),
+		default: '',
+	}),
+	[CopilotCliConfigKey.CompactionAtRunEnd]: schemaProperty<boolean>({
 		type: 'boolean',
-		title: localize('agentHost.config.adaptivePromptCache.title', "Adaptive Prompt Cache"),
-		description: localize('agentHost.config.adaptivePromptCache.description', "When enabled, Copilot SDK sessions using Claude models choose a 5-minute or 1-hour prompt cache lifetime for each request, and keep the cache warm with small background requests while the session is idle or a tool is running."),
+		title: localize('agentHost.config.compactionAtRunEnd.title', "Compaction at Run End"),
+		description: localize('agentHost.config.compactionAtRunEnd.description', "When enabled, Copilot SDK sessions start a due conversation compaction when the agent finishes its reply, while the prompt cache is still warm."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.ContextManagementVariant]: schemaProperty<string>({

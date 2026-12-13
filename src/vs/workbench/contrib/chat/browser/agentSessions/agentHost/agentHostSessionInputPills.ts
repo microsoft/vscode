@@ -742,14 +742,17 @@ export class AgentHostSessionInputPills extends Disposable {
 		const recordedResources = derived(this, reader => {
 			const currentMetadata = metadata.read(reader);
 			const currentResolution = resolution.read(reader);
+			const currentChat = chatResource.read(reader);
+			const currentDefaultChat = defaultChat.read(reader);
 			const recordedById = new Map([...currentMetadata.artifacts, ...currentMetadata.references].map(artifact => [artifact.id, artifact]));
 			const contributedModes = contributedResources.read(reader)?.getModes(reader) ?? new Map();
 			return [...artifactSections.read(reader), ...referenceSections.read(reader)].flatMap(section => section.entries.flatMap((entry): IChatResource[] => {
 				const artifact = recordedById.get(entry.id);
 				// Recorded artifacts name the agent host's files; entries that no artifact backs, such as a chat tool's, are in this window's URI space.
 				const resource = artifact ? (currentResolution ? getRecordedResource(artifact, currentResolution) : undefined) : entry.resource;
-				// The agent asks per recording; an extension's contribution asks with its manifest, which never changes.
-				const requested = artifact?.mode ? { mode: artifact.mode, revision: artifact.modeRevision ?? 0 }
+				// An agent's mode request applies only to the chat that recorded the entry (older entries without an owner default to the session's main chat); an extension's contribution asks per chat with its manifest.
+				const artifactOwnerChat = artifact ? parseUri(artifact.chat ?? artifact.origin?.chat ?? currentDefaultChat) : undefined;
+				const requested = artifact?.mode && currentChat && artifactOwnerChat && isEqual(artifactOwnerChat, currentChat) ? { mode: artifact.mode, revision: artifact.modeRevision ?? 0 }
 					: !artifact && contributedModes.has(entry.id) ? { mode: contributedModes.get(entry.id)!, revision: 0 }
 						: undefined;
 				// The agent's label describes the resource for people; lists show files by their name.
