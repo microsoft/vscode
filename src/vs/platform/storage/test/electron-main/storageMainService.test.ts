@@ -353,6 +353,41 @@ suite('StorageMainService', function () {
 		]));
 	}));
 
+	for (const announce of [false, true]) {
+		test(`storage channel announces a removed key as removed while the storage it was moved from still has it (${announce ? 'announced at once' : 'announced after the delay'})`, () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
+			const storageMainService = createStorageService();
+			const channel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
+			const applicationSharedStorage = disposables.add(storageMainService.applicationSharedStorage);
+			const request: IBaseSerializableStorageRequest = { profile: undefined, workspace: undefined, applicationShared: true };
+
+			// The key is in the application storage, where it was before the shared storage existed
+			await storageMainService.applicationStorage.init();
+			storageMainService.applicationStorage.set('key', 'value');
+			const onDidChangeStorage: Event<ISerializableItemsChangeEvent> = channel.listen(undefined, 'onDidChangeStorage', request);
+			await channel.call(undefined, 'getItems', request);
+			await timeout(1000); // what initializing the storage changed is announced by then
+			const announced: ISerializableItemsChangeEvent[] = [];
+			const listener = onDidChangeStorage(e => announced.push(e));
+
+			// A window moves the key to the shared storage and removes it there, before it
+			// has written that the key is to be removed from the application storage
+			const moved: ISerializableUpdateRequest = { ...request, insert: [['key', 'value']], announce };
+			await channel.call(undefined, 'updateItems', moved);
+			await timeout(1000);
+			const removed: ISerializableUpdateRequest = { ...request, delete: ['key'], announce };
+			await channel.call(undefined, 'updateItems', removed);
+			await timeout(1000);
+			listener.dispose();
+			const inTheEnd = applicationSharedStorage.items.get('key');
+			await applicationSharedStorage.close();
+
+			deepStrictEqual({ announced, inTheEnd }, {
+				announced: [{ changed: [['key', 'value']], deleted: [] }, { changed: [], deleted: ['key'] }],
+				inTheEnd: undefined
+			});
+		}));
+	}
+
 	test('storage closed onWillShutdown', async function () {
 		const lifecycleMainService = new TestLifecycleMainService();
 		const storageMainService = createStorageService(lifecycleMainService);

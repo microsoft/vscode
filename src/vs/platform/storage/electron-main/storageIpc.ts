@@ -49,7 +49,10 @@ class StorageChangeEmitter extends Disposable {
 		const changed = new Map<Key, Value>();
 		const deleted = new Set<Key>();
 		for (const event of this.pendingChanges) {
-			const existing = this.storage.get(event.key);
+			// Read what the storage has and nothing else: `get` of the shared
+			// application storage would bring a removed key back from the
+			// storage it was moved from, if that storage still has the key.
+			const existing = this.storage.items.get(event.key);
 			if (typeof existing === 'string') {
 				changed.set(event.key, existing);
 			} else {
