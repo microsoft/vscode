@@ -91,6 +91,11 @@
 	color: var(--vscode-textLink-foreground);
 }
 
+.interactive-session .chat-question-carousel-container .chat-question-code-block-actions {
+	display: flex;
+	justify-content: flex-end;
+}
+
 .hc-black .chat-question-carousel-container .rendered-markdown a,
 .hc-light .chat-question-carousel-container .rendered-markdown a {
 	text-decoration: underline;
