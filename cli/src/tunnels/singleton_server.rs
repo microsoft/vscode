@@ -75,6 +75,17 @@ pub struct RpcServer {
 	current_status: Arc<Mutex<Option<StatusInfo>>>,
 }
 
+impl RpcServer {
+	/// Stops the singleton RPC server, which releases the singleton lock and
+	/// closes its socket. This must happen before respawning after an update:
+	/// otherwise the new process finds the lock still held by this process,
+	/// connects to it as a client, and no process serves the tunnel.
+	pub async fn shutdown(self) {
+		self.fut.abort();
+		let _ = self.fut.await;
+	}
+}
+
 pub fn make_singleton_server(
 	log_broadcast: BroadcastLogSink,
 	log: log::Logger,
@@ -295,5 +306,43 @@ impl log::LogSink for BroadcastLogSink {
 
 	fn write_result(&self, message: &str) {
 		self.write_log(log::Level::Info, "", message);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::singleton::{acquire_singleton, SingletonConnection};
+	use crate::util::sync::new_barrier;
+
+	#[tokio::test]
+	async fn test_shutdown_releases_singleton() {
+		let dir = tempfile::tempdir().expect("expected to make temp dir");
+		let lockfile = dir.path().join("lock");
+
+		let server = match acquire_singleton(&lockfile)
+			.await
+			.expect("expected to acquire")
+		{
+			SingletonConnection::Singleton(s) => s,
+			_ => panic!("expected to be singleton"),
+		};
+		let (shutdown_rx, _shutdown_tx) = new_barrier();
+		let rpc = make_singleton_server(
+			BroadcastLogSink::new(),
+			log::Logger::test(),
+			server,
+			shutdown_rx,
+		);
+
+		rpc.shutdown().await;
+
+		match acquire_singleton(&lockfile)
+			.await
+			.expect("expected to acquire again")
+		{
+			SingletonConnection::Singleton(_) => {}
+			_ => panic!("expected the singleton lock to be released after shutdown"),
+		}
 	}
 }
