@@ -23,7 +23,7 @@ export class ModelsManagementEditorInput extends EditorInput implements IModalEd
 		return super.capabilities | EditorInputCapabilities.Singleton | EditorInputCapabilities.RequiresModal;
 	}
 
-	constructor() {
+	constructor(public sessionType?: string) {
 		super();
 	}
 

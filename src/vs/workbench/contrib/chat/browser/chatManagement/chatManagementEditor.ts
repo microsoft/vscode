@@ -59,6 +59,7 @@ export class ModelsManagementEditor extends EditorPane {
 		if (this.dimension) {
 			this.layout(this.dimension);
 		}
+		this.modelsWidget?.setSessionType(input.sessionType);
 		this.modelsWidget?.render();
 	}
 
@@ -89,6 +90,9 @@ export class ModelsManagementEditor extends EditorPane {
 
 	/** Lists only the Copilot models of the given session type (harness). */
 	setSessionType(sessionType: string | undefined): void {
-		this.modelsWidget?.setSessionType(sessionType);
+		if (this.input instanceof ModelsManagementEditorInput && this.input.sessionType !== sessionType) {
+			this.input.sessionType = sessionType;
+			this.modelsWidget?.setSessionType(sessionType);
+		}
 	}
 }

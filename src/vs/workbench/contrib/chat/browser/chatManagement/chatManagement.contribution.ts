@@ -73,11 +73,11 @@ class ModelsManagementEditorInputSerializer implements IEditorSerializer {
 	}
 
 	serialize(input: ModelsManagementEditorInput): string {
-		return '';
+		return input.sessionType ?? '';
 	}
 
-	deserialize(instantiationService: IInstantiationService): ModelsManagementEditorInput {
-		return instantiationService.createInstance(ModelsManagementEditorInput);
+	deserialize(instantiationService: IInstantiationService, serializedEditorInput: string): ModelsManagementEditorInput {
+		return instantiationService.createInstance(ModelsManagementEditorInput, serializedEditorInput || undefined);
 	}
 }
 
@@ -143,8 +143,9 @@ class ChatManagementActionsContribution extends Disposable implements IWorkbench
 				const modelsSessionType = sessionType ?? accessor.get(IChatWidgetService).lastFocusedWidget?.input.modelTargetSessionType
 					?? accessor.get(ICustomizationHarnessService).activeHarness.get();
 				await ensureChatExtensionEnabled(accessor);
-				const pane = await editorService.openEditor(new ModelsManagementEditorInput(), { pinned: true });
+				const pane = await editorService.openEditor(new ModelsManagementEditorInput(modelsSessionType), { pinned: true });
 				if (pane instanceof ModelsManagementEditor) {
+					// A matching editor can already be open with a different harness.
 					pane.setSessionType(modelsSessionType);
 					if (searchQuery) {
 						pane.search(searchQuery);
