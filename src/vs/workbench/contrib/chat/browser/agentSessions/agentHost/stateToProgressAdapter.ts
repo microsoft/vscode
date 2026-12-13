@@ -2373,7 +2373,7 @@ export function appendToolOutput(invocation: ChatToolInvocation, call: ToolCallS
 			...terminal,
 			kind: 'terminal',
 			commandLine: terminal?.commandLine ?? { original: '' },
-			language: terminal?.language ?? 'shellscript',
+			language: getTerminalLanguage(call, terminal?.language),
 			editable: false,
 			isPty: terminal?.isPty ?? false,
 			terminalCommandOutput: { text: (terminal?.terminalCommandOutput?.text ?? '') + chunk.output },
@@ -2445,8 +2445,9 @@ function getTerminalCommandResult(tc: { content?: ToolResultContent[] }): Termin
 	return tc.content?.find(c => (c as { type: string }).type === 'terminalComplete') as ILegacyTerminalCompleteContent | undefined;
 }
 
-function getTerminalLanguage(tc: ToolCallState) {
-	return tc.toolName === 'powershell' ? 'powershell' : 'shellscript';
+export function getTerminalLanguage(tc: ToolCallState, existingLanguage?: string): string {
+	return readToolCallMeta(tc).language ?? existingLanguage
+		?? (tc.toolName === 'powershell' || tc.toolName === 'write_powershell' || tc.toolName === 'read_powershell' ? 'powershell' : 'shellscript');
 }
 
 /**
@@ -2529,7 +2530,7 @@ function buildTerminalToolSpecificData(
 		// field would collect a change and then run what the agent proposed.
 		editable: false,
 		intention: tc.intention ?? existing?.intention,
-		language: existing?.language ?? getTerminalLanguage(tc),
+		language: getTerminalLanguage(tc, existing?.language),
 		terminalToolSessionId: terminalContentUri
 			? makeAhpTerminalToolSessionId(terminalContentUri, sessionResource)
 			: existing?.terminalToolSessionId,
@@ -3784,7 +3785,7 @@ export function updateRunningToolSpecificData(existing: ChatToolInvocation, tc: 
 		const next = buildTerminalToolSpecificData(tc, sessionResource, existingTerminal);
 		const outputChanged = !terminalOutputsEqual(next.terminalCommandOutput, existingTerminal?.terminalCommandOutput);
 		const commandChanged = next.commandLine.original !== existingTerminal?.commandLine.original;
-		if (!existingTerminal || outputChanged || commandChanged) {
+		if (!existingTerminal || outputChanged || commandChanged || next.language !== existingTerminal.language) {
 			existing.toolSpecificData = next;
 			existing.notifyToolSpecificDataChanged();
 		}

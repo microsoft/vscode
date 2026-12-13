@@ -16630,9 +16630,10 @@ suite('AgentHostChatContribution', () => {
 			});
 			const { turnPromise, collected, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables);
 
-			fire({ type: 'chat/toolCallStart', session, turnId, toolCallId: 'tc-live-shell', toolName: 'bash', displayName: 'Bash', _meta: { toolKind: 'terminal', language: 'shellscript' } } as ChatAction);
-			fire({ type: 'chat/toolCallReady', session, turnId, toolCallId: 'tc-live-shell', invocationMessage: 'Running command', toolInput: 'long-running-command', confirmed: 'not-needed' } as ChatAction);
+			fire({ type: 'chat/toolCallStart', session, turnId, toolCallId: 'tc-live-shell', toolName: 'powershell', displayName: 'PowerShell', _meta: { toolKind: 'terminal', language: 'powershell' } } as ChatAction);
+			fire({ type: 'chat/toolCallReady', session, turnId, toolCallId: 'tc-live-shell', invocationMessage: 'Running command', toolInput: 'Get-ChildItem', confirmed: 'not-needed' } as ChatAction);
 			const invocation = collected[0][0] as ChatToolInvocation;
+			assert.strictEqual(invocation.toolSpecificData?.kind === 'terminal' && invocation.toolSpecificData.language, 'powershell');
 			invocation.toolSpecificData = {
 				...(invocation.toolSpecificData as IChatTerminalToolInvocationData),
 				kind: 'terminal',
@@ -16662,6 +16663,7 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual({
 				kind: terminalData.kind,
 				commandLine: terminalData.commandLine.original,
+				language: terminalData.language,
 				terminalCommandUri: terminalData.terminalCommandUri?.toString(),
 				terminalToolSessionId: terminalData.terminalToolSessionId,
 				revivedTerminalUri: revivalCall?.terminalUri.toString(),
@@ -16675,7 +16677,8 @@ suite('AgentHostChatContribution', () => {
 				revivalSettled: terminalRevival.isSettled,
 			}, {
 				kind: 'terminal',
-				commandLine: 'long-running-command',
+				commandLine: 'Get-ChildItem',
+				language: 'powershell',
 				terminalCommandUri: 'agenthost-terminal://bang/live-shell',
 				terminalToolSessionId: JSON.stringify({ terminal: 'agenthost-terminal://bang/live-shell', session: 'copilot:/new-turntest' }),
 				revivedTerminalUri: 'agenthost-terminal://bang/live-shell',

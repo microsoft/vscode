@@ -17,13 +17,17 @@
  * command for identity and round-tripping, including pre-flight coalescing and
  * accept-for-session memo keys.
  */
-export function unwrapShellInvocation(command: string): string {
-	const shellMatch = /^\s*\S*sh(?:\.exe)?\s+-[a-z]*c\s+([\s\S]+)$/i.exec(command);
-	if (shellMatch) {
-		return unquoteShellArg(shellMatch[1].trim());
-	}
+export function getShellCommandPresentation(command: string): { command: string; language?: 'powershell' } {
 	const powershellMatch = /^\s*(?:"[^"]*(?:powershell|pwsh)(?:\.exe)?"|'[^']*(?:powershell|pwsh)(?:\.exe)?'|\S*(?:powershell|pwsh)(?:\.exe)?)\s+(?:(?:-(?:NoLogo|NoProfile|NonInteractive|NoExit|Sta|Mta))\s+|(?:-ExecutionPolicy\s+\S+\s+))*-(?:Command|C)\s+([\s\S]+)$/i.exec(command);
-	return powershellMatch ? unquoteShellArg(powershellMatch[1].trim()) : command;
+	if (powershellMatch) {
+		return { command: unquoteShellArg(powershellMatch[1].trim()), language: 'powershell' };
+	}
+	const shellMatch = /^\s*\S*sh(?:\.exe)?\s+-[a-z]*c\s+([\s\S]+)$/i.exec(command);
+	return { command: shellMatch ? unquoteShellArg(shellMatch[1].trim()) : command };
+}
+
+export function unwrapShellInvocation(command: string): string {
+	return getShellCommandPresentation(command).command;
 }
 
 /**

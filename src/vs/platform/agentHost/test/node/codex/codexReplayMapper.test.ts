@@ -10,6 +10,7 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { readAgentMessageDelegationMeta } from '../../../common/meta/agentMessageDelegationMeta.js';
 import { toHostSnapshotAttachmentMeta } from '../../../common/meta/agentSnapshotAttachmentMeta.js';
+import { readToolCallMeta } from '../../../common/meta/agentToolCallMeta.js';
 import { SessionServerToolName } from '../../../common/serverToolNames.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
 import { createCodexSessionMapState, mapItemCompleted, mapItemStarted } from '../../../node/codex/codexMapAppServerEvents.js';
@@ -828,12 +829,14 @@ suite('codexReplayMapper', () => {
 			const items = [command('pre', preflightFlags, ''), command('rerun', rerunFlags, 'hello')];
 			const state = createCodexSessionMapState();
 			const liveIds: string[] = [];
+			const liveLanguages: (string | undefined)[] = [];
 			for (const item of items) {
 				const started = mapItemStarted(state, {
 					threadId: 'thr', turnId: 'turn_a', startedAtMs: 0,
 					item: { ...item, status: 'inProgress', aggregatedOutput: null, exitCode: null },
 				});
 				liveIds.push(...started.filter(action => action.type === ActionType.ChatToolCallStart).map(action => action.toolCallId));
+				liveLanguages.push(...started.filter(action => action.type === ActionType.ChatToolCallReady).map(action => readToolCallMeta(action).language));
 				mapItemCompleted(state, { item, threadId: 'thr', turnId: 'turn_a', completedAtMs: 1 });
 			}
 			const turns = replayThreadToTurns({
@@ -847,12 +850,15 @@ suite('codexReplayMapper', () => {
 			const expectedIds = rerunFlags === preflightFlags ? ['pre'] : ['pre', 'rerun'];
 			assert.deepStrictEqual({
 				liveIds,
+				liveLanguages,
 				replay: turns[0].responseParts.filter(part => part.kind === ResponsePartKind.ToolCall).map(part => ({
 					id: part.toolCall.toolCallId, input: part.toolCall.status === ToolCallStatus.Completed ? part.toolCall.toolInput : undefined,
+					language: readToolCallMeta(part.toolCall).language,
 				})),
 			}, {
 				liveIds: expectedIds,
-				replay: expectedIds.map(id => ({ id, input: 'Write-Output hello' })),
+				liveLanguages: expectedIds.map(() => 'powershell'),
+				replay: expectedIds.map(id => ({ id, input: 'Write-Output hello', language: 'powershell' })),
 			});
 		});
 	}

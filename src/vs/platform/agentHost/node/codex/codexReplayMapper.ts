@@ -39,7 +39,7 @@ import {
 	webSearchInvocationMessage,
 	webSearchPastTenseMessage,
 } from './codexMapAppServerEvents.js';
-import { unwrapShellInvocation } from './codexShellCommand.js';
+import { getShellCommandPresentation } from './codexShellCommand.js';
 import { CodexItemToolName } from './codexToolNames.js';
 import { parseCodexDelegation } from './codexDelegation.js';
 import { buildCodexThreadOpenLink, extractCodexCreatedThreadDirectives, getCodexThreadCoordinationCall, type ICodexThreadCoordinationCall } from './codexThreadCoordination.js';
@@ -122,40 +122,39 @@ function replayTurnToTurn(codexTurn: CodexTurn, model: ModelSelection | undefine
 	// that codex immediately re-ran under an approval prompt (same command, new
 	// item). Defer emitting it so the re-run can coalesce into a single box —
 	// mirroring the live mapper's `pendingPreflight` state machine.
-	let pendingPreflight: { command: string; item: CommandExecutionItem } | undefined;
-	const pushShellToolCall = (item: CommandExecutionItem, command: string, toolCallId = item.id) => {
-		const toolCall = shellToolCall(item, command, toolCallId);
+	let pendingPreflight: CommandExecutionItem | undefined;
+	const pushShellToolCall = (item: CommandExecutionItem, toolCallId = item.id) => {
+		const toolCall = shellToolCall(item, toolCallId);
 		parts.push({ kind: ResponsePartKind.ToolCall, toolCall });
 		commands?.push({ toolCall, output: item.aggregatedOutput ?? '', exitCode: item.exitCode });
 	};
 	const flushPreflight = () => {
 		if (pendingPreflight) {
-			pushShellToolCall(pendingPreflight.item, pendingPreflight.command);
+			pushShellToolCall(pendingPreflight);
 			pendingPreflight = undefined;
 		}
 	};
 
 	for (const item of codexTurn.items ?? []) {
 		if (item.type === 'commandExecution') {
-			const command = unwrapShellInvocation(item.command ?? '');
-			if (pendingPreflight && pendingPreflight.item.command === item.command) {
+			if (pendingPreflight && pendingPreflight.command === item.command) {
 				// Escalated re-run of the deferred pre-flight: render only this
 				// item (it carries the real output/approval), dropping the
 				// output-less pre-flight box. The box keeps the pre-flight's
 				// identity, as it does live.
-				const toolCallId = pendingPreflight.item.id;
+				const toolCallId = pendingPreflight.id;
 				pendingPreflight = undefined;
-				pushShellToolCall(item, command, toolCallId);
+				pushShellToolCall(item, toolCallId);
 				continue;
 			}
 			flushPreflight();
 			const success = item.status === 'completed' && (item.exitCode === 0 || item.exitCode === null);
 			const output = item.aggregatedOutput ?? '';
 			if (success && !output) {
-				pendingPreflight = { command, item };
+				pendingPreflight = item;
 				continue;
 			}
-			pushShellToolCall(item, command);
+			pushShellToolCall(item);
 			continue;
 		}
 
@@ -332,7 +331,8 @@ function textContent(output: string): ToolResultContent[] | undefined {
 	return output ? [{ type: ToolResultContentType.Text, text: output }] : undefined;
 }
 
-function shellToolCall(item: CommandExecutionItem, command: string, toolCallId: string): ToolCallCompletedState {
+function shellToolCall(item: CommandExecutionItem, toolCallId: string): ToolCallCompletedState {
+	const { command, language } = getShellCommandPresentation(item.command ?? '');
 	const success = item.status === 'completed' && (item.exitCode === 0 || item.exitCode === null);
 	const output = item.aggregatedOutput ?? '';
 	const exit = item.exitCode;
@@ -346,7 +346,7 @@ function shellToolCall(item: CommandExecutionItem, command: string, toolCallId: 
 		toolCallId,
 		toolName: CodexItemToolName.Shell,
 		displayName: 'Run shell command',
-		_meta: toToolCallMeta({ toolKind: 'terminal' }),
+		_meta: toToolCallMeta({ toolKind: 'terminal', language }),
 		invocationMessage: command,
 		toolInput: command,
 		confirmed: ToolCallConfirmationReason.NotNeeded,
