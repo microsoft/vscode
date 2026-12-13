@@ -25,7 +25,7 @@ import { CHAT_CATEGORY } from '../../../chat/browser/actions/chatActions.js';
 import { shouldIncludeRawPRReviewComments } from './agentFeedbackService.js';
 import { IAgentFeedbackService } from '../agentFeedback.js';
 import { AgentFeedbackState } from '../agentFeedbackModel.js';
-import { getActiveResourceCandidates, getFeedbackSessionCandidates } from './agentFeedbackEditorUtils.js';
+import { isFeedbackOnDeletedFile, getActiveResourceCandidates, getFeedbackSessionCandidates } from './agentFeedbackEditorUtils.js';
 import { Menus } from '../menus.js';
 import { ICodeReviewService } from '../codeReviewService.js';
 import { getSessionEditorComments, ISessionEditorComment, SessionEditorCommentSource } from './sessionEditorComments.js';
@@ -276,7 +276,8 @@ export class ActiveSessionFeedbackContextContribution extends Disposable impleme
 			menuRegistration.clear();
 			const sessionResource = agentFeedbackService.activeFeedbackSessionResource.read(reader);
 			const feedback = agentFeedbackService.getFeedback(sessionResource);
-			const count = feedback.filter(item => item.state === AgentFeedbackState.Accepted).length;
+			const changes = agentFeedbackService.getChatChanges(sessionResource, reader);
+			const count = feedback.filter(item => item.state === AgentFeedbackState.Accepted && !isFeedbackOnDeletedFile(item.resourceUri, changes)).length;
 			contextKey.set(count > 0);
 
 			if (count > 0) {

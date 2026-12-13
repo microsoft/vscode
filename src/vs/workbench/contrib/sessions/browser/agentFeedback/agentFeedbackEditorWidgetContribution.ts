@@ -16,6 +16,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ISessionFileChange } from '../../../../services/sessions/common/session.js';
 import { ICodeReviewService, IPRReviewState } from '../codeReviewService.js';
+import { isFeedbackAnchorOutdated } from './agentFeedbackEditorUtils.js';
 import { AgentFeedbackEditorWidget, IComposerDraft, IComposerDraftState } from './agentFeedbackEditorWidget.js';
 import { shouldIncludeRawPRReviewComments } from './agentFeedbackService.js';
 import { IAgentFeedbackService } from '../agentFeedback.js';
@@ -67,6 +68,7 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 			this._agentFeedbackService.onDidChangeFeedbackScope,
 			Event.filter(this._configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING)),
 			this._editor.onDidChangeModel,
+			Event.filter(this._editor.onDidChangeModelContent, () => this._widgets.length > 0),
 		));
 
 		this._store.add(Event.any(this._editor.onDidScrollChange, this._editor.onDidLayoutChange)(() => {
@@ -85,6 +87,7 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 
 			this._rebuildWidgets(
 				this._codeReviewService.getPRReviewState(this._sessionResource).read(reader),
+				this._agentFeedbackService.getChatChanges(this._sessionResource, reader),
 			);
 			this._handleNavigation();
 		}));
@@ -100,7 +103,8 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 	}
 
 	private _rebuildWidgets(
-		prReviewState: IPRReviewState | undefined = this._sessionResource ? this._codeReviewService.getPRReviewState(this._sessionResource).get() : undefined,
+		prReviewState: IPRReviewState | undefined,
+		changes: readonly ISessionFileChange[],
 	): void {
 		this._clearWidgets();
 
@@ -120,7 +124,12 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 			this._agentFeedbackService.getVisibleResolvedFeedbackIds(this._sessionResource),
 			shouldIncludeRawPRReviewComments(this._agentFeedbackService, this._sessionResource),
 		);
-		const fileComments = this._getCommentsForModel(model.uri, comments);
+		const fileChange = changes.find(change => this._changeMatchesFsPath(change, model.uri));
+		const deleted = isIChatSessionFileChange2(fileChange) && !fileChange.modifiedUri;
+		const fileComments = this._getCommentsForModel(model.uri, comments).map(comment => {
+			const isOutdated = deleted || isFeedbackAnchorOutdated(model, comment.range, comment.codeSelection);
+			return isOutdated ? { ...comment, isOutdated } : comment;
+		});
 		if (fileComments.length === 0) {
 			return;
 		}
@@ -145,7 +154,7 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 				}
 			}));
 
-			widget.layout(group[0].range.startLineNumber);
+			widget.layout(Math.min(group[0].range.startLineNumber, model.getLineCount()));
 			widget.restoreComposerFocus();
 		}
 

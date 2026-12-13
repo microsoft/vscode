@@ -24,6 +24,8 @@ export interface ISessionEditorComment {
 	readonly resourceUri: URI;
 	readonly range: IRange;
 	readonly text: string;
+	readonly codeSelection?: string;
+	readonly isOutdated?: boolean;
 	readonly author?: string;
 	readonly suggestion?: ICodeReviewSuggestion;
 	readonly sourcePRReviewCommentId?: string;
@@ -76,6 +78,7 @@ export function getSessionEditorComments(
 			resourceUri: item.resourceUri,
 			range: item.range,
 			text: item.text,
+			...(item.codeSelection !== undefined ? { codeSelection: item.codeSelection } : {}),
 			author: item.sourcePRReviewCommentAuthor,
 			suggestion: item.suggestion,
 			sourcePRReviewCommentId: item.sourcePRReviewCommentId,

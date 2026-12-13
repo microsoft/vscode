@@ -8,7 +8,7 @@ import { DeferredPromise } from '../../../../../base/common/async.js';
 import { createSingleCallFunction } from '../../../../../base/common/functional.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../../base/common/map.js';
-import { derived, IObservable, runOnChange, waitForState } from '../../../../../base/common/observable.js';
+import { derived, IObservable, IReader, runOnChange, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -21,7 +21,7 @@ import { ISessionsService } from '../sessionsService.js';
 import { IFocusedSessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { editingEntriesContainResource } from '../../../chat/browser/sessionResourceMatching.js';
-import { changeMatchesResource, getActiveResourceCandidates } from './agentFeedbackEditorUtils.js';
+import { changeMatchesResource, getActiveResourceCandidates, isFeedbackOnDeletedFile } from './agentFeedbackEditorUtils.js';
 import { IAgentFeedbackContext, AGENT_FEEDBACK_NEW_SESSION_RESOURCE, INavigableSessionComment, IAcceptFeedbackOptions, IAgentFeedbackChangeEvent, IAgentFeedbackNavigationBearing, IAgentFeedbackNavigationChangeEvent, IAgentFeedbackCommentRevealEvent, IAgentFeedbackAddedEvent, IAgentFeedbackConvertedEvent, IAgentFeedbackReplyAddedEvent, IAgentFeedbackSubmittedEvent, ISubmitFeedbackOptions, IAgentFeedbackService } from '../agentFeedback.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
@@ -314,12 +314,13 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 		return session;
 	}
 
-	getChatChanges(sessionResource: URI): readonly ISessionFileChange[] {
-		const activeSession = this._focusedSessionHostService.focusedHost.get().session.get();
+	getChatChanges(sessionResource: URI, reader?: IReader): readonly ISessionFileChange[] {
+		const host = this._focusedSessionHostService.focusedHost.read(reader);
+		const activeSession = host.session.read(reader);
 		if (activeSession && isEqual(activeSession.resource, sessionResource)) {
-			return this._focusedSessionHostService.focusedHost.get().chat.get()?.changes.get() ?? [];
+			return host.chat.read(reader)?.changes?.read(reader) ?? [];
 		}
-		return this._resolveSession(sessionResource)?.mainChat.get().changes.get() ?? [];
+		return this._resolveSession(sessionResource)?.mainChat.read(reader)?.changes?.read(reader) ?? [];
 	}
 
 	getFeedbackSessionResource(resourceUri: URI, hostSession?: ISession): URI | undefined {
@@ -751,8 +752,10 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 				return false;
 			}
 			const feedbackIds = options.feedbackIds ? new Set(options.feedbackIds) : undefined;
+			const changes = this.getChatChanges(sessionResource);
 			const acceptedItems = this.getFeedback(sessionResource).filter(item =>
-				item.state === AgentFeedbackState.Accepted && (!feedbackIds || feedbackIds.has(item.id)));
+				item.state === AgentFeedbackState.Accepted && (!feedbackIds || feedbackIds.has(item.id))
+				&& !isFeedbackOnDeletedFile(item.resourceUri, changes));
 			if (!acceptedItems.length) {
 				this._logService.error('[AgentFeedback] No accepted feedback for background submission');
 				return false;
@@ -761,7 +764,7 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 			const submitted = await options.backgroundSubmit(options.query ?? '/act-on-feedback',
 				createAgentFeedbackVariableEntry(sessionResource, acceptedItems, annotationsResource));
 			if (submitted) {
-				this.markFeedbackSubmitted(sessionResource, options.feedbackIds);
+				this.markFeedbackSubmitted(sessionResource, acceptedItems.map(item => item.id));
 				options.onRequestAccepted?.();
 			}
 			return submitted;
@@ -794,23 +797,29 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 	private async _submitAgentHostFeedback(sessionResource: URI, options: ISubmitFeedbackOptions | undefined): Promise<boolean> {
 		const session = this._resolveSession(sessionResource);
 		const targetChat = options?.targetChat ?? (session ? this._getAgentHostFeedbackChat(session).resource : sessionResource);
-		const feedbackIds = options?.feedbackIds ? new Set(options.feedbackIds) : undefined;
-		const acceptedItems = this.getFeedback(sessionResource).filter(item =>
-			item.state === AgentFeedbackState.Accepted && (!feedbackIds || feedbackIds.has(item.id)));
-		const createAttachment = () => createAgentFeedbackVariableEntry(sessionResource, acceptedItems, this._getAnnotationsBackend().getAnnotationsChannelResource(sessionResource));
-
 		// A widget only matches once it has loaded the chat, so wait for the one of the chat the user looks at.
 		const isFocusedChat = isEqual(this._focusedSessionHostService.focusedHost.get().chat.get()?.resource, targetChat);
 		const widget = isFocusedChat
 			? await whenChatWidgetForSession(this._chatWidgetService, targetChat)
 			: this._chatWidgetService.getWidgetBySessionResource(targetChat);
+		const feedbackIds = options?.feedbackIds ? new Set(options.feedbackIds) : undefined;
+		const accepted = this.getFeedback(sessionResource).filter(item =>
+			item.state === AgentFeedbackState.Accepted && (!feedbackIds || feedbackIds.has(item.id)));
+		const changes = this.getChatChanges(sessionResource);
+		const acceptedItems = accepted.filter(item => !isFeedbackOnDeletedFile(item.resourceUri, changes));
+		if (accepted.length && !acceptedItems.length) {
+			return false;
+		}
+		const createAttachment = () => createAgentFeedbackVariableEntry(sessionResource, acceptedItems, this._getAnnotationsBackend().getAnnotationsChannelResource(sessionResource));
+		const submittedIds = acceptedItems.map(item => item.id);
+
 		if (widget) {
 			const attachmentId = ATTACHMENT_ID_PREFIX + sessionResource.toString();
 			if (acceptedItems.length) {
 				widget.attachmentModel.delete(attachmentId);
 				widget.attachmentModel.addContext(createAttachment());
 			}
-			return this._sendActOnFeedbackRequest(widget, sessionResource, options, () => widget.attachmentModel.delete(attachmentId));
+			return this._sendActOnFeedbackRequest(widget, sessionResource, { ...options, feedbackIds: submittedIds }, () => widget.attachmentModel.delete(attachmentId));
 		}
 
 		const chat = session && [session.mainChat.get(), ...session.chats.get()].find(candidate => isEqual(candidate.resource, targetChat));
@@ -831,7 +840,7 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 			this._logService.error('[AgentFeedback] Failed to submit feedback in the background', error);
 			return false;
 		}
-		this.markFeedbackSubmitted(sessionResource, acceptedItems.map(item => item.id));
+		this.markFeedbackSubmitted(sessionResource, submittedIds);
 		options?.onRequestAccepted?.();
 		return true;
 	}
