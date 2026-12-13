@@ -13198,9 +13198,7 @@ export class CopilotAgentSession extends Disposable {
 				this._subagents.recordInvocationTurn(e.data.toolCallId, invocationTurnId);
 			}
 			const chatUri = parentToolCallId ? this._subagentChatUri(parentToolCallId) : this._chatChannelUri.toString();
-			const modelId = tracked.fusionSourceModel ?? (isSubagent
-				? this._lastSubagentUsageByToolCallId.get(parentToolCallId)?.model
-				: this._lastSeenModelId);
+			const modelId = tracked.fusionSourceModel ?? (isSubagent ? this._lastSubagentUsageByToolCallId.get(parentToolCallId)?.model : this._lastSeenModelId);
 			if (isSubagent && editTurnId === undefined && filePaths.length > 0) {
 				this._logService.trace(`[Copilot:${sessionId}] Storing edit without root turn attribution for subagent tool ${e.data.toolCallId}`);
 			}
