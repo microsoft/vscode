@@ -72,8 +72,17 @@ suite('DynamicAuthProvider', () => {
 	class TestDynamicAuthProvider extends DynamicAuthProvider {
 		generateNewClientIdCalls = 0;
 
+		readonly onDidGenerateNewClientId = new Emitter<void>();
+
 		protected override async _generateNewClientId(): Promise<void> {
 			this.generateNewClientIdCalls++;
+			this._clientId = `client-id-${this.generateNewClientIdCalls}`;
+			this.onDidGenerateNewClientId.fire();
+		}
+
+		override dispose(): void {
+			this.onDidGenerateNewClientId.dispose();
+			super.dispose();
 		}
 	}
 
@@ -156,13 +165,16 @@ suite('DynamicAuthProvider', () => {
 			}
 		}();
 		const proxy = new class extends mock<Proxied<MainThreadAuthenticationShape>>() {
-			override $getSessionsForDynamicAuthProvider = async (): Promise<IAuthorizationToken[]> => application.tokens.map(token => ({ ...token }));
-			override $setSessionsForDynamicAuthProvider = async (_authProviderId: string, _clientId: string, tokens: IAuthorizationToken[]): Promise<void> => {
+			// The tokens of another client id are another secret. Nothing is stored for one in these tests.
+			override $getSessionsForDynamicAuthProvider = async (_authProviderId: string, clientId: string): Promise<IAuthorizationToken[] | undefined> => clientId === 'client-id' ? application.tokens.map(token => ({ ...token })) : undefined;
+			override $setSessionsForDynamicAuthProvider = async (_authProviderId: string, clientId: string, tokens: IAuthorizationToken[]): Promise<void> => {
 				await timeout(0); // the tokens are stored in another process
 				if (application.failsToStore) {
 					throw new Error('Failed to store');
 				}
-				application.tokens = tokens;
+				if (clientId === 'client-id') {
+					application.tokens = tokens;
+				}
 			};
 			// Never settles, so an abandoned authorization flow leaves no rejected promise behind.
 			override $waitForUriHandler = (): Promise<UriComponents> => new Promise<UriComponents>(() => { });
@@ -412,6 +424,48 @@ suite('DynamicAuthProvider', () => {
 			await Promise.all([windows[0].removeSession(read.id), windows[1].removeSession(write.id)]);
 
 			assert.deepStrictEqual(application.tokens.map(token => token.scope), ['admin']);
+		});
+
+		test('a session that another window refreshed is removed when a window that does not know of the refresh yet removes it', async () => {
+			const application = createApplication([expiredToken, { access_token: accessToken(10), token_type: 'Bearer', scope: 'write', created_at: 0 }]);
+			const server = new RotatingServer();
+			const [refreshing, removing] = [1, 2].map(() => createProvider({ ...servers.nonMicrosoft, resource, application, fetcher: server.fetcher }));
+			const [expired] = await removing.getSessions(undefined, {});
+
+			await refreshing.getSessions(['read'], silent);
+			await removing.removeSession(expired.id);
+
+			assert.deepStrictEqual({
+				stored: application.tokens.map(token => token.scope),
+				sessionsOfRemovingWindow: (await removing.getSessions(undefined, {})).map(session => session.scopes),
+			}, {
+				stored: ['write'],
+				sessionsOfRemovingWindow: [['write']],
+			});
+		});
+
+		test('a refresh that fails because the server does not know the client keeps the other sessions, and gets a new client once the tokens are stored', async () => {
+			const application = createApplication([expiredToken, { access_token: accessToken(10), token_type: 'Bearer', scope: 'write', created_at: 0 }]);
+			const window = createProvider({
+				...servers.nonMicrosoft, resource, application,
+				fetcher: async () => new Response(JSON.stringify({ error: 'invalid_client' }), { status: 400, headers: { 'Content-Type': 'application/json' } }),
+			});
+			let storedWhenClientChanged: (string | undefined)[] | undefined;
+			disposables.add(window.onDidGenerateNewClientId.event(() => storedWhenClientChanged = application.tokens.map(token => token.scope)));
+
+			const sessions = await window.getSessions(['read'], {});
+
+			assert.deepStrictEqual({
+				sessions,
+				generateNewClientIdCalls: window.generateNewClientIdCalls,
+				storedWhenClientChanged,
+				sessionsOfWindow: (await window.getSessions(undefined, {})).map(session => session.scopes),
+			}, {
+				sessions: [],
+				generateNewClientIdCalls: 1,
+				storedWhenClientChanged: ['write'],
+				sessionsOfWindow: [['write']],
+			});
 		});
 
 		test('a window keeps the tokens it got for a refresh token when it cannot store them', async () => {
