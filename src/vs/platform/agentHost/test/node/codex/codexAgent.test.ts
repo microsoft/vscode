@@ -29,6 +29,9 @@ import type { GuardianWarningNotification } from '../../../node/codex/protocol/g
 import type { CommandExecutionApprovalDecision } from '../../../node/codex/protocol/generated/v2/CommandExecutionApprovalDecision.js';
 import type { CommandExecutionRequestApprovalParams } from '../../../node/codex/protocol/generated/v2/CommandExecutionRequestApprovalParams.js';
 import type { CommandExecutionRequestApprovalResponse } from '../../../node/codex/protocol/generated/v2/CommandExecutionRequestApprovalResponse.js';
+import type { FileChangeRequestApprovalParams } from '../../../node/codex/protocol/generated/v2/FileChangeRequestApprovalParams.js';
+import type { PermissionsRequestApprovalParams } from '../../../node/codex/protocol/generated/v2/PermissionsRequestApprovalParams.js';
+import type { ToolRequestUserInputQuestion } from '../../../node/codex/protocol/generated/v2/ToolRequestUserInputQuestion.js';
 import { PendingRequestRegistry } from '../../../common/pendingRequestRegistry.js';
 import { toToolCallMeta } from '../../../common/meta/agentToolCallMeta.js';
 import { targetForMcpServer } from '../../../node/shared/customizationEnablementGate.js';
@@ -125,6 +128,9 @@ interface ICodexGuardianReviewHarness {
 
 interface ICodexCommandApprovalHarness {
 	_handleCommandApprovalRequestRpc(params: CommandExecutionRequestApprovalParams): Promise<{ readonly result: CommandExecutionRequestApprovalResponse }>;
+	_handleFileChangeApprovalRequestRpc(params: FileChangeRequestApprovalParams): Promise<unknown>;
+	_handlePermissionsApprovalRequestRpc(params: PermissionsRequestApprovalParams): Promise<unknown>;
+	_handleMcpToolApprovalViaCard(session: { readonly sessionUri: URI }, question: ToolRequestUserInputQuestion, entry: { readonly toolCallId: string; readonly turnId: string; readonly toolName: string }): Promise<unknown>;
 	respondToPermissionRequest(requestId: string, approved: boolean): void;
 }
 
@@ -146,14 +152,14 @@ function createCommandApprovalHarness() {
 		_fire: (_sessionUri: URI, action: ChatAction) => actions.push(action),
 	});
 	/** Starts a request for `./test.sh` that differs from the others only in where it runs. */
-	const request = (itemId: string, cwd: string, environmentId: string | null = 'local') => {
+	const request = (itemId: string, cwd: string, environmentId: string | null = 'local', reason: string | null = 'Run the tests') => {
 		session.mapState.itemToToolCall.set(itemId, { toolCallId: itemId, turnId: 'turn', toolName: 'shell', output: '', meta: toToolCallMeta({ toolKind: 'terminal' }) });
 		return agent._handleCommandApprovalRequestRpc({
 			kind: 'command', threadId: 'thread', turnId: 'app-turn', itemId, startedAtMs: 0, environmentId,
-			command: `/bin/zsh -lc './test.sh'`, cwd, reason: 'Run the tests',
+			command: `/bin/zsh -lc './test.sh'`, cwd, reason,
 		});
 	};
-	return { agent, actions, request };
+	return { agent, actions, request, session };
 }
 
 function resolveConversationSession(harness: ICodexConversationResolverHarness, address: URI, context?: URI | IAgentChatContext): URI | undefined {
@@ -449,9 +455,9 @@ suite('CodexAgent', () => {
 			type: ActionType.ChatToolCallReady,
 			turnId: 'turn',
 			toolCallId,
-			invocationMessage: './test.sh',
+			invocationMessage: 'Reason: Run the tests',
 			toolInput: './test.sh',
-			confirmationTitle: 'Run the tests',
+			confirmationTitle: 'Run in terminal?',
 			_meta,
 		});
 		assert.deepStrictEqual({ decisions, actions }, {
@@ -462,6 +468,58 @@ suite('CodexAgent', () => {
 				pendingConfirmation('remote', { toolKind: 'terminal', 'vscode.terminalWorkingDirectory': '/srv/app', 'vscode.terminalEnvironment': 'remote' }),
 			],
 		});
+	});
+
+	test('approval prompts keep a short title and carry the whole reason in the message', async () => {
+		const { agent, actions, request, session } = createCommandApprovalHarness();
+		// Longer than any confirmation header, with Markdown the client must render literally.
+		const reason = `Needs **network access** to [install](https://example.com) dependencies. ${'It must also write outside the workspace. '.repeat(12)}`.trim();
+		const item = (itemId: string) => {
+			session.mapState.itemToToolCall.set(itemId, { toolCallId: itemId, turnId: 'turn', toolName: 'tool', output: '' });
+			return { threadId: 'thread', turnId: 'app-turn', itemId, startedAtMs: 0 };
+		};
+		const permissions = (itemId: string, itemReason: string | null) => agent._handlePermissionsApprovalRequestRpc({
+			...item(itemId), environmentId: null, cwd: '/work', reason: itemReason, permissions: { network: null, fileSystem: null },
+		});
+		const mcp = (itemId: string, question: string, header: string) => {
+			item(itemId);
+			return agent._handleMcpToolApprovalViaCard(session, { id: `mcp_tool_call_approval_${itemId}`, header, question, isOther: false, isSecret: false, options: null }, { toolCallId: itemId, turnId: 'turn', toolName: 'github.list_issues' });
+		};
+
+		const pending = [
+			request('shell-long', '/work', 'local', reason),
+			request('shell-none', '/work', 'local', null),
+			request('shell-blank', '/work', 'local', '  \n'),
+			agent._handleFileChangeApprovalRequestRpc({ ...item('file-long'), reason: `  ${reason}\n` }),
+			agent._handleFileChangeApprovalRequestRpc(item('file-none')),
+			permissions('permissions-long', reason),
+			permissions('permissions-none', null),
+			mcp('mcp-long', reason, 'Approve app tool call?'),
+			mcp('mcp-header', '', 'Approve app tool call?'),
+			mcp('mcp-none', '', ''),
+		];
+		for (const action of actions) {
+			if (action.type === ActionType.ChatToolCallReady) {
+				agent.respondToPermissionRequest(action.toolCallId, false);
+			}
+		}
+		await Promise.all(pending);
+
+		assert.deepStrictEqual(actions.map(action => action.type === ActionType.ChatToolCallReady
+			? { id: action.toolCallId, title: action.confirmationTitle, message: action.invocationMessage, input: action.toolInput }
+			: undefined), [
+			{ id: 'shell-long', title: 'Run in terminal?', message: `Reason: ${reason}`, input: './test.sh' },
+			{ id: 'shell-none', title: 'Run in terminal?', message: './test.sh', input: './test.sh' },
+			{ id: 'shell-blank', title: 'Run in terminal?', message: './test.sh', input: './test.sh' },
+			// Item approvals leave the tool input alone, so the reason is not shown a second time as input.
+			{ id: 'file-long', title: 'Apply file changes?', message: `Reason: ${reason}`, input: undefined },
+			{ id: 'file-none', title: 'Apply file changes?', message: 'Codex wants to apply file changes.', input: undefined },
+			{ id: 'permissions-long', title: 'Grant elevated permissions?', message: `Reason: ${reason}`, input: undefined },
+			{ id: 'permissions-none', title: 'Grant elevated permissions?', message: 'Codex is requesting elevated permissions.', input: undefined },
+			{ id: 'mcp-long', title: { markdown: 'Allow MCP tool github.list\\_issues?' }, message: reason, input: undefined },
+			{ id: 'mcp-header', title: { markdown: 'Allow MCP tool github.list\\_issues?' }, message: 'Approve app tool call?', input: undefined },
+			{ id: 'mcp-none', title: { markdown: 'Allow MCP tool github.list\\_issues?' }, message: 'Codex wants to call an MCP tool.', input: undefined },
+		]);
 	});
 
 	test('the approve-anyway card for a denied command names the directory it would run in', async () => {

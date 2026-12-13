@@ -83,6 +83,15 @@
 	height: 100%;
 }
 
+/* The title and the stats that follow it differ in size, so only their baselines line up. */
+.chat-composite-bar-title-line {
+	display: flex;
+	align-items: baseline;
+	gap: var(--vscode-spacing-size60);
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
 .session-header-bar[draggable="true"] {
 	cursor: grab;
 }
@@ -180,6 +189,16 @@
 	gap: 2px;
 	flex-shrink: 0;
 	margin-left: auto;
+}
+
+/* The running response's stats follow the title, after a separator that stays clear of the title's hover background. */
+.chat-composite-bar-title-line > .chat-live-response-stats {
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.chat-composite-bar-title-line > .chat-live-response-stats::before {
+	content: '\00b7';
+	margin-inline-end: var(--vscode-spacing-size60);
 }
 
 /* Metadata action fixture host. */
@@ -483,6 +502,15 @@
 	justify-content: center;
 }
 
+.modern-ui-tabs.monaco-workbench:not(.modern-ui-connected-editor-tabs) .session-chat-tabs-bar .chat-composite-bar-tabs-row {
+	--modern-ui-editor-tab-action-active-background: var(--chat-modern-tab-action-active-background, var(--vscode-modernEditorTab-activeActionBackground));
+	--modern-ui-editor-tab-action-hover-background: var(--chat-modern-tab-action-hover-background, var(--vscode-modernEditorTab-hoverActionBackground));
+	--modern-ui-editor-tab-action-active-hover-background: var(--chat-modern-tab-action-active-hover-background, var(--vscode-modernEditorTab-activeHoverActionBackground));
+	--modern-ui-editor-tab-action-unfocused-active-background: var(--chat-modern-tab-action-unfocused-active-background, var(--vscode-modernEditorTab-activeActionBackground));
+	--modern-ui-editor-tab-action-unfocused-hover-background: var(--chat-modern-tab-action-unfocused-hover-background, var(--vscode-modernEditorTab-hoverActionBackground));
+	--modern-ui-editor-tab-action-unfocused-active-hover-background: var(--chat-modern-tab-action-unfocused-active-hover-background, var(--vscode-modernEditorTab-activeHoverActionBackground));
+}
+
 .monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab:hover > .chat-composite-bar-tab-actions::before,
 .monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab > .chat-composite-bar-tab-actions:focus-within::before {
 	content: '';
@@ -700,14 +728,10 @@
 	position: relative;
 	height: calc(var(--modern-ui-connected-tab-row-height) + var(--vscode-strokeThickness));
 	border-bottom: 0;
-	--modern-ui-editor-tab-active-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-unfocused-active-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-active-hover-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-unfocused-active-hover-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-action-active-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-action-unfocused-active-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-action-active-hover-background: var(--modern-ui-connected-tab-surface);
-	--modern-ui-editor-tab-action-unfocused-active-hover-background: var(--modern-ui-connected-tab-surface);
+	--modern-ui-editor-tab-active-background: var(--modern-ui-connected-tab-active-background);
+	--modern-ui-editor-tab-unfocused-active-background: var(--modern-ui-connected-tab-active-background);
+	--modern-ui-editor-tab-active-hover-background: var(--modern-ui-connected-tab-active-hover-background);
+	--modern-ui-editor-tab-unfocused-active-hover-background: var(--modern-ui-connected-tab-active-hover-background);
 }
 
 .modern-ui-connected-editor-tabs.monaco-workbench .session-chat-tabs-bar .chat-composite-bar-tabs-row::after {
@@ -751,9 +775,28 @@
 	display: none;
 }
 
+.modern-ui-connected-editor-tabs.modern-ui-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab > .chat-composite-bar-tab-actions {
+	background-color: transparent;
+}
+
+.modern-ui-connected-editor-tabs.modern-ui-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab:not(.active) > .chat-composite-bar-tab-actions:is(:hover, :focus-within) {
+	background-color: var(--modern-ui-editor-tab-action-hover-background);
+}
+
+.modern-ui-connected-editor-tabs.modern-ui-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab-group:not(.modern-ui-editor-tab-group-active) .session-chat-tabs-bar .chat-composite-bar-tab:not(.active) > .chat-composite-bar-tab-actions:is(:hover, :focus-within) {
+	background-color: var(--modern-ui-editor-tab-action-unfocused-hover-background);
+}
+
+.modern-ui-connected-editor-tabs.modern-ui-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab.active > .chat-composite-bar-tab-actions:is(:hover, :focus-within) {
+	background-color: var(--modern-ui-editor-tab-custom-action-active-background, transparent);
+}
+
+.modern-ui-connected-editor-tabs.modern-ui-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .session-chat-tabs-bar .chat-composite-bar-tab.active:hover > .chat-composite-bar-tab-actions:is(:hover, :focus-within) {
+	background-color: var(--modern-ui-editor-tab-custom-action-active-hover-background, transparent);
+}
+
 .modern-ui-connected-editor-tabs.monaco-workbench .session-chat-tabs-bar .chat-composite-bar-tab.active > .chat-composite-bar-tab-actions {
 	pointer-events: auto;
-	background-color: var(--modern-ui-connected-tab-surface);
 }
 
 .modern-ui-connected-editor-tabs.monaco-workbench .session-chat-tabs-bar .chat-composite-bar-tab.active > .chat-composite-bar-tab-actions .action-label {
@@ -789,4 +832,19 @@
 	background: none;
 	border: 0;
 	border-right: var(--vscode-strokeThickness) solid var(--modern-ui-connected-tab-border);
+}
+
+.session-header-bar .chat-composite-bar-working-progress {
+	display: flex;
+	align-items: center;
+	padding: 0 var(--vscode-spacing-size40);
+}
+
+.chat-editor-content.title-progress .chat-working-progress > .chat-progress-icon,
+.chat-editor-content.title-progress .chat-working-progress.chat-working-progress-generic-label > .progress-step {
+	display: none;
+}
+
+.monaco-reduce-motion .session-header-bar .chat-composite-bar-working-progress {
+	animation: none;
 }

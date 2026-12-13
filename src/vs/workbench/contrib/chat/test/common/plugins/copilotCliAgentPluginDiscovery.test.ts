@@ -125,6 +125,10 @@ suite('CopilotCliAgentPluginDiscovery', () => {
 				override fileURI(path: string): Promise<URI> {
 					return Promise.resolve(home.with({ path }));
 				}
+
+				override getOperatingSystem(): Promise<undefined> {
+					return Promise.resolve(undefined);
+				}
 			},
 			logService,
 			new TestContextService(testWorkspace(workspaceRoot)),
@@ -375,6 +379,7 @@ suite('CopilotCliAgentPluginDiscovery', () => {
 			const marketplaceReference = parseMarketplaceReference('microsoft/vscode-team-kit')!;
 			const marketplacePlugin: IAgentPlugin = {
 				uri: marketplaceUri,
+				discovery: 'harness',
 				format: initialPlugin.format,
 				label: initialPlugin.label,
 				commands: initialPlugin.commands,

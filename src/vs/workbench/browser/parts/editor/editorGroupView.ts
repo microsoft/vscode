@@ -63,6 +63,7 @@ import { IHostService } from '../../../services/host/browser/host.js';
 import { DiffEditorInput } from '../../../common/editor/diffEditorInput.js';
 import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
 import { getEditorTransferVetoDetail } from './editorTransferVeto.js';
+import { getEditorTelemetryId } from './editorTelemetry.js';
 
 export class EditorGroupView extends Themable implements IEditorGroupView {
 
@@ -336,6 +337,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 						};
 						listeners.add(this.modelService.onModelAdded(updateIfUntitledModel));
 						listeners.add(this.modelService.onModelLanguageChanged(e => updateIfUntitledModel(e.model)));
+						listeners.add(activeEditor.onDidChangeCapabilities(() => {
+							applyAvailableEditorIds(groupActiveEditorAvailableEditorIds, activeEditor, this.editorResolverService, this.modelService);
+						}));
 					}
 				} else {
 					groupActiveEditorCanSplitInGroupContext.set(false);
@@ -784,6 +788,12 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 	private toEditorTelemetryDescriptor(editor: EditorInput): ITelemetryData {
 		const descriptor = editor.getTelemetryDescriptor();
+		descriptor.editorId = getEditorTelemetryId(editor.editorId);
+		/* __GDPR__FRAGMENT__
+			"EditorTelemetryDescriptor" : {
+				"editorId" : { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The ID of the editor (for example the text editor or a custom editor) if it is a known editor, 'other' for any other editor, 'none' if the editor has no ID." }
+			}
+		*/
 
 		const resource = EditorResourceAccessor.getOriginalUri(editor, { supportSideBySide: SideBySideEditor.BOTH });
 		if (URI.isUri(resource)) {
@@ -1655,8 +1665,8 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 	//#region closeEditor()
 
-	async closeEditor(editor: EditorInput | undefined = this.activeEditor || undefined, options?: ICloseEditorOptions): Promise<boolean> {
-		return this.doCloseEditorWithConfirmationHandling(editor, options);
+	async closeEditor(editor: EditorInput | undefined = this.activeEditor || undefined, options?: ICloseEditorOptions, internalOptions?: IInternalEditorCloseOptions): Promise<boolean> {
+		return this.doCloseEditorWithConfirmationHandling(editor, options, internalOptions);
 	}
 
 	private async doCloseEditorWithConfirmationHandling(editor: EditorInput | undefined = this.activeEditor || undefined, options?: ICloseEditorOptions, internalOptions?: IInternalEditorCloseOptions): Promise<boolean> {
@@ -1669,8 +1679,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		}
 
 		// Check for confirmation and veto
-		const veto = await this.handleCloseConfirmation([editor]);
-		if (veto) {
+		if (!internalOptions?.skipConfirmation && await this.handleCloseConfirmation([editor])) {
 			return false;
 		}
 
@@ -2081,7 +2090,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 	//#region closeAllEditors()
 
-	closeAllEditors(options: { excludeConfirming: true; force?: boolean }): boolean;
+	closeAllEditors(options: { excludeConfirming: true; force?: boolean; context?: EditorCloseContext }): boolean;
 	closeAllEditors(options?: ICloseAllEditorsOptions): Promise<boolean>;
 	closeAllEditors(options?: ICloseAllEditorsOptions): boolean | Promise<boolean> {
 		if (this.isEmpty) {
@@ -2128,7 +2137,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		const editorsToClose: EditorInput[] = [];
 		for (const editor of editors) {
 			if (!this.isActive(editor)) {
-				this.doCloseInactiveEditor(editor);
+				this.doCloseInactiveEditor(editor, { context: options?.context });
 			}
 
 			editorsToClose.push(editor);
@@ -2136,7 +2145,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 		// Close active editor last (unless we skip it, e.g. because it is sticky)
 		if (this.activeEditor && editorsToClose.includes(this.activeEditor)) {
-			this.doCloseActiveEditor();
+			this.doCloseActiveEditor(undefined, { context: options?.context });
 		}
 
 		// Forward to title control

@@ -102,7 +102,7 @@ export interface IChatPhoneInputPresenter {
 
 	/** `true` when an impl is registered AND it reports phone layout. */
 	readonly enabled: IObservable<boolean>;
-	readonly supportsUnifiedConfiguration?: boolean;
+	readonly supportsUnifiedConfiguration?: IObservable<boolean>;
 	createActionViewItem?(action: IAction, mode: IModePickerDelegate, model: IModelPickerDelegate): IActionViewItem | undefined;
 	registerSessionModelPicker(picker: IChatPhoneSessionModelPicker): IDisposable;
 	getSessionModelPicker(context: IChatPhoneInputSessionContext): IChatPhoneSessionModelPicker | undefined;
@@ -136,10 +136,10 @@ class ChatPhoneInputPresenterService extends Disposable implements IChatPhoneInp
 		return impl ? impl.enabled.read(reader) : false;
 	});
 
-	get supportsUnifiedConfiguration(): boolean {
-		const impl = this._impl.get();
-		return !!impl?.enabled.get() && impl.supportsUnifiedConfiguration === true;
-	}
+	readonly supportsUnifiedConfiguration = derived(this, reader => {
+		const impl = this._impl.read(reader);
+		return impl?.supportsUnifiedConfiguration === true && impl.enabled.read(reader);
+	});
 
 	createActionViewItem(action: IAction, mode: IModePickerDelegate, model: IModelPickerDelegate): IActionViewItem | undefined {
 		const impl = this._impl.get();
@@ -260,12 +260,14 @@ export class MobileChatInputCombinedPickerActionItem extends BaseActionViewItem 
 		}
 
 		const currentModel = this._modelDelegate.currentModel.get();
-		if (currentModel && this._modelDelegate.getPresentationOptions().showModelIcon) {
+		const presentation = this._modelDelegate.getPresentationOptions();
+		if (currentModel && presentation.showModelIcon) {
 			dom.append(trigger, renderIcon(getModelProviderIcon(currentModel)));
 		}
 		// An Auto offered as Copilot Fusion stands for Auto under its own name.
-		const labelText = (isPendingLegacyAutoModel(currentModel, this._languageModelsService) ? undefined : currentModel?.metadata.name)
-			?? this._modelDelegate.getModels().find(model => isAutoLanguageModel(model) && model.metadata.autoModelFusion)?.metadata.name
+		const models = this._modelDelegate.getModels();
+		const labelText = (isPendingLegacyAutoModel(currentModel, this._languageModelsService, presentation.hasLiveModelCatalog ? models : undefined) ? undefined : currentModel?.metadata.name)
+			?? models.find(model => isAutoLanguageModel(model) && model.metadata.autoModelFusion)?.metadata.name
 			?? localize('chatPhoneInput.fusionLabel', "Copilot Fusion");
 		const labelSpan = dom.append(trigger, dom.$('span.chat-input-picker-label'));
 		labelSpan.textContent = labelText;

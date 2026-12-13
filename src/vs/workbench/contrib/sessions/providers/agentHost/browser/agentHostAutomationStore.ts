@@ -13,7 +13,7 @@ import { derived, type IObservable, observableSignal, observableSignalFromEvent,
 import { basename, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../../../base/common/resources.js';
 import { hasKey } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { AgentSession } from '../../../../../../platform/agentHost/common/agent.js';
+import { AgentSession, COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
 import { generateUuid, isUUID } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -25,7 +25,7 @@ import { isCustomizationEnabled } from '../../../../../../platform/agentHost/com
 import { omitAutomationSessionTemplateConfigValues, pickAutomationDefinitionOwnedConfigValues, SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { type IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
-import { AutomationDisableConditionKind, AutomationMisfirePolicy, AutomationOperation, AutomationRunOriginKind, AutomationRunStatus, AutomationTriggerKind, MessageAttachmentKind, MessageKind, type Message, type AutomationDefinition, type AutomationEntry, type AutomationRunSummary, type AutomationState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AutomationDisableConditionKind, AutomationMisfirePolicy, AutomationOperation, AutomationRunOriginKind, AutomationRunStatus, AutomationTargetKind, AutomationTriggerKind, MessageAttachmentKind, MessageKind, type Message, type AutomationDefinition, type AutomationEntry, type AutomationRunSummary, type AutomationState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { AUTOMATION_CATALOG_URI, isAhpAutomationCatalogChannel, StateComponents, type ClientPluginCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
@@ -83,6 +83,8 @@ export interface IAgentHostAutomationBoundaryMapper {
 	readonly onDidChangeSessionResolution?: Event<void>;
 	providerForSessionScheme?(scheme: string): string;
 	providerForResourceScheme?(scheme: string): string | undefined;
+	/** Ensures this profile's `sandboxBySource` entry is synced on the host and returns its opaque source ID. */
+	resolveSandboxSource?(): Promise<string | undefined> | string | undefined;
 }
 
 /**
@@ -199,12 +201,14 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 	}
 
 	canRunAutomation(automationId: string): boolean {
-		return this._operationAvailable(automationId, AutomationOperation.Run);
+		return this._operationAvailable(automationId, AutomationOperation.Run)
+			&& !this._continuesUnavailableChat(this._findAutomationEntry(automationId)?.definition);
 	}
 
 	canUpdateAutomation(automationId: string): boolean {
 		const automation = this.getAutomation(automationId);
-		return this._operationAvailable(automationId, AutomationOperation.Update) && (!automation?.readOnlyReason || automation.purpose === 'scheduledChat');
+		return this._operationAvailable(automationId, AutomationOperation.Update) && (!automation?.readOnlyReason || automation.purpose === 'scheduledChat')
+			&& !this._continuesUnavailableChat(this._findAutomationEntry(automationId)?.definition);
 	}
 
 	canDeleteAutomation(automationId: string): boolean {
@@ -222,6 +226,10 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 		return this._connection.deleteAutomation !== undefined
 			&& supportsAgentHostAutomationHistory(this._connection.initializeResult.get())
 			&& this._findAutomationEntry(automationId) !== undefined;
+	}
+
+	supportsContinueSession(providerId: string): boolean {
+		return providerId === this._providerId && !!this._connection.initializeResult.get()?.automations?.targets?.previousSession;
 	}
 
 	runsFor(automationId: string): IObservable<readonly IAutomationRun[]> {
@@ -258,6 +266,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 			permissionLevel: options.permissionLevel,
 			enabled: options.enabled ?? true,
 			...(options.disableConditions !== undefined ? { disableConditions: options.disableConditions } : {}),
+			...(options.continueSession ? { continueSession: true } : {}),
 			createdAt: now.toISOString(),
 			updatedAt: now.toISOString(),
 		};
@@ -614,10 +623,13 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 				? { readOnlyReason: localize('agentHostAutomation.customSchedule', "This automation uses a schedule that cannot be edited in VS Code.") } : {}),
 			...(hostConversation && (!conversation || !this.supportsExistingChatAutomation.get())
 				? { readOnlyReason: localize('agentHostAutomation.conversationUnavailable', "The scheduled chat's original conversation is unavailable on this provider.") } : {}),
+			...(this._continuesUnavailableChat(state.definition)
+				? { readOnlyReason: localize('agentHostAutomation.continueChatUnavailable', "This automation continues its previous chat, which is unavailable on this connection.") } : {}),
 			target,
 			sessionTemplate: hostConversation ? undefined : projectAutomationSessionTemplate(state.definition, modelId),
 			enabled: state.definition.enabled,
 			...(disableConditions !== undefined ? { disableConditions } : {}),
+			...(state.definition.target?.kind === AutomationTargetKind.PreviousSession ? { continueSession: true } : {}),
 			createdAt: state.createdAt,
 			updatedAt: state.modifiedAt,
 			lastRunAt: newestRun?.lifecycle.createdAt,
@@ -654,6 +666,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 		return {
 			id: this._resourceId(run.resource),
 			automationId: this._resourceId(run.automation),
+			...(getAgentHostScheduledChat(run) ? { purpose: 'scheduledChat' as const } : {}),
 			status: lifecycle.status === AutomationRunStatus.Cancelled ? 'failed' : lifecycle.status,
 			trigger: run.origin.kind === AutomationRunOriginKind.Manual
 				? 'manual'
@@ -696,6 +709,16 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 			&& this._findAutomationEntry(id)?.operations.includes(operation) === true;
 	}
 
+	/** Whether the automation continues an existing chat, which this connection's host does not offer (for example, over a relay). */
+	private _continuesUnavailableChat(definition: AutomationDefinition | undefined): boolean {
+		const kind = definition?.target?.kind;
+		if (kind !== AutomationTargetKind.PreviousSession && kind !== AutomationTargetKind.Chat) {
+			return false;
+		}
+		const targets = this._connection.initializeResult.get()?.automations?.targets;
+		return kind === AutomationTargetKind.PreviousSession ? !targets?.previousSession : !targets?.chat;
+	}
+
 	private _requireOperation(id: string, operation: AutomationOperation): AutomationEntry {
 		const automation = this._findAutomationEntry(id);
 		if (this._store.isDisposed || this.catalogueState.get() !== 'ready' || !automation?.operations.includes(operation)) {
@@ -718,6 +741,16 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 		try {
 			if (scope) {
 				await this._captureCustomizations(definition, scope, undefined, customizationIds);
+			}
+			if (!descriptor.conversation && definition.session.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+				try {
+					const sandboxSource = await this._boundaryMapper?.resolveSandboxSource?.();
+					if (sandboxSource && definition.session.config?.[SessionConfigKey.SandboxSource] === undefined) {
+						definition.session.config = { ...definition.session.config, [SessionConfigKey.SandboxSource]: sandboxSource };
+					}
+				} catch (error) {
+					this._logService.warn(`[AgentHostAutomationStore] Failed to resolve sandbox source for Automation ${resource}`, error);
+				}
 			}
 			const state = await this._dispatchAndWait(
 				{ type: ActionType.AutomationCreateRequested, resource, definition },
@@ -763,6 +796,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 						...(enabledChanged ? { enabled: definition.enabled } : {}),
 						...(conditionsChanged ? { disableConditions: definition.disableConditions ?? [] } : {}),
 						triggers: definition.triggers,
+						...(definition.target ? { target: definition.target } : {}),
 						_meta: definition._meta,
 					},
 				},
@@ -933,6 +967,9 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 			}
 		}
 		meta = withAgentHostScheduledChat(meta, descriptor.purpose === 'scheduledChat' ? { ...(conversation ? { conversation } : {}) } : undefined);
+		// Turning Same Chat off must replace the host's target, as an omitted one keeps it; other targets stay.
+		const target = descriptor.continueSession ? { kind: AutomationTargetKind.PreviousSession } as const
+			: existing?.target?.kind === AutomationTargetKind.PreviousSession ? { kind: AutomationTargetKind.NewSession } as const : existing?.target;
 		return {
 			title: descriptor.name,
 			message: { ...message, origin: { kind: MessageKind.Automation } },
@@ -954,6 +991,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 			triggers: existing && scheduleUnchanged
 				? existing.triggers
 				: scheduleTrigger(descriptor.schedule),
+			...(target ? { target } : {}),
 			// An empty object clears the persisted preference over JSON; undefined would be omitted.
 			_meta: Object.keys(meta).length > 0 || existing?._meta !== undefined ? meta : undefined,
 		};
@@ -1041,6 +1079,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 			permissionLevel,
 			enabled,
 			disableConditions: patch.disableConditions !== undefined ? patch.disableConditions : current.disableConditions,
+			...(patch.continueSession !== undefined ? { continueSession: patch.continueSession } : {}),
 			updatedAt: now.toISOString(),
 		};
 	}

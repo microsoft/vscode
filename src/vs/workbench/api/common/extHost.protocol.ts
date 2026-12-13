@@ -32,7 +32,7 @@ import { EditSuggestionId } from '../../../editor/common/textModelEditSource.js'
 import { ISerializedModelContentChangedEvent } from '../../../editor/common/textModelEvents.js';
 import { IAccessibilityInformation } from '../../../platform/accessibility/common/accessibility.js';
 import { ILocalizedString } from '../../../platform/action/common/action.js';
-import { ArtifactActionDescriptor, ArtifactAutomationConfiguration, ArtifactAutomationOption, ArtifactAutomationRequest, ArtifactCodeResult, ArtifactContributionView, ArtifactDetails, ArtifactPartPresentation, ArtifactPreparation, ArtifactPrompt, ArtifactReconciliation, ArtifactRun } from '../../../platform/artifactIntegrations/common/artifactIntegration.js';
+import { ArtifactActionDescriptor, ArtifactAutomationConfiguration, ArtifactAutomationOption, ArtifactAutomationRequest, ArtifactCodeResult, ArtifactContributionView, ArtifactDetails, ArtifactMainPresentation, ArtifactPreparation, ArtifactPrompt, ArtifactReconciliation, ArtifactRun } from '../../../platform/artifactIntegrations/common/artifactIntegration.js';
 import { ConfigurationTarget, IConfigurationChange, IConfigurationData, IConfigurationOverrides } from '../../../platform/configuration/common/configuration.js';
 import { LinkPresentationKind } from '../../../platform/dataChannel/common/dataChannel.js';
 import { ConfigurationScope } from '../../../platform/configuration/common/configurationRegistry.js';
@@ -63,9 +63,11 @@ import { ProvidedPortAttributes, TunnelCreationOptions, TunnelOptions, TunnelPri
 import { ITunnelProxyInfo } from '../../../platform/tunnel/common/tunnelProxy.js';
 import { EditSessionIdentityMatch } from '../../../platform/workspace/common/editSessions.js';
 import { WorkspaceTrustRequestOptions } from '../../../platform/workspace/common/workspaceTrust.js';
+import { WorkbenchMode } from '../../../platform/workspace/common/workspace.js';
 import { SaveReason } from '../../common/editor.js';
 import { IRevealOptions, ITreeItem, IViewBadge } from '../../common/views.js';
 import { CallHierarchyItem } from '../../contrib/callHierarchy/common/callHierarchy.js';
+import { ICustomEditorOutlineSymbol } from '../../contrib/customEditor/common/customEditor.js';
 import { IChatAgentMetadata, IChatAgentRequest, IChatAgentResult, UserSelectedTools } from '../../contrib/chat/common/participants/chatAgents.js';
 import { ICodeMapperRequest, ICodeMapperResult } from '../../contrib/chat/common/editing/chatCodeMapperService.js';
 import { IChatContextItem } from '../../contrib/chat/common/contextContrib/chatContext.js';
@@ -128,7 +130,7 @@ export interface IWorkspaceFolderLocationsDto {
 	locations: IWorkspaceFolderLocationDto[];
 }
 
-export interface IWorkspaceData extends IStaticWorkspaceData {
+export interface IWorkspaceData extends Omit<IStaticWorkspaceData, 'mode'> {
 	folders: { uri: UriComponents; name: string; index: number }[];
 }
 
@@ -359,8 +361,15 @@ export interface ITextDocumentShowOptions {
 	selection?: IRange;
 }
 
+export interface IWorkspaceEditStepDto {
+	readonly edit: IWorkspaceEditDto;
+	readonly undoStopBefore?: boolean;
+	readonly undoStopAfter?: boolean;
+}
+
 export interface MainThreadBulkEditsShape extends IDisposable {
-	$tryApplyWorkspaceEdit(workspaceEditDto: SerializableObjectWithBuffers<IWorkspaceEditDto>, undoRedoGroupId?: number, isRefactoring?: boolean): Promise<boolean>;
+	$tryApplyWorkspaceEdit(workspaceEditDto: SerializableObjectWithBuffers<IWorkspaceEditDto>, undoRedoGroupId?: number, isRefactoring?: boolean, undoStopBefore?: boolean, undoStopAfter?: boolean): Promise<boolean>;
+	$tryApplyWorkspaceEditSequence(stepsDto: SerializableObjectWithBuffers<IWorkspaceEditStepDto[]>): Promise<boolean>;
 }
 
 export interface MainThreadTextEditorsShape extends IDisposable {
@@ -1085,6 +1094,7 @@ export interface IWebviewPanelOptions {
 export interface CustomEditorProviderCapabilities {
 	readonly supportsMove?: boolean;
 	readonly supportsNavigation?: boolean;
+	readonly supportsOutline?: boolean;
 	readonly supportsInlineDiff?: boolean;
 	readonly supportsSideBySideDiff?: boolean;
 }
@@ -1172,6 +1182,7 @@ export interface MainThreadWebviewPanelsShape extends IDisposable {
 
 export interface MainThreadCustomEditorsShape extends IDisposable {
 	$onDidChangeCustomTextEditorSelection(handle: WebviewHandle, selection: ISelection | undefined): void;
+	$onDidChangeCustomEditorOutline(handle: WebviewHandle, version: number, symbols: ICustomEditorOutlineSymbol[] | undefined, activeSymbol: number): void;
 	$registerTextEditorProvider(extension: WebviewExtensionDescription, viewType: string, options: IWebviewPanelOptions, capabilities: CustomEditorProviderCapabilities, serializeBuffersForPostMessage: boolean): void;
 	$registerCustomEditorProvider(extension: WebviewExtensionDescription, viewType: string, options: IWebviewPanelOptions, capabilities: CustomEditorProviderCapabilities, supportsMultipleEditorsPerDocument: boolean, serializeBuffersForPostMessage: boolean): void;
 	$unregisterEditorProvider(viewType: string): void;
@@ -1228,6 +1239,8 @@ export interface ExtHostCustomEditorsShape {
 	$captureCustomTextEditorViewState(handle: WebviewHandle, stateId: number): Promise<void>;
 	$restoreCustomTextEditorViewState(handle: WebviewHandle, stateId: number, token: CancellationToken): Promise<void>;
 	$releaseCustomTextEditorViewState(handle: WebviewHandle, stateId: number): void;
+	$resolveCustomEditorOutline(handle: WebviewHandle, viewType: string, resource: UriComponents, token: CancellationToken): Promise<boolean>;
+	$revealCustomEditorOutlineSymbol(handle: WebviewHandle, version: number, symbol: number, preserveFocus: boolean): Promise<void>;
 	$resolveCustomEditor(
 		resource: UriComponents,
 		newWebviewHandle: WebviewHandle,
@@ -1987,8 +2000,13 @@ export interface MainThreadUriOpenersShape extends IDisposable {
 	$unregisterUriOpener(id: string): Promise<void>;
 }
 
+export interface IExternalUriOpenerCanOpenResultDto {
+	readonly priority: languages.ExternalUriOpenerPriority;
+	readonly targetUri?: UriComponents;
+}
+
 export interface ExtHostUriOpenersShape {
-	$canOpenUri(id: string, uri: UriComponents, token: CancellationToken): Promise<languages.ExternalUriOpenerPriority>;
+	$canOpenUri(id: string, uri: UriComponents, token: CancellationToken): Promise<languages.ExternalUriOpenerPriority | IExternalUriOpenerCanOpenResultDto>;
 	$openUri(id: string, context: { resolvedUri: UriComponents; sourceUri: UriComponents; viewColumn?: ViewColumn }, token: CancellationToken): Promise<void>;
 }
 
@@ -2122,6 +2140,14 @@ export interface MainThreadExtensionServiceShape extends IDisposable {
 	$onExtensionRuntimeError(extensionId: ExtensionIdentifier, error: SerializedError): void;
 	$setPerformanceMarks(marks: performance.PerformanceMark[]): Promise<void>;
 	$asBrowserUri(uri: UriComponents): Promise<UriComponents>;
+	/**
+	 * Resolves once the extension host holds the lock of the extension.
+	 */
+	$acquireExtensionLock(callId: string, extensionId: string): Promise<void>;
+	/**
+	 * Gives up the lock when it is held, and stops waiting for it otherwise.
+	 */
+	$releaseExtensionLock(callId: string): Promise<void>;
 }
 
 export interface SCMProviderFeatures {
@@ -2233,7 +2259,7 @@ export interface SCMArtifactDto {
 }
 
 export interface MainThreadSCMShape extends IDisposable {
-	$registerSourceControl(handle: number, parentHandle: number | undefined, id: string, label: string, rootUri: UriComponents | undefined, iconPath: IconPathDto | undefined, isHidden: boolean | undefined, inputBoxDocumentUri: UriComponents): Promise<void>;
+	$registerSourceControl(handle: number, parentHandle: number | undefined, id: string, label: string, rootUri: UriComponents | undefined, iconPath: IconPathDto | undefined, inputBoxDocumentUri: UriComponents): Promise<void>;
 	$updateSourceControl(handle: number, features: SCMProviderFeatures): Promise<void>;
 	$unregisterSourceControl(handle: number): Promise<void>;
 
@@ -2260,7 +2286,7 @@ export interface MainThreadSCMShape extends IDisposable {
 export interface MainThreadQuickDiffShape extends IDisposable {
 	$registerQuickDiffProvider(handle: number, selector: IDocumentFilterDto[], id: string, label: string, rootUri: UriComponents | undefined): Promise<void>;
 	$unregisterQuickDiffProvider(handle: number): Promise<void>;
-	$createSourceControlDiffInformation(handle: number, uri: UriComponents): Promise<void>;
+	$createSourceControlDiffInformation(handle: number, uri: UriComponents, includeChatEdits?: boolean): Promise<void>;
 	$disposeSourceControlDiffInformation(handle: number): Promise<void>;
 }
 
@@ -2355,6 +2381,8 @@ export interface MainThreadDebugServiceShape extends IDisposable {
 export interface IOpenUriOptions {
 	readonly allowTunneling?: boolean;
 	readonly allowContributedOpeners?: boolean | string;
+	readonly openToSide?: boolean;
+	readonly openInModal?: boolean;
 }
 
 export interface MainThreadWindowShape extends IDisposable {
@@ -2413,7 +2441,7 @@ export interface ChatArtifactActionDto extends ArtifactActionDescriptor {
 
 export type ChatArtifactResourceMatchDto =
 	| { readonly kind: 'matched'; readonly resource: UriComponents; readonly key: string; readonly credentialScope: string }
-	| { readonly kind: 'authenticationRequired'; readonly reason: string; readonly main: ArtifactPartPresentation };
+	| { readonly kind: 'authenticationRequired'; readonly reason: string; readonly main: ArtifactMainPresentation };
 
 export interface ChatArtifactActionContextDto {
 	readonly runId: string;
@@ -2430,7 +2458,7 @@ export type ChatArtifactRunDto = Pick<ArtifactRun, 'id' | 'actionId' | 'source' 
 
 export interface ChatArtifactAutomationSnapshotDto {
 	readonly revision: number;
-	readonly configuration: Omit<ArtifactAutomationConfiguration, 'enabledAt' | 'grants'> & { readonly enabledAt: Readonly<Record<string, number>> };
+	readonly configuration: Omit<ArtifactAutomationConfiguration, 'enabledAt' | 'grants' | 'disabledBy'> & { readonly enabledAt: Readonly<Record<string, number>> };
 	readonly state: { readonly revision: number; readonly value?: string };
 	readonly runs: readonly ChatArtifactRunDto[];
 }
@@ -2549,12 +2577,14 @@ export interface IModelAddedData {
 	EOL: string;
 	languageId: string;
 	isDirty: boolean;
+	isReadonly?: boolean;
 	encoding: string;
 }
 export interface ExtHostDocumentsShape {
 	$acceptModelLanguageChanged(strURL: UriComponents, newLanguageId: string): void;
 	$acceptModelSaved(strURL: UriComponents): void;
 	$acceptDirtyStateChanged(strURL: UriComponents, isDirty: boolean): void;
+	$acceptReadonlyStateChanged(strURL: UriComponents, isReadonly: boolean): void;
 	$acceptEncodingChanged(strURL: UriComponents, encoding: string): void;
 	$acceptModelChanged(strURL: UriComponents, e: ISerializedModelContentChangedEvent, isDirty: boolean): void;
 }
@@ -2639,6 +2669,20 @@ export interface CheckboxUpdate {
 	newState: boolean;
 }
 
+/**
+ * The error that occurred while getting the children of the tree item at `index` in a `$getChildren` request.
+ */
+export interface ITreeChildrenErrorDto {
+	readonly index: number;
+	readonly message: string;
+}
+
+/**
+ * The children of one tree item of a `$getChildren` request as `[original index, ...children]`, or the error that
+ * occurred while getting them.
+ */
+export type TreeChildrenGroupDto = readonly (number | ITreeItem)[] | ITreeChildrenErrorDto;
+
 export interface ExtHostTreeViewsShape {
 	/**
 	 * To reduce what is sent on the wire:
@@ -2649,8 +2693,11 @@ export interface ExtHostTreeViewsShape {
 	 *
 	 * for [x,y] returns
 	 * [[1,z]], where the inner array is [original index, ...children]
+	 *
+	 * If getting the children of one of the tree items fails, its entry is an {@link ITreeChildrenErrorDto} so that the
+	 * failure does not affect the other tree items of the request.
 	 */
-	$getChildren(treeViewId: string, treeItemHandles?: string[]): Promise<(readonly (number | ITreeItem)[])[] | undefined>;
+	$getChildren(treeViewId: string, treeItemHandles?: string[]): Promise<TreeChildrenGroupDto[] | undefined>;
 	$handleDrop(destinationViewId: string, requestId: number, treeDataTransfer: DataTransferDTO, targetHandle: string | undefined, token: CancellationToken, operationUuid?: string, sourceViewId?: string, sourceTreeItemHandles?: string[]): Promise<void>;
 	$handleDrag(sourceViewId: string, sourceTreeItemHandles: string[], operationUuid: string, token: CancellationToken): Promise<DataTransferDTO | undefined>;
 	$releaseDragOperation(operationUuid: string): void;
@@ -2663,8 +2710,11 @@ export interface ExtHostTreeViewsShape {
 }
 
 export interface ExtHostWorkspaceShape {
-	$initializeWorkspace(workspace: IWorkspaceData | null, trusted: boolean): void;
-	$acceptWorkspaceData(workspace: IWorkspaceData | null): void;
+	/**
+	 * @param mode The window's mode, sent separately because a window without workspace data can still be in Agents mode.
+	 */
+	$initializeWorkspace(workspace: IWorkspaceData | null, mode: WorkbenchMode, trusted: boolean): void;
+	$acceptWorkspaceData(workspace: IWorkspaceData | null, mode: WorkbenchMode): void;
 	$acceptWorkspaceFolderLocations(data: IWorkspaceFolderLocationsDto[]): void;
 	$handleTextSearchResult(result: search.IRawFileMatch2, requestId: number): void;
 	$onDidGrantWorkspaceTrust(): void;
@@ -2769,6 +2819,12 @@ export interface ExtHostExtensionServiceShape {
 	$updateRemoteConnectionData(connectionData: IRemoteConnectionData): Promise<void>;
 
 	$deltaExtensions(extensionsDelta: IExtensionDescriptionDelta): Promise<void>;
+
+	/**
+	 * Lets the tasks that hold an extension lock finish. This is asked for before the extension
+	 * host is told to terminate, because from then on it can no longer reach the main thread.
+	 */
+	$drainExtensionLocks(): Promise<void>;
 
 	$test_latency(n: number): Promise<number>;
 	$test_up(b: VSBuffer): Promise<number>;
@@ -3908,7 +3964,6 @@ export interface ExtHostMcpShape {
 	$sendMessage(id: number, message: string): void;
 	$waitForInitialCollectionProviders(): Promise<void>;
 	$onDidChangeMcpServerDefinitions(servers: McpServerDefinition.Serialized[]): void;
-	$onDidChangeGatewayServers(gatewayId: string, servers: { label: string; address: UriComponents }[]): void;
 }
 
 export interface IMcpAuthenticationDetails {
@@ -3960,8 +4015,6 @@ export interface MainThreadMcpShape {
 	$getTokenFromServerMetadata(id: number, authDetails: IMcpAuthenticationDetails, options?: IMcpAuthenticationOptions): Promise<string | undefined>;
 	$getTokenForProviderId(id: number, providerId: string, scopes: string[], options?: IMcpAuthenticationOptions): Promise<string | undefined>;
 	$logMcpAuthSetup(data: IAuthMetadataSource): void;
-	$startMcpGateway(chatSessionResource?: UriComponents): Promise<{ servers: { label: string; address: UriComponents }[]; gatewayId: string } | undefined>;
-	$disposeMcpGateway(gatewayId: string): void;
 }
 
 export interface MainThreadDataChannelsShape extends IDisposable {
@@ -4116,6 +4169,7 @@ export type IChatSessionHistoryItemDto = {
 	id?: string;
 	type: 'request';
 	prompt: string;
+	isRequestHidden?: boolean;
 	participant: string;
 	command?: string;
 	variableData?: Dto<IChatRequestVariableData>;
@@ -4225,11 +4279,6 @@ export interface GitChangeDto {
 	readonly modifiedUri: UriComponents | undefined;
 }
 
-export interface GitDiffChangeDto extends GitChangeDto {
-	readonly insertions: number;
-	readonly deletions: number;
-}
-
 export interface GitCommitOptionsDto {
 	readonly noVerify?: boolean;
 	readonly signCommit?: boolean;
@@ -4277,8 +4326,6 @@ export interface ExtHostGitExtensionShape {
 	$openRepository(root: UriComponents): Promise<{ handle: number; rootUri: UriComponents; state: GitRepositoryStateDto } | undefined>;
 	$getRefs(handle: number, query: GitRefQueryDto, token?: CancellationToken): Promise<GitRefDto[]>;
 	$getRepositoryState(handle: number): Promise<GitRepositoryStateDto | undefined>;
-	$diffBetweenWithStats(handle: number, ref1: string, ref2: string, path?: string): Promise<GitDiffChangeDto[]>;
-	$diffBetweenWithStats2(handle: number, ref: string, path?: string): Promise<GitDiffChangeDto[]>;
 	$commitFiles(handle: number, files: UriComponents[], message: string, options?: GitCommitOptionsDto): Promise<void>;
 }
 

@@ -20,6 +20,10 @@ import { IChat, ISession } from '../../../../../../services/sessions/common/sess
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { IChatPhoneInputPresenter } from '../../../../../chat/browser/widget/input/chatPhoneInputPresenter.js';
 import { Menus } from '../../../../browser/menus.js';
+import { bindNewSessionFolderPickerOffersNewWorktree, SessionIdContext } from '../../../../common/contextkeys.js';
+import { ChatContextKeys } from '../../../../../chat/common/actions/chatContextKeys.js';
+import { ContextKeyService } from '../../../../../../../platform/contextkey/browser/contextKeyService.js';
+import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ISessionsProvidersService } from '../../../../browser/sessionsProvidersService.js';
 import { ISessionsService } from '../../../../browser/sessionsService.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../common/agentHostSessionsProvider.js';
@@ -50,7 +54,7 @@ suite('AgentHostSessionConfigPickerContribution', () => {
 		return upcastPartial<ISessionHost>({ session: shown.map(value => value?.session), chat: shown.map(value => value?.chat) });
 	}
 
-	function setup(options: { panes?: readonly { session: ISession; chat: IChat }[] } = {}) {
+	function setup(options: { panes?: readonly { session: ISession; chat: IChat }[]; config?: ResolveSessionConfigResult } = {}) {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		const configResources: string[] = [];
 		const provider = upcastPartial<IAgentHostSessionsProvider>({
@@ -58,7 +62,7 @@ suite('AgentHostSessionConfigPickerContribution', () => {
 			onDidChangeSessionConfig: new Emitter<string>().event,
 			getSessionConfig: (_sessionId, chat) => {
 				configResources.push(chat.toString());
-				return config;
+				return options.config ?? config;
 			},
 			getCreateSessionConfig: () => ({}),
 		});
@@ -95,6 +99,63 @@ suite('AgentHostSessionConfigPickerContribution', () => {
 		assert.deepStrictEqual({ pickers: pickersOf('chat-window-draft'), configResources: [...new Set(configResources)] }, {
 			pickers: ['Branch', 'Isolation'],
 			configResources: [draft.chat.resource.toString()],
+		});
+	});
+
+	test('shows recognized repository controls and ignores unrecognized host options', () => {
+		const { hosts } = setup({
+			config: {
+				schema: {
+					type: 'object',
+					properties: {
+						target: { type: 'string', title: 'Target', enum: ['workspace', 'worktree'] },
+						checkoutBranch: { type: 'string', title: 'Check Out Branch', enumDynamic: true },
+						customToggle: { type: 'boolean', title: 'Custom Toggle', default: false },
+						customChoice: { type: 'string', title: 'Custom Choice', enum: ['a', 'b'] },
+					},
+				},
+				values: {},
+			},
+		});
+		hosts.set([hostShowing(constObservable(sessionOf('copilot-cli-draft')))], undefined);
+
+		assert.deepStrictEqual(pickersOf('copilot-cli-draft'), ['Check Out Branch', 'Target']);
+	});
+
+	test('leaves out the isolation picker where the composer offers New Worktree itself, as with the folders of an editor window', () => {
+		const { hosts } = setup();
+		hosts.set([hostShowing(constObservable(sessionOf('restricted')))], undefined);
+		const contextKeyService = store.add(new ContextKeyService(new TestConfigurationService()));
+		contextKeyService.createKey(ChatContextKeys.enabled.key, true);
+		contextKeyService.createKey(SessionIdContext.key, 'restricted');
+		const shown = () => MenuRegistry.getMenuItems(Menus.NewSessionRepositoryConfig)
+			.filter(isIMenuItem)
+			.filter(item => item.when?.serialize().includes(`'restricted'`) && contextKeyService.contextMatchesRules(item.when))
+			.map(item => item.command.title as string)
+			.sort();
+		const shownFor = (allowedFolders: IObservable<readonly URI[]> | undefined) => {
+			const binding = bindNewSessionFolderPickerOffersNewWorktree(contextKeyService, allowedFolders);
+			try {
+				return shown();
+			} finally {
+				binding.dispose();
+			}
+		};
+		const agentsWindow = shownFor(undefined);
+		const editorWindow = shownFor(constObservable([URI.file('/repo')]));
+		// A window opens its first folder while its composer shows
+		const windowFolders = observableValue<readonly URI[]>('windowFolders', []);
+		const binding = bindNewSessionFolderPickerOffersNewWorktree(contextKeyService, windowFolders);
+		const editorWindowWithoutFolders = shown();
+		windowFolders.set([URI.file('/repo')], undefined);
+		const editorWindowGainingFolders = shown();
+		binding.dispose();
+
+		assert.deepStrictEqual({ agentsWindow, editorWindow, editorWindowWithoutFolders, editorWindowGainingFolders }, {
+			agentsWindow: ['Branch', 'Isolation'],
+			editorWindow: ['Branch'],
+			editorWindowWithoutFolders: ['Branch', 'Isolation'],
+			editorWindowGainingFolders: ['Branch'],
 		});
 	});
 

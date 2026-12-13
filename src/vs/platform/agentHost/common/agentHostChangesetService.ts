@@ -88,6 +88,12 @@ export interface IRefreshBranchChangesetOptions {
 	 * when something the Branch changeset shows changed without them, such as a file's review state.
 	 */
 	readonly force?: boolean;
+	/**
+	 * The base branch changed, so the files the Branch changeset shows are no result for its inputs. Implies
+	 * {@link force}. The changeset reports `Computing`, keeping its files for clients to show, until a computation that
+	 * started after the call publishes its result.
+	 */
+	readonly baseBranchChanged?: boolean;
 }
 
 /**
@@ -223,15 +229,11 @@ export interface IAgentHostChangesetService {
 	/**
 	 * Computes and publishes the compare-turns changeset between
 	 * `originalTurnId` (the "from" endpoint) and `modifiedTurnId` (the
-	 * "to" endpoint) on `session`. Diff direction is
-	 * `originalTurnId.current → modifiedTurnId.current` — endpoint-to-
-	 * endpoint, so it captures what differs between the two turn states.
-	 *
-	 * Implemented via git: both refs come from the per-turn checkpoint
-	 * captured at the end of each turn. When either checkpoint is missing
-	 * (non-git session, baseline never captured, capture failure), the
-	 * changeset transitions to `status: Error` instead of rejecting; no
-	 * SDK edit-tracker fallback exists.
+	 * "to" endpoint) on `session`: the tracked file edits of the turns after
+	 * `originalTurnId` up to and including `modifiedTurnId`, from each file's
+	 * first snapshot in them to its last. Edits made outside file edit tools
+	 * are not included. The changeset transitions to `status: Error` instead
+	 * of rejecting when `session` has no such range of turns.
 	 *
 	 * Compare-turns changesets are not persisted and are computed once
 	 * on subscribe (no live recompute).

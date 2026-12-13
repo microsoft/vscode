@@ -363,6 +363,41 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		assert.deepStrictEqual({ pressed, released: pick.keyMods.alt }, { pressed: true, released: false });
 	});
 
+	test('a quick pick with hidden input names the focused list from its title unless explicitly labelled', () => {
+		const picker = store.add(controller.createQuickPick());
+		picker.title = 'When to Send';
+		picker.placeholder = 'Filter times';
+		picker.hideInput = true;
+		picker.items = [{ label: 'In 5 Minutes' }];
+		picker.show();
+
+		const list = mainWindow.document.activeElement;
+		const titleLabel = list?.getAttribute('aria-label');
+		picker.ariaLabel = 'Delivery options';
+		assert.deepStrictEqual([list?.getAttribute('role'), titleLabel, list?.getAttribute('aria-label')], ['listbox', 'When to Send', 'Delivery options']);
+	});
+
+	test('opening a picker after quick navigation focuses the caret without selecting the prefix', () => {
+		const navigation = store.add(controller.createQuickPick());
+		navigation.hideInput = true;
+		navigation.show();
+		navigation.hide();
+
+		const input = fixture.querySelector<HTMLInputElement>('.quick-input-box input')!;
+		const selectAll = sinon.spy(input, 'select');
+		const picker = store.add(controller.createQuickPick());
+		picker.value = '>';
+		picker.valueSelection = [1, 1];
+		picker.show();
+
+		// A temporary select-all replaces X11 PRIMARY even if the final selection is collapsed.
+		assert.deepStrictEqual({
+			selectedAll: selectAll.called,
+			focused: mainWindow.document.activeElement === input,
+			selection: picker.valueSelection,
+		}, { selectedAll: false, focused: true, selection: [1, 1] });
+	});
+
 	test('removes its widget from the container when disposed', () => {
 		const pick = store.add(controller.createQuickPick());
 		pick.show();
@@ -414,6 +449,22 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 			focused: tree.getFocus()[0] === replacement,
 			selected: tree.getSelection()[0] === replacement,
 		}, { checked: ['second'], focused: true, selected: true });
+	});
+
+	test('quick tree active items follow the tree focus when the focused item is removed', () => {
+		controller.layout({ height: 500, width: 600 }, 0);
+		const picker = store.add(controller.createQuickTree());
+		picker.sortByLabel = false;
+		picker.setItemTree([
+			{ id: 'server', label: 'Server', children: [{ id: 'update', label: 'Update' }] },
+		]);
+		picker.show();
+		picker.focus(QuickPickFocus.Last);
+		const before = picker.activeItems.map(item => item.id);
+		picker.setItemTree([
+			{ id: 'server', label: 'Server', children: [{ id: 'first', label: 'First' }, { id: 'second', label: 'Second' }] },
+		]);
+		assert.deepStrictEqual({ before, after: picker.activeItems.map(item => item.id) }, { before: ['update'], after: [] });
 	});
 
 	test('quick widgets retain their content when shown again without disturbing focus on updates', () => {
@@ -941,61 +992,7 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		});
 	});
 
-	test('anchored quick widgets are placed by their rendered height and scroll when neither side fits', async () => {
-		// Make the fixture the widget's containing block, so top/bottom offsets match its bounds.
-		fixture.style.position = 'fixed';
-		fixture.style.top = '0';
-		fixture.style.left = '0';
-		fixture.style.width = '600px';
-		fixture.style.height = '600px';
-		controller.layout({ width: 600, height: 600 }, 0);
-
-		const anchor = document.createElement('div');
-		anchor.style.position = 'absolute';
-		anchor.style.left = '80px';
-		anchor.style.top = '220px';
-		anchor.style.width = '300px';
-		anchor.style.height = '26px';
-		fixture.appendChild(anchor);
-
-		const content = document.createElement('div');
-		content.style.height = '260px';
-		const picker = store.add(controller.createQuickWidget());
-		picker.widget = content;
-		picker.anchor = anchor;
-		picker.anchorPosition = 'above';
-		picker.show();
-
-		const container = fixture.querySelector<HTMLElement>('.quick-input-widget')!;
-		const html = fixture.querySelector<HTMLElement>('.quick-input-html-widget')!;
-		// Content resizes are laid out on a later animation frame.
-		const nextFrames = async () => {
-			for (let i = 0; i < 4; i++) {
-				await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
-			}
-		};
-		const state = () => {
-			const bounds = fixture.getBoundingClientRect();
-			const rect = container.getBoundingClientRect();
-			return {
-				below: rect.top >= anchor.getBoundingClientRect().bottom,
-				inside: rect.top >= bounds.top && rect.bottom <= bounds.bottom,
-				scrolls: html.scrollHeight > html.clientHeight,
-			};
-		};
-		await nextFrames();
-		const fitsBelow = state();
-		content.style.height = '900px';
-		await nextFrames();
-		const fitsNowhere = state();
-
-		assert.deepStrictEqual({ fitsBelow, fitsNowhere: { inside: fitsNowhere.inside, scrolls: fitsNowhere.scrolls } }, {
-			fitsBelow: { below: true, inside: true, scrolls: false },
-			fitsNowhere: { inside: true, scrolls: true },
-		});
-	});
-
-	test('a custom picker keeps its position when a rerender removes its anchor, including between pickers', () => {
+	test('an anchored picker keeps its position when a rerender removes its anchor, including between pickers', () => {
 		fixture.style.cssText = 'position: fixed; top: 0; left: 0; width: 600px; height: 600px';
 		controller.layout({ width: 600, height: 600 }, 0);
 		const anchor = document.createElement('button');
@@ -1007,11 +1004,8 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		anchor.remove();
 		preset.hide();
 
-		const picker = store.add(controller.createQuickWidget());
+		const picker = store.add(controller.createQuickPick());
 		picker.anchor = anchor;
-		const content = document.createElement('div');
-		content.style.height = '100px';
-		picker.widget = content;
 		picker.show();
 		const container = fixture.querySelector<HTMLElement>('.quick-input-widget')!;
 		const detachedRect = container.getBoundingClientRect();
@@ -1346,7 +1340,8 @@ suite('QuickInput item hover layout', () => {
 				return {
 					getLabel() { return ''; },
 					getAriaLabel() { return ''; },
-					getElectronAccelerator() { return null; },
+					getElectronGlobalShortcutAccelerator() { return null; },
+					getElectronMenuAccelerator() { return null; },
 					getUserSettingsLabel() { return null; },
 					isWYSIWYG() { return false; },
 					hasMultipleChords() { return false; },

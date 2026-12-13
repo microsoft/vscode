@@ -10,7 +10,7 @@ import './media/editorHeader.css';
 import '../../../../workbench/services/themes/browser/modernTabColorCustomizations.js';
 import './diffEditor.sessions.contribution.js';
 import { NewBrowserTabAction, NewChangesTabAction, NewFileTabAction, NewSearchTabAction, OpenBrowserAction, registerSessionActivityBarTabEntries } from './addTabActions.js';
-import { localize, localize2 } from '../../../../nls.js';
+import { localize2 } from '../../../../nls.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -28,10 +28,8 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { Menus } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { IAgentWorkbenchLayoutService } from '../../../browser/workbench.js';
 import { AgentWorkbenchLayout } from '../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
-import { DesktopLayoutContext, IsPhoneLayoutContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { EmptyFileEditorInput } from '../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
-import { SessionChangesEditorInput } from '../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditorInput.js';
-import { CustomViewVisibleContext, EditorMaximizedContext, HasDockedDetailsContext } from '../../../common/agentsWindowContextKeys.js';
+import { DesktopLayoutContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { CustomViewVisibleContext, EditorMaximizedContext } from '../../../common/agentsWindowContextKeys.js';
 import { IViewsService } from '../../../../workbench/services/views/common/viewsService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IEditorGroupsService } from '../../../../workbench/services/editor/common/editorGroupsService.js';
@@ -41,6 +39,7 @@ import { EditorResourceAccessor, SideBySideEditor } from '../../../../workbench/
 import { resolveCommandsContext } from '../../../../workbench/browser/parts/editor/editorCommandsContext.js';
 import { CHANGES_VIEW_ID } from '../../../../workbench/contrib/sessions/common/changes.js';
 import { ChangesViewPane } from '../../../../workbench/contrib/sessionChanges/browser/changesView.js';
+import { isChangesFileResource } from '../../../../workbench/contrib/sessionChanges/browser/changesViewRenderer.js';
 import { CONNECTED_EDITOR_TABS_CLASS } from '../../../../workbench/browser/parts/editor/editor.js';
 import { IWorkbenchLayoutService, LayoutSettings, ModernUIEditorTabStyle, Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { IAuxiliaryWindowService } from '../../../../workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.js';
@@ -54,22 +53,6 @@ import { SessionsCategories } from '../../../../workbench/contrib/sessions/commo
 import { IChangesViewService } from '../../../../workbench/contrib/sessions/common/changesViewService.js';
 
 const terminalPanelHiddenForMaximizedEditor = new WeakSet<IAgentWorkbenchLayoutService>();
-
-MenuRegistry.appendMenuItem(Menus.SessionsEditorTitle, {
-	title: localize('detailsPosition', "Details Position"),
-	submenu: Menus.DetailsPosition,
-	group: '3_workbench_layout_move',
-	order: 7,
-	when: ContextKeyExpr.and(
-		DesktopLayoutContext,
-		IsPhoneLayoutContext.negate(),
-		ContextKeyExpr.or(
-			ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), HasDockedDetailsContext),
-			ActiveEditorContext.isEqualTo(EmptyFileEditorInput.EDITOR_ID),
-			ActiveEditorContext.isEqualTo(SessionChangesEditorInput.EDITOR_ID),
-		),
-	),
-});
 
 export class SessionsTabStyleContribution extends Disposable implements IWorkbenchContribution {
 
@@ -370,10 +353,16 @@ export class OpenModalEditorInEditorAction extends Action2 {
 		if (navigation) {
 			const view = viewsService.getViewWithId<ChangesViewPane>(CHANGES_VIEW_ID);
 			const changes = changesViewService.activeSessionChangesObs.get();
+			const primaryResource = EditorResourceAccessor.getCanonicalUri(activeGroup.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
+			const secondaryResource = EditorResourceAccessor.getCanonicalUri(activeGroup.activeEditor, { supportSideBySide: SideBySideEditor.SECONDARY });
+			const currentChange = changes?.find(change =>
+				(primaryResource && isChangesFileResource(change, primaryResource))
+				|| (secondaryResource && isChangesFileResource(change, secondaryResource))
+			) ?? (changes && navigation.current < changes.length ? changes[navigation.current] : undefined);
 
-			if (changes && navigation.current < changes.length) {
+			if (currentChange) {
 				// Reopen multi-file diff editor for the current file
-				await view?.openChanges(changes[navigation.current].modifiedUri ?? changes[navigation.current].originalUri);
+				await view?.openChanges(currentChange.modifiedUri ?? currentChange.originalUri);
 
 				// Close the editor in the modal editor (assume that the
 				// multi-file diff editor is the first editor in the modal

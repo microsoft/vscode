@@ -21,9 +21,10 @@ import { localize } from '../../../../../../nls.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
-import { IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IGitHubEnvironmentDevTunnelService, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { defaultButtonStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
 import { AgentHostFilterConnectionStatus, IAgentHostFilterEntry, IAgentHostFilterService } from '../../../common/agentHostFilter.js';
+import { getSessionsTelemetryProviderId } from '../../../common/sessionsTelemetry.js';
 import { ShowConnectionDiagnosticsCommandId } from './connectionDiagnostics.js';
 
 /**
@@ -66,6 +67,7 @@ export class HostFilterActionViewItem extends BaseActionViewItem {
 		@IHoverService private readonly _hoverService: IHoverService,
 		@ICommandService private readonly _commandService: ICommandService,
 		@IRemoteGitHubEnvironmentSharingService private readonly _remoteSharing: IRemoteGitHubEnvironmentSharingService,
+		@IGitHubEnvironmentDevTunnelService private readonly _devTunnelSharing: IGitHubEnvironmentDevTunnelService,
 	) {
 		super(undefined, action);
 
@@ -466,7 +468,7 @@ export class HostFilterActionViewItem extends BaseActionViewItem {
 
 	private async _disconnect(host: IAgentHostFilterEntry): Promise<void> {
 		// A grouped entry has no single address, and only directly connected remotes can be shared.
-		if (!host.address || await this._remoteSharing.confirmDisconnect(host.address, host.label)) {
+		if (!host.address || await this._remoteSharing.confirmDisconnect(host.address, host.label) && await this._devTunnelSharing.confirmDisconnect(host.address, host.label)) {
 			await this._filterService.disconnect(host.id);
 		}
 	}
@@ -496,7 +498,7 @@ export class HostFilterActionViewItem extends BaseActionViewItem {
 					? localize('agentHostFilter.hostConnecting', "{0} (connecting…)", host.label)
 					: localize('agentHostFilter.hostDisconnected', "{0} (disconnected)", host.label);
 			actions.push(toAction({
-				id: `agentHostFilter.host.${host.id}`,
+				id: `agentHostFilter.host.${host.grouped ? host.id : getSessionsTelemetryProviderId(host.id)}`,
 				label,
 				tooltip: host.description ?? '',
 				class: selectedId === host.id ? 'codicon codicon-check' : undefined,

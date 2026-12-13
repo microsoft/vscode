@@ -23,7 +23,7 @@ test('desktop Markdown editor lets the host resolve the paste-as-text shortcut',
 					};
 					const controller = new ImagePasteController(model, {
 						mountOverlay: () => ({ dispose() {} }),
-					}, {}, () => 0, desktop, { readText: async () => 'clipboard text' });
+					}, {}, { current: 0, isCurrent: version => version === 0 }, desktop, { readText: async () => 'clipboard text' });
 					const element = document.createElement('div');
 					element.tabIndex = 0;
 					document.body.append(element);

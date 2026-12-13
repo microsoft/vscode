@@ -12,7 +12,7 @@ import { IEditorConfiguration } from '../config/editorConfiguration.js';
 import { LinesLayout } from './linesLayout.js';
 import { IEditorWhitespace, IPartialViewLinesViewportData, ILineHeightChangeAccessor, IViewLayout, IViewWhitespaceViewportData, IWhitespaceChangeAccessor, Viewport } from '../viewModel.js';
 import { ContentSizeChangedEvent } from '../viewModelEventDispatcher.js';
-import { CustomLineHeightData } from './lineHeights.js';
+import { CustomLineHeightData, ICustomLineHeight } from './lineHeights.js';
 
 const SMOOTH_SCROLLING_TIME = 125;
 
@@ -395,6 +395,9 @@ export class ViewLayout extends Disposable implements IViewLayout {
 	}
 	public getLineHeightForLineNumber(lineNumber: number): number {
 		return this._linesLayout.getLineHeightForLineNumber(lineNumber);
+	}
+	public getCustomLineHeights(): readonly ICustomLineHeight[] {
+		return this._linesLayout.getCustomLineHeights();
 	}
 	public isAfterLines(verticalOffset: number): boolean {
 		return this._linesLayout.isAfterLines(verticalOffset);

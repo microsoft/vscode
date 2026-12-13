@@ -48,7 +48,7 @@
  *   create and rebind.
  */
 
-import { raceCancellation, raceTimeout, SequencerByKey } from '../../../../../../base/common/async.js';
+import { Delayer, raceCancellation, raceTimeout, SequencerByKey } from '../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
@@ -60,7 +60,7 @@ import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { newAgentHostSessionUri } from '../../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
-import { IAgentHostService, isLocalAgentHostProviderDisabledByPolicy } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostPrewarmSessionsSettingId, IAgentHostService, isLocalAgentHostProviderDisabledByPolicy } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService, IAgentHostSessionResolution } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { KNOWN_MODE_VALUES, SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { migrateLegacyAutopilotConfig } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
@@ -69,18 +69,26 @@ import type { ResolveSessionConfigResult } from '../../../../../../platform/agen
 import { AhpErrorCodes } from '../../../../../../platform/agentHost/common/state/protocol/errors.js';
 import { ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { areSessionWorkingDirectoriesEqual } from '../../../../../../platform/agentHost/common/state/sessionWorkingDirectories.js';
-import { StateComponents, withSessionMultiRootMetadata, type ModelSelection } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { MessageKind, StateComponents, withSessionMultiRootMetadata, type Message, type ModelSelection } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
-import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { createDecorator, IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
+import { localize } from '../../../../../../nls.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { ILifecycleService, WillShutdownJoinerOrder } from '../../../../../services/lifecycle/common/lifecycle.js';
+import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
+import { AgentHostSandboxConfigKey } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { getAgentHostApprovalDefault, getChatDefaultConfiguration, resolveInitialAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
+import { AgentHostSandboxSource } from '../../../../../services/agentHost/common/agentHostSandboxSource.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
+import { ChatMode } from '../../../common/chatModes.js';
+import { ChatModeKind } from '../../../common/constants.js';
+import type { IChatModel, IChatModelInputState, IInputModel } from '../../../common/model/chatModel.js';
 import { IAgentHostNewSessionFolderService, computeDesiredWorkingDirectories, computeWorkingDirectories, hasImmutablePrimaryWorkingDirectory, supportsMultipleWorkingDirectories } from './agentHostNewSessionFolderService.js';
 import { IAgentCustomizationScope, IAgentHostActiveClientService } from './agentHostActiveClientService.js';
 import { type IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
@@ -240,6 +248,145 @@ class ActiveClientBinding extends Disposable {
 	}
 }
 
+/** A composer as a draft message; an empty one still states the selection a first send would carry. */
+function toComposerDraft(text: string, model: ModelSelection | undefined, agentUri: string | undefined): Message {
+	return {
+		text,
+		origin: { kind: MessageKind.User },
+		...(model ? { model } : {}),
+		...(agentUri ? { agent: { uri: agentUri } } : {}),
+	};
+}
+
+/**
+ * Syncs an untitled draft's composer, debounced, to its backend default chat
+ * as `chat/draftChanged`. The host keeps the draft's pre-warmed runtime
+ * matching the composer's model and agent, and alive while the user composes.
+ * An agent the host selects for the draft is applied back to the composer.
+ * The first send does not clear a draft, so {@link handOff} clears it before
+ * the sent chat's own draft sync would restore the sent text.
+ */
+class ProvisionalDraftSync extends Disposable {
+
+	private static readonly DebounceMs = 500;
+
+	private readonly _delayer = this._register(new Delayer<void>(ProvisionalDraftSync.DebounceMs));
+	private _defaultChat: string | undefined;
+	private _latest: IChatModelInputState | undefined;
+	private _inputModel: IInputModel | undefined;
+	/** The default chat's latest draft, and the one last applied to the composer. */
+	private _hostDraft: Message | undefined;
+	private _reconciledDraft: Message | undefined;
+	/** Starts as the draft's launch selection, so a composer nobody touched dispatches nothing. */
+	private _published: Message;
+	private _dispatched = false;
+
+	constructor(
+		backendSession: URI,
+		sessionResource: URI,
+		launched: Message,
+		private readonly _toDraft: (state: IChatModelInputState | undefined) => Message | undefined,
+		private readonly _agentHostService: IAgentHostService,
+		chatService: IChatService,
+		private readonly _publishes = true,
+	) {
+		super();
+		this._published = launched;
+		const session = this._register(_agentHostService.getSubscription(StateComponents.Session, backendSession, 'AgentHostUntitledProvisionalSessionService')).object;
+		const readDefaultChat = () => {
+			const value = session.value;
+			const defaultChat = value && !(value instanceof Error) ? value.defaultChat?.toString() : undefined;
+			if (defaultChat && !this._defaultChat) {
+				this._defaultChat = defaultChat;
+				this._followDraftAgent(defaultChat);
+				this._publish();
+			}
+		};
+		this._register(session.onDidChange(readDefaultChat));
+		readDefaultChat();
+
+		const attach = (model: IChatModel) => {
+			const inputModel = model.inputModel;
+			if (!inputModel) {
+				return;
+			}
+			this._inputModel = inputModel;
+			this._reconcileDraftAgent();
+			this._register(autorun(reader => {
+				this._latest = inputModel.state.read(reader);
+				this._delayer.trigger(() => this._publish()).catch(() => { /* delayer disposed */ });
+			}));
+		};
+		const existing = chatService.getSession(sessionResource);
+		if (existing) {
+			attach(existing);
+		} else {
+			const waiting = this._register(new MutableDisposable());
+			waiting.value = chatService.onDidCreateModel(model => {
+				if (isEqual(model.sessionResource, sessionResource)) {
+					waiting.clear();
+					attach(model);
+				}
+			});
+		}
+	}
+
+	/** Stops syncing and clears the draft it synced; the first send carries its own selection. */
+	handOff(): void {
+		this._delayer.cancel();
+		if (this._defaultChat && this._dispatched) {
+			this._agentHostService.dispatch(this._defaultChat, { type: ActionType.ChatDraftChanged });
+		}
+		this._dispatched = false;
+		this.dispose();
+	}
+
+	/**
+	 * Applies an agent selected elsewhere, such as by the host, to the composer: the first send
+	 * carries the composer's selection, not the draft's. When publishing, an agent changed in
+	 * this composer but not published yet wins. A draft that is already there when following
+	 * starts, or that arrives before the composer, is applied once the composer is attached.
+	 */
+	private _followDraftAgent(defaultChat: string): void {
+		const chat = this._register(this._agentHostService.getSubscription(StateComponents.Chat, URI.parse(defaultChat), 'AgentHostUntitledProvisionalSessionService.draftAgent')).object;
+		this._hostDraft = chat.value instanceof Error ? undefined : chat.value?.draft;
+		this._register(chat.onDidChange(state => {
+			this._hostDraft = state.draft;
+			this._reconcileDraftAgent();
+		}));
+		this._reconcileDraftAgent();
+	}
+
+	private _reconcileDraftAgent(): void {
+		const draft = this._hostDraft;
+		const inputModel = this._inputModel;
+		if (!draft || draft === this._reconciledDraft || !inputModel) {
+			return;
+		}
+		this._reconciledDraft = draft;
+		const agentUri = draft.agent?.uri;
+		const localAgentUri = this._toDraft(inputModel.state.get())?.agent?.uri;
+		const { agent: publishedAgent, ...published } = this._published;
+		if (agentUri === localAgentUri || (this._publishes && localAgentUri !== publishedAgent?.uri)) {
+			return;
+		}
+		if (this._publishes) {
+			this._published = agentUri ? { ...published, agent: { uri: agentUri } } : published;
+		}
+		inputModel.setState({ mode: { id: agentUri ? this._agentHostService.resourceUris.fromAgentHost(URI.parse(agentUri)).toString() : ChatMode.Agent.id, kind: ChatModeKind.Agent } });
+	}
+
+	private _publish(): void {
+		const draft = this._toDraft(this._latest);
+		if (this._store.isDisposed || !this._publishes || !this._defaultChat || !draft || equals(draft, this._published)) {
+			return;
+		}
+		this._published = draft;
+		this._dispatched = true;
+		this._agentHostService.dispatch(this._defaultChat, { type: ActionType.ChatDraftChanged, draft });
+	}
+}
+
 interface IEntry {
 	readonly provider: string;
 	readonly lifetime: DisposableStore;
@@ -276,6 +423,8 @@ interface IEntry {
 	 * entry is rebound or disposed.
 	 */
 	resolvedConfig?: ResolveSessionConfigResult;
+	/** Syncs the composer to the published generation while drafts are pre-warmed; see {@link ProvisionalDraftSync}. */
+	readonly draftSync: MutableDisposable<ProvisionalDraftSync>;
 	disposed: boolean;
 }
 
@@ -315,6 +464,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 	private readonly _retired = new ResourceSet();
 	private readonly _sequencer = new SequencerByKey<string>();
 	private readonly _onDidChange = this._register(new Emitter<URI>());
+	private readonly _sandboxSource: AgentHostSandboxSource;
 	readonly onDidChange = this._onDidChange.event;
 
 	constructor(
@@ -330,8 +480,20 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		@IAgentHostImportConversationStore private readonly _importConversationStore: IAgentHostImportConversationStore,
 		@IAgentHostActiveClientService private readonly _activeClientService: IAgentHostActiveClientService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
+		@ILifecycleService lifecycleService: ILifecycleService,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
+		this._sandboxSource = instantiationService.createInstance(AgentHostSandboxSource);
+
+		// Local host only: quitting waits for it, so start tearing down drafts early (not awaited) to overlap the rest of shutdown.
+		if (!_environmentService.remoteAuthority) {
+			this._register(lifecycleService.onWillShutdown(e => e.join(async () => this._disposeOwnedBackendsOnShutdown(), {
+				id: 'join.agentHostProvisionalSessions',
+				label: localize('join.agentHostProvisionalSessions', "Discarding unsent agent session drafts"),
+				order: WillShutdownJoinerOrder.Last,
+			})));
+		}
 
 		// Drop provisional sessions when the chat infra disposes their
 		// chat-input session resource (e.g. the user closes the widget
@@ -679,6 +841,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			workingDirectory,
 			usesWorkspaceRootSet: (this._computeWorkingDirectories(workingDirectory, provider)?.length ?? 0) > 1,
 			resolvedConfig,
+			draftSync: lifetime.add(new MutableDisposable()),
 			disposed: false,
 		};
 		this._updateActiveClientScope(entry);
@@ -785,7 +948,22 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 
 			const candidate = this._newProvisionalUri(entry.provider);
 			let created: URI;
+			let launchModel: ModelSelection | undefined;
 			try {
+				if (entry.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+					try {
+						const pendingSource = this._sandboxSource.sync(this._agentHostService);
+						const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+						if (this._entries.get(sessionResource) !== entry || entry.disposed) {
+							return undefined;
+						}
+						if (sandboxSource && config[SessionConfigKey.SandboxSource] === undefined) {
+							config[SessionConfigKey.SandboxSource] = sandboxSource;
+						}
+					} catch (error) {
+						this._logService.error('[AgentHostProvisional] Failed to resolve sandbox source', error);
+					}
+				}
 				config = await resolveInitialAgentHostApprovalConfig(this._configurationService, this._agentHostService, entry.provider, workingDirectory, config);
 				if (this._entries.get(sessionResource) !== entry || entry.disposed) {
 					return undefined;
@@ -794,14 +972,13 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 					continue;
 				}
 				entry.config = { ...config };
-				// A pre-warmed launch is fixed to this model, and the first send
-				// discards it when it selects another one.
-				const model = this._getSelectedModel(sessionResource);
+				// A pre-warmed launch is fixed to this model; while the draft syncs its composer, the host warms it again when the model changes.
+				launchModel = this._getSelectedModel(sessionResource, this._chatService.getSession(sessionResource)?.inputModel.state.get());
 				created = await this._agentHostService.createSession({
 					provider: entry.provider,
 					session: candidate,
 					_meta: metadata,
-					...(model ? { model } : {}),
+					...(launchModel ? { model: launchModel } : {}),
 					workingDirectories,
 					config,
 					progressToken: generateUuid(),
@@ -825,6 +1002,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			const previous = entry.generation;
 			entry.generation = { backendSession: created, workingDirectory, workingDirectories, metadata };
 			this._publishActiveClient(entry);
+			this._startDraftSync(sessionResource, entry, launchModel);
 			this._onDidChange.fire(sessionResource);
 			if (previous) {
 				await this._disposeBackend(previous.backendSession, 'replaced provisional generation');
@@ -835,8 +1013,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 	}
 
 	/** The model selected in the chat input, as its first send carries it. */
-	private _getSelectedModel(sessionResource: URI): ModelSelection | undefined {
-		const state = this._chatService.getSession(sessionResource)?.inputModel.state.get();
+	private _getSelectedModel(sessionResource: URI, state: IChatModelInputState | undefined): ModelSelection | undefined {
 		const identifier = state?.selectedModel?.identifier;
 		const prefix = `${sessionResource.scheme}:`;
 		// Host model IDs may contain `/`; only an unprefixed `${vendor}/${id}`
@@ -850,12 +1027,40 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		return Object.keys(config).length > 0 ? { id, config } : { id };
 	}
 
+	/** The composer as the first send would carry it: its text, model and custom agent. */
+	private _toComposerDraft(sessionResource: URI, state: IChatModelInputState | undefined): Message | undefined {
+		if (!state) {
+			return undefined;
+		}
+		const agentUri = [ChatMode.Agent.id, ChatMode.Ask.id, ChatMode.Edit.id].includes(state.mode.id) ? undefined : this._agentHostService.resourceUris.toAgentHost(URI.parse(state.mode.id)).toString();
+		return toComposerDraft(state.inputText, this._getSelectedModel(sessionResource, state), agentUri);
+	}
+
+	/**
+	 * Starts syncing an owned untitled draft's composer with its published
+	 * generation. With pre-warming, the composer is published so the host keeps
+	 * the draft's pre-warmed runtime matching it; either way, an agent selected
+	 * on the host reaches the composer. `launchModel` is the model the
+	 * generation was created with. Editor window only: the Agents window creates
+	 * its drafts elsewhere.
+	 */
+	private _startDraftSync(sessionResource: URI, entry: IEntry, launchModel: ModelSelection | undefined): void {
+		const backendSession = entry.generation?.backendSession;
+		if (!backendSession || !entry.ownsBackend || !isUntitledChatSession(sessionResource) || this._environmentService.isSessionsWindow) {
+			entry.draftSync.clear();
+			return;
+		}
+		const publishes = this._configurationService.getValue<boolean>(AgentHostPrewarmSessionsSettingId) !== false;
+		entry.draftSync.value = new ProvisionalDraftSync(backendSession, sessionResource, toComposerDraft('', launchModel, undefined), state => this._toComposerDraft(sessionResource, state), this._agentHostService, this._chatService, publishes);
+	}
+
 	private async _retireGeneration(sessionResource: URI, entry: IEntry): Promise<void> {
 		const generation = entry.generation;
 		if (!generation) {
 			return;
 		}
 		entry.generation = undefined;
+		entry.draftSync.clear();
 		if (this._entries.get(sessionResource) === entry) {
 			this._onDidChange.fire(sessionResource);
 		}
@@ -948,6 +1153,21 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 					}
 				}
 				if (!reused) {
+					if (provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+						try {
+							const pendingSource = this._sandboxSource.sync(this._agentHostService);
+							const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+							if (this._entries.get(oldSessionResource) !== oldEntry || oldEntry.disposed) {
+								this._restoreImportedConversation(newSessionResource, imported);
+								return undefined;
+							}
+							if (sandboxSource && config[SessionConfigKey.SandboxSource] === undefined) {
+								config[SessionConfigKey.SandboxSource] = sandboxSource;
+							}
+						} catch (error) {
+							this._logService.error('[AgentHostProvisional] Failed to resolve sandbox source for folder change', error);
+						}
+					}
 					if (this._entries.get(oldSessionResource) !== oldEntry || oldEntry.disposed) {
 						this._restoreImportedConversation(newSessionResource, imported);
 						return undefined;
@@ -1016,6 +1236,9 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 					}
 				}
 				this._publishActiveClient(newEntry);
+				if (reused) {
+					oldEntry.draftSync.value?.handOff();
+				}
 				this._entries.delete(oldSessionResource);
 				oldEntry.disposed = true;
 				oldEntry.lifetime.dispose();
@@ -1141,6 +1364,23 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 				entry.generation = undefined;
 			}
 		});
+	}
+
+	/**
+	 * Disposes the backends of the owned drafts once, as {@link dispose} would: the host does not coalesce disposals
+	 * of a session, so the entries are left without a generation for {@link dispose} to dispose again.
+	 */
+	private _disposeOwnedBackendsOnShutdown(): void {
+		for (const entry of this._entries.values()) {
+			const generation = entry.generation;
+			if (!generation || !entry.ownsBackend) {
+				continue;
+			}
+			entry.disposed = true;
+			entry.lifetime.dispose();
+			entry.generation = undefined;
+			this._agentHostService.disposeSession(generation.backendSession).catch(() => { /* swallow on shutdown */ });
+		}
 	}
 
 	override dispose(): void {
@@ -1316,6 +1556,14 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			return undefined;
 		}
 		const config: Record<string, unknown> = { [SessionConfigKey.Isolation]: sessionResource && this._newSessionFolderService.isNewWorktree(sessionResource) ? 'worktree' : 'folder' };
+		const provider = sessionResource && getLocalAgentHostSessionProvider(sessionResource);
+		const root = this._agentHostService.rootState.value;
+		if (provider === COPILOT_CLI_AGENT_PROVIDER_ID && root && !(root instanceof Error) && root.config?.schema.properties[AgentHostSandboxConfigKey.SandboxBySource]) {
+			const sandboxSource = this._sandboxSource.getSourceId(this._agentHostService.clientConnectionKind);
+			if (sandboxSource) {
+				config[SessionConfigKey.SandboxSource] = sandboxSource;
+			}
+		}
 
 		const configuredDefaults = getChatDefaultConfiguration(this._configurationService);
 		const configuredApprovals = getAgentHostApprovalDefault(this._configurationService);

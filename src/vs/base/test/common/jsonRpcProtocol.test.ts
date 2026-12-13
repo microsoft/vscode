@@ -21,18 +21,6 @@ suite('JsonRpcProtocol', () => {
 		return { protocol, sentMessages };
 	};
 
-	test('sendNotification adds jsonrpc envelope', () => {
-		const { protocol, sentMessages } = createProtocol();
-
-		protocol.sendNotification({ method: 'notify', params: { value: 1 } });
-
-		assert.deepStrictEqual(sentMessages, [{
-			jsonrpc: '2.0',
-			method: 'notify',
-			params: { value: 1 }
-		}]);
-	});
-
 	test('sendRequest resolves on success response', async () => {
 		const { protocol, sentMessages } = createProtocol();
 

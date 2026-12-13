@@ -11,7 +11,7 @@ import { StopWatch } from '../../../base/common/stopwatch.js';
 import { AgentHostProviderTiming } from '../common/agentHostProviderTiming.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { URI } from '../../../base/common/uri.js';
-import type { AgentModelCallFinishedOutcome, AgentSubagentKind, AgentSubagentTaskModelSource, IAgent, IAgentTelemetryContext, IAgentTokenUsageSummary, IAgentTurnDiagnosticSnapshot, IAgentTurnTokenUsage } from '../common/agent.js';
+import type { AgentModelCallFinishedOutcome, AgentSubagentKind, AgentSubagentTaskModelSource, IAgent, IAgentPrewarmClaim, IAgentTelemetryContext, IAgentTokenUsageSummary, IAgentTurnDiagnosticSnapshot, IAgentTurnTokenUsage, IAgentTurnInteraction } from '../common/agent.js';
 import type { SessionMode } from '../common/agentHostSchema.js';
 import { type AgentHostPrewarmSkipReason, type CodexModelProvider, createUnknownAgentHostClientTelemetryContext, type AgentHostProviderSendStage, type IAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder, type IAgentProviderTurnTelemetryContext } from '../common/agentHostTelemetry.js';
 import { AgentHostClientType } from '../common/agentHostClientInfo.js';
@@ -20,6 +20,7 @@ import { ILogService, LogLevel } from '../../log/common/log.js';
 import type { AutomaticTitleGenerationStrategy } from './agentHostSessionTitleController.js';
 import { captureProviderTurnTelemetryContext, getModelTelemetryContext } from './agentHostTurnTelemetryContext.js';
 import { canRefineContributor, toolSourceKindFromContributor } from './shared/toolCallContributor.js';
+import type { McpServerSource } from '../common/meta/mcpCustomizationMeta.js';
 import { SessionInputRequestKind } from '../common/state/protocol/state.js';
 import { isSubagentSession, type ITurnTokenTotal, type ToolCallContributor } from '../common/state/sessionState.js';
 import { IAgentHostTelemetryReporter, type AgentHostInitiatorClientConnectionState, type AgentHostMessageOriginTelemetryKind, type AgentHostModelSelectionKind, type AgentHostModelTelemetryKind, type IAgentHostFusionTurnTelemetry, type AgentHostProviderDiagnosticState, type AgentHostTelemetryReporter, type AgentHostTurnFailureStage, type AgentHostTurnHangReason, type AgentHostTurnResult, type AgentHostTurnSendStage, type IAgentHostTurnCompletedReport, type IAgentHostTurnFailure, type IAgentHostTurnHungReport } from './agentHostTelemetryReporter.js';
@@ -59,6 +60,7 @@ interface IInFlightToolCall {
 	readonly toolId: string;
 	contributor: ToolCallContributor | undefined;
 	toolSourceKind: string;
+	mcpSourceKind: McpServerSource | undefined;
 }
 
 /** An outstanding session input request, and the tool call it gates if any. */
@@ -197,8 +199,8 @@ export interface IAgentHostTurnTracker extends IDisposable {
 	createProviderStageRecorder(session: string, turnId: string): IAgentProviderSendStageRecorder;
 	markActivity(session: string, turnId: string, activityKind: string): void;
 	setCurrentStage(session: string, turnId: string, stage: AgentHostTurnFailureStage): void;
-	toolCallStarted(session: string, turnId: string, toolCallId: string, toolName: string, contributor: ToolCallContributor | undefined): void;
-	toolCallMetadataUpdated(session: string, turnId: string, toolCallId: string, contributor: ToolCallContributor | undefined): void;
+	toolCallStarted(session: string, turnId: string, toolCallId: string, toolName: string, contributor: ToolCallContributor | undefined, mcpSourceKind?: McpServerSource): void;
+	toolCallMetadataUpdated(session: string, turnId: string, toolCallId: string, contributor: ToolCallContributor | undefined, mcpSourceKind?: McpServerSource): void;
 	toolCallEnded(session: string, turnId: string, toolCallId: string): void;
 	turnBlocked(session: string, turnId: string, requestId: string, kind: SessionInputRequestKind, toolCallId: string | undefined): void;
 	turnUnblocked(session: string, requestId: string): void;
@@ -214,8 +216,8 @@ export interface IAgentHostTurnTracker extends IDisposable {
 	getClientTelemetryContext(session: string, turnId: string): IAgentHostClientTelemetryContext | undefined;
 	getTelemetryContext(session: string, turnId: string): IAgentTelemetryContext | undefined;
 	setCodexModelProvider(session: string, turnId: string, provider: CodexModelProvider): void;
-	/** Records that the turn's send used a pre-warmed provider session, or, with a reason, that it discarded one. */
-	markPrewarmedSession(session: string, turnId: string, discardReason: string | undefined): void;
+	/** Records that the turn's send used a pre-warmed provider session (with how it found it), or, with a reason, that it discarded one. */
+	markPrewarmedSession(session: string, turnId: string, discardReason: string | undefined, claim?: IAgentPrewarmClaim): void;
 	/** Records why the turn's send found no pre-warmed provider session to claim or discard. */
 	markPrewarmSkipped(session: string, turnId: string, reason: AgentHostPrewarmSkipReason): void;
 	getProviderTelemetryContext(session: string, turnId: string): IAgentProviderTurnTelemetryContext | undefined;
@@ -592,11 +594,12 @@ export class AgentHostTurnTracker extends Disposable implements IAgentHostTurnTr
 	 * enter the session input queue, so `agentHost.toolCallStalled` — which
 	 * only fires for blocked tool calls — cannot see them at all.
 	 */
-	toolCallStarted(session: string, turnId: string, toolCallId: string, toolName: string, contributor: ToolCallContributor | undefined): void {
+	toolCallStarted(session: string, turnId: string, toolCallId: string, toolName: string, contributor: ToolCallContributor | undefined, mcpSourceKind?: McpServerSource): void {
 		this._turnTimings.get(this._key(session, turnId))?.inFlightToolCalls.set(toolCallId, {
 			toolId: toolName,
 			contributor,
 			toolSourceKind: toolSourceKindFromContributor(contributor),
+			mcpSourceKind,
 		});
 	}
 
@@ -606,11 +609,12 @@ export class AgentHostTurnTracker extends Disposable implements IAgentHostTurnTr
 	 * so `toolSourceKind` agrees between the two telemetry events for the same
 	 * tool call.
 	 */
-	toolCallMetadataUpdated(session: string, turnId: string, toolCallId: string, contributor: ToolCallContributor | undefined): void {
+	toolCallMetadataUpdated(session: string, turnId: string, toolCallId: string, contributor: ToolCallContributor | undefined, mcpSourceKind?: McpServerSource): void {
 		const inFlight = this._turnTimings.get(this._key(session, turnId))?.inFlightToolCalls.get(toolCallId);
 		if (inFlight && contributor && canRefineContributor(inFlight.contributor, contributor)) {
 			inFlight.contributor = contributor;
 			inFlight.toolSourceKind = toolSourceKindFromContributor(contributor);
+			inFlight.mcpSourceKind = mcpSourceKind ?? inFlight.mcpSourceKind;
 		}
 	}
 
@@ -757,12 +761,20 @@ export class AgentHostTurnTracker extends Disposable implements IAgentHostTurnTr
 		}
 	}
 
-	markPrewarmedSession(session: string, turnId: string, discardReason: string | undefined): void {
+	markPrewarmedSession(session: string, turnId: string, discardReason: string | undefined, claim?: IAgentPrewarmClaim): void {
 		const timing = this._turnTimings.get(this._key(session, turnId));
 		if (timing) {
+			// Relative to the turn's start, which the stopwatch measures with the same clock as `readyAt`.
+			const readyOffsetMs = claim ? Math.round(claim.readyAt - (Date.now() - timing.stopWatch.elapsed())) : undefined;
 			timing.providerTelemetryContext = Object.freeze({
 				...timing.providerTelemetryContext,
 				...(discardReason === undefined ? { usedPrewarmedSession: true } : { prewarmedSessionDiscardReason: discardReason }),
+				...(claim && readyOffsetMs !== undefined ? {
+					prewarmReadyAfterTurnStartMs: Math.max(0, readyOffsetMs),
+					prewarmReadyBeforeTurnStartMs: Math.max(0, -readyOffsetMs),
+					prewarmLaunchCount: claim.launchCount,
+					prewarmWarmUpComplete: claim.warmUpComplete,
+				} : {}),
 			});
 		}
 	}
@@ -824,6 +836,12 @@ export class AgentHostTurnTracker extends Disposable implements IAgentHostTurnTr
 		this._closeProviderStage(timing, totalTime);
 		const timeAfterHangMs = timing.lastHangStopWatch?.elapsed() ?? 0;
 		const usage = this._turnUsages.get(key);
+		let turnInteraction: IAgentTurnInteraction | undefined;
+		try {
+			turnInteraction = timing.agent.getTurnInteraction?.(timing.providerChat, turnId);
+		} catch (error) {
+			this._logService.error(`[AgentHostTurnTracker] Failed to collect turn interaction for provider=${timing.agent.id}`, error);
+		}
 		let summaries: readonly IAgentTokenUsageSummary[] | undefined;
 		if (timing.agent.getTurnTokenUsage) {
 			let snapshot: IAgentTurnTokenUsage | undefined;
@@ -840,6 +858,7 @@ export class AgentHostTurnTracker extends Disposable implements IAgentHostTurnTr
 		this._disposeTurn(key, timing);
 
 		const report: IAgentHostTurnCompletedReport = {
+			turnInteraction,
 			clientContext: timing.clientContext,
 			telemetryContext: timing.telemetryContext,
 			providerTelemetryContext: timing.providerTelemetryContext,
@@ -856,7 +875,7 @@ export class AgentHostTurnTracker extends Disposable implements IAgentHostTurnTr
 			timeToFirstProgress: timing.firstProgressMs,
 			timeToFirstSubstantiveProgress: timing.firstSubstantiveProgressMs,
 			timeToFirstEditMs: timing.timeToFirstEditMs,
-			startedWithSteering: timing.startedWithSteering,
+			startedWithSteering: turnInteraction?.steeringDelivery !== undefined ? turnInteraction.steeringDelivery === 'steering' : timing.startedWithSteering,
 			receivedSteering: timing.receivedSteering,
 			sendStageDurationsMs: timing.sendStageDurationsMs,
 			sendDispatchedMs: timing.sendDispatchedMs,
@@ -1023,6 +1042,7 @@ export class AgentHostTurnTracker extends Disposable implements IAgentHostTurnTr
 				blockedOn: userBlocker?.kind,
 				toolId: stuckTool?.toolId,
 				toolSourceKind: stuckTool?.toolSourceKind,
+				mcpSourceKind: stuckTool?.mcpSourceKind,
 				inFlightToolCallCount: timing.inFlightToolCalls.size,
 				quietTimeMs: timing.quietStopWatch.elapsed(),
 				turnElapsedMs: timing.stopWatch.elapsed(),

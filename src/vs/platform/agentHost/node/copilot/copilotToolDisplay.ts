@@ -13,11 +13,12 @@ import { escapeIcons } from '../../../../base/common/iconLabels.js';
 import { isAbsolute } from '../../../../base/common/path.js';
 import { localize } from '../../../../nls.js';
 import { AgentPermissionKind } from '../../common/agent.js';
+import { TOOL_NOT_FOUND_ERROR_CODE } from '../../common/agentHostTelemetry.js';
 import { copilotCliToolInputContract, type ToolKind, type ViewedResourceType } from '../../common/meta/agentToolCallMeta.js';
 import { parseImageGenerationToolMetadata, type IImageGenerationToolMetadata } from '../../common/meta/agentImageGenerationMeta.js';
 import { stripRedundantCdPrefix } from '../../common/commandLineHelpers.js';
 import { parsePartialToolInput } from '../../common/partialToolInput.js';
-import { ConfirmationOptionKind, StringOrMarkdown, type ToolCallPendingConfirmationState } from '../../common/state/protocol/state.js';
+import { ConfirmationOptionKind, StringOrMarkdown, type ToolCallPendingConfirmationState, type ToolCallResult } from '../../common/state/protocol/state.js';
 import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH, type ISandboxPathGrant } from '../../common/sandboxPathGrant.js';
 import type { ISessionPathDisplay } from '../../common/sessionPathDisplay.js';
 import { basename, dirname, extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
@@ -71,6 +72,7 @@ export const enum CopilotToolName {
 	Rg = 'rg',
 	Glob = 'glob',
 	SearchCodeSubagent = 'search_code_subagent',
+	LexicalCodeSearch = 'lexical_code_search',
 	SemanticCodeSearch = 'semantic_code_search',
 	ReplyToComment = 'reply_to_comment',
 	CodeReview = 'code_review',
@@ -141,6 +143,21 @@ export function getViewedResourceType(toolName: string, toolTelemetry: unknown):
 		default:
 			return undefined;
 	}
+}
+
+/**
+ * The error of a failed tool call. The runtime reports a call naming a tool the
+ * session does not offer with the generic `failure` code and marks it only in
+ * its tool telemetry, so this gives that call its own code.
+ */
+export function getSdkToolCallError(data: Pick<SessionEventPayload<'tool.execution_complete'>['data'], 'success' | 'error' | 'toolTelemetry'>): ToolCallResult['error'] {
+	if (data.success || !data.error) {
+		return data.error;
+	}
+	const properties = isObject(data.toolTelemetry) ? (data.toolTelemetry as Record<string, unknown>).properties : undefined;
+	return isObject(properties) && (properties as Record<string, unknown>).failure_reason === 'not_found'
+		? { ...data.error, code: TOOL_NOT_FOUND_ERROR_CODE }
+		: data.error;
 }
 
 /**
@@ -464,6 +481,7 @@ const SEARCH_TOOL_NAMES: ReadonlySet<string> = new Set([
 	CopilotToolName.Grep,
 	CopilotToolName.Rg,
 	CopilotToolName.Glob,
+	CopilotToolName.LexicalCodeSearch,
 ]);
 
 /**
@@ -910,7 +928,8 @@ export function getInvocationMessage(toolName: string, displayName: string, para
 			}
 			return localize('toolInvoke.webSearch', "Searching the web");
 		}
-		case CopilotToolName.SearchCodeSubagent: {
+		case CopilotToolName.SearchCodeSubagent:
+		case CopilotToolName.LexicalCodeSearch: {
 			const args = parameters as ICopilotLongRunningSearchToolArgs | undefined;
 			if (args?.query) {
 				return md(localize('toolInvoke.searchCodeQuery', "Search code for {0}", appendEscapedMarkdownInlineCode(truncate(args.query, 80))));
@@ -1359,7 +1378,7 @@ function toAgentPermissionKind(kind: PermissionRequest['kind']): AgentPermission
 		case 'memory': return AgentPermissionKind.Memory;
 		case 'workflow': return AgentPermissionKind.Workflow;
 		case 'extension-management': return AgentPermissionKind.ExtensionManagement;
-		case 'extension-permission-access': return AgentPermissionKind.ExtensionPermissionAccess;
+		case 'extension-launch': return AgentPermissionKind.ExtensionLaunch;
 		case 'extension-env-access': return AgentPermissionKind.ExtensionEnvAccess;
 		default: return assertNever(kind);
 	}

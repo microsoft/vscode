@@ -15,7 +15,9 @@
     "documentSyntaxHighlighting",
     "externalUriOpener",
     "linkPresentation",
-    "textEditorDiffInformation"
+    "textDocumentReadonly",
+    "textEditorDiffInformation",
+    "workspaceEditUndoStops"
   ],
   "engines": {
     "vscode": "^1.70.0"
@@ -160,6 +162,24 @@
       {
         "command": "markdown.editor.rename",
         "title": "%markdown.editor.rename%",
+        "category": "Markdown Editor",
+        "enablement": "activeCustomEditorId == 'vscode.markdown.editor'"
+      },
+      {
+        "command": "markdown.editor.zoomIn",
+        "title": "%markdown.editor.zoomIn%",
+        "category": "Markdown Editor",
+        "enablement": "activeCustomEditorId == 'vscode.markdown.editor'"
+      },
+      {
+        "command": "markdown.editor.zoomOut",
+        "title": "%markdown.editor.zoomOut%",
+        "category": "Markdown Editor",
+        "enablement": "activeCustomEditorId == 'vscode.markdown.editor'"
+      },
+      {
+        "command": "markdown.editor.resetZoom",
+        "title": "%markdown.editor.resetZoom%",
         "category": "Markdown Editor",
         "enablement": "activeCustomEditorId == 'vscode.markdown.editor'"
       },
@@ -514,6 +534,34 @@
         "$generated": true
       },
       {
+        "command": "markdown.editor.toggleBold",
+        "title": "%markdown.editor.toggleBold.title%",
+        "category": "Markdown Editor",
+        "enablement": "activeCustomEditorId == 'vscode.markdown.editor'",
+        "$generated": true
+      },
+      {
+        "command": "markdown.editor.toggleItalic",
+        "title": "%markdown.editor.toggleItalic.title%",
+        "category": "Markdown Editor",
+        "enablement": "activeCustomEditorId == 'vscode.markdown.editor'",
+        "$generated": true
+      },
+      {
+        "command": "markdown.editor.toggleInlineCode",
+        "title": "%markdown.editor.toggleInlineCode.title%",
+        "category": "Markdown Editor",
+        "enablement": "activeCustomEditorId == 'vscode.markdown.editor'",
+        "$generated": true
+      },
+      {
+        "command": "markdown.editor.toggleLink",
+        "title": "%markdown.editor.toggleLink.title%",
+        "category": "Markdown Editor",
+        "enablement": "activeCustomEditorId == 'vscode.markdown.editor'",
+        "$generated": true
+      },
+      {
         "command": "markdown.editor.toggleLocked",
         "title": "%markdown.editor.toggleLocked.title%",
         "category": "Markdown Editor",
@@ -572,6 +620,13 @@
       {
         "command": "markdown.editor.insertParagraph",
         "title": "%markdown.editor.insertParagraph.title%",
+        "category": "Markdown Editor",
+        "enablement": "activeCustomEditorId == 'vscode.markdown.editor'",
+        "$generated": true
+      },
+      {
+        "command": "markdown.editor.openInsertMenu",
+        "title": "%markdown.editor.openInsertMenu.title%",
         "category": "Markdown Editor",
         "enablement": "activeCustomEditorId == 'vscode.markdown.editor'",
         "$generated": true
@@ -759,6 +814,18 @@
         },
         {
           "command": "markdown.editor.rename",
+          "when": "activeCustomEditorId == 'vscode.markdown.editor'"
+        },
+        {
+          "command": "markdown.editor.zoomIn",
+          "when": "activeCustomEditorId == 'vscode.markdown.editor'"
+        },
+        {
+          "command": "markdown.editor.zoomOut",
+          "when": "activeCustomEditorId == 'vscode.markdown.editor'"
+        },
+        {
+          "command": "markdown.editor.resetZoom",
           "when": "activeCustomEditorId == 'vscode.markdown.editor'"
         },
         {
@@ -1013,6 +1080,26 @@
           "$generated": true
         },
         {
+          "command": "markdown.editor.toggleBold",
+          "when": "false",
+          "$generated": true
+        },
+        {
+          "command": "markdown.editor.toggleItalic",
+          "when": "false",
+          "$generated": true
+        },
+        {
+          "command": "markdown.editor.toggleInlineCode",
+          "when": "false",
+          "$generated": true
+        },
+        {
+          "command": "markdown.editor.toggleLink",
+          "when": "false",
+          "$generated": true
+        },
+        {
           "command": "markdown.editor.toggleLocked",
           "when": "false",
           "$generated": true
@@ -1054,6 +1141,11 @@
         },
         {
           "command": "markdown.editor.insertParagraph",
+          "when": "false",
+          "$generated": true
+        },
+        {
+          "command": "markdown.editor.openInsertMenu",
           "when": "false",
           "$generated": true
         },
@@ -1546,6 +1638,30 @@
         "$generated": true
       },
       {
+        "command": "markdown.editor.toggleBold",
+        "key": "cmd+b",
+        "when": "activeCustomEditorId == 'vscode.markdown.editor' && markdownEditorFocus && isMac",
+        "$generated": true
+      },
+      {
+        "command": "markdown.editor.toggleBold",
+        "key": "ctrl+b",
+        "when": "activeCustomEditorId == 'vscode.markdown.editor' && markdownEditorFocus && !isMac",
+        "$generated": true
+      },
+      {
+        "command": "markdown.editor.toggleItalic",
+        "key": "cmd+i",
+        "when": "activeCustomEditorId == 'vscode.markdown.editor' && markdownEditorFocus && isMac",
+        "$generated": true
+      },
+      {
+        "command": "markdown.editor.toggleItalic",
+        "key": "ctrl+i",
+        "when": "activeCustomEditorId == 'vscode.markdown.editor' && markdownEditorFocus && !isMac",
+        "$generated": true
+      },
+      {
         "command": "markdown.editor.toggleLocked",
         "key": "cmd+e",
         "when": "activeCustomEditorId == 'vscode.markdown.editor' && markdownEditorFocus && isMac",
@@ -1604,6 +1720,24 @@
         "key": "ctrl+enter",
         "when": "activeCustomEditorId == 'vscode.markdown.editor' && markdownEditorFocus",
         "$generated": true
+      },
+      {
+        "command": "markdown.editor.openInsertMenu",
+        "key": "cmd+.",
+        "when": "activeCustomEditorId == 'vscode.markdown.editor' && markdownEditorFocus && isMac",
+        "$generated": true
+      },
+      {
+        "command": "markdown.editor.openInsertMenu",
+        "key": "ctrl+.",
+        "when": "activeCustomEditorId == 'vscode.markdown.editor' && markdownEditorFocus && !isMac",
+        "$generated": true
+      },
+      {
+        "command": "markdown.editor.openInsertMenu",
+        "key": "alt+insert",
+        "when": "activeCustomEditorId == 'vscode.markdown.editor' && markdownEditorFocus",
+        "$generated": true
       }
     ],
     "configuration": [
@@ -1627,6 +1761,32 @@
             "description": "%configuration.markdown.editor.highlightActiveBlock%",
             "scope": "resource"
           },
+          "markdown.editor.zoom": {
+            "type": "number",
+            "default": 100,
+            "minimum": 25,
+            "maximum": 400,
+            "description": "%configuration.markdown.editor.zoom%",
+            "scope": "resource"
+          },
+          "markdown.editor.initialMode": {
+            "type": "string",
+            "enum": [
+              "read",
+              "edit"
+            ],
+            "enumDescriptions": [
+              "%configuration.markdown.editor.initialMode.read%",
+              "%configuration.markdown.editor.initialMode.edit%"
+            ],
+            "default": "read",
+            "markdownDescription": "%configuration.markdown.editor.initialMode%",
+            "scope": "window",
+            "tags": [
+              "experimental",
+              "onExP"
+            ]
+          },
           "markdown.editor.renderWhitespace": {
             "type": "boolean",
             "default": false,
@@ -1637,6 +1797,12 @@
             "type": "boolean",
             "default": false,
             "markdownDescription": "%configuration.markdown.editor.quickSuggestions%",
+            "scope": "resource"
+          },
+          "markdown.editor.insertActions.enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "%configuration.markdown.editor.insertActions.enabled%",
             "scope": "resource"
           },
           "markdown.links.openLocation": {
@@ -2111,6 +2277,8 @@
       {
         "viewType": "vscode.markdown.editor",
         "displayName": "Markdown Editor",
+        "when": "isEditContextSupported",
+        "maxFileSize": 65536,
         "priority": {
           "diffEditor": "explicit",
           "textEditor": "option"
@@ -2152,13 +2320,13 @@
   },
   "dependencies": {
     "@vscode/extension-telemetry": "^0.9.8",
-    "@vscode/markdown-editor": "0.0.2-179",
+    "@vscode/markdown-editor": "0.0.2-198",
     "@vscode/observables": "^0.1.1-0",
-    "@vscode/web-editors": "^0.0.2-41",
-    "dompurify": "^3.4.10",
+    "@vscode/web-editors": "^0.0.2-150",
+    "dompurify": "^3.5.0",
     "highlight.js": "^11.8.0",
-    "katex": "^0.16.33",
-    "markdown-it": "^14.2.0",
+    "katex": "^0.16.47",
+    "markdown-it": "^14.3.3",
     "morphdom": "^2.7.7",
     "picomatch": "^2.3.2",
     "vscode-languageclient": "^9.0.1",
@@ -2175,11 +2343,10 @@
     "@types/picomatch": "^2.3.0",
     "@types/vscode-notebook-renderer": "^1.60.0",
     "@types/vscode-webview": "^1.57.0",
-    "@vscode/hubrpc": "0.0.2-20",
+    "@vscode/hubrpc": "0.0.2-54",
     "@vscode/markdown-it-katex": "^1.1.1",
     "json5": "^2.2.3",
     "lodash.throttle": "^4.1.1",
-    "mocha": "^10.8.2",
     "playwright": "^1.61.1",
     "vscode-languageserver-types": "^3.17.2",
     "vscode-markdown-languageservice": "0.5.0",
