@@ -1061,9 +1061,46 @@ suite('RemoteSessionMessageRouter', () => {
 			toolCallId: invocation.callId, chatSessionResource: sessions[0].resource, parameters: invocation.parameters,
 		}, CancellationToken.None);
 		connections.registerSessionResource(backendSession, 'second');
-		await tool.invoke({ ...invocation, toolSpecificData: prepared.toolSpecificData }, async () => 0, { report: () => { } }, CancellationToken.None);
+		assert.strictEqual(prepared.toolSpecificData, undefined);
+		const result = await tool.invoke(invocation, async () => 0, { report: () => { } }, CancellationToken.None);
+		assert.strictEqual(result.toolSpecificData?.kind, 'sessionCreated');
 		assert.deepStrictEqual([first.dispatched.map(entry => entry.channel), second.dispatched.length],
 			[[buildChatUri(backendSession, 'original-chat').toString()], 0]);
+	});
+
+	test('tool accepts a copied frontend link and rejects a mismatched authority', async () => {
+		const { tool, first, second, sessions, connections } = setup();
+		connections.registerSessionResource(backendSession, 'first');
+		connections.registerSessionResource(backendSession, 'second');
+		const makeParameters = (authority?: string) => ({
+			session: buildExternalOpenSessionLinkUri('vscode-insiders', sessions[1].resource, 'original-chat', undefined, authority),
+			message: 'Ping',
+		});
+		const context = { toolCallId: 'frontend-link', chatSessionResource: sessions[0].resource };
+		await assert.rejects(tool.prepareToolInvocation({ ...context, parameters: makeParameters('second') }, CancellationToken.None), /host-qualified/);
+		const parameters = makeParameters();
+		await tool.prepareToolInvocation({ ...context, parameters }, CancellationToken.None);
+		await tool.invoke({
+			callId: context.toolCallId, toolId: tool.getToolData().id, context: { sessionResource: sessions[0].resource }, parameters,
+		}, async () => 0, { report: () => { } }, CancellationToken.None);
+		assert.deepStrictEqual([first.dispatched.length, second.dispatched.length], [1, 0]);
+	});
+
+	test('tool rejects a copied link if its approved connection is replaced', async () => {
+		const { tool, first, second, sessions, connections, changed, hosts } = setup();
+		connections.registerSessionResource(backendSession, 'first');
+		const parameters = { session: buildExternalOpenSessionLinkUri('vscode-insiders', backendSession), message: 'Ping' };
+		const prepared = await tool.prepareToolInvocation({
+			toolCallId: 'replaced-connection', chatSessionResource: sessions[0].resource, parameters,
+		}, CancellationToken.None);
+		assert.strictEqual(prepared.toolSpecificData, undefined);
+
+		hosts.set('first', second);
+		changed.fire();
+		await assert.rejects(tool.invoke({
+			callId: 'replaced-connection', toolId: tool.getToolData().id, context: { sessionResource: sessions[0].resource }, parameters,
+		}, async () => 0, { report: () => { } }, CancellationToken.None), /connection changed/);
+		assert.deepStrictEqual([first.dispatched.length, second.dispatched.length], [0, 0]);
 	});
 
 	test('tool rejects an ambiguous copied link before approval', async () => {
