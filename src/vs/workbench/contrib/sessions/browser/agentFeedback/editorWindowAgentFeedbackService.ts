@@ -268,8 +268,8 @@ export class EditorWindowAgentFeedbackService extends Disposable implements IAge
 		return this._service.get()?.hasLoadedFeedback(sessionResource) ?? true;
 	}
 
-	getChatChanges(sessionResource: URI): readonly ISessionFileChange[] {
-		return this._service.get()?.getChatChanges(sessionResource) ?? [];
+	getChatChanges(sessionResource: URI, reader?: IReader): readonly ISessionFileChange[] {
+		return this._service.read(reader)?.getChatChanges(sessionResource, reader) ?? [];
 	}
 
 	registerFeedbackResourceScope(resourceUri: URI, sessionResource: URI): IDisposable {

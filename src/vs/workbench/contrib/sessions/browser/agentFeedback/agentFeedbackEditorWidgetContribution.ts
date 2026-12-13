@@ -77,6 +77,7 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 			}
 		}));
 
+		let previousModel = this._editor.getModel();
 		this._store.add(autorun(reader => {
 			rebuildSignal.read(reader);
 			this._resolveSession();
@@ -89,7 +90,11 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 				this._codeReviewService.getPRReviewState(this._sessionResource).read(reader),
 				this._agentFeedbackService.getChatChanges(this._sessionResource, reader),
 			);
-			this._handleNavigation();
+			const model = this._editor.getModel();
+			if (model !== previousModel) {
+				previousModel = model;
+				this._handleNavigation();
+			}
 		}));
 	}
 
@@ -259,6 +264,11 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 			for (const widget of this._widgets) {
 				widget.collapse();
 			}
+			return;
+		}
+
+		const fileChange = this._getSessionChangeForResource(model.uri);
+		if ((isIChatSessionFileChange2(fileChange) && !fileChange.modifiedUri) || isFeedbackAnchorOutdated(model, activeFeedback.range, activeFeedback.codeSelection)) {
 			return;
 		}
 

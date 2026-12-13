@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable, DisposableMap } from '../../../../../base/common/lifecycle.js';
+import { autorun, IReader } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IAgentFeedbackService } from '../agentFeedback.js';
 import { AgentFeedbackState } from '../agentFeedbackModel.js';
@@ -11,6 +12,8 @@ import { ATTACHMENT_ID_PREFIX, createAgentFeedbackVariableEntry } from '../agent
 import { IChatWidgetService } from '../../../chat/browser/chat.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { isAgentHostProviderId } from '../../common/agentHostSessionsProvider.js';
+
+import { isFeedbackOnDeletedFile } from './agentFeedbackEditorUtils.js';
 
 /**
  * Keeps the "N feedback items" attachment in the chat input in sync with the
@@ -20,6 +23,8 @@ import { isAgentHostProviderId } from '../../common/agentHostSessionsProvider.js
 export class AgentFeedbackAttachmentContribution extends Disposable {
 
 	static readonly ID = 'workbench.contrib.agentFeedbackAttachment';
+
+	private readonly _attachmentObservers = this._store.add(new DisposableMap<string>());
 
 	/** Track onDidAcceptInput subscriptions per widget session */
 	private readonly _widgetListeners = this._store.add(new DisposableMap<string>());
@@ -35,8 +40,17 @@ export class AgentFeedbackAttachmentContribution extends Disposable {
 			if (this._isAgentHostSession(e.sessionResource)) {
 				return;
 			}
-			this._updateAttachment(e.sessionResource);
-			this._ensureAcceptListener(e.sessionResource);
+			const key = e.sessionResource.toString();
+			this._attachmentObservers.deleteAndDispose(key);
+			if (!e.feedbackItems.some(item => item.state === AgentFeedbackState.Accepted)) {
+				this._updateAttachment(e.sessionResource);
+				this._widgetListeners.deleteAndDispose(key);
+				return;
+			}
+			this._attachmentObservers.set(key, autorun(reader => {
+				this._updateAttachment(e.sessionResource, reader);
+				this._ensureAcceptListener(e.sessionResource);
+			}));
 		}));
 	}
 
@@ -45,13 +59,19 @@ export class AgentFeedbackAttachmentContribution extends Disposable {
 		return session ? isAgentHostProviderId(session.providerId) : false;
 	}
 
-	private async _updateAttachment(sessionResource: URI): Promise<void> {
+	private _getAttachableFeedback(sessionResource: URI, reader?: IReader) {
+		const changes = this._agentFeedbackService.getChatChanges(sessionResource, reader);
+		return this._agentFeedbackService.getFeedback(sessionResource).filter(item =>
+			item.state === AgentFeedbackState.Accepted && !isFeedbackOnDeletedFile(item.resourceUri, changes));
+	}
+
+	private _updateAttachment(sessionResource: URI, reader?: IReader): void {
+		const feedbackItems = this._getAttachableFeedback(sessionResource, reader);
 		const widget = this._chatWidgetService.getWidgetBySessionResource(sessionResource);
 		if (!widget) {
 			return;
 		}
 
-		const feedbackItems = this._agentFeedbackService.getFeedback(sessionResource).filter(item => item.state === AgentFeedbackState.Accepted);
 		const attachmentId = ATTACHMENT_ID_PREFIX + sessionResource.toString();
 
 		if (feedbackItems.length === 0) {
@@ -81,8 +101,11 @@ export class AgentFeedbackAttachmentContribution extends Disposable {
 		}
 
 		this._widgetListeners.set(key, widget.onDidSubmitAgent(() => {
-			this._agentFeedbackService.markFeedbackSubmitted(sessionResource);
+			const feedbackIds = this._getAttachableFeedback(sessionResource).map(item => item.id);
 			this._widgetListeners.deleteAndDispose(key);
+			if (feedbackIds.length) {
+				this._agentFeedbackService.markFeedbackSubmitted(sessionResource, feedbackIds);
+			}
 		}));
 	}
 }

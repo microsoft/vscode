@@ -22,7 +22,7 @@ import { AgentEditorCommentsOverlayWidget } from '../../../../services/agentEdit
 import { shouldIncludeRawPRReviewComments } from './agentFeedbackService.js';
 import { IAgentFeedbackService } from '../agentFeedback.js';
 import { hasUnsubmittedAgentFeedback, hasSessionEditorComments, navigateNextFeedbackActionId, navigatePreviousFeedbackActionId, navigationBearingFakeActionId, submitFeedbackActionId } from './agentFeedbackEditorActions.js';
-import { getActiveResourceCandidates, getFeedbackSessionCandidates } from './agentFeedbackEditorUtils.js';
+import { getActiveResourceCandidates, getFeedbackSessionCandidates, isFeedbackOnDeletedFile } from './agentFeedbackEditorUtils.js';
 import { Menus } from '../menus.js';
 import { ICodeReviewService } from '../codeReviewService.js';
 import { EmptyFileEditorInput } from '../emptyFileEditorInput.js';
@@ -189,7 +189,8 @@ export class AgentFeedbackOverlayController {
 				);
 				if (comments.length > 0) {
 					navigationBearings = agentFeedbackService.getNavigationBearing(sessionResource, comments);
-					acceptedFeedbackCount = getAcceptedAgentFeedbackCommentCount(comments);
+					const changes = agentFeedbackService.getChatChanges(sessionResource, r);
+					acceptedFeedbackCount = getAcceptedAgentFeedbackCommentCount(comments.filter(comment => !isFeedbackOnDeletedFile(comment.resourceUri, changes)));
 					break;
 				}
 			}
