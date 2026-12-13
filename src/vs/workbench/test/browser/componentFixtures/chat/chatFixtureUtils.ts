@@ -8,6 +8,8 @@ import { Disposable, DisposableStore, IReference, toDisposable } from '../../../
 import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
+import { IChatSuggestedRequestService, IChatInputSuggestionService } from '../../../../contrib/chat/common/sessionObserver/chatSessionObserver.js';
+import { ChatSuggestedRequestService } from '../../../../contrib/chat/browser/sessionObserver/chatSuggestedRequestService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IMenu, IMenuItem, IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
@@ -65,6 +67,7 @@ import { IVoiceModeOnboardingService } from '../../../../contrib/agentsVoice/bro
 import { IChatAccessibilityService, IChatWidget, IChatWidgetService } from '../../../../contrib/chat/browser/chat.js';
 import { IChatResponseFileChangesService } from '../../../../contrib/chat/browser/chatResponseFileChangesService.js';
 import { ChatPetHorizontalPosition, IChatPetService } from '../../../../contrib/chat/browser/chatPetService.js';
+import { IScreenshotToolService } from '../../../../contrib/screenshotTool/browser/screenshotTool.js';
 import { ChatPetWidgetService, IChatPetWidgetService } from '../../../../contrib/chat/browser/widget/chatPetWidgetService.js';
 import { ChatOpenDiagnosticsService, IChatOpenDiagnosticsService } from '../../../../contrib/chat/common/chatOpenDiagnosticsService.js';
 import { IChatOutputRendererService } from '../../../../contrib/chat/browser/chatOutputItemRenderer.js';
@@ -73,6 +76,7 @@ import { EditSuggestionId } from '../../../../../editor/common/textModelEditSour
 import { IChatAttachmentResolveService } from '../../../../contrib/chat/browser/attachments/chatAttachmentResolveService.js';
 import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetRegistry } from '../../../../contrib/chat/browser/attachments/chatAttachmentWidgetRegistry.js';
 import { IChatContextPickService } from '../../../../contrib/chat/browser/attachments/chatContextPickService.js';
+import { IChatUserImageAttachmentService } from '../../../../contrib/chat/browser/attachments/chatUserImageAttachments.js';
 import { IChatContextService } from '../../../../contrib/chat/browser/contextContrib/chatContextService.js';
 import { IChatImageCarouselService } from '../../../../contrib/chat/browser/chatImageCarouselService.js';
 import { IChatInputNotification, IChatInputNotificationService } from '../../../../contrib/chat/browser/widget/input/chatInputNotificationService.js';
@@ -115,6 +119,8 @@ import { IAgentHostPolicyContinuationService } from '../../../../contrib/chat/br
 import { IChatSlashCommandService } from '../../../../contrib/chat/common/participants/chatSlashCommands.js';
 import { IChatGoalSummaryService } from '../../../../contrib/chat/browser/chatGoalSummaryService.js';
 import { IChatDebugService } from '../../../../contrib/chat/common/chatDebugService.js';
+import { testIWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { ILocalChatAvailabilityService, LocalChatAvailabilityService } from '../../../../contrib/chat/common/localChatAvailability.js';
 
 export function registerSubagentFixtureServices(reg: ServiceRegistration): void {
 	reg.define(ISessionSummaryHoverService, SessionSummaryHoverService);
@@ -190,6 +196,10 @@ export interface IChatFixtureServicesOptions {
 export function registerChatFixtureServices(reg: ServiceRegistration, options: IChatFixtureServicesOptions = {}): void {
 	registerWorkbenchServices(reg);
 	reg.define(IMenuService, FixtureMenuService);
+	reg.define(IChatSuggestedRequestService, ChatSuggestedRequestService);
+	reg.defineInstance(IChatInputSuggestionService, new class extends mock<IChatInputSuggestionService>() {
+		override claimAnswerSurface() { return { answer: undefined, onDidChangeAnswer: Event.None, reportInteraction: () => { }, submit: () => { }, bindAnswerBox: () => Disposable.None, focusAnswer: () => { }, dispose: () => { } }; }
+	}());
 	reg.define(ISessionChatPillVisibilityService, SessionChatPillVisibility);
 	reg.define(IChatSessionReviewPreferencesService, ChatSessionReviewPreferencesService);
 	reg.define(IChatEditPresentationService, DefaultChatEditPresentationService);
@@ -224,7 +234,7 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 	reg.defineInstance(IPathService, new TestPathService());
 	reg.defineInstance(IRemoteAgentService, new TestRemoteAgentService());
 	reg.defineInstance(IWorkbenchAssignmentService, new class extends mock<IWorkbenchAssignmentService>() { override async getCurrentExperiments() { return []; } override async getTreatment() { return undefined; } override onDidRefetchAssignments = Event.None; }());
-	reg.defineInstance(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() { override onDidChangeWorkspaceFolders = Event.None; override getWorkspace(): IWorkspace { return { id: '', folders: [], configuration: undefined }; } }());
+	reg.defineInstance(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() { override onDidChangeWorkspaceFolders = Event.None; override onDidChangeWorkbenchScope = Event.None; override getWorkbenchScope() { return undefined; } override getWorkspace(): IWorkspace { return testIWorkspace({ id: '', folders: [], configuration: undefined }); } }());
 	// `getContainer` stands in for the workbench container that widgets use to host
 	// overflow nodes (suggest widget, post-paste selector); the fixture document body
 	// is the closest equivalent.
@@ -291,6 +301,9 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 		override readonly onShutdownVeto = Event.None;
 	}());
 	reg.defineInstance(IChatGoalSummaryService, new class extends mock<IChatGoalSummaryService>() { }());
+	reg.defineInstance(IScreenshotToolService, new class extends mock<IScreenshotToolService>() {
+		override getEditableAttachment() { return undefined; }
+	}());
 	reg.defineInstance(IAgentHostPolicyContinuationService, new class extends mock<IAgentHostPolicyContinuationService>() { }());
 	reg.defineInstance(IVoiceSessionController, new class extends mock<IVoiceSessionController>() {
 		override readonly targetSession = constObservable<URI | undefined>(undefined);
@@ -320,8 +333,10 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 	reg.defineInstance(IChatWidgetService, new class extends mock<IChatWidgetService>() {
 		override readonly lastFocusedWidget = undefined;
 		override readonly onDidAddWidget = Event.None;
+		override readonly onDidRemoveWidget = Event.None;
 		override readonly onDidBackgroundSession = Event.None;
 		override readonly onDidChangeFocusedWidget = Event.None;
+		override readonly onDidChangeWidgetVisibility = Event.None;
 		override readonly onDidChangeFocusedSession = Event.None;
 		override getAllWidgets(): readonly IChatWidget[] { return []; }
 		override getWidgetByInputUri() { return undefined; }
@@ -360,6 +375,10 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 	reg.defineInstance(IChatInputNoticeHubService, new class extends mock<IChatInputNoticeHubService>() {
 		override registerHost() { return Disposable.None; }
 		override toggleNoticeFocus() { return false; }
+	}());
+	reg.defineInstance(IChatUserImageAttachmentService, new class extends mock<IChatUserImageAttachmentService>() {
+		override readonly onDidAttachImages = Event.None;
+		override didAttachImages() { }
 	}());
 	reg.defineInstance(IWorkbenchEnvironmentService, new class extends mock<IWorkbenchEnvironmentService>() {
 		override readonly isExtensionDevelopment = false;
@@ -425,7 +444,10 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 		override async generateTitle() { return undefined; }
 	}());
 	reg.defineInstance(IChatContextService, new class extends mock<IChatContextService>() { }());
-	reg.defineInstance(IChatContextPickService, new class extends mock<IChatContextPickService>() { }());
+	reg.defineInstance(IChatContextPickService, new class extends mock<IChatContextPickService>() {
+		override readonly items = [];
+		override registerChatContextItem() { return Disposable.None; }
+	}());
 	// Needed whenever chat markdown contains a code block; returns no custom renderer so
 	// code blocks fall back to the normal editor-backed CodeBlockPart.
 	reg.defineInstance(IChatOutputRendererService, new class extends mock<IChatOutputRendererService>() {
@@ -438,6 +460,7 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 	reg.define(IChatAttachmentWidgetRegistry, ChatAttachmentWidgetRegistry);
 	reg.defineInstance(IChatAttachmentResolveService, new class extends mock<IChatAttachmentResolveService>() {
 		override async resolveDirectoryImages() { return []; }
+		override async countDirectoryImages() { return 0; }
 	}());
 	reg.defineInstance(IChatWidgetHistoryService, new class extends mock<IChatWidgetHistoryService>() { override getHistory() { return []; } override readonly onDidChangeHistory = Event.None; }());
 	reg.defineInstance(IChatImageCarouselService, new class extends mock<IChatImageCarouselService>() { }());
@@ -534,6 +557,7 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 		override readonly managedSandboxEnforced = constObservable(false);
 		override readonly managedSandboxAllowsBypass = constObservable(true);
 	}());
+	reg.define(ILocalChatAvailabilityService, LocalChatAvailabilityService);
 
 	const artifactGroups = options.artifactGroups ?? observableValue<readonly IArtifactSourceGroup[]>('artifactGroups', []);
 	reg.defineInstance(IChatArtifactsService, new class extends mock<IChatArtifactsService>() {

@@ -8,18 +8,22 @@ import { localize } from '../../../../nls.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Event } from '../../../../base/common/event.js';
 import { IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { constObservable, derived, IObservable, observableFromEvent, runOnChange } from '../../../../base/common/observable.js';
+import { isEqual } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { EditorInputCapabilities, IEditorSerializer, IUntypedEditorInput, Verbosity } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { MultiDiffEditorInput } from '../../multiDiffEditor/browser/multiDiffEditorInput.js';
+import { MultiDiffEditorItem } from '../../multiDiffEditor/browser/multiDiffSourceResolverService.js';
 import { MultiDiffEditorViewModel } from '../../../../editor/browser/widget/multiDiffEditor/multiDiffEditorViewModel.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 import { DockedEditorInput } from '../../../browser/parts/editor/dockedEditorInput.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { getSessionChangesFileCountLabel } from '../../sessions/common/changes.js';
 import { ISessionChangesService } from '../../../services/sessions/common/sessionChangesService.js';
+import { ISessionsManagementService } from '../../sessions/common/sessionsManagement.js';
 
 /**
  * Editor input for the Agents window Changes tab. It wraps the session's
@@ -33,18 +37,35 @@ export class SessionChangesEditorInput extends DockedEditorInput {
 
 	private readonly _innerInput = new MutableDisposable<MultiDiffEditorInput>();
 	private _viewModelRetainers = 0;
+	/** The title of the chat whose changes this editor shows, for an editor of a chat; `undefined` for one of a session. */
+	private readonly _chatTitle: IObservable<string | undefined>;
+	/** The count of changed files its tab announces. */
+	private readonly _fileCount: IObservable<number | undefined>;
 
 	constructor(
 		readonly multiDiffSource: URI,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
-		@ISessionChangesService private readonly sessionChangesService: ISessionChangesService,
+		@ISessionChangesService sessionChangesService: ISessionChangesService,
 		@IWorkbenchLayoutService layoutService: IWorkbenchLayoutService,
 		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
+		@ISessionsManagementService sessionsManagementService: ISessionsManagementService,
 	) {
 		super(editorGroupsService, layoutService);
 
-		const onDidChangeCount = Event.fromObservableLight(sessionChangesService.activeSessionUncommittedChangesCountObs);
+		this._fileCount = sessionChangesService.getChangesEditorFileCount(multiDiffSource);
+		const onDidChangeCount = Event.fromObservableLight(this._fileCount);
 		this._register(onDidChangeCount(() => this._onDidChangeLabel.fire()));
+
+		const sessionResource = sessionChangesService.getSessionResource(multiDiffSource);
+		const chatResource = sessionChangesService.getChatResource(multiDiffSource);
+		if (sessionResource && chatResource) {
+			const session = observableFromEvent(this, sessionsManagementService.onDidChangeSessions, () => sessionsManagementService.getSession(sessionResource));
+			this._chatTitle = derived(this, reader => session.read(reader)?.chats.read(reader).find(chat => isEqual(chat.resource, chatResource))?.title.read(reader) || undefined);
+			// The label follows the chat as it is renamed.
+			this._register(runOnChange(this._chatTitle, () => this._onDidChangeLabel.fire()));
+		} else {
+			this._chatTitle = constObservable(undefined);
+		}
 	}
 
 	override get resource(): URI {
@@ -67,11 +88,19 @@ export class SessionChangesEditorInput extends DockedEditorInput {
 		return localize('sessionChangesEditor.name', "Changes");
 	}
 
+	/**
+	 * Tells the Changes tabs of a session apart: the title of the chat for an editor of a chat, "Session" for one of the
+	 * session. Tabs show descriptions only of editors whose names collide, so a Changes tab on its own reads "Changes".
+	 */
+	override getDescription(_verbosity?: Verbosity): string | undefined {
+		return this._chatTitle.get() ?? localize('sessionChangesEditor.sessionDescription', "Session");
+	}
+
 	override getAriaLabel(): string {
-		const changeCount = this.sessionChangesService.activeSessionUncommittedChangesCountObs.get();
+		const changeCount = this._fileCount.get();
 		return !changeCount
-			? this.getName()
-			: localize('sessionChangesEditor.ariaLabel', "{0}, {1}", this.getName(), getSessionChangesFileCountLabel(changeCount));
+			? this.getTitle()
+			: localize('sessionChangesEditor.ariaLabel', "{0}, {1}", this.getTitle(), getSessionChangesFileCountLabel(changeCount));
 	}
 
 	override getLabelExtraClasses(): string[] {
@@ -83,7 +112,10 @@ export class SessionChangesEditorInput extends DockedEditorInput {
 	}
 
 	override getTitle(_verbosity?: Verbosity): string {
-		return this.getName();
+		const chatTitle = this._chatTitle.get();
+		return chatTitle
+			? localize('sessionChangesEditor.chatTitle', "Changes · {0}", chatTitle)
+			: this.getName();
 	}
 
 	private get innerInput(): MultiDiffEditorInput {
@@ -105,6 +137,13 @@ export class SessionChangesEditorInput extends DockedEditorInput {
 		return this.innerInput;
 	}
 
+	/** Sets or clears a view-local diff order on the wrapped multi-diff input without instantiating it while cleared. */
+	setResourceOrder(order: ((resources: readonly MultiDiffEditorItem[]) => readonly MultiDiffEditorItem[]) | undefined): void {
+		if (order || this._innerInput.value) {
+			this.innerInput.setResourceOrder(order);
+		}
+	}
+
 	async getViewModel(): Promise<MultiDiffEditorViewModel> {
 		return this.innerInput.getViewModel();
 	}
@@ -116,7 +155,7 @@ export class SessionChangesEditorInput extends DockedEditorInput {
 	/**
 	 * Keeps the resolved view model alive, even after this input is disposed, until the
 	 * returned handle is disposed. The Changes editor retains the input it is showing
-	 * while it resolves the next one, so replacing the input does not blank the diffs.
+	 * while it is cleared, so setting the same input again does not blank the diffs.
 	 */
 	retainViewModel(): IDisposable {
 		this._viewModelRetainers++;

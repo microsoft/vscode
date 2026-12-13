@@ -19,8 +19,8 @@ suite('Lifecycleservice', function () {
 
 	class TestLifecycleService extends NativeLifecycleService {
 
-		testHandleBeforeShutdown(reason: ShutdownReason): Promise<boolean> {
-			return super.handleBeforeShutdown(reason);
+		testHandleBeforeShutdown(reason: ShutdownReason, willRestart?: boolean): Promise<boolean> {
+			return super.handleBeforeShutdown(reason, willRestart);
 		}
 
 		testHandleWillShutdown(reason: ShutdownReason): Promise<void> {
@@ -35,6 +35,16 @@ suite('Lifecycleservice', function () {
 
 	teardown(async () => {
 		disposables.clear();
+	});
+
+	test('onBeforeShutdown - tells whether the application restarts', async function () {
+		const willRestart: (boolean | undefined)[] = [];
+		disposables.add(lifecycleService.onBeforeShutdown(e => willRestart.push(e.willRestart)));
+
+		await lifecycleService.testHandleBeforeShutdown(ShutdownReason.QUIT, true);
+		await lifecycleService.testHandleBeforeShutdown(ShutdownReason.QUIT);
+
+		assert.deepStrictEqual(willRestart, [true, false]);
 	});
 
 	test('onBeforeShutdown - final veto called after other vetos', async function () {

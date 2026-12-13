@@ -7,9 +7,12 @@ import { Event } from '../../../base/common/event.js';
 import * as platform from '../../../base/common/platform.js';
 import type { IExperimentationFilterProvider } from 'tas-client';
 import { COPILOT_INTEGRATION_ID } from '../../endpoint/common/licenseAgreement.js';
+import { createDecorator } from '../../instantiation/common/instantiation.js';
 
 export const ASSIGNMENT_STORAGE_KEY = 'VSCode.ABExp.FeatureData';
 export const ASSIGNMENT_REFETCH_INTERVAL = 60 * 60 * 1000; // 1 hour
+
+export const IAssignmentService = createDecorator<IAssignmentService>('assignmentService');
 
 export interface IAssignmentService {
 	readonly _serviceBrand: undefined;
@@ -17,6 +20,8 @@ export interface IAssignmentService {
 	/** Signals refreshed live assignments, including periodic refreshes. Consumers should read their treatments again. */
 	readonly onDidRefetchAssignments: Event<void>;
 	getTreatment<T extends string | number | boolean>(name: string): Promise<T | undefined>;
+	/** The experiments in the telemetry assignment context, or `undefined` when experiments are disabled. */
+	getCurrentExperiments(): Promise<string[] | undefined>;
 }
 
 export enum TargetPopulation {
@@ -41,11 +46,8 @@ https://experimentation.visualstudio.com/Analysis%20and%20Experimentation/_git/A
 "X-VSCode-Platform": "platform",
 "X-VSCode-ReleaseDate": "releasedate",
 "X-VSCode-WindowKind": "windowkind"
-"integratorid": "integratorid"
 */
 export enum Filters {
-	IntegratorId = 'integratorid',
-
 	/**
 	 * The market in which the extension is distributed.
 	 */
@@ -131,8 +133,6 @@ export class AssignmentFilterProvider implements IExperimentationFilterProvider 
 
 	getFilterValue(filter: string): string | null {
 		switch (filter) {
-			case Filters.IntegratorId:
-				return COPILOT_INTEGRATION_ID;
 			case Filters.ApplicationVersion:
 				return trimVersionSuffix(this.version); // productService.version
 			case Filters.Build:
@@ -195,8 +195,8 @@ function formatReleaseDate(iso: string): string {
 }
 
 /**
- * userParam names for the new TAS assignments API, emitted by {@link VSCodeCoreAssignmentsFilterProvider}.
- * The integrator is shared with CAPI; VS Code-specific parameters replace the legacy X-VSCode-* headers.
+ * userParam names for the new TAS assignments API (POST /api/v1/assignments), emitted by
+ * {@link VSCodeCoreAssignmentsFilterProvider}. These are sent only in the new endpoint's JSON body.
  */
 export enum AssignmentsFilters {
 	IntegratorId = 'integratorid',

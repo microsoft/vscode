@@ -4,6 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { IDiffComputer as IExternalDiffComputer, createDiffComputer as createExternalDiffComputer } from '@vscode/diff';
+// #if MONACO
+// import { createTsDiffComputer } from '@vscode/diff/core';
+// #endif
 import { resolveAmdNodeModulePath } from '../../../amdX.js';
 import { LineRange } from '../core/ranges/lineRange.js';
 import { OffsetRange } from '../core/ranges/offsetRange.js';
@@ -19,22 +22,52 @@ let externalModulePromise: Promise<ExternalDiffModule> | undefined;
 
 function loadExternalModule(): Promise<ExternalDiffModule> {
 	if (!externalModulePromise) {
+		// #if MONACO
+		// // The standalone editor's users bundle `@vscode/diff` like any other dependency; it has no wasm there.
+		// externalModulePromise = Promise.resolve({ createDiffComputer: async () => createTsDiffComputer() });
+		// #else
 		const url = resolveAmdNodeModulePath('@vscode/diff', 'dist/index.js');
 		// Use a runtime-computed URL to keep bundlers from rewriting the import.
 		externalModulePromise = import(/* webpackIgnore: true */ /* @vite-ignore */ `${url}`) as Promise<ExternalDiffModule>;
+		// #endif
 	}
 	return externalModulePromise;
 }
 
-const externalComputers = new Map<boolean, Promise<ILinesDiffComputer>>();
+const externalDiffComputers = new Map<boolean, Promise<IExternalDiffComputer>>();
 
-export function getExternalLinesDiffComputer(useWasm: boolean): Promise<ILinesDiffComputer> {
-	let computer = externalComputers.get(useWasm);
+function getExternalDiffComputer(useWasm: boolean): Promise<IExternalDiffComputer> {
+	let computer = externalDiffComputers.get(useWasm);
 	if (!computer) {
-		computer = loadExternalModule().then(m => createExternalLinesDiffComputer(m, useWasm));
-		externalComputers.set(useWasm, computer);
+		computer = loadExternalModule().then(m => m.createDiffComputer({ useWasm }));
+		externalDiffComputers.set(useWasm, computer);
 	}
 	return computer;
+}
+
+export async function getExternalLinesDiffComputer(useWasm: boolean): Promise<ILinesDiffComputer> {
+	return new ExternalLinesDiffComputer(await getExternalDiffComputer(useWasm));
+}
+
+export interface IPackageDiffComputer {
+	readonly computer: IExternalDiffComputer;
+	readonly wasm: boolean;
+}
+
+let packageDiffComputer: Promise<IPackageDiffComputer> | undefined;
+
+/**
+ * The wasm backend of `@vscode/diff`, or its TypeScript backend where wasm cannot be loaded (e.g. a CSP without `wasm-unsafe-eval`).
+ * Rejects only if the package itself cannot be loaded.
+ */
+export function getPackageDiffComputer(): Promise<IPackageDiffComputer> {
+	if (!packageDiffComputer) {
+		packageDiffComputer = getExternalDiffComputer(true).then(
+			computer => ({ computer, wasm: true }),
+			async () => ({ computer: await getExternalDiffComputer(false), wasm: false }),
+		);
+	}
+	return packageDiffComputer;
 }
 
 export async function createExternalLinesDiffComputer(externalModule: ExternalDiffModule, useWasm: boolean): Promise<ILinesDiffComputer> {
@@ -44,7 +77,7 @@ export async function createExternalLinesDiffComputer(externalModule: ExternalDi
 /**
  * Adapts the offset-based string edit of `@vscode/diff` to line range mappings.
  */
-class ExternalLinesDiffComputer implements ILinesDiffComputer {
+export class ExternalLinesDiffComputer implements ILinesDiffComputer {
 	constructor(private readonly _computer: IExternalDiffComputer) { }
 
 	computeDiff(originalLines: string[], modifiedLines: string[], options: ILinesDiffComputerOptions): LinesDiff {

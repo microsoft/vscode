@@ -453,6 +453,32 @@ suite('domainMatcher', () => {
 			assert.strictEqual(isDomainAllowed('evil.com', [], ['evil.com']), false);
 		});
 
+		test('localhost denies cover reserved subdomains without widening allows', () => {
+			assert.deepStrictEqual({
+				denied: ['localhost', 'LOCALHOST.', 'http://localhost:3000/path'].map(pattern =>
+					isDomainAllowed('sub.localhost', ['*.localhost'], [pattern])),
+				allowed: [
+					isDomainAllowed('sub.localhost', ['localhost'], []),
+					isDomainAllowed('sub.localhost', ['*.localhost'], []),
+					isDomainAllowed('sub.localhost', ['sub.localhost'], []),
+				],
+				unrelated: [
+					isDomainAllowed('localhost.example.com', [], ['localhost']),
+					isDomainAllowed('notlocalhost', [], ['localhost']),
+				],
+				specificDeny: [
+					isDomainAllowed('sub.localhost', [], ['sub.localhost']),
+					isDomainAllowed('other.localhost', [], ['sub.localhost']),
+					isDomainAllowed('localhost', [], ['sub.localhost']),
+				],
+			}, {
+				denied: [false, false, false],
+				allowed: [false, true, true],
+				unrelated: [true, true],
+				specificDeny: [false, true, true],
+			});
+		});
+
 		test('wildcard allowed with specific deny', () => {
 			assert.strictEqual(isDomainAllowed('safe.com', ['*'], ['evil.com']), true);
 			assert.strictEqual(isDomainAllowed('evil.com', ['*'], ['evil.com']), false);

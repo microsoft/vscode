@@ -7,6 +7,11 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { mergeSectionOrder, resolveSectionOrder, restoreSectionOrderPositions, SessionSectionOrderService, spliceSectionOrder } from '../../browser/sessionSectionOrderService.js';
+import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
+
+/** The environment of the Agents window, which adopts the Sessions list state of older builds. */
+const agentsWindowEnvironment = upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true });
 
 suite('SessionSectionOrder Helpers', () => {
 
@@ -91,7 +96,7 @@ suite('SessionSectionOrderService', () => {
 
 	test('restores captured positions that retain dropped, and persists them', () => {
 		const storageService = disposables.add(new InMemoryStorageService());
-		const service = disposables.add(new SessionSectionOrderService(storageService));
+		const service = disposables.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment));
 		service.reorder(['g1', 'g2', 'g3'], 'g1', 'g3', 'after');
 		const positions = service.capturePositions(['g2']);
 		service.retain(['g1', 'g3']);
@@ -105,7 +110,7 @@ suite('SessionSectionOrderService', () => {
 		assert.deepStrictEqual({
 			afterRetain,
 			restored: service.resolveOrder(['g1', 'g2', 'g3']),
-			reloaded: disposables.add(new SessionSectionOrderService(storageService)).resolveOrder(['g1', 'g2', 'g3']),
+			reloaded: disposables.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment)).resolveOrder(['g1', 'g2', 'g3']),
 			changes,
 		}, {
 			// Without its position, 'g2' falls back to its default place after 'g1'.
@@ -118,7 +123,7 @@ suite('SessionSectionOrderService', () => {
 
 	test('adopts the position and promotion of a former identity unless it has its own', () => {
 		const storageService = disposables.add(new InMemoryStorageService());
-		const service = disposables.add(new SessionSectionOrderService(storageService));
+		const service = disposables.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment));
 		service.reorder(['a', 'b', 'c'], 'a', 'c', 'after', 'a');
 		let changes = 0;
 		disposables.add(service.onDidChange(() => changes++));
@@ -133,7 +138,7 @@ suite('SessionSectionOrderService', () => {
 		assert.deepStrictEqual({
 			order: service.capturePositions(ids).order,
 			promoted: ids.filter(id => service.isPromoted(id)),
-			reloaded: disposables.add(new SessionSectionOrderService(storageService)).capturePositions(ids).order,
+			reloaded: disposables.add(new SessionSectionOrderService(storageService, agentsWindowEnvironment)).capturePositions(ids).order,
 			changes,
 		}, {
 			order: ['b', 'c', 'a', 'renamed-a'],

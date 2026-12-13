@@ -38,34 +38,18 @@ export function getColorClass(terminalOrColorKey: ITerminalInstance | IExtension
 	return undefined;
 }
 
-export function getStandardColors(colorTheme: IColorTheme): string[] {
-	const standardColors: string[] = [];
-
-	for (const colorKey in ansiColorMap) {
-		const color = colorTheme.getColor(colorKey);
-		if (color && !colorKey.toLowerCase().includes('bright')) {
-			standardColors.push(colorKey);
-		}
-	}
-	return standardColors;
+/**
+ * @param includeBright Whether to include the bright ANSI colors, which the appearance items offer but the
+ * Change Color... quick pick doesn't.
+ */
+export function getStandardColors(colorTheme: IColorTheme, includeBright = true): string[] {
+	return Object.keys(ansiColorMap).filter(colorKey => colorTheme.getColor(colorKey) && (includeBright || !colorKey.toLowerCase().includes('bright')));
 }
 
 export function createColorStyleElement(colorTheme: IColorTheme): IDisposable {
 	const disposable = new DisposableStore();
-	const standardColors = getStandardColors(colorTheme);
 	const styleElement = createStyleSheet(undefined, undefined, disposable);
-	let css = '';
-	for (const colorKey of standardColors) {
-		const colorClass = getColorClass(colorKey);
-		const color = colorTheme.getColor(colorKey);
-		if (color) {
-			css += (
-				`.monaco-workbench .${colorClass} .codicon:first-child:not(.codicon-split-horizontal):not(.codicon-trashcan):not(.file-icon)` +
-				`{ color: ${color} !important; }`
-			);
-		}
-	}
-	styleElement.textContent = css;
+	styleElement.textContent = getColorStyleContent(colorTheme);
 	return disposable;
 }
 

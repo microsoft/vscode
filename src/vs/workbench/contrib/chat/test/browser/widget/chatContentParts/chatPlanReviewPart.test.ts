@@ -13,6 +13,7 @@ import { IDialogService } from '../../../../../../../platform/dialogs/common/dia
 import { TestDialogService } from '../../../../../../../platform/dialogs/test/common/testDialogService.js';
 import { FileChangesEvent, FileChangeType, IFileService } from '../../../../../../../platform/files/common/files.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
+import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IPlanReviewFeedbackService, PlanReviewFeedbackService } from '../../../../browser/planReviewFeedback/planReviewFeedbackService.js';
 import { ChatPlanReviewPart, IChatPlanReviewPartOptions } from '../../../../browser/widget/chatContentParts/chatPlanReviewPart.js';
 import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
@@ -30,6 +31,7 @@ import { Emitter, Event as VSCodeEvent } from '../../../../../../../base/common/
 import { IContextMenuService } from '../../../../../../../platform/contextview/browser/contextView.js';
 import { INotificationService } from '../../../../../../../platform/notification/common/notification.js';
 import { toAgentHostUri, fromAgentHostUri } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
+import { IChatInputSuggestionService } from '../../../../common/sessionObserver/chatSessionObserver.js';
 
 function createMockReview(overrides?: Partial<IChatPlanReview>): IChatPlanReview {
 	return {
@@ -40,6 +42,11 @@ function createMockReview(overrides?: Partial<IChatPlanReview>): IChatPlanReview
 		canProvideFeedback: false,
 		...overrides,
 	};
+}
+
+/** A plan review as the model has it while it is pending, whose comments every widget that shows it shares. */
+function createReviewDataWithPlan(): ChatPlanReviewData {
+	return new ChatPlanReviewData('Review Plan', '# Plan\n- step 1\n- step 2', [{ label: 'Autopilot', default: true }], true, URI.parse('file:///plan.md').toJSON());
 }
 
 function createMockReviewWithPlan(overrides?: Partial<IChatPlanReview>): IChatPlanReview {
@@ -87,6 +94,7 @@ suite('ChatPlanReviewPart', () => {
 	let lastSubmitResult: IChatPlanReviewResult | undefined;
 	let submitCount = 0;
 	let lastFeedbackService: IPlanReviewFeedbackService | undefined;
+	let lastInstantiationService: TestInstantiationService | undefined;
 	let lastEditorService: IEditorService | undefined;
 	let lastTextFileService: ITextFileService | undefined;
 	let lastModelService: IModelService | undefined;
@@ -95,8 +103,9 @@ suite('ChatPlanReviewPart', () => {
 	let fileChangesEmitter: Emitter<FileChangesEvent> | undefined;
 	const notificationErrors: string[] = [];
 
-	function createWidget(review: IChatPlanReview, dialogService?: TestDialogService, onSubmit?: () => void): ChatPlanReviewPart {
+	function createWidget(review: IChatPlanReview, dialogService?: TestDialogService, onSubmit?: () => void, setup?: (inst: TestInstantiationService) => void): ChatPlanReviewPart {
 		const instantiationService = workbenchInstantiationService(undefined, store);
+		setup?.(instantiationService);
 		sinon.stub(instantiationService.get(INotificationService), 'error').callsFake(message => {
 			notificationErrors.push(String(message));
 		});
@@ -106,6 +115,7 @@ suite('ChatPlanReviewPart', () => {
 		instantiationService.stub(IPlanReviewFeedbackService, feedbackService); instantiationService.stub(IUserInteractionService, new MockUserInteractionService());
 
 		lastFeedbackService = feedbackService;
+		lastInstantiationService = instantiationService;
 		lastEditorService = instantiationService.get(IEditorService);
 		lastTextFileService = instantiationService.get(ITextFileService);
 		lastModelService = instantiationService.get(IModelService);
@@ -139,6 +149,7 @@ suite('ChatPlanReviewPart', () => {
 		lastSubmitResult = undefined;
 		submitCount = 0;
 		lastFeedbackService = undefined;
+		lastInstantiationService = undefined;
 		lastEditorService = undefined;
 		lastTextFileService = undefined;
 		lastModelService = undefined;
@@ -608,6 +619,47 @@ suite('ChatPlanReviewPart', () => {
 					feedbackInlineMarkdown: 'Inline comments on `plan.md`:\n- **Line 5:** Keep this comment',
 				},
 			});
+		});
+
+		test('a review rendered by two widgets that show its chat, one docking it, has one set of inline comments, kept as either lets go of it', async () => {
+			const review = createReviewDataWithPlan();
+			createWidget(review);
+			const planUri = URI.revive(review.planUri!);
+			const service = lastFeedbackService!;
+			service.addFeedback(planUri, 5, 1, 'From A');
+			const results: IChatPlanReviewResult[] = [];
+			const createCopy = () => store.add(lastInstantiationService!.createInstance(ChatPlanReviewPart, review, createMockContext(), { onSubmit: result => { results.push(result); } }));
+			const comments = () => service.getFeedback(planUri).map(item => item.text);
+
+			const copy = createCopy();
+			const seenByCopy = comments();
+			copy.dispose();
+			const keptForA = comments();
+			createCopy();
+			const submitted = await service.submitAllFeedback(planUri);
+
+			assert.deepStrictEqual({ seenByCopy, keptForA, submitted, results: results.map(result => result.feedbackInlineMarkdown) }, {
+				seenByCopy: ['From A'],
+				keptForA: ['From A'],
+				submitted: true,
+				results: ['Inline comments on `plan.md`:\n- **Line 5:** From A'],
+			});
+		});
+
+		test('a review\'s overall comment is the same in every widget that shows it: the one registered last submits the comment typed in another', async () => {
+			const review = createReviewDataWithPlan();
+			createWidget(review);
+			const first = widget;
+			const planUri = URI.revive(review.planUri!);
+			const results: IChatPlanReviewResult[] = [];
+			store.add(lastInstantiationService!.createInstance(ChatPlanReviewPart, review, createMockContext(), { onSubmit: result => { results.push(result); } }));
+			const textarea = first.domNode.querySelector('.chat-plan-review-feedback-textarea') as HTMLTextAreaElement;
+			textarea.value = 'Written in the first copy';
+			textarea.dispatchEvent(new Event('input'));
+
+			const submitted = await lastFeedbackService!.submitAllFeedback(planUri);
+
+			assert.deepStrictEqual({ submitted, fromFirst: lastSubmitResult, fromLater: results.map(result => result.feedbackOverall) }, { submitted: true, fromFirst: undefined, fromLater: ['Written in the first copy'] });
 		});
 
 		test('renders comments list and updates Submit Feedback count when service has items', async () => {
@@ -1283,6 +1335,72 @@ suite('ChatPlanReviewPart', () => {
 				used: true,
 				buttonCount: 0,
 			});
+		});
+	});
+
+	suite('Suggested decision (Next Action Prediction)', () => {
+		function suggesting(decision: 'approve' | 'reject' | undefined, freeform?: string) {
+			const interactions: string[] = [];
+			const service = {
+				claimAnswerSurface: (_session, kind, requestId) => ({
+					answer: kind === 'planDecision' && requestId === 'r1' ? { reviewId: 'r1', decision, ...(decision === 'approve' ? { approveInstead: { exit_only: 'interactive' } } : {}), freeform } : undefined,
+					onDidChangeAnswer: VSCodeEvent.None,
+					dispose() { },
+					submit() { },
+					reportInteraction: state => interactions.push(state),
+					bindAnswerBox: () => toDisposable(() => { }),
+					focusAnswer() { },
+				}),
+			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
+			return { interactions, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };
+		}
+		const starred = () => [...widget.domNode.querySelectorAll('.chat-plan-review-footer .chat-plan-review-suggested-action')].map(b => b.textContent?.trim());
+
+		test('an approving suggestion stars the review\'s own action, never choosing it', () => {
+			const s = suggesting('approve');
+			createWidget(createMockReview({ resolveId: 'r1', actions: [{ label: 'Implement Plan', default: true }, { label: 'Autopilot' }] }), undefined, undefined, s.setup);
+			assert.deepStrictEqual(starred(), ['Implement Plan']);
+			assert.deepStrictEqual([...new Set(s.interactions)], ['shown']);
+			assert.strictEqual(submitCount, 0);
+		});
+
+		test('an approving suggestion stars the action it takes in place of the review\'s selected one', () => {
+			const s = suggesting('approve');
+			const actions = [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'autopilot', label: 'Implement with Autopilot' }, { id: 'interactive', label: 'Implement Plan' }];
+			createWidget(createMockReview({ resolveId: 'r1', actions }), undefined, undefined, s.setup);
+			assert.deepStrictEqual(starred(), ['Implement Plan']);
+			getFooterButtons(widget).find(b => b.textContent?.trim() === 'Implement Plan')!.click();
+			assert.deepStrictEqual(lastSubmitResult, { action: 'Implement Plan', actionId: 'interactive', rejected: false });
+			assert.strictEqual(s.interactions.at(-1), 'accepted');
+		});
+
+		test('without a suggestion to approve, the agent\'s recommendation stays the primary action', () => {
+			const s = suggesting('reject');
+			createWidget(createMockReview({ resolveId: 'r1', actions: [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'interactive', label: 'Implement Plan' }] }), undefined, undefined, s.setup);
+			assert.ok(getFooterButtons(widget).some(b => b.textContent?.trim() === 'Approve Plan Only'));
+		});
+
+		test('a suggestion to request changes stars Reject', () => {
+			const s = suggesting('reject');
+			createWidget(createMockReview({ resolveId: 'r1' }), undefined, undefined, s.setup);
+			assert.deepStrictEqual(starred(), ['Reject']);
+			assert.deepStrictEqual([...new Set(s.interactions)], ['shown']);
+		});
+
+		test('suggested feedback is reported shown once the feedback box opens', async () => {
+			const s = suggesting(undefined, 'Split step two');
+			createWidget(createMockReviewWithPlan({ resolveId: 'r1' }), undefined, undefined, s.setup);
+			getReviewButton(widget)!.click();
+			await tick();
+			assert.deepStrictEqual(s.interactions, ['shown']);
+		});
+
+		test('a different review cannot show or insert the suggested decision and feedback', () => {
+			const s = suggesting('approve', 'Split step two');
+			createWidget(createMockReview({ resolveId: 'r2', canProvideFeedback: true }), undefined, undefined, s.setup);
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true }));
+			assert.deepStrictEqual([starred(), textarea.placeholder.includes('Split step two'), textarea.value, s.interactions], [[], false, '', []]);
 		});
 	});
 
