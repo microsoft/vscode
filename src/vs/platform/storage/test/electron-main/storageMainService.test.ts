@@ -691,7 +691,7 @@ suite('StorageMainService', function () {
 			storageService.store('neverWritten', 'old', scope, StorageTarget.MACHINE);
 			await storageService.writeThrough('neverWritten', undefined, scope, StorageTarget.MACHINE);
 
-			// The value cannot be written through: it is written with the other changes of the window then
+			// The value cannot be written through: it is not written later with the other changes of the window either
 			storageService.store('failed', 'old', scope, StorageTarget.MACHINE);
 			application.failCalls = true;
 			const error = await storageService.writeThrough('failed', 'new', scope, StorageTarget.MACHINE).then(() => undefined, error => error.message);
@@ -706,7 +706,7 @@ suite('StorageMainService', function () {
 			};
 			await application.close();
 
-			deepStrictEqual(result, { mainProcess: ['new', 'new', undefined, 'new'], window: ['new', 'new', undefined, 'new'], error: 'failed' });
+			deepStrictEqual(result, { mainProcess: ['new', 'new', undefined, undefined], window: ['new', 'new', undefined, 'new'], error: 'failed' });
 		}));
 
 		test('a window that has closed its storage still writes a value through', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
@@ -741,6 +741,7 @@ suite('StorageMainService', function () {
 		const lockCases: ReadonlyArray<{ readonly name: string; readonly latencies: readonly [number, number] }> = [
 			{ name: 'the next holder is slow', latencies: [1, 20] },
 			{ name: 'the previous holder is slow', latencies: [20, 1] },
+			{ name: 'a message takes longer than a window waits to write its changes', latencies: [120, 1] },
 		];
 
 		for (const { name, latencies } of lockCases) {
@@ -790,6 +791,30 @@ suite('StorageMainService', function () {
 
 			// One request and its answer, 5ms each
 			deepStrictEqual({ storedAfter, otherChangeWrittenByThen, otherChangeWrittenLater }, { storedAfter: 10, otherChangeWrittenByThen: undefined, otherChangeWrittenLater: '19' });
+		}));
+
+		test('a value that another window stored after it saw the value is not replaced when a message takes longer than a window waits to write its changes', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+			const application = createApplication();
+			const slow = await application.openWindow(60);
+			const fast = await application.openWindow(1);
+			const scope = StorageScope.APPLICATION;
+			await timeout(1000);
+
+			// The slow window gets its answer 120ms after it sent the value: its changes that wait are written before that
+			const sawFirst = Event.toPromise(fast.storageService.onDidChangeValue(scope, 'key', disposables));
+			const stored = slow.storageService.writeThrough('key', 'first', scope, StorageTarget.MACHINE);
+			await sawFirst;
+			await fast.storageService.writeThrough('key', 'second', scope, StorageTarget.MACHINE);
+			await stored;
+			await timeout(1000);
+			const values = {
+				mainProcess: application.storageMainService.applicationStorage.get('key'),
+				slow: slow.storageService.get('key', scope),
+				fast: fast.storageService.get('key', scope),
+			};
+			await application.close();
+
+			deepStrictEqual(values, { mainProcess: 'second', slow: 'second', fast: 'second' });
 		}));
 
 		test('a secret that another window stored later is not replaced when the changes of the first window are written', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {

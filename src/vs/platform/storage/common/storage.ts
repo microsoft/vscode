@@ -235,14 +235,19 @@ export interface IStorageService {
 	 *
 	 * Where other windows share the storage, the value is written on its
 	 * own, ahead of the other changes of this window that wait to be
-	 * written, and the other windows are told about it right away. For a
-	 * storage that only this window uses, this is the same as `store`.
+	 * written, and the change is sent to the other windows right away.
+	 * For a storage that only this window uses, this is the same as
+	 * `store`.
 	 *
 	 * @returns a `Promise` that can be awaited on when the value has
-	 * reached the underlying storage and the other windows that share
-	 * the storage have been told about it. If the value cannot be written
-	 * on its own, the promise rejects and the value is written with the
-	 * other changes of this window, like a value stored with `store`.
+	 * reached the underlying storage and the change has been sent to the
+	 * other windows that share the storage. A window has the value before
+	 * anything that the process that owns the storage sends to it later,
+	 * such as the grant of an extension lock. A window that reads without
+	 * waiting for something like that can still read the previous value
+	 * for as long as the change takes to arrive. If the value cannot be
+	 * written, the promise rejects: this window then reads the value, but
+	 * the underlying storage and the other windows do not have it.
 	 */
 	writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void>;
 }

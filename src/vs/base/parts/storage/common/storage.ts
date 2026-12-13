@@ -102,12 +102,11 @@ export interface IStorage extends IDisposable {
 	whenFlushed(): Promise<void>;
 
 	/**
-	 * Removes the given value of a key, or its deletion when the value
-	 * is `undefined`, from the changes that wait to be written: for a
-	 * caller that has written it to the database itself. A change of the
-	 * key that was made since is kept.
+	 * Removes the change of the given key from the changes that wait to
+	 * be written: for a caller that writes the value this storage has for
+	 * the key to the database itself. That value stays.
 	 */
-	discardPending(key: string, value: string | undefined): void;
+	discardPending(key: string): void;
 
 	optimize(): Promise<void>;
 
@@ -368,12 +367,9 @@ export class Storage extends Disposable implements IStorage {
 		return this.pendingInserts.size > 0 || this.pendingDeletes.size > 0;
 	}
 
-	discardPending(key: string, value: string | undefined): void {
-		if (value === undefined) {
-			this.pendingDeletes.delete(key);
-		} else if (this.pendingInserts.get(key) === value) {
-			this.pendingInserts.delete(key);
-		}
+	discardPending(key: string): void {
+		this.pendingInserts.delete(key);
+		this.pendingDeletes.delete(key);
 	}
 
 	private async flushPending(): Promise<void> {

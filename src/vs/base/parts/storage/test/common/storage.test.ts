@@ -32,26 +32,26 @@ suite('Storage', () => {
 		// Values and a removal that wait to be written
 		await storage.set('removed', 'value');
 		void storage.set('discarded', 'value');
-		void storage.set('changedSince', 'newer value');
 		void storage.set('kept', 'value');
 		void storage.delete('removed');
 
-		storage.discardPending('discarded', 'value');
-		storage.discardPending('changedSince', 'value');
-		storage.discardPending('removed', undefined);
-		storage.discardPending('unknown', 'value');
+		storage.discardPending('discarded');
+		storage.discardPending('removed');
+		storage.discardPending('unknown');
+		const read = [storage.get('discarded'), storage.get('removed')]; // the storage itself keeps what was set
 		await timeout(1000);
 		const afterDiscarding = await written();
 
 		// Nothing is left to write: whoever waits for that must not wait forever
 		void storage.set('discarded', 'another value');
 		const flushed = storage.whenFlushed();
-		storage.discardPending('discarded', 'another value');
+		storage.discardPending('discarded');
 		await flushed;
 
-		assert.deepStrictEqual({ afterDiscarding, inTheEnd: await written() }, {
-			afterDiscarding: { removed: 'value', changedSince: 'newer value', kept: 'value' },
-			inTheEnd: { removed: 'value', changedSince: 'newer value', kept: 'value' }
+		assert.deepStrictEqual({ read, afterDiscarding, inTheEnd: await written() }, {
+			read: ['value', undefined],
+			afterDiscarding: { removed: 'value', kept: 'value' },
+			inTheEnd: { removed: 'value', kept: 'value' }
 		});
 	}));
 });

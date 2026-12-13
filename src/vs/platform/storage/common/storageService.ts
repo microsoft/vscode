@@ -149,9 +149,14 @@ export class RemoteStorageService extends AbstractStorageService {
 			return; // only this window uses the storage
 		}
 
+		// Storing the value has also added it to the changes of this window that
+		// wait to be written. Those are written once there was no new change for
+		// a while, and the value would then replace what another window has
+		// stored meanwhile. So the value must only ever be sent once, below.
+		this.getStorage(scope)?.discardPending(key);
+
 		// The value is sent on its own, and the process that owns the storage
-		// is asked to tell the windows right away. If that fails, the value is
-		// written with the other changes of this window, like any stored value.
+		// is asked to tell the windows right away.
 		const update: ISerializableUpdateRequest = { ...request, announce: true };
 		if (value === undefined) {
 			update.delete = [key];
@@ -159,12 +164,6 @@ export class RemoteStorageService extends AbstractStorageService {
 			update.insert = [[key, value]];
 		}
 		await this.remoteService.getChannel('storage').call('updateItems', update);
-
-		// Storing the value has also added it to the changes of this window that
-		// wait to be written. Those are written once there was no new change for
-		// a while, and the value would then replace what another window has
-		// stored meanwhile.
-		this.getStorage(scope)?.discardPending(key, value);
 	}
 
 	private getStorageRequest(scope: StorageScope): IBaseSerializableStorageRequest | undefined {
