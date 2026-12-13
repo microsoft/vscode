@@ -672,7 +672,8 @@ class DOMFocusController<T> implements IDisposable {
 	private focusActionRow(e: FocusEvent | KeyboardEvent): void {
 		const target = e.composedPath()[0] ?? e.target;
 		const control = getListControlType(target);
-		if (control !== 'action' && !(control === undefined && isHTMLElement(target) && target.matches('[role=button], [role=link]'))) {
+		const ariaAction = control === undefined && isHTMLElement(target) && target.matches('[role=button], [role=link], [role=checkbox], [role=switch], [role=menuitem]');
+		if (control !== 'action' && !ariaAction) {
 			return;
 		}
 		const owner = e.composedPath().find(element => isHTMLElement(element) && element.classList.contains('monaco-list'));

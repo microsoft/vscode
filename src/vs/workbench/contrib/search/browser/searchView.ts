@@ -8,7 +8,7 @@ import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js
 import * as aria from '../../../../base/browser/ui/aria/aria.js';
 import { MessageType } from '../../../../base/browser/ui/inputbox/inputBox.js';
 import { IIdentityProvider } from '../../../../base/browser/ui/list/list.js';
-import { IAsyncDataSource, ITreeContextMenuEvent, ObjectTreeElementCollapseState } from '../../../../base/browser/ui/tree/tree.js';
+import { IAsyncDataSource, ITreeContextMenuEvent, ITreeEvent, ObjectTreeElementCollapseState } from '../../../../base/browser/ui/tree/tree.js';
 import { Delayer, RunOnceScheduler, Throttler } from '../../../../base/common/async.js';
 import * as errors from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
@@ -2293,13 +2293,10 @@ export class SearchView extends ViewPane {
 	}
 
 	private registerMatchFocusListener(): void {
-		this._register(Event.debounce(this.tree.onDidChangeFocus, (last, event) => event, DEBOUNCE_DELAY, true)(event => {
-			if (isListActionFocusChange(event.browserEvent)) {
-				return;
-			}
-			const selection = this.tree.getSelection();
-			const focus = this.tree.getFocus()[0];
-			if (selection.length > 1 && isSearchTreeMatch(focus)) {
+		// Action focus must neither start the debounce window nor replace a pending match.
+		const navigation = Event.filter(this.tree.onDidChangeFocus, event => !isListActionFocusChange(event.browserEvent));
+		this._register(Event.debounce<ITreeEvent<RenderableMatch>, RenderableMatch | undefined>(navigation, (_, event) => event.elements[0], DEBOUNCE_DELAY, true)(focus => {
+			if (this.tree.getSelection().length > 1 && isSearchTreeMatch(focus) && this.tree.hasNode(focus)) {
 				this.onFocus(focus, true);
 			}
 		}));

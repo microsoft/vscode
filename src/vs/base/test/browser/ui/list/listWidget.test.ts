@@ -7,6 +7,7 @@ import assert from 'assert';
 import { $, addDisposableListener } from '../../../../browser/dom.js';
 import { IListRenderer, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
 import { DefaultStyleController, List, unthemedListStyles } from '../../../../browser/ui/list/listWidget.js';
+import { Toggle, unthemedToggleStyles } from '../../../../browser/ui/toggle/toggle.js';
 import { range } from '../../../../common/arrays.js';
 import { timeout } from '../../../../common/async.js';
 import { toDisposable } from '../../../../common/lifecycle.js';
@@ -200,7 +201,7 @@ suite('ListWidget', function () {
 		assert.strictEqual(document.activeElement, list.getHTMLElement());
 	});
 
-	for (const role of ['button', 'link']) {
+	for (const role of ['button', 'link', 'switch', 'menuitem']) {
 		testWithNativeKeys(`Down from a tabbable ARIA ${role} continues from its row`, async pressKey => {
 			const start = $('input');
 			const action = $('span', { role, tabindex: 0 }, 'Show');
@@ -213,6 +214,21 @@ suite('ListWidget', function () {
 			assert.strictEqual(document.activeElement, list.getHTMLElement());
 		});
 	}
+
+	testWithNativeKeys('Down from a tabbable checkbox continues from its row without selecting it', async pressKey => {
+		const start = $('input');
+		const toggle = store.add(new Toggle({ title: 'Include', isChecked: false, ...unthemedToggleStyles }));
+		const list = createListWithRows([start], [toggle.domNode], []);
+		start.focus();
+		await pressKey('Tab');
+		assert.strictEqual(document.activeElement, toggle.domNode);
+		await pressKey('Enter');
+		assert.strictEqual(toggle.checked, true);
+		assert.deepStrictEqual(list.getSelection(), []);
+		await pressKey('ArrowDown');
+		assert.deepStrictEqual(list.getFocus(), [2]);
+		assert.strictEqual(document.activeElement, list.getHTMLElement());
+	});
 
 	testWithNativeKeys('editing a row allows typing and Enter without selecting the row', async pressKey => {
 		const editor = $('div', { contenteditable: 'true' });

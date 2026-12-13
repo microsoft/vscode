@@ -36,7 +36,11 @@ suite('Search View - match focus', () => {
 		tree.setSelection(matches);
 		tree.setFocus([matches[0]]);
 		const onFocus = sinon.spy();
-		const view = Object.assign(Object.create(SearchView.prototype), { tree, onFocus, _register: store.add.bind(store) });
+		const view = Object.assign(Object.create(SearchView.prototype), {
+			tree: Object.assign(tree, { hasNode: tree.hasElement.bind(tree) }),
+			onFocus,
+			_register: store.add.bind(store)
+		});
 		view.registerMatchFocusListener();
 
 		const actions = panel.querySelectorAll<HTMLElement>('a[role=button]');
@@ -53,8 +57,26 @@ suite('Search View - match focus', () => {
 		actions[0].focus();
 		await timeout(100);
 		assert.strictEqual(onFocus.callCount, 0);
-		tree.setFocus([matches[2]], new KeyboardEvent('keydown'));
+		// Moving to an action must not consume the leading navigation event or
+		// replace a pending navigation event with the action's row.
+		actions[1].focus();
+		await pressKey('ArrowDown');
+		assert.deepStrictEqual(tree.getFocus(), [matches[2]]);
 		assert.ok(onFocus.calledOnceWithExactly(matches[2], true));
+		tree.setFocus([matches[1]], new KeyboardEvent('keydown'));
+		actions[0].focus();
+		await timeout(100);
+		assert.deepStrictEqual(onFocus.args, [[matches[2], true], [matches[1], true]]);
+
+		// A pending match may disappear as search results refresh.
+		onFocus.resetHistory();
+		tree.setFocus([matches[1]]);
+		tree.setFocus([matches[2]]);
+		actions[0].focus();
+		tree.setChildren(null, matches.slice(0, 2).map(element => ({ element })));
+		tree.setSelection(matches.slice(0, 2));
+		await timeout(100);
+		assert.ok(onFocus.calledOnceWithExactly(matches[1], true));
 	});
 });
 
