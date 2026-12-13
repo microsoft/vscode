@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
@@ -160,7 +159,7 @@ suite('Markdown editor bridge', () => {
 
 	test('groups contiguous typing into word-level undo steps', async () => {
 		const document = await vscode.workspace.openTextDocument({ language: 'markdown', content: '' });
-		await vscode.window.showTextDocument(document);
+		const undoStops = new UndoStopRecorder(document);
 		const panel = new TestPanel();
 		const provider = createProvider(new TestMemento());
 		const cancellation = new vscode.CancellationTokenSource();
@@ -182,33 +181,21 @@ suite('Markdown editor bridge', () => {
 				await until(() => document.getText() === phrase.slice(0, i + 1), () => document.getText());
 			}
 
-			// First undo removes " world" as a single step rather than just "d"
-			await runEditorHistoryCommand(document, 'undo');
-			await until(() => document.getText() === 'hello', () => document.getText());
-			assert.strictEqual(document.getText(), 'hello');
-
-			// Second undo removes "hello" as a single step
-			await runEditorHistoryCommand(document, 'undo');
-			await until(() => document.getText() === '', () => document.getText());
-			assert.strictEqual(document.getText(), '');
-
-			// Redo restores word chunks cleanly
-			await runEditorHistoryCommand(document, 'redo');
-			await until(() => document.getText() === 'hello', () => document.getText());
-			await runEditorHistoryCommand(document, 'redo');
-			await until(() => document.getText() === 'hello world', () => document.getText());
+			// The first undo removes " world" as a single step rather than just "d", the second "hello"
+			await undoStops.settled();
+			assert.deepStrictEqual(undoStops.textsAfterUndo(), ['hello', '']);
 		} finally {
+			undoStops.dispose();
 			panel.dispose();
 			connection?.dispose();
 			provider.dispose();
 			cancellation.dispose();
-			await revertAndCloseDocument(document);
 		}
 	});
 
 	test('preserves word-level undo boundaries during burst typing without awaiting each write', async () => {
 		const document = await vscode.workspace.openTextDocument({ language: 'markdown', content: '' });
-		await vscode.window.showTextDocument(document, { preview: false, preserveFocus: false });
+		const undoStops = new UndoStopRecorder(document);
 		const panel = new TestPanel();
 		const provider = createProvider(new TestMemento());
 		const cancellation = new vscode.CancellationTokenSource();
@@ -231,19 +218,14 @@ suite('Markdown editor bridge', () => {
 			await until(() => document.getText() === phrase && client.getContent() === phrase, () => [document.getText(), client.getContent()]);
 
 			// Undo must still remove " world" first and then "hello"
-			await runEditorHistoryCommand(document, 'undo');
-			await until(() => document.getText() === 'hello', () => document.getText());
-			assert.strictEqual(document.getText(), 'hello');
-
-			await runEditorHistoryCommand(document, 'undo');
-			await until(() => document.getText() === '', () => document.getText());
-			assert.strictEqual(document.getText(), '');
+			await undoStops.settled();
+			assert.deepStrictEqual(undoStops.textsAfterUndo(), ['hello', '']);
 		} finally {
+			undoStops.dispose();
 			panel.dispose();
 			connection?.dispose();
 			provider.dispose();
 			cancellation.dispose();
-			await revertAndCloseDocument(document);
 		}
 	});
 
@@ -288,7 +270,7 @@ suite('Markdown editor bridge', () => {
 
 	test('does not isolate adjacent typing when a short paste is queued behind an in-flight write', async () => {
 		const document = await vscode.workspace.openTextDocument({ language: 'markdown', content: '' });
-		await vscode.window.showTextDocument(document);
+		const undoStops = new UndoStopRecorder(document);
 		const panel = new TestPanel();
 		const provider = createProvider(new TestMemento());
 		const cancellation = new vscode.CancellationTokenSource();
@@ -312,26 +294,15 @@ suite('Markdown editor bridge', () => {
 
 			await until(() => document.getText() === 'abbar!' && client.getContent() === 'abbar!', () => [document.getText(), client.getContent()]);
 
-			// Undo 1: removes "!" (typed after paste)
-			await runEditorHistoryCommand(document, 'undo');
-			await until(() => document.getText() === 'abbar', () => document.getText());
-			assert.strictEqual(document.getText(), 'abbar');
-
-			// Undo 2: removes "bar" (the short paste) without removing "b"
-			await runEditorHistoryCommand(document, 'undo');
-			await until(() => document.getText() === 'ab', () => document.getText());
-			assert.strictEqual(document.getText(), 'ab');
-
-			// Undo 3: removes "ab" together
-			await runEditorHistoryCommand(document, 'undo');
-			await until(() => document.getText() === '', () => document.getText());
-			assert.strictEqual(document.getText(), '');
+			// Undo 1 removes "!" (typed after the paste), undo 2 the short paste "bar" without "b", undo 3 "ab" together
+			await undoStops.settled();
+			assert.deepStrictEqual(undoStops.textsAfterUndo(), ['abbar', 'ab', '']);
 		} finally {
+			undoStops.dispose();
 			panel.dispose();
 			connection?.dispose();
 			provider.dispose();
 			cancellation.dispose();
-			await revertAndCloseDocument(document);
 		}
 	});
 
@@ -479,20 +450,80 @@ function type(client: WebEditorClient, offset: number, text: string): void {
 	client.applyEdits([{ kind: 'stringEdits', path: [], stringEdits: [{ offset, length: 0, newText: text }] }]);
 }
 
-async function runEditorHistoryCommand(document: vscode.TextDocument, command: 'undo' | 'redo'): Promise<void> {
-	// Re-focus the text editor right before invoking undo/redo so background panels
-	// (e.g. Chat initializing in remote integration tests) cannot capture the command.
-	await vscode.window.showTextDocument(document, { preview: false, preserveFocus: false });
-	await vscode.commands.executeCommand(command);
+/**
+ * Records the undo stops of the edits applied to a document, so tests can check undo grouping
+ * without the `undo` command: that command acts on whatever has focus, for example a Chat input
+ * created in the background. `mainThreadEditors.test.ts` tests how undo stops group edits on the undo stack.
+ */
+class UndoStopRecorder implements vscode.Disposable {
+	readonly #steps: { readonly textBefore: string; readonly undoStopBefore: boolean; readonly undoStopAfter: boolean }[] = [];
+	readonly #pending = new Set<Promise<boolean>>();
+	readonly #applyEdit = vscode.workspace.applyEdit;
+	readonly #applyEditSequence = vscode.workspace.applyEditSequence;
+
+	constructor(readonly document: vscode.TextDocument) {
+		vscode.workspace.applyEdit = (edit, metadata) => this.#track(async () => {
+			const textBefore = document.getText();
+			const applied = await this.#applyEdit(edit, metadata);
+			if (applied) {
+				this.#record(textBefore, edit, metadata);
+			}
+			return applied;
+		});
+		vscode.workspace.applyEditSequence = steps => this.#track(async () => {
+			const textBefore = document.getText();
+			const applied = await this.#applyEditSequence(steps);
+			if (applied) {
+				steps.reduce((text, step) => this.#record(text, step.edit, step.metadata), textBefore);
+			}
+			return applied;
+		});
+	}
+
+	/**
+	 * Waits until all wrapped calls have returned. The document can show an edit's text
+	 * before its `applyEdit` call returns, and steps are only recorded when it returns.
+	 */
+	async settled(): Promise<void> {
+		while (this.#pending.size > 0) {
+			await Promise.all(this.#pending);
+		}
+	}
+
+	/** The document's text after each undo, starting with the most recent undo step. Call {@link settled} first. */
+	textsAfterUndo(): string[] {
+		return this.#steps
+			.filter((step, i) => i === 0 || step.undoStopBefore || this.#steps[i - 1].undoStopAfter)
+			.map(step => step.textBefore)
+			.reverse();
+	}
+
+	dispose(): void {
+		vscode.workspace.applyEdit = this.#applyEdit;
+		vscode.workspace.applyEditSequence = this.#applyEditSequence;
+	}
+
+	#track(apply: () => Promise<boolean>): Promise<boolean> {
+		const result = apply();
+		this.#pending.add(result);
+		const remove = () => { this.#pending.delete(result); };
+		result.then(remove, remove);
+		return result;
+	}
+
+	#record(textBefore: string, edit: vscode.WorkspaceEdit, metadata: vscode.WorkspaceEditMetadata | undefined): string {
+		this.#steps.push({ textBefore, undoStopBefore: metadata?.undoStopBefore ?? true, undoStopAfter: metadata?.undoStopAfter ?? true });
+		return applyTextEdits(textBefore, edit.get(this.document.uri));
+	}
 }
 
-async function revertAndCloseDocument(document: vscode.TextDocument): Promise<void> {
-	try {
-		await vscode.window.showTextDocument(document, { preview: false, preserveFocus: false });
-		await vscode.commands.executeCommand('workbench.action.revertAndCloseEditor');
-	} catch {
-		// Ignore cleanup errors if the editor was already closed.
-	}
+function applyTextEdits(text: string, edits: readonly vscode.TextEdit[]): string {
+	const lineStarts = [0, ...Array.from(text.matchAll(/\r\n|\r|\n/g), match => match.index + match[0].length)];
+	const offsetAt = (position: vscode.Position) => lineStarts[position.line] + position.character;
+	return edits
+		.map(edit => ({ start: offsetAt(edit.range.start), end: offsetAt(edit.range.end), newText: edit.newText }))
+		.sort((a, b) => b.start - a.start)
+		.reduce((result, edit) => result.slice(0, edit.start) + edit.newText + result.slice(edit.end), text);
 }
 
 async function until(condition: () => boolean, state?: () => unknown): Promise<void> {

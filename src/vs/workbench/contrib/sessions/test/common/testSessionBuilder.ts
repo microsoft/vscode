@@ -43,6 +43,11 @@ export interface ITestSessionSpec {
 	readonly workspaceFolders?: readonly [string, ...string[]];
 	/** The name of the `.code-workspace` file, under `/home/user/AgentsWorkspaces/`, that the session was created in. */
 	readonly workspaceFile?: string;
+	/**
+	 * The name of {@link workspaceFile} the session records, as the workspace had it when the session was created. Defaults to
+	 * {@link workspace}; an agent host session differs, as its label is its first folder's.
+	 */
+	readonly recordedWorkspaceName?: string;
 	/** A GitHub repository, as `owner/name`, that the workspace's first folder reports through its Git metadata. */
 	readonly repository?: string;
 	/** The current branch of the workspace's first folder. */
@@ -106,7 +111,7 @@ export function getTestChatResource(sessionId: string, chatId: string): URI {
 	return URI.parse(`vscode-session://session/${sessionId}/chat/${chatId}`);
 }
 
-export function buildTestWorkspace(label: string, folderLabels: readonly [string, ...string[]] = [label], repository?: string, git: Pick<ITestSessionSpec, 'branch' | 'pullRequest' | 'workspaceFile'> = {}): ISessionWorkspace {
+export function buildTestWorkspace(label: string, folderLabels: readonly [string, ...string[]] = [label], repository?: string, git: Pick<ITestSessionSpec, 'branch' | 'pullRequest' | 'workspaceFile' | 'recordedWorkspaceName'> = {}): ISessionWorkspace {
 	const [owner, repo] = repository?.split('/') ?? [];
 	if (git.pullRequest && !repository) {
 		throw new Error(`Pull request #${git.pullRequest.number} needs the repository it belongs to.`);
@@ -130,7 +135,7 @@ export function buildTestWorkspace(label: string, folderLabels: readonly [string
 		label,
 		icon: Codicon.folder,
 		folders,
-		workspaceConfig: git.workspaceFile ? { uri: getTestWorkspaceFile(git.workspaceFile), name: label, folders: folders.map(folder => folder.root) } : undefined,
+		workspaceConfig: git.workspaceFile ? { uri: getTestWorkspaceFile(git.workspaceFile), name: git.recordedWorkspaceName ?? label, folders: folders.map(folder => folder.root) } : undefined,
 		requiresWorkspaceTrust: false,
 		isVirtualWorkspace: false,
 	};

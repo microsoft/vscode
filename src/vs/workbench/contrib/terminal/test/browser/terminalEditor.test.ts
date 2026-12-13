@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { Emitter } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { isLinux } from '../../../../../base/common/platform.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MenuItemAction } from '../../../../../platform/actions/common/actions.js';
@@ -13,11 +15,12 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ITerminalProfile, TerminalLocation } from '../../../../../platform/terminal/common/terminal.js';
 import { TestEditorGroupView, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { ITerminalConfigurationService, ITerminalEditorService, ITerminalService } from '../../browser/terminal.js';
+import { ITerminalConfigurationService, ITerminalEditorService, ITerminalInstance, ITerminalService } from '../../browser/terminal.js';
 import { TerminalEditor, TerminalEditorDropdownWithPrimaryActionViewItem } from '../../browser/terminalEditor.js';
+import { TerminalEditorInput } from '../../browser/terminalEditorInput.js';
 import { ITerminalProfileResolverService, ITerminalProfileService, TerminalCommandId } from '../../common/terminal.js';
 
-suite('TerminalEditor - ActionViewItem regression', () => {
+suite('TerminalEditor', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('should support multiple action view items for create terminal dropdown without cross-disposing (#346848)', () => {
@@ -105,5 +108,27 @@ suite('TerminalEditor - ActionViewItem regression', () => {
 		// Disposing the editor cleans up the remaining active dropdowns (item2)
 		editor.dispose();
 		assert.strictEqual(item2.actionDisposables.isDisposed, true);
+	});
+
+	(isLinux ? test : test.skip)('routes a middle press to the pane input instead of the globally active terminal', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const received: number[] = [];
+		const makeTerminal = (id: number) => upcastPartial<ITerminalInstance>({
+			instanceId: id,
+			onDidFocus: Event.None,
+			attachToElement: () => { },
+			setVisible: () => { },
+			handleMouseEvent: async () => { received.push(id); },
+		});
+		const own = makeTerminal(1);
+		const other = makeTerminal(2);
+		instantiationService.stub(ITerminalEditorService, { activeInstance: other, instances: [own, other] });
+		instantiationService.stub(ITerminalProfileService, { onDidChangeAvailableProfiles: Event.None });
+		const pane = store.add(instantiationService.createInstance(TerminalEditor, new TestEditorGroupView(0)));
+		const container = document.createElement('div');
+		pane.create(container);
+		await pane.setInput(upcastPartial<TerminalEditorInput>({ terminalInstance: own, setCopyLaunchConfig: () => { } }), undefined, {}, CancellationToken.None);
+		container.firstElementChild!.dispatchEvent(new MouseEvent('mousedown', { button: 1, bubbles: true }));
+		assert.deepStrictEqual(received, [own.instanceId]);
 	});
 });

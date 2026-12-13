@@ -25,18 +25,36 @@ function sanitizeFragmentLink(node: Element, value: string, namespaceId: (id: st
 	}
 }
 
+/** CSS whitespace. Unlike `\s`, it matches no character that an identifier can also contain. */
+const cssWhitespace = String.raw`[ \t\n\r\f]`;
+
+/** One CSS escape. Its alternatives never match the same text, so an unterminated reference fails in linear time. */
+const cssEscape = String.raw`\\(?:(?:[\da-f]{6}|[\da-f]{1,5}(?![\da-f]))${cssWhitespace}?|[^\r\n\da-f])`;
+
+/** Splits an identifier that {@link cssEscape} accepted into its escapes, to decode them. */
+const cssEscapeParts = new RegExp(String.raw`\\(?<hex>[\da-f]{1,6})${cssWhitespace}?|\\(?<escaped>.)`, 'gi');
+
+/** Comments and quoted literals are consumed so that their text is not read as an ID reference. */
+const cssReferenceTokens = new RegExp([
+	String.raw`\/\*[\s\S]*?(?:\*\/|$)`,
+	String.raw`(?<urlPrefix>url\(${cssWhitespace}*["']?#)(?<urlId>(?:${cssEscape}|[\w%\u0080-\uFFFF-])+)(?<urlSuffix>["']?${cssWhitespace}*\))`,
+	String.raw`(?<hrefPrefix>\[${cssWhitespace}*href${cssWhitespace}*=${cssWhitespace}*["']?#)(?<hrefId>[\w%\u0080-\uFFFF-]+)(?<hrefSuffix>["']?${cssWhitespace}*(?:[is]${cssWhitespace}*)?\])`,
+	String.raw`(?<attributePrefix>\[${cssWhitespace}*id${cssWhitespace}*=${cssWhitespace}*["']?)(?<attributeId>[\w\u0080-\uFFFF-]+)(?<attributeSuffix>["']?${cssWhitespace}*(?:[is]${cssWhitespace}*)?\])`,
+	String.raw`"(?:\\[\s\S]|[^"\\])*"?`,
+	String.raw`'(?:\\[\s\S]|[^'\\])*'?`,
+	String.raw`#(?<id>(?:${cssEscape}|[\w\u0080-\uFFFF-])+)`,
+].join('|'), 'gi');
+
 function namespaceCssReferences(css: string, namespaceId: (id: string) => string): string {
-	// Consume comments and quoted literals without interpreting their text as ID selectors.
-	const tokens = /\/\*[\s\S]*?(?:\*\/|$)|(?<urlPrefix>url\(\s*["']?#)(?<urlId>(?:\\(?:[\da-f]{1,6}\s?|[^\r\n])|[\w%\u0080-\uFFFF-])+)(?<urlSuffix>["']?\s*\))|(?<hrefPrefix>\[\s*href\s*=\s*["']?#)(?<hrefId>[\w%\u0080-\uFFFF-]+)(?<hrefSuffix>["']?\s*(?:[is]\s*)?\])|(?<attributePrefix>\[\s*id\s*=\s*["']?)(?<attributeId>[\w\u0080-\uFFFF-]+)(?<attributeSuffix>["']?\s*(?:[is]\s*)?\])|"(?:\\[\s\S]|[^"\\])*"?|'(?:\\[\s\S]|[^'\\])*'?|#(?<id>(?:\\(?:[\da-f]{1,6}\s?|[^\r\n])|[\w\u0080-\uFFFF-])+)/gi;
 	let result = '';
 	let offset = 0;
-	for (const match of css.matchAll(tokens)) {
+	for (const match of css.matchAll(cssReferenceTokens)) {
 		const groups = match.groups!;
 		const id = groups.id ?? groups.urlId ?? groups.hrefId ?? groups.attributeId;
 		if (!id) {
 			continue;
 		}
-		let decodedId = id.replace(/\\(?<hex>[\da-f]{1,6})\s?|\\(?<escaped>.)/gi, (escaped: string, hex: string | undefined, character: string | undefined) => {
+		let decodedId = id.replace(cssEscapeParts, (escaped: string, hex: string | undefined, character: string | undefined) => {
 			const codePoint = hex ? parseInt(hex, 16) : undefined;
 			return codePoint !== undefined ? (codePoint > 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : '\uFFFD') : character ?? escaped;
 		});

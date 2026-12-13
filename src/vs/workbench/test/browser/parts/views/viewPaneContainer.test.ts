@@ -27,7 +27,7 @@ import { TestLayoutService, workbenchInstantiationService } from '../../workbenc
 suite('ViewPaneContainer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('keeps pane-internal bottom spacing independent of inter-panel spacing', async () => {
+	test('side bars use the full content height while panel bottom spacing remains unchanged', async () => {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		const layoutService = new class extends TestLayoutService {
 			compact = false;
@@ -68,24 +68,37 @@ suite('ViewPaneContainer', () => {
 		const childLayout = spy(PaneView.prototype, 'layout');
 		store.add(toDisposable(() => childLayout.restore()));
 
-		for (const compact of [false, true]) {
-			layoutService.compact = compact;
-			for (const spacing of [0, 4, 16]) {
-				layoutService.spacing = spacing;
-				container.layout(new Dimension(300, 600));
+		for (const sideBarLocation of [ViewContainerLocation.Sidebar, ViewContainerLocation.AuxiliaryBar]) {
+			location = sideBarLocation;
+			for (const compact of [false, true]) {
+				layoutService.compact = compact;
+				for (const spacing of [0, 4, 16]) {
+					layoutService.spacing = spacing;
+					container.layout(new Dimension(300, 600));
+				}
 			}
 		}
 		layoutService.compact = false;
 		location = ViewContainerLocation.Panel;
+		container.layout(new Dimension(300, 600));
+		layoutService.compact = true;
+		container.layout(new Dimension(300, 600));
+		layoutService.compact = false;
 		layoutService.position = Position.TOP;
 		container.layout(new Dimension(300, 600));
 		layoutService.floating = false;
 		container.layout(new Dimension(300, 600));
+		location = ViewContainerLocation.Sidebar;
+		container.layout(new Dimension(300, 600));
+		layoutService.floating = true;
+		container.layout(new Dimension(300, 0));
 
 		assert.deepStrictEqual(childLayout.args, [
-			[595, 300], [595, 300], [595, 300],
-			[599, 300], [599, 300], [599, 300],
-			[599, 300], [600, 300],
+			[600, 300], [600, 300], [600, 300],
+			[600, 300], [600, 300], [600, 300],
+			[600, 300], [600, 300], [600, 300],
+			[600, 300], [600, 300], [600, 300],
+			[595, 300], [599, 300], [599, 300], [600, 300], [600, 300], [0, 300],
 		]);
 	});
 

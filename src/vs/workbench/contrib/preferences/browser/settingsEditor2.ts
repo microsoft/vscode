@@ -27,6 +27,7 @@ import * as platform from '../../../../base/common/platform.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
+import { isEqual } from '../../../../base/common/resources.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
 import { ITextResourceConfigurationService } from '../../../../editor/common/services/textResourceConfiguration.js';
 import { localize } from '../../../../nls.js';
@@ -56,7 +57,6 @@ import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IEditorMemento, IEditorOpenContext, IEditorPane } from '../../../common/editor.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 import { APPLICATION_SCOPES, IWorkbenchConfigurationService } from '../../../services/configuration/common/configuration.js';
-import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { ALWAYS_SHOW_ADVANCED_SETTINGS_SETTING, IOpenSettingsOptions, IPreferencesService, ISearchResult, ISetting, ISettingsEditorModel, ISettingsEditorOptions, ISettingsGroup, SettingMatchType, SettingValueType, validateSettingsEditorOptions } from '../../../services/preferences/common/preferences.js';
@@ -298,11 +298,10 @@ export class SettingsEditor2 extends EditorPane {
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@IExperimentalSettingsService experimentalSettingsService: IExperimentalSettingsService,
 		@IManagedSettingsPresentationService managedSettingsPresentationService: IManagedSettingsPresentationService,
-		@IAgentsModeService agentsModeService: IAgentsModeService,
 	) {
 		super(SettingsEditor2.ID, group, telemetryService, themeService, storageService);
 		this.searchDelayer = this._register(new Delayer(200));
-		this.viewState = { settingsTarget: ConfigurationTarget.USER_LOCAL, isAgentsMode: agentsModeService.isActive };
+		this.viewState = { settingsTarget: ConfigurationTarget.USER_LOCAL };
 
 		this.settingFastUpdateDelayer = this._register(new Delayer<void>(SettingsEditor2.SETTING_UPDATE_FAST_DEBOUNCE));
 		this.settingSlowUpdateDelayer = this._register(new Delayer<void>(SettingsEditor2.SETTING_UPDATE_SLOW_DEBOUNCE));
@@ -338,11 +337,16 @@ export class SettingsEditor2 extends EditorPane {
 			}
 		}));
 
+		// The Layout tab shows the settings of the active layout
+		this._register(configurationService.onDidChangeLayoutSettings(() => {
+			if (this.viewState.settingsTarget === ConfigurationTarget.LAYOUT) {
+				this.onConfigUpdate(undefined, true);
+			}
+		}));
+
 		this._register(chatEntitlementService.onDidChangeSentiment(() => {
 			this.updateAiSearchToggleVisibility();
 		}));
-
-		this._register(agentsModeService.onDidChange(isActive => this.onDidChangeAgentsMode(isActive)));
 
 		this._register(userDataProfileService.onDidChangeCurrentProfile(e => {
 			e.join(this.whenCurrentProfileChanged());
@@ -587,7 +591,7 @@ export class SettingsEditor2 extends EditorPane {
 		}
 
 		if (cachedState) {
-			const settingsTarget = cachedState.target;
+			const settingsTarget = this.toAvailableSettingsTarget(cachedState.target);
 			this.settingsTargetsWidget.settingsTarget = settingsTarget;
 			this.viewState.settingsTarget = settingsTarget;
 			if (!this.searchWidget.getValue()) {
@@ -631,8 +635,15 @@ export class SettingsEditor2 extends EditorPane {
 
 		const target: SettingsTarget | undefined = options.folderUri ?? recoveredViewState?.settingsTarget ?? <SettingsTarget | undefined>options.target;
 		if (target) {
-			this.settingsTargetsWidget.updateTarget(target);
+			this.settingsTargetsWidget.updateTarget(this.toAvailableSettingsTarget(target));
 		}
+	}
+
+	/**
+	 * Returns the given target, or the user settings for the settings of a named layout while none is active.
+	 */
+	private toAvailableSettingsTarget(target: SettingsTarget): SettingsTarget {
+		return target === ConfigurationTarget.LAYOUT && !this.configurationService.layoutSettings ? ConfigurationTarget.USER_LOCAL : target;
 	}
 
 	override clearInput(): void {
@@ -959,15 +970,6 @@ export class SettingsEditor2 extends EditorPane {
 		this.onConfigUpdate(undefined, true);
 	}
 
-	/**
-	 * Agents mode shows its own defaults and read-only settings, so every
-	 * setting element follows the mode.
-	 */
-	private onDidChangeAgentsMode(isActive: boolean): void {
-		this.viewState.isAgentsMode = isActive;
-		this.onConfigUpdate(undefined, true);
-	}
-
 	private onDidDismissExtensionSetting(extensionId: string): void {
 		if (!this.dismissedExtensionSettings.includes(extensionId)) {
 			this.dismissedExtensionSettings.push(extensionId);
@@ -1069,6 +1071,8 @@ export class SettingsEditor2 extends EditorPane {
 			return this.preferencesService.openRemoteSettings(openOptions);
 		} else if (currentSettingsTarget === ConfigurationTarget.WORKSPACE) {
 			return this.preferencesService.openWorkspaceSettings(openOptions);
+		} else if (currentSettingsTarget === ConfigurationTarget.LAYOUT) {
+			return this.preferencesService.openLayoutSettings(openOptions);
 		} else if (URI.isUri(currentSettingsTarget)) {
 			return this.preferencesService.openFolderSettings({ folderUri: currentSettingsTarget, ...openOptions });
 		}
@@ -1251,6 +1255,8 @@ export class SettingsEditor2 extends EditorPane {
 				this.settingsTargetsWidget.updateTarget(ConfigurationTarget.USER_LOCAL);
 			} else if (element.scope === 'remote') {
 				this.settingsTargetsWidget.updateTarget(ConfigurationTarget.USER_REMOTE);
+			} else if (element.scope === 'layout') {
+				this.settingsTargetsWidget.updateTarget(ConfigurationTarget.LAYOUT);
 			}
 			this.applyFilter(`@${ID_SETTING_TAG}${element.settingKey}`);
 		}));
@@ -1320,15 +1326,17 @@ export class SettingsEditor2 extends EditorPane {
 	private onDidChangeSetting(key: string, value: unknown, type: SettingValueType | SettingValueType[], manualReset: boolean, scope: ConfigurationScope | undefined): void {
 		const parsedQuery = parseQuery(this.searchWidget.getValue());
 		const languageFilter = parsedQuery.languageFilter;
+		// The change is written to the scope it was made in, also if the settings target changes before the change is written
+		const destination: ISettingUpdateDestination = { settingsTarget: this.settingsTargetsWidget.settingsTarget, layoutResource: this.configurationService.layoutSettings?.resource };
 		if (manualReset || (this.pendingSettingUpdate && this.pendingSettingUpdate.key !== key)) {
-			this.updateChangedSetting(key, value, manualReset, languageFilter, scope);
+			this.updateChangedSetting(key, value, manualReset, languageFilter, scope, destination);
 		}
 
 		this.pendingSettingUpdate = { key, value, languageFilter };
 		if (SettingsEditor2.shouldSettingUpdateFast(type)) {
-			this.settingFastUpdateDelayer.trigger(() => this.updateChangedSetting(key, value, manualReset, languageFilter, scope));
+			this.settingFastUpdateDelayer.trigger(() => this.updateChangedSetting(key, value, manualReset, languageFilter, scope, destination));
 		} else {
-			this.settingSlowUpdateDelayer.trigger(() => this.updateChangedSetting(key, value, manualReset, languageFilter, scope));
+			this.settingSlowUpdateDelayer.trigger(() => this.updateChangedSetting(key, value, manualReset, languageFilter, scope, destination));
 		}
 	}
 
@@ -1336,17 +1344,23 @@ export class SettingsEditor2 extends EditorPane {
 		this.settingRenderers.cancelSuggesters();
 	}
 
-	private updateChangedSetting(key: string, value: unknown, manualReset: boolean, languageFilter: string | undefined, scope: ConfigurationScope | undefined): Promise<void> {
+	private updateChangedSetting(key: string, value: unknown, manualReset: boolean, languageFilter: string | undefined, scope: ConfigurationScope | undefined, { settingsTarget, layoutResource }: ISettingUpdateDestination): Promise<void> {
+		// A change of the settings of a named layout is dropped if another named layout, or none, became active meanwhile
+		if (settingsTarget === ConfigurationTarget.LAYOUT && !isEqual(layoutResource, this.configurationService.layoutSettings?.resource)) {
+			this.pendingSettingUpdate = null;
+			return Promise.resolve();
+		}
+
 		// ConfigurationService displays the error if this fails.
 		// Force a render afterwards because onDidConfigurationUpdate doesn't fire if the update doesn't result in an effective setting value change.
-		const settingsTarget = this.settingsTargetsWidget.settingsTarget;
 		const resource = URI.isUri(settingsTarget) ? settingsTarget : undefined;
 		const configurationTarget = <ConfigurationTarget | null>(resource ? ConfigurationTarget.WORKSPACE_FOLDER : settingsTarget) ?? ConfigurationTarget.USER_LOCAL;
 		const overrides: IConfigurationUpdateOverrides = { resource, overrideIdentifiers: languageFilter ? [languageFilter] : undefined };
 
 		const configurationTargetIsWorkspace = configurationTarget === ConfigurationTarget.WORKSPACE || configurationTarget === ConfigurationTarget.WORKSPACE_FOLDER;
 
-		const userPassedInManualReset = configurationTargetIsWorkspace || !!languageFilter;
+		// A value in the layout is kept also if it equals the default value, so that it takes precedence over the values of other scopes
+		const userPassedInManualReset = configurationTargetIsWorkspace || configurationTarget === ConfigurationTarget.LAYOUT || !!languageFilter;
 		const isManualReset = userPassedInManualReset ? manualReset : value === undefined;
 
 		// If the user is changing the value back to the default, and we're not targeting a workspace scope, do a 'reset' instead
@@ -1355,7 +1369,7 @@ export class SettingsEditor2 extends EditorPane {
 			value = undefined;
 		}
 
-		return this.configurationService.updateValue(key, value, overrides, configurationTarget, { handleDirtyFile: 'save' })
+		return this.configurationService.updateValue(key, value, overrides, configurationTarget, configurationTarget === ConfigurationTarget.LAYOUT ? { handleDirtyFile: 'save', layoutSettingsResource: layoutResource } : { handleDirtyFile: 'save' })
 			.then(() => {
 				const query = this.searchWidget.getValue();
 				if (query.includes(`@${MODIFIED_SETTING_TAG}`)) {
@@ -1372,7 +1386,7 @@ export class SettingsEditor2 extends EditorPane {
 					rawResults: this.searchResultModel?.getRawResults() ?? null,
 					showConfiguredOnly: !!this.viewState.tagFilters && this.viewState.tagFilters.has(MODIFIED_SETTING_TAG),
 					isReset: typeof value === 'undefined',
-					settingsTarget: this.settingsTargetsWidget.settingsTarget as SettingsTarget
+					settingsTarget: settingsTarget as SettingsTarget
 				};
 				return this.reportModifiedSetting(reportModifiedProps);
 			});
@@ -1426,7 +1440,8 @@ export class SettingsEditor2 extends EditorPane {
 		const reportedTarget = props.settingsTarget === ConfigurationTarget.USER_LOCAL ? 'user' :
 			props.settingsTarget === ConfigurationTarget.USER_REMOTE ? 'user_remote' :
 				props.settingsTarget === ConfigurationTarget.WORKSPACE ? 'workspace' :
-					'folder';
+					props.settingsTarget === ConfigurationTarget.LAYOUT ? 'layout' :
+						'folder';
 
 		const data = {
 			key: props.key,
@@ -1663,6 +1678,7 @@ export class SettingsEditor2 extends EditorPane {
 			}
 
 			this.refreshTOCTree();
+			this.selectCategoryWithSettings();
 			this.renderTree(undefined, forceRefresh);
 
 			if (anchorId) {
@@ -1724,6 +1740,7 @@ export class SettingsEditor2 extends EditorPane {
 						this.tocTree.setSelection([firstCategory]);
 					}
 				}
+				this.selectCategoryWithSettings();
 
 				this.refreshTree();
 				this.tocTree.collapseAll();
@@ -1837,6 +1854,39 @@ export class SettingsEditor2 extends EditorPane {
 		if (this.isVisible()) {
 			this.tocTreeModel.update();
 			this.tocTree.setChildren(null, createTOCIterator(this.tocTreeModel, this.tocTree));
+		}
+	}
+
+	/**
+	 * Selects the first category of the table of contents that has settings when the selected category has none in the settings
+	 * target, such as Commonly Used in the Layout tab, which only has the settings that a named layout can define. The table of
+	 * contents hides such a category, and the settings list would be empty.
+	 */
+	private selectCategoryWithSettings(): void {
+		const categoryFilter = this.viewState.categoryFilter;
+		if (!categoryFilter || !this.isVisible()) {
+			return;
+		}
+
+		const groups = (children: readonly SettingsTreeElement[]) => children.filter((child): child is SettingsTreeGroupElement => child instanceof SettingsTreeGroupElement);
+		const find = (children: readonly SettingsTreeElement[]): SettingsTreeGroupElement | undefined => {
+			for (const group of groups(children)) {
+				const found = group.id === categoryFilter.id ? group : find(group.children);
+				if (found) {
+					return found;
+				}
+			}
+			return undefined;
+		};
+		if (find(this.tocTreeModel.children)?.count) {
+			return;
+		}
+
+		const firstCategory = groups(this.tocTreeModel.children).find(group => group.count);
+		if (firstCategory) {
+			this.viewState.categoryFilter = firstCategory;
+			this.tocTree.setFocus([firstCategory]);
+			this.tocTree.setSelection([firstCategory]);
 		}
 	}
 
@@ -2388,4 +2438,13 @@ class SyncControls extends Disposable {
 interface ISettingsEditor2State {
 	searchQuery: string;
 	target: SettingsTarget;
+}
+
+/**
+ * Where a change made in the Settings editor is written: the settings target that was shown
+ * when the change was made and, for the settings of a named layout, the settings file of that layout.
+ */
+interface ISettingUpdateDestination {
+	readonly settingsTarget: SettingsTarget | null;
+	readonly layoutResource: URI | undefined;
 }

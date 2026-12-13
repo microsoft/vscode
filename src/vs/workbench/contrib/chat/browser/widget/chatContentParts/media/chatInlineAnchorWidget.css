@@ -68,6 +68,18 @@
 	flex-shrink: 0;
 }
 
+.show-file-icons.chat-inline-anchor-widget .icon > .monaco-file-icon,
+.show-file-icons.chat-codeblock-pill-widget .icon > .monaco-file-icon {
+	width: 1em;
+	height: 1em;
+	vertical-align: middle;
+	margin-bottom: 1px;
+	background-size: contain;
+	background-position: center;
+	--file-icon-mask-position: center;
+	--file-icon-mask-size: contain;
+}
+
 /* Link-style appearance - no box, no icon (controlled by parent container class) */
 .chat-inline-references-link-style .chat-inline-anchor-widget,
 .chat-inline-references-link-style .interactive-item-container .value .rendered-markdown .chat-inline-anchor-widget {

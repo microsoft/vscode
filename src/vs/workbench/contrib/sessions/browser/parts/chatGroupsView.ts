@@ -1223,6 +1223,10 @@ export class ChatGroupsView extends Themable {
 		return this._activeGroup?.view.selectWorkspace(folderUri, options) ?? 'notReady';
 	}
 
+	getWorkspaceSelectionId(): number | undefined {
+		return this._activeGroup?.view.getWorkspaceSelectionId();
+	}
+
 	selectNoWorkspace(options?: ISelectNoWorkspaceOptions): WorkspaceSelectionResult {
 		return this._activeGroup?.view.selectNoWorkspace(options) ?? 'notReady';
 	}

@@ -436,6 +436,41 @@ suite('AgentCustomizationItemProvider', () => {
 		});
 	});
 
+	test('lists user and plugin hooks turned off by chat.useHooks as not running, and keeps policy hooks active', async () => {
+		const reason = 'Won\'t run because hooks are turned off in the chat.useHooks setting.';
+		const hook = (id: string, source: string, enabled: boolean): HookCustomization => ({
+			type: CustomizationType.Hook, id, uri: `agent-discovery://copilot/hooks#${id}`, name: 'preToolUse', enabled,
+			_meta: withCustomizationDiscoveryMeta(undefined, { source, hookType: 'preToolUse', pluginId: source === 'plugin' ? 'opaque-plugin' : undefined }),
+		});
+		const customizations: Customization[] = [
+			{ type: CustomizationType.Plugin, id: 'plugin', uri: 'file:///plugins/example', name: 'Example', load: { kind: CustomizationLoadStatus.Loaded }, children: [] },
+			{
+				type: CustomizationType.Directory, id: 'hooks', uri: 'agent-discovery://copilot/hooks', name: 'Copilot hooks',
+				contents: CustomizationType.Hook, enabled: true, writable: false, load: { kind: CustomizationLoadStatus.Loaded }, children: [hook('policy-hook', 'policy', true)],
+			},
+			{
+				type: CustomizationType.Directory, id: 'turnedOff', uri: 'agent-discovery://copilot/hooks/turnedOff', name: 'Hooks turned off',
+				contents: CustomizationType.Hook, enabled: false, writable: false, load: { kind: CustomizationLoadStatus.Degraded, message: reason },
+				children: [hook('user-hook', 'user', false), hook('plugin-hook', 'plugin', false)],
+			},
+		];
+		class TestCustomizationService extends NullAgentHostCustomizationService {
+			override getCustomizations(): readonly Customization[] { return customizations; }
+		}
+		const provider = disposables.add(new AgentCustomizationItemProvider(
+			{ clientId: 'vscode', resourceUris: createAgentHostResourceUriMapper('local') }, undefined, undefined, upcastPartial<IFileService>({}),
+			new NullLogService(), new TestCustomizationService(), ...makeSources(), labelService,
+		));
+		const items = await provider.provideChatSessionCustomizations(URI.parse('other-host:/opaque/session'), CancellationToken.None);
+		assert.deepStrictEqual(items.filter(item => item.type === PromptsType.hook).map(item => ({
+			key: item.itemKey, source: item.source, enabled: item.enabled, badge: item.badge, statusMessage: item.statusMessage, plugin: item.pluginLabel,
+		})).sort((a, b) => a.key!.localeCompare(b.key!)), [
+			{ key: 'plugin-hook', source: AICustomizationSources.plugin, enabled: false, badge: 'Won\'t run', statusMessage: reason, plugin: undefined },
+			{ key: 'policy-hook', source: AICustomizationSources.user, enabled: true, badge: undefined, statusMessage: undefined, plugin: undefined },
+			{ key: 'user-hook', source: AICustomizationSources.user, enabled: false, badge: 'Won\'t run', statusMessage: reason, plugin: undefined },
+		]);
+	});
+
 	test('lists hook files the Local harness runs and the local agent host does not as not running', async () => {
 		const workspaceHooks = URI.file('/workspace/.github/hooks/root.json');
 		const configured = URI.file('/workspace/tools/hooks/custom.json');
@@ -1234,6 +1269,56 @@ suite('AgentCustomizationItemProvider', () => {
 		});
 	});
 
+	test('offers a switch for the plugins this client forwards that changes the level deciding their activation', async () => {
+		const fileService = createInMemoryFileService(disposables, Schemas.file);
+		const changes: string[] = [];
+		class TestCustomizationService extends NullAgentHostCustomizationService {
+			override setCustomizationEnablement(_session: URI, customizationId: string, _current: unknown, kind: CustomizationEnablementKind, enabled: boolean | null): void {
+				changes.push(`host ${customizationId} ${kind}=${enabled}`);
+			}
+			override getCustomizations(): readonly Customization[] {
+				return [
+					{ type: CustomizationType.Plugin, id: 'own', uri: URI.file('/plugins/own').toString(), name: 'Own', clientId: 'vscode', enablement: [{ kind: CustomizationEnablementKind.Global, enabled: false }], children: [] },
+					// Enabled globally by the client, and disabled for the session by the host.
+					{ type: CustomizationType.Plugin, id: 'overridden', uri: URI.file('/plugins/overridden').toString(), name: 'Overridden', clientId: 'vscode', enablement: [{ kind: CustomizationEnablementKind.Session, enabled: false }, { kind: CustomizationEnablementKind.Global, enabled: true }], children: [] },
+					{ type: CustomizationType.Plugin, id: 'managed', uri: URI.file('/plugins/managed').toString(), name: 'Managed', clientId: 'vscode', children: [] },
+					{ type: CustomizationType.Plugin, id: 'foreign', uri: URI.file('/plugins/foreign').toString(), name: 'Foreign', clientId: 'other-window', children: [] },
+				];
+			}
+		}
+		const provider = disposables.add(new AgentCustomizationItemProvider(
+			{ clientId: 'vscode', resourceUris: createAgentHostResourceUriMapper('local') }, undefined, undefined, fileService,
+			new NullLogService(), new TestCustomizationService(), ...makeSources(), labelService,
+		));
+		provider.setClientPluginEnablement(pluginUri => ({
+			...(pluginUri.path === '/plugins/managed' ? { organizationRequiredEnabled: true } : {}),
+			setEnabled: async enabled => { changes.push(`client ${pluginUri.path}=${enabled}`); },
+		}));
+
+		const items = (await provider.provideChatSessionCustomizations(URI.parse('agent-host-copilot:/session'), CancellationToken.None)).filter(item => item.type === 'plugin');
+		await items.find(item => item.name === 'Own')!.actions![0].run();
+		await items.find(item => item.name === 'Overridden')!.actions![0].run();
+
+		assert.deepStrictEqual({
+			items: items.map(item => ({
+				name: item.name,
+				enabled: item.enabled,
+				organizationControl: item.organizationControl,
+				actions: item.actions?.map(action => ({ id: action.id, checked: action.checked, scope: action.scope })),
+			})),
+			changes,
+		}, {
+			items: [
+				{ name: 'Own', enabled: false, organizationControl: undefined, actions: [{ id: 'agentPlugin.client.enable.global', checked: false, scope: 'global' }] },
+				// The host disables the plugin for the session, so the switch changes the session decision.
+				{ name: 'Overridden', enabled: false, organizationControl: undefined, actions: [{ id: 'agentPlugin.client.enable.session', checked: false, scope: undefined }] },
+				{ name: 'Managed', enabled: true, organizationControl: { requiredEnabled: true }, actions: [{ id: 'agentPlugin.client.disable.global', checked: true, scope: 'global' }] },
+				{ name: 'Foreign', enabled: true, organizationControl: undefined, actions: [] },
+			],
+			changes: ['client /plugins/own=true', 'host overridden session=true'],
+		});
+	});
+
 	test('shows host plugin status without scanning when published children are absent', async () => {
 		const fileService = createInMemoryFileService(disposables, Schemas.file);
 		const pluginUri = URI.file('/plugins/sample');
@@ -1771,6 +1856,7 @@ suite('AgentCustomizationItemProvider', () => {
 					{ kind: CustomizationEnablementKind.Session, enabled: false },
 					{ kind: CustomizationEnablementKind.Global, enabled: true },
 				],
+				children: [{ type: CustomizationType.Hook, id: 'hook-1', uri: 'file:///plugins/one/hooks.json', name: 'Plugin One Hook', enabled: true }],
 			},
 			{
 				type: CustomizationType.Plugin,
@@ -1810,6 +1896,19 @@ suite('AgentCustomizationItemProvider', () => {
 				name: 'Plugin Two',
 				enabled: true,
 				disabledReason: undefined,
+			},
+			{
+				name: 'Plugin One Hook',
+				enabled: false,
+				disabledReason: {
+					source: 'plugin',
+					plugin: {
+						id: 'plugin-1',
+						name: 'Plugin One',
+						uri: 'file:///plugins/one',
+						enablement: customizations[0].enablement,
+					},
+				},
 			},
 		]);
 	});

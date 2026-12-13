@@ -8,15 +8,19 @@ parameters:
   - name: os
     type: string
     default: linux
-  - name: container
-    type: string
-    default: ""
   - name: arch
     type: string
     default: amd64
   - name: args
     type: string
     default: ""
+  # The Linux containers to test in, as a list of { name, displayName, container, arch }. Each container
+  # is a leg of this job's matrix: Azure DevOps expands a matrix job once, and a job per container would
+  # bring the product build over the limit of events that it evaluates when it expands the templates.
+  # Without containers, the job tests on the agent itself.
+  - name: containers
+    type: object
+    default: []
 
 jobs:
   - job: ${{ parameters.name }}
@@ -34,23 +38,39 @@ jobs:
         demands:
           - ImageOverride -equals ACES_VM_SharedPool_Sequoia
     timeoutInMinutes: 30
+    ${{ if ne(length(parameters.containers), 0) }}:
+      strategy:
+        matrix:
+          ${{ each leg in parameters.containers }}:
+            ${{ leg.name }}:
+              SANITY_NAME: ${{ leg.name }}
+              SANITY_DISPLAY_NAME: ${{ leg.displayName }}
+              SANITY_CONTAINER: ${{ leg.container }}
+              SANITY_ARCH: ${{ leg.arch }}
     templateContext:
       outputs:
         - output: pipelineArtifact
           targetPath: $(SCREENSHOTS_DIR)
-          artifactName: screenshots-${{ parameters.name }}-$(System.JobAttempt)
+          artifactName: screenshots-$(SANITY_NAME)-$(System.JobAttempt)
           displayName: Publish Screenshots
           condition: and(succeededOrFailed(), eq(variables.HAS_SCREENSHOTS, 'true'))
           continueOnError: true
           sbomEnabled: false
         - output: pipelineArtifact
           targetPath: $(CRASH_DUMPS_DIR)
-          artifactName: crash-dumps-${{ parameters.name }}-$(System.JobAttempt)
+          artifactName: crash-dumps-$(SANITY_NAME)-$(System.JobAttempt)
           displayName: Publish Crash Dumps
           condition: and(succeededOrFailed(), eq(variables.HAS_CRASH_DUMPS, 'true'))
           continueOnError: true
           sbomEnabled: false
     variables:
+      - ${{ if eq(length(parameters.containers), 0) }}:
+        - name: SANITY_NAME
+          value: ${{ parameters.name }}
+        - name: SANITY_DISPLAY_NAME
+          value: ${{ parameters.displayName }}
+        - name: SANITY_ARCH
+          value: ${{ parameters.arch }}
       - name: SANITY_NODE_VERSION_SPEC
         value: 24.x
       # The sanity tests, with only their dependencies, which `pnpm deploy` copies out of the workspace
@@ -171,8 +191,8 @@ jobs:
 
       - task: Cache@2
         inputs:
-          key: '"pnpm_store" | "sanity" | "$(Agent.OS)" | "${{ parameters.arch }}" | $(Build.SourcesDirectory)/pnpm-lock.yaml'
-          restoreKeys: '"pnpm_store" | "sanity" | "$(Agent.OS)" | "${{ parameters.arch }}"'
+          key: '"pnpm_store" | "sanity" | "$(Agent.OS)" | "$(SANITY_ARCH)" | $(Build.SourcesDirectory)/pnpm-lock.yaml'
+          restoreKeys: '"pnpm_store" | "sanity" | "$(Agent.OS)" | "$(SANITY_ARCH)"'
           path: $(PNPM_CONFIG_STORE_DIR)
           cacheHitVar: PNPM_STORE_RESTORED
         displayName: Restore pnpm store cache
@@ -262,7 +282,7 @@ jobs:
           continueOnError: true
 
       # Native Linux host
-      - ${{ if and(eq(parameters.container, ''), eq(parameters.os, 'linux')) }}:
+      - ${{ if and(eq(length(parameters.containers), 0), eq(parameters.os, 'linux')) }}:
         - bash: $(TEST_DIR)/scripts/run-ubuntu.sh -c $(BUILD_COMMIT) -q $(BUILD_QUALITY) -t $(LOG_FILE) -s $(SCREENSHOTS_DIR) -d $(CRASH_DUMPS_DIR) -v ${{ parameters.args }}
           workingDirectory: $(TEST_DIR)
           displayName: Run Sanity Tests
@@ -271,7 +291,7 @@ jobs:
             GITHUB_PASSWORD: $(sanity-tests-password)
 
       # Linux Docker container
-      - ${{ if ne(parameters.container, '') }}:
+      - ${{ if ne(length(parameters.containers), 0) }}:
         - task: Docker@1
           displayName: Login to Container Registry
           inputs:
@@ -281,8 +301,8 @@ jobs:
 
         - bash: |
             $(TEST_DIR)/scripts/run-docker.sh \
-              --container "${{ parameters.container }}" \
-              --arch "${{ parameters.arch }}" \
+              --container "$(SANITY_CONTAINER)" \
+              --arch "$(SANITY_ARCH)" \
               --quality "$(BUILD_QUALITY)" \
               --commit "$(BUILD_COMMIT)" \
               --test-results "/root/results.xml" \
@@ -296,12 +316,11 @@ jobs:
             GITHUB_ACCOUNT: $(sanity-tests-account)
             GITHUB_PASSWORD: $(sanity-tests-password)
 
-      # Installed DEB/RPM packages must also work without the user namespace sandbox.
-      - ${{ if and(eq(parameters.os, 'linux'), ne(parameters.container, ''), ne(parameters.container, 'alpine'), ne(parameters.arch, 'arm')) }}:
+        # Installed DEB/RPM packages must also work without the user namespace sandbox.
         - bash: |
             $(TEST_DIR)/scripts/run-docker.sh \
-              --container "${{ parameters.container }}" \
-              --arch "${{ parameters.arch }}" \
+              --container "$(SANITY_CONTAINER)" \
+              --arch "$(SANITY_ARCH)" \
               --quality "$(BUILD_QUALITY)" \
               --commit "$(BUILD_COMMIT)" \
               --test-results "/root/results-setuid.xml" \
@@ -312,6 +331,7 @@ jobs:
               --grep "desktop-linux-(deb|rpm)-"
           workingDirectory: $(TEST_DIR)
           displayName: Run DEB/RPM Sanity Tests (Setuid Sandbox)
+          condition: and(succeeded(), ne(variables.SANITY_CONTAINER, 'alpine'), ne(variables.SANITY_ARCH, 'arm'))
 
       - ${{ if eq(parameters.os, 'windows') }}:
         - script: |
@@ -345,6 +365,6 @@ jobs:
           testResultsFiles: |
             $(LOG_FILE)
             $(TEST_DIR)/results-setuid.xml
-          testRunTitle: ${{ parameters.displayName }}
+          testRunTitle: $(SANITY_DISPLAY_NAME)
         displayName: Publish Test Results
         condition: succeededOrFailed()

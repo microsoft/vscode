@@ -6,6 +6,8 @@
 import assert from 'assert';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { extname } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -212,5 +214,85 @@ suite('OpenWithEditorPicker', () => {
 			editors: [DEFAULT_EDITOR_ASSOCIATION.id],
 			editorAssociations: { '*.component.html': DEFAULT_EDITOR_ASSOCIATION.id }
 		});
+	});
+
+	test('excludes editors that cannot open untitled resources when picking for an untitled file', async () => {
+		const { instantiationService, shown } = await setup({}, quickPick => quickPick.hide());
+		const editorResolverService = instantiationService.invokeFunction(accessor => accessor.get(IEditorResolverService));
+		const untitledFactory = (editorId: string): EditorInputFactoryObject => ({
+			createEditorInput: ({ resource }) => ({ editor: disposables.add(new TestFileEditorInput(resource, editorId)) }),
+			createUntitledEditorInput: ({ resource }) => ({ editor: disposables.add(new TestFileEditorInput(resource ?? URI.from({ scheme: Schemas.untitled }), editorId)) }),
+		});
+
+		disposables.add(editorResolverService.registerEditor('*', {
+			id: DEFAULT_EDITOR_ASSOCIATION.id,
+			label: DEFAULT_EDITOR_ASSOCIATION.displayName,
+			priority: RegisteredEditorPriority.builtin
+		}, {}, untitledFactory(DEFAULT_EDITOR_ASSOCIATION.id)));
+		disposables.add(editorResolverService.registerEditor('*.md', {
+			id: 'test.markdownEditor',
+			label: 'Markdown Editor',
+			priority: RegisteredEditorPriority.default
+		}, {}, untitledFactory('test.markdownEditor')));
+		disposables.add(editorResolverService.registerEditor('custom-scheme:/**', {
+			id: 'test.schemeOnlyEditor',
+			label: 'Scheme Only Editor',
+			priority: RegisteredEditorPriority.default
+		}, {}, untitledFactory('test.schemeOnlyEditor')));
+		disposables.add(editorResolverService.registerEditor(' ', {
+			id: 'test.emptyGlobEditor',
+			label: 'Empty Glob Editor',
+			priority: RegisteredEditorPriority.option
+		}, {}, untitledFactory('test.emptyGlobEditor')));
+
+		await pick(instantiationService, { resource: URI.from({ scheme: Schemas.untitled, path: 'Untitled-1' }) });
+
+		assert.deepStrictEqual(shown, [{
+			placeholder: `Select editor for 'Untitled-1'`,
+			items: [
+				`${DEFAULT_EDITOR_ASSOCIATION.id}: Default`,
+				`test.markdownEditor: `
+			]
+		}]);
+	});
+
+	test('evaluates canSupportResource against the untitled resource and keeps diff-only editors for untitled diffs', async () => {
+		const { instantiationService, shown } = await setup({}, quickPick => quickPick.hide(), quickPick => quickPick.hide());
+		const editorResolverService = instantiationService.invokeFunction(accessor => accessor.get(IEditorResolverService));
+		const untitledFactory = (editorId: string): EditorInputFactoryObject => ({
+			createEditorInput: ({ resource }) => ({ editor: disposables.add(new TestFileEditorInput(resource, editorId)) }),
+			createUntitledEditorInput: ({ resource }) => ({ editor: disposables.add(new TestFileEditorInput(resource ?? URI.from({ scheme: Schemas.untitled }), editorId)) }),
+		});
+
+		disposables.add(editorResolverService.registerEditor('*', {
+			id: DEFAULT_EDITOR_ASSOCIATION.id,
+			label: DEFAULT_EDITOR_ASSOCIATION.displayName,
+			priority: RegisteredEditorPriority.builtin
+		}, {}, untitledFactory(DEFAULT_EDITOR_ASSOCIATION.id)));
+		disposables.add(editorResolverService.registerEditor('*.foo', {
+			id: 'test.fooEditor',
+			label: 'Foo Editor',
+			priority: RegisteredEditorPriority.default
+		}, { canSupportResource: resource => extname(resource) === '.foo' }, untitledFactory('test.fooEditor')));
+
+		const fooUntitled = URI.from({ scheme: Schemas.untitled, path: '/workspace/example.foo' });
+		await pick(instantiationService, { resource: fooUntitled });
+		await pick(instantiationService, { original: { resource }, modified: { resource: fooUntitled } });
+
+		assert.deepStrictEqual(shown.map(picker => picker.items), [
+			[
+				`${DEFAULT_EDITOR_ASSOCIATION.id}: `,
+				'test.fooEditor: Default',
+				'---',
+				'promptOpenWith.configureDefault: '
+			],
+			[
+				`${DEFAULT_EDITOR_ASSOCIATION.id}: Default`,
+				`${COMPONENT_EDITOR_ID}: `,
+				'---',
+				'promptOpenWith.configureDefault: ',
+				'promptOpenWith.configureDefaultDiff: '
+			]
+		]);
 	});
 });

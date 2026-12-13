@@ -22,7 +22,8 @@ import { ArtifactChatAction, ArtifactChatEvent, ArtifactProtocolChatAccess } fro
 import { AgentHostArtifactIntegrationsConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
 import { readSessionArtifacts } from '../../common/sessionArtifacts.js';
 import { IArtifactIntegrationNoticeChanges, readArtifactIntegrationNotice, readArtifactIntegrationNoticeChanges, toArtifactIntegrationNoticeMeta } from '../../common/meta/agentHostArtifactIntegrationMeta.js';
-import { isSessionStatusArchived, ResponsePartKind } from '../../common/state/sessionState.js';
+import { isAhpChatChannel, isSessionStatusArchived, ResponsePartKind } from '../../common/state/sessionState.js';
+import { ActionType } from '../../common/state/sessionActions.js';
 import type { SystemNotificationResponsePart } from '../../common/state/protocol/state.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
 import { AgentHostStateManager } from '../agentHostStateManager.js';
@@ -97,6 +98,8 @@ export interface IAgentHostArtifactCallbacks {
 	postNotice(chat: string, part: ArtifactChatNotice, merge: (previous: SystemNotificationResponsePart, next: ArtifactChatNotice) => ArtifactChatNotice | undefined): void;
 	/** Fires when a session's data is permanently deleted, as opposed to the session being unloaded. */
 	readonly onDidDeleteSession?: Event<string>;
+	/** Whether a session is archived, read without restoring it. */
+	isSessionArchived?(session: URI): Promise<boolean>;
 }
 
 export class AgentHostArtifactRuntime extends Disposable {
@@ -164,6 +167,13 @@ export class AgentHostArtifactRuntime extends Disposable {
 				return stateManager.rootState.agents.find(agent => agent.provider === provider)?.displayName;
 			},
 			onDidDeleteSession: callbacks.onDidDeleteSession,
+			isSessionArchived: callbacks.isSessionArchived && (session => callbacks.isSessionArchived!(URI.parse(session, true))),
+			// Archiving or unarchiving a session that is not loaded also emits its action.
+			onDidChangeSessionArchived: (listener, thisArgs, disposables) => stateManager.onDidEmitEnvelope(({ channel, action, rejectionReason }) => {
+				if (!rejectionReason && action.type === ActionType.SessionIsArchivedChanged && !isAhpChatChannel(channel)) {
+					listener.call(thisArgs, { session: channel, archived: action.isArchived });
+				}
+			}, null, disposables),
 			acquireSession: async session => {
 				const reference = await this.acquire(session, callbacks, (): ArtifactSessionState => {
 					const state = stateManager.getSessionState(session);

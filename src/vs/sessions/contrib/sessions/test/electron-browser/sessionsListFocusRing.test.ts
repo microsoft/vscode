@@ -40,6 +40,59 @@ suite('SessionsList - focused row styles', () => {
 
 	setup(() => setWebContentsFocus(true));
 
+	for (const compact of [false, true]) {
+		test(`selected session keeps its themed background after empty-space click and blur (${compact ? 'compact' : 'default'})`, () => {
+			const session = createTestSession('Selected session').session;
+			const harness = createListHarness(disposables, [session]);
+			const container = harness.createContainer();
+			const colors = {
+				'list-activeSelectionBackground': '#123456',
+				'list-activeSelectionForeground': '#ffffff',
+				'list-inactiveSelectionBackground': '#654321',
+				'list-inactiveSelectionForeground': '#eeeeee',
+				'list-hoverBackground': '#abcdef',
+				'list-focusOutline': '#0078d4',
+				'strokeThickness': '1px',
+			};
+			for (const [id, value] of Object.entries(colors)) {
+				container.style.setProperty(`--vscode-${id}`, value);
+			}
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+				grouping: () => SessionsGrouping.Date,
+				sorting: () => SessionsSorting.Created,
+				compact: () => compact,
+				onSessionOpen: () => { },
+			}));
+			list.layout(400, 400);
+			const row = container.querySelector('.session-item')!.closest<HTMLElement>('.monaco-list-row')!;
+			const tree = row.closest<HTMLElement>('.monaco-list')!;
+			const paintedRow = row.querySelector<HTMLElement>('.monaco-tl-row')!;
+			const appearance = () => ({
+				selected: row.getAttribute('aria-selected'),
+				background: mainWindow.getComputedStyle(row).backgroundColor,
+				foreground: mainWindow.getComputedStyle(row).color,
+				focusRing: mainWindow.getComputedStyle(paintedRow).outlineColor,
+			});
+			row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+			row.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+			tree.focus();
+			const selected = appearance();
+			container.querySelector('.monaco-list-rows')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+			const afterEmptyClick = appearance();
+			const external = dom.append(container, dom.$('input'));
+			external.focus();
+			const afterBlur = appearance();
+			row.classList.add('hovered');
+			const selectedHover = appearance();
+			assert.deepStrictEqual({ selected, afterEmptyClick, afterBlur, selectedHover }, {
+				selected: { selected: 'true', background: 'rgb(18, 52, 86)', foreground: 'rgb(255, 255, 255)', focusRing: 'rgb(0, 120, 212)' },
+				afterEmptyClick: selected,
+				afterBlur: { selected: 'true', background: 'rgb(101, 67, 33)', foreground: 'rgb(238, 238, 238)', focusRing: 'rgba(0, 0, 0, 0)' },
+				selectedHover: afterBlur,
+			});
+		});
+	}
+
 	for (const { compact, customGroup } of [false, true].flatMap(compact => [false, true].map(customGroup => ({ compact, customGroup })))) {
 		test(`group label contrast follows rendered focus and selection surfaces (${compact ? 'compact' : 'default'}, ${customGroup ? 'custom group' : 'workspace'})`, () => {
 			const session = createTestSession('Session').session;

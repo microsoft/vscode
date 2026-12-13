@@ -555,6 +555,10 @@ class ResourceCommandResolver {
 	}
 
 	private getRightResource(resource: Resource): ModifiedOrOriginal {
+		if (resource.type === Status.TYPE_CHANGED && resource.resourceGroupType === ResourceGroupType.Index) {
+			return { modified: toGitUri(resource.resourceUri, '') };
+		}
+
 		switch (resource.type) {
 			case Status.INDEX_MODIFIED:
 			case Status.INDEX_ADDED:
@@ -2205,7 +2209,12 @@ export class Repository implements Disposable {
 
 	async deleteWorktree(path: string, options?: { force?: boolean; label?: string }): Promise<void> {
 		await this.run(Operation.Worktree(false), async () => {
-			const worktree = this.repositoryResolver.getRepository(path);
+			// The resolver also returns the repository that contains a path, such as the main
+			// repository of a worktree that lies inside it, so only take an exact match.
+			const repository = this.repositoryResolver.getRepository(path);
+			const worktree = repository && (pathEquals(repository.root, path) || (repository.rootRealPath !== undefined && pathEquals(repository.rootRealPath, path)))
+				? repository
+				: undefined;
 
 			const deleteWorktree = async (options?: { force?: boolean }): Promise<void> => {
 				await this.repository.deleteWorktree(path, options);
@@ -3063,11 +3072,20 @@ export class Repository implements Disposable {
 		const limit = scopedConfig.get<number>('statusLimit', 10000);
 		const similarityThreshold = scopedConfig.get<number>('similarityThreshold', 50);
 
+		const isIndexLockedAtStart = await this.isIndexLocked();
 		const start = new Date().getTime();
 		const { status, statusLength, didHitLimit } = await this.repository.getStatus({ limit, ignoreSubmodules, similarityThreshold, untrackedChanges, cancellationToken });
 		const totalTime = new Date().getTime() - start;
 
-		this.isRepositoryHuge = didHitLimit ? { limit } : false;
+		// Another git operation, such as the checkout of `git worktree add`, can hold the index lock while git status runs:
+		// until it writes the index, every file shows up as changed. Such a result neither warns nor marks the repository
+		// as huge, which would ignore the file changes that refresh it once the operation is done.
+		const isLimitTransient = didHitLimit && (isIndexLockedAtStart || await this.isIndexLocked());
+		if (isLimitTransient) {
+			this.logger.info('[Repository][getStatus] Ignoring the status limit because another git operation held the index lock');
+		}
+
+		this.isRepositoryHuge = didHitLimit && !isLimitTransient ? { limit } : false;
 
 		if (didHitLimit) {
 			/* __GDPR__
@@ -3104,7 +3122,7 @@ export class Repository implements Disposable {
 		const shouldIgnore = config.get<boolean>('ignoreLimitWarning') === true;
 		const useIcons = !config.get<boolean>('decorations.enabled', true);
 
-		if (didHitLimit && !shouldIgnore && !this.didWarnAboutLimit) {
+		if (didHitLimit && !isLimitTransient && !shouldIgnore && !this.didWarnAboutLimit) {
 			const knownHugeFolderPaths = await this.findKnownHugeFolderPathsToIgnore();
 			const gitWarn = getSafeNotificationMessage(
 				l10n.t('The git repository at "{0}" has too many active changes, only a subset of Git features will be enabled.', this.repository.root),
@@ -3183,6 +3201,7 @@ export class Repository implements Disposable {
 				case 'D': indexGroup.push(new Resource(this.resourceCommandResolver, ResourceGroupType.Index, uri, Status.INDEX_DELETED, useIcons, undefined, this.kind)); break;
 				case 'R': indexGroup.push(new Resource(this.resourceCommandResolver, ResourceGroupType.Index, uri, Status.INDEX_RENAMED, useIcons, renameUri, this.kind)); break;
 				case 'C': indexGroup.push(new Resource(this.resourceCommandResolver, ResourceGroupType.Index, uri, Status.INDEX_COPIED, useIcons, renameUri, this.kind)); break;
+				case 'T': indexGroup.push(new Resource(this.resourceCommandResolver, ResourceGroupType.Index, uri, Status.TYPE_CHANGED, useIcons, undefined, this.kind)); break;
 			}
 
 			switch (raw.y) {
@@ -3228,6 +3247,11 @@ export class Repository implements Disposable {
 	private isCherryPickInProgress(): Promise<boolean> {
 		const cherryPickHeadPath = path.join(this.repository.dotGit.path, 'CHERRY_PICK_HEAD');
 		return new Promise<boolean>(resolve => fs.exists(cherryPickHeadPath, resolve));
+	}
+
+	private isIndexLocked(): Promise<boolean> {
+		const indexLockPath = path.join(this.repository.dotGit.path, 'index.lock');
+		return new Promise<boolean>(resolve => fs.exists(indexLockPath, resolve));
 	}
 
 	private async maybeAutoStash<T>(runOperation: () => Promise<T>): Promise<T> {

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { distinct } from '../../../../../../base/common/arrays.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../../base/common/event.js';
@@ -17,14 +18,14 @@ import { isWeb } from '../../../../../../base/common/platform.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
-import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_SESSION_SCHEME, CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxAddress, cloudSandboxTaskResource, ICloudSandboxTask } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_SESSION_SCHEME, CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxAddress, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, ICloudSandboxTask } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { SessionStatus as ProtocolSessionStatus } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { discoveredSessionProject } from '../../../../chat/browser/remoteAgentHost/cloudSandboxSessionContribution.js';
 import { getSessionApplication } from '../../../../../services/sessions/common/sessionApplication.js';
 import { ChatInteractivity, DEFAULT_CHAT_CAPABILITIES, IChat, ISession, ISessionCapabilities, ISessionWorkspace, SessionRemoteConnectionFailureReason, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { ISendRequestOptions } from '../../../common/sessionsManagement.js';
-import { IChatMovedEvent, ISessionChangeEvent } from '../../../common/sessionsProvider.js';
+import { IChatMovedEvent, ISessionChangeEvent, ISessionCreationTarget, SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
 import { BaseAgentHostSessionsProvider } from '../../agentHost/browser/baseAgentHostSessionsProvider.js';
 import { CloudSandboxSessionsProvider } from './cloudSandboxSessionsProvider.js';
 import { RemoteAgentHostSessionsProvider } from './remoteAgentHostSessionsProvider.js';
@@ -37,6 +38,8 @@ interface ITaskActions {
 	rename(taskId: string, title: string): Promise<void>;
 	archive(taskId: string, archived: boolean): Promise<void>;
 	delete(taskId: string): Promise<void>;
+	/** Discovers a task that the listing may not reach, as it lists only the newest tasks. */
+	discover(taskId: string): Promise<void>;
 }
 
 /** The resource of the environment session a task is bound to, which the task's row lists as its previous identity. */
@@ -69,7 +72,7 @@ export function createCloudSandboxTaskSession(task: ICloudSandboxTask) {
 				: status === ProtocolSessionStatus.Error ? SessionStatus.Error : SessionStatus.Completed;
 	});
 	const workspace = property(session => session.workspace, reader =>
-		RemoteAgentHostSessionsProvider.buildWorkspace(discoveredSessionProject(summary.read(reader).repoName), undefined, undefined, constObservable(undefined), undefined, undefined, undefined, Codicon.cloudCompact));
+		RemoteAgentHostSessionsProvider.buildWorkspace(discoveredSessionProject(summary.read(reader).repoName), undefined, undefined, constObservable(undefined), undefined, undefined, Codicon.cloudCompact));
 	const isRead = property(session => session.isRead, reader => read.read(reader));
 	const isArchived = derived(reader => summary.read(reader).isArchived === true);
 	const modelId = property(session => session.modelId, () => undefined);
@@ -146,6 +149,7 @@ export function createCloudSandboxTaskSession(task: ICloudSandboxTask) {
 		changesSummary: property(session => session.changesSummary, () => undefined),
 		artifacts: property(session => session.artifacts, () => []),
 		completedStateIcon: property(session => session.completedStateIcon, () => undefined),
+		webUrl: constObservable(cloudSandboxTaskWebUrl(task.taskId)),
 	};
 	return { summary, runtime, read, pendingRead, session };
 }
@@ -191,6 +195,7 @@ export class CloudSandboxTaskSessionsProvider extends BaseAgentHostSessionsProvi
 	protected get connection() { return undefined; }
 	protected get authenticationPending() { return constObservable(false); }
 	protected registerBackendSession(): void { }
+	protected unregisterBackendSession(): void { }
 	protected resourceSchemeForProvider(): string { return CLOUD_SANDBOX_TASK_SCHEME; }
 	protected _formatSessionTypeLabel(label: string): string { return label; }
 	protected _adapterOptions() {
@@ -247,8 +252,14 @@ export class CloudSandboxTaskSessionsProvider extends BaseAgentHostSessionsProvi
 		return this.getSession(resource);
 	}
 
-	async resolveSessionResource(resource: URI): Promise<URI | undefined> {
-		const session = this.getSessionByResource(getAgentHostSessionResource(resource));
+	async resolveSessionResource(resource: URI, reason?: SessionResourceResolveReason): Promise<URI | undefined> {
+		const sessionResource = getAgentHostSessionResource(resource);
+		let session = this.getSessionByResource(sessionResource);
+		// An older task, such as one a link names, is looked up as it is opened.
+		if (!session && reason === 'open' && sessionResource.scheme === CLOUD_SANDBOX_TASK_SCHEME && this._actions) {
+			await this._actions.discover(sessionResource.path.slice(1));
+			session = this.getSessionByResource(sessionResource);
+		}
 		return session?.resource.with({ fragment: resource.fragment, query: resource.query });
 	}
 
@@ -260,6 +271,15 @@ export class CloudSandboxTaskSessionsProvider extends BaseAgentHostSessionsProvi
 	getNewSessionTarget(resource: URI) {
 		const task = this._tasks.get(resource.path.slice(1))?.summary.get();
 		return task?.repoName ? CloudSandboxSessionsProvider.creationTarget(task.repoName, isWeb) : undefined;
+	}
+
+	getRecentSessionTargets(): readonly ISessionCreationTarget[] {
+		const repositories = [...this._tasks.values()]
+			.filter(({ session }) => !session.isArchived.get() && !session.isQuickChat?.get())
+			.sort((a, b) => b.session.updatedAt.get().getTime() - a.session.updatedAt.get().getTime())
+			.map(({ summary }) => summary.get().repoName)
+			.filter((repo): repo is string => !!repo);
+		return distinct(repositories, repo => repo.toLowerCase()).map(repo => CloudSandboxSessionsProvider.creationTarget(repo, isWeb));
 	}
 
 	setTasks(tasks: readonly ICloudSandboxTask[], announce = true): void {

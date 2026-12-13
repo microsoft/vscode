@@ -294,8 +294,8 @@
 .monaco-workbench.vs :is(.part.sessionspart, .sessions-window-host) .sessions-chat .interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-list-rows,
 .monaco-workbench.vs-dark.agent-sessions-workbench :is(.part.sessionspart, .sessions-window-host) .interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-list-rows,
 .monaco-workbench.vs-dark :is(.part.sessionspart, .sessions-window-host) .sessions-chat .interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-list-rows {
-	background: transparent !important;
-
+	/* The rows keep the list's opaque session view background: they are a composited layer, and Chromium
+		only renders subpixel antialiased (ClearType) text on an opaque layer. */
 	> .monaco-list-row {
 		&.request,
 		&.response {
@@ -306,6 +306,11 @@
 			}
 		}
 	}
+}
+
+/* A translucent session view background is already painted behind the transcript; see `hasTranslucentSessionViewBackground`. */
+.monaco-workbench:is(.vs, .vs-dark) .chat-view.sessions-chat.translucent-session-view-background .interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-list-rows {
+	background-color: transparent;
 }
 
 .monaco-workbench.agent-sessions-workbench :is(.part.sessionspart, .sessions-chat-surface).has-chat-background .chat-view .interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-tree-sticky-container,

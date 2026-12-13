@@ -3293,6 +3293,30 @@ suite('SessionsTerminalContribution', () => {
 		});
 	});
 
+	test('shows an Agent Host terminal that reports its session folder as a URI after switching back to the session', async () => {
+		const cwd = URI.file('/worktree');
+		sessionProviders.set('agenthost-one', { id: 'agenthost-one', remoteAddress: 'ssh-remote+one' } as unknown as ISessionsProvider);
+		const session = makeAgentSession({ sessionId: 'test:host-one', providerId: 'agenthost-one', worktree: cwd, providerType: AgentSessionProviders.Background });
+		const otherSession = makeAgentSession({ sessionId: 'test:other', worktree: URI.file('/other-worktree'), providerType: AgentSessionProviders.Background });
+		activeSessionObs.set(session, undefined);
+		await tick();
+		// Such as the terminal that repairs the sandbox: created on the session's host, untracked by this contribution.
+		const hostTerminal = makeTerminalInstance(nextInstanceId++, cwd.toString());
+		terminalInstances.set(hostTerminal.instanceId, hostTerminal);
+		agentHostTerminalAddressById.set(hostTerminal.instanceId, 'ssh-remote+one');
+
+		activeSessionObs.set(otherSession, undefined);
+		await tick();
+		const hiddenWhileAway = backgroundedInstances.has(hostTerminal.instanceId);
+		activeSessionObs.set(session, undefined);
+		await tick();
+
+		assert.deepStrictEqual({ hiddenWhileAway, visibleAfterReturn: !backgroundedInstances.has(hostTerminal.instanceId) }, {
+			hiddenWhileAway: true,
+			visibleAfterReturn: true,
+		});
+	});
+
 	test('untracked restored terminals are visible alongside tracked terminals for the same session', async () => {
 		const cwd = URI.file('/worktree');
 		const session = makeAgentSession({ sessionId: 'test:session', worktree: cwd, providerType: AgentSessionProviders.Background });

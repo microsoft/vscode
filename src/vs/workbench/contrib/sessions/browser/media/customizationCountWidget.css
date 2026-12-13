@@ -1,0 +1,51 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.customization-count {
+	position: relative;
+	display: inline-block;
+	font-variant-numeric: tabular-nums;
+}
+
+.customization-count.empty {
+	display: none;
+}
+
+.customization-count-value {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+.customization-count.rolling > .customization-count-display {
+	opacity: 0;
+}
+
+.customization-count-display {
+	display: flex;
+}
+
+.customization-count-digits {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.customization-count-digit {
+	flex: 0 0 1ch;
+}
+
+.customization-count-rail,
+.customization-count-rail > span {
+	display: block;
+}
+
+.customization-count-rail > span {
+	height: 1lh;
+}

@@ -383,7 +383,7 @@ export interface ILanguageModelChatMetadata {
  * Uses the declared context window, falling back to input/output budgets for legacy providers.
  * A configured input limit can reduce the effective window, but never exceed the declared maximum.
  */
-export function getModelContextWindowTotal(metadata: ILanguageModelChatMetadata, inputTokenLimit?: number): number {
+export function getModelContextWindowTotal(metadata: Pick<ILanguageModelChatMetadata, 'maxInputTokens' | 'maxOutputTokens' | 'maxContextWindowTokens'>, inputTokenLimit?: number): number {
 	const tokenBudget = (inputTokenLimit ?? metadata.maxInputTokens ?? 0) + (metadata.maxOutputTokens ?? 0);
 	if (metadata.maxContextWindowTokens === undefined) {
 		return tokenBudget;
@@ -415,6 +415,14 @@ export namespace ILanguageModelChatMetadata {
 	/** Whether the model has a promo message to surface, including message-only (0%) promos. */
 	export function hasPromoMessage(metadata: ILanguageModelChatMetadata): metadata is ILanguageModelChatMetadata & { readonly promo: NonNullable<ILanguageModelChatMetadata['promo']> } {
 		return !!metadata.promo && metadata.promo.discountPercent >= 0 && !!metadata.promo.message;
+	}
+
+	/** Warning categories that mean the model itself is going away. */
+	const RETIREMENT_WARNING_CODES: ReadonlySet<string> = new Set(['model_pending_deprecation', 'model_deprecated']);
+
+	/** Whether the model is retiring, which its provider reports as a warning category. */
+	export function isRetiring(metadata: Pick<ILanguageModelChatMetadata, 'warningText'>): boolean {
+		return Object.keys(metadata.warningText ?? {}).some(code => RETIREMENT_WARNING_CODES.has(code));
 	}
 
 	/**
@@ -657,6 +665,12 @@ export interface ILanguageModelsService {
 
 	getVendors(): ILanguageModelProviderDescriptor[];
 
+	/**
+	 * The descriptor an extension contributes for `vendor`, also while its `when` clause hides the vendor from
+	 * {@link getVendors}.
+	 */
+	getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined;
+
 	lookupLanguageModel(modelId: string): ILanguageModelChatMetadata | undefined;
 
 	/**
@@ -716,6 +730,14 @@ export interface ILanguageModelsService {
 	renameLanguageModelsProviderGroup(vendorId: string, providerGroupName: string): Promise<void>;
 
 	updateLanguageModelsProviderGroupApiKey(vendorId: string, providerGroupName: string): Promise<void>;
+
+	/**
+	 * Returns the API key stored for a provider group, for in-product code that
+	 * calls the provider's endpoint itself, such as the local agent host. It
+	 * reads only secrets this service stored for the group, and is not exposed
+	 * to extensions.
+	 */
+	resolveLanguageModelsProviderGroupApiKey(vendorId: string, providerGroupName: string): Promise<string | undefined>;
 
 	addLanguageModelsProviderGroupModel(vendorId: string, providerGroupName: string): Promise<void>;
 
@@ -1202,9 +1224,24 @@ interface IQueuedModelResolution {
 	readonly promise: Promise<void>;
 }
 
+const LANGUAGE_MODEL_SECRET_KEY_PREFIX = 'chat.lm.secret.';
+
+/**
+ * The secret storage key a provider group setting refers to, when the value is
+ * a reference (`${input:chat.lm.secret.…}`) to a secret {@link LanguageModelsService}
+ * stored. Any other value, including one that holds a key literally, gives `undefined`.
+ */
+export function getLanguageModelSecretStorageKey(value: unknown): string | undefined {
+	if (!isString(value) || !value.startsWith('${input:') || !value.endsWith('}')) {
+		return undefined;
+	}
+	const secretKey = value.slice('${input:'.length, -1);
+	return secretKey.startsWith(LANGUAGE_MODEL_SECRET_KEY_PREFIX) && secretKey.length > LANGUAGE_MODEL_SECRET_KEY_PREFIX.length ? secretKey : undefined;
+}
+
 export class LanguageModelsService implements ILanguageModelsService {
 
-	private static SECRET_KEY_PREFIX = 'chat.lm.secret.';
+	private static SECRET_KEY_PREFIX = LANGUAGE_MODEL_SECRET_KEY_PREFIX;
 	private static SECRET_INPUT = '${input:{0}}';
 
 	readonly _serviceBrand: undefined;
@@ -1421,6 +1458,10 @@ export class LanguageModelsService implements ILanguageModelsService {
 				}
 				return whenClause ? this._contextKeyService.contextMatchesRules(whenClause) : false;
 			});
+	}
+
+	getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined {
+		return this._vendors.get(vendor);
 	}
 
 	getLanguageModelIds(): string[] {
@@ -2027,6 +2068,16 @@ export class LanguageModelsService implements ILanguageModelsService {
 			}
 			throw error;
 		}
+	}
+
+	async resolveLanguageModelsProviderGroupApiKey(vendorId: string, providerGroupName: string): Promise<string | undefined> {
+		const schema = this._vendors.get(vendorId)?.configuration as IJSONSchema | undefined;
+		if (!schema?.properties?.apiKey?.secret) {
+			return undefined;
+		}
+		const group = this._languageModelsConfigurationService.getLanguageModelsProviderGroups().find(group => group.vendor === vendorId && group.name === providerGroupName);
+		const secretKey = getLanguageModelSecretStorageKey(group?.apiKey);
+		return secretKey ? this._secretStorageService.get(secretKey) : undefined;
 	}
 
 	async addLanguageModelsProviderGroupModel(vendorId: string, providerGroupName: string): Promise<void> {

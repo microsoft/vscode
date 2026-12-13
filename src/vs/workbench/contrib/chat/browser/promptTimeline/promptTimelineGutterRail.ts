@@ -8,6 +8,7 @@ import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent
 import { Gesture, EventType as TouchEventType } from '../../../../../base/browser/touch.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
+import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
@@ -28,6 +29,12 @@ const MAX_REST_DOTS = 50;
 /** Never sample below this: two dots are the fewest that can still span the session's start and end. */
 const MIN_REST_DOTS = 2;
 const WHEEL_GESTURE_GAP_MS = 120;
+/**
+ * How long the pointer must rest on the handle before the flyout opens. The handle sits right beside
+ * the transcript, so a pointer on its way to the content crosses it constantly; it leaves again before
+ * this elapses and never opens the flyout over what the reader was heading for.
+ */
+const HOVER_REVEAL_DELAY = 300;
 /**
  * Resting-dot geometry, mirrored from the `--prompt-timeline-gutter-*` variables in
  * `promptTimeline.css` so {@link restDotCount} can size the column without measuring it (which would
@@ -90,8 +97,10 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 	private _tickCount = 0;
 	/** Disclosure held open by explicit activation (handle click/tap/keyboard, or a row focused via keyboard). */
 	private _open = false;
-	/** Pointer is over the rail; reveals the flyout transiently (independent of {@link _open}). */
+	/** Pointer has settled on the rail; reveals the flyout transiently (independent of {@link _open}). */
 	private _hovering = false;
+	/** Turns a pointer resting on the handle into {@link _hovering}; cancelled if it leaves first. */
+	private readonly _hoverReveal = this._register(new RunOnceScheduler(() => this._setHovering(true), HOVER_REVEAL_DELAY));
 	/** Tick index previewed by the dot currently under the pointer, or `-1` when no dot is hovered. */
 	private _previewIndex = -1;
 	/** Row currently showing the full-width preview band, or `-1`; only dot-driven previews band. */
@@ -160,22 +169,32 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 			}
 		}, { passive: true }));
 
-		// Mouse: reveal while the pointer is over the rail subtree. The rail element is
-		// pointer-transparent (its children opt back in), so `mouseenter` never fires on it — bubble
-		// `mouseover`/`mouseout` from the handle and flyout instead, and only collapse once the pointer
-		// truly leaves the rail subtree. The handle and the flyout are laid out flush (the flyout starts
-		// exactly at the handle's right edge — see the shared `--prompt-timeline-gutter-handle-*` vars), so
-		// they form one contiguous hover region: travelling between them keeps `relatedTarget` inside the
-		// rail and never collapses, which means a leave here is always a real leave.
-		this._register(addDisposableListener(this._domNode, EventType.MOUSE_OVER, () => {
-			this._hovering = true;
-			this._updateRevealed();
+		// Mouse: reveal once the pointer rests on the handle, and for as long as it stays over the rail
+		// subtree. The rail element is pointer-transparent (its children opt back in), so `mouseenter`
+		// never fires on it — bubble `mouseover`/`mouseout` from the handle and flyout instead, and only
+		// collapse once the pointer truly leaves the rail subtree. The handle and the flyout are laid out
+		// flush (the flyout starts exactly at the handle's right edge — see the shared
+		// `--prompt-timeline-gutter-handle-*` vars), so they form one contiguous hover region: travelling
+		// between them keeps `relatedTarget` inside the rail and never collapses, which means a leave
+		// here is always a real leave.
+		this._register(addDisposableListener(this._domNode, EventType.MOUSE_OVER, e => {
+			if (this._hovering) {
+				return;
+			}
+			if (this._list.contains(e.target as Node | null)) {
+				// The flyout only takes pointer events while it is revealed, so there is nothing to
+				// wait for: the delay gates the resting handle alone.
+				this._setHovering(true);
+			} else if (!this._hoverReveal.isScheduled()) {
+				// `mouseover` bubbles from every dot the pointer crosses. Restarting the countdown for
+				// each would keep a pointer scrubbing along the dots from ever opening the flyout.
+				this._hoverReveal.schedule();
+			}
 		}));
 		this._register(addDisposableListener(this._domNode, EventType.MOUSE_OUT, (e: MouseEvent) => {
 			if (!this._domNode.contains(e.relatedTarget as Node | null)) {
-				this._hovering = false;
 				this._setPreview(-1);
-				this._updateRevealed();
+				this._setHovering(false);
 			}
 		}));
 
@@ -213,6 +232,12 @@ export class PromptTimelineGutterRail extends Disposable implements IPromptTimel
 				this._updateRevealed();
 			}
 		}));
+	}
+
+	private _setHovering(hovering: boolean): void {
+		this._hoverReveal.cancel();
+		this._hovering = hovering;
+		this._updateRevealed();
 	}
 
 	/** Reveal whenever the disclosure is open OR the pointer is hovering; keep `aria-expanded` in sync. */

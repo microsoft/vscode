@@ -18,6 +18,8 @@ import { COMPACT_NOTIFICATION_ROW_HEIGHT, DEFAULT_NOTIFICATION_ROW_HEIGHT, setNo
 import { DEFAULT_PANE_HEADER_SIZE, setGlobalPaneHeaderSize } from '../../../../base/browser/ui/splitview/paneview.js';
 import { CONNECTED_EDITOR_TABS_CLASS } from '../../../browser/parts/editor/editor.js';
 import { LayoutDensityMenu } from '../../../browser/actions/layoutDensityActions.js';
+import { registerEdgeScrollbar } from './edgeScrollbar.js';
+import { IsSessionsWindowContext, TitleBarVisibleContext } from '../../../common/contextkeys.js';
 
 /** Reduced scrollbar size (px) applied when Modern UI is on. */
 const MODERN_UI_SCROLLBAR_SIZE = 8;
@@ -71,7 +73,16 @@ MenuRegistry.appendMenuItem(MenuId.GlobalActivity, {
 	submenu: LayoutDensityMenu,
 	group: '2_configuration',
 	order: 8,
-	when: ContextKeyExpr.equals(`config.${LayoutSettings.MODERN_UI}`, true),
+	// While named layouts are enabled, the layout control in the title bar offers it, if the title bar is visible and shows the layout control
+	when: ContextKeyExpr.and(
+		ContextKeyExpr.equals(`config.${LayoutSettings.MODERN_UI}`, true),
+		ContextKeyExpr.or(
+			ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true),
+			ContextKeyExpr.equals(`config.${LayoutSettings.LAYOUT_ACTIONS}`, false),
+			TitleBarVisibleContext.negate(),
+			IsSessionsWindowContext
+		)
+	),
 });
 
 /**
@@ -120,6 +131,7 @@ export class ModernUIContribution extends Disposable implements IWorkbenchContri
 	) {
 		super();
 
+		this._register(registerEdgeScrollbar(this.layoutService.mainContainer));
 		this.layoutAffectingState = this.getLayoutAffectingState();
 
 		// A config change re-applies to every container (the global `update()`
@@ -139,9 +151,10 @@ export class ModernUIContribution extends Disposable implements IWorkbenchContri
 
 		// Apply the current selection to windows opened after startup (e.g.
 		// auxiliary windows). Subsequent config changes are handled by `update()`.
-		this._register(this.layoutService.onDidAddContainer(({ container }) => {
+		this._register(this.layoutService.onDidAddContainer(({ container, disposables }) => {
 			const enabled = this.isEnabled();
 			this.applyTo(container, enabled, enabled && this.isCompact(), enabled && this.useUppercaseViewHeaders());
+			disposables.add(registerEdgeScrollbar(container));
 		}));
 
 		this.update();

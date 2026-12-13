@@ -111,7 +111,6 @@ node .github/skills/azure-pipelines/azure-pipeline.ts queue --parameter "VSCODE_
 | `VSCODE_BUILD_LINUX` | boolean | `true` | `true`, `false` | Build Linux x64 |
 | `VSCODE_BUILD_LINUX_SNAP` | boolean | `true` | `true`, `false` | Build Linux x64 Snap |
 | `VSCODE_BUILD_LINUX_ARM64` | boolean | `true` | `true`, `false` | Build Linux arm64 |
-| `VSCODE_BUILD_LINUX_ARMHF` | boolean | `true` | `true`, `false` | Build Linux armhf |
 | `VSCODE_BUILD_ALPINE` | boolean | `true` | `true`, `false` | Build Alpine x64 |
 | `VSCODE_BUILD_ALPINE_ARM64` | boolean | `true` | `true`, `false` | Build Alpine arm64 |
 | `VSCODE_BUILD_MACOS` | boolean | `true` | `true`, `false` | Build macOS x64 |
@@ -156,7 +155,7 @@ node .github/skills/azure-pipelines/azure-pipeline.ts status --watch 60
 | `--branch <name>` | Filter builds by branch name (shows last 20 builds for branch) |
 | `--reason <reason>` | Filter builds by reason: `manual`, `individualCI`, `batchedCI`, `schedule`, `pullRequest` |
 | `--definition <id>` | Pipeline definition ID (default: 111) |
-| `--watch [seconds]` | Continuously poll status until build completes (default: 30s) |
+| `--watch [seconds]` | Continuously poll status until build completes (default: 30s); exits non-zero unless the build succeeded |
 | `--download-log <id>` | Download a specific log to /tmp |
 | `--download-artifact <name>` | Download artifact to /tmp |
 | `--json` | Output raw JSON for programmatic consumption |

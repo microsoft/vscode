@@ -24,12 +24,15 @@ import { LocalCommandContribution } from './localCommand/localCommandContributio
 import { MarkdownPlanRichLinksContribution } from './markdownPlanRichLinks/markdownPlanRichLinksContribution.js';
 import { MarkUnreadContribution } from './markUnread/markUnreadContribution.js';
 import { ModelRouterDecisionsContribution } from './modelRouterDecisions/modelRouterDecisionsContribution.js';
+import { NextActionPredictionContribution } from './nextActionPrediction/nextActionPredictionContribution.js';
 import { PersistedTurnUsageContribution } from './persistedTurnUsage/persistedTurnUsageContribution.js';
 import { PersistedFailedTurnsContribution } from './persistedFailedTurns/persistedFailedTurnsContribution.js';
 import { PullRequestChatContribution } from './pullRequest/pullRequestChatContribution.js';
+import { PullRequestCheckoutHintContribution } from './pullRequestCheckoutHint/pullRequestCheckoutHintContribution.js';
 import { SessionWorkspaceConversionContribution } from './sessionWorkspaceConversion/sessionWorkspaceConversionContribution.js';
 import { QueueDrainContribution } from './queueDrain/queueDrainContribution.js';
 import { RemoteSessionOriginContribution } from './remoteSessionOrigin/remoteSessionOriginContribution.js';
+import { ResumeAfterRestartContribution } from './resumeAfterRestart/resumeAfterRestartContribution.js';
 import { ScheduledChatMovesContribution } from './scheduledChatMoves/scheduledChatMovesContribution.js';
 import { SessionFlagsContribution } from './sessionFlags/sessionFlagsContribution.js';
 import { SessionInputNeededContribution } from './sessionInputNeeded/sessionInputNeededContribution.js';
@@ -56,6 +59,7 @@ export function registerBuiltInChatContributions(
 	registrations.add(contributions.registerContribution(GitRepositoryRootsContribution));
 	registrations.add(contributions.registerContribution(ChatInputContribution));
 	registrations.add(contributions.registerContribution(PullRequestChatContribution));
+	registrations.add(contributions.registerContribution(PullRequestCheckoutHintContribution));
 	registrations.add(contributions.registerContribution(TurnDelegationContribution));
 	registrations.add(contributions.registerContribution(ChatUsageContribution));
 	registrations.add(contributions.registerContribution(PersistedTurnUsageContribution));
@@ -72,6 +76,7 @@ export function registerBuiltInChatContributions(
 	registrations.add(contributions.registerContribution(SessionTitleContribution));
 	registrations.add(contributions.registerContribution(MarkUnreadContribution));
 	registrations.add(contributions.registerContribution(ChatDraftContribution));
+	registrations.add(contributions.registerContribution(NextActionPredictionContribution));
 	registrations.add(contributions.registerContribution(ChatConfigContribution));
 	registrations.add(contributions.registerContribution(MarkdownPlanRichLinksContribution));
 	registrations.add(contributions.registerContribution(WorkingDirectoriesContextContribution));
@@ -87,5 +92,6 @@ export function registerBuiltInChatContributions(
 	registrations.add(contributions.registerContribution(ChatArchiveContribution));
 	registrations.add(contributions.registerContribution(ChatReadContribution));
 	registrations.add(contributions.registerContribution(SessionSummaryTelemetryContribution));
+	registrations.add(contributions.registerContribution(ResumeAfterRestartContribution));
 	return registrations;
 }

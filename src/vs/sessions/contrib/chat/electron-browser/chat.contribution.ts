@@ -18,6 +18,8 @@ import { toRemoteAgentHostSessionType } from '../../../../platform/agentHost/com
 import { buildExternalOpenSessionLinkUri, parseOpenSessionLinkChatId, parseOpenSessionLinkConnectionAuthority, parseOpenSessionLinkTurnId, parseOpenSessionLinkUri } from '../../../../platform/agentHost/common/openSessionLink.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { AgentHostByokLmHandler } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostByokLmHandler.js';
+import { AgentHostModelRouterRegistrar } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostModelRouterRegistrar.js';
+import { AgentHostModelSourceRegistrar } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
 import { Extensions as WorkbenchExtensions, IWorkbenchContribution, IWorkbenchContributionsRegistry, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -182,7 +184,7 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 		}
 		this._didHandleInitialWindowOpen = true;
 		const hasPreviouslyStartedSession = new AgentsWindowUsage(this.storageService).createdSessionCount !== 0;
-		new SessionsWindowSessionStartTelemetry(source, hasPreviouslyStartedSession, this.telemetryService);
+		new SessionsWindowSessionStartTelemetry(source, hasPreviouslyStartedSession, context.hasSessionArgument, this.telemetryService);
 		if (hasPreviouslyStartedSession) {
 			return;
 		}
@@ -300,7 +302,7 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 		const backendSession = parseOpenSessionLinkUri(sessionResource);
 		// The chat window that has focus as the link arrives is the one it was activated in, such as from its canvas:
 		// read it before waiting, as focus can move meanwhile. No chat window has focus while another app has it.
-		const linkSource = backendSession && getChatWindowLinkSource(this.chatWindowService.activeWindow, this.configurationService);
+		const linkSource = backendSession && getChatWindowLinkSource(this.chatWindowService.activeWindow);
 
 		// Wait until initial restore has started so opening the target can cancel it,
 		// without delaying the handoff until the intentionally deferred Eventually phase.
@@ -636,3 +638,7 @@ registerWorkbenchContribution2(ScreenshotWindowToolContribution.ID, ScreenshotWi
 // only window connected to the node host. Lazily instantiated when the node host
 // resolves it via `AgentHostClientByokLmChannel`.
 registerSingleton(IAgentHostByokLmHandler, AgentHostByokLmHandler, InstantiationType.Delayed);
+// Registers the window's BYOK provider groups with agent hosts as model sources, as the workbench does.
+registerWorkbenchContribution2(AgentHostModelSourceRegistrar.ID, AgentHostModelSourceRegistrar, WorkbenchPhase.AfterRestored);
+// Registers the model routers in the user's folders with remote agent hosts, as the workbench does.
+registerWorkbenchContribution2(AgentHostModelRouterRegistrar.ID, AgentHostModelRouterRegistrar, WorkbenchPhase.AfterRestored);

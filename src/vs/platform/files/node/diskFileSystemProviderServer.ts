@@ -327,12 +327,12 @@ export abstract class AbstractSessionFileWatcher extends Disposable implements I
 		return undefined; // subclasses can override
 	}
 
-	protected getExtraExcludes(environmentService: IEnvironmentService): string[] | undefined {
+	protected getExtraExcludes(environmentService: IEnvironmentService, opts: IWatchOptions): string[] | undefined {
 		return undefined; // subclasses can override
 	}
 
 	watch(req: number, resource: URI, opts: IWatchOptions): IDisposable {
-		const extraExcludes = this.getExtraExcludes(this.environmentService);
+		const extraExcludes = this.getExtraExcludes(this.environmentService, opts);
 		if (Array.isArray(extraExcludes)) {
 			opts.excludes = [...opts.excludes, ...extraExcludes];
 		}

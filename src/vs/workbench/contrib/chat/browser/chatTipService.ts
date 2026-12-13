@@ -12,7 +12,7 @@ import { IProductService } from '../../../../platform/product/common/productServ
 import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
 import { getSelectedModelIdentifier } from '../common/chatSelectedModel.js';
 import { ChatAgentLocation, ChatConfiguration } from '../common/constants.js';
-import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService, isConfigured } from '../../../../platform/configuration/common/configuration.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -22,12 +22,15 @@ import { IChatService } from '../common/chatService/chatService.js';
 import { CreateSlashCommandsUsageTracker } from './createSlashCommandsUsageTracker.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { logSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 import { ChatRequestAgentSubcommandPart, ChatRequestDynamicVariablePart, ChatRequestSlashCommandPart, IParsedChatRequest } from '../common/requestParser/chatParserTypes.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { TipEligibilityTracker } from './chatTipEligibilityTracker.js';
 import { ChatTipExperiment, ChatTipTier, extractCommandIds, ITipBuildContext, ITipDefinition, TIP_CATALOG } from './chatTipCatalog.js';
 import { ChatTipStorageKeys, TipTrackingCommands } from './chatTipStorageKeys.js';
 import { IWorkbenchAssignmentService } from '../../../services/assignment/common/assignmentService.js';
+import { registerExperimentTreatments } from '../../../services/assignment/common/experimentTreatments.js';
+import { coalesce } from '../../../../base/common/arrays.js';
 import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
 import { IChatWidgetService } from './chat.js';
 
@@ -184,6 +187,40 @@ export interface IChatTipService {
 export type { ITipDefinition } from './chatTipCatalog.js';
 export { TipEligibilityTracker } from './chatTipEligibilityTracker.js';
 
+/**
+ * Selects the welcome tip from `candidates` with `select`. The candidates are the tips eligible in this chat in every
+ * experiment arm: an {@link ITipDefinition.experimentSetting experiment tip} stays among them even when the user
+ * dismissed it, because only the arms that show it can dismiss it.
+ *
+ * When the selection lands on an experiment tip, that is where its arms diverge, so the setting's experiment trigger is
+ * logged, unless the user set the setting themselves. The tip is kept only while the setting is `true` and the user
+ * hasn't dismissed it. Otherwise the selection is made again without it, which is exactly the selection without the
+ * experiment.
+ */
+export function selectWelcomeTip(
+	candidates: readonly ITipDefinition[],
+	dismissedIds: ReadonlySet<string>,
+	select: (candidates: readonly ITipDefinition[]) => ITipDefinition | undefined,
+	configurationService: IConfigurationService,
+	telemetryService: ITelemetryService,
+): ITipDefinition | undefined {
+	let remaining = candidates;
+	for (let tip = select(remaining); tip; tip = select(remaining)) {
+		const setting = tip.experimentSetting;
+		if (setting === undefined) {
+			return tip;
+		}
+		if (!isConfigured(configurationService.inspect<boolean>(setting))) {
+			logSettingExperimentTrigger(telemetryService, setting);
+		}
+		if (configurationService.getValue<boolean>(setting) === true && !dismissedIds.has(tip.id)) {
+			return tip;
+		}
+		remaining = remaining.filter(candidate => candidate !== tip);
+	}
+	return undefined;
+}
+
 export class ChatTipService extends Disposable implements IChatTipService {
 	readonly _serviceBrand: undefined;
 
@@ -229,6 +266,7 @@ export class ChatTipService extends Disposable implements IChatTipService {
 	private _tipsHiddenForSession = false;
 	private readonly _tipCommandListener = this._register(new MutableDisposable());
 	private readonly _experimentalTipMessages = new Map<string, string>();
+	private readonly _resolvedCopyTreatments = new Set<string>();
 
 	constructor(
 		@IProductService private readonly _productService: IProductService,
@@ -249,6 +287,18 @@ export class ChatTipService extends Disposable implements IChatTipService {
 		this._createSlashCommandsUsageTracker = this._register(new CreateSlashCommandsUsageTracker(this._chatService, this._storageService, () => this._contextKeyService));
 		this._fetchExperimentalTipMessages();
 		this._register(this._assignmentService.onDidRefetchAssignments(() => this._fetchExperimentalTipMessages()));
+		const copyTreatments = [...new Set(coalesce(TIP_CATALOG.map(tip => tip.copyTreatment)))];
+		this._register(registerExperimentTreatments(copyTreatments, 'ChatTips', values => {
+			copyTreatments.forEach((treatment, index) => {
+				const value = values[index];
+				if (value === undefined) {
+					this._experimentalTipMessages.delete(treatment);
+				} else {
+					this._experimentalTipMessages.set(treatment, value);
+				}
+				this._resolvedCopyTreatments.add(treatment);
+			});
+		}, this._assignmentService, this._logService));
 		this._register(this._chatEntitlementService.onDidChangeQuotaExceeded(() => {
 			if (this._chatEntitlementService.quotas.chat?.percentRemaining === 0 && this._shownTip) {
 				this.hideTip();
@@ -626,12 +676,20 @@ export class ChatTipService extends Disposable implements IChatTipService {
 		for (let i = 1; i < TIP_CATALOG.length; i++) {
 			const idx = (currentIndex + i) % TIP_CATALOG.length;
 			const candidate = TIP_CATALOG[idx];
-			if (!dismissedIds.has(candidate.id) && this._isEligible(candidate, contextKeyService)) {
+			if (this._isNavigable(candidate) && !dismissedIds.has(candidate.id) && this._isEligible(candidate, contextKeyService)) {
 				return candidate;
 			}
 		}
 
 		return undefined;
+	}
+
+	/**
+	 * Whether a tip can be reached other than through the welcome pick. Experiment tips can't, in any arm, so that the
+	 * arms behave the same until the pick lands on one and logs its trigger.
+	 */
+	private _isNavigable(tip: ITipDefinition): boolean {
+		return tip.experimentSetting === undefined;
 	}
 
 	private _hideShownTipIfNowIneligible(): void {
@@ -667,9 +725,9 @@ export class ChatTipService extends Disposable implements IChatTipService {
 		this._tracker.recordCurrentMode(contextKeyService);
 
 		const dismissedIds = new Set(this._getDismissedTipIds());
-		const eligibleTips = TIP_CATALOG.filter(tip => !dismissedIds.has(tip.id) && this._isEligible(tip, contextKeyService));
+		const eligibleTips = TIP_CATALOG.filter(tip => (tip.experimentSetting !== undefined || !dismissedIds.has(tip.id)) && this._isEligible(tip, contextKeyService));
 
-		const selectedTip = this._selectTipByTier(eligibleTips);
+		const selectedTip = selectWelcomeTip(eligibleTips, dismissedIds, tips => this._selectTipByTier(tips), this._configurationService, this._telemetryService);
 
 		if (!selectedTip) {
 			return undefined;
@@ -871,6 +929,9 @@ export class ChatTipService extends Disposable implements IChatTipService {
 			if (options?.includeTipId && tip.id === options.includeTipId) {
 				return true;
 			}
+			if (!this._isNavigable(tip)) {
+				return false;
+			}
 			if (options?.excludeShownTip && this._shownTip && tip.id === this._shownTip.id) {
 				return false;
 			}
@@ -897,6 +958,10 @@ export class ChatTipService extends Disposable implements IChatTipService {
 	}
 
 	private _isEligible(tip: ITipDefinition, contextKeyService: IContextKeyService): boolean {
+		if (tip.copyTreatment !== undefined && !this._resolvedCopyTreatments.has(tip.copyTreatment)) {
+			this._logService.debug('#ChatTips: tip is not eligible until its copy treatment is resolved', tip.id, tip.copyTreatment);
+			return false;
+		}
 		if (tip.onlyWhenModelIds?.length) {
 			const currentModelId = this._getCurrentChatModelId(contextKeyService);
 			const isModelMatch = tip.onlyWhenModelIds.some(modelId => currentModelId === modelId || currentModelId.startsWith(`${modelId}-`));

@@ -6,16 +6,16 @@
 import assert from 'assert';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { URI } from '../../../../base/common/uri.js';
-import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { CheckoutBlockedByLocalChangesError, IAgentHostGitService } from '../../common/agentHostGitService.js';
+import { CheckoutBlockedByLocalChangesError } from '../../common/agentHostGitService.js';
 import { buildUncommittedChangesetUri } from '../../common/changesetUri.js';
 import { CheckoutOperationPreAction, checkoutOperationMeta } from '../../common/meta/agentCheckoutOperationMeta.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { buildChatUri, buildDefaultChatUri, SessionStatus } from '../../common/state/sessionState.js';
 import { AgentHostCheckoutOperationHandler } from '../../node/agentHostCheckoutOperationHandler.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 suite('AgentHostCheckoutOperationHandler', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -38,9 +38,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 		const peerWorkingDirectory = URI.file('/peer-repo');
 		stateManager.addChat(session.toString(), peer, creationTimeChatStorageResource(session.toString(), peer, buildDefaultChatUri(session.toString())), { workingDirectories: [peerWorkingDirectory.toString()] });
 		const gitCalls: string[] = [];
-		const gitService = new class extends mock<IAgentHostGitService>() {
-			declare readonly _serviceBrand: undefined;
-
+		const gitService = new class extends TestAgentHostGitService {
 			override async hasUncommittedChanges(resource: URI): Promise<boolean> {
 				gitCalls.push(`hasUncommittedChanges:${resource.toString()}`);
 				return true;
@@ -120,8 +118,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			defaultChat: buildDefaultChatUri(session.toString()),
 		});
 		const gitCalls: string[] = [];
-		const gitService = new class extends mock<IAgentHostGitService>() {
-			declare readonly _serviceBrand: undefined;
+		const gitService = new class extends TestAgentHostGitService {
 			dirty = true;
 
 			override async branchExists(resource: URI, branchName: string): Promise<boolean> {
@@ -211,9 +208,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			workingDirectories: [workingDirectory.toString()],
 			defaultChat: buildDefaultChatUri(session.toString()),
 		});
-		const gitService = new class extends mock<IAgentHostGitService>() {
-			declare readonly _serviceBrand: undefined;
-
+		const gitService = new class extends TestAgentHostGitService {
 			override async branchExists(): Promise<boolean> {
 				return true;
 			}

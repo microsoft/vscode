@@ -14,6 +14,7 @@ import { AgentSession, subagentChatTitle } from '../../common/agent.js';
 import { getErrorResponsePart, getTurnError, FileEditKind, MessageAttachmentKind, MessageKind, ResponsePartKind, ToolCallCancellationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildSubagentSessionUri, type ResponsePart, type StringOrMarkdown, type ToolCallResponsePart, type ToolResultContent } from '../../common/state/sessionState.js';
 import { appendSdkToolResultContent, getSdkToolResultContent, getSdkToolResultText, mapSessionEvents as mapSessionEventsWithRouting, persistSdkToolResultResources, type IMapSessionEventsOptions } from '../../node/copilot/mapSessionEvents.js';
 import { createCopilotSdkPathMapper, toCopilotWorkspace } from '../../node/copilot/copilotWorkspace.js';
+import { createStaticContextBlockedError } from '../../node/copilot/copilotSdkChatError.js';
 import { toSessionEvents, type ISessionEvent } from './copilotTestEvents.js';
 import { fusionMainPassTestData as mainPass, fusionTestData as fusion, fusionTestEvent as event } from './copilotFusionTestEvents.js';
 import { AgentSystemNotificationKind, readAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
@@ -392,6 +393,36 @@ suite('mapSessionEvents — history replay', () => {
 			});
 		});
 	}
+
+	test('restores a Fusion answer without a recorded task_complete start, and truncated tool work, in the right chats', async () => {
+		const committed = { fusionId: 'fusion-1', phaseId: 'phase-1', syntheticModel: 'hydrafusion', policy: 'max', pattern: 'cascade', commitId: 'commit-1' };
+		const markdown = (parts: readonly ResponsePart[] | undefined) => (parts ?? []).flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content] : part.kind === ResponsePartKind.ToolCall ? [part.toolCall.toolCallId] : []);
+		const restore = async (events: SessionEvent[]) => {
+			const { turns, subagentTurnsByToolCallId } = await mapSessionEvents(session, undefined, [
+				event('user.message', { content: 'Fix the parser.' }),
+				event('session.fusion_resolved', fusion.resolved),
+				event('assistant.fusion_phase_completed', fusion.phaseCompleted),
+				...events,
+			]);
+			return {
+				root: markdown(turns[0].responseParts).filter(item => item !== 'fusion:fusion-1:phase-1'),
+				phaseChat: markdown(subagentTurnsByToolCallId.get('fusion:fusion-1:phase-1')?.[0]?.responseParts),
+			};
+		};
+		assert.deepStrictEqual({
+			missingStart: await restore([
+				event('assistant.message', { messageId: 'm1', content: 'Final answer', toolRequests: [{ toolCallId: 'tc-complete', name: 'task_complete', arguments: { summary: 'Done.' } }], fusion: committed }),
+				event('tool.execution_complete', { toolCallId: 'tc-complete', success: true, result: { content: 'Done' }, fusion: committed }),
+				event('session.task_complete', { summary: 'Done.', success: true, outcome: 'completed' }),
+			]),
+			truncatedWork: await restore([
+				event('assistant.message', { messageId: 'm1', apiCallId: 'work', chunkCount: 2, chunkIndex: 0, content: 'Checking the parser', toolRequests: [{ toolCallId: 'tc-view', name: 'view', arguments: {} }], fusion: committed }),
+			]),
+		}, {
+			missingStart: { root: ['Final answer', '\n\n**Task completed:**\n\nDone.'], phaseChat: ['\n\n**Summary:**\n\nDone.'] },
+			truncatedWork: { root: [], phaseChat: ['Checking the parser', 'tc-view'] },
+		});
+	});
 
 	test('restores the runtime review of a committed Fusion task_complete', async () => {
 		const restore = async (phaseCompleted: SessionEventPayload<'assistant.fusion_phase_completed'>['data'], review: SessionEventPayload<'session.task_complete'>['data']) => {
@@ -1298,6 +1329,127 @@ suite('mapSessionEvents — history replay', () => {
 				{ kind: ResponsePartKind.Error },
 				{ kind: ResponsePartKind.Markdown, content: 'Finished response' },
 			],
+		}]);
+	});
+
+	test('restores a request that ended without an answer after a static-context block as that error', async () => {
+		const blocked = { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' };
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'turn-1', data: { interactionId: 'm1', content: 'Is this a vscode or runtime issue?' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'session.error', data: { errorType: 'query', errorCode: 'static_context_blocked', message: 'No response was returned.' } },
+			// Keep Going: the runtime commits the blocked phase's empty result without a `session.error`.
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-2' } },
+			// A request that recovered after a block, for example on another model, is unaffected.
+			{ type: 'user.message', id: 'turn-2', data: { interactionId: 'm2', content: 'Try again' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-3' } },
+			{ type: 'assistant.message', data: { messageId: 'm3', content: 'Answer' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-3' } },
+			// The last request is blocked too and is restored as the block rather than as interrupted.
+			{ type: 'user.message', id: 'turn-3', data: { interactionId: 'm4', content: 'Once more' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-4' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-4' } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events), {
+			interruptedTurnError: { errorType: 'executionInterrupted', message: 'interrupted' },
+		});
+
+		const staticContextBlocked = createStaticContextBlockedError().message;
+		assert.deepStrictEqual(turns.map(turn => ({
+			id: turn.id,
+			state: turn.state,
+			errors: turn.responseParts.flatMap(part => part.kind === ResponsePartKind.Error ? [part.error.message] : []),
+		})), [
+			{ id: 'turn-1', state: TurnState.Error, errors: ['No response was returned.', staticContextBlocked] },
+			{ id: 'turn-2', state: TurnState.Complete, errors: [] },
+			{ id: 'turn-3', state: TurnState.Error, errors: [staticContextBlocked] },
+		]);
+	});
+
+	test('restores a request that recovered from a static-context block and was then interrupted as interrupted', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'turn-1', data: { interactionId: 'm1', content: 'Keep working' } },
+			{ type: 'session.warning', data: { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' } },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.message', data: { messageId: 'm2', content: 'Running the build', toolRequests: [{ toolCallId: 'tc-1', name: 'bash' }] } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'tc-1', toolName: 'bash', arguments: {} } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events), {
+			interruptedTurnError: { errorType: 'executionInterrupted', message: 'interrupted' },
+		});
+
+		assert.deepStrictEqual(turns.map(turn => ({
+			state: turn.state,
+			errors: turn.responseParts.flatMap(part => part.kind === ResponsePartKind.Error ? [part.error.errorType] : []),
+		})), [{ state: TurnState.Error, errors: ['executionInterrupted'] }]);
+	});
+
+	test('restores a static-context block as recovered only after root answer text or a task_complete summary', async () => {
+		const blocked = { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' };
+		const events: ISessionEvent[] = [
+			// An empty final message is not an answer.
+			{ type: 'user.message', id: 'turn-empty', data: { interactionId: 'm1', content: 'First' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.message', data: { messageId: 'm2', content: '' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-1' } },
+			// An accepted task_complete summary is an answer.
+			{ type: 'user.message', id: 'turn-task-complete', data: { interactionId: 'm3', content: 'Second' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'assistant.message', data: { messageId: 'm4', content: '', toolRequests: [{ toolCallId: 'tc-done', name: 'task_complete' }] } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'tc-done', toolName: 'task_complete', arguments: { summary: 'Done.' } } },
+			{ type: 'tool.execution_complete', data: { toolCallId: 'tc-done', success: true, result: { content: 'Done.' } } },
+			{ type: 'session.task_complete', data: { summary: 'Done.', success: true, outcome: 'completed' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-2' } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => ({
+			id: turn.id,
+			state: turn.state,
+			errors: turn.responseParts.flatMap(part => part.kind === ResponsePartKind.Error ? [part.error.message] : []),
+		})), [
+			{ id: 'turn-empty', state: TurnState.Error, errors: [createStaticContextBlockedError().message] },
+			{ id: 'turn-task-complete', state: TurnState.Complete, errors: [] },
+		]);
+	});
+
+	test('restores a static-context-blocked execution that a retry then answered as one turn keeping the error', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'turn-1', timestamp: '2026-08-11T00:00:00.000Z', data: { interactionId: 'm1', content: 'Keep working' } },
+			{ type: 'session.warning', timestamp: '2026-08-11T00:00:00.050Z', data: { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' } },
+			{ type: 'assistant.turn_start', timestamp: '2026-08-11T00:00:00.100Z', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.turn_end', timestamp: '2026-08-11T00:00:01.000Z', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'session.idle', timestamp: '2026-08-11T00:00:02.000Z', data: {} },
+			// Keep Going ten minutes later, on a model that fits.
+			{ type: 'assistant.turn_start', timestamp: '2026-08-11T00:10:00.000Z', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'assistant.message', timestamp: '2026-08-11T00:10:03.000Z', data: { messageId: 'm2', content: 'Answer' } },
+			{ type: 'assistant.turn_end', timestamp: '2026-08-11T00:10:03.000Z', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'session.idle', timestamp: '2026-08-11T00:10:03.000Z', data: {} },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => ({
+			id: turn.id,
+			state: turn.state,
+			duration: turn.duration,
+			parts: turn.responseParts.map(part => part.kind === ResponsePartKind.Error ? `error: ${part.error.message}` : part.kind === ResponsePartKind.Markdown ? `markdown: ${part.content}` : part.kind),
+		})), [{
+			id: 'turn-1',
+			state: TurnState.Complete,
+			duration: 5000,
+			parts: [`error: ${createStaticContextBlockedError().message}`, 'markdown: Answer'],
 		}]);
 	});
 
@@ -2734,6 +2886,51 @@ suite('mapSessionEvents — history replay', () => {
 				],
 			},
 		]);
+	});
+
+	test('a steer Next Action Prediction applied starts its own turn, labeled the assistant\'s', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Fix the tests' } },
+			{ type: 'user.message', id: 'steer-event', data: { interactionId: 'interaction-1', content: 'Run *only* the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>', source: 'autopilot', agentAuthored: true } },
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => turn.id), ['user-event', 'steer-event']);
+		assert.deepStrictEqual({ message: turns[1].message, parts: partKinds(turns[1].responseParts) }, {
+			message: { text: 'Run *only* the unit tests', origin: { kind: MessageKind.Agent }, _meta: { 'copilot.source': 'next-action-prediction' } },
+			parts: [{ kind: ResponsePartKind.Markdown, content: 'Done.' }],
+		});
+	});
+
+	test('an answer Next Action Prediction gave is labeled the assistant\'s by its note, which never shows in history; other host automation is not, and keeps all its text', async () => {
+		const note = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
+		const ask = (toolCallId: string, answer: string, content: string): ISessionEvent[] => [
+			{ type: 'tool.execution_start', data: { toolCallId, toolName: 'ask_user', arguments: { question: 'Which helper file?', choices: ['greetings.py', 'salutations.py'] } } },
+			{ type: 'human_response.recorded', data: { actor: 'host_automation', requestId: toolCallId, toolCallId, response: { responseKind: 'user_input', question: 'Which helper file?', answer, wasFreeform: false } } },
+			{ type: 'tool.execution_complete', data: { toolCallId, success: true, result: { content } } },
+		];
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
+			...ask('ask-nap', 'greetings.py', `User selected: greetings.py${note}`),
+			...ask('ask-host', 'salutations.py', 'User selected: salutations.py\n<system_reminder>an example</system_reminder>'),
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual({
+			parts: turns[0].responseParts.map(p => p.kind === ResponsePartKind.SystemNotification ? p.content : p.kind),
+			shown: JSON.stringify(turns).includes('User selected: greetings.py'),
+			note: JSON.stringify(turns).includes('The user is away'),
+			kept: JSON.stringify(turns).includes('<system_reminder>an example</system_reminder>'),
+		}, {
+			parts: [ResponsePartKind.ToolCall, 'Answered by your assistant: greetings.py', ResponsePartKind.ToolCall, ResponsePartKind.Markdown],
+			shown: true,
+			note: false,
+			kept: true,
+		});
 	});
 
 	test('strips prompt scaffolding from user message content', async () => {

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../base/common/codicons.js';
-import { asGitHubAccount, IDefaultAccount } from '../../base/common/defaultAccount.js';
+import { asGitHubAccount, asShownAccount, IDefaultAccount } from '../../base/common/defaultAccount.js';
 import { FileAccess } from '../../base/common/network.js';
 import { ThemeIcon } from '../../base/common/themables.js';
 import { URI } from '../../base/common/uri.js';
@@ -29,12 +29,13 @@ export interface IResolvedAccountInfo {
  * first, then falling back to raw GitHub sessions from the authentication
  * service. The fallback covers the window between session creation and
  * {@link IDefaultAccountService} initialization.
+ * A Microsoft account with a linked GitHub account is resolved as that GitHub account.
  */
 export async function resolveAccountInfo(
 	defaultAccountService: IDefaultAccountService,
 	authenticationService: IAuthenticationService,
 ): Promise<IResolvedAccountInfo | undefined> {
-	const account = await defaultAccountService.getDefaultAccount();
+	const account = asShownAccount(await defaultAccountService.getDefaultAccount());
 	if (account) {
 		return {
 			accountName: account.accountName,

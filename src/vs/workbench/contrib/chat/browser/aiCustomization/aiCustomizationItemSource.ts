@@ -16,6 +16,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { hasReadableCustomizationContent } from '../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
+import { CustomizationDisabledReason } from '../../../../../platform/agentHost/common/customizationEnablement.js';
 import { ICustomizationMarketplaceResource } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
@@ -85,6 +86,7 @@ export interface IAICustomizationListItem {
 	readonly source: AICustomizationSource;
 	readonly promptType: PromptsType;
 	readonly disabled: boolean;
+	readonly disabledReason?: CustomizationDisabledReason;
 	/** When set, overrides `source` for display grouping purposes. */
 	readonly groupKey?: string;
 	/** Who this customization applies to; the primary display grouping. Derived from `source` when omitted. */
@@ -292,6 +294,7 @@ export class AICustomizationItemNormalizer {
 			origin: this.inferOrigin(item, source, scope, pluginUri, extensionId),
 			promptType,
 			disabled: item.enabled === false,
+			disabledReason: item.disabledReason,
 			groupKey,
 			pluginUri,
 			skillBundle: item.skillBundle,

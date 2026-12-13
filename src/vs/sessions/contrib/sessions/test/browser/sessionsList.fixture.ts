@@ -7,7 +7,7 @@ import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSetting
 import { ONBOARDING_TARGET_ATTR } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { SpotlightOverlay } from '../../../../../workbench/contrib/onboarding/browser/spotlight/spotlightOverlay.js';
 import { ComponentFixtureContext, defineThemedFixtureGroup } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
-import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionEnvironment, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { getTestSessionResource, getTestWorkspaceFile } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
@@ -16,6 +16,8 @@ import { URI } from '../../../../../base/common/uri.js';
 import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { createSessionArchiveTour } from '../../../../../workbench/contrib/sessions/browser/tours/sessionArchiveTour.js';
+import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
+import { AppearanceCustomizationSettings } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsGrouping } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { defineSessionsListFixture, ISessionsListFixture, ISessionsListFixtureGroup, ISessionsListFixtureSession, ISessionsListFixtureState } from './sessionsListFixtureUtils.js';
 import { InboxNotificationPriority, InboxTab } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
@@ -322,10 +324,22 @@ const SEPARATE_GROUPS_AND_WORKSPACES_STATE: ISessionsListFixtureState = {
 	view: { grouping: SessionsGrouping.Workspace, separateGroupsAndWorkspaces: true, height: 820 },
 };
 
+/** Group by Workspace with workspaces on: sessions in two folders, and the AB workspace just created, without sessions. */
+const NEW_EMPTY_WORKSPACE_STATE: ISessionsListFixtureState = {
+	sessions: [
+		{ id: 'tools', title: 'Fix the build script', workspace: 'vscode-tools', minutesAgo: 5 },
+		{ id: 'docs', title: 'Update the docs site', workspace: 'vscode-docs', minutesAgo: 30 },
+	],
+	workspaces: [
+		{ uri: getTestWorkspaceFile('AB'), name: 'AB', folders: [URI.file('/home/user/projects/alpha'), URI.file('/home/user/projects/beta')], owned: true },
+	],
+	settings: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: true },
+	view: { grouping: SessionsGrouping.Workspace, separateGroupsAndWorkspaces: false, height: 360 },
+};
+
 //#endregion
 
 export default defineThemedFixtureGroup({ path: 'sessions/' }, {
-	// Pinned, Chats, then the Groups and Workspaces sections, with the navigation rows above the list
 	SessionsList_SeparateGroupsAndWorkspaces: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		header: { navigationShortcuts: true },
@@ -346,6 +360,25 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		view: { ...SEPARATE_GROUPS_AND_WORKSPACES_STATE.view, separateGroupsAndWorkspaces: false },
 		header: { navigationShortcuts: false },
 	}),
+	// Group by Workspace with the option off: sessions created in the AB workspace list under AB, apart from those of its first
+	// folder, though an agent host session's label is its first folder's
+	SessionsList_SeparateGroupsAndWorkspaces_Off_WorkspaceFile: defineSessionsListFixture({
+		sessions: [
+			{ id: 'ab-worktree', title: 'Reply with exactly OK', workspace: 'alpha', workspaceFolders: ['alpha', 'beta'], workspaceFile: 'AB', recordedWorkspaceName: 'AB', minutesAgo: 1 },
+			{ id: 'ab-branch', title: 'Add the shared types', workspace: 'alpha', workspaceFolders: ['alpha', 'beta'], workspaceFile: 'AB', recordedWorkspaceName: 'AB', minutesAgo: 2 },
+			{ id: 'alpha', title: 'Fix the alpha build', workspace: 'alpha', minutesAgo: 3 },
+		],
+		view: { grouping: SessionsGrouping.Workspace, separateGroupsAndWorkspaces: false, height: 360 },
+		header: { navigationShortcuts: true },
+	}),
+	// Group by Workspace with the option off: a workspace just created, without sessions, lists among the folders, in both sidebar layouts
+	SessionsList_SeparateGroupsAndWorkspaces_Off_EmptyWorkspace: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, header: { navigationShortcuts: true } }),
+	SessionsList_SeparateGroupsAndWorkspaces_Off_EmptyWorkspace_TreeNavigation: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, header: { navigationShortcuts: false } }),
+	// The same with the option on, under Workspaces
+	SessionsList_SeparateGroupsAndWorkspaces_EmptyWorkspace: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, view: { ...NEW_EMPTY_WORKSPACE_STATE.view, separateGroupsAndWorkspaces: true }, header: { navigationShortcuts: true } }),
+	// The context menu of the list's empty space, the sessions header's New menu with New Workspace... and New Group..., in both sidebar layouts
+	SessionsList_EmptySpaceContextMenu: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: { ...CONTEXT_MENU_FRAME, height: 560 }, header: { navigationShortcuts: true }, interaction: { emptySpaceContextMenu: true } }),
+	SessionsList_EmptySpaceContextMenu_TreeNavigation: defineSessionsListFixture({ ...NEW_EMPTY_WORKSPACE_STATE, frame: { ...CONTEXT_MENU_FRAME, height: 480 }, header: { navigationShortcuts: false }, interaction: { emptySpaceContextMenu: true } }),
 	// A workspace row's context menu: Open in Editor Window, Edit Workspace... and Remove Workspace...
 	SessionsList_SeparateGroupsAndWorkspaces_WorkspaceContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
@@ -356,6 +389,14 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	SessionsList_SeparateGroupsAndWorkspaces_GroupContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
+		settings: { [AppearanceCustomizationSettings.ENABLED]: false },
+		interaction: { contextMenu: { group: 'release' } },
+	}),
+	// With Appearance enabled, the same group offers Appearance and inline Rename instead of Edit Group.
+	SessionsList_SeparateGroupsAndWorkspaces_GroupAppearanceContextMenu: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
+		settings: { [AppearanceCustomizationSettings.ENABLED]: true },
 		interaction: { contextMenu: { group: 'release' } },
 	}),
 	// The pointer over the Workspaces header: its twistie after the label and its actions on the right
@@ -390,9 +431,16 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	SessionsList_SeparateGroupsAndWorkspaces_FocusedWorkspace: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		header: { navigationShortcuts: true },
+		settings: {
+			[SESSIONS_LIST_INDENT_ITEMS_SETTING]: true,
+			'workbench.tree.renderIndentGuides': 'always',
+		},
 		// The fixtures compare paths without case, as the row ids do
 		interaction: { focused: { workspace: new ExtUri(() => true).getComparisonKey(getTestWorkspaceFile('Agents')) } },
-	}, { additionalThemes: ['darkHighContrast', 'lightHighContrast'] }),
+	}, {
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		expectedVisualDescriptions: ['The focused, expanded Agents workspace has a green guide beside its sessions. Other workspace and group guides remain neutral, and the workspace retains its keyboard focus outline.'],
+	}),
 
 	SessionsList_Inbox: defineSessionsListFixture({
 		header: { navigationShortcuts: true },
@@ -808,6 +856,32 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		additionalThemes: ['darkHighContrast'],
 		expectedVisualDescriptions: ['The pointer is over the Release work group header. It shows its hover background, a chevron in place of the group icon, and New Session and Archive All actions on the right.'],
 	}),
+	SessionsList_WorkspaceGuides_AppearanceDisabled: coloredSectionGuides(SessionsGrouping.Workspace, false),
+	SessionsList_WorkspaceGuides_AppearanceEnabled: coloredSectionGuides(SessionsGrouping.Workspace, true),
+	SessionsList_EnvironmentGuides_AppearanceDisabled: coloredSectionGuides(SessionsGrouping.Environment, false),
+	SessionsList_EnvironmentGuides_AppearanceEnabled: coloredSectionGuides(SessionsGrouping.Environment, true),
+	SessionsList_HeaderAppearance: defineSessionsListFixture({
+		sessions: [
+			{ id: 'build', title: 'Prepare release', workspace: 'engine' },
+			{ id: 'test', title: 'Verify fixes', workspace: 'engine' },
+			{ id: 'docs', title: 'Draft guide', workspace: 'docs-site' },
+			{ id: 'sample', title: 'Update examples', workspace: 'samples' },
+		],
+		groups: [
+			{ id: 'release', name: 'Release work', sessions: ['build'], icon: 'rocket', color: 'terminal.ansiBrightGreen' },
+			{ id: 'triage', name: 'Triage', sessions: ['test'], icon: '❤', color: '#aa4582' },
+		],
+		view: { collapsed: 'all', grouping: SessionsGrouping.Workspace, width: 220, height: 116 },
+	}, {
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkModern', 'light2026', 'darkHighContrast', 'lightHighContrast'],
+		expectedVisualDescriptions: ['Release work shows a bright-green codicon and a readable green label. Triage has an untinted text-presentation heart and a rose label. The docs-site books emoji keeps its own colors while its label uses red. In high contrast all labels use the theme foreground. The samples fallback folder and label remain untinted.'],
+		afterRender: ({ instantiationService }) => {
+			const groups = instantiationService.get(ISessionGroupsService);
+			groups.setSectionAppearance('workspace:docs-site', { icon: '📚', color: 'terminal.ansiRed' });
+			groups.setSectionAppearance('workspace:samples', { icon: 'future-icon', color: 'future-tint' });
+		},
+	}),
 	SessionsList_Groups_CustomColors: defineSessionsListFixture({
 		sessions: GROUP_SESSIONS,
 		groups: [{ ...RELEASE_GROUP, color: 'charts.blue' }, TRIAGE_GROUP],
@@ -940,9 +1014,10 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		view: { height: 520 },
 		frame: { ...CONTEXT_MENU_FRAME, height: 560 },
 		interaction: { contextMenu: { group: 'hotfixes' } },
+		settings: { [AppearanceCustomizationSettings.ENABLED]: true },
 	}, {
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then Change Icon..., Change Color..., Rename..., and Delete Group.'],
+		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then an Appearance item that opens the color and icon flyout, then Rename... and Delete Group.'],
 	}),
 	SessionsList_NestedGroups_DragIntoGroup: defineSessionsListFixture({
 		sessions: NESTED_GROUP_SESSIONS,
@@ -1478,6 +1553,19 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		labels: { kind: 'screenshot' },
 		expectedVisualDescriptions: ['The Customizations navigation row has no total-count badge and shows a small activity badge dot, not a warning dot, beside its label.'],
 	}),
+	// The New split button's menu with workspaces on: New Workspace... below the ways to start a session
+	SessionsList_NewMenu_Workspaces: defineSessionsListFixture({
+		sessions: [],
+		workspaces: [],
+		header: { newMenuOpen: true },
+		view: { height: 260 },
+	}),
+	// The same with workspaces off: only the ways to start a session
+	SessionsList_NewMenu: defineSessionsListFixture({
+		sessions: [],
+		header: { newMenuOpen: true },
+		view: { height: 260 },
+	}),
 	SessionsList_LightweightNewButton: defineSessionsListFixture({
 		sessions: [],
 		header: { newSessionButtonStyle: 'lightweight' },
@@ -1497,3 +1585,39 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 
 	//#endregion
 });
+
+function coloredSectionGuides(grouping: SessionsGrouping, appearanceEnabled: boolean): ReturnType<typeof defineSessionsListFixture> {
+	return defineSessionsListFixture({
+		sessions: [
+			{ id: 'grouped', title: 'Review release notes', workspace: 'engine', minutesAgo: 1 },
+			{ id: 'workspace', title: 'Verify workspace changes', workspace: 'Engine', workspaceFile: 'Engine', minutesAgo: 2, chats: [{ id: 'review', title: 'Review nested chat' }] },
+			{ id: 'environment', title: 'Verify remote changes', workspace: 'docs-site', environment: 'devbox', providerId: 'devbox', minutesAgo: 3 },
+			{ id: 'default', title: 'Keep default guide colors', workspace: 'samples', environment: 'cloud', providerId: 'cloud', minutesAgo: 4 },
+		],
+		environments: REPOSITORY_ENVIRONMENTS,
+		groups: [{ id: 'release', name: 'Release work', sessions: ['grouped'], color: 'terminal.ansiMagenta' }],
+		workspaces: [{
+			uri: getTestWorkspaceFile('Engine'), name: 'Engine',
+			folders: [URI.file('/home/user/projects/engine')], owned: true, color: 'terminal.ansiBlue',
+		}],
+		settings: {
+			[AppearanceCustomizationSettings.ENABLED]: appearanceEnabled,
+			[SESSIONS_LIST_INDENT_ITEMS_SETTING]: true,
+			[SESSIONS_WORKSPACES_ENABLED_SETTING]: true,
+			'workbench.tree.renderIndentGuides': 'always',
+		},
+		view: { grouping, width: 320, height: 380 },
+		interaction: { focused: { section: grouping === SessionsGrouping.Environment ? 'environment:devbox' : 'workspace:docs-site' }, listFocused: false },
+	}, {
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		expectedVisualDescriptions: ['Only the focused, expanded docs-site or devbox section draws a green child guide. The surrounding group and workspace guides and the nested chat guide remain neutral. Stored colors render identically with appearance editing enabled or disabled.'],
+		afterRender: ({ instantiationService }) => {
+			const groups = instantiationService.get(ISessionGroupsService);
+			groups.setSectionAppearance('workspace:docs-site', { color: 'terminal.ansiGreen' });
+			groups.setSectionAppearance('environment:devbox', { color: 'terminal.ansiGreen' });
+			const release = groups.getGroups().find(group => group.name === 'Release work')!;
+			groups.moveSection(grouping === SessionsGrouping.Environment ? 'environment:devbox' : 'workspace:docs-site', release.id);
+		},
+	});
+}

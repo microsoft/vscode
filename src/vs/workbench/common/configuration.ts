@@ -61,7 +61,7 @@ export const Extensions = {
 type ConfigurationValue = { value: unknown | undefined /* Remove */ };
 export type ConfigurationKeyValuePairs = [string, ConfigurationValue][];
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type ConfigurationMigrationFn = (value: any, valueAccessor: (key: string) => any) => ConfigurationValue | ConfigurationKeyValuePairs | Promise<ConfigurationValue | ConfigurationKeyValuePairs>;
+export type ConfigurationMigrationFn = (value: any, valueAccessor: (key: string, target?: ConfigurationTarget) => any) => ConfigurationValue | ConfigurationKeyValuePairs | Promise<ConfigurationValue | ConfigurationKeyValuePairs>;
 export type ConfigurationMigration = {
 	key: string;
 	migrateFn: ConfigurationMigrationFn;
@@ -177,9 +177,10 @@ export class ConfigurationMigrationWorkbenchContribution extends Disposable impl
 	}
 
 	private async runMigration(migration: ConfigurationMigration, dataKey: keyof IConfigurationValue<unknown>, value: unknown, resource: URI | undefined, overrideIdentifiers: string[] | undefined): Promise<ConfigurationKeyValuePairs | undefined> {
-		const valueAccessor = (key: string) => {
+		const valueAccessor = (key: string, target?: ConfigurationTarget) => {
 			const inspectData = this.configurationService.inspect(key, { resource });
-			const inspectValue = inspectData[dataKey] as IInspectValue<unknown> | undefined;
+			const targetDataKey = target === undefined ? dataKey : configurationTargetToDataKey.get(target);
+			const inspectValue = targetDataKey ? inspectData[targetDataKey] as IInspectValue<unknown> | undefined : undefined;
 			if (!inspectValue) {
 				return undefined;
 			}
@@ -192,6 +193,15 @@ export class ConfigurationMigrationWorkbenchContribution extends Disposable impl
 		return Array.isArray(result) ? result : [[migration.key, result]];
 	}
 }
+
+const configurationTargetToDataKey = new Map<ConfigurationTarget, keyof IConfigurationValue<unknown>>([
+	[ConfigurationTarget.APPLICATION, 'application'],
+	[ConfigurationTarget.USER, 'user'],
+	[ConfigurationTarget.USER_LOCAL, 'userLocal'],
+	[ConfigurationTarget.USER_REMOTE, 'userRemote'],
+	[ConfigurationTarget.WORKSPACE, 'workspace'],
+	[ConfigurationTarget.WORKSPACE_FOLDER, 'workspaceFolder'],
+]);
 
 export class DynamicWorkbenchSecurityConfiguration extends Disposable implements IWorkbenchContribution {
 

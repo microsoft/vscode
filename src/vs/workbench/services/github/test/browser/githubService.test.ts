@@ -310,6 +310,14 @@ suite('Workbench GitHub service', () => {
 		});
 	}
 
+	test('a Microsoft default account linked to a GitHub account uses the linked session while another GitHub account is signed in', async () => {
+		const { service, state } = setup([session('bob-session', 'bob'), session('alice-session', 'alice')]);
+		state.account = { ...microsoftAccount, linkedGitHubAccount: { authenticationProvider: provider, accountName: 'alice', sessionId: 'alice-session', enterprise: false } };
+		state.preferences = { 'github.copilot': 'bob' };
+		const client = store.add(await service.acquireDefaultAccountClient(cancellationToken()));
+		assert.deepStrictEqual(client.object.authorization.sessionId, 'alice-session');
+	});
+
 	test('a Microsoft default account with an enterprise provider does not load GitHub Enterprise data', async () => {
 		const messageFor = async (sessions: AuthenticationSession[]) => {
 			const { service, state } = setup(sessions);

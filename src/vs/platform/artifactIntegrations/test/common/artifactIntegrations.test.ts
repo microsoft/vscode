@@ -39,6 +39,16 @@ class MemoryStorage implements IArtifactIntegrationStorage {
 	}
 }
 
+/** Records the run state changes the execution service logs. */
+class RunLogService extends NullLogService {
+	readonly lines: string[] = [];
+	override info(message: string): void {
+		if (message.startsWith('[ArtifactIntegrations]')) {
+			this.lines.push(message);
+		}
+	}
+}
+
 class TestPromptHandle extends Disposable implements IArtifactPromptHandle {
 	private readonly lifetime = this._register(new CancellationTokenSource());
 	private completionPromise: Promise<ArtifactPromptOutcome> | undefined;
@@ -162,11 +172,19 @@ function fixture(store: DisposableStore, action: ArtifactAction = codeAction, st
 		return handle;
 	};
 	const deletedSessions = store.add(new Emitter<string>());
+	const archivedSessions = new Set<string>();
+	const archivedChanges = store.add(new Emitter<{ session: string; archived: boolean }>());
+	const sessionLeases: string[] = [];
 	const runtime: IArtifactRuntime = {
 		authority: { id: 'test-authority', targetHost: 'test-host', location: 'host' },
 		available, enabled,
 		isOwner: () => !store.isDisposed,
-		acquireSession: async () => ({ object: session, dispose() { } }),
+		acquireSession: async id => {
+			sessionLeases.push(id);
+			return { object: session, dispose: () => { sessionLeases.splice(sessionLeases.indexOf(id), 1); } };
+		},
+		isSessionArchived: async id => archivedSessions.has(id),
+		onDidChangeSessionArchived: archivedChanges.event,
 		onDidDeleteSession: deletedSessions.event,
 		authorize: async () => ({ kind: 'allowed' }),
 		postNotice: async notice => { notices.push(notice); },
@@ -183,14 +201,25 @@ function fixture(store: DisposableStore, action: ArtifactAction = codeAction, st
 			},
 		},
 	};
-	const service = store.add(new ArtifactIntegrationService(runtime, storage, registry, store.add(new NullLogService())));
+	const logService = store.add(new RunLogService());
+	const service = store.add(new ArtifactIntegrationService(runtime, storage, registry, logService));
 	return {
-		service, registry, registration, integration, bindings, available, enabled, session, progress, submitted, notices, recovered, handles, runtime, storage, authenticationRequests,
+		service, registry, registration, integration, bindings, available, enabled, session, progress, submitted, notices, recovered, handles, runtime, storage, authenticationRequests, logService,
 		counts: () => ({ resources, disposedResources }),
 		setCredentialScope: (scope: string) => { credentialScope = scope; },
 		setCanonicalKey: (key: string) => { canonicalKey = key; },
 		setAuthenticationRequired: (required: boolean) => { authenticationRequired = required; changed.fire(); },
 		deleteSession: (id: string) => deletedSessions.fire(id),
+		sessionLeases: () => [...sessionLeases].sort(),
+		markArchived: (id: string) => archivedSessions.add(id),
+		setArchived: (id: string, archived: boolean) => {
+			if (archived) {
+				archivedSessions.add(id);
+			} else {
+				archivedSessions.delete(id);
+			}
+			archivedChanges.fire({ session: id, archived });
+		},
 		onAuthentication: (hook: (token: CancellationToken) => Promise<void>) => { authenticationHook = hook; },
 	};
 }
@@ -259,6 +288,51 @@ suite('Artifact Integrations', () => {
 			initiallyDisabled: { resources: 0, disposedResources: 0 }, resumed: true, active: false,
 			counts: { resources: 1, disposedResources: 1 }, unchanged: true,
 		});
+	}));
+
+	test('restores automation only in sessions that are not archived, and archiving releases a session until it is unarchived', () => run(async store => {
+		const firstStore = store.add(new DisposableStore());
+		const first = fixture(firstStore);
+		for (const session of ['active', 'archived']) {
+			const reference = firstStore.add(await first.service.acquireArtifact(session, artifact.id));
+			await reference.object.configure('test', 0, { automatic: true });
+		}
+		await first.service.whenIdle();
+		firstStore.dispose();
+		await first.service.whenIdle();
+		const f = fixture(store, codeAction, first.storage);
+		f.markArchived('archived');
+		const observe = () => ({ leases: f.sessionLeases(), automating: f.bindings.filter(binding => binding.automation).map(binding => binding.context.session) });
+		await f.service.initialize();
+		const restored = observe();
+		f.setArchived('active', true);
+		await timeout(0);
+		const archived = observe();
+		f.setArchived('archived', false);
+		await timeout(0);
+		assert.deepStrictEqual({ restored, archived, unarchived: observe() }, {
+			restored: { leases: ['active'], automating: ['active'] },
+			archived: { leases: [], automating: [] },
+			unarchived: { leases: ['archived'], automating: ['archived'] },
+		});
+	}));
+
+	test('artifacts of a session share one acquisition of it, which loads once and is released with the last of them', () => run(async store => {
+		const f = fixture(store);
+		const second: ArtifactRecord = { ...artifact, id: 'second', resource: 'https://example.test/second' };
+		f.session.set({ availability: { kind: 'loading' }, archived: false, artifacts: [] }, undefined);
+		const acquisitions = Promise.all([f.service.acquireArtifact('session', artifact.id), f.service.acquireArtifact('session', second.id)]);
+		await timeout(0);
+		const loading = f.sessionLeases();
+		f.session.set({ availability: { kind: 'available' }, archived: false, artifacts: [artifact, second] }, undefined);
+		const [first, other] = await acquisitions;
+		const loaded = f.sessionLeases();
+		first.dispose();
+		await timeout(0);
+		const one = f.sessionLeases();
+		other.dispose();
+		await timeout(0);
+		assert.deepStrictEqual({ loading, loaded, one, none: f.sessionLeases() }, { loading: ['session'], loaded: ['session'], one: ['session'], none: [] });
 	}));
 
 	for (const busy of [false, true]) {
@@ -1515,6 +1589,32 @@ suite('Artifact Integrations', () => {
 			assert.deepStrictEqual({ closed, submissions: f.submitted.length }, { closed: 1, submissions: 0 });
 		}));
 	}
+
+	test('logs the persisted run state changes when prompt progress and completion are queued behind the same write', () => run(async store => {
+		const action: ArtifactAction = { id: 'act', label: 'Analyse', iconId: 'search', kind: 'prompt', prepare: async () => ({ kind: 'ready', value: { text: 'Analyse' } }) };
+		const f = fixture(store, action);
+		const reference = store.add(await f.service.acquireArtifact('session', artifact.id));
+		const requested = await reference.object.invoke('test', 'act', 'invoking-chat', 'manual');
+		await waitForState(f.service.ledger.state, state => state.runs.some(run => run.id === requested.id && run.state === 'submitted'));
+		// The service observes the prompt's progress once it recorded the submission.
+		await f.service.whenIdle();
+		const write = new DeferredPromise<void>();
+		f.storage.barrier = write;
+		// The prompt starts and finishes while the first of these updates waits to be written.
+		f.progress.set({ kind: 'running', turnId: 'turn' }, undefined);
+		f.progress.set({ kind: 'completed', reason: 'Done', turnId: 'turn' }, undefined);
+		await timeout(1);
+		f.storage.barrier = undefined;
+		await write.complete();
+		await waitForState(f.service.ledger.state, state => state.runs.some(run => run.id === requested.id && run.state === 'completed'));
+		await f.service.whenIdle();
+		assert.deepStrictEqual(f.logService.lines.map(line => line.replace(requested.id, '<id>')), [
+			'[ArtifactIntegrations] test act run <id> (manual): queued -> preparing',
+			'[ArtifactIntegrations] test act run <id> (manual): preparing -> submitted, dispatched',
+			'[ArtifactIntegrations] test act run <id> (manual): submitted -> running, dispatched',
+			'[ArtifactIntegrations] test act run <id> (manual): running -> completed, dispatched: Done',
+		]);
+	}));
 
 	test('explicit cancellation uses the submitted request handle', () => run(async store => {
 		const action: ArtifactAction = { id: 'act', label: 'Analyse', iconId: 'search', kind: 'prompt', prepare: async () => ({ kind: 'ready', value: { text: 'Analyse' } }) };

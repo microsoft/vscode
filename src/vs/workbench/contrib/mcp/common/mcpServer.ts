@@ -48,57 +48,7 @@ import { ContributionEnablementState, IEnablementModel } from '../../chat/common
 import { MCP } from './modelContextProtocol.js';
 import { McpApps } from './modelContextProtocolApps.js';
 import { UriTemplate } from '../../../../base/common/uriTemplate.js';
-
-type ServerBootData = {
-	supportsLogging: boolean;
-	supportsPrompts: boolean;
-	supportsResources: boolean;
-	toolCount: number;
-	serverName: string;
-	serverVersion: string;
-};
-type ServerBootClassification = {
-	owner: 'connor4312';
-	comment: 'Details the capabilities of the MCP server';
-	supportsLogging: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the server supports logging' };
-	supportsPrompts: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the server supports prompts' };
-	supportsResources: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the server supports resource' };
-	toolCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of tools the server advertises' };
-	serverName: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The name of the MCP server' };
-	serverVersion: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The version of the MCP server' };
-};
-
-type ElicitationTelemetryData = {
-	serverName: string;
-	serverVersion: string;
-};
-
-type ElicitationTelemetryClassification = {
-	owner: 'connor4312';
-	comment: 'Triggered when elictation is requested';
-	serverName: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The name of the MCP server' };
-	serverVersion: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The version of the MCP server' };
-};
-
-export type McpServerInstallData = {
-	serverName: string;
-	source: 'gallery' | 'local';
-	scope: string;
-	success: boolean;
-	error?: string;
-	hasInputs: boolean;
-};
-
-export type McpServerInstallClassification = {
-	owner: 'connor4312';
-	comment: 'MCP server installation event tracking';
-	serverName: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The name of the MCP server being installed' };
-	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Installation source (gallery or local)' };
-	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Installation scope (user, workspace, etc.)' };
-	success: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether installation succeeded' };
-	error?: { classification: 'CallstackOrException'; purpose: 'FeatureInsight'; comment: 'Error message if installation failed' };
-	hasInputs: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the server requires input configuration' };
-};
+import { ElicitationTelemetryClassification, ElicitationTelemetryData, hashMcpTelemetryValue, ServerBootClassification, ServerBootData } from './mcpTelemetry.js';
 
 type ServerBootState = {
 	state: string;
@@ -848,7 +798,7 @@ export class McpServer extends Disposable implements IMcpServer {
 					const serverInfo = connection.handler.get()?.serverInfo;
 					if (serverInfo) {
 						this._telemetryService.publicLog2<ElicitationTelemetryData, ElicitationTelemetryClassification>('mcp.elicitationRequested', {
-							serverName: serverInfo.name,
+							serverName: await hashMcpTelemetryValue(serverInfo.name),
 							serverVersion: serverInfo.version,
 						});
 					}
@@ -1250,13 +1200,13 @@ export class McpServer extends Disposable implements IMcpServer {
 			updatePrompts(tx);
 			const toolUpdate = updateTools(tx);
 
-			toolUpdate.then(tools => {
+			toolUpdate.then(async tools => {
 				this._telemetryService.publicLog2<ServerBootData, ServerBootClassification>('mcp/serverBoot', {
 					supportsLogging: !!handler.capabilities.logging,
 					supportsPrompts: !!handler.capabilities.prompts,
 					supportsResources: !!handler.capabilities.resources,
 					toolCount: tools.data.length,
-					serverName: handler.serverInfo.name,
+					serverName: await hashMcpTelemetryValue(handler.serverInfo.name),
 					serverVersion: handler.serverInfo.version,
 				});
 			});

@@ -256,7 +256,7 @@ suite('Dev Container samples', () => {
 				args => args.includes('vscode') ? '1000\n1000\n/home/vscode\n' : '', persistUserState);
 			const reports: object[] = [];
 			store.add(host.onDidReportUserState(({ connectionId: _, ...report }) => reports.push(report)));
-			await assert.rejects(host.prepareSample(), /devcontainer run-user-commands failed \(exit 1\)/);
+			await assert.rejects(host.prepareSample(), { message: 'postCreateCommand from devcontainer.json failed. cannot write /home/vscode/.npm as vscode' });
 			return reports;
 		};
 		const progress = { restoredFolders: 0, movedFolders: 0, createdFolders: 0, existingFolders: 0, skippedFolders: 0, skipReasons: '' };
