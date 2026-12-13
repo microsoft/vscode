@@ -640,6 +640,7 @@ export class ColorThemeData implements IWorkbenchColorTheme {
 			label: this.label,
 			settingsId: this.settingsId,
 			themeTokenColors: this.themeTokenColors.map(tc => ({ settings: tc.settings, scope: tc.scope })), // don't persist names
+			tokenBackgroundsFiltered: true,
 			semanticTokenRules: this.semanticTokenRules.map(SemanticTokenRule.toJSONObject),
 			extensionData: ExtensionData.toJSONObject(this.extensionData),
 			themeSemanticHighlighting: this.themeSemanticHighlighting,
@@ -740,6 +741,10 @@ export class ColorThemeData implements IWorkbenchColorTheme {
 			if (!theme.id || !theme.settingsId) {
 				return undefined;
 			}
+			// Drop token backgrounds cached by older versions, because those cached them without checking whether the theme asks for them
+			if (!data.tokenBackgroundsFiltered) {
+				theme.themeTokenColors = theme.themeTokenColors.map(withoutBackground);
+			}
 			return theme;
 		} catch (e) {
 			return undefined;
@@ -798,7 +803,7 @@ async function _loadColorTheme(extensionResourceLoaderService: IExtensionResourc
 			return null;
 		}
 		result.semanticHighlighting = result.semanticHighlighting || contentValue.semanticHighlighting;
-		result.tokenBackgrounds = result.tokenBackgrounds || contentValue.tokenBackgrounds;
+		result.tokenBackgrounds = contentValue.tokenBackgrounds ?? result.tokenBackgrounds;
 		const colors = contentValue.colors;
 		if (colors) {
 			if (typeof colors !== 'object') {
