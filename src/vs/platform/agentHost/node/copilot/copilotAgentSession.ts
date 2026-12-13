@@ -13198,7 +13198,9 @@ export class CopilotAgentSession extends Disposable {
 				this._subagents.recordInvocationTurn(e.data.toolCallId, invocationTurnId);
 			}
 			const chatUri = parentToolCallId ? this._subagentChatUri(parentToolCallId) : this._chatChannelUri.toString();
-			const modelId = tracked.fusionSourceModel ?? this._lastSeenModelId;
+			const modelId = tracked.fusionSourceModel ?? (isSubagent
+				? this._lastSubagentUsageByToolCallId.get(parentToolCallId)?.model
+				: this._lastSeenModelId);
 			if (isSubagent && editTurnId === undefined && filePaths.length > 0) {
 				this._logService.trace(`[Copilot:${sessionId}] Storing edit without root turn attribution for subagent tool ${e.data.toolCallId}`);
 			}
@@ -14090,7 +14092,9 @@ export class CopilotAgentSession extends Disposable {
 			const quotaSnapshots = normalizeQuotaSnapshots((e.data as unknown as Record<string, unknown>).quotaSnapshots);
 			const turn = isUnmappedSubagent ? this._currentTurn.value : this._owningRootTurn(parentToolCallId);
 
-			if (typeof e.data.model === 'string' && e.data.model) {
+			// Only the parent agent's own calls name the session's current model; a subagent
+			// (mapped or not) runs on whatever model it was configured with.
+			if (!e.agentId && typeof e.data.model === 'string' && e.data.model) {
 				this._lastSeenModelId = e.data.model;
 			}
 
@@ -14117,7 +14121,10 @@ export class CopilotAgentSession extends Disposable {
 
 			// Record the parent agent's own context usage so subagent events
 			// don't overwrite the model/context tokens shown for the parent turn.
-			if (!parentToolCallId && turn) {
+			// An event with an `agentId` but no resolvable `parentToolCallId` (e.g. parallel
+			// subagents whose tool call is not yet mapped) is still a subagent's call and must not
+			// replace the parent's context.
+			if (!parentToolCallId && !e.agentId && turn) {
 				turn.parentContextUsage = eventContext;
 			}
 
