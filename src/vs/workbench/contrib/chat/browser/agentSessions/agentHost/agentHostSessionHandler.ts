@@ -3071,6 +3071,13 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (this._isInvocationAbandoned(cancellationToken)) {
 			throw new CancellationError();
 		}
+		// The host snapshots client tools when a turn starts, so a turn started
+		// right after the window opens must not claim the active client before
+		// tools registered after restore (e.g. `create_dev_container`) exist.
+		await this._activeClientService.whenStartupToolsRegistered(cancellationToken);
+		if (this._isInvocationAbandoned(cancellationToken)) {
+			throw new CancellationError();
+		}
 		const entry = this._ensureActiveClientEntry(sessionResource);
 		await entry.claim(backendSession, cancellationToken);
 	}

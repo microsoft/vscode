@@ -1408,6 +1408,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 		moveSessionTools: () => { },
 		clearSessionTools: () => { },
 		acquireSessionTools: () => ({ object: constObservable([]), dispose() { } }),
+		whenStartupToolsRegistered: () => Promise.resolve(),
 	};
 	instantiationService.stub(IAgentHostActiveClientService, activeClientService);
 	instantiationService.stub(IAgentHostClientCustomizationsService, { getPluginEnablement: () => undefined });
