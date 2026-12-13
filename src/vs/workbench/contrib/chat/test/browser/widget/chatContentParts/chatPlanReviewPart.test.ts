@@ -1405,6 +1405,21 @@ suite('ChatPlanReviewPart', () => {
 			assert.ok(textarea.scrollHeight <= textarea.offsetHeight, `${textarea.scrollHeight}px of placeholder in a ${textarea.offsetHeight}px box`);
 		});
 
+		test('an empty feedback box fits its suggested feedback again when the panel narrows', async () => {
+			const s = suggesting(undefined, 'Split step two into one step for the parser and one for the printer, and add a test for each of them');
+			createWidget(createMockReviewWithPlan({ resolveId: 'r1' }), undefined, undefined, s.setup);
+			widget.domNode.style.width = '2000px';
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			// As the stylesheet sizes it.
+			textarea.style.width = '100%';
+			getReviewButton(widget)!.click();
+			await tick();
+			const wide = textarea.offsetHeight;
+			widget.domNode.style.width = '240px';
+			await new Promise(resolve => mainWindow.requestAnimationFrame(() => setTimeout(resolve, 0)));
+			assert.ok(textarea.offsetHeight > wide && textarea.scrollHeight <= textarea.offsetHeight, `${textarea.scrollHeight}px of placeholder in a ${textarea.offsetHeight}px box, ${wide}px wide`);
+		});
+
 		test('a different review cannot show or insert the suggested decision and feedback', () => {
 			const s = suggesting('approve', 'Split step two');
 			createWidget(createMockReview({ resolveId: 'r2', canProvideFeedback: true }), undefined, undefined, s.setup);
