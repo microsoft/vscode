@@ -5,7 +5,6 @@
 
 import { disposableTimeout } from '../../../../base/common/async.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
-import { Event } from '../../../../base/common/event.js';
 import Severity from '../../../../base/common/severity.js';
 import { localize } from '../../../../nls.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
@@ -21,6 +20,7 @@ export class AccessibilityStatus extends Disposable implements IWorkbenchContrib
 	static readonly ID = 'workbench.contrib.accessibilityStatus';
 
 	private screenReaderNotification: INotificationHandle | null = null;
+	private readonly screenReaderNotificationCloseListener = this._register(new MutableDisposable());
 	private promptedScreenReader: boolean = false;
 	private readonly screenReaderModeElement = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
 
@@ -51,9 +51,10 @@ export class AccessibilityStatus extends Disposable implements IWorkbenchContrib
 	}
 
 	private showScreenReaderNotification(): void {
-		if (this.screenReaderNotification) {
+		if (this.screenReaderNotification?.visible) {
 			return;
 		}
+		this.screenReaderNotification?.close();
 
 		const enabled = this.configurationService.getValue('editor.accessibilitySupport') === 'on';
 		const message = enabled
@@ -84,8 +85,12 @@ export class AccessibilityStatus extends Disposable implements IWorkbenchContrib
 			}
 		);
 
-		Event.once(this.screenReaderNotification.onDidClose)(() => this.screenReaderNotification = null);
+		this.screenReaderNotificationCloseListener.value = this.screenReaderNotification.onDidClose(() => {
+			this.screenReaderNotification = null;
+			this.screenReaderNotificationCloseListener.clear();
+		});
 	}
+
 	private updateScreenReaderModeElement(visible: boolean): void {
 		if (visible) {
 			if (!this.screenReaderModeElement.value) {
@@ -116,6 +121,8 @@ export class AccessibilityStatus extends Disposable implements IWorkbenchContrib
 					disposableTimeout(() => {
 						if (this.accessibilityService.isScreenReaderOptimized() && this.configurationService.getValue('editor.accessibilitySupport') === 'auto') {
 							this.showScreenReaderNotification();
+						} else {
+							this.promptedScreenReader = false;
 						}
 					}, 100, this._store);
 				}

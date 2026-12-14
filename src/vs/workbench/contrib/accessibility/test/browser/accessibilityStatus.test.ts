@@ -25,7 +25,7 @@ import { AccessibilityStatus } from '../../browser/accessibilityStatus.js';
 suite('AccessibilityStatus', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createStatus(support: 'on' | 'auto') {
+	function createStatus(support: 'on' | 'auto', screenReaderOptimized = true) {
 		const setting = 'editor.accessibilitySupport';
 		const configuration = new TestConfigurationService({ [setting]: support });
 		const updateValue = stub(configuration, 'updateValue').resolves();
@@ -44,7 +44,7 @@ suite('AccessibilityStatus', () => {
 			notifications,
 			new class extends TestAccessibilityService {
 				override onDidChangeScreenReaderOptimized = onDidChangeScreenReaderOptimized.event;
-				override isScreenReaderOptimized(): boolean { return true; }
+				override isScreenReaderOptimized(): boolean { return screenReaderOptimized; }
 			},
 			new class extends mock<IStatusbarService>() {
 				override addEntry(entry: IStatusbarEntry): IStatusbarEntryAccessor {
@@ -58,8 +58,11 @@ suite('AccessibilityStatus', () => {
 			notifications: notifications.model.notifications,
 			updateValue,
 			open,
-			onDidChangeScreenReaderOptimized,
-			async setSupport(value: 'on' | 'off') {
+			setScreenReaderOptimized(value: boolean) {
+				screenReaderOptimized = value;
+				onDidChangeScreenReaderOptimized.fire();
+			},
+			async setSupport(value: 'on' | 'off' | 'auto') {
 				await configuration.setUserConfiguration(setting, value);
 				configuration.onDidChangeConfigurationEmitter.fire({
 					source: ConfigurationTarget.USER,
@@ -98,10 +101,11 @@ suite('AccessibilityStatus', () => {
 	});
 
 	for (const support of ['on', 'auto'] as const) {
-		test(`reuses the open notification and can reopen it after dismissal (${support})`, () => {
+		test(`reuses the visible notification and can reopen it after dismissal (${support})`, () => {
 			const { notifications, clickStatusEntry } = createStatus(support);
 			clickStatusEntry();
 			const [notification] = notifications;
+			notification.updateVisibility(true);
 
 			clickStatusEntry();
 
@@ -116,6 +120,21 @@ suite('AccessibilityStatus', () => {
 			assert.notStrictEqual(notifications[0], notification);
 		});
 	}
+
+	test('reopens a screen reader notification whose toast was hidden', () => {
+		const { notifications, clickStatusEntry } = createStatus('on');
+		clickStatusEntry();
+		const [notification] = notifications;
+		notification.updateVisibility(true);
+		notification.updateVisibility(false);
+		assert.strictEqual(notifications[0], notification);
+
+		clickStatusEntry();
+
+		assert.strictEqual(notifications.length, 1);
+		assert.notStrictEqual(notifications[0], notification);
+		assert.strictEqual(notifications[0].actions?.primary?.[0].label, 'Turn Off');
+	});
 
 	for (const [support, label, value] of [
 		['on', 'Turn Off', 'off'],
@@ -154,23 +173,51 @@ suite('AccessibilityStatus', () => {
 		assert.strictEqual(notifications[0].actions?.primary?.[0].label, 'Turn Off');
 	});
 
-	test('shows the enable prompt after automatic detection', () => runWithFakedTimers({}, async () => {
-		const { notifications, onDidChangeScreenReaderOptimized } = createStatus('auto');
-		onDidChangeScreenReaderOptimized.fire();
+	test('shows the enable prompt once if detection changes during the delay', () => runWithFakedTimers({}, async () => {
+		const { notifications, setScreenReaderOptimized } = createStatus('auto', false);
+		setScreenReaderOptimized(true);
 
-		await timeout(100);
+		await timeout(50);
+		setScreenReaderOptimized(false);
+		setScreenReaderOptimized(true);
+		await timeout(50);
 
 		assert.strictEqual(notifications.length, 1);
-		assert.strictEqual(notifications[0].actions?.primary?.[0].label, 'Yes');
+		const [notification] = notifications;
+		assert.strictEqual(notification.actions?.primary?.[0].label, 'Yes');
+
+		await timeout(50);
+
+		assert.strictEqual(notifications[0], notification);
 	}));
 
-	test('skips the automatic prompt if support is enabled before it opens', () => runWithFakedTimers({}, async () => {
-		const { notifications, onDidChangeScreenReaderOptimized, setSupport } = createStatus('auto');
-		onDidChangeScreenReaderOptimized.fire();
+	test('can prompt after accessibility support is restored to auto', () => runWithFakedTimers({}, async () => {
+		const { notifications, setScreenReaderOptimized, setSupport } = createStatus('auto', false);
+		setScreenReaderOptimized(true);
 
 		await setSupport('on');
 		await timeout(100);
 
 		assert.strictEqual(notifications.length, 0);
+
+		await setSupport('auto');
+		await timeout(100);
+
+		assert.strictEqual(notifications[0]?.actions?.primary?.[0].label, 'Yes');
+	}));
+
+	test('can prompt after screen reader detection clears and returns', () => runWithFakedTimers({}, async () => {
+		const { notifications, setScreenReaderOptimized } = createStatus('auto', false);
+		setScreenReaderOptimized(true);
+		await timeout(50);
+		setScreenReaderOptimized(false);
+		await timeout(50);
+
+		assert.strictEqual(notifications.length, 0);
+
+		setScreenReaderOptimized(true);
+		await timeout(100);
+
+		assert.strictEqual(notifications[0]?.actions?.primary?.[0].label, 'Yes');
 	}));
 });
