@@ -11,6 +11,7 @@ import { fromNow } from '../../../../base/common/date.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
+import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -18,6 +19,7 @@ import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
@@ -63,7 +65,9 @@ import {
 	TaskQuickFilter,
 	TaskState,
 } from '../common/actionPlatformTasks.js';
+import { issueTaskDescription } from '../common/actionPlatformAppIssues.js';
 import { ACTION_PLATFORM_QUICK_SETUP_COMMAND, IActionPlatformAgentDetection, isQuickSetupDone } from './actionPlatformQuickSetup.js';
+import { IActionPlatformAppIssues, IAppIssuesResult } from './actionPlatformAppIssues.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { IActionPlatformTasksService } from './actionPlatformTasksService.js';
 import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorkspaces.js';
@@ -153,6 +157,8 @@ interface IDraftForm {
 
 const PAGE_SIZE = 25;
 
+type TasksSegment = 'tasks' | 'issues';
+
 function quickFilterLabel(filter: TaskQuickFilter): string {
 	switch (filter) {
 		case 'all': return localize('actionPlatform.tasks.quickAll', "All");
@@ -175,6 +181,10 @@ export class ActionPlatformTasksEditor extends EditorPane {
 	private selectedTask: string | undefined;
 	private form: IDraftForm | undefined;
 	private signedIn = false;
+	private segment: TasksSegment = 'tasks';
+	private issuesByApp = new Map<string, IAppIssuesResult>();
+	private issuesLoading = false;
+	private issuesRequest = 0;
 	private readonly focusTargets = new Map<string, HTMLElement>();
 
 	constructor(
@@ -190,6 +200,8 @@ export class ActionPlatformTasksEditor extends EditorPane {
 		@ICommandService private readonly commandService: ICommandService,
 		@IDialogService private readonly dialogService: IDialogService,
 		@INotificationService private readonly notificationService: INotificationService,
+		@IOpenerService private readonly openerService: IOpenerService,
+		@IActionPlatformAppIssues private readonly appIssues: IActionPlatformAppIssues,
 	) {
 		super(ActionPlatformTasksEditor.ID, group, telemetryService, themeService, storage);
 	}
@@ -199,6 +211,7 @@ export class ActionPlatformTasksEditor extends EditorPane {
 		this._register(this.tasksService.onDidChangeTasks(() => this.render()));
 		this._register(this.workspaces.onDidChange(() => this.render()));
 		this._register(this.platform.onDidChangeSessions(() => this.loadSession()));
+		this._register(this.appIssues.onDidChange(() => this.segment === 'issues' && this.loadIssues()));
 		this.tasksService.ready.then(() => this.render());
 		this.detection.detect();
 		this.loadSession();
@@ -244,6 +257,34 @@ export class ActionPlatformTasksEditor extends EditorPane {
 		this.render();
 	}
 
+	private async loadIssues(): Promise<void> {
+		const request = ++this.issuesRequest;
+		const apps = this.workspaces.apps().filter(app => this.workspaces.isCloned(app));
+
+		this.issuesLoading = true;
+		this.render();
+
+		const results = await Promise.all(apps.map(async app => [app.key, await this.appIssues.list(app, CancellationToken.None)] as const));
+
+		if (request !== this.issuesRequest) {
+			return;
+		}
+
+		this.issuesByApp = new Map(results);
+		this.issuesLoading = false;
+		this.render();
+	}
+
+	private setSegment(segment: TasksSegment): void {
+		this.segment = segment;
+
+		if (segment === 'issues') {
+			this.loadIssues();
+		} else {
+			this.render();
+		}
+	}
+
 	private currentApps(): IWorkspaceApp[] {
 		const apps: IWorkspaceApp[] = [];
 
@@ -275,7 +316,7 @@ export class ActionPlatformTasksEditor extends EditorPane {
 
 		this.renderHeader(page, store);
 
-		if (!this.tasksService.tasks.some(task => !task.archived) && !this.form) {
+		if (!this.tasksService.tasks.some(task => !task.archived) && !this.form && this.segment === 'tasks') {
 			this.renderEmpty(page, store);
 		} else {
 			const split = append(page, $('.ap-t-split'));
@@ -292,8 +333,15 @@ export class ActionPlatformTasksEditor extends EditorPane {
 				this.selectedTask = tasks[0]?.id;
 			}
 
-			this.renderFilters(left, store);
-			this.renderList(left, tasks, store);
+			this.renderSegments(left, store);
+
+			if (this.segment === 'issues') {
+				this.renderIssues(left, store);
+			} else {
+				this.renderFilters(left, store);
+				this.renderList(left, tasks, store);
+			}
+
 			this.renderPreview(right, store);
 		}
 
@@ -342,7 +390,96 @@ export class ActionPlatformTasksEditor extends EditorPane {
 		const empty = append(page, $('.ap-t-empty'));
 
 		append(empty, $('div')).textContent = localize('actionPlatform.tasks.emptyLine', "Describe an outcome once; agents work in parallel worktrees and open one pull request per app.");
-		this.button(append(empty, $('div.ap-t-gap')), '.ap-t-btn.primary', localize('actionPlatform.tasks.new', "New Task"), store, () => this.showNewTask());
+
+		const actions = append(empty, $('.ap-t-actions.ap-t-gap'));
+
+		this.button(actions, '.ap-t-btn.primary', localize('actionPlatform.tasks.new', "New Task"), store, () => this.showNewTask());
+		this.button(actions, '.ap-t-btn', localize('actionPlatform.tasks.showIssues', "Show Issues"), store, () => this.setSegment('issues'));
+	}
+
+	private renderSegments(container: HTMLElement, store: DisposableStore): void {
+		const bar = append(container, $('.ap-t-chips'));
+
+		bar.setAttribute('role', 'toolbar');
+		bar.setAttribute('aria-label', localize('actionPlatform.tasks.segments', "Tasks or issues"));
+
+		const segments: [TasksSegment, string][] = [
+			['tasks', localize('actionPlatform.tasks.segmentTasks', "Tasks")],
+			['issues', localize('actionPlatform.tasks.segmentIssues', "Issues")],
+		];
+
+		for (const [segment, label] of segments) {
+			this.button(bar, '.ap-t-chip', label, store, () => this.setSegment(segment), `segment:${segment}`).setAttribute('aria-pressed', String(this.segment === segment));
+		}
+
+		if (this.segment === 'issues') {
+			this.button(bar, '.ap-t-btn.small', localize('actionPlatform.issues.refresh', "Refresh"), store, () => this.appIssues.refresh(), 'issues:refresh').disabled = this.issuesLoading;
+		}
+	}
+
+	private renderIssues(container: HTMLElement, store: DisposableStore): void {
+		const apps = this.workspaces.apps().filter(app => this.workspaces.isCloned(app));
+
+		if (!apps.length) {
+			append(container, $('.ap-t-empty')).textContent = localize('actionPlatform.issues.noApps', "No cloned apps. Clone an app to list its open issues.");
+
+			return;
+		}
+
+		if (this.issuesLoading && !this.issuesByApp.size) {
+			append(container, $('.ap-t-empty')).textContent = localize('actionPlatform.issues.loading', "Loading issues...");
+
+			return;
+		}
+
+		let total = 0;
+
+		for (const app of apps) {
+			const result = this.issuesByApp.get(app.key);
+
+			if (!result) {
+				continue;
+			}
+
+			total += result.issues.length;
+
+			if (!result.issues.length && !result.error) {
+				continue;
+			}
+
+			const group = append(container, $('.ap-t-issue-group'));
+
+			append(group, $('strong')).textContent = app.app.name;
+
+			if (result.error) {
+				append(group, $('.ap-t-muted')).textContent = result.error;
+			}
+
+			if (!result.issues.length) {
+				continue;
+			}
+
+			const list = append(group, $('.ap-t-list'));
+
+			for (const issue of result.issues) {
+				const item = append(list, $('.ap-t-item'));
+				const text = append(item, $('.ap-t-item-text'));
+
+				append(text, $('.ap-t-title')).textContent = `#${issue.number} ${issue.title}`;
+				append(text, $('.ap-t-muted')).textContent = issue.labels.join(', ');
+
+				if (issue.updatedAt) {
+					append(item, $('span.ap-t-muted.ap-t-age')).textContent = fromNow(Date.parse(issue.updatedAt), true);
+				}
+
+				this.button(item, '.ap-t-btn.small', localize('actionPlatform.issues.open', "Open"), store, () => this.openerService.open(URI.parse(issue.url), { openExternal: true }));
+				this.button(item, '.ap-t-btn.small', localize('actionPlatform.issues.newTask', "New Task"), store, () => this.commandService.executeCommand(ACTION_PLATFORM_NEW_TASK_COMMAND, { appKey: app.key, description: issueTaskDescription(issue) }));
+			}
+		}
+
+		if (!total && ![...this.issuesByApp.values()].some(result => result.error)) {
+			append(container, $('.ap-t-empty')).textContent = localize('actionPlatform.issues.none', "No open issues in your cloned apps.");
+		}
 	}
 
 	private renderComposer(container: HTMLElement, store: DisposableStore): void {

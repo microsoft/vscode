@@ -362,6 +362,14 @@
 	margin-right: 4px;
 }
 
+.action-platform-tasks .ap-t-issue-group {
+	margin-top: 12px;
+}
+
+.action-platform-tasks .ap-t-issue-group > strong {
+	display: block;
+}
+
 .action-platform-tasks .ap-t-list {
 	display: flex;
 	flex-direction: column;
