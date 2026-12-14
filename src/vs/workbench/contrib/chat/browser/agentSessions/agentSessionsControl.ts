@@ -5,6 +5,7 @@
 
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
+import { ChatConfiguration } from '../../common/constants.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IOpenEvent, WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list/browser/listService.js';
@@ -386,6 +387,9 @@ export class AgentSessionsControl extends Disposable implements IAgentSessionsCo
 		ChatContextKeys.agentSessionsViewerFocused.bindTo(list.contextKeyService);
 
 		this._register(this.configurationService.onDidChangeConfiguration(event => {
+			if (event.affectsConfiguration(ChatConfiguration.SessionTimestampDisplay)) {
+				list.rerender();
+			}
 			if (!event.affectsConfiguration(LayoutSettings.MODERN_UI)) {
 				return;
 			}

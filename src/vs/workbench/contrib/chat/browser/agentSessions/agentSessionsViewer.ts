@@ -58,6 +58,8 @@ import { IVoicePlaybackService } from '../../common/voicePlaybackService.js';
 import { IChatSessionAttentionService } from '../../common/sessionObserver/chatSessionObserver.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { createPixelSpinner, IPixelSpinner } from '../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ChatConfiguration } from '../../common/constants.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 
 export type AgentSessionListItem = IAgentSession | IAgentSessionSection | IAgentSessionShowMore | IAgentSessionShowLess;
@@ -291,6 +293,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IVoicePlaybackService private readonly voicePlaybackService: IVoicePlaybackService,
 		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
 	}
@@ -667,8 +670,10 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 			}
 
 			if (!timeLabel) {
-				const date = this.options.isSortedByUpdated?.()
-					? session.timing.lastRequestEnded ?? session.timing.created
+				const showLastInteraction = this.options.isSortedByUpdated?.()
+					|| this.configurationService.getValue<'created' | 'lastInteraction'>(ChatConfiguration.SessionTimestampDisplay) === 'lastInteraction';
+				const date = showLastInteraction
+					? session.timing.lastRequestEnded ?? session.timing.lastRequestStarted ?? session.timing.created
 					: session.timing.created;
 				const seconds = Math.round((new Date().getTime() - date) / 1000);
 				if (seconds < 60) {

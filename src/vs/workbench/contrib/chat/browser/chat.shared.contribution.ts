@@ -537,6 +537,16 @@ configurationRegistry.registerConfiguration({
 			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostShowExternalSessionsConfigKey },
 		},
+		[ChatConfiguration.SessionTimestampDisplay]: {
+			type: 'string',
+			enum: ['created', 'lastInteraction'],
+			enumDescriptions: [
+				nls.localize('chat.agentSessions.timestampDisplay.created', "Display the session creation time."),
+				nls.localize('chat.agentSessions.timestampDisplay.lastInteraction', "Display the time of the last interaction in the session."),
+			],
+			default: 'created',
+			markdownDescription: nls.localize('chat.agentSessions.timestampDisplay', "Controls which timestamp is displayed for sessions in the Chat sessions list."),
+		},
 		[ChatConfiguration.SaveBeforeSend]: {
 			type: 'boolean',
 			description: nls.localize('chat.saveBeforeSend', "Controls whether all dirty editors except untitled editors are saved before sending a chat message."),
