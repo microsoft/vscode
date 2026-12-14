@@ -94,6 +94,12 @@ suite('Chat editing actions', () => {
 		readonly textOnly?: boolean;
 		/** Whether the request made edits that are not in the working set, like in agent host sessions. */
 		readonly editsOutsideWorkingSet?: boolean;
+		/**
+		 * How the command is invoked: by its keybinding on the focused transcript item (default is with
+		 * the item as argument, like a toolbar click), or by the transcript control after it confirmed
+		 * discarding edits in place.
+		 */
+		readonly invocation?: 'keyboard' | 'confirmedInTranscript';
 		/** Adds a request after the target one, either still in the transcript or rolled back as the active checkpoint. */
 		readonly laterRequest?: 'visible' | 'activeCheckpoint';
 	}
@@ -199,9 +205,13 @@ suite('Chat editing actions', () => {
 			override readonly viewModel = viewModel;
 			override readonly input = activeInput;
 			override readonly inputPart = mainInput;
+			override getFocus() {
+				return requestItem;
+			}
 		};
 
 		instantiationService.set(IChatWidgetService, new class extends MockChatWidgetService {
+			override readonly lastFocusedWidget = widget;
 			override getWidgetBySessionResource() {
 				return widget;
 			}
@@ -223,7 +233,11 @@ suite('Chat editing actions', () => {
 
 		const commandHandler = CommandsRegistry.getCommand(actionId)?.handler;
 		assert.ok(commandHandler);
-		await commandHandler(instantiationService, requestItem);
+		if (options?.invocation === 'keyboard') {
+			await commandHandler(instantiationService);
+		} else {
+			await commandHandler(instantiationService, options?.invocation === 'confirmedInTranscript' ? { item: requestItem, discardEditsConfirmed: true } : requestItem);
+		}
 
 		return {
 			inputValue,
@@ -300,7 +314,6 @@ suite('Chat editing actions', () => {
 			startOverCanceled: await runCheckpointAction(StartOverActionId, 'draft', false, options),
 			undoRequestsConfirmed: await runCheckpointAction('workbench.action.chat.undoEdits', 'draft', true, { textOnly: true, laterRequest: 'visible' }),
 			undoRequestsWithoutConfirmation: await runCheckpointAction('workbench.action.chat.undoEdits', 'draft', undefined, { textOnly: true, laterRequest: 'visible' }),
-			editsOutsideWorkingSet: await runCheckpointAction(RestoreCheckpointActionId, 'draft', true, { editsOutsideWorkingSet: true }),
 		}, {
 			undoRequestsCanceled: canceled,
 			restoreCheckpointCanceled: canceled,
@@ -325,13 +338,55 @@ suite('Chat editing actions', () => {
 				restoredSnapshot: 'request-1',
 				restoredAttachmentIds: [],
 			},
-			editsOutsideWorkingSet: {
-				inputValue: 'draft',
-				mainInputFocusCount: 0,
-				activeInputSetCount: 0,
-				checkpoint: 'request-1',
-				restoredSnapshot: 'request-1',
-				restoredAttachmentIds: [],
+		});
+	});
+
+	test('Delete on a focused request with edits outside the working set asks for confirmation', async () => {
+		const canceled = {
+			inputValue: 'draft',
+			mainInputFocusCount: 0,
+			activeInputSetCount: 0,
+			checkpoint: undefined,
+			restoredSnapshot: undefined,
+			restoredAttachmentIds: [],
+			dialog: {
+				title: 'Do you want to remove your last request?',
+				message: 'This will remove your last request and undo its file edits. Do you want to proceed?',
+			},
+		};
+		const restored = {
+			inputValue: 'draft',
+			mainInputFocusCount: 0,
+			activeInputSetCount: 0,
+			checkpoint: 'request-1',
+			restoredSnapshot: 'request-1',
+			restoredAttachmentIds: [],
+		};
+		assert.deepStrictEqual({
+			undoRequestsCanceled: await runCheckpointAction('workbench.action.chat.undoEdits', 'draft', false, { editsOutsideWorkingSet: true, invocation: 'keyboard' }),
+			restoreCheckpointCanceled: await runCheckpointAction(RestoreCheckpointActionId, 'draft', false, { editsOutsideWorkingSet: true, invocation: 'keyboard' }),
+			restoreCheckpointConfirmed: await runCheckpointAction(RestoreCheckpointActionId, 'draft', true, { editsOutsideWorkingSet: true, invocation: 'keyboard', laterRequest: 'visible' }),
+			restoreCheckpointWithoutConfirmation: await runCheckpointAction(RestoreCheckpointActionId, 'draft', undefined, { invocation: 'keyboard' }),
+			confirmedInTranscript: await runCheckpointAction(RestoreCheckpointActionId, 'draft', true, { editsOutsideWorkingSet: true, invocation: 'confirmedInTranscript' }),
+			confirmedInTranscriptTextOnly: await runCheckpointAction(RestoreCheckpointActionId, 'draft', false, { textOnly: true, invocation: 'confirmedInTranscript' }),
+		}, {
+			undoRequestsCanceled: canceled,
+			restoreCheckpointCanceled: canceled,
+			restoreCheckpointConfirmed: {
+				...restored,
+				dialog: {
+					title: 'Do you want to remove this and all subsequent requests?',
+					message: 'This will remove this request and all subsequent requests, and undo their file edits. Do you want to proceed?',
+				},
+			},
+			restoreCheckpointWithoutConfirmation: restored,
+			confirmedInTranscript: restored,
+			confirmedInTranscriptTextOnly: {
+				...canceled,
+				dialog: {
+					title: 'Do you want to remove your last request?',
+					message: 'This will remove your last request and its response from the conversation. Do you want to proceed?',
+				},
 			},
 		});
 	});
