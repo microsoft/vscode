@@ -17,7 +17,7 @@ import type { IAgent, IAgentNextActionPrediction, IAgentNextActionPredictionChan
 import { NextActionPredictionActionType, nextActionPredictionChannel, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession } from '../../common/agentHostNextActionPrediction.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, MessageKind, PendingMessageKind, ResponsePartKind, TurnState, withSessionGitState, type Turn } from '../../common/state/sessionState.js';
-import { withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { readNextActionSuggestion, withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import type { IAgentHostChatContributionContext, IOutgoingTurn } from '../../common/agentHostChatContributionsService.js';
 import type { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
@@ -289,6 +289,19 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(session.inputs.slice(count).map(i => [i.requestId ?? 'composer', i.focused]), [['composer', false], ['rt-2', true]]);
 	});
 
+	test('a question\'s answer box outside a form and the plan review\'s feedback box report no field, so the runtime keeps their words', () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.linkRequest('rt-1', 'ahp-1', 'user_input', ['answer']);
+		bridge.linkRequest('rt-2', 'ahp-2', 'exit_plan_mode', ['feedback']);
+		bridge.linkRequest('rt-3', 'ahp-3', 'elicitation', ['color']);
+		for (const [requestId, questionId] of [['ahp-1', 'answer'], ['ahp-2', 'feedback'], ['ahp-3', 'color']]) {
+			bridge.updatePresence('w', { ...sharingPresence, inputFocused: false, focusedAnswer: { requestId, question: 0 } });
+			bridge.updateInput('w', { kind: 'answer', requestId, questionId, text: 'go on' });
+		}
+		assert.deepStrictEqual(session.inputs.filter(i => i.text).map(i => [i.requestId, i.questionId]), [['rt-1', undefined], ['rt-2', undefined], ['rt-3', 'color']]);
+	});
+
 	test('each input reports its own focus, and only the focused one carries its text: the composer, or the answer box its window focused', () => {
 		const session = new FakeSession();
 		const { bridge } = createBridge(session);
@@ -306,6 +319,18 @@ suite('CopilotNextActionPrediction', () => {
 		// A window without focus has no focused input.
 		bridge.updatePresence('w', { ...sharingPresence, clientFocused: false });
 		assert.deepStrictEqual(focus().slice(count + 2), [['composer', false, undefined]]);
+	});
+
+	test('a composer line that is a slash command or a shell line is sent unfocused, without its text, also once presence changes', () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.updatePresence('w', sharingPresence);
+		const sent = () => session.inputs.map(i => [i.focused, i.text, i.length]);
+		for (const text of ['/compact', '  !ls -la', 'tidy up', '/clear']) {
+			bridge.updateInput('w', { kind: 'composer', text });
+		}
+		bridge.updatePresence('w', sharingPresence);
+		assert.deepStrictEqual(sent(), [[false, undefined, 8], [false, undefined, 9], [true, 'tidy up', 7], [false, undefined, 6]]);
 	});
 
 	test('an answer box\'s unsent text is read as an answer\'s text: words and numbers, never a pick', () => {
@@ -375,7 +400,7 @@ suite('CopilotNextActionPrediction', () => {
 		};
 		release('ahp-chat:/kept', [suggestion('r')], 'r');
 		release('ahp-chat:/empty', []);
-		assert.deepStrictEqual([...(hub as unknown as { readonly _carried: Map<unknown, unknown> })._carried.values()], [{ taken: { id: 'r', steer: false }, reports: [] }]);
+		assert.deepStrictEqual([...(hub as unknown as { readonly _carried: Map<unknown, unknown> })._carried.values()], [{ taken: { id: 'r' }, reports: [] }]);
 	});
 
 	test('the host forgets what it keeps of a released chat once it evicts the chat, never of one a runtime session runs', () => {
@@ -693,6 +718,19 @@ suite('CopilotNextActionPrediction', () => {
 		]);
 	});
 
+	test('a send that is exactly a suggestion\'s words, untaken, applies it without accepting it', () => {
+		const session = new FakeSession();
+		const { bridge, changed } = createBridge(session);
+		bridge.start();
+		changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('r')] });
+		// As the message's metadata carries the take from the window.
+		const take = readNextActionSuggestion(withNextActionSuggestion(undefined, { id: 'r', identical: true }));
+		bridge.beforeSend(take);
+		bridge.sent(take, 'm1');
+		bridge.messageRecorded('m1');
+		assert.deepStrictEqual({ take, reports: session.reports }, { take: { id: 'r', identical: true }, reports: [{ suggestionId: 'r', action: 'applied', messageId: 'm1', suggestedText: 'text r' }] });
+	});
+
 	test('a kept reply the user dismisses is no longer offered, whether its session is released or resumed', () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());
@@ -804,7 +842,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual({ queued, left, reports }, { queued: 2, left: 0, reports: ['a', 'b', 'c'] });
 	});
 
-	test('a message sent while a steer is being edited, not from it, ends the edit first: the runtime would count it as the steer\'s', async () => {
+	test('a message sent while a steer is being edited, not from it, leaves the steer to end as the user\'s own message', async () => {
 		const session = new FakeSession();
 		const { bridge, changed } = createBridge(session);
 		const steer = (id: string, revision: number) => changed.fire({ epoch: 1, revision, suggestions: [suggestion(id, { kind: 'steer' })] });
@@ -812,17 +850,11 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.report({ suggestionId: 's', action: 'accepted' });
 		// A message queued before the edit goes when the turn ends.
 		bridge.beforeSend(undefined);
-		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'accepted'], ['s', 'dismissed']]);
-		bridge.beforeSend(undefined);
-		// The edited steer's own send keeps it, and an edit the window cleared itself isn't ended again.
+		// The edited steer's own send keeps it.
 		steer('s2', 2);
 		bridge.report({ suggestionId: 's2', action: 'accepted' });
 		bridge.beforeSend({ id: 's2' });
-		steer('s3', 3);
-		bridge.report({ suggestionId: 's3', action: 'accepted' });
-		bridge.report({ suggestionId: 's3', action: 'dismissed' });
-		bridge.beforeSend(undefined);
-		assert.deepStrictEqual(session.reports.slice(2).map(r => [r.suggestionId, r.action]), [['s2', 'accepted'], ['s3', 'accepted'], ['s3', 'dismissed']]);
+		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'accepted'], ['s2', 'accepted']]);
 	});
 
 	test('a window that starts sharing a chat sends the chat\'s own draft, once, and again after it reconnects', () => {

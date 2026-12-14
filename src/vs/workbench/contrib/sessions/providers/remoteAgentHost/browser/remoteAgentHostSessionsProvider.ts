@@ -35,6 +35,7 @@ import { StateComponents, type ISessionGitState } from '../../../../../../platfo
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../../../platform/observable/common/platformObservableUtils.js';
 import { IDialogService, IFileDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../../platform/files/common/files.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
@@ -56,7 +57,7 @@ import { IChatSessionsService } from '../../../../chat/common/chatSessionsServic
 import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
 import { IAgentHostAutoConnect, IAgentHostConnectProgress, IAgentHostConnectionLabels, IAgentHostGroup, IAgentHostPredecessor, IAgentHostStoppedState, IAgentHostSuccessor, LocalAgentHostRegistration } from '../../../common/agentHostSessionsProvider.js';
 import { buildAgentHostSessionWorkspace } from '../../../common/agentHostSessionWorkspace.js';
-import { DevContainerIdleTimeoutSettingId, DevContainerStopReason } from '../../../common/devContainerAgentHostService.js';
+import { DevContainerIdleTimeoutSettingId, DevContainerStopReason, getDevContainerConfigurationUris } from '../../../common/devContainerAgentHostService.js';
 import { IGitHubInfo, IChat, isActiveSessionStatus, ISession, ISessionEnvironment, SessionStatus, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, SESSION_WORKSPACE_GROUP_REMOTE } from '../../../../../services/sessions/common/session.js';
 import { IFocusedSessionHostService, ISessionHostService } from '../../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsRecentWorkspacesService } from '../../../browser/sessionsRecentWorkspacesService.js';
@@ -374,6 +375,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		@IAgentHostActiveClientService activeClientService: IAgentHostActiveClientService,
 		@IAgentHostMcpAppToolsService mcpAppToolsService: IAgentHostMcpAppToolsService,
 		@IDialogService dialogService: IDialogService,
+		@IFileService private readonly _fileService: IFileService,
 		@IWorkspaceTrustManagementService workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@ISessionsRecentWorkspacesService recentWorkspacesService: ISessionsRecentWorkspacesService,
 		@IUriIdentityService uriIdentityService: IUriIdentityService,
@@ -552,6 +554,9 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		if (devContainerLifecycle) {
 			// Serialize through teardown so optimistic sibling flags cannot stop a host awaiting confirmation.
 			return this._devContainerArchiveLimiter.queue(async () => {
+				if (!this.connection && await this._trySetMissingDevContainerSessionArchived(sessionId, true)) {
+					return;
+				}
 				await this._ensureDevContainerConnection();
 				await this._setDevContainerSessionArchived(sessionId, true);
 				if (this._hasUnarchivedDevContainerSession(sessionId)) {
@@ -568,13 +573,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				}
 			});
 		}
-		if (!this.connection) {
-			return;
-		}
-		await this._setDetachedWorktreeArchived(sessionId, true);
-		if (!this._setSessionArchived(sessionId, true)) {
-			await this._setDetachedWorktreeArchived(sessionId, false);
-		}
+		await this._setRemoteSessionArchived(sessionId, true);
 	}
 
 	private async _unarchiveSession(sessionId: string): Promise<void> {
@@ -582,6 +581,9 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			return;
 		}
 		if (this._devContainerLifecycle) {
+			if (!this.connection && await this._trySetMissingDevContainerSessionArchived(sessionId, false)) {
+				return;
+			}
 			await this._setDetachedWorktreeArchived(sessionId, false);
 			try {
 				await this._ensureDevContainerConnection();
@@ -601,12 +603,21 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			}
 			return;
 		}
-		if (!this.connection) {
+		await this._setRemoteSessionArchived(sessionId, false);
+	}
+
+	private async _setRemoteSessionArchived(sessionId: string, archived: boolean): Promise<void> {
+		// Keep the change in the cached summary until the next authoritative host listing.
+		if (!this.connection || this.connection.connectionAvailable?.get() === false) {
+			this._setSessionArchivedLocally(sessionId, archived);
 			return;
 		}
-		await this._setDetachedWorktreeArchived(sessionId, false);
-		if (!this._setSessionArchived(sessionId, false)) {
-			await this._setDetachedWorktreeArchived(sessionId, true);
+		await this._setDetachedWorktreeArchived(sessionId, archived);
+		if (!this._setSessionArchived(sessionId, archived)) {
+			await this._setDetachedWorktreeArchived(sessionId, !archived);
+			if (!this.connection) {
+				this._setSessionArchivedLocally(sessionId, archived);
+			}
 		}
 	}
 
@@ -712,6 +723,30 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 
 	private _ownsSessionResource(resource: URI): boolean {
 		return this.getKnownSessions().some(session => isEqual(session.resource, resource) || session.chats.get().some(chat => isEqual(chat.resource, resource)));
+	}
+
+	private async _trySetMissingDevContainerSessionArchived(sessionId: string, archived: boolean): Promise<boolean> {
+		const workspace = this._devContainerSourceWorkspaceUri;
+		// A detached worktree can be absent by design until Restore recreates it.
+		if (workspace?.scheme !== Schemas.file || this._getDetachedWorktreeHandle(sessionId)) {
+			return false;
+		}
+		for (const uri of getDevContainerConfigurationUris(workspace)) {
+			try {
+				await this._fileService.stat(uri);
+				return false;
+			} catch (error) {
+				if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+					throw error;
+				}
+			}
+		}
+		// A connection established during the file checks takes precedence over the cache.
+		if (this.connection) {
+			return false;
+		}
+		this._logService.info(`[${this.id}] Dev Container configuration missing; updating archive state locally for '${sessionId}'.`);
+		return this._setSessionArchivedLocally(sessionId, archived);
 	}
 
 	private async _setDevContainerSessionArchived(sessionId: string, archived: boolean): Promise<void> {
