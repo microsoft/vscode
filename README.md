@@ -8,16 +8,32 @@ Action Studio is Visual Studio Code with the Action Platform built into the core
 
 ## What you get
 
-- Sign in to Action Platform Cloud or a self-hosted server with the device flow, an API token or your existing CLI login.
-- A Workspaces page with your organizations, projects and apps, their git branch and sync state.
-- Clone and fast-forward sync of apps into `<root>/<organization>/<project>/<app>`.
-- One saved workspace per project, named `<organization> · <project>`, plus an Open All Projects workspace per organization.
-- Pipeline and pull request status of the current app branch in the status bar.
-- Deployments, releases and context per app, read-only, in the Action Platform view.
-- Completion and warnings for `platform.toml` files.
-- Tasks that run local agents (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI) in git worktrees, from an issue or a description, through tests, quality checks, commit, draft pull request, CI with automatic retries, automatic review and an optional deploy.
-- Mission control: a task page with the pipeline per app, live structured log, token usage and cost, and a review queue.
-- No Copilot and no Microsoft online services in the product configuration.
+- **Platform built in.** Sign in with the device flow, a token or your CLI login, then browse every organization, project and app. Clone and sync apps into named project workspaces.
+- **Tasks that run local agents.** Describe the outcome or pick an existing issue. Claude Code, Codex, Gemini CLI or GitHub Copilot CLI work in an isolated git worktree and the engine drives the whole delivery.
+- **Mission control.** One page per task with the pipeline of every app, structured live log with Markdown and ANSI colors, token usage and cost, a stage inspector and a review queue.
+- **Guardrails.** Tests and quality checks before every push, automatic retries on failing CI, an automatic review of the pull request, a loop guard for agents, an optional token budget and an autonomous mode.
+- **Everything native.** Plain DOM contributions in the VS Code core. No extensions, no webviews, no Copilot and no Microsoft online services.
+
+## How a task flows
+
+```mermaid
+flowchart LR
+    A[Task or existing issue] --> B[Approve and Send]
+    B --> C[Issue]
+    C --> D[Branch and worktree]
+    D --> E[Agent]
+    E --> F[Tests]
+    F --> G[Quality]
+    G --> H[Commit]
+    H --> I[Push and draft PR]
+    I --> J[CI]
+    J -->|fails| E
+    J --> K[Auto review]
+    K --> L[Review]
+    L --> M[Deploy, optional]
+```
+
+Each arrow is a stage you can inspect: its input, its output and, when it fails, the retry the agent was given. Nothing is merged without you unless you turn on automatic deploy.
 
 ## Feature tour
 
@@ -59,15 +75,39 @@ Files named `platform.toml` get key and section completion and warnings for unkn
 
 ### Tasks and agents
 
-A task is a description (or an existing issue picked on the New Task page) sent to one or more apps. For each app the engine creates a worktree and a branch, runs the agent, runs the tests and the quality checks of the project, commits, pushes a draft pull request, follows CI and gives the agent up to `actionPlatform.tasks.maxRetries` attempts to fix failures, runs an automatic review of the pull request and, when configured, merges and deploys it. Every stage is visible on the task page with its input and output.
+A task is a description, or an existing issue picked on the New Task page, sent to one or more apps. For each app the engine:
 
-The main settings are `actionPlatform.tasks.maxRetries`, `qualityChecks`, `autoReview`, `autoDeploy` with `deployScope`, `actionPlatform.agents.permissionPolicy` and `actionPlatform.tasks.autonomous`, which turns on the no-questions mode: agents never ask permission, quality checks and review are on, and the pull request is merged and deployed to the deploy scope when one is set.
+1. creates the issue (or reuses yours), the branch and a worktree under `<app>/.worktrees/`;
+2. runs the agent with a briefing built from the task, the app and the context notes you selected;
+3. runs the project tests and quality checks (lint, type check, format) and gives the agent up to `maxRetries` attempts to fix failures, including flaky tests;
+4. commits with Conventional Commits, pushes and opens a draft pull request;
+5. follows CI and retries on failure, then runs an automatic review of the pull request;
+6. stops at Ready for Review, or merges and deploys when automatic deploy is on and a deploy scope is set.
 
-Token accounting is provider neutral: uncached input, output, cache read and write, requests and cost are counted once per message. See `docs/architecture/token-optimization.md` for what is measured and what is not.
+If an issue already has an open task, starting another one asks for confirmation, because two tasks on one issue share a branch and a worktree.
+
+#### Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `actionPlatform.tasks.autonomous` | `false` | No questions: agents never ask permission, quality checks and review are on, merge and deploy happen when a deploy scope is set |
+| `actionPlatform.tasks.maxRetries` | `6` | Attempts the agent gets to fix failing tests, quality checks or CI |
+| `actionPlatform.tasks.qualityChecks` | `true` | Lint, type check and format before every push |
+| `actionPlatform.tasks.autoReview` | `true` | The agent reviews its own pull request after CI passes |
+| `actionPlatform.tasks.autoDeploy` and `deployScope` | `false` and empty | Merge and deploy to the scope without asking |
+| `actionPlatform.tasks.tokenBudget` | `0` (off) | Stops a task that reaches the token budget |
+| `actionPlatform.agents.permissionPolicy` | `recommended` | `recommended`, `strict` or `allowAll`, honored by every provider |
+| `actionPlatform.agents.executionGuard` | `true` | Warns on repeated steps and interrupts an agent stuck in a loop |
+| `actionPlatform.agents.maxParallel` | `3` | Agents running at the same time |
+
+#### Tokens and cost
+
+Token accounting is provider neutral: uncached input, output, cache read and write, requests and cost are counted once per message. Failing test output is optimized before it is sent back to the agent, and a task can have a token budget. The Context Engine modules (ranking, memory, checkpoints, routing, budgets, dashboard) exist as tested building blocks; only the output optimizer, the execution guard and the budget are wired into the engine. No savings have been measured on real runs yet. See [docs/architecture/token-optimization.md](docs/architecture/token-optimization.md).
 
 ## Roadmap
 
 - Stable release and signed builds for macOS arm64, Windows and Linux.
+- Wire the remaining Context Engine modules into the engine and measure the savings.
 - Registering Action Studio as an app in the platform (tracked with the platform dependencies issue).
 - Context Engine: output optimizer, execution guard, context ranking, memory, checkpoints, routing, budgets and dashboard, described in `docs/architecture/`.
 
