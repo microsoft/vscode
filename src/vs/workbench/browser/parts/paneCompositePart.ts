@@ -212,8 +212,14 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 
 		this._register(this.registry.onDidDeregister((viewletDescriptor: PaneCompositeDescriptor) => {
 
-			const activeContainers = this.viewDescriptorService.getViewContainersByLocation(this.location)
+			let activeContainers = this.viewDescriptorService.getViewContainersByLocation(this.location)
 				.filter(container => this.viewDescriptorService.getViewContainerModel(container).activeViewDescriptors.length > 0);
+
+			if (this.getActiveComposite()?.getId() === viewletDescriptor.id) {
+				// Do not bring back containers the user has hidden (unpinned), even while the composite bar is not shown
+				const unpinnedIds = new Set(this.getPinnedViewContainers().filter(container => !container.pinned).map(container => container.id));
+				activeContainers = activeContainers.filter(container => !unpinnedIds.has(container.id));
+			}
 
 			if (activeContainers.length) {
 				if (this.getActiveComposite()?.getId() === viewletDescriptor.id) {
