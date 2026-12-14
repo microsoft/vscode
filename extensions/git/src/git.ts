@@ -501,14 +501,15 @@ export class Git {
 		};
 
 		try {
-			const source = isUrl && url.includes(' ') ? encodeURI(url) : url;
-			const command = ['clone', source, folderPath, '--progress'];
+			const command = ['clone', '--progress'];
 			if (options.recursive) {
 				command.push('--recursive');
 			}
 			if (options.ref) {
 				command.push('--branch', options.ref);
 			}
+			const source = isUrl && url.includes(' ') ? encodeURI(url) : url;
+			command.push('--', source, folderPath);
 			await this.exec(options.parentPath, command, {
 				cancellationToken,
 				env: { 'GIT_HTTP_USER_AGENT': this.userAgent },
@@ -1129,7 +1130,7 @@ export function getWorktreePathFromGitdir(worktreeGitDirPath: string, gitdirCont
 	return path.isAbsolute(worktreePath) ? worktreePath : path.resolve(worktreeGitDirPath, worktreePath);
 }
 
-const stashRegex = new RegExp(String.raw`(${OBJECT_ID})\n(.*)\nstash@{(\d+)}\n(WIP\s)?on\s([^:]+):\s(.*)\n(\d+)\n(\d+)(?:\x00)`, 'gmi');
+const stashRegex = new RegExp(String.raw`(${OBJECT_ID})\n(.*)\nstash@{(\d+)}\n(?:(WIP\s)?on\s([^:\n]+):\s)?(.*)\n(\d+)\n(\d+)(?:\x00)`, 'gmi');
 
 function parseGitStashes(raw: string): Stash[] {
 	const result: Stash[] = [];
@@ -1147,7 +1148,7 @@ function parseGitStashes(raw: string): Stash[] {
 			hash,
 			parents: parents.split(' '),
 			index: parseInt(index),
-			branchName: branchName.trim(),
+			branchName: branchName?.trim(),
 			description: wip ? `WIP (${description.trim()})` : description.trim(),
 			authorDate: authorDate ? new Date(Number(authorDate) * 1000) : undefined,
 			commitDate: commitDate ? new Date(Number(commitDate) * 1000) : undefined,

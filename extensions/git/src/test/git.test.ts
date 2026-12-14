@@ -10,7 +10,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { LogOutputChannel, window } from 'vscode';
-import { isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
+import { fromNow, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
 suite('git', () => {
 	suite('Git process input', () => {
@@ -25,6 +25,19 @@ suite('git', () => {
 
 		suiteTeardown(() => {
 			logger?.dispose();
+		});
+
+		test('clone treats the repository and derived destination as positional arguments', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-clone-'));
+			try {
+				await git.exec(directory, ['init', '--bare', './--example.git']);
+				await git.clone('--example.git', { parentPath: directory, recursive: true, progress: { report: () => { } } });
+
+				const origin = await git.exec(path.join(directory, '--example'), ['config', '--get', 'remote.origin.url']);
+				assert.strictEqual(path.basename(origin.stdout.trim()), '--example.git');
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true });
+			}
 		});
 
 		test('does not raise an uncaught error when git exits before reading its input', async () => {
@@ -95,7 +108,7 @@ suite('git', () => {
 			}
 		});
 
-		test('reads stash messages as UTF-8 when i18n.logOutputEncoding is set', async () => {
+		async function withStashRepository(run: (repository: Repository) => Promise<void>): Promise<void> {
 			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-stash-'));
 			try {
 				await git.init(directory, { defaultBranch: 'main' });
@@ -105,17 +118,35 @@ suite('git', () => {
 				await git.exec(directory, ['commit', '--allow-empty', '-m', 'initial']);
 				await fs.promises.writeFile(path.join(directory, 'file.txt'), 'sample\n');
 				await git.exec(directory, ['add', 'file.txt']);
-				await git.exec(directory, ['config', 'i18n.logOutputEncoding', 'EUC-JP']);
-				await git.exec(directory, ['stash', 'push', '-m', 'テスト stash']);
-
 				const dotGit = await git.getRepositoryDotGit(directory);
-				const repository = git.open(directory, undefined, dotGit, logger);
-				const stashes = await repository.getStashes();
-
-				assert.deepStrictEqual(stashes.map(stash => stash.description), ['テスト stash']);
+				await run(git.open(directory, undefined, dotGit, logger));
 			} finally {
 				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 			}
+		}
+
+		test('reads stash messages as UTF-8 when i18n.logOutputEncoding is set', async () => {
+			await withStashRepository(async repository => {
+				await repository.exec(['config', 'i18n.logOutputEncoding', 'EUC-JP']);
+				await repository.exec(['stash', 'push', '-m', 'テスト stash']);
+
+				const stashes = await repository.getStashes();
+				assert.deepStrictEqual(stashes.map(stash => stash.description), ['テスト stash']);
+			});
+		});
+
+		test('lists stashes stored without a branch prefix alongside regular stashes', async () => {
+			await withStashRepository(async repository => {
+				const { stdout } = await repository.exec(['stash', 'create']);
+				await repository.exec(['stash', 'store', '-m', 'autostash', stdout.trim()]);
+				await repository.exec(['stash', 'push', '-m', 'regular stash']);
+
+				const stashes = await repository.getStashes();
+				assert.deepStrictEqual(stashes.map(({ index, branchName, description }) => ({ index, branchName, description })), [
+					{ index: 0, branchName: 'main', description: 'regular stash' },
+					{ index: 1, branchName: undefined, description: 'autostash' }
+				]);
+			});
 		});
 
 		test('stages and unstages a file whose name contains glob characters without matching other files', async () => {
@@ -965,6 +996,18 @@ suite('git', () => {
 				stripCommitMessageComments('Merge branch \'x\'\n\n  - indented\n \n\n# Conflicts:\n#\ta.txt\n'),
 				'Merge branch \'x\'\n\n  - indented'
 			);
+		});
+	});
+
+	suite('fromNow', () => {
+		test('rounds relative commit dates to the nearest unit', () => {
+			const minute = 60 * 1000;
+			const hour = 60 * minute;
+			const day = 24 * hour;
+			const now = Date.now();
+			const ages = [hour + 15 * minute, hour + 55 * minute, 20 * day + 21 * hour];
+
+			assert.deepStrictEqual(ages.map(age => fromNow(now - age, true, true)), ['1 hour ago', '2 hours ago', '3 weeks ago']);
 		});
 	});
 

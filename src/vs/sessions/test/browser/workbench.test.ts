@@ -33,7 +33,7 @@ import { ContentPart } from '../../../workbench/browser/parts/editor/contentPart
 import { addAuxiliaryWindowContainers, ISidePaneState, ISidePaneToggleEvent, Workbench } from '../../browser/workbench.js';
 import { AgentWorkbenchLayout } from '../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { DesktopWorkbench, DockedEditorSizeMemento } from '../../browser/desktopWorkbench.js';
-import { AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
+import { AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS, getSessionsPartFrameInset, getSidePaneFrameInset } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
 import { SessionActivityBarColumn } from '../../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
 import { MenuActivityBar, MenuActivityBarSize } from '../../../workbench/browser/parts/activitybar/menuActivityBar.js';
 import { DesktopMainEditorPart } from '../../browser/parts/desktopEditorPart.js';
@@ -1306,16 +1306,21 @@ suite('Sessions - Workbench', () => {
 		]);
 	});
 
-	test('lays out the activity bar with equal gaps beside inset frames and the window edge without moving it when details close', () => {
-		const root = append(mainWindow.document.body, $('.monaco-workbench.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs.dock-detail-panel'));
+	test('lays out the activity bar with equal gaps beside frames and the window edge regardless of panel spacing', () => {
+		const root = append(mainWindow.document.body, $('.monaco-workbench.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs.dock-detail-panel.panel-alignment-justify.session-activity-bar-column-visible'));
 		root.style.cssText = 'position: relative; width: 800px; height: 200px; --vscode-strokeThickness: 1px;';
 		store.add(toDisposable(() => root.remove()));
 		const frame = append(root, $('div'));
-		frame.style.cssText = 'position: absolute; top: 0; height: 200px;';
+		frame.style.cssText = 'position: absolute; top: 0; height: 100px;';
+		const panelRow = append(root, $('div'));
+		panelRow.style.cssText = 'position: absolute; top: 100px; height: 100px;';
+		const panel = append(panelRow, $('.part.panel'));
+		panel.style.transition = 'none';
 		const column = store.add(new SessionActivityBarColumn(constObservable(true)));
 		append(root, column.element);
 		const strip = append(column.element, $('.session-activity-bar.docked'));
 		strip.style.width = '30px';
+		let spacing = 4;
 		const host = {
 			mainContainer: root,
 			sessionActivityBarColumn: column,
@@ -1323,12 +1328,13 @@ suite('Sessions - Workbench', () => {
 			layoutPolicy: { viewportClass: { get: () => 'desktop' } },
 			_mainContainerDimension: { width: 800, height: 200 },
 			isEditorPaneVisible: () => !root.classList.contains('noeditorpane'),
-			getPanelSpacing: () => host.layoutDensity === ModernUIDensity.Compact ? 0 : 4,
+			getPanelSpacing: () => host.layoutDensity === ModernUIDensity.Compact ? 0 : spacing,
 			workbenchGrid: {
 				layout: (width: number, height: number) => {
-					const inset = root.classList.contains('modern-ui-compact') ? 0 : 1;
+					const inset = host.isEditorPaneVisible() ? getSidePaneFrameInset(root, host.getPanelSpacing()) : getSessionsPartFrameInset(root, host.getPanelSpacing());
 					column.element.style.cssText = `position: absolute; left: ${width - column.minimumWidth}px; width: ${column.minimumWidth}px; height: ${height}px;`;
 					frame.style.width = `${width - column.minimumWidth - inset}px`;
+					panelRow.style.width = `${width - column.minimumWidth}px`;
 				},
 			},
 		};
@@ -1338,21 +1344,27 @@ suite('Sessions - Workbench', () => {
 			root.classList.remove('noeditorpane', AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS, 'modern-ui-compact');
 			root.classList.add(...classes.split(' '));
 			host.layoutDensity = compact ? ModernUIDensity.Compact : ModernUIDensity.Default;
+			root.style.setProperty('--vscode-agentsWindow-panels-spacing', `${spacing}px`);
 			layout.call(host);
 			const bounds = strip.getBoundingClientRect();
-			return { gaps: [bounds.left - frame.getBoundingClientRect().right, root.getBoundingClientRect().right - bounds.right], right: bounds.right };
+			return { gaps: [bounds.left - frame.getBoundingClientRect().right, bounds.left - panel.getBoundingClientRect().right, root.getBoundingClientRect().right - bounds.right], right: bounds.right };
 		};
 
+		const snapshots = [0, 1, 4, 7, 16].map(value => {
+			spacing = value;
+			return {
+				open: gaps(AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS),
+				closed: gaps('noeditorpane'),
+				reopened: gaps(AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS),
+			};
+		});
+		const defaultGap = { gaps: [4, 4, 4], right: root.getBoundingClientRect().right - 4 };
 		assert.deepStrictEqual({
-			open: gaps(AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS),
-			closed: gaps('noeditorpane'),
-			reopened: gaps(AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS),
+			snapshots,
 			compact: gaps('modern-ui-compact', true),
 		}, {
-			open: { gaps: [4, 4], right: root.getBoundingClientRect().right - 4 },
-			closed: { gaps: [4, 4], right: root.getBoundingClientRect().right - 4 },
-			reopened: { gaps: [4, 4], right: root.getBoundingClientRect().right - 4 },
-			compact: { gaps: [0, 0], right: root.getBoundingClientRect().right },
+			snapshots: [0, 1, 4, 7, 16].map(() => ({ open: defaultGap, closed: defaultGap, reopened: defaultGap })),
+			compact: { gaps: [0, 0, 0], right: root.getBoundingClientRect().right },
 		});
 	});
 
@@ -1535,18 +1547,23 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
-	test('shows the Session Activity Bar column on the next frame while a strip is in it, as wide as an activity bar and the gap between cards, and not while a view is maximized', async () => {
-		const column = new SessionActivityBarColumn(constObservable(true));
+	test('hides the Session Activity Bar dock while a view is maximized and restores it afterward', async () => {
+		const column = store.add(new SessionActivityBarColumn(constObservable(true)));
 		const onDidChangeViewMaximized = store.add(new Emitter<boolean>());
 		const changes: boolean[] = [];
 		const widths: number[] = [];
-		column.setLayout(8, false, MenuActivityBarSize.Normal);
+		const relayoutDockStates: boolean[] = [];
 		let visible = false;
 		let maximized = false;
 		const mainContainer = document.createElement('div');
+		const size = MenuActivityBarSize.Normal;
 		const host = {
 			sessionActivityBarColumn: column,
+			sessionActivityBarSize: constObservable(size),
 			mainContainer,
+			layoutPolicy: { viewportClass: { get: () => 'desktop' } },
+			isEditorPaneVisible: () => false,
+			getPanelSpacing: () => 4,
 			_register: <T extends IDisposable>(disposable: T) => store.add(disposable),
 			workbenchGrid: {
 				hasMaximizedView: () => maximized,
@@ -1554,9 +1571,14 @@ suite('Sessions - Workbench', () => {
 				setViewVisible: (_view: object, value: boolean) => { visible = value; changes.push(value); },
 				getViewSize: () => ({ width: 34, height: 600 }),
 				resizeView: (_view: object, size: IViewSize) => widths.push(size.width),
+				getViews: () => ({
+					view: { layout: () => relayoutDockStates.push(mainContainer.classList.contains('session-activity-bar-column-visible')) },
+					box: { width: 1, height: 1, top: 0, left: 0 }
+				}),
 				onDidChangeViewMaximized: onDidChangeViewMaximized.event,
 			},
 		};
+		Object.setPrototypeOf(host, Workbench.prototype);
 		const nextFrame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 		(Reflect.get(Workbench.prototype, '_registerSessionActivityBarColumn') as (this: typeof host) => void).call(host);
 		const [first, second] = [{}, {}];
@@ -1570,17 +1592,21 @@ suite('Sessions - Workbench', () => {
 		const shown = [...changes];
 		const classWhileShown = mainContainer.classList.contains('session-activity-bar-column-visible');
 		maximized = true;
-		column.setOccupied(second, false);
-		await nextFrame();
+		onDidChangeViewMaximized.fire(true);
 		const whileMaximized = [...changes];
+		const classWhileMaximized = mainContainer.classList.contains('session-activity-bar-column-visible');
 		maximized = false;
 		onDidChangeViewMaximized.fire(false);
+		const classAfterRestore = mainContainer.classList.contains('session-activity-bar-column-visible');
+		column.setOccupied(second, false);
+		await nextFrame();
 
-		column.dispose();
-
-		assert.deepStrictEqual({ beforeFrame, shown, whileMaximized, restored: changes, widths, classWhileShown, classWhenHidden: mainContainer.classList.contains('session-activity-bar-column-visible') }, {
-			widths: [8 + 44],
+		assert.deepStrictEqual({ beforeFrame, shown, whileMaximized, restored: changes, widths, relayoutDockStates, classWhileShown, classWhileMaximized, classAfterRestore, classWhenHidden: mainContainer.classList.contains('session-activity-bar-column-visible') }, {
+			widths: [MenuActivityBar.getWidth(false, size) + 4],
+			relayoutDockStates: [false, true],
 			classWhileShown: true,
+			classWhileMaximized: false,
+			classAfterRestore: true,
 			classWhenHidden: false,
 			beforeFrame: [],
 			shown: [true],
@@ -1589,7 +1615,37 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
-	test('main grid uses semantic spacing beside the Activity Bar column while preserving exterior gutters', () => {
+	test('refreshes the dock width when closing and reopening the editor-only side pane without a window resize', async () => {
+		const column = store.add(new SessionActivityBarColumn(constObservable(true)));
+		const base = createHost({ single: true, editorWidth: 500, partVisibility: { editor: true, auxiliaryBar: false, panel: true } });
+		const grid = base.workbenchGrid;
+		const host = Object.assign(base, {
+			sessionActivityBarColumn: column,
+			mainContainer: $('.monaco-workbench.agent-sessions-workbench.modern-ui-tabs.modern-ui-connected-editor-tabs.dock-detail-panel.agents-side-pane-multiple-tabs'),
+			getPanelSpacing: () => 1,
+			_register: <T extends IDisposable>(disposable: T) => store.add(disposable),
+			workbenchGrid: {
+				...grid,
+				isViewVisible: (view: object) => view === column || grid.isViewVisible(view),
+				onDidChangeViewMaximized: BaseEvent.None,
+			},
+		});
+		(Reflect.get(Workbench.prototype, '_registerSessionActivityBarColumn') as (this: typeof host) => void).call(host);
+		column.setOccupied({}, true);
+		const nextWidth = async () => {
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			return column.minimumWidth;
+		};
+		const open = await nextWidth();
+		host.setEditorHidden(true);
+		const closed = await nextWidth();
+		host.setEditorHidden(false);
+		const reopened = await nextWidth();
+		const stripWidth = MenuActivityBar.getWidth(false, MenuActivityBarSize.Compact);
+		assert.deepStrictEqual({ open, closed, reopened }, { open: stripWidth + 4, closed: stripWidth + 3, reopened: stripWidth + 4 });
+	});
+
+	test('main grid keeps the Activity Bar column independent of panel spacing while preserving exterior gutters', () => {
 		const column = store.add(new SessionActivityBarColumn(constObservable(true)));
 		const layouts: { width: number; height: number; column: number }[] = [];
 		let spacing = 0;
@@ -1616,8 +1672,8 @@ suite('Sessions - Workbench', () => {
 		compact = true;
 		layout();
 		assert.deepStrictEqual(layouts, [
-			...[0, 1, 16].map(gap => ({ width: 996, height: 596, column: MenuActivityBar.getWidth(false, MenuActivityBarSize.Compact) + Math.max(0, gap - 1) })),
-			{ width: 996, height: 596, column: MenuActivityBar.getWidth(false, MenuActivityBarSize.Normal) + 15 },
+			...[0, 1, 16].map(gap => ({ width: 996, height: 596, column: MenuActivityBar.getWidth(false, MenuActivityBarSize.Compact) + 4 - Math.min(1, gap) })),
+			{ width: 996, height: 596, column: MenuActivityBar.getWidth(false, MenuActivityBarSize.Normal) + 3 },
 			{ width: 1000, height: 600, column: MenuActivityBar.getWidth(true, MenuActivityBarSize.Normal) },
 		]);
 	});
