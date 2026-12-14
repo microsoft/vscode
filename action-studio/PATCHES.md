@@ -7,6 +7,7 @@ Cada commit da branch `action-studio` que altera arquivos do VS Code deve estar 
 | `branding: product.json` | Nome, identificadores e dados do produto | `product.json` | Baixo |
 | `tooling: scripts do action-studio` | Scripts de build, dev e atualizacao do upstream | Nenhum | Nenhum |
 | `platform: extensao embutida action-platform` | Embutir `extensions/action-platform/` no build | `build/gulpfile.extensions.ts`, `build/npm/dirs.ts`, `pnpm-workspace.yaml`, `pnpm-lock.yaml` | Medio-baixo |
+| `branding: remover Copilot e servicos Microsoft` | Tirar do product.json endpoints e permissoes do Copilot e servicos Microsoft | `product.json` | Medio |
 
 ## Manutencao
 
