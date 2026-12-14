@@ -238,6 +238,7 @@ const colors: Record<string, string> = {
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerDefaultConfigurations([{
 	overrides: {
 		'workbench.colorTheme': 'Dark Modern',
+		'workbench.startupEditor': 'none',
 		'workbench.colorCustomizations': { '[Dark Modern]': colors, '[Dark 2026]': colors },
 		'editor.fontFamily': '\'Geist Mono\', \'SF Mono\', Menlo, Consolas, monospace',
 		'terminal.integrated.fontFamily': '\'Geist Mono\', \'SF Mono\', Menlo, Consolas, monospace',

@@ -21,7 +21,7 @@ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -60,8 +60,6 @@ import {
 } from './actionPlatformWorkspacesView.js';
 
 export const ACTION_PLATFORM_OPEN_WORKSPACES_COMMAND = 'actionPlatform.openWorkspaces';
-
-const AUTO_OPENED_KEY = 'actionPlatform.workspaces.autoOpened';
 
 const workspacesEditorIcon = registerIcon('action-platform-workspaces-editor-icon', Codicon.rocket, localize('actionPlatform.workspacesEditorIcon', "Icon of the Action Platform Workspaces editor."));
 
@@ -616,7 +614,7 @@ class ActionPlatformWorkspacesInputSerializer implements IEditorSerializer {
 Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(ActionPlatformWorkspacesInput.ID, ActionPlatformWorkspacesInputSerializer);
 
 export function openWorkspacesEditor(editorService: IEditorService, preserveFocus = false): Promise<unknown> {
-	return editorService.openEditor(new ActionPlatformWorkspacesInput(), { pinned: true, preserveFocus });
+	return editorService.openEditor(new ActionPlatformWorkspacesInput(), { pinned: true, sticky: true, index: 0, preserveFocus });
 }
 
 class ActionPlatformWorkspacesEditorContribution extends Disposable implements IWorkbenchContribution {
@@ -627,7 +625,6 @@ class ActionPlatformWorkspacesEditorContribution extends Disposable implements I
 		@IActionPlatformService platform: IActionPlatformService,
 		@IEditorService editorService: IEditorService,
 		@IViewsService viewsService: IViewsService,
-		@IStorageService storageService: IStorageService,
 	) {
 		super();
 
@@ -637,16 +634,15 @@ class ActionPlatformWorkspacesEditorContribution extends Disposable implements I
 			}
 		}));
 
-		const openOnce = async () => {
-			if (storageService.getBoolean(AUTO_OPENED_KEY, StorageScope.APPLICATION, false) || !await platform.session()) {
-				return;
+		const openWhenSignedIn = async () => {
+			if (await platform.session()) {
+				openWorkspacesEditor(editorService);
 			}
-
-			storageService.store(AUTO_OPENED_KEY, true, StorageScope.APPLICATION, StorageTarget.USER);
-			openWorkspacesEditor(editorService);
 		};
 
-		this._register(platform.onDidChangeSessions(() => openOnce()));
+		openWhenSignedIn();
+
+		this._register(platform.onDidChangeSessions(() => openWhenSignedIn()));
 	}
 }
 
