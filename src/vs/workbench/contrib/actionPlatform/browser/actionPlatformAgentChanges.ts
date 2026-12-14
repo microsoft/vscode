@@ -50,6 +50,7 @@ const viewIcon = registerIcon('action-platform-agent-changes-view-icon', Codicon
 
 interface IWorktreeChanges {
 	readonly base: string;
+	readonly ref: string;
 	readonly files: readonly IDiffFile[];
 	readonly error?: string;
 }
@@ -110,25 +111,49 @@ class AgentChangesDataProvider implements ITreeViewDataProvider {
 				resourceUri: resource,
 				collapsibleState: TreeItemCollapsibleState.None,
 				contextValue: 'agentChangeFile',
-				command: { id: OPEN_DIFF_COMMAND, title: label, arguments: [worktree.path, file.path, changes.base, label] }
+				command: { id: OPEN_DIFF_COMMAND, title: label, arguments: [worktree.path, file.path, changes.ref, label] }
 			};
 		});
 	}
 
 	private async load(path: string, taskId: string | undefined): Promise<IWorktreeChanges | undefined> {
-		const lane = taskId ? this.tasks.get(taskId)?.apps.find(candidate => candidate.worktreePath === path) : undefined;
-		const repository = taskId && lane ? this.engine.laneRepository(taskId, lane.appId) : undefined;
-
-		if (!repository || !this.platform.supportsGit) {
+		if (!this.platform.supportsGit) {
 			return undefined;
 		}
 
-		try {
-			const diff = await this.platform.taskGit({ op: 'diffStat', repo: repository.repo, path, base: repository.defaultBranch });
+		const lane = taskId ? this.tasks.get(taskId)?.apps.find(candidate => candidate.worktreePath === path) : undefined;
+		const repository = taskId && lane ? this.engine.laneRepository(taskId, lane.appId) : undefined;
 
-			return { base: repository.defaultBranch, files: parseDiffStat(diff.stdout), error: diff.ok ? undefined : diff.stderr.trim() };
+		if (!repository) {
+			return this.loadSinceUpstream(path);
+		}
+
+		const base = repository.defaultBranch;
+		const ref = `origin/${base}`;
+
+		try {
+			const diff = await this.platform.taskGit({ op: 'diffStat', repo: repository.repo, path, base });
+
+			return { base, ref, files: parseDiffStat(diff.stdout), error: diff.ok ? undefined : diff.stderr.trim() };
 		} catch (err) {
-			return { base: repository.defaultBranch, files: [], error: toErrorMessage(err) };
+			return { base, ref, files: [], error: toErrorMessage(err) };
+		}
+	}
+
+	private async loadSinceUpstream(path: string): Promise<IWorktreeChanges> {
+		try {
+			const upstream = await this.platform.taskGit({ op: 'diffStatSince', repo: path, since: 'upstream' });
+
+			if (upstream.ok) {
+				return { base: localize('actionPlatform.agentChanges.upstream', "upstream"), ref: '@{upstream}', files: parseDiffStat(upstream.stdout) };
+			}
+
+			const parent = await this.platform.taskGit({ op: 'diffStatSince', repo: path, since: 'parent' });
+			const base = localize('actionPlatform.agentChanges.parent', "previous commit");
+
+			return { base, ref: 'HEAD~', files: parseDiffStat(parent.stdout), error: parent.ok ? undefined : parent.stderr.trim() };
+		} catch (err) {
+			return { base: '', ref: 'HEAD', files: [], error: toErrorMessage(err) };
 		}
 	}
 }
@@ -210,11 +235,11 @@ registerAction2(class extends Action2 {
 		super({ id: OPEN_DIFF_COMMAND, title: localize2('actionPlatform.agentChanges.openDiff', "Open Diff"), category, f1: false });
 	}
 
-	async run(accessor: ServicesAccessor, worktree: string, path: string, base: string, label: string): Promise<void> {
+	async run(accessor: ServicesAccessor, worktree: string, path: string, ref: string, label: string): Promise<void> {
 		const resource = joinPath(URI.file(worktree), path);
 
 		await accessor.get(IEditorService).openEditor({
-			original: { resource: resource.with({ scheme: 'git', query: JSON.stringify({ path: resource.fsPath, ref: `origin/${base}` }) }) },
+			original: { resource: resource.with({ scheme: 'git', query: JSON.stringify({ path: resource.fsPath, ref }) }) },
 			modified: { resource },
 			label,
 			options: { pinned: true },

@@ -5,7 +5,8 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { agentChangeHandle, changeCountLabel, editedFileOfToolCall, parseAgentChangeHandle } from '../../common/actionPlatformAgentChanges.js';
+import { buildTaskGitCommand } from '../../../../../platform/actionPlatformRequest/common/actionPlatformGit.js';
+import { agentChangeHandle, changeCountLabel, developerEditOfRuns, editedFileOfToolCall, parseAgentChangeHandle, relativeToWorktree } from '../../common/actionPlatformAgentChanges.js';
 
 suite('ActionPlatform agent changes', () => {
 
@@ -48,6 +49,34 @@ suite('ActionPlatform agent changes', () => {
 			undefined,
 			undefined,
 			undefined,
+		]);
+	});
+
+	test('relative path and developer edits of a run', () => {
+		const runs = [{ runId: 'r1', worktree: '/w/api/.worktrees/t-1/', edited: new Set(['/w/api/.worktrees/t-1/src/a.ts']) }];
+
+		assert.deepStrictEqual([
+			relativeToWorktree('/w/api/.worktrees/t-1/', '/w/api/.worktrees/t-1/src/a.ts'),
+			relativeToWorktree('/w/api/.worktrees/t-1', '/w/api/.worktrees/t-12/a.ts'),
+			developerEditOfRuns(runs, '/w/api/.worktrees/t-1/src/a.ts'),
+			developerEditOfRuns(runs, '\\w\\api\\.worktrees\\t-1\\src\\a.ts'),
+			developerEditOfRuns(runs, '/w/api/.worktrees/t-1/src/b.ts'),
+		], [
+			'src/a.ts',
+			undefined,
+			{ runId: 'r1', relative: 'src/a.ts' },
+			{ runId: 'r1', relative: 'src/a.ts' },
+			undefined,
+		]);
+	});
+
+	test('diffStatSince runs in the worktree itself', () => {
+		assert.deepStrictEqual([
+			buildTaskGitCommand({ op: 'diffStatSince', repo: '/w/api/', since: 'upstream' }),
+			buildTaskGitCommand({ op: 'diffStatSince', repo: '/w/api', since: 'parent' }),
+		], [
+			{ cwd: '/w/api', args: ['diff', '--stat', '--merge-base', '@{upstream}'] },
+			{ cwd: '/w/api', args: ['diff', '--stat', 'HEAD~'] },
 		]);
 	});
 });

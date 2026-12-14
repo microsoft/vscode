@@ -119,6 +119,7 @@ export type TaskGitRequest =
 	| { readonly op: 'status'; readonly repo: string; readonly path: string }
 	| { readonly op: 'log'; readonly repo: string; readonly path: string; readonly base: string }
 	| { readonly op: 'diffStat'; readonly repo: string; readonly path: string; readonly base: string }
+	| { readonly op: 'diffStatSince'; readonly repo: string; readonly since: 'upstream' | 'parent' }
 	| { readonly op: 'currentBranch'; readonly repo: string; readonly path: string }
 	| { readonly op: 'bundle'; readonly repo: string; readonly path: string; readonly branch: string; readonly base: string; readonly file: string }
 	| { readonly op: 'push'; readonly repo: string; readonly path: string; readonly branch: string; readonly confirmed: boolean };
@@ -216,6 +217,8 @@ export function buildTaskGitCommand(request: TaskGitRequest): ITaskGitCommand {
 			return { cwd: requireWorktree(repo, request.path), args: ['log', '--format=%H%x09%s', `origin/${requireRef(request.base)}..HEAD`] };
 		case 'diffStat':
 			return { cwd: requireWorktree(repo, request.path), args: ['diff', '--stat', `origin/${requireRef(request.base)}...HEAD`] };
+		case 'diffStatSince':
+			return { cwd: repo, args: request.since === 'upstream' ? ['diff', '--stat', '--merge-base', '@{upstream}'] : ['diff', '--stat', 'HEAD~'] };
 		case 'currentBranch':
 			return { cwd: requireWorktree(repo, request.path), args: ['rev-parse', '--abbrev-ref', 'HEAD'] };
 		case 'bundle':

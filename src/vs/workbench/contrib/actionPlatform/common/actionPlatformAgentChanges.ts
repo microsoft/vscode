@@ -84,3 +84,39 @@ export function editedFileOfToolCall(call: { readonly name: string; readonly inp
 
 	return undefined;
 }
+
+/**
+ * Path of a file relative to a worktree root, or undefined when the file is outside it.
+ */
+export function relativeToWorktree(worktree: string, path: string): string | undefined {
+	const root = worktree.replace(/\\/g, '/').replace(/\/+$/, '');
+	const target = path.replace(/\\/g, '/');
+
+	return target.startsWith(`${root}/`) && target.length > root.length + 1 ? target.slice(root.length + 1) : undefined;
+}
+
+/**
+ * Run that edited a file and the lane it belongs to.
+ */
+export interface IEditedRun {
+	readonly runId: string;
+	readonly worktree: string;
+	readonly edited: ReadonlySet<string>;
+}
+
+/**
+ * Relative path of a saved file that one of the runs edited in its worktree, with that run, or undefined.
+ */
+export function developerEditOfRuns(runs: readonly IEditedRun[], savedPath: string): { readonly runId: string; readonly relative: string } | undefined {
+	const normalized = savedPath.replace(/\\/g, '/');
+
+	for (const run of runs) {
+		const relative = relativeToWorktree(run.worktree, normalized);
+
+		if (relative !== undefined && run.edited.has(normalized)) {
+			return { runId: run.runId, relative };
+		}
+	}
+
+	return undefined;
+}
