@@ -13,8 +13,6 @@ import { IChatWidgetService } from '../../../chat/browser/chat.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { isAgentHostProviderId } from '../../common/agentHostSessionsProvider.js';
 
-import { isFeedbackOnDeletedFile } from './agentFeedbackEditorUtils.js';
-
 /**
  * Keeps the "N feedback items" attachment in the chat input in sync with the
  * AgentFeedbackService. One attachment per session resource, updated reactively.
@@ -62,7 +60,7 @@ export class AgentFeedbackAttachmentContribution extends Disposable {
 	private _getAttachableFeedback(sessionResource: URI, reader?: IReader) {
 		const changes = this._agentFeedbackService.getChatChanges(sessionResource, reader);
 		return this._agentFeedbackService.getFeedback(sessionResource).filter(item =>
-			item.state === AgentFeedbackState.Accepted && !isFeedbackOnDeletedFile(item.resourceUri, changes));
+			item.state === AgentFeedbackState.Accepted && !this._agentFeedbackService.isFeedbackFileDeleted(item.resourceUri, changes, reader));
 	}
 
 	private _updateAttachment(sessionResource: URI, reader?: IReader): void {

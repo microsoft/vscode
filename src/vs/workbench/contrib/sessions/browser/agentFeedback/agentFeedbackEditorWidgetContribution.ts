@@ -6,7 +6,7 @@
 import { isHTMLElement } from '../../../../../base/browser/dom.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { autorun, observableSignalFromEvent } from '../../../../../base/common/observable.js';
+import { IReader, autorun, observableSignalFromEvent } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
@@ -80,20 +80,25 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 		let previousModel = this._editor.getModel();
 		this._store.add(autorun(reader => {
 			rebuildSignal.read(reader);
+			const model = this._editor.getModel();
+			const modelChanged = model !== previousModel;
+			previousModel = model;
 			this._resolveSession();
 			if (!this._sessionResource) {
 				this._clearWidgets();
 				return;
 			}
 
+			const restoreActiveFeedback = this._widgets.some(widget => widget.isExpanded && widget.hasFocusedFeedback);
 			this._rebuildWidgets(
 				this._codeReviewService.getPRReviewState(this._sessionResource).read(reader),
 				this._agentFeedbackService.getChatChanges(this._sessionResource, reader),
+				reader,
 			);
-			const model = this._editor.getModel();
-			if (model !== previousModel) {
-				previousModel = model;
+			if (modelChanged) {
 				this._handleNavigation();
+			} else if (restoreActiveFeedback) {
+				this._handleNavigation(false);
 			}
 		}));
 	}
@@ -110,6 +115,7 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 	private _rebuildWidgets(
 		prReviewState: IPRReviewState | undefined,
 		changes: readonly ISessionFileChange[],
+		reader: IReader,
 	): void {
 		this._clearWidgets();
 
@@ -129,10 +135,9 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 			this._agentFeedbackService.getVisibleResolvedFeedbackIds(this._sessionResource),
 			shouldIncludeRawPRReviewComments(this._agentFeedbackService, this._sessionResource),
 		);
-		const fileChange = changes.find(change => this._changeMatchesFsPath(change, model.uri));
-		const deleted = isIChatSessionFileChange2(fileChange) && !fileChange.modifiedUri;
 		const fileComments = this._getCommentsForModel(model.uri, comments).map(comment => {
-			const isOutdated = deleted || isFeedbackAnchorOutdated(model, comment.range, comment.codeSelection);
+			const isOutdated = this._agentFeedbackService.isFeedbackFileDeleted(comment.resourceUri, changes, reader)
+				|| isFeedbackAnchorOutdated(model, comment.range, comment.codeSelection);
 			return isOutdated ? { ...comment, isOutdated } : comment;
 		});
 		if (fileComments.length === 0) {
@@ -225,13 +230,13 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 
 	private _isCurrentOrModifiedResource(change: ISessionFileChange, resourceUri: URI): boolean {
 		if (isIChatSessionFileChange2(change)) {
-			return isEqual(change.uri, resourceUri) || (change.modifiedUri ? isEqual(change.modifiedUri, resourceUri) : false);
+			return isEqual(change.uri, resourceUri) || isEqual(change.modifiedUri ?? change.originalUri, resourceUri);
 		}
 
 		return isEqual(change.modifiedUri, resourceUri);
 	}
 
-	private _handleNavigation(): void {
+	private _handleNavigation(revealRange = true): void {
 		if (!this._sessionResource) {
 			return;
 		}
@@ -267,11 +272,6 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 			return;
 		}
 
-		const fileChange = this._getSessionChangeForResource(model.uri);
-		if ((isIChatSessionFileChange2(fileChange) && !fileChange.modifiedUri) || isFeedbackAnchorOutdated(model, activeFeedback.range, activeFeedback.codeSelection)) {
-			return;
-		}
-
 		// Expand the widget containing the active feedback, collapse all others
 		for (const widget of this._widgets) {
 			if (widget.containsFeedback(activeFeedback.id)) {
@@ -280,6 +280,12 @@ export class AgentFeedbackEditorWidgetContribution extends Disposable implements
 			} else {
 				widget.collapse();
 			}
+		}
+
+		const changes = this._agentFeedbackService.getChatChanges(this._sessionResource);
+		if (!revealRange || this._agentFeedbackService.isFeedbackFileDeleted(activeFeedback.resourceUri, changes)
+			|| isFeedbackAnchorOutdated(model, activeFeedback.range, activeFeedback.codeSelection)) {
+			return;
 		}
 
 		// Reveal the feedback range in the editor

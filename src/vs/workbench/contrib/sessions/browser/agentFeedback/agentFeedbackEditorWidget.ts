@@ -909,6 +909,10 @@ export class AgentFeedbackEditorWidget extends Disposable implements IOverlayWid
 		return this._isExpanded;
 	}
 
+	get hasFocusedFeedback(): boolean {
+		return [...this._itemElements.values()].some(item => item.classList.contains('focused'));
+	}
+
 	/**
 	 * Collapse the widget body.
 	 */
