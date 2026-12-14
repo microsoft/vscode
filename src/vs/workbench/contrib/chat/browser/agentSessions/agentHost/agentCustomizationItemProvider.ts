@@ -61,6 +61,8 @@ const SYNCED_FROM_CLIENT = 'syncedFromClient' as const;
 
 type PluginMeta = { item: ICustomizationItem; nonce: string | undefined; status: ReturnType<typeof toStatusString>; statusMessage: string | undefined; enabled: boolean | undefined; disabledReason: CustomizationDisabledReason | undefined; delivery: typeof SYNCED_FROM_CLIENT | undefined; isBundleItem: boolean; isDraft: boolean; pluginLabel: string | undefined };
 
+type LoadedPluginChildren = { readonly load: CustomizationLoadState; readonly children: readonly ICustomizationItem[] };
+
 
 export class AgentCustomizationItemProvider extends Disposable implements ICustomizationItemProvider {
 	private readonly _onDidChange = this._register(new Emitter<void>());
@@ -68,6 +70,9 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 
 	/** Cache: pluginUri → last expansion (keyed by nonce and label so we re-fetch on content or display-name changes). */
 	private readonly _expansionCache = new ResourceMap<{ nonce: string | undefined; pluginLabel: string | undefined; children: readonly ICustomizationItem[] }>();
+	/** The child items of the plugins the host last reported as loaded, by session and item key, shown while the host reloads them. */
+	private readonly _lastLoadedPluginChildren = new ResourceMap<{ readonly request: number; readonly children: ReadonlyMap<string, LoadedPluginChildren> }>();
+	private _customizationRequests = 0;
 	private readonly _sourceFolderReadiness = new ResourceMap<{
 		readonly bounded: Promise<boolean | undefined>;
 		status: CustomizationSourceFolderReadiness;
@@ -476,12 +481,15 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 		const expandPromises: Promise<readonly ICustomizationItem[]>[] = [];
 
 		const snapshot = this._customAgentsService.getCustomizations(sessionResource);
+		const request = ++this._customizationRequests;
 		const draftPlugins = new Set(this.getDraftCustomizations(snapshot));
 		const customizations = await this._customAgentsService.resolveRuntimePluginEnablement?.(sessionResource, snapshot) ?? snapshot;
 		if (token.isCancellationRequested) {
 			return [];
 		}
 
+		const previouslyLoaded = this._lastLoadedPluginChildren.get(sessionResource);
+		const lastLoadedPluginChildren = new Map<string, LoadedPluginChildren>();
 		const directoryCustomizations = [];
 		for (const sessionCustomization of [...customizations, ...draftPlugins]) {
 			if (isDirectoryCustomization(sessionCustomization)) {
@@ -490,10 +498,17 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 				// Bare MCP server entries aren't shown as plugin items in this view.
 				continue;
 			} else {
+				const key = customizationItemKey(sessionCustomization, sessionCustomization.clientId);
 				const pluginUri = getAgentHostCustomizationUri(URI.parse(sessionCustomization.uri), this._connection, sessionCustomization);
 				const isBundleItem = isSyntheticBundle(sessionCustomization);
 				const isClientSynced = sessionCustomization.clientId !== undefined;
 				const delivery = isClientSynced ? SYNCED_FROM_CLIENT : undefined;
+				// A host reports a plugin it reloads, such as a client bundle synced again after a change, as loading
+				// without contents until it has parsed the new version. Show the contents it last loaded meanwhile, so
+				// they don't disappear and reappear.
+				const reloading = sessionCustomization.load?.kind === CustomizationLoadStatus.Loading && sessionCustomization.children === undefined
+					? previouslyLoaded?.children.get(key)
+					: undefined;
 
 				// Always show session customizations as distinct plugin entries.
 				// The synthetic bundle is an implementation detail and is not
@@ -502,7 +517,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 				let item: ICustomizationItem;
 				if (!isBundleItem) {
 					item = this.toItem(sessionResource, sessionCustomization, AICustomizationSources.plugin, pluginUri ?? URI.parse(sessionCustomization.uri));
-					items.set(customizationItemKey(sessionCustomization, sessionCustomization.clientId), item);
+					items.set(key, item);
 				} else {
 					// create a dummy parent item for the synthetic bundle, it does not go into the items map, just need it to expand.
 					item = { uri: pluginUri ?? URI.parse(sessionCustomization.uri), type: 'plugin', source: AICustomizationSources.plugin, name: '', delivery, extensionId: undefined, pluginUri: undefined } satisfies ICustomizationItem;
@@ -510,8 +525,8 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 				const pluginMeta = {
 					item,
 					nonce: (sessionCustomization as ClientPluginCustomization).nonce,
-					status: toStatusString(sessionCustomization.load),
-					statusMessage: toStatusMessage(sessionCustomization.load),
+					status: toStatusString(reloading?.load ?? sessionCustomization.load),
+					statusMessage: toStatusMessage(reloading?.load ?? sessionCustomization.load),
 					enabled: isCustomizationEnabled(sessionCustomization),
 					disabledReason: getCustomizationDisabledReason(sessionCustomization, isBundleItem ? undefined : sessionCustomization),
 					delivery,
@@ -520,9 +535,26 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 					pluginLabel: isBundleItem ? undefined : item.name,
 				} satisfies PluginMeta;
 				plugins.push(pluginMeta);
-				expandPromises.push(sessionCustomization.children !== undefined
-					? Promise.resolve(this.toPluginChildItems(pluginMeta, sessionCustomization))
-					: pluginUri && pluginMeta.isDraft ? this._expandPluginContents(pluginMeta, token) : Promise.resolve([]));
+				if (reloading) {
+					lastLoadedPluginChildren.set(key, reloading);
+					expandPromises.push(Promise.resolve(reloading.children));
+				} else if (sessionCustomization.children !== undefined) {
+					const children = this.toPluginChildItems(pluginMeta, sessionCustomization);
+					if (sessionCustomization.load?.kind === CustomizationLoadStatus.Loaded) {
+						lastLoadedPluginChildren.set(key, { load: sessionCustomization.load, children });
+					}
+					expandPromises.push(Promise.resolve(children));
+				} else {
+					expandPromises.push(pluginUri && pluginMeta.isDraft ? this._expandPluginContents(pluginMeta, token) : Promise.resolve([]));
+				}
+			}
+		}
+		// Overlapping requests can finish out of order; keep what the newest snapshot loaded.
+		if (!previouslyLoaded || previouslyLoaded.request < request) {
+			if (lastLoadedPluginChildren.size) {
+				this._lastLoadedPluginChildren.set(sessionResource, { request, children: lastLoadedPluginChildren });
+			} else {
+				this._lastLoadedPluginChildren.delete(sessionResource);
 			}
 		}
 

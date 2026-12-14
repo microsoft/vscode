@@ -1348,6 +1348,43 @@ suite('AgentCustomizationItemProvider', () => {
 		});
 	});
 
+	test('keeps showing the contents a plugin last loaded while the host reloads it', async () => {
+		const pluginUri = URI.file('/plugins/sample');
+		const skill = (name: string) => ({ type: CustomizationType.Skill, id: name, uri: URI.joinPath(pluginUri, 'skills', name, 'SKILL.md').toString(), name } as const);
+		const plugin: PluginCustomization = {
+			type: CustomizationType.Plugin, id: 'sample', uri: pluginUri.toString(), name: 'Sample Plugin', clientId: 'vscode',
+			load: { kind: CustomizationLoadStatus.Loaded }, children: [skill('commit'), skill('review')],
+		};
+		class TestCustomizationService extends NullAgentHostCustomizationService {
+			override getCustomizations(sessionResource: URI): readonly Customization[] {
+				return sessionResource.path === '/session' ? [plugin] : [];
+			}
+		}
+		const provider = disposables.add(new AgentCustomizationItemProvider(
+			{ clientId: 'vscode', resourceUris: agentHostConnectionKinds[0].resourceUris }, undefined, undefined, createInMemoryFileService(disposables, Schemas.file),
+			new NullLogService(), new TestCustomizationService(), ...makeSources(), labelService,
+		));
+		const session = URI.parse('agent-host-copilot:/session');
+		const provide = async () => (await provider.provideChatSessionCustomizations(session, CancellationToken.None)).map(({ name, status }) => `${name}: ${status}`);
+
+		const loaded = await provide();
+		// Other callers, such as slash command completions, ask for other sessions in between.
+		await provider.provideChatSessionCustomizations(URI.parse('agent-host-copilot:/other-session'), CancellationToken.None);
+		// The host publishes a reloaded plugin without its contents until it has parsed them.
+		plugin.load = { kind: CustomizationLoadStatus.Loading };
+		plugin.children = undefined;
+		const reloading = await provide();
+		plugin.load = { kind: CustomizationLoadStatus.Loaded };
+		plugin.children = [skill('review')];
+		const reloaded = await provide();
+
+		assert.deepStrictEqual({ loaded, reloading, reloaded }, {
+			loaded: ['Sample Plugin: loaded', 'commit: loaded', 'review: loaded'],
+			reloading: ['Sample Plugin: loading', 'commit: loaded', 'review: loaded'],
+			reloaded: ['Sample Plugin: loaded', 'review: loaded'],
+		});
+	});
+
 	test('keeps bundle source files when host-published children replace the draft', async () => {
 		const bundleUri = URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: '/bundle' });
 		const sessionBundleUri = bundleUri.with({ path: '/session-bundle' });
