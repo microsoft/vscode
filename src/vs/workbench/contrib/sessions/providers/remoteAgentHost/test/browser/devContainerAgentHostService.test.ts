@@ -1278,18 +1278,18 @@ suite('Dev Container Agent Host Service', () => {
 				idleStopped: true,
 				stoppedState: {
 					title: 'source [Dev Container] Stopped',
-					description: 'Stopped after 15 minutes of inactivity. Send a message to start it again.',
+					description: 'Stopped after 15 minutes of inactivity. Start it to continue.',
 					message: 'source [Dev Container] stopped after 15 minutes of inactivity. Send a message to start it again.',
 				},
 				lastStopReasons: ['idle'],
 			},
-			shortTimeoutDescription: 'Stopped after a period of inactivity. Send a message to start it again.',
+			shortTimeoutDescription: 'Stopped after a period of inactivity. Start it to continue.',
 			restored: {
 				status: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.HostNotRunning),
 				idleStopped: true,
 				stoppedState: {
 					title: 'source [Dev Container] Stopped',
-					description: 'Stopped after a period of inactivity. Send a message to start it again.',
+					description: 'Stopped after a period of inactivity. Start it to continue.',
 					message: 'source [Dev Container] stopped after a period of inactivity. Send a message to start it again.',
 				},
 				lastStopReasons: ['idle'],

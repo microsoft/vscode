@@ -4,8 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Limiter, raceCancellationError, raceTimeout, RunOnceScheduler, SequencerByKey } from '../../../../../../base/common/async.js';
-import { addDisposableListener, onDidRegisterWindow } from '../../../../../../base/browser/dom.js';
-import { mainWindow } from '../../../../../../base/browser/window.js';
+import { addDisposableListener, EventType, getWindows, onDidRegisterWindow, onDidUnregisterWindow } from '../../../../../../base/browser/dom.js';
+import { CodeWindow } from '../../../../../../base/browser/window.js';
 import { coalesce } from '../../../../../../base/common/arrays.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { isPassiveRelayConnection } from '../../../../../../platform/agentHost/common/meta/relayConnectionMeta.js';
@@ -673,15 +673,20 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			this._noteDevContainerActivity(this._newSessionComposerService.activeComposer.get()?.sessionResource?.get(), true)));
 		const chatInputListener = this._register(new MutableDisposable());
 		const watchChatInput = (widget: IChatWidget | undefined) => {
-			chatInputListener.value = widget?.inputEditor.onDidChangeModelContent(() => this._noteDevContainerActivity(widget.viewModel?.sessionResource, true));
+			chatInputListener.value = widget?.onDidChangeDraft(() => this._noteDevContainerActivity(widget.viewModel?.sessionResource, true));
 		};
 		watchChatInput(this._chatWidgetService.lastFocusedWidget);
 		this._register(this._chatWidgetService.onDidChangeFocusedWidget(watchChatInput));
 		const focusedSession = derived(this, reader => this._focusedSessionHostService.focusedHost.read(reader).session.read(reader)?.resource);
 		this._register(runOnChange(focusedSession, resource => this._noteDevContainerActivity(resource, false)));
-		this._register(Event.runAndSubscribe(onDidRegisterWindow, ({ window, disposables }) => {
-			disposables.add(addDisposableListener(window, 'focus', () => this._noteDevContainerActivity(focusedSession.get(), false)));
-		}, { window: mainWindow, disposables: this._store }));
+		const windowFocusListeners = this._register(new DisposableMap<number>());
+		const watchWindowFocus = (window: CodeWindow) => windowFocusListeners.set(window.vscodeWindowId,
+			addDisposableListener(window, EventType.FOCUS, () => this._noteDevContainerActivity(focusedSession.get(), false)));
+		for (const { window } of getWindows()) {
+			watchWindowFocus(window);
+		}
+		this._register(onDidRegisterWindow(({ window }) => watchWindowFocus(window)));
+		this._register(onDidUnregisterWindow(window => windowFocusListeners.deleteAndDispose(window.vscodeWindowId)));
 	}
 
 	private _noteDevContainerActivity(resource: URI | undefined, startIfIdleStopped: boolean): void {

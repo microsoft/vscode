@@ -745,8 +745,8 @@ export class DevContainerAgentHostService extends Disposable implements IDevCont
 			return {
 				title: localize('devContainerAgentHost.stoppedTitle', "{0} Stopped", label),
 				description: minutes === undefined
-					? localize('devContainerAgentHost.stoppedDescriptionInactive', "Stopped after a period of inactivity. Send a message to start it again.")
-					: localize('devContainerAgentHost.stoppedDescription', "Stopped after {0} minutes of inactivity. Send a message to start it again.", minutes),
+					? localize('devContainerAgentHost.stoppedDescriptionInactive', "Stopped after a period of inactivity. Start it to continue.")
+					: localize('devContainerAgentHost.stoppedDescription', "Stopped after {0} minutes of inactivity. Start it to continue.", minutes),
 				message: minutes === undefined
 					? localize('devContainerAgentHost.stoppedInactive', "{0} stopped after a period of inactivity. Send a message to start it again.", label)
 					: localize('devContainerAgentHost.stopped', "{0} stopped after {1} minutes of inactivity. Send a message to start it again.", label, minutes),

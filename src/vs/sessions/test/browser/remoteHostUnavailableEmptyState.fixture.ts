@@ -35,7 +35,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/remoteHostUnavailable/
 		render: context => renderUnavailableState(context, {
 			icon: Codicon.debugPause,
 			title: 'vscode-remote-try-node [Dev Container] Stopped',
-			description: 'Stopped after 15 minutes of inactivity. Send a message to start it again.',
+			description: 'Stopped after 15 minutes of inactivity. Start it to continue.',
 			action: { label: 'Start vscode-remote-try-node [Dev Container]', run: () => { } },
 		}),
 	}),

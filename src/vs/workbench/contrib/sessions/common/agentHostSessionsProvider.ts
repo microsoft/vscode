@@ -77,9 +77,11 @@ export interface IAgentHostConnectionLabels {
  * Replaces the generic not-running copy on connection banners and recovery screens.
  */
 export interface IAgentHostStoppedState {
+	/** Title of the empty state shown in place of a session that has no transcript. */
 	readonly title: string;
+	/** Empty-state description. The chat input is hidden there, so this points at the empty state's Start action. */
 	readonly description: string;
-	/** Banner message. */
+	/** Banner shown above a visible transcript, where the chat input stays usable. */
 	readonly message: string;
 	readonly icon: ThemeIcon;
 }

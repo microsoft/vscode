@@ -506,9 +506,10 @@ function createProvider(disposables: DisposableStore, connection: MockAgentConne
 	return provider;
 }
 
-/** A chat widget whose input reports typing through `onDidChangeModelContent`. */
-function createTypingChatWidget(onDidChangeModelContent: Event<IModelContentChangedEvent>, sessionResource: URI): IChatWidget {
+/** A chat widget whose input reports user edits through `onDidChangeDraft` and every edit through `onDidChangeModelContent`. */
+function createTypingChatWidget(onDidChangeDraft: Event<void>, sessionResource: URI, onDidChangeModelContent: Event<IModelContentChangedEvent> = Event.None): IChatWidget {
 	return upcastPartial<IChatWidget>({
+		onDidChangeDraft,
 		inputEditor: upcastPartial<ICodeEditor>({ onDidChangeModelContent }),
 		viewModel: upcastPartial<IChatViewModel>({ sessionResource }),
 	});
@@ -2737,8 +2738,9 @@ suite('RemoteAgentHostSessionsProvider', () => {
 
 	test('starts a Dev Container stopped after inactivity once per stop when input is typed in one of its sessions', async () => {
 		const idleStopped = observableValue('idleStopped', true);
-		const typedElsewhere = disposables.add(new Emitter<IModelContentChangedEvent>());
-		const typedInSession = disposables.add(new Emitter<IModelContentChangedEvent>());
+		const typedElsewhere = disposables.add(new Emitter<void>());
+		const typedInSession = disposables.add(new Emitter<void>());
+		const inputChangedInSession = disposables.add(new Emitter<IModelContentChangedEvent>());
 		const focusedWidget = disposables.add(new Emitter<IChatWidget | undefined>());
 		let connectCalls = 0;
 		const provider = createProvider(disposables, connection, {
@@ -2756,23 +2758,27 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			},
 		});
 		provider.seedSessions([createSession('cached-session')]);
-		const typed = upcastPartial<IModelContentChangedEvent>({});
 
-		typedElsewhere.fire(typed);
+		typedElsewhere.fire();
 		await timeout(0);
 		const afterTypingElsewhere = connectCalls;
-		focusedWidget.fire(createTypingChatWidget(typedInSession.event, provider.getSessions()[0].mainChat.get().resource));
-		typedInSession.fire(typed);
-		typedInSession.fire(typed);
+		focusedWidget.fire(createTypingChatWidget(typedInSession.event, provider.getSessions()[0].mainChat.get().resource, inputChangedInSession.event));
+		// Restoring the draft changes the input without the user typing.
+		inputChangedInSession.fire(upcastPartial<IModelContentChangedEvent>({}));
+		await timeout(0);
+		const afterRestoringInput = connectCalls;
+		typedInSession.fire();
+		typedInSession.fire();
 		await timeout(0);
 		const afterTypingInSession = connectCalls;
 		idleStopped.set(false, undefined);
 		idleStopped.set(true, undefined);
-		typedInSession.fire(typed);
+		typedInSession.fire();
 		await timeout(0);
 
-		assert.deepStrictEqual({ afterTypingElsewhere, afterTypingInSession, afterNextStop: connectCalls }, {
+		assert.deepStrictEqual({ afterTypingElsewhere, afterRestoringInput, afterTypingInSession, afterNextStop: connectCalls }, {
 			afterTypingElsewhere: 0,
+			afterRestoringInput: 0,
 			afterTypingInSession: 1,
 			afterNextStop: 2,
 		});
@@ -4685,7 +4691,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 
 	test('postpones the Dev Container idle stop while input is typed in one of its sessions', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		connection.addSession(createSession('typed-container', { status: ProtocolSessionStatus.Idle }));
-		const typedInSession = disposables.add(new Emitter<IModelContentChangedEvent>());
+		const typedInSession = disposables.add(new Emitter<void>());
 		const focusedWidget = disposables.add(new Emitter<IChatWidget | undefined>());
 		const start = Date.now();
 		const stopSeconds: number[] = [];
@@ -4700,7 +4706,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		await timeout(0);
 		focusedWidget.fire(createTypingChatWidget(typedInSession.event, provider.getSessions()[0].mainChat.get().resource));
 		await timeout(270 * 1000);
-		typedInSession.fire(upcastPartial<IModelContentChangedEvent>({}));
+		typedInSession.fire();
 		await timeout(300 * 1000 - 1);
 		const stopsBeforeDeadline = [...stopSeconds];
 		await timeout(1);
