@@ -14,15 +14,14 @@ export class WindowAttention {
 		// Another window may have handled this event while the sender was waiting to notify.
 		if (options?.mode === FocusMode.Notify && options.notifyKey && options.notifyTimestamp !== undefined) {
 			const acknowledged = this.acknowledged.get(options.notifyKey);
-			if (acknowledged !== undefined && options.notifyTimestamp < acknowledged) {
+			if (acknowledged !== undefined && options.notifyTimestamp <= acknowledged) {
 				return;
 			}
 		}
 		window.focus(options);
 	}
 
-	clear(windows: readonly IBaseWindow[], keys: readonly string[]): void {
-		const now = Date.now();
+	clear(windows: readonly IBaseWindow[], keys: readonly string[], now = Date.now()): void {
 		for (const key of keys) {
 			this.acknowledged.set(key, now);
 		}

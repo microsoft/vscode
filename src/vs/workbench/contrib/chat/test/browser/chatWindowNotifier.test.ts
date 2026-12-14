@@ -65,6 +65,7 @@ class TestChatService extends mock<IChatService>() {
 }
 
 class TestChatWidgetService extends mock<IChatWidgetService>() {
+	override readonly onDidChangeFocusedWidget = Event.None;
 	override readonly onDidChangeFocusedSession = Event.None;
 	override readonly onDidChangeWidgetVisibility = Event.None;
 	readonly widget = new class extends mock<IChatWidget>() {
@@ -173,11 +174,13 @@ suite('ChatWindowNotifier', () => {
 		setChatNotificationResource(model, URI.parse('test:/parent#moved'));
 		const changed = store.add(new Emitter<void>());
 		const focus = store.add(new Emitter<boolean>());
+		const refocus = store.add(new Emitter<void>());
 		let focused = false;
 		const widgets = new class extends TestChatWidgetService {
 			override readonly onDidChangeFocusedSession = changed.event;
 			override readonly lastFocusedWidget = upcastPartial<IChatWidget>({
 				visible: true,
+				onDidFocus: refocus.event,
 				domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ hasFocus: () => focused }) }),
 				viewModel: upcastPartial<IChatViewModel>({ model }),
 			});
@@ -189,9 +192,13 @@ suite('ChatWindowNotifier', () => {
 		const onFocus = host.acknowledged.splice(0);
 		setChatNotificationResource(model, URI.parse('test:/other'));
 		changed.fire();
-		assert.deepStrictEqual({ onFocus, onChange: host.acknowledged }, {
+		const onChange = host.acknowledged.splice(0);
+		refocus.fire();
+		const other = ['chat-session:test:/other:needsInput', 'chat-session:test:/other:idle', 'chat-session:test:/other:attention'];
+		assert.deepStrictEqual({ onFocus, onChange, onRefocus: host.acknowledged }, {
 			onFocus: ['chat-session:test:/parent#moved:needsInput', 'chat-session:test:/parent#moved:idle', 'chat-session:test:/parent#moved:attention'],
-			onChange: ['chat-session:test:/other:needsInput', 'chat-session:test:/other:idle', 'chat-session:test:/other:attention'],
+			onChange: other,
+			onRefocus: other,
 		});
 	});
 
@@ -207,7 +214,7 @@ suite('ChatWindowNotifier', () => {
 		const visibleWidgets = [widget];
 		const widgets = new class extends TestChatWidgetService {
 			override readonly onDidChangeWidgetVisibility = visibility.event;
-			override readonly lastFocusedWidget = upcastPartial<IChatWidget>({ visible: false });
+			override readonly lastFocusedWidget = upcastPartial<IChatWidget>({ visible: false, onDidFocus: Event.None });
 			override getAllWidgets() { return visibleWidgets; }
 		}();
 		const host = createNotifier(model, widgets, new TestHostService(Event.None, activeWindow.event));

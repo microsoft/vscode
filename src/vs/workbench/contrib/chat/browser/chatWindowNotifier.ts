@@ -7,7 +7,8 @@ import * as dom from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { RunOnceScheduler, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { Disposable, DisposableResourceMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Event } from '../../../../base/common/event.js';
+import { Disposable, DisposableResourceMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorunDelta, autorunIterableDelta, IObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
@@ -82,6 +83,12 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
+
+		// Refocusing the same widget does not change the focused session.
+		const widgetFocus = this._register(new MutableDisposable());
+		this._register(Event.runAndSubscribe(this._chatWidgetService.onDidChangeFocusedWidget, widget => {
+			widgetFocus.value = widget?.onDidFocus(() => this._acknowledgeFocusedSession(widget));
+		}, this._chatWidgetService.lastFocusedWidget));
 
 		// In the Agents Window the focused session host owns selection, even when focus stays in the sessions list.
 		if (!environmentService.isSessionsWindow) {

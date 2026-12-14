@@ -358,15 +358,16 @@ suite('BaseWindow - window visibility and focus', () => {
 	test('ignores delayed attention only for the acknowledged event', () => {
 		const attention = new WindowAttention();
 		const { window } = createWindow(false);
-		const before = Date.now() - 1000;
-		attention.clear([window], ['shared']);
-		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyTimestamp: before });
+		attention.clear([window], ['shared'], 100);
+		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyTimestamp: 99 });
 		const delayed = window.notifying;
-		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'other', notifyTimestamp: before });
+		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyTimestamp: 100 });
+		const simultaneous = window.notifying;
+		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'other', notifyTimestamp: 99 });
 		const unrelated = window.notifying;
-		attention.clear([window], ['other']);
-		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyTimestamp: Date.now() });
-		assert.deepStrictEqual({ delayed, unrelated, repeated: window.notifying }, { delayed: false, unrelated: true, repeated: true });
+		attention.clear([window], ['other'], 100);
+		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyTimestamp: 101 });
+		assert.deepStrictEqual({ delayed, simultaneous, unrelated, repeated: window.notifying }, { delayed: false, simultaneous: false, unrelated: true, repeated: true });
 	});
 
 	test('an unkeyed attention request survives a chat acknowledgment', () => {

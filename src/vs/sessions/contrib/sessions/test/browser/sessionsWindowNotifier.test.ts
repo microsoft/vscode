@@ -22,6 +22,7 @@ import { setChatNotificationResource } from '../../../../../workbench/contrib/ch
 import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
 import { IHostService, IToastOptions, IToastResult } from '../../../../../workbench/services/host/browser/host.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { IFocusedSessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparison, ISessionComparisonParticipant, ISessionComparisonService } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -113,6 +114,8 @@ class TestChatService extends mock<IChatService>() {
 }
 
 class TestChatWidgetService extends mock<IChatWidgetService>() {
+	override readonly onDidChangeFocusedWidget = Event.None;
+
 	override getWidgetBySessionResource(_resource: URI) {
 		return undefined;
 	}
@@ -161,6 +164,7 @@ suite('SessionsWindowNotifier', () => {
 		session: ISession,
 		configuration: Record<string, ChatNotificationMode>,
 		comparisons = comparisonService(),
+		focusedHost?: IFocusedSessionHostService,
 	): { notifier: SessionsWindowNotifier; sessions: TestSessionsService; host: TestHostService; focus: Emitter<boolean> } {
 		const management = new TestSessionsManagementService([session]);
 		const sessions = new TestSessionsService();
@@ -171,7 +175,7 @@ suite('SessionsWindowNotifier', () => {
 		const notifier = store.add(new TestSessionsWindowNotifier(
 			management,
 			sessions,
-			focusedSessionHostServiceOf(sessions.activeSession),
+			focusedHost ?? focusedSessionHostServiceOf(sessions.activeSession),
 			host,
 			new TestConfigurationService(configuration),
 			chat,
@@ -211,6 +215,49 @@ suite('SessionsWindowNotifier', () => {
 			background: ['chat-session:test:/parent#first:idle', 'chat-session:test:/parent#second:idle', 'chat-session:test:/parent#inactive:idle'],
 			focused: ['chat-session:test:/parent#second:idle', 'chat-session:test:/parent#inactive:idle'],
 			selected: ['chat-session:test:/parent#inactive:idle'],
+		});
+	});
+
+	test('does not acknowledge the previous window when focus arrives before the host changes', () => {
+		const { session } = createSession('parent', SessionStatus.InProgress);
+		const windowHost = (fragment: string) => focusedSessionHostServiceOf(constObservable({
+			session, chat: upcastPartial<IChat>({ resource: session.resource.with({ fragment }) }),
+		})).getFocusedHost();
+		const previous = windowHost('previous');
+		const current = windowHost('current');
+		const focusedHost = observableValue('focusedHost', previous);
+		const { host, focus } = createNotifier(session, {}, comparisonService(), upcastPartial<IFocusedSessionHostService>({
+			focusedHost, getFocusedHost: () => current,
+		}));
+		host.attention.add('chat-session:test:/parent#previous:idle');
+		host.attention.add('chat-session:test:/parent#current:idle');
+		host.hasFocus = true;
+		focus.fire(true);
+		focusedHost.set(current, undefined);
+		assert.deepStrictEqual([...host.attention], ['chat-session:test:/parent#previous:idle']);
+	});
+
+	test('a peer outside a comparison keeps its own attention until that peer is viewed', async () => {
+		const { session, status } = createSession('parent', SessionStatus.InProgress);
+		const main = upcastPartial<IChat>({ resource: session.resource, status: constObservable(SessionStatus.InProgress) });
+		const peerStatus = observableValue('peerStatus', SessionStatus.InProgress);
+		const peer = upcastPartial<IChat>({ resource: session.resource.with({ fragment: 'peer' }), status: peerStatus, title: session.title, workspace: session.workspace });
+		const { host, sessions, focus } = createNotifier(upcastPartial<ISession>({ ...session, chats: constObservable([main, peer]) }), {
+			[ChatConfiguration.NotifyWindowOnConfirmation]: ChatNotificationMode.WindowNotFocused,
+		});
+		transaction(tx => {
+			peerStatus.set(SessionStatus.NeedsInput, tx);
+			status.set(SessionStatus.NeedsInput, tx);
+		});
+		await flushNotifications();
+		const activeChat = observableValue('activeChat', main);
+		sessions.activeSession.set(upcastPartial<ITestSessionWithChat>({ activeChat }), undefined);
+		host.hasFocus = true;
+		focus.fire(true);
+		const viewingMain = [...host.attention];
+		activeChat.set(peer, undefined);
+		assert.deepStrictEqual({ viewingMain, viewingPeer: [...host.attention] }, {
+			viewingMain: ['chat-session:test:/parent#peer:needsInput'], viewingPeer: [],
 		});
 	});
 

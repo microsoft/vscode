@@ -7,7 +7,8 @@ import { RunOnceScheduler, timeout } from '../../../../base/common/async.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableMap, DisposableResourceMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, autorunDelta, observableFromEvent, observableSignalFromEvent } from '../../../../base/common/observable.js';
+import { ResourceSet } from '../../../../base/common/map.js';
+import { autorun, autorunDelta, autorunPerKeyedItem, derived, observableFromEvent } from '../../../../base/common/observable.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
@@ -30,8 +31,20 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 	static readonly ID = 'workbench.contrib.sessionsWindowNotifier';
 
 	private readonly _statusListeners = this._register(new DisposableMap<string>());
-	private readonly _chatStatusListeners = this._register(new DisposableMap<ISession, DisposableMap<IChat>>());
 	private readonly _activeNotifications = this._register(new DisposableResourceMap());
+	private readonly _comparisonSessions = derived(this, reader => {
+		const resources = new ResourceSet();
+		for (const comparison of this._sessionComparisonService.comparisons.read(reader)) {
+			if (comparison.archivedAt === undefined) {
+				for (const participant of comparison.participants) {
+					if (participant.sessionResource && participant.chatResource) {
+						resources.add(participant.sessionResource);
+					}
+				}
+			}
+		}
+		return resources;
+	});
 
 	constructor(
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
@@ -47,11 +60,17 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 
 		const hasFocus = observableFromEvent(this, this._hostService.onDidChangeFocus, () => this._hostService.hasFocus);
 		this._register(autorun(reader => {
-			if (hasFocus.read(reader)) {
-				const chat = this._focusedSessionHostService.focusedHost.read(reader).chat.read(reader);
-				if (chat) {
-					void this._hostService.clearWindowAttention(getChatNotificationKeys(chat.resource));
-				}
+			if (!hasFocus.read(reader)) {
+				return;
+			}
+			const host = this._focusedSessionHostService.focusedHost.read(reader);
+			// Window focus can arrive before the focused host switches to the new window.
+			if (host !== this._focusedSessionHostService.getFocusedHost()) {
+				return;
+			}
+			const chat = host.chat.read(reader);
+			if (chat) {
+				void this._hostService.clearWindowAttention(getChatNotificationKeys(chat.resource));
 			}
 		}));
 
@@ -66,47 +85,6 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 			}
 			for (const session of event.added) {
 				this._trackSession(session);
-			}
-		}));
-		const sessionsChanged = observableSignalFromEvent(this, this._sessionsManagementService.onDidChangeSessions);
-		this._register(autorun(reader => {
-			sessionsChanged.read(reader);
-			const tracked = new Set<ISession>();
-			for (const comparison of this._sessionComparisonService.comparisons.read(reader)) {
-				if (comparison.archivedAt !== undefined) {
-					continue;
-				}
-				for (const participant of comparison.participants) {
-					if (!participant.sessionResource || !participant.chatResource) {
-						continue;
-					}
-					const session = this._sessionsManagementService.getSession(participant.sessionResource);
-					if (!session || tracked.has(session)) {
-						continue;
-					}
-					tracked.add(session);
-					let listeners = this._chatStatusListeners.get(session);
-					if (!listeners) {
-						this._chatStatusListeners.set(session, listeners = new DisposableMap<IChat>());
-					}
-					// Replacing aggregate notifications must cover ordinary peers as well as comparison participants.
-					const chats = new Set(session.chats.read(reader));
-					for (const chat of chats) {
-						if (!listeners.has(chat)) {
-							listeners.set(chat, this._createStatusListener(session, chat));
-						}
-					}
-					for (const chat of listeners.keys()) {
-						if (!chats.has(chat)) {
-							listeners.deleteAndDispose(chat);
-						}
-					}
-				}
-			}
-			for (const session of this._chatStatusListeners.keys()) {
-				if (!tracked.has(session)) {
-					this._chatStatusListeners.deleteAndDispose(session);
-				}
 			}
 		}));
 	}
@@ -130,7 +108,15 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 	}
 
 	private _trackSession(session: ISession): void {
-		this._statusListeners.set(session.sessionId, this._createStatusListener(session));
+		const targets = derived<readonly (IChat | undefined)[]>(reader => {
+			const chats = session.chats.read(reader);
+			// Use the aggregate until individual chats cover the main chat and its peers, or a comparison supplies the targets.
+			const hasPeers = chats.length > 1 && chats.some(chat => isEqual(chat.resource, session.resource));
+			return hasPeers || (chats.length && this._comparisonSessions.read(reader).has(session.resource)) ? chats : [undefined];
+		});
+		this._statusListeners.set(session.sessionId, autorunPerKeyedItem(targets, chat => chat, (chat, _value, store) => {
+			store.add(this._createStatusListener(session, chat));
+		}));
 	}
 
 	private _createStatusListener(session: ISession, chat?: IChat): DisposableStore {
@@ -140,8 +126,7 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 		let completedAt: number;
 		const completedNotificationScheduler = store.add(new RunOnceScheduler(() => void this._notify(session, SessionStatus.Completed, chat, completedAt), this._getCompletedNotificationDelay()));
 		store.add(autorunDelta((chat ?? session).status, ({ lastValue, newValue }) => {
-			if (lastValue === undefined || lastValue === newValue
-				|| (!chat && this._hasChatStatusListeners(session))) {
+			if (lastValue === undefined || lastValue === newValue) {
 				return;
 			}
 
@@ -163,7 +148,7 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 	}
 
 	private async _notify(session: ISession, status: SessionStatus, chat?: IChat, notifyTimestamp = Date.now()): Promise<void> {
-		if ((chat ?? session).status.get() !== status || (!chat && this._hasChatStatusListeners(session))) {
+		if ((chat ?? session).status.get() !== status) {
 			return;
 		}
 		const resource = chat?.resource ?? session.resource;
@@ -189,7 +174,6 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 			await timeout(this._getBackgroundNotificationDelay());
 			const notifyForInactivePane = this._shouldNotifyForInactivePane(session, status, mode, chat);
 			if (cts.token.isCancellationRequested || (chat ?? session).status.get() !== status
-				|| !chat && this._hasChatStatusListeners(session)
 				|| this._isCoveredByChatNotifier(resource, status) && !notifyForInactivePane
 				|| mode !== ChatNotificationMode.Always && this._hostService.hasFocus && !notifyForInactivePane) {
 				return;
@@ -222,15 +206,6 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 				this._clearNotification(resource);
 			}
 		}
-	}
-
-	private _hasChatStatusListeners(session: ISession): boolean {
-		const listeners = this._chatStatusListeners.get(session);
-		if (!listeners) {
-			return false;
-		}
-		const chats = session.chats.get();
-		return chats.length > 0 && chats.every(chat => listeners.has(chat));
 	}
 
 	private _isCoveredByChatNotifier(resource: URI, status: SessionStatus): boolean {
