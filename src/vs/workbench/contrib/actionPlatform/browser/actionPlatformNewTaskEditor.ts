@@ -38,6 +38,8 @@ import { groupAppsByProject, selectionState } from '../common/actionPlatformTask
 import { IActionPlatformAgentDetection } from './actionPlatformQuickSetup.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { ActionPlatformTaskCommands, INewTaskOptions } from './actionPlatformTasksEditor.js';
+import { issueTaskDescription } from '../common/actionPlatformAppIssues.js';
+import { IActionPlatformAppIssues } from './actionPlatformAppIssues.js';
 import { IActionPlatformTasksService } from './actionPlatformTasksService.js';
 import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorkspaces.js';
 
@@ -106,6 +108,9 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 
 	private root: HTMLElement | undefined;
 	private appsHost: HTMLElement | undefined;
+	private issueHost: HTMLElement | undefined;
+	private issueRequest = 0;
+	private readonly issueStore = this._register(new MutableDisposable<DisposableStore>());
 	private countLabel: HTMLElement | undefined;
 	private errorLine: HTMLElement | undefined;
 	private description: HTMLTextAreaElement | undefined;
@@ -122,6 +127,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		@IStorageService storage: IStorageService,
 		@IActionPlatformTasksService private readonly tasksService: IActionPlatformTasksService,
 		@IActionPlatformWorkspaces private readonly workspaces: IActionPlatformWorkspaces,
+		@IActionPlatformAppIssues private readonly appIssues: IActionPlatformAppIssues,
 		@IActionPlatformService private readonly platform: IActionPlatformService,
 		@IActionPlatformAgentDetection private readonly detection: IActionPlatformAgentDetection,
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
@@ -157,6 +163,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 	override clearInput(): void {
 		this.renderStore.clear();
 		this.appsStore.clear();
+		this.issueStore.clear();
 		super.clearInput();
 	}
 
@@ -328,6 +335,9 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		title.value = form.title;
 		store.add(addDisposableListener(title, EventType.INPUT, () => form.title = title.value));
 
+		this.issueHost = append(content, $('.ap-nt-field'));
+		this.renderIssuePicker();
+
 		if (form.issue) {
 			const chip = append(content, $('.ap-nt-field.ap-nt-issue'));
 			const text = append(chip, $('span.ap-nt-hint'));
@@ -425,6 +435,69 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		}
 	}
 
+	private renderIssuePicker(): void {
+		const host = this.issueHost;
+		const form = this.form;
+
+		this.issueStore.clear();
+		this.issueRequest++;
+
+		if (!host || !form) {
+			return;
+		}
+
+		clearNode(host);
+		host.hidden = true;
+
+		const app = !form.issue && form.apps.size === 1 ? this.clonedApps().find(candidate => candidate.key === [...form.apps][0]) : undefined;
+
+		if (!app) {
+			return;
+		}
+
+		const store = new DisposableStore();
+		const request = this.issueRequest;
+		const label = append(host, $('label.ap-nt-label'));
+		const select = append(host, $('select.ap-nt-input')) as HTMLSelectElement;
+
+		this.issueStore.value = store;
+		host.hidden = false;
+		label.textContent = localize('actionPlatform.newTask.pickIssue', "Existing issue (optional)");
+		select.id = 'ap-nt-issue';
+		label.setAttribute('for', select.id);
+		select.disabled = true;
+		select.add(new Option(localize('actionPlatform.newTask.issuesLoading', "Loading issues..."), ''));
+
+		this.appIssues.list(app, CancellationToken.None).then(result => {
+			if (request !== this.issueRequest) {
+				return;
+			}
+
+			select.length = 0;
+			select.add(new Option(result.error
+				? localize('actionPlatform.newTask.issuesError', "Could not list issues: {0}", result.error)
+				: result.issues.length ? localize('actionPlatform.newTask.issuesNone', "None, create a new issue as configured") : localize('actionPlatform.newTask.issuesEmpty', "No open issues in this app"), ''));
+
+			for (const issue of result.issues) {
+				select.add(new Option(`#${issue.number} ${issue.title}`, String(issue.number)));
+			}
+
+			select.disabled = !result.issues.length;
+			store.add(addDisposableListener(select, EventType.CHANGE, () => {
+				const picked = result.issues.find(issue => String(issue.number) === select.value);
+
+				if (!picked) {
+					return;
+				}
+
+				form.issue = { number: picked.number, url: picked.url, title: picked.title, appKey: app.key };
+				form.title = form.title || picked.title;
+				form.description = form.description || issueTaskDescription(picked);
+				this.render();
+			}));
+		});
+	}
+
 	private renderApps(): void {
 		const host = this.appsHost;
 		const form = this.form;
@@ -503,6 +576,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 				}
 
 				this.renderApps();
+				this.renderIssuePicker();
 			}));
 
 			if (collapsed) {
@@ -531,6 +605,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 					}
 
 					sync();
+					this.renderIssuePicker();
 				}));
 			}
 		}
