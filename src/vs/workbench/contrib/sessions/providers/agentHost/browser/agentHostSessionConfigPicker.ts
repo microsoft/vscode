@@ -1838,10 +1838,10 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				});
 			},
 			onFilter: schema.enumDynamic
-				? async query => {
+				? query => {
 					findMorePullRequests(query);
-					const { actionItems } = await (isBranchPicker ? buildActionItems(query) : this._filterDelayer.trigger(() => buildActionItems(query)));
-					return actionItems;
+					const getActionItems = async () => (await buildActionItems(query)).actionItems;
+					return isBranchPicker ? getActionItems() : this._filterDelayer.trigger(getActionItems);
 				}
 				: undefined,
 			onHide: () => {
