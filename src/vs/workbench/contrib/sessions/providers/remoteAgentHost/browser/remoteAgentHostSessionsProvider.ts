@@ -102,6 +102,12 @@ export interface IRemoteAgentHostSessionsProviderConfig {
 	readonly preferenceKey?: string;
 	/** Optional hook to establish a connection on demand (e.g. tunnel relay). */
 	readonly connectOnDemand?: () => Promise<void>;
+	/**
+	 * Whether the user explicitly disconnected this host. Restoring the
+	 * previous active session then leaves the host disconnected; opening a
+	 * session still connects it.
+	 */
+	readonly isUserDisconnected?: () => boolean;
 	/** Optional hook to tear down the active connection on demand (e.g. tunnel relay). */
 	readonly disconnectOnDemand?: () => Promise<void>;
 	/** Optional hook to permanently remove the host from its provider inventory. */
@@ -296,6 +302,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	private readonly _mapSessionResource: IRemoteAgentHostSessionsProviderConfig['mapSessionResource'];
 	private readonly _sessionResourceAliases = this._register(new DisposableMap<string>());
 	private readonly _connectOnDemand: (() => Promise<void>) | undefined;
+	private readonly _isUserDisconnected: (() => boolean) | undefined;
 	private readonly _disconnectOnDemand: (() => Promise<void>) | undefined;
 	private readonly _removeOnDemand: (() => Promise<void>) | undefined;
 	private readonly _retainSessionsOnDisconnect: boolean;
@@ -383,6 +390,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		this._register(this.onDidChangeSessionTypes(registerResolvers));
 		registerResolvers();
 		this._connectOnDemand = config.connectOnDemand;
+		this._isUserDisconnected = config.isUserDisconnected;
 		this._disconnectOnDemand = config.disconnectOnDemand;
 		this._removeOnDemand = config.removeOnDemand;
 		this.setDisplayName = config.setDisplayName;
@@ -984,7 +992,11 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		return ownsResource ? resource : undefined;
 	}
 
-	async prepareSessionForOpen(_session: ISession, _reason: SessionResourceResolveReason): Promise<void> {
+	async prepareSessionForOpen(_session: ISession, reason: SessionResourceResolveReason): Promise<void> {
+		// Connecting on demand is a user connect that clears the disconnected mark, so restoring must not override the user's disconnect.
+		if (reason === 'restore' && this._isUserDisconnected?.()) {
+			return;
+		}
 		if (!this._connection && this._connectOnDemand) {
 			await this._connectOnDemand();
 		}

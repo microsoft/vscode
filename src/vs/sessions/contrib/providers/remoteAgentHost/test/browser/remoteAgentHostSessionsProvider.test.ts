@@ -2658,6 +2658,35 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('restoring does not connect a host the user disconnected, while opening does', async () => {
+		let connectCalls = 0;
+		let userDisconnected = true;
+		const provider = createProvider(disposables, connection, {
+			noConnection: true,
+			connectOnDemand: async () => { connectCalls++; },
+		}, { isUserDisconnected: () => userDisconnected });
+		provider.seedSessions([createSession('cached-session')]);
+		const session = provider.getSessions()[0];
+
+		const steps: string[] = [];
+		for (const { reason, disconnected } of [
+			{ reason: 'restore', disconnected: true },
+			{ reason: 'open', disconnected: true },
+			{ reason: 'restore', disconnected: false },
+		] as const) {
+			userDisconnected = disconnected;
+			const before = connectCalls;
+			await provider.prepareSessionForOpen(session, reason);
+			steps.push(`${reason}${disconnected ? ' after disconnect' : ''}: ${connectCalls > before ? 'connects' : 'stays disconnected'}`);
+		}
+
+		assert.deepStrictEqual(steps, [
+			'restore after disconnect: stays disconnected',
+			'open after disconnect: connects',
+			'restore: connects',
+		]);
+	});
+
 	test('declines to adopt a session until its cache is listed over the current connection, and then prompts the retry', async () => {
 		connection.addSession(createSession('handed-off'));
 		const provider = createProvider(disposables, connection, { noConnection: true });
