@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $, addDisposableListener, append, EventType } from '../../browser/dom.js';
+import { $, addDisposableListener, append, EventType, isAncestorUsingFlowTo } from '../../browser/dom.js';
 import { hideOverlaysIn, IOverlayAnchorHost, OverlayLayoutElement, registerOverlayAnchor } from '../../browser/overlayLayoutElement.js';
 import { mainWindow } from '../../browser/window.js';
 import { DisposableStore, toDisposable } from '../../common/lifecycle.js';
@@ -100,6 +100,20 @@ suite('Overlay anchors', () => {
 
 		assert.doesNotThrow(() => overlay.setAnchorElement(dialogAnchor));
 		assert.strictEqual(overlay.root.parentElement, container);
+	});
+
+	test('what is in an overlay counts as inside its anchor, also an anchor without an ID, so that the focus in it counts as in the anchor', () => {
+		const { anchors: [first, second] } = createAnchors(2);
+		const overlay = store.add(new OverlayLayoutElement());
+		append(mainWindow.document.body, overlay.root);
+		store.add(toDisposable(() => overlay.root.remove()));
+		const inside = append(overlay.content, $('div'));
+
+		overlay.setAnchorElement(first);
+		const inFirst = isAncestorUsingFlowTo(inside, first);
+		overlay.setAnchorElement(second);
+
+		assert.deepStrictEqual({ inFirst, inSecond: isAncestorUsingFlowTo(inside, second), stillInFirst: isAncestorUsingFlowTo(inside, first) }, { inFirst: true, inSecond: true, stillInFirst: false });
 	});
 
 	test('retained iframe keeps its viewport and scroll while its tab anchor is hidden', async () => {
