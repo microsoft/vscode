@@ -2133,14 +2133,19 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				renderSearchHint(template.titleSearchHint, searchHint, reader.store);
 			}
 
-			// Labels follow the title, also in a row with a details row.
-			const titleLabels = this.rowConfig.getLabels?.(element, reader) ?? [];
-			template.titleLabels.classList.toggle('visible', titleLabels.length > 0);
-			if (titleLabels.length > 0) {
+			// Labels go at the end of the details row, so the details before them keep their places; a row without a details
+			// row shows them right after its title.
+			const labels = this.rowConfig.getLabels?.(element, reader) ?? [];
+			const renderLabels = (container: HTMLElement) => {
 				const theme = this.colorTheme.read(reader);
-				for (const label of titleLabels) {
-					renderSessionLabelBadge(template.titleLabels, label, theme);
+				for (const label of labels) {
+					renderSessionLabelBadge(container, label, theme);
 				}
+			};
+			const showsTitleLabels = !hasDetailsRow && labels.length > 0;
+			template.titleLabels.classList.toggle('visible', showsTitleLabels);
+			if (showsTitleLabels) {
+				renderLabels(template.titleLabels);
 			}
 
 			// Compact quick chats have no details row.
@@ -2258,6 +2263,9 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				if (searchHint) {
 					renderSearchHint(appendSessionMetaItem(row, $('span.session-search-hint')), searchHint, reader.store);
 				}
+				if (labels.length > 0) {
+					renderLabels(appendSessionMetaItem(row, $('span.session-details-labels')));
+				}
 				return;
 			}
 
@@ -2305,6 +2313,11 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				renderTime(DOM.append(template.detailsRow, $('span.session-time')), timeDate);
 			} else {
 				timeDisposable.clear();
+			}
+
+			if (labels.length > 0) {
+				appendSeparator();
+				renderLabels(DOM.append(template.detailsRow, $('span.session-details-labels')));
 			}
 		}));
 

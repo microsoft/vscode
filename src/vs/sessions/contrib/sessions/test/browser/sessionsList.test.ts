@@ -91,7 +91,7 @@ import { IsPhoneLayoutContext, SessionIsArchivedContext, SessionSupportsMultiple
 import { IsSessionsWindowContext, WorkbenchModeContext, WorkbenchScopeContext } from '../../../../../workbench/common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARCHIVE_SESSION_GROUP_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { getSessionApplication } from '../../../../../workbench/services/sessions/common/sessionApplication.js';
-import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING, SESSIONS_LIST_NESTED_STATUS_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ICustomViewService, type ICustomViewDescriptor } from '../../../../../workbench/contrib/sessions/browser/customView.js';
@@ -1169,13 +1169,14 @@ suite('Sessions - SessionsList', () => {
 		});
 	});
 
-	test('shows the labels of a session, also of one with a details row, right after its title, under the header of its label without that label', () => {
+	test('shows the labels of a session at the end of its details row, and of a row without one, such as a compact chat\'s, right after its title, under the header of its label without that label', () => {
 		const session = createTestSession('Session', { workspaceLabel: 'vscode' }).session;
 		const chat = createTestSession('Hello World', { isQuickChat: true }).session;
 		const label = { id: 'private', name: 'Private', color: '#e5484d' };
 		const work = { id: 'work', name: 'Work' };
-		const render = (grouping: SessionsGrouping) => {
+		const render = (grouping: SessionsGrouping, nestedStatus = true) => {
 			const harness = createListHarness(disposables, [session, chat], instantiationService => {
+				(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_NESTED_STATUS_SETTING, nestedStatus);
 				instantiationService.stub(ISessionLabelsService, new class extends mock<ISessionLabelsService>() {
 					override readonly onDidChange = Event.None;
 					override getLabels() { return [label, work]; }
@@ -1193,21 +1194,32 @@ suite('Sessions - SessionsList', () => {
 				const titleRect = row?.querySelector('.session-title')?.getBoundingClientRect();
 				const labelsRect = row?.querySelector('.session-title-labels.visible')?.getBoundingClientRect();
 				const gap = titleRect && labelsRect ? labelsRect.left - titleRect.right : undefined;
+				const details = row?.querySelector('.session-details-row');
 				return {
-					details: [...row?.querySelectorAll('.session-details-row .session-label-badge') ?? []].map(badge => badge.textContent),
+					details: [...details?.querySelectorAll('.session-label-badge') ?? []].map(badge => badge.textContent),
 					title: [...row?.querySelectorAll('.session-title-labels.visible .session-label-badge') ?? []].map(badge => badge.textContent),
 					// On the title's line, right after it, not at the end of the row
 					followsTitle: !!titleRect && !!labelsRect && titleRect.width > 0 && gap !== undefined && gap >= 0 && gap < 10
 						&& Math.abs((labelsRect.top + labelsRect.bottom) - (titleRect.top + titleRect.bottom)) < 8,
+					// After the details the row has without labels
+					lastInDetails: !!details?.lastElementChild?.classList.contains('session-details-labels'),
 				};
 			};
 			return { session: labelsOf('Session'), chat: labelsOf('Hello World') };
 		};
 
-		// Labels follow the title, also of a row with a details row; under the header of their primary label, rows leave that label out
-		assert.deepStrictEqual({ time: render(SessionsGrouping.Date), label: render(SessionsGrouping.Label) }, {
-			time: { session: { details: [], title: ['Private', 'Work'], followsTitle: true }, chat: { details: [], title: ['Private', 'Work'], followsTitle: true } },
-			label: { session: { details: [], title: ['Work'], followsTitle: true }, chat: { details: [], title: ['Work'], followsTitle: true } },
+		// Under the header of their primary label, rows leave that label out; also without nested status, whose details row lays out its units otherwise
+		const timeRows = {
+			session: { details: ['Private', 'Work'], title: [], followsTitle: false, lastInDetails: true },
+			chat: { details: [], title: ['Private', 'Work'], followsTitle: true, lastInDetails: false },
+		};
+		assert.deepStrictEqual({ time: render(SessionsGrouping.Date), label: render(SessionsGrouping.Label), withoutNestedStatus: render(SessionsGrouping.Date, false) }, {
+			time: timeRows,
+			label: {
+				session: { details: ['Work'], title: [], followsTitle: false, lastInDetails: true },
+				chat: { details: [], title: ['Work'], followsTitle: true, lastInDetails: false },
+			},
+			withoutNestedStatus: timeRows,
 		});
 	});
 

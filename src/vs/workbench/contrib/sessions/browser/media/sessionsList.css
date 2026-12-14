@@ -901,6 +901,15 @@
 			text-overflow: ellipsis;
 		}
 
+		/* The session's labels, last in the row, so they give way first when the row is narrow. */
+		.session-details-labels {
+			display: flex;
+			align-items: center;
+			gap: var(--vscode-spacing-size80);
+			min-width: 0;
+			overflow: hidden;
+		}
+
 		.session-separator {
 			display: none;
 
@@ -1424,7 +1433,7 @@
 	}
 }
 
-/* A label of a session, right after its title: a tag in the label's color and its name. */
+/* A label of a session, at the end of its details row or, in a row without one, right after its title: a tag in the label's color and its name. */
 .session-label-badge {
 	display: flex;
 	align-items: center;
@@ -1447,7 +1456,7 @@
 	}
 }
 
-/* A row's labels, right after its title: they keep their width up to a share of the row, and the title gives way. */
+/* The labels of a row without a details row, such as a compact one, right after its title: they keep their width up to a share of the row, and the title gives way. */
 .session-title-labels {
 	display: none;
 	align-items: center;
