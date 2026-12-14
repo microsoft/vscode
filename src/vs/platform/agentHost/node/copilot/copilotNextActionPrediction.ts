@@ -173,7 +173,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private readonly _texts = new Map<string, string>();
 	/** The latest `user.message` ids: a send's event can come before its id. */
 	private readonly _recorded: string[] = [];
-	private _taken: { readonly id: string; readonly steer: boolean } | undefined;
+	private _taken: { readonly id: string } | undefined;
 	get taken() {
 		return this._taken;
 	}
@@ -246,7 +246,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._snapshot.epoch = released.epoch;
 		this._snapshot.revision = released.revision;
 		this._kept = released.suggestions;
-		this._taken = taken ?? released.suggestions.filter(s => s.taken).map(s => ({ id: s.id, steer: false }))[0];
+		this._taken = taken ?? released.suggestions.filter(s => s.taken).map(s => ({ id: s.id }))[0];
 	}
 
 	private _moveOn(): void {
@@ -347,7 +347,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 		void this._reportInteraction({ suggestionId: r.suggestionId, action: r.action, ...(r.reason !== undefined ? { reason: r.reason } : {}) });
 		if (r.action === 'accepted') {
-			this._taken = { id: r.suggestionId, steer: this._snapshot.suggestions.some(s => s.id === r.suggestionId && s.kind === 'steer') };
+			this._taken = { id: r.suggestionId };
 		} else if (r.action === 'dismissed' && r.suggestionId === this._taken?.id) {
 			this._taken = undefined;
 		}
@@ -375,9 +375,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._taken = undefined;
 		if (take && take.id === taken?.id) {
 			return;
-		}
-		if (taken?.steer) {
-			void this._reportInteraction({ suggestionId: taken.id, action: 'dismissed' });
 		}
 		// A message that is exactly the suggestion's words, untaken, only applies it: `sent` reports that.
 		if (take && !take.identical) {

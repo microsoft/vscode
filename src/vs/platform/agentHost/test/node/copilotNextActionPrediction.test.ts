@@ -387,7 +387,7 @@ suite('CopilotNextActionPrediction', () => {
 		};
 		release('ahp-chat:/kept', [suggestion('r')], 'r');
 		release('ahp-chat:/empty', []);
-		assert.deepStrictEqual([...(hub as unknown as { readonly _carried: Map<unknown, unknown> })._carried.values()], [{ taken: { id: 'r', steer: false }, reports: [] }]);
+		assert.deepStrictEqual([...(hub as unknown as { readonly _carried: Map<unknown, unknown> })._carried.values()], [{ taken: { id: 'r' }, reports: [] }]);
 	});
 
 	test('the host forgets what it keeps of a released chat once it evicts the chat, never of one a runtime session runs', () => {
@@ -829,7 +829,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual({ queued, left, reports }, { queued: 2, left: 0, reports: ['a', 'b', 'c'] });
 	});
 
-	test('a message sent while a steer is being edited, not from it, ends the edit first: the runtime would count it as the steer\'s', async () => {
+	test('a message sent while a steer is being edited, not from it, leaves the steer to end as the user\'s own message', async () => {
 		const session = new FakeSession();
 		const { bridge, changed } = createBridge(session);
 		const steer = (id: string, revision: number) => changed.fire({ epoch: 1, revision, suggestions: [suggestion(id, { kind: 'steer' })] });
@@ -837,17 +837,11 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.report({ suggestionId: 's', action: 'accepted' });
 		// A message queued before the edit goes when the turn ends.
 		bridge.beforeSend(undefined);
-		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'accepted'], ['s', 'dismissed']]);
-		bridge.beforeSend(undefined);
-		// The edited steer's own send keeps it, and an edit the window cleared itself isn't ended again.
+		// The edited steer's own send keeps it.
 		steer('s2', 2);
 		bridge.report({ suggestionId: 's2', action: 'accepted' });
 		bridge.beforeSend({ id: 's2' });
-		steer('s3', 3);
-		bridge.report({ suggestionId: 's3', action: 'accepted' });
-		bridge.report({ suggestionId: 's3', action: 'dismissed' });
-		bridge.beforeSend(undefined);
-		assert.deepStrictEqual(session.reports.slice(2).map(r => [r.suggestionId, r.action]), [['s2', 'accepted'], ['s3', 'accepted'], ['s3', 'dismissed']]);
+		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'accepted'], ['s2', 'accepted']]);
 	});
 
 	test('a window that starts sharing a chat sends the chat\'s own draft, once, and again after it reconnects', () => {
