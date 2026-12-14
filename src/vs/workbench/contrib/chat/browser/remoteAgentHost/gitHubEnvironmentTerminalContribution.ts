@@ -7,9 +7,10 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Disposable, DisposableMap } from '../../../../../base/common/lifecycle.js';
 import { autorun, derived, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { cloudSandboxAddress } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
-import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
@@ -93,8 +94,8 @@ export class GitHubEnvironmentTerminalContribution extends Disposable implements
 				this._entries.set(address, this._agentHostTerminalService.registerEntry({
 					name,
 					address,
-					getConnection: () => this._remoteAgentHostService.getConnection(address),
-					waitForConnection: async () => await this._gitHubEnvironmentWorkspaceService.connect(agentHostAuthority(address), CancellationToken.None) ? this._remoteAgentHostService.getConnection(address) : undefined,
+					getConnection: () => this._getConnection(address),
+					waitForConnection: () => this._waitForConnection(address),
 					getDefaultCwd: () => this._workspaceFolders.get(environmentId),
 				}));
 			}
@@ -110,14 +111,39 @@ export class GitHubEnvironmentTerminalContribution extends Disposable implements
 	}
 
 	/**
+	 * The connection to the GitHub Environment of a workspace folder, once
+	 * Mission Control admitted this window: a connection that another part of
+	 * the window made doesn't open terminals before that.
+	 */
+	private _getConnection(address: string): IAgentConnection | undefined {
+		return this._gitHubEnvironmentWorkspaceService.isConnected(agentHostAuthority(address)) ? this._remoteAgentHostService.getConnection(address) : undefined;
+	}
+
+	/**
+	 * Connects this window to the GitHub Environment of a workspace folder
+	 * again if needed, for a terminal requested on it, and waits until a
+	 * dropped transport is restored.
+	 */
+	private async _waitForConnection(address: string): Promise<IAgentConnection | undefined> {
+		if (!await this._gitHubEnvironmentWorkspaceService.connect(agentHostAuthority(address), CancellationToken.None)) {
+			return undefined;
+		}
+		if (!this._getConnection(address)) {
+			try {
+				await this._remoteAgentHostService.waitForConnection(address);
+			} catch {
+				// The connector reports a connection that doesn't come back.
+				return undefined;
+			}
+		}
+		return this._getConnection(address);
+	}
+
+	/**
 	 * Whether this window is connected to the GitHub Environment of a
 	 * workspace folder or is still connecting to it.
 	 */
 	private _isEnvironmentAvailable(address: string): boolean {
-		const info = this._remoteAgentHostService.connections.find(connection => connection.address === address);
-		if (info && RemoteAgentHostConnectionStatus.isConnected(info.status) && this._remoteAgentHostService.getConnection(address)) {
-			return true;
-		}
 		const status = this._connectionStatusService.getStatus(AGENT_HOST_SCHEME, agentHostAuthority(address));
 		return !!status && status.state !== 'disconnected';
 	}

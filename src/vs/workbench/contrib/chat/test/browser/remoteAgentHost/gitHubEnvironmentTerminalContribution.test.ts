@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../../base/common/async.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
@@ -44,6 +45,7 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 		const statusChanged = store.add(new Emitter<IVirtualWorkspaceConnectionStatusChangeEvent>());
 		const statuses = new Map(Object.entries(options.statuses ?? {}));
 		let finishConnecting: ((connected: boolean) => void) | undefined;
+		let finishReconnecting: ((connected: boolean) => void) | undefined;
 		let folders = options.folders.map(toWorkspaceFolder);
 		let connections = options.connections;
 		const instantiation = store.add(new TestInstantiationService());
@@ -59,7 +61,11 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 			override readonly onDidChangeDisplayName = displayNameChanged.event;
 			override get connections() { return connections; }
 			override getConnection(address: string) {
-				return connections.some(connection => connection.address === address) ? new class extends mock<IAgentConnection>() { } : undefined;
+				return connections.some(connection => connection.address === address && RemoteAgentHostConnectionStatus.isConnected(connection.status)) ? new class extends mock<IAgentConnection>() { } : undefined;
+			}
+			override waitForConnection(address: string) {
+				log.push(`wait for the connection to ${address === devbox ? 'the Dev Box' : address}`);
+				return new Promise<IRemoteAgentHostConnectionInfo>((resolve, reject) => finishReconnecting = connected => connected ? resolve(connections[0]) : reject(new Error('Connection closed')));
 			}
 		});
 		instantiation.stub(IAgentHostTerminalService, new class extends mock<IAgentHostTerminalService>() {
@@ -99,6 +105,11 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 				log.push(`connect ${authority}`);
 				return new Promise<boolean>(resolve => finishConnecting = resolve);
 			}
+			// Like the connector, whose state the status shows.
+			override isConnected(authority: string) {
+				const state = statuses.get(authority);
+				return state === 'connected' || state === 'reconnecting';
+			}
 		});
 		instantiation.stub(IVirtualWorkspaceConnectionStatusService, new class extends mock<IVirtualWorkspaceConnectionStatusService>() {
 			override readonly onDidChangeStatus = statusChanged.event;
@@ -124,6 +135,9 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 			},
 			finishConnecting(connected: boolean): void {
 				finishConnecting?.(connected);
+			},
+			finishReconnecting(connected: boolean): void {
+				finishReconnecting?.(connected);
 			},
 			setConnections(value: IRemoteAgentHostConnectionInfo[]): void {
 				connections = value;
@@ -154,15 +168,19 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 				{ address: offline, name: 'Offline', status: RemoteAgentHostConnectionStatus.disconnected },
 			],
 			hostLabels: { [agentHostAuthority(offline)]: 'Offline', [agentHostAuthority(devbox)]: 'DEVBOX 2' },
+			statuses: { [agentHostAuthority(devbox)]: 'connected', [agentHostAuthority(offline)]: 'disconnected' },
 		});
 		context.log.push('-- the first folder\'s environment connects');
 		context.setConnections([connected(devbox, 'DEVBOX 2'), connected(offline, 'Offline')]);
+		context.setStatus(offline, 'connected');
 		context.log.push('-- it disconnects');
 		context.setConnections([connected(devbox, 'DEVBOX 2')]);
+		context.setStatus(offline, 'disconnected');
 		context.log.push('-- the Dev Box is renamed');
 		context.rename(devbox, 'DEVBOX 3');
 		context.log.push('-- the Dev Box disconnects too');
 		context.setConnections([]);
+		context.setStatus(devbox, 'disconnected');
 		context.log.push('-- the GitHub Environment folders leave the window');
 		context.setFolders([URI.file('/local/repo')]);
 
@@ -236,6 +254,74 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 			'-- a terminal is requested and the environment connects again',
 			`connect ${agentHostAuthority(devbox)}`,
 			'terminal opens',
+		]);
+	});
+
+	test('an editor window opens no terminal on the GitHub Environment of its folder through a connection that another part of the window made, until Mission Control admits the window', async () => {
+		const context = fixture({
+			folders: [folderOn(devbox, '/C:/Users/me/repo')],
+			connections: [connected(devbox, 'DEVBOX 2')],
+			statuses: { [agentHostAuthority(devbox)]: 'disconnected' },
+		});
+		const entry = context.entries.get(devbox)!;
+		const openTerminal = () => context.log.push(`terminal ${entry.getConnection() ? 'opens' : 'does not open'} at once`);
+
+		context.log.push('-- Mission Control turned the window down');
+		openTerminal();
+		const terminal = entry.waitForConnection!();
+		context.finishConnecting(false);
+		context.log.push(`terminal ${await terminal ? 'opens' : 'does not open'} after connecting again`);
+		context.log.push('-- Mission Control admits the window');
+		context.setStatus(devbox, 'connected');
+		openTerminal();
+
+		assert.deepStrictEqual(context.log, [
+			'register DEVBOX 2 in /C:/Users/me/repo',
+			'default profile DEVBOX 2',
+			'-- Mission Control turned the window down',
+			'terminal does not open at once',
+			`connect ${agentHostAuthority(devbox)}`,
+			'terminal does not open after connecting again',
+			'-- Mission Control admits the window',
+			'terminal opens at once',
+		]);
+	});
+
+	test('a terminal requested while the connection to the GitHub Environment of its folder comes back opens once it is back', async () => {
+		const reconnecting = { address: devbox, name: 'DEVBOX 2', status: RemoteAgentHostConnectionStatus.reconnecting };
+		const context = fixture({
+			folders: [folderOn(devbox, '/C:/Users/me/repo')],
+			connections: [reconnecting],
+			statuses: { [agentHostAuthority(devbox)]: 'reconnecting' },
+		});
+		const waitForTerminal = async () => context.log.push(`terminal ${await context.entries.get(devbox)?.waitForConnection?.() ? 'opens' : 'does not open'}`);
+
+		context.log.push('-- the connection comes back');
+		const terminal = waitForTerminal();
+		context.finishConnecting(true);
+		await timeout(0);
+		context.setConnections([connected(devbox, 'DEVBOX 2')]);
+		context.finishReconnecting(true);
+		await terminal;
+		context.log.push('-- the connection drops again and does not come back');
+		context.setConnections([reconnecting]);
+		const failedTerminal = waitForTerminal();
+		context.finishConnecting(true);
+		await timeout(0);
+		context.finishReconnecting(false);
+		await failedTerminal;
+
+		assert.deepStrictEqual(context.log, [
+			'register DEVBOX 2 in /C:/Users/me/repo',
+			'default profile DEVBOX 2',
+			'-- the connection comes back',
+			`connect ${agentHostAuthority(devbox)}`,
+			'wait for the connection to the Dev Box',
+			'terminal opens',
+			'-- the connection drops again and does not come back',
+			`connect ${agentHostAuthority(devbox)}`,
+			'wait for the connection to the Dev Box',
+			'terminal does not open',
 		]);
 	});
 
