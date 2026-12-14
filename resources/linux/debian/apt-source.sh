@@ -1,108 +1,109 @@
 # Copyright (c) Microsoft Corporation. All rights reserved.
 # Licensed under the MIT License. See License.txt in the project root for license information.
 
-# Read the state of Code entries, or omit their active URIs when an external source takes precedence.
+# Check for active or disabled Code entries, or filter active Code URIs out of a managed file.
 vscode_deb822_source() {
 	awk -v mode="$1" '
-		function code_uri(uri) { return tolower(uri) ~ /^https:\/\/packages\.microsoft\.com\/repos\/code\/?$/ }
-		function finish(separator,    output) {
-			if (has_code && !disabled) active = 1
-			else if (has_code || commented_code) inactive = 1
-			if (mode == "filter") {
-				output = (!has_code || disabled) ? original : (has_other ? filtered : "")
-				if (original != "") kept_stanza = (output != "")
-				if (kept_stanza) printf "%s%s", output, separator
+		function has_code_uri(text) { return tolower(text) ~ /(^|[ \t])https:\/\/packages\.microsoft\.com\/repos\/code\/?([ \t]|$)/ }
+		function finish(    active, output) {
+			active = code && tolower(enabled) !~ /^[ \t]*(no|false|off|0|disable|without)[ \t]*$/
+			if (mode == "active" && active) found = 1
+			if (mode == "disabled" && !active && (code || commented)) found = 1
+			output = active ? filtered : original
+			if (mode == "filter" && output != "" && (!active || other)) {
+				printf "%s%s", separator, output
+				separator = eol
 			}
-			original = filtered = field = ""
-			has_code = has_other = commented_code = commented_uris = disabled = 0
+			original = filtered = field = enabled = ""
+			code = other = commented = commented_uris = 0
 		}
 		{
 			line = $0
-			sub(/\r$/, "", line)
-			if (line == "") { finish($0 "\n"); next }
-			replacement = $0 "\n"
+			eol = sub(/\r$/, "", line) ? "\r\n" : "\n"
+			if (line == "") { finish(); next }
+			if (mode == "filter") original = original $0 "\n"
 			if (line ~ /^#/) {
-				sub(/^#+/, "", line)
-				if (sub(/^[ \t]*[Uu][Rr][Ii][Ss]:/, "", line)) commented_uris = 1
-				else if (line !~ /^[ \t]+[A-Za-z][A-Za-z0-9+.-]*:\//) commented_uris = 0
-				if (commented_uris) {
-					n = split(line, values, /[ \t]+/)
-					for (i = 1; i <= n; i++) if (code_uri(values[i])) commented_code = 1
-				}
-			} else {
-				commented_uris = 0
-				header = line !~ /^[ \t]/
-				if (header) {
-					colon = index(line, ":")
-					field = tolower(substr(line, 1, colon - 1))
-					line = substr(line, colon + 1)
-				}
-				if (field == "enabled" && tolower(line) ~ /^[ \t]*(no|false|off|0|disable|without)[ \t]*$/) disabled = 1
-				if (field == "uris") {
-					n = split(line, values, /[ \t]+/)
-					remaining = ""
-					remove_uri = 0
-					for (i = 1; i <= n; i++) {
-						if (code_uri(values[i])) has_code = remove_uri = 1
-						else if (values[i] != "") { has_other = 1; remaining = remaining " " values[i] }
-					}
-					if (remove_uri) {
-						replacement = (header ? substr($0, 1, colon) : "") remaining
-						if (replacement != "") replacement = replacement ($0 ~ /\r$/ ? "\r\n" : "\n")
-					}
-				}
+				# A folded URI can have ordinary comments before its continuation.
+				sub(/^#+[ \t]*/, "", line)
+				if (sub(/^[Uu][Rr][Ii][Ss]:/, "", line)) commented_uris = 1
+				else if (line ~ /^[A-Za-z0-9-]+:[ \t]*$/) commented_uris = 0
+				if (commented_uris && has_code_uri(line)) commented = 1
+				if (mode == "filter") filtered = filtered $0 "\n"
+				next
 			}
-			if (mode == "filter") { original = original $0 "\n"; filtered = filtered replacement }
+
+			# APT uses the last occurrence of a field, including its continuations.
+			header = line !~ /^[ \t]/
+			if (header) {
+				colon = index(line, ":")
+				field = tolower(substr(line, 1, colon - 1))
+				line = substr(line, colon + 1)
+				if (field == "uris") code = other = 0
+			}
+			commented_uris = field == "uris"
+			if (field == "enabled") enabled = header ? line : enabled " " line
+			if (field != "uris" || !has_code_uri(line)) {
+				if (field == "uris" && line ~ /[^ \t]/) other = 1
+				if (mode == "filter") filtered = filtered $0 "\n"
+				next
+			}
+
+			code = 1
+			if (mode != "filter") next
+			n = split(line, values, /[ \t]+/)
+			remaining = ""
+			for (i = 1; i <= n; i++) {
+				if (values[i] != "" && !has_code_uri(values[i])) remaining = remaining " " values[i]
+			}
+			if (remaining != "") other = 1
+			if (header || remaining != "") {
+				filtered = filtered (header ? substr($0, 1, colon) : "") remaining eol
+			}
 		}
 		END {
-			finish("")
-			if (mode == "state") print (active ? (inactive ? "active+disabled" : "active") : (inactive ? "disabled" : "absent"))
+			finish()
+			if (mode != "filter") print found ? "yes" : "no"
 		}
 	' "$2"
 }
 
-# Report whether postinst should write the managed file, keep it, or remove its active duplicates.
-vscode_apt_source_action() {
-	local source_parts=${1%/} sources_list=$2 file state status managed_state=absent external=no alias=no
-	local managed="$source_parts/vscode.sources"
-	if [ -f "$managed" ]; then
-		managed_state=$(vscode_deb822_source state "$managed") || return $?
-	fi
-	for file in "$source_parts"/*.list "$source_parts"/*.sources "$sources_list"; do
+# Remove active duplicates of an external source and tell postinst whether to write vscode.sources.
+vscode_prepare_apt_source() (
+	local parts=${1%/} file external=no active disabled tmp write=yes
+	local managed="$parts/vscode.sources"
+	for file in "$parts"/*.list "$parts"/*.sources "$2"; do
 		[[ -f "$file" && "$file" != "$managed" ]] || continue
 		if [[ "$file" -ef "$managed" ]]; then
-			alias=yes
-			continue
+			write=no
+		elif [[ "$file" == *.sources ]]; then
+			external=$(vscode_deb822_source active "$file") || exit $?
+		elif grep -Eiq '^[[:space:]]*deb[[:space:]]+(\[[^]]*\][[:space:]]+)?https://packages\.microsoft\.com/repos/code/?([[:space:]]|$)' "$file"; then
+			external=yes
+		elif [[ $? != 1 ]]; then
+			exit 1
 		fi
-		if [[ "$file" == *.sources ]]; then
-			state=$(vscode_deb822_source state "$file") || return $?
-			[[ "$state" == active* ]] || continue
-		else
-			grep -Eiq '^[[:space:]]*deb[[:space:]]+(\[[^]]*\][[:space:]]+)?https://packages\.microsoft\.com/repos/code/?([[:space:]]|$)' "$file" || {
-				status=$?
-				[ "$status" -eq 1 ] && continue
-				return "$status"
-			}
-		fi
-		external=yes
-		break
+		[[ "$external" == yes ]] && break
 	done
-	if [[ "$external" == yes && "$managed_state" == active* ]]; then
-		echo deduplicate
-	elif [[ "$external" == yes || "$alias" == yes || "$managed_state" == *disabled ]]; then
-		echo keep
-	else
-		echo write
-	fi
-}
 
-vscode_remove_duplicate_apt_source() (
-	local managed=$1 tmp
+	if [[ "$external" == no ]]; then
+		if [[ -f "$managed" ]]; then
+			disabled=$(vscode_deb822_source disabled "$managed") || exit $?
+			[[ "$disabled" == yes ]] && write=no
+		fi
+		echo "$write"
+		exit 0
+	fi
+
+	echo no
+	[[ -f "$managed" ]] || exit 0
+	active=$(vscode_deb822_source active "$managed") || exit $?
+	[[ "$active" == yes ]] || exit 0
+
+	# A customized file may also contain unrelated URIs and disabled stanzas.
 	tmp=$(mktemp -- "${managed}.XXXXXXXX") || exit $?
 	trap 'rm -f -- "$tmp"' EXIT
 	vscode_deb822_source filter "$managed" > "$tmp" || exit $?
-	if [ -s "$tmp" ]; then
-		# A customized managed file can also contain unrelated or disabled sources.
+	if [[ -s "$tmp" ]]; then
 		cp --attributes-only --preserve=mode,ownership -- "$managed" "$tmp" && mv -fT -- "$tmp" "$managed"
 	else
 		rm -f -- "$managed"
