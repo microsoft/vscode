@@ -2882,6 +2882,16 @@ suite('ChatQuestionCarouselPart', () => {
 			});
 		});
 
+		test('reports a pick of a listed option whose value is empty', () => {
+			const s = stubSuggestions({ selectedOptions: ['None'] });
+			createWidget(createPendingCarousel([{
+				id: 'q1', type: 'singleSelect', title: 'Which reviewer?',
+				options: [{ id: 'a', label: 'None', value: '' }, { id: 'b', label: 'Ana', value: 'ana' }],
+			}]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			submit();
+			assert.deepStrictEqual(s.reported.map(r => r.selected), [['None']]);
+		});
+
 		test('stars and selects the option the suggestion names exactly, not an earlier one that adds a description to it', () => {
 			const s = stubSuggestions({ selectedOptions: ['Yes'] });
 			createWidget(createPendingCarousel([{

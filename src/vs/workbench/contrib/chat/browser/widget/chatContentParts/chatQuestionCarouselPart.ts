@@ -1473,7 +1473,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			if (typeof value !== 'object') {
 				return { selected: [], words: value ?? '', options };
 			}
-			const picked = hasKey(value, { selectedValues: true }) ? value.selectedValues : value.selectedValue ? [value.selectedValue] : [];
+			const picked = hasKey(value, { selectedValues: true }) ? value.selectedValues : value.selectedValue !== undefined ? [value.selectedValue] : [];
 			return { selected: picked.map(v => question.options?.find(o => o.value === v || o.id === v)?.label ?? v), words: value.freeformValue ?? '', options };
 		});
 		this._answerClaim.value.submit(byQuestion.flatMap(q => q.selected), byQuestion.map(q => q.words).filter(Boolean).join('\n'), byQuestion);
