@@ -29,6 +29,7 @@ interface IScenario {
 	readonly testOutput?: string;
 	readonly tokenBudget?: number;
 	readonly guardStopped?: string;
+	readonly agentFailure?: Partial<IEngineAgentRun>;
 	readonly checkpoints?: ICheckpointPort;
 	readonly head?: { sha: string };
 	readonly memory?: IMemoryPort;
@@ -104,6 +105,10 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 					scenario.cancelOnAgent.cancel();
 
 					return { ...agentRun, stopped: true };
+				}
+
+				if (scenario.agentFailure) {
+					return { ...agentRun, isError: true, resultText: '', ...scenario.agentFailure };
 				}
 
 				if (scenario.guardStopped) {
@@ -380,6 +385,20 @@ suite('ActionPlatform task engine', () => {
 		const retry = h.prompts[1];
 
 		assert.deepStrictEqual([h.prompts.length, retry.includes('Error: expected 200 got 500'), retry.includes('[49 lines omitted]'), retry.includes('pass 60\n'), retry.includes('pass 149')], [2, true, true, false, true]);
+	});
+
+	test('an agent failure names the denied tool and skips hook noise', async () => {
+		const denied = harness(makeTask(), { agentFailure: { denied: { id: '1', name: 'Bash', input: { command: './node_modules/.bin/jest' } }, lastLines: ['{"type":"system","subtype":"hook_started"}'] } });
+		const noisy = harness(makeTask(), { agentFailure: { lastLines: ['{"type":"system","subtype":"hook_started"}', 'boom'] } });
+
+		await denied.engine.runLane('T-1', 'api', CancellationToken.None);
+		await noisy.engine.runLane('T-1', 'api', CancellationToken.None);
+		[denied, noisy].forEach(h => h.engine.dispose());
+
+		assert.deepStrictEqual([denied, noisy].map(h => laneSummary(h.task)[0].reason), [
+			'The agent failed: permission for Bash was not granted (./node_modules/.bin/jest). Allow it and retry, or set the permission policy to allowAll.',
+			'The agent failed: boom',
+		]);
 	});
 
 	test('the token budget warns, then stops new agent runs and blocks the lane', async () => {

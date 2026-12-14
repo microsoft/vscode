@@ -20,6 +20,22 @@ import { IStageRecord, ITask, ITaskApp, LaneStage, LaneStatus, TaskErrorKind } f
 
 export const PROTECTED_BRANCHES = ['main', 'master', 'develop'];
 
+function agentFailureMessage(resultText: string, lastLines: readonly string[], denied: IToolCall | undefined): string {
+	if (resultText.trim()) {
+		return `The agent failed: ${resultText}`.slice(0, 4000);
+	}
+
+	if (denied) {
+		const detail = typeof denied.input.command === 'string' ? denied.input.command : JSON.stringify(denied.input);
+
+		return `The agent failed: permission for ${denied.name} was not granted (${detail.slice(0, 300)}). Allow it and retry, or set the permission policy to allowAll.`;
+	}
+
+	const readable = lastLines.filter(line => !line.trimStart().startsWith('{"type":"system"') && !line.trimStart().startsWith('{"type":"stream_event"'));
+
+	return `The agent failed: ${readable.slice(-20).join('\n') || 'the process ended without a result'}`.slice(0, 4000);
+}
+
 export class TaskEngineError extends Error {
 
 	constructor(readonly kind: TaskErrorKind, message: string, readonly blocked = false) {
@@ -139,6 +155,7 @@ export interface IEngineAgentRun {
 	readonly usage: IAgentUsage;
 	readonly lastLines: readonly string[];
 	readonly allowed?: IToolCall;
+	readonly denied?: IToolCall;
 	readonly guardStopped?: string;
 }
 
@@ -556,7 +573,7 @@ export class TaskEngine {
 			}
 
 			if (result.isError) {
-				throw new TaskEngineError('agent', `The agent failed: ${result.resultText || result.lastLines.slice(-50).join('\n')}`.slice(0, 4000));
+				throw new TaskEngineError('agent', agentFailureMessage(result.resultText, result.lastLines, result.denied));
 			}
 
 			const updates = parseContextUpdates(`${result.transcript}\n${result.resultText}`);
