@@ -41,6 +41,7 @@ import { IActionPlatformAppView } from '../common/actionPlatformWorkspaces.js';
 import { AppTab, AppUi, IAppPageHost, IAppRequestOptions } from './actionPlatformAppParts.js';
 import { AppDeploymentsTab } from './actionPlatformAppDeployments.js';
 import { AppPipelinesTab } from './actionPlatformAppPipelines.js';
+import { AppReleasesTab } from './actionPlatformAppReleases.js';
 import { IActionPlatformSession } from './actionPlatformAuthenticationProvider.js';
 import { webPath } from './actionPlatformDelivery.js';
 import { IActionPlatformDocuments } from './actionPlatformDocuments.js';
@@ -58,6 +59,7 @@ const appEditorIcon = registerIcon('action-platform-app-editor-icon', Codicon.pa
 const TAB_FACTORIES: readonly ((host: IAppPageHost) => AppTab)[] = [
 	host => new AppPipelinesTab(host),
 	host => new AppDeploymentsTab(host),
+	host => new AppReleasesTab(host),
 ];
 
 export class ActionPlatformAppInput extends EditorInput {
