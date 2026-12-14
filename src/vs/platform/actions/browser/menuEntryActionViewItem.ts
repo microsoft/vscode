@@ -50,7 +50,7 @@ function canTintMenuEntryIcon(element: HTMLElement, icon: URI): boolean {
 			return false;
 		case Schemas.http:
 		case Schemas.https:
-			return URL.parse(resource.toString(true))?.origin === getWindow(element).location.origin;
+			return URL.parse(resource.toString(true))?.origin === getWindow(element).origin;
 		default:
 			return true;
 	}
