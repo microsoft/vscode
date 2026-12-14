@@ -461,7 +461,8 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 				break;
 
 			case FocusMode.Notify: {
-				this.notifyFocusKeys.add(options?.notifyKey);
+				const key = options?.notifyKey;
+				this.notifyFocusKeys.set(key, Math.max(this.notifyFocusKeys.get(key) ?? 0, options?.notifyTimestamp ?? 0));
 				const disposables = this.notifyFocusDisposable.value = new DisposableStore();
 				this.showNotifyFocus(disposables);
 				break;
@@ -481,7 +482,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 	}
 
 	private readonly notifyFocusDisposable = this._register(new MutableDisposable<DisposableStore>());
-	private readonly notifyFocusKeys = new Set<string | undefined>();
+	private readonly notifyFocusKeys = new Map<string | undefined, number>();
 
 	protected showNotifyFocus(disposables: DisposableStore): void {
 		// Badge
@@ -501,9 +502,12 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 		}
 	}
 
-	clearWindowAttention(keys: readonly string[]): void {
+	clearWindowAttention(keys: readonly string[], through: number): void {
 		for (const key of keys) {
-			this.notifyFocusKeys.delete(key);
+			const timestamp = this.notifyFocusKeys.get(key);
+			if (timestamp !== undefined && timestamp <= through) {
+				this.notifyFocusKeys.delete(key);
+			}
 		}
 		if (!this.notifyFocusKeys.size) {
 			this.notifyFocusDisposable.clear();

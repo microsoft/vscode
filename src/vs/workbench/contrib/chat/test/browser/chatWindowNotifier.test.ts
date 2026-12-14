@@ -4,18 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { FocusMode, IWindowFocusOptions } from '../../../../../platform/native/common/native.js';
-import { IChatWidget, IChatWidgetService } from '../../browser/chat.js';
-import { ChatWindowNotifier } from '../../browser/chatWindowNotifier.js';
+import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent } from '../../browser/chat.js';
+import { ChatWindowNotifier, showChatSessionToast } from '../../browser/chatWindowNotifier.js';
 import { IChatResponseErrorDetails, IChatService } from '../../common/chatService/chatService.js';
 import { ChatConfiguration, ChatNotificationMode } from '../../common/constants.js';
 import { setChatNotificationResource } from '../../common/chatNotification.js';
@@ -35,9 +36,11 @@ class TestHostService extends mock<IHostService>() {
 	readonly toasts: IToastOptions[] = [];
 	readonly attention: IWindowFocusOptions[] = [];
 	readonly acknowledged: string[] = [];
+	acknowledgedThrough: number | undefined;
 
-	override async clearWindowAttention(keys: readonly string[]): Promise<void> {
+	override async clearWindowAttention(keys: readonly string[], through?: number): Promise<void> {
 		this.acknowledged.push(...keys);
+		this.acknowledgedThrough = through;
 	}
 
 	override async hadLastFocus(): Promise<boolean> {
@@ -65,10 +68,12 @@ class TestChatService extends mock<IChatService>() {
 }
 
 class TestChatWidgetService extends mock<IChatWidgetService>() {
-	override readonly onDidChangeFocusedWidget = Event.None;
-	override readonly onDidChangeFocusedSession = Event.None;
+	override readonly onDidAddWidget = Event.None;
+	override readonly onDidRemoveWidget = Event.None;
 	override readonly onDidChangeWidgetVisibility = Event.None;
 	readonly widget = new class extends mock<IChatWidget>() {
+		override readonly onDidFocus = Event.None;
+		override readonly onDidChangeViewModel = Event.None;
 		override readonly domNode = document.createElement('div');
 		override readonly visible = true;
 	};
@@ -82,7 +87,7 @@ class TestChatWidgetService extends mock<IChatWidgetService>() {
 	}
 }
 
-function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: { requestInProgress?: boolean; hasRequest?: boolean } = {}): {
+function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: { requestInProgress?: boolean; hasRequest?: boolean; questionId?: string } = {}): {
 	model: IChatModel;
 	requestInProgress: ReturnType<typeof observableValue<boolean>>;
 	requestNeedsInput: ReturnType<typeof observableValue<IChatRequestNeedsInputInfo | undefined>>;
@@ -97,11 +102,14 @@ function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: {
 		override isCanceled = false;
 		override result: IChatAgentResult | undefined = undefined;
 		override completionTimestamp: number | undefined = undefined;
+		override readonly isPendingConfirmation = constObservable(undefined);
+		override readonly pendingToolInvocations = constObservable([]);
 		override readonly response = new class extends mock<IResponse>() {
-			override readonly value = [];
+			override readonly value = options.questionId ? [{ kind: 'questionCarousel' as const, resolveId: options.questionId, questions: [], allowSkip: true }] : [];
 		};
 	};
 	const lastRequest = options.hasRequest === false ? undefined : new class extends mock<IChatRequestModel>() {
+		override readonly id = `request-${id}`;
 		override readonly response = response;
 	};
 	const lastRequestObs = observableValue<IChatRequestModel | undefined>(`last-request-${id}`, lastRequest);
@@ -172,26 +180,27 @@ suite('ChatWindowNotifier', () => {
 	test('acknowledges the visible session when the window or the session gains focus', () => {
 		const { model } = createModel(store, 'original');
 		setChatNotificationResource(model, URI.parse('test:/parent#moved'));
-		const changed = store.add(new Emitter<void>());
+		const changed = store.add(new Emitter<IChatWidgetViewModelChangeEvent>());
 		const focus = store.add(new Emitter<boolean>());
 		const refocus = store.add(new Emitter<void>());
 		let focused = false;
 		const widgets = new class extends TestChatWidgetService {
-			override readonly onDidChangeFocusedSession = changed.event;
 			override readonly lastFocusedWidget = upcastPartial<IChatWidget>({
 				visible: true,
 				onDidFocus: refocus.event,
+				onDidChangeViewModel: changed.event,
 				domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ hasFocus: () => focused }) }),
 				viewModel: upcastPartial<IChatViewModel>({ model }),
 			});
+			override getAllWidgets() { return [this.lastFocusedWidget]; }
 		}();
 		const host = createNotifier(model, widgets, new TestHostService(focus.event));
-		changed.fire();
+		changed.fire({ previousSessionResource: undefined, currentSessionResource: model.sessionResource });
 		focused = true;
 		focus.fire(true);
 		const onFocus = host.acknowledged.splice(0);
 		setChatNotificationResource(model, URI.parse('test:/other'));
-		changed.fire();
+		changed.fire({ previousSessionResource: model.sessionResource, currentSessionResource: URI.parse('test:/other') });
 		const onChange = host.acknowledged.splice(0);
 		refocus.fire();
 		const other = ['chat-session:test:/other:needsInput', 'chat-session:test:/other:idle', 'chat-session:test:/other:attention'];
@@ -202,12 +211,36 @@ suite('ChatWindowNotifier', () => {
 		});
 	});
 
+	test('revealing another visible widget with preserveFocus acknowledges only its new model', () => {
+		const { model } = createModel(store, 'revealed');
+		const changed = store.add(new Emitter<IChatWidgetViewModelChangeEvent>());
+		const removed = store.add(new Emitter<IChatWidget>());
+		const shown = upcastPartial<IChatWidget>({
+			visible: true, onDidFocus: Event.None, onDidChangeViewModel: changed.event,
+			domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ hasFocus: () => true }) }),
+			viewModel: upcastPartial<IChatViewModel>({ model }),
+		});
+		const previous = createModel(store, 'previous').model;
+		const widgets = new class extends TestChatWidgetService {
+			override readonly lastFocusedWidget = { ...shown, onDidChangeViewModel: Event.None, viewModel: upcastPartial<IChatViewModel>({ model: previous }) };
+			override readonly onDidRemoveWidget = removed.event;
+			override getAllWidgets() { return [this.lastFocusedWidget, shown]; }
+		}();
+		const host = createNotifier(model, widgets);
+		const event = { previousSessionResource: previous.sessionResource, currentSessionResource: model.sessionResource };
+		changed.fire(event);
+		removed.fire(shown);
+		changed.fire(event);
+		assert.deepStrictEqual(host.acknowledged, ['chat-session:test:/revealed:needsInput', 'chat-session:test:/revealed:idle', 'chat-session:test:/revealed:attention']);
+	});
+
 	test('acknowledges a revealed chat and the only visible chat in a newly active window', () => {
 		const { model } = createModel(store, 'visible');
 		const visibility = store.add(new Emitter<IChatWidget>());
 		const activeWindow = store.add(new Emitter<number>());
 		const widget = upcastPartial<IChatWidget>({
 			visible: true,
+			onDidFocus: Event.None, onDidChangeViewModel: Event.None,
 			domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ hasFocus: () => true }) }),
 			viewModel: upcastPartial<IChatViewModel>({ model }),
 		});
@@ -229,7 +262,7 @@ suite('ChatWindowNotifier', () => {
 	});
 
 	test('requests keyed attention for input and completion in a background window', async () => {
-		const { model, requestNeedsInput, endLastResponse } = createModel(store, 'background');
+		const { model, requestNeedsInput, endLastResponse } = createModel(store, 'background', { questionId: 'question-1' });
 		const targetWindow = upcastPartial<Window & typeof globalThis>({ document: upcastPartial<Document>({ hasFocus: () => false }) });
 		const widgets = new class extends TestChatWidgetService {
 			override getWidgetBySessionResource(): IChatWidget {
@@ -243,19 +276,32 @@ suite('ChatWindowNotifier', () => {
 		requestNeedsInput.set(undefined, undefined);
 		endLastResponse();
 		await flushNotifications();
-		assert.deepStrictEqual(host.attention.map(({ notifyKey, notifyTimestamp }) => [notifyKey, typeof notifyTimestamp]), [
-			['chat-session:test:/background:needsInput', 'number'],
-			['chat-session:test:/background:idle', 'number'],
+		assert.deepStrictEqual(host.attention.map(({ notifyKey, notifyTimestamp, notifyEventId }) => [notifyKey, typeof notifyTimestamp, notifyEventId]), [
+			['chat-session:test:/background:needsInput', 'number', 'question-1'],
+			['chat-session:test:/background:idle', 'number', 'request-background'],
 		]);
 	});
 
-	test('resolving an input request acknowledges it even after the toast closed', async () => {
+	test('attention toasts without a provider timestamp capture one before requesting focus', async () => {
+		const host = new TestHostService();
+		await showChatSessionToast(host, mainWindow, false, {
+			title: 'Session', body: 'Review', action: 'Open', dedupeKey: 'attention',
+		}, async () => { }, CancellationToken.None);
+		const timestamp = host.attention[0].notifyTimestamp;
+		assert.ok(timestamp !== undefined && timestamp === host.toasts[0].notifyTimestamp);
+	});
+
+	test('resolving input after a move acknowledges the original event even after the toast closed', async () => {
 		const { model, requestNeedsInput } = createModel(store, 'approval');
 		const host = createNotifier(model);
 		requestNeedsInput.set({ title: 'Approval' }, undefined);
 		await flushNotifications();
+		setChatNotificationResource(model, URI.parse('test:/parent#moved'));
 		requestNeedsInput.set(undefined, undefined);
-		assert.deepStrictEqual(host.acknowledged, ['chat-session:test:/approval:needsInput']);
+		assert.deepStrictEqual({ keys: host.acknowledged, through: host.acknowledgedThrough }, {
+			keys: ['chat-session:test:/approval:needsInput', 'chat-session:test:/parent#moved:needsInput'],
+			through: host.toasts[0].notifyTimestamp,
+		});
 	});
 
 	test('does not notify while a queued request remains', async () => {
@@ -321,6 +367,7 @@ suite('ChatWindowNotifier', () => {
 			body: 'Session finished.',
 			actions: ['Open Session'],
 			dedupeKey: 'chat-session:test:/idle:idle',
+			notifyTimestamp: model.lastRequest?.response?.completionTimestamp,
 		}]);
 	});
 

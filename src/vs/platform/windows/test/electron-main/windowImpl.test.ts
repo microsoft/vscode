@@ -345,11 +345,11 @@ suite('BaseWindow - window visibility and focus', () => {
 			attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared' });
 		}
 		attention.focus(agents, { mode: FocusMode.Notify, notifyKey: 'other' });
-		attention.clear([editor, agents], ['shared']);
+		attention.clear([editor, agents], ['shared'], 100);
 		const afterShared = [editor.notifying, agents.notifying];
-		attention.clear([editor, agents], ['other']);
+		attention.clear([editor, agents], ['other'], 100);
 		const afterOther = agents.notifying;
-		attention.focus(agents, { mode: FocusMode.Notify, notifyKey: 'shared' });
+		attention.focus(agents, { mode: FocusMode.Notify, notifyKey: 'shared', notifyTimestamp: 101 });
 		assert.deepStrictEqual({ afterShared, afterOther, repeated: agents.notifying }, {
 			afterShared: [false, true], afterOther: false, repeated: true
 		});
@@ -370,11 +370,32 @@ suite('BaseWindow - window visibility and focus', () => {
 		assert.deepStrictEqual({ delayed, simultaneous, unrelated, repeated: window.notifying }, { delayed: false, simultaneous: false, unrelated: true, repeated: true });
 	});
 
+	test('a late copy of the same turn and a late acknowledgment cannot supersede a newer turn', () => {
+		const attention = new WindowAttention();
+		const editor = createWindow(false).window;
+		const agents = createWindow(false).window;
+		const notify = (window: TestWindow, notifyEventId: string, notifyTimestamp: number) =>
+			attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyEventId, notifyTimestamp });
+		notify(editor, 'first', 90);
+		attention.clear([editor, agents], ['shared'], 100);
+		notify(agents, 'first', 110);
+		const duplicate = agents.notifying;
+		notify(agents, 'second', 120);
+		attention.clear([editor, agents], ['shared'], 90);
+		const newer = agents.notifying;
+		attention.clear([editor, agents], ['shared'], 120);
+		attention.clear([editor, agents], ['shared'], 100);
+		notify(editor, 'second', 130);
+		assert.deepStrictEqual({ duplicate, newer, final: [editor.notifying, agents.notifying] }, {
+			duplicate: false, newer: true, final: [false, false],
+		});
+	});
+
 	test('an unkeyed attention request survives a chat acknowledgment', () => {
 		const { window } = createWindow(false);
 		window.focus({ mode: FocusMode.Notify });
 		window.focus({ mode: FocusMode.Notify, notifyKey: 'chat' });
-		window.clearWindowAttention(['chat']);
+		window.clearWindowAttention(['chat'], 100);
 		assert.strictEqual(window.notifying, true);
 	});
 

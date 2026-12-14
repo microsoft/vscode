@@ -3,12 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { RunOnceScheduler, timeout } from '../../../../base/common/async.js';
+import { getActiveWindow } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { RunOnceScheduler, timeout } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableMap, DisposableResourceMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../base/common/map.js';
-import { autorun, autorunDelta, autorunPerKeyedItem, derived, observableFromEvent } from '../../../../base/common/observable.js';
+import { autorun, autorunPerKeyedItem, derived, IObservable, observableFromEvent } from '../../../../base/common/observable.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
@@ -22,7 +23,7 @@ import { ChatConfiguration, ChatNotificationMode } from '../../../../workbench/c
 import { IHostService } from '../../../../workbench/services/host/browser/host.js';
 import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IFocusedSessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
-import { IChat, ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
+import { ChatInteractivity, ChatOriginKind, IChat, ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparisonService } from '../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 
@@ -64,8 +65,8 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 				return;
 			}
 			const host = this._focusedSessionHostService.focusedHost.read(reader);
-			// Window focus can arrive before the focused host switches to the new window.
-			if (host !== this._focusedSessionHostService.getFocusedHost()) {
+			// The focused host can still refer to the previous window while the new one restores.
+			if (host.windowId.read(reader) !== getActiveWindow().vscodeWindowId) {
 				return;
 			}
 			const chat = host.chat.read(reader);
@@ -109,45 +110,64 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 
 	private _trackSession(session: ISession): void {
 		const targets = derived<readonly (IChat | undefined)[]>(reader => {
-			const chats = session.chats.read(reader);
+			const chats = session.chats.read(reader).filter(chat => chat.origin?.kind !== ChatOriginKind.Tool && chat.interactivity.read(reader) !== ChatInteractivity.Hidden);
 			// Use the aggregate until individual chats cover the main chat and its peers, or a comparison supplies the targets.
 			const hasPeers = chats.length > 1 && chats.some(chat => isEqual(chat.resource, session.resource));
-			return hasPeers || (chats.length && this._comparisonSessions.read(reader).has(session.resource)) ? chats : [undefined];
+			return hasPeers || (chats.length > 0 && this._comparisonSessions.read(reader).has(session.resource)) ? chats : [undefined];
 		});
-		this._statusListeners.set(session.sessionId, autorunPerKeyedItem(targets, chat => chat, (chat, _value, store) => {
-			store.add(this._createStatusListener(session, chat));
+		// The aggregate and the main chat share a resource. Keep its pending completion across hydration.
+		this._statusListeners.set(session.sessionId, autorunPerKeyedItem(targets, chat => (chat ?? session).resource.toString(), (_key, chat, store) => {
+			this._trackStatus(session, chat, store);
 		}));
 	}
 
-	private _createStatusListener(session: ISession, chat?: IChat): DisposableStore {
-		const store = new DisposableStore();
-		const resource = chat?.resource ?? session.resource;
+	private _trackStatus(session: ISession, chat: IObservable<IChat | undefined>, store: DisposableStore): void {
+		const resource = (chat.get() ?? session).resource;
 		store.add(toDisposable(() => this._clearNotification(resource)));
-		let completedAt: number;
-		const completedNotificationScheduler = store.add(new RunOnceScheduler(() => void this._notify(session, SessionStatus.Completed, chat, completedAt), this._getCompletedNotificationDelay()));
-		store.add(autorunDelta((chat ?? session).status, ({ lastValue, newValue }) => {
-			if (lastValue === undefined || lastValue === newValue) {
+		let status: SessionStatus | undefined;
+		let modified: number | undefined;
+		let timestamp: number;
+		const completedNotificationScheduler = store.add(new RunOnceScheduler(() => void this._notify(session, SessionStatus.Completed, chat.get(), timestamp), this._getCompletedNotificationDelay()));
+		store.add(autorun(reader => {
+			const target = chat.read(reader) ?? session;
+			const next = target.status.read(reader);
+			if (next === SessionStatus.Error) {
+				// An unreachable host presents active requests as errors, but has not resolved them.
+				const connection = session.remoteConnectionStatus?.read(reader);
+				if (connection?.kind === 'disconnected' || connection?.kind === 'incompatible') {
+					return;
+				}
+			}
+			if (status === next) {
+				return;
+			}
+			const previous = status;
+			status = next;
+			if (previous === SessionStatus.NeedsInput) {
+				void this._hostService.clearWindowAttention([getChatNotificationDedupeKey(resource, ChatNotificationKind.NeedsInput)], timestamp);
+			}
+			// Prefer the provider's shared revision. Some providers don't advance it for every status change.
+			const updated = target.updatedAt.get()?.getTime();
+			const now = Date.now();
+			timestamp = updated !== undefined && updated > (modified ?? 0) && updated <= now ? updated : now;
+			modified = updated;
+			if (previous === undefined) {
 				return;
 			}
 
 			this._clearNotification(resource);
-			if (lastValue === SessionStatus.NeedsInput) {
-				void this._hostService.clearWindowAttention([getChatNotificationDedupeKey(resource, ChatNotificationKind.NeedsInput)]);
-			}
-			if (newValue === SessionStatus.Completed) {
-				completedAt = Date.now();
+			if (next === SessionStatus.Completed) {
 				completedNotificationScheduler.schedule();
 			} else {
 				completedNotificationScheduler.cancel();
 			}
-			if (newValue === SessionStatus.NeedsInput || newValue === SessionStatus.Error) {
-				void this._notify(session, newValue, chat);
+			if (next === SessionStatus.NeedsInput || next === SessionStatus.Error) {
+				void this._notify(session, next, chat.get(), timestamp);
 			}
 		}));
-		return store;
 	}
 
-	private async _notify(session: ISession, status: SessionStatus, chat?: IChat, notifyTimestamp = Date.now()): Promise<void> {
+	private async _notify(session: ISession, status: SessionStatus, chat: IChat | undefined, notifyTimestamp: number): Promise<void> {
 		if ((chat ?? session).status.get() !== status) {
 			return;
 		}
@@ -191,6 +211,7 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 				body: this._sanitizeOSToastText(this._getNotificationBody(chat ?? session, status)),
 				actions: [localize('sessions.notification.openSession', "Open Session")],
 				dedupeKey,
+				notifyTimestamp,
 			}, cts.token);
 
 			if (result.clicked || typeof result.actionIndex === 'number') {

@@ -17,6 +17,8 @@ export interface IToastOptions {
 	 * Prevents another live native toast with the same key from being shown.
 	 */
 	readonly dedupeKey?: string;
+	/** The event whose window attention this toast acknowledges when activated. */
+	readonly notifyTimestamp?: number;
 
 	readonly title: string;
 	readonly body?: string;
@@ -78,8 +80,8 @@ export interface IHostService {
 	 */
 	focus(targetWindow: Window, options?: IWindowFocusOptions): Promise<void>;
 
-	/** Acknowledge matching attention requests in all windows without transferring focus. */
-	clearWindowAttention(keys: readonly string[]): Promise<void>;
+	/** Acknowledge matching attention up to the given event time (default: now) without transferring focus. */
+	clearWindowAttention(keys: readonly string[], through?: number): Promise<void>;
 
 	//#endregion
 

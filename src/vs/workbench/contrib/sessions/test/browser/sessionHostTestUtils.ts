@@ -192,6 +192,7 @@ export function sessionHostServiceOf(store: Pick<DisposableStore, 'add'>, grid: 
 export function focusedSessionHostServiceOf(shown: IObservable<TestShown | undefined>): IFocusedSessionHostService {
 	const host = upcastPartial<ISessionHost>({
 		kind: SessionHostKind.MainWindow,
+		windowId: constObservable(mainWindow.vscodeWindowId),
 		session: derived(reader => sessionOfShown(shown.read(reader))),
 		chat: derived(reader => chatOfShown(shown.read(reader), reader)),
 	});

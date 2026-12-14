@@ -615,8 +615,8 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 		}
 	}
 
-	async clearWindowAttention(_windowId: number | undefined, keys: readonly string[]): Promise<void> {
-		this.windowAttention.clear([...this.windowsMainService.getWindows(), ...this.auxiliaryWindowsMainService.getWindows()], keys);
+	async clearWindowAttention(_windowId: number | undefined, keys: readonly string[], through: number): Promise<void> {
+		this.windowAttention.clear([...this.windowsMainService.getWindows(), ...this.auxiliaryWindowsMainService.getWindows()], keys, through);
 	}
 
 	async setMinimumSize(windowId: number | undefined, width: number | undefined, height: number | undefined): Promise<void> {

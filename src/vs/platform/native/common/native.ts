@@ -194,8 +194,10 @@ export interface IWindowFocusOptions {
 	readonly mode?: FocusMode;
 	/** Identifies a notification whose window attention can be cleared across windows. */
 	readonly notifyKey?: string;
-	/** When the event was observed, before any delay in requesting attention. */
+	/** Source time of the event, before any delay in requesting attention. */
 	readonly notifyTimestamp?: number;
+	/** Identifies the same event across windows even when a provider has no shared clock. */
+	readonly notifyEventId?: string;
 }
 
 export const enum FocusMode {
@@ -422,7 +424,7 @@ export interface ICommonNativeHostService {
 	 * Defaults to {@link FocusMode.Transfer}.
 	 */
 	focusWindow(options?: INativeHostOptions & IWindowFocusOptions): Promise<void>;
-	clearWindowAttention(keys: readonly string[]): Promise<void>;
+	clearWindowAttention(keys: readonly string[], through: number): Promise<void>;
 
 	// Dialogs
 	showMessageBox(options: MessageBoxOptions & INativeHostOptions): Promise<MessageBoxReturnValue>;

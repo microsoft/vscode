@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -23,7 +24,7 @@ import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/
 import { IHostService, IToastOptions, IToastResult } from '../../../../../workbench/services/host/browser/host.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IFocusedSessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
-import { IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionWorkspace, SessionRemoteConnectionStatus, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparison, ISessionComparisonParticipant, ISessionComparisonService } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { SessionsWindowNotifier } from '../../browser/sessionsWindowNotifier.js';
@@ -114,11 +115,13 @@ class TestChatService extends mock<IChatService>() {
 }
 
 class TestChatWidgetService extends mock<IChatWidgetService>() {
-	override readonly onDidChangeFocusedWidget = Event.None;
-
 	override getWidgetBySessionResource(_resource: URI) {
 		return undefined;
 	}
+}
+
+function chatDefaults() {
+	return { interactivity: constObservable(ChatInteractivity.Full), updatedAt: constObservable<Date | undefined>(undefined) };
 }
 
 function createSession(id: string, initialStatus: SessionStatus, workspaceLabel = 'vscode'): { session: ISession; status: ReturnType<typeof observableValue<SessionStatus>> } {
@@ -128,6 +131,7 @@ function createSession(id: string, initialStatus: SessionStatus, workspaceLabel 
 		override readonly resource = URI.parse(`test:///${id}`);
 		override readonly title = observableValue(`title-${id}`, `Fix ${id}`);
 		override readonly status = status;
+		override readonly updatedAt = constObservable(new Date(0));
 		override readonly chats = constObservable<readonly IChat[]>([]);
 		override readonly workspace = observableValue<ISessionWorkspace | undefined>(`workspace-${id}`, new class extends mock<ISessionWorkspace>() {
 			override readonly label = workspaceLabel;
@@ -218,16 +222,16 @@ suite('SessionsWindowNotifier', () => {
 		});
 	});
 
-	test('does not acknowledge the previous window when focus arrives before the host changes', () => {
+	test('does not acknowledge the previous window while the newly focused host is loading', () => {
 		const { session } = createSession('parent', SessionStatus.InProgress);
 		const windowHost = (fragment: string) => focusedSessionHostServiceOf(constObservable({
 			session, chat: upcastPartial<IChat>({ resource: session.resource.with({ fragment }) }),
 		})).getFocusedHost();
-		const previous = windowHost('previous');
+		const previous = { ...windowHost('previous'), windowId: constObservable(mainWindow.vscodeWindowId + 1) };
 		const current = windowHost('current');
-		const focusedHost = observableValue('focusedHost', previous);
+		const focusedHost = observableValue<typeof current>('focusedHost', previous);
 		const { host, focus } = createNotifier(session, {}, comparisonService(), upcastPartial<IFocusedSessionHostService>({
-			focusedHost, getFocusedHost: () => current,
+			focusedHost, getFocusedHost: () => focusedHost.get(),
 		}));
 		host.attention.add('chat-session:test:/parent#previous:idle');
 		host.attention.add('chat-session:test:/parent#current:idle');
@@ -239,9 +243,9 @@ suite('SessionsWindowNotifier', () => {
 
 	test('a peer outside a comparison keeps its own attention until that peer is viewed', async () => {
 		const { session, status } = createSession('parent', SessionStatus.InProgress);
-		const main = upcastPartial<IChat>({ resource: session.resource, status: constObservable(SessionStatus.InProgress) });
+		const main = upcastPartial<IChat>({ ...chatDefaults(), resource: session.resource, status: constObservable(SessionStatus.InProgress) });
 		const peerStatus = observableValue('peerStatus', SessionStatus.InProgress);
-		const peer = upcastPartial<IChat>({ resource: session.resource.with({ fragment: 'peer' }), status: peerStatus, title: session.title, workspace: session.workspace });
+		const peer = upcastPartial<IChat>({ ...chatDefaults(), resource: session.resource.with({ fragment: 'peer' }), status: peerStatus, title: session.title, workspace: session.workspace });
 		const { host, sessions, focus } = createNotifier(upcastPartial<ISession>({ ...session, chats: constObservable([main, peer]) }), {
 			[ChatConfiguration.NotifyWindowOnConfirmation]: ChatNotificationMode.WindowNotFocused,
 		});
@@ -261,12 +265,72 @@ suite('SessionsWindowNotifier', () => {
 		});
 	});
 
+	test('ignores tool and hidden workers and starts tracking a peer when it becomes visible', async () => {
+		const { session, status } = createSession('parent', SessionStatus.InProgress);
+		const workerStatus = observableValue('worker', SessionStatus.InProgress);
+		const interactivity = observableValue('interactivity', ChatInteractivity.Hidden);
+		const main = upcastPartial<IChat>({ ...chatDefaults(), resource: session.resource, status });
+		const worker = { ...chatDefaults(), status: workerStatus, title: session.title, workspace: session.workspace };
+		const tool = upcastPartial<IChat>({ ...worker, resource: session.resource.with({ fragment: 'tool' }), origin: { kind: ChatOriginKind.Tool } });
+		const peer = upcastPartial<IChat>({ ...worker, resource: session.resource.with({ fragment: 'peer' }), interactivity });
+		const { host } = createNotifier(upcastPartial<ISession>({ ...session, chats: constObservable([main, tool, peer]) }), {
+			[ChatConfiguration.NotifyWindowOnResponseReceived]: ChatNotificationMode.WindowNotFocused,
+		});
+		workerStatus.set(SessionStatus.Completed, undefined);
+		await flushNotifications();
+		interactivity.set(ChatInteractivity.Full, undefined);
+		workerStatus.set(SessionStatus.InProgress, undefined);
+		workerStatus.set(SessionStatus.Completed, undefined);
+		await flushNotifications();
+		assert.deepStrictEqual(host.toasts.map(toast => toast.dedupeKey), ['chat-session:test:/parent#peer:idle']);
+	});
+
+	test('keeps the provider completion time and pending notification when a peer is added', async () => {
+		const { session, status } = createSession('parent', SessionStatus.InProgress);
+		const updatedAt = observableValue('updatedAt', new Date(10));
+		const main = upcastPartial<IChat>({ ...chatDefaults(), resource: session.resource, status, updatedAt, title: session.title, workspace: session.workspace });
+		const peer = upcastPartial<IChat>({ ...chatDefaults(), resource: session.resource.with({ fragment: 'peer' }), status: constObservable(SessionStatus.InProgress) });
+		const chats = observableValue<readonly IChat[]>('chats', [main]);
+		const { host } = createNotifier(upcastPartial<ISession>({ ...session, chats, updatedAt }), {
+			[ChatConfiguration.NotifyWindowOnResponseReceived]: ChatNotificationMode.WindowNotFocused,
+		});
+		transaction(tx => {
+			updatedAt.set(new Date(20), tx);
+			status.set(SessionStatus.Completed, tx);
+		});
+		chats.set([main, peer], undefined);
+		await flushNotifications();
+		assert.deepStrictEqual(host.toasts.map(toast => [toast.dedupeKey, toast.notifyTimestamp]), [['chat-session:test:/parent:idle', 20]]);
+	});
+
+	test('a transport error does not resolve a pending approval', async () => {
+		const { session, status } = createSession('remote', SessionStatus.InProgress);
+		const remoteConnectionStatus = observableValue<SessionRemoteConnectionStatus>('connection', { kind: 'connected' });
+		const { host } = createNotifier(upcastPartial<ISession>({ ...session, remoteConnectionStatus }), {
+			[ChatConfiguration.NotifyWindowOnConfirmation]: ChatNotificationMode.WindowNotFocused,
+		});
+		status.set(SessionStatus.NeedsInput, undefined);
+		await flushNotifications();
+		transaction(tx => {
+			remoteConnectionStatus.set({ kind: 'incompatible' }, tx);
+			status.set(SessionStatus.Error, tx);
+		});
+		const offline = [...host.attention];
+		transaction(tx => {
+			remoteConnectionStatus.set({ kind: 'connected' }, tx);
+			status.set(SessionStatus.InProgress, tx);
+		});
+		assert.deepStrictEqual({ offline, resolved: [...host.attention] }, { offline: ['chat-session:test:/remote:needsInput'], resolved: [] });
+	});
+
 	test('uses confirmation setting for needs-input transitions', async () => {
 		const { session, status } = createSession('needs-input', SessionStatus.InProgress);
-		const { host } = createNotifier(session, {
+		const updatedAt = observableValue('updatedAt', new Date(10));
+		const { host } = createNotifier(upcastPartial<ISession>({ ...session, updatedAt }), {
 			[ChatConfiguration.NotifyWindowOnConfirmation]: ChatNotificationMode.WindowNotFocused,
 		});
 
+		updatedAt.set(new Date(20), undefined);
 		status.set(SessionStatus.NeedsInput, undefined);
 		await flushNotifications();
 
@@ -280,6 +344,7 @@ suite('SessionsWindowNotifier', () => {
 				body: 'Needs input in vscode.',
 				actions: ['Open Session'],
 				dedupeKey: 'chat-session:test:/needs-input:needsInput',
+				notifyTimestamp: 20,
 			}],
 			focusModes: [FocusMode.Notify],
 			attention: ['chat-session:test:/needs-input:needsInput'],
@@ -400,6 +465,7 @@ suite('SessionsWindowNotifier', () => {
 	test('notifies and opens each inactive nested attempt without relying on parent status changes', async () => {
 		const base = createSession('parent', SessionStatus.InProgress);
 		const chats = ['active', 'waiting-one', 'waiting-two'].map(id => ({
+			...chatDefaults(),
 			resource: URI.parse(`test:/parent#${id}`),
 			status: observableValue(id, SessionStatus.InProgress),
 			title: constObservable(id),
@@ -450,10 +516,12 @@ suite('SessionsWindowNotifier', () => {
 		test(`notifies ordinary peers ${existingPeer ? 'already present when a comparison arrives' : 'added after comparison tracking starts'}`, async () => {
 			const base = createSession('parent', SessionStatus.InProgress);
 			const attempt = upcastPartial<IChat>({
+				...chatDefaults(),
 				resource: URI.parse('test:/parent#attempt'), status: constObservable(SessionStatus.InProgress),
 			});
 			const peerStatus = observableValue('peerStatus', SessionStatus.InProgress);
 			const peer = upcastPartial<IChat>({
+				...chatDefaults(),
 				resource: URI.parse('test:/parent#peer'), status: peerStatus,
 				title: constObservable('Ordinary peer'), workspace: base.session.workspace,
 			});
@@ -534,7 +602,7 @@ suite('SessionsWindowNotifier', () => {
 		base.status.set(SessionStatus.NeedsInput, undefined);
 		await flushNotifications();
 		base.status.set(SessionStatus.Completed, undefined);
-		chats.set([upcastPartial<IChat>({ resource: chatResource, status: constObservable(SessionStatus.Completed) })], undefined);
+		chats.set([upcastPartial<IChat>({ ...chatDefaults(), resource: chatResource, status: constObservable(SessionStatus.Completed) })], undefined);
 		await flushNotifications();
 		assert.deepStrictEqual(host.toasts.map(toast => toast.dedupeKey), ['chat-session:test:/unhydrated:needsInput']);
 	});
@@ -644,6 +712,7 @@ suite('SessionsWindowNotifier', () => {
 	test('tracks ordinary chats alongside participants and restores aggregate fallback for archived comparisons', async () => {
 		const base = createSession('parent', SessionStatus.InProgress);
 		const makeChat = (id: string) => ({
+			...chatDefaults(),
 			resource: base.session.resource.with({ fragment: id }), status: observableValue(id, SessionStatus.InProgress),
 			title: constObservable(id), workspace: base.session.workspace,
 		});
@@ -686,7 +755,7 @@ suite('SessionsWindowNotifier', () => {
 		const active = createSession('active', SessionStatus.InProgress);
 		const waiting = createSession('destination', SessionStatus.InProgress);
 		const activeChat = upcastPartial<IChat>({ resource: active.session.resource });
-		const waitingChat = upcastPartial<IChat>({ resource: waiting.session.resource.with({ fragment: 'moved' }), status: waiting.status, title: waiting.session.title, workspace: waiting.session.workspace });
+		const waitingChat = upcastPartial<IChat>({ ...chatDefaults(), resource: waiting.session.resource.with({ fragment: 'moved' }), status: waiting.status, title: waiting.session.title, workspace: waiting.session.workspace });
 		const parent = upcastPartial<ISession>({ resource: waiting.session.resource, sessionId: 'destination', chats: constObservable([waitingChat]), status: constObservable(SessionStatus.InProgress) });
 		const a = upcastPartial<ISessionComparison>({
 			id: 'a', participants: [
@@ -717,7 +786,7 @@ suite('SessionsWindowNotifier', () => {
 
 	test('a moved live model and its catalog chat produce one toast opening the destination', async () => {
 		const base = createSession('parent', SessionStatus.InProgress);
-		const chat = upcastPartial<IChat>({ resource: base.session.resource.with({ fragment: 'attempt' }), status: base.status, title: base.session.title, workspace: base.session.workspace });
+		const chat = upcastPartial<IChat>({ ...chatDefaults(), resource: base.session.resource.with({ fragment: 'attempt' }), status: base.status, title: base.session.title, workspace: base.session.workspace });
 		const parent = upcastPartial<ISession>({ resource: base.session.resource, sessionId: 'parent', chats: constObservable([chat]), status: constObservable(SessionStatus.InProgress) });
 		const needsInput = observableValue<{ title: string } | undefined>('needsInput', undefined);
 		const model = new class extends mock<IChatModel>() {
