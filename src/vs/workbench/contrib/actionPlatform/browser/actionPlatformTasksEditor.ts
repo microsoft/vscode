@@ -25,6 +25,7 @@ export interface INewTaskOptions {
 	readonly appKey?: string;
 	readonly description?: string;
 	readonly editTaskId?: string;
+	readonly issue?: { readonly number: number; readonly url: string; readonly title: string };
 }
 
 export function stateLabel(state: TaskState | 'all'): string {

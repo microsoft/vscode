@@ -782,7 +782,7 @@ class TasksPane extends ViewPane {
 				const row = append(host, $('.ap-tl-row'));
 				const text = append(row, $('.ap-tl-text'));
 				const title = append(text, $('.ap-tl-title'));
-				const createTask = () => this.commandService.executeCommand(ActionPlatformTaskCommands.NewTask, { appKey: app.key, description: issueTaskDescription(issue) });
+				const createTask = () => this.commandService.executeCommand(ActionPlatformTaskCommands.NewTask, { appKey: app.key, description: issueTaskDescription(issue), issue: { number: issue.number, url: issue.url, title: issue.title } });
 
 				row.tabIndex = 0;
 				row.dataset.issueKey = key;

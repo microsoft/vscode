@@ -39,6 +39,7 @@ export interface INewTask {
 	readonly createdBy: string;
 	readonly defaults: Partial<ITaskDefaults>;
 	readonly createIssue?: boolean;
+	readonly issue?: { readonly number: number; readonly url: string };
 }
 
 export interface ITaskEventRecord {
@@ -187,6 +188,7 @@ export class ActionPlatformTasksService extends Disposable implements IActionPla
 			createdBy: input.createdBy,
 			defaultsSnapshot: input.defaults,
 			createIssue: input.createIssue,
+			issue: input.issue,
 			archived: false,
 		};
 

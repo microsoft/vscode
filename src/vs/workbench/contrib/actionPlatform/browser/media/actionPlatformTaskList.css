@@ -644,3 +644,12 @@
 		transition: none;
 	}
 }
+
+.ap-nt-issue {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 10px;
+	border: 1px solid var(--vscode-focusBorder, currentColor);
+	border-radius: 6px;
+}

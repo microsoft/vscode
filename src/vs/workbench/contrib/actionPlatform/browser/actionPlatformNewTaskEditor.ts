@@ -52,6 +52,7 @@ interface INewTaskForm {
 	provider: AgentCliId;
 	model: string;
 	createIssue: boolean;
+	issue?: { number: number; url: string; title: string; appKey: string };
 	advanced: boolean;
 	collapsed: Set<string>;
 	scrollTop: number;
@@ -180,7 +181,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 			return;
 		}
 
-		const replaces = !!(options.description || options.editTaskId);
+		const replaces = !!(options.description || options.editTaskId || options.issue);
 
 		if (!input.form) {
 			input.form = this.freshForm(options);
@@ -249,7 +250,8 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 			: cloned.length === 1 ? [cloned[0].key] : this.currentApps().map(app => app.key);
 
 		return {
-			title: '',
+			title: options.issue?.title ?? '',
+			issue: options.issue && options.appKey ? { ...options.issue, appKey: options.appKey } : undefined,
 			description: options.description ?? '',
 			apps: new Set(preselected),
 			appSearch: '',
@@ -325,6 +327,20 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		title.placeholder = localize('actionPlatform.newTask.titlePlaceholder', "Add title...");
 		title.value = form.title;
 		store.add(addDisposableListener(title, EventType.INPUT, () => form.title = title.value));
+
+		if (form.issue) {
+			const chip = append(content, $('.ap-nt-field.ap-nt-issue'));
+			const text = append(chip, $('span.ap-nt-hint'));
+			const clear = append(chip, $('button.ap-nt-link')) as HTMLButtonElement;
+
+			text.textContent = localize('actionPlatform.newTask.existingIssue', "Working on existing issue #{0}. No new issue is created and the branch uses its number.", form.issue.number);
+			clear.type = 'button';
+			clear.textContent = localize('actionPlatform.newTask.detachIssue', "Detach");
+			store.add(addDisposableListener(clear, EventType.CLICK, () => {
+				form.issue = undefined;
+				this.render();
+			}));
+		}
 
 		const descriptionField = append(content, $('.ap-nt-field'));
 		const descriptionLabel = append(descriptionField, $('label.ap-nt-label'));
@@ -546,7 +562,8 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		const issue = append(issueLabel, $('input')) as HTMLInputElement;
 
 		issue.type = 'checkbox';
-		issue.checked = form.createIssue;
+		issue.checked = form.createIssue && !form.issue;
+		issue.disabled = !!form.issue;
 		append(issueLabel, $('span')).textContent = localize('actionPlatform.newTask.createIssue', "Create Platform Issue");
 
 		const warning = append(content, $('.ap-nt-hint.ap-nt-warning'));
@@ -649,7 +666,7 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 			return;
 		}
 
-		const apps = this.clonedApps().filter(app => form.apps.has(app.key));
+		const apps = this.clonedApps().filter(app => form.apps.has(app.key) && (!form.issue || app.key === form.issue.appKey));
 		const defaults = this.detection.defaults();
 		const model = form.model.trim() || defaults.models[form.provider];
 		const lanes = apps.map(app => draftLane({ appId: app.app.id, appName: app.app.name, appKey: app.key }, form.provider, model));
@@ -681,7 +698,8 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 					apps: lanes,
 					createdBy: session?.account.label ?? 'local',
 					defaults,
-					createIssue: form.createIssue,
+					createIssue: form.issue ? false : form.createIssue,
+					issue: form.issue ? { number: form.issue.number, url: form.issue.url } : undefined,
 				});
 
 				id = task.id;
@@ -752,6 +770,7 @@ registerAction2(class extends Action2 {
 			appKey: typeof value.appKey === 'string' ? value.appKey : undefined,
 			description: typeof value.description === 'string' ? value.description : undefined,
 			editTaskId: typeof value.editTaskId === 'string' ? value.editTaskId : undefined,
+			issue: value.issue && typeof value.issue.number === 'number' && typeof value.issue.url === 'string' ? { number: value.issue.number, url: value.issue.url, title: typeof value.issue.title === 'string' ? value.issue.title : '' } : undefined,
 		});
 	}
 });
