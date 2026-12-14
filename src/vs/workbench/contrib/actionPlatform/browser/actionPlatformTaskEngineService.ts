@@ -18,7 +18,6 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { AgentEvent, IToolCall } from '../common/actionPlatformAgents.js';
 import { IActionPlatformContextEntries } from '../common/actionPlatformContextEntries.js';
@@ -68,7 +67,7 @@ export interface IActionPlatformTaskEngine {
 	sendInput(taskId: string, appId: string, text: string): Promise<boolean>;
 	resolvePermission(taskId: string, appId: string, allow: boolean): Promise<void>;
 	approveAll(taskId: string): Promise<void>;
-	openPullRequestForMerge(taskId: string, appId: string): Promise<void>;
+	mergePullRequest(taskId: string, appId: string): Promise<void>;
 	isRunning(taskId: string, appId: string): boolean;
 	isAgentRunning(taskId: string, appId: string): boolean;
 	isPaused(taskId: string, appId: string): boolean;
@@ -95,6 +94,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 	readonly onDidChangeLane: Event<ILaneChange>;
 
 	private readonly running = this._register(new DisposableMap<string, CancellationTokenSource>());
+	private readonly mergeAfterFix = new Map<string, number>();
 	private readonly runIds = new Map<string, string>();
 	private readonly approvedTasks = new Set<string>();
 	private readonly lanesByRun = new Map<string, { taskId: string; appId: string; transcript: string[] }>();
@@ -109,7 +109,6 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		@IActionPlatformAgentDetection private readonly detection: IActionPlatformAgentDetection,
 		@IActionPlatformWorkspaces private readonly workspaces: IActionPlatformWorkspaces,
 		@IFileService private readonly fileService: IFileService,
-		@IOpenerService private readonly openerService: IOpenerService,
 		@INotificationService private readonly notificationService: INotificationService,
 	) {
 		super();
@@ -508,6 +507,10 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			} finally {
 				this.running.deleteAndDispose(key);
 			}
+
+			if (this.mergeAfterFix.has(key) && this.tasks.get(taskId)?.apps.find(lane => lane.appId === appId)?.stage === LaneStage.Review) {
+				await this.mergePullRequest(taskId, appId);
+			}
 		});
 	}
 
@@ -596,14 +599,47 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		return this.runtime.send(runId, text);
 	}
 
-	async openPullRequestForMerge(taskId: string, appId: string): Promise<void> {
-		const url = this.tasks.get(taskId)?.apps.find(lane => lane.appId === appId)?.pullRequest?.url ?? (await this.engine.ensurePullRequest(taskId, appId))?.url;
+	async mergePullRequest(taskId: string, appId: string): Promise<void> {
+		const task = this.tasks.get(taskId);
+		const pullRequest = task?.apps.find(lane => lane.appId === appId)?.pullRequest ?? await this.engine.ensurePullRequest(taskId, appId);
+		const entry = task && this.workspaces.apps().find(candidate => candidate.app.id === appId && candidate.project.id === task.projectId);
 
-		if (url) {
-			await this.openerService.open(URI.parse(url));
-		} else {
+		if (!pullRequest || !entry || !this.workspaces.isCloned(entry)) {
 			this.notificationService.warn(localize('actionPlatform.engine.noPullRequest', "No pull request was found for this branch. Push it first."));
+
+			return;
 		}
+
+		const cwd = entry.folder.fsPath;
+
+		if (pullRequest.draft) {
+			await this.platform.runCommand({ cwd, argv: ['gh', 'pr', 'ready', String(pullRequest.number)], timeoutMs: 60_000 });
+		}
+
+		const merge = await this.platform.runCommand({ cwd, argv: ['gh', 'pr', 'merge', String(pullRequest.number), '--squash', '--delete-branch'], timeoutMs: 120_000 });
+
+		if (merge.code !== 0) {
+			const reason = merge.output.trim().split('\n').slice(-5).join(' ');
+			const fixes = this.mergeAfterFix.get(laneKey(taskId, appId)) ?? 0;
+
+			if (fixes >= 3) {
+				this.mergeAfterFix.delete(laneKey(taskId, appId));
+				this.notificationService.warn(localize('actionPlatform.engine.mergeFailed', "The merge did not complete after {0} automatic fixes: {1}", fixes, reason));
+
+				return;
+			}
+
+			this.notificationService.info(localize('actionPlatform.engine.mergeFixing', "The merge did not complete. The agent is fixing it: {0}", reason));
+			this.mergeAfterFix.set(laneKey(taskId, appId), fixes + 1);
+			await this.engine.setLane(taskId, appId, lane => ({ ...lane, stage: LaneStage.Agent, attempt: 0, extraInstruction: [lane.extraInstruction, `Merging pull request #${pullRequest.number} failed: ${reason}\nFix the cause yourself (rebase on the base branch, resolve conflicts, fix failing checks), push the branch, and do not ask for confirmation.`].filter(Boolean).join('\n\n') }));
+			this.startLane(taskId, appId);
+
+			return;
+		}
+
+		this.mergeAfterFix.delete(laneKey(taskId, appId));
+		await this.engine.setLane(taskId, appId, lane => ({ ...lane, stage: LaneStage.Merged, status: 'done' }));
+		this.notificationService.info(localize('actionPlatform.engine.merged', "Pull request #{0} merged.", pullRequest.number));
 	}
 
 	resumeInterrupted(): void {
@@ -728,11 +764,11 @@ registerAction2(class extends Action2 {
 	async run(accessor: ServicesAccessor, taskId: string, appId: string): Promise<void> {
 		const engine = accessor.get(IActionPlatformTaskEngine);
 		const { confirmed } = await accessor.get(IDialogService).confirm({
-			message: localize('actionPlatform.engine.confirmMerge', "Open the pull request to review and merge it? Action Studio never merges automatically."),
+			message: localize('actionPlatform.engine.confirmMerge', "Merge this pull request now?"),
 		});
 
 		if (confirmed) {
-			await engine.openPullRequestForMerge(taskId, appId);
+			await engine.mergePullRequest(taskId, appId);
 		}
 	}
 });
