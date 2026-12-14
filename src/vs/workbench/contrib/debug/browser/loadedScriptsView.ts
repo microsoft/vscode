@@ -723,6 +723,12 @@ class LoadedScriptsRenderer implements ICompressibleTreeRenderer<BaseTreeItem, F
 			} else {
 				options.fileKind = FileKind.FOLDER;
 			}
+			if (src?.origin) {
+				options.title = `${options.title}\n${src.origin}`;
+			}
+			if (src?.presentationHint === 'deemphasize') {
+				options.extraClasses = ['disabled'];
+			}
 		}
 		options.matches = createMatches(filterData);
 
