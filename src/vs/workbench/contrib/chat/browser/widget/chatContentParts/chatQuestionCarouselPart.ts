@@ -1647,7 +1647,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				: option.label;
 			const listItem = dom.$('.chat-question-list-item');
 			listbox.addOption(listItem, `option-${question.id}`);
-			listItem.setAttribute('aria-label', localize('chat.questionCarousel.optionLabel', "Option {0}: {1}", index + 1, optionLabel));
+			listItem.setAttribute('aria-label', option.description
+				? localize('chat.questionCarousel.optionLabelWithDescription', "Option {0}: {1}. {2}", index + 1, optionLabel, option.description)
+				: localize('chat.questionCarousel.optionLabel', "Option {0}: {1}", index + 1, optionLabel));
 
 			const number = dom.$('.chat-question-list-number');
 			number.textContent = `${index + 1}`;
@@ -1656,10 +1658,18 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			const indicator = dom.$('.chat-question-list-indicator');
 			indicators.push(indicator);
 
-			// Label with optional description (format: "Title - Description")
 			const label = dom.$('.chat-question-list-label');
 			const separatorIndex = optionLabel.indexOf(' - ');
-			if (separatorIndex !== -1) {
+			if (option.description) {
+				listItem.classList.add('has-description');
+				const titleSpan = dom.$('span.chat-question-list-label-title');
+				titleSpan.textContent = optionLabel;
+				label.appendChild(titleSpan);
+
+				const descSpan = dom.$('span.chat-question-list-label-desc');
+				descSpan.textContent = option.description;
+				label.appendChild(descSpan);
+			} else if (separatorIndex !== -1) {
 				listItem.classList.add('has-description');
 				const titleSpan = dom.$('span.chat-question-list-label-title');
 				titleSpan.textContent = optionLabel.substring(0, separatorIndex);
@@ -1680,11 +1690,13 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				e.preventDefault();
 				e.stopPropagation();
 				updateSelection(index);
-				this.handleNextOrSubmit();
+				if (question.submitOnOptionSelection !== false) {
+					this.handleNextOrSubmit();
+				}
 			}));
 
 			this._inputBoxes.add(this._hoverService.setupDelayedHover(listItem, {
-				content: optionLabel,
+				content: option.description ? localize('chat.questionCarousel.optionWithDescription', "{0}\n{1}", optionLabel, option.description) : optionLabel,
 				position: { hoverPosition: HoverPosition.BELOW },
 				appearance: { showPointer: true }
 			}));
@@ -1763,10 +1775,11 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				e.preventDefault();
 				newIndex = listbox.clampedIndex(data.selectedIndex - 1);
 			} else if ((event.keyCode === KeyCode.Enter || event.keyCode === KeyCode.Space) && !event.metaKey && !event.ctrlKey) {
-				// Enter confirms current selection and advances to next question
 				e.preventDefault();
 				e.stopPropagation();
-				this.handleNextOrSubmit();
+				if (question.submitOnOptionSelection !== false) {
+					this.handleNextOrSubmit();
+				}
 				return;
 			} else if (event.keyCode >= KeyCode.Digit1 && event.keyCode <= KeyCode.Digit9) {
 				// Number keys 1-9 select the corresponding option, or focus freeform for next number
@@ -2197,6 +2210,13 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			questionValue.append(questionPrefix, questionValue.ownerDocument.createTextNode(' '), questionTextValue);
 			summaryItem.appendChild(questionValue);
 
+			const detailedMessage = question.detailedMessage;
+			const detailedValue = isMarkdownString(detailedMessage) ? detailedMessage.value : detailedMessage;
+			if (question.showDetailedMessageInSummary && detailedMessage && detailedValue?.trim() && detailedValue.trim() !== displayedQuestion) {
+				const detailedMarkdown = isMarkdownString(detailedMessage) ? MarkdownString.lift(detailedMessage) : new MarkdownString(detailedMessage);
+				summaryItem.appendChild(this.renderQuestionMarkdown('.chat-question-summary-question-detail', detailedMarkdown, summaryStore));
+			}
+
 			const decision = dom.$('.chat-question-summary-decision');
 			const answerValue = answer === undefined
 				? options?.answerFallback ?? localize('chat.questionCarousel.conversationNotAnswered', "Not answered yet")
@@ -2261,12 +2281,22 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			const selected = selectedValues.has(option.value);
 			const optionItem = dom.$('li.chat-question-summary-option');
 			optionItem.classList.toggle('selected', selected);
+			const optionAriaLabel = option.description
+				? localize('chat.questionCarousel.optionWithDescription', "{0}\n{1}", option.label, option.description)
+				: option.label;
 			optionItem.setAttribute('aria-label', selected
-				? localize('chat.questionCarousel.selectedOptionAriaLabel', "{0}, selected", option.label)
-				: option.label);
+				? localize('chat.questionCarousel.selectedOptionAriaLabel', "{0}, selected", optionAriaLabel)
+				: optionAriaLabel);
 			const optionLabel = dom.$('span.chat-question-summary-option-label');
 			optionLabel.textContent = option.label;
-			optionItem.appendChild(optionLabel);
+			const optionContent = dom.$('div.chat-question-summary-option-content');
+			optionContent.appendChild(optionLabel);
+			if (option.description) {
+				const optionDescription = dom.$('span.chat-question-summary-option-description');
+				optionDescription.textContent = option.description;
+				optionContent.appendChild(optionDescription);
+			}
+			optionItem.appendChild(optionContent);
 			if (selected) {
 				optionItem.appendChild(this.renderSelectedOptionState());
 			}

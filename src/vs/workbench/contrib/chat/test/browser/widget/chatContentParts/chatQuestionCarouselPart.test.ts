@@ -1343,6 +1343,43 @@ suite('ChatQuestionCarouselPart', () => {
 			});
 		});
 
+		test('keeps handoff option selection separate from explicit submission', () => {
+			createWidget(createMockCarousel([{
+				id: 'handoff',
+				type: 'singleSelect',
+				title: 'Hand Off',
+				submitOnOptionSelection: false,
+				allowFreeformInput: false,
+				options: [{
+					id: 'writer',
+					label: 'Write the Message',
+					value: 'writer',
+					description: 'Agent: Writer\nPrompt: Write the message.',
+				}],
+			}]));
+			const list = widget.domNode.querySelector('.chat-question-list')!;
+			const option = list.querySelector<HTMLElement>('.chat-question-list-item')!;
+			option.click();
+			const afterClick = submittedAnswers?.get('handoff');
+			list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+			const afterKeyboardActivation = submittedAnswers?.get('handoff');
+			getFooterButtons()[0].click();
+
+			assert.deepStrictEqual({
+				afterClick,
+				afterKeyboardActivation,
+				submitted: submittedAnswers?.get('handoff'),
+				description: option.querySelector('.chat-question-list-label-desc')?.textContent,
+				ariaLabel: option.getAttribute('aria-label'),
+			}, {
+				afterClick: undefined,
+				afterKeyboardActivation: undefined,
+				submitted: { selectedValue: 'writer', freeformValue: undefined },
+				description: 'Agent: Writer\nPrompt: Write the message.',
+				ariaLabel: 'Option 1: Write the Message. Agent: Writer\nPrompt: Write the message.',
+			});
+		});
+
 		test('boolean default selects No without reordering options or enabling disallowed freeform input', () => {
 			createWidget(createMockCarousel([{ id: 'q1', type: 'singleSelect', title: 'Proceed?', options: booleanOptions, defaultValue: 'no', allowFreeformInput: false }]));
 			const options = [...widget.domNode.querySelectorAll('.chat-question-list-item')].map(item => ({
@@ -2451,8 +2488,10 @@ suite('ChatQuestionCarouselPart', () => {
 				id: 'q1',
 				type: 'singleSelect',
 				title: 'What should we prioritize if the refactor affects multiple platforms and may require migration work?',
+				detailedMessage: 'The plan is ready.',
+				showDetailedMessageInSummary: true,
 				options: [
-					{ id: 'fix', label: 'Fix a bug', value: 'fix' },
+					{ id: 'fix', label: 'Fix a bug', value: 'fix', description: 'Agent: Writer\nPrompt: Implement the plan.' },
 					{ id: 'feature', label: 'Implement a feature', value: 'feature' },
 				],
 			}], true, undefined, { q1: { selectedValue: 'fix' } }, true);
@@ -2467,6 +2506,7 @@ suite('ChatQuestionCarouselPart', () => {
 
 			assert.deepStrictEqual({
 				question: question.textContent,
+				questionDetail: widget.domNode.querySelector('.chat-question-summary-question-detail')?.textContent,
 				questionExpandable: question.hasAttribute('aria-expanded'),
 				answer: answerButton.textContent,
 				answerExpanded: answerButton.getAttribute('aria-expanded'),
@@ -2475,11 +2515,13 @@ suite('ChatQuestionCarouselPart', () => {
 				optionsTitle: widget.domNode.querySelector('.chat-question-summary-options-title')?.textContent,
 				options: Array.from(widget.domNode.querySelectorAll('.chat-question-summary-option')).map(option => ({
 					label: option.querySelector('.chat-question-summary-option-label')?.textContent,
+					description: option.querySelector('.chat-question-summary-option-description')?.textContent,
 					selected: option.classList.contains('selected'),
 					hasCompactCheck: !!option.querySelector('.chat-question-summary-option-selected .codicon-check-compact'),
 				})),
 			}, {
 				question: 'Question: What should we prioritize if the refactor affects multiple platforms and may require migration work?',
+				questionDetail: 'The plan is ready.',
 				answer: 'Answered: Fix a bug',
 				questionExpandable: false,
 				answerExpanded: 'true',
@@ -2487,8 +2529,8 @@ suite('ChatQuestionCarouselPart', () => {
 				hasChevron: true,
 				optionsTitle: 'Options',
 				options: [
-					{ label: 'Fix a bug', selected: true, hasCompactCheck: true },
-					{ label: 'Implement a feature', selected: false, hasCompactCheck: false },
+					{ label: 'Fix a bug', description: 'Agent: Writer\nPrompt: Implement the plan.', selected: true, hasCompactCheck: true },
+					{ label: 'Implement a feature', description: undefined, selected: false, hasCompactCheck: false },
 				],
 			});
 		});
