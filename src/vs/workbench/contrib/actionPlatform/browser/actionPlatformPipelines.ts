@@ -267,7 +267,7 @@ class ActionPlatformPipelinesContribution extends Disposable implements IWorkben
 
 		const state = ciStateOf(ci.run);
 		const icon = state === CiState.Running ? '$(loading~spin)' : `$(${ciIcons[state]?.id ?? Codicon.circleLargeOutline.id})`;
-		const parts = [`${icon} ${ci.branch ?? app.app.name}`];
+		const parts = [`${icon} ${ci.branch ? `${app.app.name} \u00b7 ${ci.branch}` : app.app.name}`];
 
 		if (ci.pullRequest) {
 			parts.push(`$(git-pull-request) #${ci.pullRequest.number}`);
