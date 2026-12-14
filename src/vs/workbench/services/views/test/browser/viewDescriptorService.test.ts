@@ -12,6 +12,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { ViewDescriptorService } from '../../browser/viewDescriptorService.js';
 import { getViewsStateStorageId } from '../../common/viewContainerModel.js';
+import { IExtensionService } from '../../../extensions/common/extensions.js';
 import { assertReturnsDefined } from '../../../../../base/common/types.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -807,20 +808,30 @@ suite('ViewDescriptorService', () => {
 		});
 	});
 
-	test('a view that is in its default view container as the window does not have its own is removed from it as it is deregistered, keeping its location', function () {
+	test('a view that is in its default view container as the window does not have its own is removed from it as it is deregistered, and is in it again as it is registered again, such as when its extension is updated, keeping its location', function () {
+		// Extensions are registered once, when the test says so
+		instantiationService.stub(IExtensionService, 'whenInstalledExtensionsRegistered', () => new Promise<boolean>(() => { }));
 		const viewDescriptor: IViewDescriptor = { id: 'view1', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true };
 		ViewsRegistry.registerViews([viewDescriptor], sidebarContainer);
 		const testObject = aViewDescriptorService();
 		testObject.whenExtensionsRegistered();
 		const inMissing: IViewLocationCustomizations = { viewContainerLocations: {}, viewLocations: { view1: `${viewContainerIdPrefix}-missing-${generateUuid()}` } };
 		testObject.setWindowViewLocationCustomizations(inMissing);
-		const placed = testObject.getViewContainerModel(sidebarContainer).allViewDescriptors.map(view => view.id);
+		const views = () => testObject.getViewContainerModel(sidebarContainer).allViewDescriptors.map(view => view.id);
+		const placed = views();
 
 		ViewsRegistry.deregisterViews([viewDescriptor], sidebarContainer);
+		const deregistered = views();
+		ViewsRegistry.registerViews([viewDescriptor], sidebarContainer);
+		const registeredAgain = { views: views(), container: testObject.getViewContainerByViewId('view1')?.id };
 
-		assert.deepStrictEqual({ placed, deregistered: testObject.getViewContainerModel(sidebarContainer).allViewDescriptors.map(view => view.id), locations: testObject.getViewLocationCustomizations() }, {
+		// Saving the locations, as when the user disables the badges of a view container, keeps the location of the view
+		testObject.setViewContainerBadgeEnablementState(sidebarContainer.id, false);
+
+		assert.deepStrictEqual({ placed, deregistered, registeredAgain, locations: testObject.getViewLocationCustomizations() }, {
 			placed: ['view1'],
 			deregistered: [],
+			registeredAgain: { views: ['view1'], container: sidebarContainer.id },
 			locations: inMissing,
 		});
 	});
