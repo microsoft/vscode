@@ -15,7 +15,7 @@ import { IHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDel
 import { getDefaultHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { Checkbox } from '../../../../../../base/browser/ui/toggle/toggle.js';
 import { IAction, toAction } from '../../../../../../base/common/actions.js';
-import { Delayer, raceCancellationError, raceTimeout, SequencerByKey, timeout } from '../../../../../../base/common/async.js';
+import { Delayer, raceCancellation, raceCancellationError, raceTimeout, SequencerByKey, timeout } from '../../../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../../base/common/errors.js';
@@ -45,7 +45,7 @@ import { IStorageService } from '../../../../../../platform/storage/common/stora
 import { defaultCheckboxStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
 import type { ResolveSessionConfigResult, SessionConfigPropertySchema, SessionConfigSchema, SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { getSessionApprovalProperty, getSessionCheckoutBranchProperty, getSessionConfigPresentationKey, getSessionWorkspaceProperties, isSessionConfigWritable, readSessionIsolation, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
-import { IQuickInputService, IQuickPickItem, QuickInputHideReason, QuickPickInput } from '../../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInput, IQuickInputService, IQuickPickItem, QuickInputHideReason, QuickPickInput } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { ChatConfiguration, ChatPermissionLevel, isChatPermissionLevel } from '../../../../chat/common/constants.js';
 import { maybeConfirmElevatedPermissionLevel } from '../../../../chat/common/chatPermissionWarnings.js';
 import { ChatContextKeyExprs, ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
@@ -1196,7 +1196,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	 * Coordinates branch creation from the current HEAD or a selected source, then asks the host to create it.
 	 * @param from Whether to ask for a starting branch or tag before asking for the new branch name.
 	 */
-	protected async _createBranch(provider: IAgentHostSessionsProvider, sessionId: string, property: string, branches: readonly SessionConfigValueItem[], from = false): Promise<void> {
+	protected async _createBranch(provider: IAgentHostSessionsProvider, sessionId: string, property: string, branches: Promise<readonly SessionConfigValueItem[] | undefined> | undefined, from = false): Promise<void> {
 		if (!this._isCurrentSession(provider, sessionId) || this._isPickerDisabled(provider, sessionId, property)) {
 			return;
 		}
@@ -1260,7 +1260,18 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				prompt: localize('agentHostSessionConfig.createBranch.prompt', "Enter a name for the new branch, starting from '{0}'.", sourceLabel),
 				placeHolder: localize('agentHostSessionConfig.createBranch.placeholder', "Branch name"),
 				ignoreFocusLost: true,
-				validateInput: async name => validateCreateBranchName(name, branches),
+				validateInput: async name => {
+					const invalidName = validateCreateBranchName(name, []);
+					if (invalidName || !branches) {
+						return invalidName;
+					}
+					const input: (IQuickInput & { readonly value?: string }) | undefined = this._quickInputService.currentQuickInput;
+					const existingBranches = await raceCancellation(branches, token);
+					if (input?.value !== undefined && input.value !== name) {
+						return localize('agentHostSessionConfig.createBranch.nameChanged', "The branch name changed. Press Enter to submit the current name.");
+					}
+					return validateCreateBranchName(name, existingBranches ?? []);
+				},
 			}, token);
 			this._trackCreateBranchInputFocus(provider, sessionId, focusProperty, inputDisposables);
 			const branchName = await branchNamePromise;
@@ -1327,20 +1338,20 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		}
 	}
 
-	private _withCreateBranchAction(provider: IAgentHostSessionsProvider, sessionId: string, property: string, isBranchPicker: boolean, items: IActionListItem<IConfigPickerItem>[], branchCompletions: readonly SessionConfigValueItem[] | undefined): IActionListItem<IConfigPickerItem>[] {
+	private _withCreateBranchAction(provider: IAgentHostSessionsProvider, sessionId: string, property: string, isBranchPicker: boolean, items: IActionListItem<IConfigPickerItem>[], branchCompletions: Promise<readonly SessionConfigValueItem[] | undefined> | undefined): IActionListItem<IConfigPickerItem>[] {
 		return isBranchPicker && this._getCreateBranchChangeset(provider, sessionId)
 			? [...items, ...(items.length ? [{ kind: ActionListItemKind.Separator }] : []), {
 				kind: ActionListItemKind.Action,
 				label: CREATE_BRANCH_LABEL,
 				showAlways: true,
 				group: { title: '', icon: Codicon.gitBranchCreate },
-				item: { id: CREATE_BRANCH_ACTION_ID, value: '', label: CREATE_BRANCH_LABEL, run: () => { void this._createBranch(provider, sessionId, property, branchCompletions ?? []).catch(onUnexpectedError); } },
+				item: { id: CREATE_BRANCH_ACTION_ID, value: '', label: CREATE_BRANCH_LABEL, run: () => { void this._createBranch(provider, sessionId, property, branchCompletions).catch(onUnexpectedError); } },
 			}, {
 				kind: ActionListItemKind.Action,
 				label: CREATE_BRANCH_FROM_LABEL,
 				showAlways: true,
 				group: { title: '', icon: Codicon.gitBranchCreate },
-				item: { id: `${CREATE_BRANCH_ACTION_ID}:from`, value: '', label: CREATE_BRANCH_FROM_LABEL, run: () => { void this._createBranch(provider, sessionId, property, branchCompletions ?? [], true).catch(onUnexpectedError); } },
+				item: { id: `${CREATE_BRANCH_ACTION_ID}:from`, value: '', label: CREATE_BRANCH_FROM_LABEL, run: () => { void this._createBranch(provider, sessionId, property, branchCompletions, true).catch(onUnexpectedError); } },
 			}]
 			: items;
 	}
@@ -1690,8 +1701,14 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		let branchCompletions: readonly SessionConfigValueItem[] | undefined;
 		let branchCompletionError: Error | undefined;
 		const trackedBranchCompletionsPromise = branchCompletionsPromise?.then(
-			completions => { branchCompletions = completions; },
-			error => { branchCompletionError = error instanceof Error ? error : new Error(String(error)); },
+			completions => branchCompletions = completions,
+			error => {
+				branchCompletionError = error instanceof Error ? error : new Error(String(error));
+				if (this._isCurrentSession(provider, sessionId)) {
+					this._notificationService.error(branchCompletionError);
+				}
+				return undefined;
+			},
 		);
 		if (trackedBranchCompletionsPromise) {
 			// Fast local requests keep the existing open-with-items behavior. A request
@@ -1756,7 +1773,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 					disabled: true,
 				});
 			}
-			const optionItems = this._withCreateBranchAction(provider, sessionId, property, isBranchPicker, rows, branchCompletions);
+			const optionItems = this._withCreateBranchAction(provider, sessionId, property, isBranchPicker, rows, trackedBranchCompletionsPromise);
 			const items = isolationRecommendation?.appendItems(optionItems) ?? optionItems;
 			const actionItems = listsRepositories && !query ? [...this._repositoryListBackItems(provider, sessionId, property, schema, trigger), ...items] : items;
 			return { optionItems, actionItems };
@@ -1765,9 +1782,6 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		const { optionItems, actionItems } = await buildActionItems();
 		if (!actionItems.length) {
 			return;
-		}
-		if (branchCompletionError) {
-			this._notificationService.error(branchCompletionError);
 		}
 		let pickerHidden = false;
 		// Cancelled by the next search for more pull requests, or when the picker hides
@@ -1919,9 +1933,6 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			void trackedBranchCompletionsPromise?.then(async () => {
 				if (pickerOpenSequence !== this._pickerOpenSequence || pickerHidden) {
 					return;
-				}
-				if (branchCompletionError) {
-					this._notificationService.error(branchCompletionError);
 				}
 				await updatePullRequestItems();
 			}).catch(onUnexpectedError);
@@ -2515,7 +2526,6 @@ export class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPi
 		const canSelectIsolation = isSessionConfigWritable(isolationSchema, isNewSession);
 		const canSelectBranch = isSessionConfigWritable(branchSchema, isNewSession)
 			&& (!this._requiresBranchCheckout(provider, sessionId, branchProperty) || !!this._getCheckoutChangeset(sessionId));
-		let branchCompletions: readonly SessionConfigValueItem[] | undefined;
 		let branchCompletionsLoad: Promise<readonly SessionConfigValueItem[] | undefined> | undefined;
 
 		const [isolationItems, branchItems] = await Promise.all([
@@ -2593,7 +2603,7 @@ export class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPi
 						this._notificationService.error(error);
 						return undefined;
 					});
-					branchCompletions = await branchCompletionsLoad;
+					const branchCompletions = await branchCompletionsLoad;
 					if (token.isCancellationRequested || !this._isCurrentSession(provider, sessionId)) {
 						return [];
 					}
@@ -2685,7 +2695,7 @@ export class MobileAgentHostSessionConfigPicker extends AgentHostSessionConfigPi
 		);
 		trigger.setAttribute('aria-expanded', 'false');
 		if (createBranchSelected) {
-			await this._createBranch(provider, sessionId, branchProperty, branchCompletions ?? [], createBranchSelected === 'from');
+			await this._createBranch(provider, sessionId, branchProperty, branchCompletionsLoad, createBranchSelected === 'from');
 		} else if (this._isCurrentSession(provider, sessionId)) {
 			trigger.focus();
 		}

@@ -444,7 +444,7 @@ function branchState(container: HTMLElement): { icon: string | undefined; ariaLa
 class TestAgentHostSessionConfigPicker extends AgentHostSessionConfigPicker {
 	branchCreation: Promise<void> | undefined;
 
-	protected override _createBranch(provider: IAgentHostSessionsProvider, sessionId: string, property: string, branches: readonly SessionConfigValueItem[], from = false): Promise<void> {
+	protected override _createBranch(provider: IAgentHostSessionsProvider, sessionId: string, property: string, branches: Promise<readonly SessionConfigValueItem[] | undefined> | undefined, from = false): Promise<void> {
 		return this.branchCreation = super._createBranch(provider, sessionId, property, branches, from);
 	}
 }
@@ -766,6 +766,43 @@ suite('Agent Host Session Config Picker', () => {
 			}
 		});
 	}
+
+	test('validates conflicts in a branch name entered before completions arrive', async () => {
+		const services = setupServices(store, { createBranchSupported: true });
+		services.provider.config = makeDynamicBranchConfig('main', 'folder');
+		services.provider.completions = ['main', 'Feature/Existing'].map(value => ({ value, label: value }));
+		const barrier = services.provider.completionBarrier = new DeferredPromise<void>();
+		let validationFinished = false;
+		let results: [string, string | Severity | undefined][] | undefined;
+		services.instantiationService.stub(IQuickInputService, new class extends TestQuickInputService {
+			override async input(options?: IInputOptions) {
+				results = await Promise.all(['Feature/Existing', 'Feature', 'feature/existing', 'feature/new'].map(async name => {
+					const result = await options?.validateInput?.(name);
+					return [name, typeof result === 'string' ? result : result?.severity];
+				}));
+				validationFinished = true;
+				return undefined;
+			}
+		}());
+		const { container } = renderPicker(store, services);
+		branchSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const creation = selectCreateBranch(services.actionWidget, services.actionWidget.items.find(item => getCreateBranchAction(item.item) === 'current')!.item!);
+		await timeout(0);
+		const finishedWhileLoading = validationFinished;
+		await barrier.complete();
+		await creation;
+		assert.deepStrictEqual({ finishedWhileLoading, results, queries: services.provider.completionQueries }, {
+			finishedWhileLoading: false,
+			results: [
+				['Feature/Existing', 'A branch named \'Feature/Existing\' already exists or conflicts with an existing branch.'],
+				['Feature', 'A branch named \'Feature\' already exists or conflicts with an existing branch.'],
+				['feature/existing', Severity.Warning],
+				['feature/new', undefined],
+			],
+			queries: [undefined],
+		});
+	});
 
 	for (const selectedRef of ['refs/remotes/origin/main', 'refs/tags/v1']) {
 		test(`groups rich branch sources and creates from the exact selected ref: ${selectedRef}`, async () => {
