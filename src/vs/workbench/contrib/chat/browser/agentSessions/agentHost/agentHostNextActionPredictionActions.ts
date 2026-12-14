@@ -20,6 +20,7 @@ import { IProgressService, ProgressLocation } from '../../../../../../platform/p
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSessionsService } from '../../../common/chatSessionsService.js';
 import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import type { IChatExecuteActionContext } from '../../actions/chatExecuteActions.js';
 import { IChatWidgetService } from '../../chat.js';
 
 const category = localize2('nextActionPrediction.category', "Next Action Prediction");
@@ -63,8 +64,8 @@ registerAction2(class SuggestNextMessageAction extends Action2 {
 		});
 	}
 
-	async run(accessor: ServicesAccessor): Promise<void> {
-		const widget = accessor.get(IChatWidgetService).lastFocusedWidget;
+	async run(accessor: ServicesAccessor, context?: IChatExecuteActionContext): Promise<void> {
+		const widget = context?.widget ?? accessor.get(IChatWidgetService).lastFocusedWidget;
 		const session = widget?.viewModel?.sessionResource;
 		if (!widget || !session) {
 			return;

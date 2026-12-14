@@ -623,6 +623,18 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual({ asked, statuses }, { asked: ['agent-host-copilot:/s', 'agent-host-copilot:/s', 'agent-host-copilot:/s'], statuses: ['No suggestion right now @input', 'No suggestion right now @input'] });
 	});
 
+	test('Suggest Next Message from a chat\'s sparkle asks that chat, not the one focused last', async () => {
+		const asked: string[] = [];
+		const widget = (path: string) => upcastPartial<IChatWidget>({ viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: URI.parse(`agent-host-copilot:/${path}`) }) });
+		const instantiation = store.add(new TestInstantiationService());
+		instantiation.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: widget('focused') }));
+		instantiation.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ requestInputSuggestion: async resource => { asked.push(resource.path); return true; } }));
+		instantiation.stub(IHoverService, upcastPartial<IHoverService>({}));
+		instantiation.stub(IProgressService, upcastPartial<IProgressService>({ withProgress: ((_options: unknown, task: (progress: unknown) => Promise<unknown>) => task({ report: () => { } })) as IProgressService['withProgress'] }));
+		await instantiation.invokeFunction(accessor => CommandsRegistry.getCommand(NextActionPredictionSuggestCommandId)!.handler(accessor, { widget: widget('clicked') }));
+		assert.deepStrictEqual(asked, ['/clicked']);
+	});
+
 	test('Suggest Next Message has its key and its sparkle in Copilot chats with a session only', () => {
 		const keybinding = KeybindingsRegistry.getDefaultKeybindings().find(item => item.command === NextActionPredictionSuggestCommandId);
 		const sparkle = MenuRegistry.getMenuItems(MenuId.ChatExecute).find((item): item is IMenuItem => isIMenuItem(item) && item.command.id === NextActionPredictionSuggestCommandId);
