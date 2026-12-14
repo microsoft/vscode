@@ -329,9 +329,7 @@ async function materializeLegacyDefaultChat(agent: CopilotAgent, session: URI): 
 
 /** Observes completion without making the SDK callback wait for routing. */
 function observeGitHubTelemetryRouting(agent: CopilotAgent) {
-	const route = spy(agent['_routeGitHubTelemetry']);
-	agent['_routeGitHubTelemetry'] = route;
-	return route;
+	return spy(agent['_sdkTelemetry'], 'route');
 }
 
 function chatEntriesBySdkId(agent: CopilotAgent): Map<string, { chatSession: CopilotAgentSession; dispose(): void }> {
@@ -739,7 +737,7 @@ type CopilotAgentDiscovery = Pick<CopilotClient['rpc']['agents'], 'discover' | '
 type CopilotInstructionDiscovery = Pick<CopilotClient['rpc']['instructions'], 'discover' | 'getDiscoveryPaths'>;
 type CopilotSkillDiscovery = Pick<CopilotClient['rpc']['skills'], 'discover' | 'getDiscoveryPaths'>;
 
-function reportManagedSettings(config: Parameters<CopilotClient['resumeSession']>[1]): void {
+function reportManagedSettings(config: CreateSessionOptions | ResumeSessionOptions | undefined): void {
 	config?.events?.onEvent?.({
 		id: 'policy', parentId: null, timestamp: '2026-01-01T00:00:00Z',
 		type: 'session.managed_settings_resolved', ephemeral: true,
@@ -9243,9 +9241,9 @@ suite('CopilotAgent', () => {
 		}(NullTelemetryService));
 		const agent = createTestAgent(disposables, { copilotClient: client, copilotApiService, telemetryService }) as TestableCopilotAgent;
 		afterTest(() => disposeAgent(agent));
-		const genericForward = spy(agent['_gitHubTelemetryForwarder'], 'forward');
+		const genericForward = spy(agent['_sdkTelemetry']['_forwarder'], 'forward');
 		disposables.add(toDisposable(() => genericForward.restore()));
-		const compactionForward = spy(agent['_gitHubTelemetryForwarder'], 'forwardCompaction');
+		const compactionForward = spy(agent['_sdkTelemetry']['_forwarder'], 'forwardCompaction');
 		disposables.add(toDisposable(() => compactionForward.restore()));
 		await agent.authenticate('https://api.github.com', 'restricted-token');
 		await telemetryService.restrictedEnabled.p;
@@ -20510,7 +20508,7 @@ suite('CopilotAgent', () => {
 					const allowContinue = new DeferredPromise<void>();
 					let launchAttempt = 0;
 
-					const handleLaunch = async (config: Parameters<CopilotClient['resumeSession']>[1]) => {
+					const handleLaunch = async (config: CreateSessionOptions | ResumeSessionOptions | undefined) => {
 						const attempt = ++launchAttempt;
 						reportManagedSettings(config);
 						launchTelemetryFlags.push(config?.github?.telemetryEnabled);
@@ -21048,7 +21046,7 @@ suite('CopilotAgent', () => {
 					const sessionDataService = disposables.add(new TestSessionDataService());
 					const client = new StopCountingClient([sdkSession(sessionId, workingDirectory)]);
 					const sdk = new MockCopilotSession(sessionId);
-					let capturedConfig: Parameters<ITestCopilotClient['resumeSession']>[1] | undefined;
+					let capturedConfig: CreateSessionOptions | ResumeSessionOptions | undefined;
 					client.createSession = async config => {
 						capturedConfig = config;
 						return sdk as unknown as CopilotSession;

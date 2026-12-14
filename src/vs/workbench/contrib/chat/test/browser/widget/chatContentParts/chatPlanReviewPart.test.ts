@@ -1349,6 +1349,7 @@ suite('ChatPlanReviewPart', () => {
 					submit() { },
 					reportInteraction: state => interactions.push(state),
 					bindAnswerBox: () => toDisposable(() => { }),
+					noteWords() { },
 					focusAnswer() { },
 				}),
 			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
@@ -1393,6 +1394,31 @@ suite('ChatPlanReviewPart', () => {
 			getReviewButton(widget)!.click();
 			await tick();
 			assert.deepStrictEqual(s.interactions, ['shown']);
+		});
+
+		test('an empty feedback box grows to show all of a long suggested feedback and its hint', async () => {
+			const s = suggesting(undefined, 'Split step two into one step for the parser and one for the printer, and add a test for each of them');
+			createWidget(createMockReviewWithPlan({ resolveId: 'r1' }), undefined, undefined, s.setup);
+			widget.domNode.style.width = '240px';
+			getReviewButton(widget)!.click();
+			await tick();
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			assert.ok(textarea.scrollHeight <= textarea.offsetHeight, `${textarea.scrollHeight}px of placeholder in a ${textarea.offsetHeight}px box`);
+		});
+
+		test('an empty feedback box fits its suggested feedback again when the panel narrows', async () => {
+			const s = suggesting(undefined, 'Split step two into one step for the parser and one for the printer, and add a test for each of them');
+			createWidget(createMockReviewWithPlan({ resolveId: 'r1' }), undefined, undefined, s.setup);
+			widget.domNode.style.width = '2000px';
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			// As the stylesheet sizes it.
+			textarea.style.width = '100%';
+			getReviewButton(widget)!.click();
+			await tick();
+			const wide = textarea.offsetHeight;
+			widget.domNode.style.width = '240px';
+			await new Promise(resolve => mainWindow.requestAnimationFrame(() => setTimeout(resolve, 0)));
+			assert.ok(textarea.offsetHeight > wide && textarea.scrollHeight <= textarea.offsetHeight, `${textarea.scrollHeight}px of placeholder in a ${textarea.offsetHeight}px box, ${wide}px wide`);
 		});
 
 		test('a different review cannot show or insert the suggested decision and feedback', () => {

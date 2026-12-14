@@ -30,7 +30,7 @@ function savedThread(id: string): Thread {
 		createdAt: 1, updatedAt: 2, recencyAt: null, status: { type: 'notLoaded' }, path: null,
 		cwd: '/workspace', cliVersion: '0.157.0', originator: 'vscode_agent_host', source: 'vscode',
 		canAcceptDirectInput: null, threadSource: null, agentNickname: null, agentRole: null, gitInfo: null,
-		name: null, daybreakEnabled: null,
+		name: null, daybreakEnabled: null, daybreakProgramPropagationEnrolled: null,
 		turns: [{
 			id: 'turn-1', rootTurnId: null, status: 'completed', itemsView: 'full', error: null,
 			startedAt: null, completedAt: null, durationMs: null,
