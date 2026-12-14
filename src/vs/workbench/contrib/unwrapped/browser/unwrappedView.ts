@@ -45,7 +45,7 @@ import { IUnwrappedEffects, IUnwrappedPoint, IUnwrappedScene, IUnwrappedToy, Unw
 import { IUnwrappedHistory, IUnwrappedHistoryService } from './unwrappedHistory.js';
 import { UnwrappedImageExport, unwrappedExportFileName } from './unwrappedImageExport.js';
 import { renderUnwrappedStoryImage } from './unwrappedStoryImage.js';
-import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapters, unwrappedShareCaption } from './unwrappedPresentation.js';
+import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapterDetails, unwrappedChapters, unwrappedShareCaption } from './unwrappedPresentation.js';
 import { IUnwrappedSceneLayout, isUnwrappedRibbon, unwrappedFireworkTones, unwrappedGiftScene, UnwrappedGiftState, unwrappedTrophyTop, unwrappedVortexScene } from './unwrappedScenes.js';
 import { IUnwrappedPage, UnwrappedAccent, unwrappedStoryPages } from './unwrappedStory.js';
 
@@ -193,7 +193,6 @@ export class UnwrappedView extends AbstractCustomView {
 		card.setAttribute('aria-roledescription', localize('unwrapped.story', "story"));
 		card.setAttribute('aria-label', this.title.get());
 		DOM.append(card, DOM.$('.unwrapped-tint', { 'aria-hidden': 'true' }));
-		DOM.append(card, DOM.$('.unwrapped-ambient', { 'aria-hidden': 'true' }));
 		this.field = this._register(new UnwrappedField(card, () => this.isReduced(), now => this.onDidRenderField(now)));
 		const chrome = DOM.append(card, DOM.$('.unwrapped-chrome', { 'aria-hidden': 'true' }));
 		this.segments = DOM.append(chrome, DOM.$('.unwrapped-segments'));
@@ -234,6 +233,9 @@ export class UnwrappedView extends AbstractCustomView {
 		this._register(DOM.addDisposableListener(root, DOM.EventType.KEY_DOWN, e => this.onKeyDown(e)));
 		this._register(this.themeService.onDidColorThemeChange(() => this.applyPalette()));
 		this._register(this.accessibilityService.onDidChangeReducedMotion(() => {
+			if (this.isReduced()) {
+				this.encore.clear();
+			}
 			this.field.render();
 			this.setPlaying(this.playing && !this.isReduced(), false);
 			this.renderToy();
@@ -557,6 +559,9 @@ export class UnwrappedView extends AbstractCustomView {
 	private scheduleEncore(): void {
 		const targetWindow = DOM.getWindow(this.card);
 		const handle = targetWindow.setTimeout(() => {
+			if (this.isReduced()) {
+				return;
+			}
 			this.field.firework(70 + Math.random() * (unwrappedCardWidth - 140), 90 + Math.random() * 150, { tones: unwrappedFireworkTones[this.encores++ % unwrappedFireworkTones.length] });
 			this.scheduleEncore();
 		}, 4800 + Math.random() * 1800);
@@ -657,6 +662,14 @@ export class UnwrappedView extends AbstractCustomView {
 		}
 		if (page.note) {
 			DOM.append(text, DOM.$('p.unwrapped-note')).textContent = page.note;
+		}
+		// The artwork draws these figures, but it is hidden from screen readers.
+		const details = page.chapter ? unwrappedChapterDetails(page.chapter) : [];
+		if (details.length) {
+			const list = DOM.append(text, DOM.$('ul.unwrapped-sr-only'));
+			for (const line of details) {
+				DOM.append(list, DOM.$('li')).textContent = line;
+			}
 		}
 		if (page.stats?.length) {
 			const list = DOM.append(text, DOM.$(page.kind === 'finale' ? 'dl.unwrapped-stats' : 'ul.unwrapped-evidence'));
@@ -776,7 +789,9 @@ export class UnwrappedView extends AbstractCustomView {
 		const history = state.history;
 		const finale = this.pages[this.pages.length - 1];
 		const logo = this.shareLogo();
-		const exportImage = () => {
+		// The image waits for the logo, so a quick share still matches the card. A logo that fails to load is left out.
+		const exportImage = async () => {
+			await logo.decode().catch(() => undefined);
 			const canvas = DOM.$<HTMLCanvasElement>('canvas');
 			renderUnwrappedStoryImage(canvas, {
 				brand: this.title.get(),
@@ -792,11 +807,11 @@ export class UnwrappedView extends AbstractCustomView {
 		};
 		const copy = this.button(this.middle, localize('unwrapped.share.copyImage', "Copy Image"), this.pageStore, () => {
 			// Hand over the pending image so the write starts during the click, which some browsers require.
-			void this.clipboardService.writeImage(this.imageExport.encode(exportImage())).then(() => status(localize('unwrapped.imageCopied', "Image copied.")), error => this.notificationService.error(error));
+			void this.clipboardService.writeImage(exportImage().then(canvas => this.imageExport.encode(canvas))).then(() => status(localize('unwrapped.imageCopied', "Image copied.")), error => this.notificationService.error(error));
 		});
 		copy.element.classList.add('unwrapped-share-primary');
 		this.button(this.middle, localize('unwrapped.share.save', "Save Image..."), this.pageStore, () => {
-			void this.imageExport.save(exportImage(), unwrappedExportFileName(history.snapshot.year, 'story')).catch(error => this.notificationService.error(error));
+			void exportImage().then(canvas => this.imageExport.save(canvas, unwrappedExportFileName(history.snapshot.year))).catch(error => this.notificationService.error(error));
 		}, { secondary: true });
 		this.button(this.middle, localize('unwrapped.share.copyText', "Copy Text"), this.pageStore, () => {
 			void this.clipboardService.writeText(unwrappedShareCaption(history.snapshot)).then(() => status(localize('unwrapped.textCopied', "Text copied.")), error => this.notificationService.error(error));
@@ -1270,7 +1285,8 @@ export class UnwrappedView extends AbstractCustomView {
 			localize('unwrapped.help.orientation', "VS Code Unwrapped tells the story of your year one page at a time, starting with a gift to unwrap. Press Enter or Right Arrow to unwrap it."),
 			localize('unwrapped.help.arrows', "Press Right Arrow or Left Arrow for the next or previous page, and Home or End for the first or last page. Focus moves to the new page's heading. The Previous Page and Next Page buttons beside the story do the same."),
 			localize('unwrapped.help.autoplay', "Pages turn on their own every few seconds unless reduced motion or a screen reader is active. Press Space or use Pause to stop autoplay, and Play to resume it."),
-			localize('unwrapped.help.view', "Read the current page in Accessible View with {0}.", '<keybinding:editor.action.accessibleView>'),
+			localize('unwrapped.help.toy', "Some pages have something to play with, such as racing a ranking or flipping an hourglass, unless reduced motion is on. Press Enter or use the button at the foot of the page to play it. On the saves page, the Save keyboard shortcut plays it too."),
+			localize('unwrapped.help.view', "Read the current page, including every figure its artwork draws, in Accessible View with {0}.", '<keybinding:editor.action.accessibleView>'),
 			localize('unwrapped.help.share', "On the last page, use Copy Image or Save Image to share your year as a picture, Copy Text for a short post, or Replay to start over."),
 		].join('\n\n') : this.current?.page.text ?? this.root?.textContent ?? '';
 		return new AccessibleContentProvider(AccessibleViewProviderId.SessionsUnwrapped, { type }, () => content, () => {

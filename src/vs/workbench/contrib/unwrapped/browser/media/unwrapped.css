@@ -30,7 +30,7 @@
 	--unwrapped-backdrop: color-mix(in srgb, var(--vscode-editor-background) 62%, black);
 	--unwrapped-card-background: color-mix(in srgb, var(--vscode-editor-background) 96%, white);
 	--unwrapped-card-border: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
-	--unwrapped-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+	--unwrapped-shadow: var(--vscode-shadow-lg);
 	box-sizing: border-box;
 	display: flex;
 	flex-direction: column;
@@ -48,7 +48,6 @@
 .vs .unwrapped-view {
 	--unwrapped-backdrop: color-mix(in srgb, var(--vscode-editor-background) 91%, black);
 	--unwrapped-card-background: color-mix(in srgb, var(--vscode-editor-background) 98%, black);
-	--unwrapped-shadow: 0 20px 56px rgba(0, 0, 0, 0.16);
 }
 
 .hc-black .unwrapped-view,
@@ -100,51 +99,6 @@
 		radial-gradient(120% 70% at 0% 0%, color-mix(in srgb, var(--unwrapped-accent) 24%, transparent), transparent 64%),
 		radial-gradient(110% 64% at 100% 100%, color-mix(in srgb, var(--unwrapped-accent) 15%, transparent), transparent 62%);
 	pointer-events: none;
-}
-
-.unwrapped-view .unwrapped-ambient {
-	position: absolute;
-	inset: 0;
-	overflow: hidden;
-	pointer-events: none;
-}
-
-.unwrapped-view .unwrapped-ambient::before,
-.unwrapped-view .unwrapped-ambient::after {
-	content: '';
-	position: absolute;
-	width: 260px;
-	height: 220px;
-	border-radius: 50%;
-	background: var(--unwrapped-accent);
-	filter: blur(56px);
-	opacity: 0.16;
-}
-
-.unwrapped-view .unwrapped-ambient::before {
-	top: 210px;
-	left: -150px;
-}
-
-.unwrapped-view .unwrapped-ambient::after {
-	right: -170px;
-	bottom: -100px;
-	opacity: 0.1;
-}
-
-.monaco-enable-motion .unwrapped-view .unwrapped-ambient::before,
-.monaco-enable-motion .unwrapped-view .unwrapped-ambient::after {
-	animation: unwrapped-drift 20s ease-in-out infinite alternate;
-}
-
-.monaco-enable-motion .unwrapped-view .unwrapped-ambient::after {
-	animation-delay: -10s;
-}
-
-@keyframes unwrapped-drift {
-	to {
-		transform: translate(60px, -50px) scale(1.15);
-	}
 }
 
 .unwrapped-view .unwrapped-field {
@@ -499,7 +453,7 @@
 	align-items: center;
 	gap: var(--vscode-spacing-size60);
 	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
-	border: var(--vscode-strokeThickness) solid transparent;
+	border: var(--vscode-strokeThickness) solid color-mix(in srgb, var(--vscode-foreground) 20%, transparent);
 	border-radius: var(--vscode-cornerRadius-large);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
@@ -534,9 +488,9 @@
 	visibility: hidden;
 }
 
-/* The toy's icon gives a small nudge now and then, as an invitation. */
+/* The toy's icon nudges twice when it appears, as an invitation, then rests. */
 .monaco-enable-motion .unwrapped-view .unwrapped-toy .codicon {
-	animation: unwrapped-nudge 3.2s ease-in-out infinite;
+	animation: unwrapped-nudge 3.2s ease-in-out 2;
 }
 
 @keyframes unwrapped-nudge {
@@ -697,8 +651,8 @@
 }
 
 /* High contrast: a solid surface, without washes or blur. */
-.hc-black .unwrapped-view :is(.unwrapped-tint, .unwrapped-ambient),
-.hc-light .unwrapped-view :is(.unwrapped-tint, .unwrapped-ambient) {
+.hc-black .unwrapped-view .unwrapped-tint,
+.hc-light .unwrapped-view .unwrapped-tint {
 	display: none;
 }
 
@@ -706,10 +660,4 @@
 .hc-light .unwrapped-view .unwrapped-nav {
 	border-color: var(--vscode-contrastBorder);
 	background: none;
-}
-
-@media (prefers-reduced-transparency: reduce) {
-	.unwrapped-view .unwrapped-ambient {
-		display: none;
-	}
 }

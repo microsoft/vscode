@@ -94,51 +94,6 @@ export interface IUnwrappedChapterOptions {
 	readonly suggestChat?: boolean;
 }
 
-/** One privacy-safe dashboard tile. Tiles contain only aggregate numbers, never names. */
-export interface IUnwrappedDashboardTile {
-	readonly id: string;
-	readonly label: string;
-	readonly value: string;
-}
-
-/** A single-stat social card. Like tiles, cards contain only aggregate numbers and generic headlines. */
-export interface IUnwrappedShareCard {
-	readonly id: string;
-	/** Short name for the card picker. */
-	readonly label: string;
-	readonly title: string;
-	readonly value: string;
-	readonly caption: string;
-	/** The chapter's supporting facts, numbers and generic labels only. */
-	readonly facts: readonly IUnwrappedDashboardTile[];
-	/** The by-hour chart drawn under the caption. */
-	readonly hours?: { readonly hours: readonly number[]; readonly hoursLabel: string };
-	/** The chapter's top five, only for chapters whose names are safe to share, such as languages. */
-	readonly ranking?: readonly IUnwrappedShareRankingItem[];
-	/** Parts of the headline value, drawn as a proportional bar like the chapter's. */
-	readonly split?: readonly IUnwrappedShareRankingItem[];
-}
-
-export interface IUnwrappedShareRankingItem {
-	readonly name: string;
-	readonly value: string;
-	readonly amount: number;
-}
-
-/** Chapters whose ranking names are safe to share. Models, skills, MCP servers, projects, repositories and extensions are not. */
-const shareableRankings = new Set(['languages']);
-
-export interface IUnwrappedDashboard {
-	readonly title: string;
-	readonly year: number;
-	readonly hero: readonly IUnwrappedDashboardTile[];
-	readonly tiles: readonly IUnwrappedDashboardTile[];
-	readonly cards: readonly IUnwrappedShareCard[];
-	readonly hours: readonly number[];
-	readonly hoursLabel: string;
-	readonly footer: string;
-}
-
 export function formatUnwrappedNumber(value: number): string {
 	return value.toLocaleString();
 }
@@ -266,102 +221,6 @@ export function unwrappedSummary(snapshot: IUnwrappedSnapshot, github?: IUnwrapp
 		'',
 		unwrappedShareHashtag,
 	];
-}
-
-/** Builds the shareable dashboard. Like {@link unwrappedSummary}, it contains only aggregate numbers. */
-export function unwrappedDashboard(snapshot: IUnwrappedSnapshot, github?: IUnwrappedGitHub, blobby?: IUnwrappedBlobby): IUnwrappedDashboard {
-	const n = formatUnwrappedNumber;
-	const tile = (id: string, label: string, value: string): IUnwrappedDashboardTile => ({ id, label, value });
-	const editor = snapshot.editor?.saves ? snapshot.editor : undefined;
-	const sessions = tile('sessions', localize('unwrapped.tile.sessions', "Sessions with Recorded Turns"), n(snapshot.sessions));
-	const files = editor && tile('files', localize('unwrapped.tile.files', "Files Saved"), n(editor.files));
-	const hero = snapshot.turns ? [
-		tile('turns', localize('unwrapped.tile.turns', "Recorded Chat Turns"), n(snapshot.turns)),
-		snapshot.tokenTurns
-			? tile('tokens', localize('unwrapped.tile.tokens', "Input and Output Tokens"), formatUnwrappedCompact(snapshot.inputTokens + snapshot.outputTokens))
-			: sessions,
-	] : editor ? [
-		tile('saves', localize('unwrapped.tile.saves', "Saves"), n(editor.saves)),
-		files!,
-	] : [
-		...(snapshot.editor?.git ? [tile('commits', localize('unwrapped.tile.commits', "Commits"), n(snapshot.editor.git.commits))] : []),
-		...(snapshot.editor?.usage?.languages.length ? [tile('language', localize('unwrapped.tile.language', "Top Language"), snapshot.editor.usage.languages[0].name)] : []),
-		...(snapshot.editor?.usage?.extensions.length ? [tile('extensions', localize('unwrapped.tile.extensionsUsed', "Extensions Used"), n(snapshot.editor.usage.extensions.length))] : []),
-	].slice(0, 2);
-	const tiles = [
-		...(snapshot.turns ? [
-			...(snapshot.tokenTurns ? [sessions] : []),
-			tile('days', localize('unwrapped.tile.days', "Days with Recorded Turns"), n(snapshot.activeDays)),
-			tile('peak', localize('unwrapped.tile.peak', "Busiest Local Hour"), formatHour(peakHour(snapshot))),
-			...(snapshot.peakParallelSessions === undefined ? [] : [tile('parallel', localize('unwrapped.tile.parallel', "Most Sessions Active at Once"), n(snapshot.peakParallelSessions))]),
-			...(snapshot.longestTurnMs === undefined ? [] : [tile('longest', localize('unwrapped.tile.longest', "Longest Completed Turn"), formatUnwrappedDuration(snapshot.longestTurnMs))]),
-			tile('models', localize('unwrapped.tile.models', "Recorded Model Labels"), n(snapshot.models.length)),
-			...(snapshot.projects.length ? [tile('projects', localize('unwrapped.tile.projects', "Projects with Recorded Sessions"), n(snapshot.projects.length))] : []),
-		] : []),
-		...(editor ? [
-			...(snapshot.turns ? [tile('saves', localize('unwrapped.tile.saves', "Saves"), n(editor.saves))] : []),
-			tile('editorDays', localize('unwrapped.tile.editorDays', "Days with Saves"), n(editor.activeDays)),
-			...(snapshot.turns ? [] : [tile('savePeak', localize('unwrapped.tile.peak', "Busiest Local Hour"), formatHour(peakOf(editor.hours)))]),
-			...(editor.languages.length ? [tile('languages', localize('unwrapped.tile.languages', "Languages Saved"), n(editor.languages.length))] : []),
-		] : []),
-		...[
-			...(snapshot.editor?.git ? [
-				tile('commits', localize('unwrapped.tile.commits', "Commits"), n(snapshot.editor.git.commits)),
-				tile('linesAdded', localize('unwrapped.tile.linesAdded', "Lines Added"), n(snapshot.editor.git.insertions)),
-			] : []),
-			...(snapshot.editor?.usage?.languages.length ? [tile('language', localize('unwrapped.tile.language', "Top Language"), snapshot.editor.usage.languages[0].name)] : []),
-			...(snapshot.editor?.usage?.extensions.length ? [tile('extensions', localize('unwrapped.tile.extensionsUsed', "Extensions Used"), n(snapshot.editor.usage.extensions.length))] : []),
-			...(!(snapshot.turns && snapshot.projects.length) && snapshot.editor?.projects?.length ? [tile('editorProjects', localize('unwrapped.tile.editorProjects', "Projects Worked In"), n(snapshot.editor.projects.length))] : []),
-		].filter(item => !hero.some(heroTile => heroTile.id === item.id)),
-		...(github ? [
-			tile('githubMerged', localize('unwrapped.tile.githubMerged', "GitHub Pull Requests Merged"), n(github.pullRequestsMerged)),
-			tile('githubReviewed', localize('unwrapped.tile.githubReviewed', "Public PRs Opened This Year You Reviewed"), n(github.pullRequestsReviewed)),
-		] : []),
-		...(blobby && (blobby.enabled || blobby.unlocked) ? [tile('blobby', localize('unwrapped.tile.blobby', "Blobby Accessories Unlocked"), localize('unwrapped.tile.blobbyValue', "{0} / {1}", n(blobby.unlocked), n(blobby.total)))] : []),
-	];
-	const savesChart = !snapshot.turns && editor;
-	return {
-		title: localize('unwrapped.dashboard.title', "VS Code Unwrapped"),
-		year: snapshot.year,
-		hero,
-		tiles,
-		cards: unwrappedShareCards(snapshot, github, blobby),
-		hours: savesChart ? editor.hours : snapshot.hours,
-		hoursLabel: savesChart ? localize('unwrapped.dashboard.saveHours', "Saves by local hour") : localize('unwrapped.dashboard.hours', "Turn starts by local hour"),
-		footer: localize('unwrapped.summary.scope', "Partial, retained local history only. Not a complete usage or billing record."),
-	};
-}
-
-/** One card per chapter, so exports match the pages. Chapters that name repositories, models, skills, servers or accounts get generic headlines. */
-function unwrappedShareCards(snapshot: IUnwrappedSnapshot, github?: IUnwrappedGitHub, blobby?: IUnwrappedBlobby): IUnwrappedShareCard[] {
-	const generic: Record<string, { title?: string; caption?: string }> = {
-		models: {
-			title: snapshot.models.length > 1
-				? localize('unwrapped.card.models.title', "Model explorer.")
-				: localize('unwrapped.card.models.titleOne', "Found the one."),
-		},
-		toolkit: { title: localize('unwrapped.card.toolkit.title', "Fully loaded.") },
-		projects: { title: localize('unwrapped.card.projects.title', "Spread the love.") },
-		github: { caption: localize('unwrapped.card.github.caption', "pull requests merged on GitHub this year") },
-		extensions: { title: localize('unwrapped.card.extensions.title', "Fully extended.") },
-	};
-	return unwrappedChapters(snapshot, github, blobby)
-		.filter(chapter => chapter.id !== 'summary' && (chapter.id !== 'blobby' || !!blobby && (blobby.enabled || blobby.unlocked > 0)))
-		.map(chapter => ({
-			id: chapter.id,
-			label: chapter.label,
-			title: generic[chapter.id]?.title ?? chapter.title,
-			value: chapter.value,
-			caption: generic[chapter.id]?.caption ?? chapter.caption,
-			facts: (chapter.facts ?? []).map((item, index) => ({ id: `${chapter.id}-${index}`, label: item.label, value: item.value })),
-			hours: chapter.hours ? { hours: chapter.hours, hoursLabel: chapter.hoursKind === 'saves' ? localize('unwrapped.dashboard.saveHours', "Saves by local hour") : localize('unwrapped.dashboard.hours', "Turn starts by local hour") } : undefined,
-			ranking: chapter.ranking && shareableRankings.has(chapter.id)
-				? chapter.ranking.slice(0, 5).map(item => ({ name: item.name, value: formatUnwrappedRankingCount(chapter, item.count), amount: item.count }))
-				: undefined,
-			split: chapter.split?.every(item => item.amount !== undefined)
-				? chapter.split.map(item => ({ name: item.label, value: item.value, amount: item.amount! }))
-				: undefined,
-		}));
 }
 
 /** A playful archetype derived from aggregate stats, with the evidence behind it. */
@@ -955,12 +814,19 @@ export function unwrappedChapters(snapshot: IUnwrappedSnapshot, github?: IUnwrap
 	});
 }
 
-export function unwrappedChapterText(chapter: IUnwrappedChapter): string {
+/** The figures behind a chapter's headline that its artwork draws: caveats, parts, supporting facts and rankings. */
+export function unwrappedChapterDetails(chapter: IUnwrappedChapter): string[] {
 	return [
-		chapter.label, chapter.title, `${chapter.value} ${chapter.caption}`, ...chapter.details,
+		...chapter.details,
 		...(chapter.split?.map(item => `${item.value} ${item.label}`) ?? []),
 		...(chapter.facts?.map(item => `${item.value} ${item.label}`) ?? []),
 		...(chapter.ranking?.map(item => `${item.name}: ${formatUnwrappedRankingCount(chapter, item.count)}`) ?? []),
+	];
+}
+
+export function unwrappedChapterText(chapter: IUnwrappedChapter): string {
+	return [
+		chapter.label, chapter.title, `${chapter.value} ${chapter.caption}`, ...unwrappedChapterDetails(chapter),
 		...(chapter.hours?.map((count, hour) => chapter.hoursKind === 'saves'
 			? localize('unwrapped.hour.saveCount', "{0}:00: {1} saves", hour, formatUnwrappedNumber(count))
 			: localize('unwrapped.hour.count', "{0}:00: {1} turn starts", hour, formatUnwrappedNumber(count))) ?? []),

@@ -55,8 +55,8 @@ export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnw
 	}
 	context.globalAlpha = 1;
 
-	// The frame of bits that spells HAPPY CODING!, exactly as the page draws it once it settles.
-	const scene = unwrappedFrameScene({ top: 5, bottom: unwrappedRows - 1 });
+	// The frame of bits that spells HAPPY CODING!, exactly as the page draws it once it settles, in the same rows.
+	const scene = unwrappedFrameScene({ top: 5, bottom: unwrappedRows - 3 });
 	const glyph: IUnwrappedGlyph = { ch: '', a: 0, tone: 'accent' };
 	context.font = `${(unwrappedCellHeight - 2) * scale}px ${EDITOR_FONT_DEFAULTS.fontFamily}`;
 	context.textBaseline = 'top';
