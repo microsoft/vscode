@@ -6,18 +6,20 @@
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
-import { extUriBiasedIgnorePathCase, getComparisonKey, isEqual } from '../../../../../../base/common/resources.js';
+import { extUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase, getComparisonKey, isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { AgentSession, type IAgentSessionMetadata } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService, IAgentHostSessionSchemeAlias } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import type { IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { getAgentHostPathStyle } from '../../../../../../platform/agentHost/common/agentHostPathStyle.js';
+import { AGENT_HOST_SCHEME, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { ActionType, type IIsArchivedChangedAction, type IIsReadChangedAction, type INotification, type SessionAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { readSessionMatchesByProjectRoot, readSessionMultiRootMetadata, readSessionWorkspaceless, SessionStatus, type SessionSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
-import { IWorkspaceContextService, type IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
+import { isUntitledWorkspace, IWorkspaceContextService, type IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
+import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { IObservable, runOnChange } from '../../../../../../base/common/observable.js';
-import { InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
+import { InitializeResult, PathStyle } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { ChatIsArchivedChangedAction, ChatIsReadChangedAction } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { matchesWindowWorkspaceFile } from '../../../common/sessionWorkspaceFile.js';
@@ -129,6 +131,7 @@ export class AgentHostSessionListStore extends Disposable {
 			readonly matchProjectRoot?: IObservable<boolean>;
 		} = {},
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
+		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
 	) {
@@ -582,12 +585,12 @@ export class AgentHostSessionListStore extends Disposable {
 		const project = URI.parse(summary.project.uri);
 		const workspace = this._workspaceContextService.getWorkspace();
 		// A workspace window has only the sessions of its own workspace file, which this session does not record
-		if (matchesWindowWorkspaceFile(URI.isUri(workspace.configuration) ? workspace.configuration : undefined, undefined) === false) {
+		if (matchesWindowWorkspaceFile(this._windowWorkspaceFile(workspace.configuration), undefined) === false) {
 			return false;
 		}
 		// Also the folder's own location while it is at another, such as a worktree of it: the window's workspace
-		return workspace.folders.some(folder => extUriBiasedIgnorePathCase.isEqual(project, folder.uri))
-			|| (!workspace.configuration && !!workspace.uri && extUriBiasedIgnorePathCase.isEqual(project, workspace.uri));
+		return workspace.folders.some(folder => this._isEqual(project, folder.uri))
+			|| (!workspace.configuration && !!workspace.uri && this._isEqual(project, workspace.uri));
 	}
 
 	/**
@@ -608,19 +611,27 @@ export class AgentHostSessionListStore extends Disposable {
 		const workspace = this._workspaceContextService.getWorkspace();
 		const folders = workspace.folders;
 		const configuration = workspace.configuration;
-		const windowWorkspaceFile = URI.isUri(configuration) ? configuration : undefined;
+		const windowWorkspaceFile = this._windowWorkspaceFile(configuration);
+		const untitledWorkspaceFile = URI.isUri(configuration) && isUntitledWorkspace(configuration, this._environmentService) ? configuration : undefined;
 		// An empty window shows every session
-		if (!windowWorkspaceFile && folders.length === 0) {
+		if (!windowWorkspaceFile && !untitledWorkspaceFile && folders.length === 0) {
 			return true;
 		}
 		// By the workspace file the session records, not by the folders it shares with the window: a workspace window has only
 		// the sessions of its own file, a single-folder window none of a workspace file
 		const multiRoot = readSessionMultiRootMetadata(entry.summary._meta);
-		const byWorkspaceFile = matchesWindowWorkspaceFile(windowWorkspaceFile, multiRoot ? URI.parse(multiRoot.workspaceFile) : undefined);
+		const sessionWorkspaceFile = multiRoot ? URI.parse(multiRoot.workspaceFile) : undefined;
+		const byWorkspaceFile = untitledWorkspaceFile && sessionWorkspaceFile && isUntitledWorkspace(sessionWorkspaceFile, this._environmentService)
+			? extUriBiasedIgnorePathCase.isEqual(untitledWorkspaceFile, sessionWorkspaceFile)
+			: matchesWindowWorkspaceFile(windowWorkspaceFile, sessionWorkspaceFile);
 		if (byWorkspaceFile !== undefined) {
 			return byWorkspaceFile;
 		}
 		return this._matchesAnyFolder(workingDirectories, folders) || this._matchesPrimaryLocation(entry.summary, workingDirectories);
+	}
+
+	private _windowWorkspaceFile(configuration: URI | string | null | undefined): URI | undefined {
+		return URI.isUri(configuration) && !isUntitledWorkspace(configuration, this._environmentService) ? configuration : undefined;
 	}
 
 	/**
@@ -634,19 +645,19 @@ export class AgentHostSessionListStore extends Disposable {
 	private _matchesPrimaryLocation(summary: SessionSummary, workingDirectories: readonly URI[]): boolean {
 		const workspace = this._workspaceContextService.getWorkspace();
 		const primary = workspace.uri;
-		if (workspace.configuration || !primary || workspace.folders.length !== 1 || extUriBiasedIgnorePathCase.isEqual(workspace.folders[0].uri, primary)) {
+		if (workspace.configuration || !primary || workspace.folders.length !== 1 || this._isEqual(workspace.folders[0].uri, primary)) {
 			return false;
 		}
 		const project = summary.project?.uri ? URI.parse(summary.project.uri) : undefined;
 		if (project?.scheme === Schemas.file) {
-			if (extUriBiasedIgnorePathCase.isEqual(project, primary)) {
+			if (this._isEqual(project, primary)) {
 				return true;
 			}
-			if (extUriBiasedIgnorePathCase.isEqualOrParent(project, primary)) {
+			if (this._isEqualOrParent(project, primary)) {
 				return false;
 			}
 		}
-		return workingDirectories.some(directory => extUriBiasedIgnorePathCase.isEqualOrParent(directory, primary));
+		return workingDirectories.some(directory => this._isEqualOrParent(directory, primary));
 	}
 
 	private _filterEntriesToWorkspace(): void {
@@ -667,8 +678,35 @@ export class AgentHostSessionListStore extends Disposable {
 
 	private _matchesAnyFolder(workingDirectories: readonly URI[], folders: readonly IWorkspaceFolder[]): boolean {
 		return workingDirectories.some(directory =>
-			folders.some(folder => extUriBiasedIgnorePathCase.isEqualOrParent(directory, folder.uri))
+			folders.some(folder => this._isEqualOrParent(directory, folder.uri))
 		);
+	}
+
+	private _uriComparer(resource: URI, other: URI): typeof extUri {
+		if (resource.scheme === AGENT_HOST_SCHEME && other.scheme === AGENT_HOST_SCHEME) {
+			const pathStyle = getAgentHostPathStyle(this._connection);
+			const hasWindowsDrivePrefix = (uri: URI) => /^\/[a-z]:\//i.test(uri.path);
+			return pathStyle === PathStyle.Windows || (pathStyle === undefined && hasWindowsDrivePrefix(resource) && hasWindowsDrivePrefix(other))
+				? extUriIgnorePathCase
+				: extUri;
+		}
+		return extUriBiasedIgnorePathCase;
+	}
+
+	private _isEqual(resource: URI, other: URI): boolean {
+		resource = this._normalizeAgentHostAuthority(resource);
+		other = this._normalizeAgentHostAuthority(other);
+		return this._uriComparer(resource, other).isEqual(resource, other);
+	}
+
+	private _isEqualOrParent(resource: URI, parent: URI): boolean {
+		resource = this._normalizeAgentHostAuthority(resource);
+		parent = this._normalizeAgentHostAuthority(parent);
+		return this._uriComparer(resource, parent).isEqualOrParent(resource, parent);
+	}
+
+	private _normalizeAgentHostAuthority(resource: URI): URI {
+		return resource.scheme === AGENT_HOST_SCHEME ? resource.with({ authority: resource.authority.toLowerCase() }) : resource;
 	}
 
 	/**

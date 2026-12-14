@@ -8538,7 +8538,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// A session created in several folders names them, its working directory first. The trust gate before the
 		// session is created reads them here too.
 		const creation = this._resolveSessionCreation(sessionResource);
-		if (primary && creation && creation.workingDirectories.length > 1 && isEqual(creation.workingDirectories[0], primary)) {
+		if (primary && creation && creation.workingDirectories.length > 0 && isEqual(creation.workingDirectories[0], primary)) {
 			return this._hostAddressableWorkingDirectories(creation.workingDirectories);
 		}
 		return this._hostAddressableWorkingDirectories(

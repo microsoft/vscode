@@ -55,8 +55,6 @@ import Severity from '../../../../base/common/severity.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
-import { IVirtualWorkspaceConnectionStatusService } from '../../../services/remote/common/virtualWorkspaceConnectionStatus.js';
-import { isEqualAuthority } from '../../../../base/common/resources.js';
 
 type ActionGroup = [string, Array<MenuItemAction | SubmenuItemAction>];
 
@@ -162,7 +160,6 @@ export class RemoteStatusIndicator extends Disposable implements IWorkbenchContr
 		@ILifecycleService private readonly lifecycleService: ILifecycleService,
 		@IOpenerService private readonly openerService: IOpenerService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
-		@IVirtualWorkspaceConnectionStatusService private readonly virtualWorkspaceConnectionStatusService: IVirtualWorkspaceConnectionStatusService,
 	) {
 		super();
 
@@ -296,11 +293,6 @@ export class RemoteStatusIndicator extends Disposable implements IWorkbenchContr
 			this._register(Event.any(this.workspaceContextService.onDidChangeWorkbenchState, this.workspaceContextService.onDidChangeWorkspaceFolders)(() => {
 				this.updateVirtualWorkspaceLocation();
 				this.updateRemoteStatusIndicator();
-			}));
-			this._register(this.virtualWorkspaceConnectionStatusService.onDidChangeStatus(e => {
-				if (this.virtualWorkspaceLocation?.scheme === e.scheme && isEqualAuthority(this.virtualWorkspaceLocation.authority, e.authority)) {
-					this.updateRemoteStatusIndicator();
-				}
 			}));
 		}
 
@@ -544,19 +536,6 @@ export class RemoteStatusIndicator extends Disposable implements IWorkbenchContr
 			// Workspace with label: indicate editing source
 			const workspaceLabel = this.labelService.getHostLabel(this.virtualWorkspaceLocation.scheme, this.virtualWorkspaceLocation.authority);
 			if (workspaceLabel) {
-				const connectionStatus = this.virtualWorkspaceConnectionStatusService.getStatus(this.virtualWorkspaceLocation.scheme, this.virtualWorkspaceLocation.authority);
-				switch (connectionStatus?.state) {
-					case 'connecting':
-						this.renderRemoteStatusIndicator(nls.localize('host.open', "Opening Remote..."), nls.localize('host.open', "Opening Remote..."), undefined, true /* progress */);
-						return;
-					case 'reconnecting':
-						this.renderRemoteStatusIndicator(nls.localize('host.reconnecting', "Reconnecting to {0}...", truncate(workspaceLabel, RemoteStatusIndicator.REMOTE_STATUS_LABEL_MAX_LENGTH)), undefined, undefined, true /* progress */);
-						return;
-					case 'disconnected':
-						this.renderRemoteStatusIndicator(`$(alert) ${nls.localize('disconnectedFrom', "Disconnected from {0}", truncate(workspaceLabel, RemoteStatusIndicator.REMOTE_STATUS_LABEL_MAX_LENGTH))}`);
-						return;
-				}
-
 				const tooltip = new MarkdownString('', { isTrusted: true, supportThemeIcons: true });
 				const hostNameTooltip = this.labelService.getHostTooltip(this.virtualWorkspaceLocation.scheme, this.virtualWorkspaceLocation.authority);
 				if (hostNameTooltip) {
@@ -571,10 +550,6 @@ export class RemoteStatusIndicator extends Disposable implements IWorkbenchContr
 						"Some [features are not available]({0}) for resources located on a virtual file system.",
 						`command:${LIST_WORKSPACE_UNSUPPORTED_EXTENSIONS_COMMAND_ID}`
 					));
-				}
-				if (connectionStatus?.readOnly) {
-					tooltip.appendMarkdown('\n\n');
-					tooltip.appendText(nls.localize('workspace.readOnly', "This connection is read-only. Changes cannot be saved."));
 				}
 				this.renderRemoteStatusIndicator(`$(remote) ${truncate(workspaceLabel, RemoteStatusIndicator.REMOTE_STATUS_LABEL_MAX_LENGTH)}`, tooltip);
 				return;

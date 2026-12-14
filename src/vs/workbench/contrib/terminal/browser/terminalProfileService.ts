@@ -24,6 +24,8 @@ import { IWorkbenchEnvironmentService } from '../../../services/environment/comm
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
 import { hasKey, isString } from '../../../../base/common/types.js';
+import { URI } from '../../../../base/common/uri.js';
+import { AGENT_HOST_SCHEME } from '../../../../platform/agentHost/common/agentHostUri.js';
 
 /*
  * Links TerminalService with TerminalProfileResolverService
@@ -43,6 +45,7 @@ export class TerminalProfileService extends Disposable implements ITerminalProfi
 	private _platformConfigJustRefreshed = false;
 	private readonly _refreshTerminalActionsDisposable = this._register(new MutableDisposable());
 	private readonly _profileProviders: Map</*ext id*/string, Map</*provider id*/string, ITerminalProfileProvider>> = new Map();
+	private readonly _defaultProfileOverrideResolvers = new Set<(cwd: URI) => IExtensionTerminalProfile | undefined>();
 	private _defaultProfileOverride: { extensionIdentifier: string; id: string } | undefined;
 
 	private readonly _onDidChangeAvailableProfiles = this._register(new Emitter<ITerminalProfile[]>());
@@ -288,7 +291,23 @@ export class TerminalProfileService extends Disposable implements ITerminalProfi
 		});
 	}
 
-	async getDefaultProfileOverride(): Promise<IExtensionTerminalProfile | undefined> {
+	registerDefaultProfileOverrideResolver(resolver: (cwd: URI) => IExtensionTerminalProfile | undefined): IDisposable {
+		this._defaultProfileOverrideResolvers.add(resolver);
+		return toDisposable(() => this._defaultProfileOverrideResolvers.delete(resolver));
+	}
+
+	async getDefaultProfileOverride(cwd?: URI, includeGlobalOverride = true): Promise<IExtensionTerminalProfile | undefined> {
+		if (cwd) {
+			for (const resolver of this._defaultProfileOverrideResolvers) {
+				const profile = resolver(cwd);
+				if (profile) {
+					return profile;
+				}
+			}
+		}
+		if (!includeGlobalOverride) {
+			return undefined;
+		}
 		const override = this._defaultProfileOverride;
 		if (!override) {
 			return undefined;
@@ -297,12 +316,21 @@ export class TerminalProfileService extends Disposable implements ITerminalProfi
 			?? await this._getUnlistedInternalContributedProfile(override.extensionIdentifier, override.id);
 	}
 
-	async getContributedDefaultProfile(shellLaunchConfig: IShellLaunchConfig): Promise<IExtensionTerminalProfile | undefined> {
+	async getContributedDefaultProfile(shellLaunchConfig: IShellLaunchConfig, includeGlobalOverride = true): Promise<IExtensionTerminalProfile | undefined> {
 		// prevents recursion with the MainThreadTerminalService call to create terminal
 		// and defers to the provided launch config when an executable is provided
-		if (shellLaunchConfig && !shellLaunchConfig.extHostTerminalId && !hasKey(shellLaunchConfig, { executable: true })) {
+		if (shellLaunchConfig
+			&& !shellLaunchConfig.extHostTerminalId
+			&& !shellLaunchConfig.attachPersistentProcess
+			&& !shellLaunchConfig.customPtyImplementation
+			&& !hasKey(shellLaunchConfig, { executable: true })) {
 			// Programmatic override takes priority over configuration
-			const overridden = await this.getDefaultProfileOverride();
+			const cwd = URI.isUri(shellLaunchConfig.cwd)
+				? shellLaunchConfig.cwd
+				: typeof shellLaunchConfig.cwd === 'string' && shellLaunchConfig.cwd.startsWith(`${AGENT_HOST_SCHEME}:`)
+					? URI.parse(shellLaunchConfig.cwd)
+					: undefined;
+			const overridden = await this.getDefaultProfileOverride(cwd, includeGlobalOverride);
 			if (overridden) {
 				return overridden;
 			}

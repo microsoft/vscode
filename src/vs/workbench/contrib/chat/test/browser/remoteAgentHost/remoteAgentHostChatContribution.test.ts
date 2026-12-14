@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
@@ -36,7 +37,7 @@ import { ILogService, NullLogService } from '../../../../../../platform/log/comm
 import { IProgressService, type IProgressStep } from '../../../../../../platform/progress/common/progress.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
-import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent } from '../../../../../../platform/workspace/common/workspace.js';
 import { testWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IAgentHostFileSystemService } from '../../../../../services/agentHost/common/agentHostFileSystemService.js';
 import { IAuthenticationMcpAccessService } from '../../../../../services/authentication/browser/authenticationMcpAccessService.js';
@@ -54,16 +55,17 @@ import { AgentCustomizationItemProvider } from '../../../browser/agentSessions/a
 import { AgentHostCustomizationMarketplaceInstallProvider } from '../../../browser/agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
 import { IAgentHostImportConversationStore } from '../../../browser/agentSessions/agentHost/agentHostImportConversationStore.js';
 import { IAgentHostNewSessionFolderService } from '../../../browser/agentSessions/agentHost/agentHostNewSessionFolderService.js';
-import { AgentHostSessionHandler } from '../../../browser/agentSessions/agentHost/agentHostSessionHandler.js';
-import { IAgentHostSessionWorkingDirectoryResolver, type RequestedWorkingDirectory } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
+import { AgentHostSessionHandler, type IAgentHostSessionHandlerConfig } from '../../../browser/agentSessions/agentHost/agentHostSessionHandler.js';
+import { IAgentHostSessionWorkingDirectoryResolver, type IAgentHostSessionCreation, type RequestedWorkingDirectory } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { createCloudSandboxConnectionCustomization } from '../../../browser/remoteAgentHost/cloudSandboxConnectionCustomization.js';
+import { IGitHubEnvironmentWorkspaceService } from '../../../browser/remoteAgentHost/gitHubEnvironmentWorkspaceConnector.js';
 import { RemoteAgentHostAuthenticationService, IRemoteAgentHostAuthenticationService } from '../../../browser/remoteAgentHost/remoteAgentHostAuthentication.js';
 import { RemoteAgentHostContribution } from '../../../browser/remoteAgentHost/remoteAgentHostChatContribution.js';
 import { IRemoteAgentHostConnectionCustomization, IRemoteAgentHostConnectionCustomizationService } from '../../../browser/remoteAgentHost/remoteAgentHostConnectionCustomization.js';
 import { RemoteAgentHostLogForwarder } from '../../../browser/remoteAgentHost/remoteAgentHostLogForwarder.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
-import { IChatSessionsService, type IChatSessionItemController, type IChatSessionsExtensionPoint } from '../../../common/chatSessionsService.js';
+import { IChatSessionsService, type IChatNewSessionRequest, type IChatSessionItemController, type IChatSessionsExtensionPoint } from '../../../common/chatSessionsService.js';
 import { ICustomizationHarnessService, type IHarnessDescriptor } from '../../../common/customizationHarnessService.js';
 import { ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -80,13 +82,18 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		},
 	};
 
-	function fixture(customization?: IRemoteAgentHostConnectionCustomization, allowed = true, isSessionsWindow = true, address = 'cloudsandbox:remote', configuredEntries: readonly IRemoteAgentHostEntry[] = [], initialAgents?: AgentInfo[], workspace?: { readonly folders: readonly URI[]; readonly sessions: readonly IAgentSessionMetadata[] }) {
+	function fixture(customization?: IRemoteAgentHostConnectionCustomization, allowed = true, isSessionsWindow = true, address = 'cloudsandbox:remote', configuredEntries: readonly IRemoteAgentHostEntry[] = [], initialAgents?: AgentInfo[], workspace?: { readonly folders: readonly URI[]; readonly sessions: readonly IAgentSessionMetadata[] }, workspaceConnected = true) {
 		const instantiation = store.add(new TestInstantiationService());
+		let currentWorkspace = workspace;
 		const contributions = new Map<string, IChatSessionsExtensionPoint>();
 		const controllers = new Map<string, IChatSessionItemController>();
 		const resolvers = new Map<string, (sessionResource: URI) => RequestedWorkingDirectory>();
+		const newSessionResolvers = new Map<string, (sessionResource: URI) => boolean>();
+		const creationResolvers = new Map<string, (sessionResource: URI) => IAgentHostSessionCreation | undefined>();
 		const sessionResources = new ResourceMap<URI>();
 		const connectionsChanged = store.add(new Emitter<void>());
+		const workspaceFoldersChanged = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
+		const workspaceConnectionChanged = store.add(new Emitter<string>());
 		const notifications = store.add(new Emitter<INotification>());
 		const opened: { steps: IProgressStep[]; settled: Promise<unknown> }[] = [];
 		const sent: AuthenticateParams[] = [];
@@ -96,13 +103,18 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		const errors: unknown[][] = [];
 		let handler: ((request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>) | undefined;
 		let registered = true;
+		let connectionStatus = RemoteAgentHostConnectionStatus.connected;
+		let workspaceConnectionIsConnected = workspaceConnected;
 		let rootAgents: AgentInfo[] | undefined = initialAgents;
 		const initializeResult = observableValue<InitializeResult | undefined>('initializeResult', undefined);
 		const harnesses = new Map<string, IHarnessDescriptor>();
 		let pluginManagementDisposals = 0;
 		let gate: ((params: AuthenticateParams) => Promise<void> | undefined) | undefined;
 		const providersRegistered = store.add(new Emitter<{ id: string; label: string }>());
-		const terminalReconnects: { readonly oldClientId: string; readonly newClientId: string }[] = [];
+		const terminalReconnects: { readonly address: string; readonly newClientId: string }[] = [];
+		let terminalRecoveryResult = { recovered: 0, total: 0 };
+		let nextTerminalRecovery: Promise<{ recovered: number; total: number }> | undefined;
+		const authorityRegistrationCounts = new Map<string, number>();
 		const createConnection = (clientId: string) => new class extends mock<IAgentConnection>() {
 			override readonly clientId = clientId;
 			override readonly initializeResult = initializeResult;
@@ -112,7 +124,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 			};
 			override readonly onDidNotification = notifications.event;
 			override readonly resourceUris = createAgentHostResourceUriMapper(agentHostAuthority(address));
-			override async listSessions() { return [...workspace?.sessions ?? []]; }
+			override async listSessions() { return [...currentWorkspace?.sessions ?? []]; }
 			override registerMcpAuthenticationHandler(value: typeof handler) {
 				handler = value;
 				return toDisposable(() => { handler = undefined; });
@@ -133,7 +145,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 				return registered ? [new class extends mock<IRemoteAgentHostConnectionInfo>() {
 					override readonly address = address;
 					override readonly clientId = connection.clientId;
-					override readonly status = RemoteAgentHostConnectionStatus.connected;
+					override get status() { return connectionStatus; }
 				}()] : [];
 			}
 			override getConnection() { return connection; }
@@ -150,6 +162,12 @@ suite('Remote Agent Host silent MCP authentication', () => {
 			}
 		}());
 		instantiation.stub(IDefaultAccountService, { onDidChangeDefaultAccount: Event.None });
+		instantiation.stub(IGitHubEnvironmentWorkspaceService, {
+			onDidChangeConnectionState: workspaceConnectionChanged.event,
+			isConnected: () => workspaceConnectionIsConnected,
+			whenConnected: async () => workspaceConnectionIsConnected,
+			connect: async () => workspaceConnectionIsConnected,
+		});
 		instantiation.stub(IAuthenticationMcpAccessService, { isAccessAllowedForUrl: () => allowed });
 		instantiation.stub(IAuthenticationMcpService, { getAccountPreference: () => undefined });
 		instantiation.stub(IAuthenticationMcpUsageService, { addAccountUsage: () => { } });
@@ -157,7 +175,19 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		instantiation.stub(IRemoteAgentHostConnectionCustomizationService, { get: () => customization });
 		const authenticationService = new RemoteAgentHostAuthenticationService();
 		instantiation.stub(IRemoteAgentHostAuthenticationService, authenticationService);
-		instantiation.stub(IAgentHostFileSystemService, { registerAuthority: () => Disposable.None });
+		instantiation.stub(IAgentHostFileSystemService, {
+			registerAuthority: (authority: string) => {
+				authorityRegistrationCounts.set(authority, (authorityRegistrationCounts.get(authority) ?? 0) + 1);
+				return toDisposable(() => {
+					const count = authorityRegistrationCounts.get(authority) ?? 0;
+					if (count <= 1) {
+						authorityRegistrationCounts.delete(authority);
+					} else {
+						authorityRegistrationCounts.set(authority, count - 1);
+					}
+				});
+			}
+		});
 		instantiation.stubInstance(RemoteAgentHostLogForwarder, store.add(toDisposable(() => { })));
 		instantiation.stubInstance(AgentHostSessionHandler, new class extends mock<AgentHostSessionHandler>() {
 			override dispose() { }
@@ -190,10 +220,24 @@ suite('Remote Agent Host silent MCP authentication', () => {
 			getLanguageModelIds: () => [],
 		});
 		instantiation.stub(IAgentHostSessionWorkingDirectoryResolver, {
-			registerResolver: (type, resolve) => {
+			registerResolver: (type, resolve, isNewSession, resolveCreation) => {
 				resolvers.set(type, resolve);
-				return toDisposable(() => resolvers.delete(type));
+				if (isNewSession) {
+					newSessionResolvers.set(type, isNewSession);
+				}
+				if (resolveCreation) {
+					creationResolvers.set(type, resolveCreation);
+				}
+				return toDisposable(() => {
+					resolvers.delete(type);
+					newSessionResolvers.delete(type);
+					creationResolvers.delete(type);
+				});
 			},
+			resolve: resource => resolvers.get(resource.scheme)?.(resource) ?? undefined,
+			resolveRequested: resource => resolvers.get(resource.scheme)?.(resource),
+			resolveCreation: resource => creationResolvers.get(resource.scheme)?.(resource),
+			isNewSession: resource => newSessionResolvers.get(resource.scheme)?.(resource) ?? false,
 		});
 		instantiation.stub(ICustomizationHarnessService, {
 			registerExternalHarness: descriptor => {
@@ -202,9 +246,11 @@ suite('Remote Agent Host silent MCP authentication', () => {
 			},
 		});
 		instantiation.stub(IAgentHostTerminalService, {
-			reconnectTerminals: async (newConnection, oldClientId) => {
-				terminalReconnects.push({ oldClientId, newClientId: newConnection.clientId });
-				return { recovered: 0, total: 0 };
+			reconnectTerminals: async (newConnection, address) => {
+				terminalReconnects.push({ address, newClientId: newConnection.clientId });
+				const recovery = nextTerminalRecovery;
+				nextTerminalRecovery = undefined;
+				return recovery ?? terminalRecoveryResult;
 			},
 		});
 		instantiation.stub(IAgentHostClientCustomizationsService, { getPluginEnablement: () => undefined });
@@ -238,8 +284,8 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		instantiation.stub(ILabelService, { getHostLabel: () => 'Remote' });
 		instantiation.stub(ITelemetryService, NullTelemetryService);
 		instantiation.stub(IWorkspaceContextService, {
-			onDidChangeWorkspaceFolders: Event.None, onDidChangeWorkbenchState: Event.None,
-			getWorkspace: () => testWorkspace(...(workspace?.folders ?? [])),
+			onDidChangeWorkspaceFolders: workspaceFoldersChanged.event, onDidChangeWorkbenchState: Event.None,
+			getWorkspace: () => testWorkspace(...(currentWorkspace?.folders ?? [])),
 		});
 		// Names session resources as the connections service does: by the host's authority and the session's provider.
 		instantiation.stub(IAgentHostConnectionsService, {
@@ -254,16 +300,48 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		instantiation.stub(IAgentHostNewSessionFolderService, {});
 		instantiation.stub(IAgentHostImportConversationStore, {});
 		instantiation.stub(IChatService, { onDidDisposeSession: Event.None });
+		const createInstanceSpy = sinon.spy(instantiation, 'createInstance');
+		store.add(toDisposable(() => createInstanceSpy.restore()));
 		store.add(instantiation.createInstance(RemoteAgentHostContribution));
+		const getSessionHandlerConfig = (sessionType: string): IAgentHostSessionHandlerConfig | undefined => {
+			for (const call of createInstanceSpy.getCalls()) {
+				if (call.args[0] === AgentHostSessionHandler) {
+					const config = call.args[1] as IAgentHostSessionHandlerConfig;
+					if (config.sessionType === sessionType) {
+						return config;
+					}
+				}
+			}
+			return undefined;
+		};
 		return {
-			contributions, controllers, resolvers,
+			contributions, controllers, resolvers, creationResolvers, getSessionHandlerConfig,
 			initializeResult, harnesses, pluginManagementDisposals: () => pluginManagementDisposals,
 			authenticate: (value: IAgentHostMcpAuthenticationRequest) => { assert.ok(handler); return handler(value); }, sent, sessionOptions,
 			notifications, opened, authenticationSent: authenticationSent.p, authenticationError: authenticationError.p, errors,
 			removeConnection: () => { registered = false; connectionsChanged.fire(); },
 			/** Lists the host again, connected through a new protocol client, as a reconnect or a re-added host does. */
 			connect: (clientId: string) => { connection = createConnection(clientId); registered = true; connectionsChanged.fire(); },
+			setConnectionStatus: (status: RemoteAgentHostConnectionStatus) => { connectionStatus = status; connectionsChanged.fire(); },
+			setTerminalRecoveryResult: (result: { recovered: number; total: number }) => { terminalRecoveryResult = result; },
+			setNextTerminalRecovery: (promise: Promise<{ recovered: number; total: number }>) => { nextTerminalRecovery = promise; },
+			setWorkspaceConnectionState: (connected: boolean, connectionAddress = address) => {
+				workspaceConnectionIsConnected = connected;
+				workspaceConnectionChanged.fire(connectionAddress);
+			},
+			setWorkspaceFolders: (folders: readonly URI[]) => {
+				const previousFolders = testWorkspace(...(currentWorkspace?.folders ?? [])).folders;
+				const nextWorkspace = testWorkspace(...folders);
+				currentWorkspace = { folders, sessions: currentWorkspace?.sessions ?? [] };
+				const folderIds = new Set(folders.map(folder => folder.toString()));
+				workspaceFoldersChanged.fire({
+					added: nextWorkspace.folders.filter(folder => !previousFolders.some(previous => previous.uri.toString() === folder.uri.toString())),
+					removed: previousFolders.filter(folder => !folderIds.has(folder.uri.toString())),
+					changed: [],
+				});
+			},
 			terminalReconnects,
+			authorityRegistrationCount: (authority: string) => authorityRegistrationCounts.get(authority) ?? 0,
 			/** Publishes the host's agents and starts a connect round for them, as an authentication change does. */
 			advertise: (agents: AgentInfo[]) => { rootAgents = agents; providersRegistered.fire({ id: 'docs-provider', label: 'Docs' }); },
 			holdSends: (value: (params: AuthenticateParams) => Promise<void> | undefined) => { gate = value; },
@@ -341,18 +419,67 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		});
 	}
 
-	test('reconnects terminals to their host when it connects again, also after the host was removed', () => {
+	test('reconnects terminals to the latest client when a host is first seen, changes clients, or returns', async () => {
 		const context = fixture(undefined, true, false);
 		context.connect('client-2');
-		// Turning GitHub Environments off, or disconnecting the environment, removes the host.
 		context.removeConnection();
 		context.connect('client-3');
-		// The same client returning, as when a window's host list drops and adds it again, keeps its terminals.
-		context.removeConnection();
-		context.connect('client-3');
+		await timeout(0);
 		assert.deepStrictEqual(context.terminalReconnects, [
-			{ oldClientId: 'client', newClientId: 'client-2' },
-			{ oldClientId: 'client-2', newClientId: 'client-3' },
+			{ address: 'cloudsandbox:remote', newClientId: 'client' },
+			{ address: 'cloudsandbox:remote', newClientId: 'client-3' },
+		]);
+	});
+
+	test('retries failed terminal recovery after the same client reconnects', async () => {
+		const context = fixture(undefined, true, false);
+		await timeout(0);
+		context.setTerminalRecoveryResult({ recovered: 0, total: 1 });
+		context.setConnectionStatus(RemoteAgentHostConnectionStatus.reconnecting);
+		context.setConnectionStatus(RemoteAgentHostConnectionStatus.connected);
+		await timeout(0);
+		const attemptsAfterFailure = context.terminalReconnects.length;
+		context.setWorkspaceFolders([URI.file('/workspace')]);
+		await timeout(0);
+		const attemptsAfterUnrelatedReconcile = context.terminalReconnects.length;
+		context.setTerminalRecoveryResult({ recovered: 1, total: 1 });
+		context.setConnectionStatus(RemoteAgentHostConnectionStatus.reconnecting);
+		context.setConnectionStatus(RemoteAgentHostConnectionStatus.connected);
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			attemptsAfterFailure,
+			attemptsAfterUnrelatedReconcile,
+			recoveries: context.terminalReconnects.map(({ address, newClientId }) => ({ address, newClientId })),
+		}, {
+			attemptsAfterFailure: 2,
+			attemptsAfterUnrelatedReconcile: 2,
+			recoveries: [
+				{ address: 'cloudsandbox:remote', newClientId: 'client' },
+				{ address: 'cloudsandbox:remote', newClientId: 'client' },
+				{ address: 'cloudsandbox:remote', newClientId: 'client' },
+			],
+		});
+	});
+
+	test('retries a terminal recovery when the same client reconnects during an in-flight recovery', async () => {
+		const context = fixture(undefined, true, false);
+		await timeout(0);
+		const firstRecovery = new DeferredPromise<{ recovered: number; total: number }>();
+		context.setNextTerminalRecovery(firstRecovery.p);
+
+		context.setConnectionStatus(RemoteAgentHostConnectionStatus.reconnecting);
+		context.setConnectionStatus(RemoteAgentHostConnectionStatus.connected);
+		context.setConnectionStatus(RemoteAgentHostConnectionStatus.reconnecting);
+		context.setConnectionStatus(RemoteAgentHostConnectionStatus.connected);
+		firstRecovery.complete({ recovered: 0, total: 1 });
+		await timeout(0);
+		await timeout(0);
+
+		assert.deepStrictEqual(context.terminalReconnects.map(({ address, newClientId }) => ({ address, newClientId })), [
+			{ address: 'cloudsandbox:remote', newClientId: 'client' },
+			{ address: 'cloudsandbox:remote', newClientId: 'client' },
+			{ address: 'cloudsandbox:remote', newClientId: 'client' },
 		]);
 	});
 
@@ -396,11 +523,172 @@ suite('Remote Agent Host silent MCP authentication', () => {
 			agentsWindow: await observe(true, [entry('user-local')], workspace),
 		}, {
 			// The workspace owns the folder: the host's sessions in it are listed, and new sessions start in it.
-			userLocalWorkspace: { listed: ['inside'], hiddenFromPicker: false, workingDirectory: undefined },
+			userLocalWorkspace: { listed: ['inside'], hiddenFromPicker: false, workingDirectory: workspace[0] },
 			userLocalLocalWorkspace: { listed: undefined, hiddenFromPicker: true, workingDirectory: 'not registered' },
 			managedSandbox: { listed: undefined, hiddenFromPicker: true, workingDirectory: 'not registered' },
 			agentsWindow: { listed: undefined, hiddenFromPicker: false, workingDirectory: 'not registered' },
 		});
+	});
+
+	test('an editor window lists a user-local environment only after Mission Control admits it', () => {
+		const address = cloudSandboxAddress('env');
+		const authority = agentHostAuthority(address);
+		const sessionType = remoteAgentHostSessionTypeId(authority, 'copilotcli');
+		const workspaceFolder = toAgentHostUri(URI.file('/C:/Users/me/repo'), authority);
+		const entry: IRemoteAgentHostEntry = {
+			name: 'DEVBOX',
+			connection: { type: RemoteAgentHostEntryType.CloudSandbox, environmentKind: 'user-local', environmentId: 'env', address },
+		};
+		const context = fixture(undefined, true, false, address, [entry], [
+			{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [] },
+		], { folders: [workspaceFolder], sessions: [] }, false);
+		const beforeAdmission = {
+			registered: context.shown(),
+			hasSessionController: context.controllers.has(sessionType),
+		};
+
+		context.setWorkspaceConnectionState(true, address);
+
+		assert.deepStrictEqual({
+			beforeAdmission,
+			afterAdmission: {
+				registered: context.shown(),
+				hasSessionController: context.controllers.has(sessionType),
+				hideFromPicker: context.contributions.get(sessionType)?.hideFromSessionTypePicker,
+			},
+		}, {
+			beforeAdmission: { registered: false, hasSessionController: false },
+			afterAdmission: { registered: true, hasSessionController: true, hideFromPicker: false },
+		});
+	});
+
+	test('matches GitHub Environment workspace authorities without case sensitivity', async () => {
+		const address = cloudSandboxAddress('env');
+		const authority = agentHostAuthority(address);
+		const sessionType = remoteAgentHostSessionTypeId(authority, 'copilotcli');
+		const workspaceFolder = toAgentHostUri(URI.from({ scheme: 'file', path: '/C:/Users/me/repo' }), authority.toUpperCase());
+		const entry: IRemoteAgentHostEntry = { name: 'DEVBOX', connection: { type: RemoteAgentHostEntryType.CloudSandbox, environmentKind: 'user-local', environmentId: 'env', address } };
+		const session: IAgentSessionMetadata = {
+			session: AgentSession.uri('copilotcli', 'inside'), provider: 'copilotcli', startTime: 0, modifiedTime: 0, status: SessionStatus.Idle,
+			summary: 'inside', workingDirectories: [toAgentHostUri(URI.from({ scheme: 'file', path: '/C:/Users/me/repo/src' }), authority)],
+		};
+		const context = fixture(undefined, true, false, address, [entry], [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [] }], {
+			folders: [workspaceFolder], sessions: [session],
+		});
+		const controller = context.controllers.get(sessionType);
+		await controller?.refresh(CancellationToken.None);
+
+		assert.deepStrictEqual({
+			listed: controller?.items.map(item => item.label),
+			hiddenFromPicker: context.contributions.get(sessionType)?.hideFromSessionTypePicker,
+			workingDirectory: context.resolvers.get(sessionType)?.(URI.from({ scheme: sessionType, path: '/new' })),
+		}, {
+			listed: ['inside'],
+			hiddenFromPicker: false,
+			workingDirectory: workspaceFolder,
+		});
+	});
+
+	test('an editor window adds and removes GitHub Environment sessions as its workspace folders change', async () => {
+		const address = cloudSandboxAddress('env');
+		const authority = agentHostAuthority(address);
+		const sessionType = remoteAgentHostSessionTypeId(authority, 'copilotcli');
+		const onHost = toAgentHostUri(URI.from({ scheme: 'file', path: '/C:/Users/me/repo' }), authority);
+		const anotherFolderOnHost = toAgentHostUri(URI.from({ scheme: 'file', path: '/C:/Users/me/another-repo' }), authority);
+		const otherAuthority = agentHostAuthority(cloudSandboxAddress('other'));
+		const otherEnvironment = toAgentHostUri(URI.from({ scheme: 'file', path: '/C:/Users/me/other' }), otherAuthority);
+		const localFolder = URI.file('/Users/me/local');
+		const entry: IRemoteAgentHostEntry = { name: 'DEVBOX', connection: { type: RemoteAgentHostEntryType.CloudSandbox, environmentKind: 'user-local', environmentId: 'env', address } };
+		const session: IAgentSessionMetadata = {
+			session: AgentSession.uri('copilotcli', 'inside'), provider: 'copilotcli', startTime: 0, modifiedTime: 0, status: SessionStatus.Idle,
+			summary: 'inside', workingDirectories: [toAgentHostUri(URI.from({ scheme: 'file', path: '/C:/Users/me/repo/src' }), authority)],
+		};
+		const context = fixture(undefined, true, false, address, [entry], [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [] }], {
+			folders: [localFolder], sessions: [session],
+		});
+		const observe = async () => {
+			const controller = context.controllers.get(sessionType);
+			await controller?.refresh(CancellationToken.None);
+			return {
+				listed: controller?.items.map(item => item.label),
+				authorityRegistrations: context.authorityRegistrationCount(authority),
+				hiddenFromPicker: context.contributions.get(sessionType)?.hideFromSessionTypePicker,
+				hasWorkingDirectoryResolver: context.resolvers.has(sessionType),
+				workingDirectory: context.resolvers.get(sessionType)?.(URI.from({ scheme: sessionType, path: '/new' })) ?? 'not registered',
+			};
+		};
+
+		const before = await observe();
+		context.setWorkspaceFolders([localFolder, otherEnvironment, onHost, anotherFolderOnHost]);
+		const onEnvironment = await observe();
+		context.setWorkspaceFolders([localFolder, otherEnvironment, anotherFolderOnHost]);
+		const afterRemovingFirstEnvironmentFolder = await observe();
+		context.setWorkspaceFolders([localFolder]);
+		const after = await observe();
+
+		assert.deepStrictEqual({ before, onEnvironment, afterRemovingFirstEnvironmentFolder, after }, {
+			before: { listed: undefined, authorityRegistrations: 1, hiddenFromPicker: true, hasWorkingDirectoryResolver: false, workingDirectory: 'not registered' },
+			onEnvironment: { listed: ['inside'], authorityRegistrations: 0, hiddenFromPicker: false, hasWorkingDirectoryResolver: true, workingDirectory: onHost },
+			afterRemovingFirstEnvironmentFolder: { listed: [], authorityRegistrations: 0, hiddenFromPicker: false, hasWorkingDirectoryResolver: true, workingDirectory: anotherFolderOnHost },
+			after: { listed: undefined, authorityRegistrations: 1, hiddenFromPicker: true, hasWorkingDirectoryResolver: false, workingDirectory: 'not registered' },
+		});
+	});
+
+	test('restricts new GitHub Environment sessions to folders on that environment', async () => {
+		const address = cloudSandboxAddress('env');
+		const authority = agentHostAuthority(address);
+		const sessionType = remoteAgentHostSessionTypeId(authority, 'copilotcli');
+		const otherAuthority = agentHostAuthority(cloudSandboxAddress('other'));
+		const localFolder = URI.file('/Users/me/local');
+		const otherEnvironment = toAgentHostUri(URI.file('/C:/Users/me/other'), otherAuthority);
+		const firstFolder = toAgentHostUri(URI.file('/C:/Users/me/first'), authority);
+		const secondFolder = toAgentHostUri(URI.file('/C:/Users/me/second'), authority);
+		const entry: IRemoteAgentHostEntry = { name: 'DEVBOX', connection: { type: RemoteAgentHostEntryType.CloudSandbox, environmentKind: 'user-local', environmentId: 'env', address } };
+		const context = fixture(undefined, true, false, address, [entry], [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [] }], {
+			folders: [localFolder, otherEnvironment, firstFolder, secondFolder], sessions: [],
+		});
+		const resource = URI.from({ scheme: sessionType, path: '/new' });
+		const creation = context.creationResolvers.get(sessionType)?.(resource);
+
+		assert.deepStrictEqual({
+			workingDirectory: context.resolvers.get(sessionType)?.(resource),
+			creationDirectories: creation?.workingDirectories,
+			creationMetadata: creation?.metadata,
+		}, {
+			workingDirectory: firstFolder,
+			creationDirectories: [firstFolder, secondFolder],
+			creationMetadata: undefined,
+		});
+	});
+
+	test('refreshes a draft working directory when its workspace folders are reordered or removed', async () => {
+		const address = cloudSandboxAddress('env');
+		const authority = agentHostAuthority(address);
+		const sessionType = remoteAgentHostSessionTypeId(authority, 'copilotcli');
+		const localFolder = URI.file('/Users/me/local');
+		const firstFolder = toAgentHostUri(URI.file('/C:/Users/me/first'), authority);
+		const secondFolder = toAgentHostUri(URI.file('/C:/Users/me/second'), authority);
+		const entry: IRemoteAgentHostEntry = { name: 'DEVBOX', connection: { type: RemoteAgentHostEntryType.CloudSandbox, environmentKind: 'user-local', environmentId: 'env', address } };
+		const context = fixture(undefined, true, false, address, [entry], [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [] }], {
+			folders: [localFolder, firstFolder, secondFolder], sessions: [],
+		});
+		const controller = context.controllers.get(sessionType);
+		assert.ok(controller);
+		assert.ok(controller.newChatSessionItem);
+		const request: IChatNewSessionRequest = { prompt: '' };
+		const item = await controller.newChatSessionItem(request, CancellationToken.None);
+		assert.ok(item);
+		const config = context.getSessionHandlerConfig(sessionType);
+		assert.ok(config?.resolveWorkingDirectory);
+		assert.ok(config.isNewSession?.(item.resource));
+
+		const initial = config.resolveWorkingDirectory(item.resource);
+		context.setWorkspaceFolders([localFolder, secondFolder, firstFolder]);
+		const afterReorder = config.resolveWorkingDirectory(item.resource);
+		context.setWorkspaceFolders([localFolder, secondFolder]);
+		const afterRemoval = config.resolveWorkingDirectory(item.resource);
+
+		assert.deepStrictEqual({ initial, afterReorder, afterRemoval }, { initial: firstFolder, afterReorder: secondFolder, afterRemoval: secondFolder });
 	});
 
 	test('Agents window leaves progress to the session provider', () => {

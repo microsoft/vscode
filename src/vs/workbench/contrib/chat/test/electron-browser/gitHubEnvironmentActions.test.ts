@@ -35,10 +35,10 @@ suite('Connect to GitHub Environment action', () => {
 			}
 		}());
 		instantiation.stub(IMissionControlEnvironmentService, new class extends mock<IMissionControlEnvironmentService>() {
-			override readonly hosts = observableValue<readonly IMissionControlHost[]>('hosts', [{ id: 'devbox', name: 'Host devbox', displayName: 'DEVBOX 2', status: 'online', kind: 'user-local' }]);
+			override readonly hosts = observableValue<readonly IMissionControlHost[]>('hosts', [{ id: 'devbox', name: 'Host devbox', displayName: 'Harbor environment', status: 'online', kind: 'user-local' }]);
 		}());
 		instantiation.stub(IRemoteAgentHostService, new class extends mock<IRemoteAgentHostService>() {
-			override readonly connections: IRemoteAgentHostConnectionInfo[] = [{ address: cloudSandboxAddress('devbox'), name: 'DEVBOX 2', status: RemoteAgentHostConnectionStatus.connected, defaultDirectory: options.defaultDirectory }];
+			override readonly connections: IRemoteAgentHostConnectionInfo[] = [{ address: cloudSandboxAddress('devbox'), name: 'Harbor environment', status: RemoteAgentHostConnectionStatus.connected, defaultDirectory: options.defaultDirectory }];
 		}());
 		instantiation.stub(IFileDialogService, new class extends mock<IFileDialogService>() {
 			override async showOpenDialog(dialog: IOpenDialogOptions) {
@@ -66,7 +66,7 @@ suite('Connect to GitHub Environment action', () => {
 		const { calls, run } = fixture({ picked: 'devbox', defaultDirectory: '/c:/Users/me', dialog: async () => [folder] });
 		await run();
 		assert.deepStrictEqual(calls, {
-			dialogs: [{ title: 'Select Folder on DEVBOX 2', defaultUri: 'vscode-agent-host://cloudsandbox__devbox/c%3A/Users/me?_ah%3DeyJzY2hlbWUiOiJmaWxlIn0', availableFileSystems: ['vscode-agent-host'], canSelectFolders: true }],
+			dialogs: [{ title: 'Select Folder on Harbor environment', defaultUri: 'vscode-agent-host://cloudsandbox__devbox/c%3A/Users/me?_ah%3DeyJzY2hlbWUiOiJmaWxlIn0', availableFileSystems: ['vscode-agent-host'], canSelectFolders: true }],
 			// A remote window would otherwise open the folder in a window on its own remote.
 			windows: [{ folders: [folder.toString()], options: { remoteAuthority: null } }],
 			errors: [],
@@ -91,6 +91,6 @@ suite('Connect to GitHub Environment action', () => {
 	test('reports a failure to browse the environment', async () => {
 		const { calls, run } = fixture({ picked: 'devbox', dialog: async () => { throw new Error('Connection closed'); } });
 		await run();
-		assert.deepStrictEqual({ windows: calls.windows, errors: calls.errors }, { windows: [], errors: ['Failed to browse folders on \'DEVBOX 2\': Connection closed'] });
+		assert.deepStrictEqual({ windows: calls.windows, errors: calls.errors }, { windows: [], errors: ['Failed to browse folders on \'Harbor environment\': Connection closed'] });
 	});
 });

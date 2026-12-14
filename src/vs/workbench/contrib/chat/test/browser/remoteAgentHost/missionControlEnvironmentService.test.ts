@@ -978,6 +978,25 @@ suite('Mission Control inventory', () => {
 		assert.deepStrictEqual(context.calls.connects, []);
 	});
 
+	test('disconnecting one connection does not cancel a shared discovery needed by another', async () => {
+		const context = fixture();
+		const response = new DeferredPromise<readonly IMissionControlEnvironment[]>();
+		const listed = context.setList(response.p);
+		context.setEnvironment(Promise.resolve({ id: 'other', status: 'online' }));
+		const disconnected = assert.rejects(context.service.connect('remote', CancellationToken.None), CancellationError);
+		const connected = context.service.connect('other', CancellationToken.None);
+		await listed;
+		await timeout(0);
+		await context.service.disconnect('remote');
+		await disconnected;
+		await response.complete([host('other')]);
+		await connected;
+
+		assert.deepStrictEqual({ lists: context.calls.lists, connects: context.calls.connects.map(options => options.environmentId) }, {
+			lists: 1, connects: ['other'],
+		});
+	});
+
 	test('a cold connection times out while listing and cannot connect when that list returns late', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const context = fixture();
 		const response = new DeferredPromise<readonly IMissionControlEnvironment[]>();
@@ -989,6 +1008,27 @@ suite('Mission Control inventory', () => {
 		await response.complete([host('remote')]);
 		assert.deepStrictEqual({ lists: context.calls.lists, connects: context.calls.connects, events: context.events.map(event => event.data?.outcome) }, {
 			lists: 1, connects: [], events: ['timeout'],
+		});
+	}));
+
+	test('a timed-out connection retires a stalled discovery so a retry lists again', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const context = fixture();
+		const firstResponse = new DeferredPromise<readonly IMissionControlEnvironment[]>();
+		const firstListed = context.setList(firstResponse.p);
+		const failed = assert.rejects(context.service.connect('remote', CancellationToken.None), /timed out.*owning application/);
+		await firstListed;
+		await timeout(60_000);
+		await failed;
+
+		context.setList(Promise.resolve([host('remote')]));
+		const retry = context.service.connect('remote', CancellationToken.None);
+		await timeout(0);
+		const listsAfterRetry = context.calls.lists;
+		await firstResponse.complete([host('remote')]);
+		await retry;
+
+		assert.deepStrictEqual({ listsAfterRetry, lists: context.calls.lists, hosts: context.service.hosts.get().map(value => value.id), connects: context.calls.connects.map(options => options.environmentId) }, {
+			listsAfterRetry: 2, lists: 2, hosts: ['remote'], connects: ['remote'],
 		});
 	}));
 
@@ -1017,7 +1057,7 @@ suite('Mission Control inventory', () => {
 	for (const { name, reason, block } of [
 		{ name: 'host policy disabled', reason: 'policyDisabled', block: context => context.hostPolicy.set('disabled', undefined) },
 		{ name: 'host requires SSO', reason: 'requireSSOUnsatisfied', block: context => context.hostPolicy.set('requireSSOUnsatisfied', undefined) },
-		{ name: 'host requires SSO and a managed setting', reason: 'requireSSOUnsatisfied', block: context => { context.hostPolicy.set('requireSSOUnsatisfied', undefined); context.policies.add(GitHubEnvironmentsEnabledSettingId); return context.configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, false); } },
+		{ name: 'host requires SSO and a managed setting', reason: 'policyDisabled', block: context => { context.hostPolicy.set('requireSSOUnsatisfied', undefined); context.policies.add(GitHubEnvironmentsEnabledSettingId); return context.configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, false); } },
 		{ name: 'user setting', reason: 'disabled', block: context => context.configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, false) },
 		{ name: 'hidden AI', reason: 'disabled', block: context => context.disableAI() },
 		{ name: 'managed setting', reason: 'policyDisabled', block: context => { context.policies.add(RemoteAgentHostsEnabledSettingId); return context.configuration.setUserConfiguration(RemoteAgentHostsEnabledSettingId, false); } },

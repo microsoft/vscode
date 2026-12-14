@@ -65,7 +65,7 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 	private _generation = 0;
 	private _refreshGeneration = 0;
 	private _initializing: Promise<void> | undefined;
-	private _connectList: Promise<void> | undefined;
+	private _connectList: { readonly source: CancellationTokenSource; promise: Promise<void>; waiters: number } | undefined;
 	private readonly _connects = this._register(new DisposableMap<string, CancellationTokenSource>());
 	private readonly _pendingConnects = new Map<string, Promise<void>>();
 	private readonly _discoveryCancellation = this._register(new MutableDisposable<CancellationTokenSource>());
@@ -442,8 +442,11 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 			offSettings.push('chat.disableAIFeatures');
 		}
 		const hostPolicy = this._availabilityService.hostPolicy.get();
-		if (isGitHubEnvironmentsHostPolicyDenied(hostPolicy) || offSettings.some(key => this._configuration.inspect(key).policyValue !== undefined)) {
-			return hostPolicy === 'requireSSOUnsatisfied' ? 'requireSSOUnsatisfied' : 'policyDisabled';
+		if (hostPolicy === 'disabled' || offSettings.some(key => this._configuration.inspect(key).policyValue !== undefined)) {
+			return 'policyDisabled';
+		}
+		if (hostPolicy === 'requireSSOUnsatisfied') {
+			return 'requireSSOUnsatisfied';
 		}
 		return 'disabled';
 	}
@@ -481,7 +484,7 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 			this._checkGeneration(generation, token);
 			try {
 				// Raced, because the list continues for other connections and its lookups after listing ignore cancellation.
-				await raceCancellationError(this._listForConnect(), token);
+				await this._listForConnect(token);
 			} catch (error) {
 				// A newer list of the same account, such as the one started when a setting or the host policy changed, supersedes this one.
 				if (isCancellationError(error) && generation === this._generation && !token.isCancellationRequested && superseded < MAX_SUPERSEDED_CONNECT_DISCOVERIES) {
@@ -497,17 +500,30 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 		return this._requireHost(id);
 	}
 
-	/** Concurrent connections, such as those to a window's two environments, share one list instead of superseding each other's. */
-	private _listForConnect(): Promise<void> {
-		if (!this._connectList) {
-			const list: Promise<void> = this.refresh(CancellationToken.None).finally(() => {
-				if (this._connectList === list) {
+	/** Concurrent connections share one list; a cancelled last waiter retires it so a retry can start another. */
+	private _listForConnect(token: CancellationToken): Promise<void> {
+		let list = this._connectList;
+		if (!list) {
+			const source = new CancellationTokenSource();
+			list = { source, promise: Promise.resolve(), waiters: 0 };
+			const currentList = list;
+			list.promise = this.refresh(source.token).finally(() => {
+				if (this._connectList === currentList) {
 					this._connectList = undefined;
 				}
+				source.dispose();
 			});
 			this._connectList = list;
 		}
-		return this._connectList;
+		const currentList = list;
+		currentList.waiters++;
+		return raceCancellationError(currentList.promise, token).finally(() => {
+			currentList.waiters--;
+			if (currentList.waiters === 0 && this._connectList === currentList) {
+				this._connectList = undefined;
+				currentList.source.cancel();
+			}
+		});
 	}
 
 	private _persist(): void {
@@ -582,6 +598,7 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 		this._discoveryCancellation.value?.cancel();
 		this._discoveryCancellation.clear();
 		this._initializing = undefined;
+		this._connectList?.source.cancel();
 		this._connectList = undefined;
 		for (const host of this.hosts.get()) {
 			this._cancelConnect(host.id);

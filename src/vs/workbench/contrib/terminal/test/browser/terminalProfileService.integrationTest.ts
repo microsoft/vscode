@@ -14,7 +14,8 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IPickOptions, IQuickInputService, Omit, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IRemoteAgentEnvironment } from '../../../../../platform/remote/common/remoteAgentEnvironment.js';
-import { IExtensionTerminalProfile, ITerminalBackend, ITerminalProfile } from '../../../../../platform/terminal/common/terminal.js';
+import { AGENT_HOST_SCHEME } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { IExtensionTerminalProfile, ITerminalBackend, ITerminalProfile, TitleEventSource } from '../../../../../platform/terminal/common/terminal.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { ITerminalInstanceService } from '../../browser/terminal.js';
@@ -28,6 +29,7 @@ import { IRemoteAgentService } from '../../../../services/remote/common/remoteAg
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestExtensionService } from '../../../../test/common/workbenchTestServices.js';
 import type { SingleOrMany } from '../../../../../base/common/types.js';
+import { URI } from '../../../../../base/common/uri.js';
 
 class TestTerminalProfileService extends TerminalProfileService implements Partial<ITerminalProfileService> {
 	hasRefreshedProfiles: Promise<void> | undefined;
@@ -213,6 +215,35 @@ suite('TerminalProfileService', () => {
 			remoteAgentService.setEnvironment(OperatingSystem.Macintosh);
 		}
 		configurationService.setUserConfiguration('terminal', { integrated: defaultTerminalConfig });
+	});
+
+	test('resolves explicit Agent Host cwd profiles but not persistent-process configs', async () => {
+		const cwd = URI.from({ scheme: AGENT_HOST_SCHEME, authority: 'environment', path: '/workspace' });
+		const profile: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'Environment' };
+		store.add(terminalProfileService.registerDefaultProfileOverrideResolver(resource => resource.authority === cwd.authority ? profile : undefined));
+		const attachedConfig = {
+			cwd,
+			attachPersistentProcess: {
+				id: 1,
+				pid: 1,
+				title: 'Persistent',
+				titleSource: TitleEventSource.Process,
+				cwd: cwd.path,
+				workspaceId: 'workspace',
+				workspaceName: 'workspace',
+				isOrphan: false,
+				icon: undefined,
+				fixedDimensions: undefined,
+				environmentVariableCollections: undefined,
+				hasChildProcesses: false,
+				shellIntegrationNonce: '',
+			},
+		};
+
+		deepStrictEqual({
+			explicitCwd: await terminalProfileService.getContributedDefaultProfile({ cwd: cwd.toString() }, false),
+			persistentProcess: await terminalProfileService.getContributedDefaultProfile(attachedConfig),
+		}, { explicitCwd: profile, persistentProcess: undefined });
 	});
 
 	suite('Contributed Profiles', () => {

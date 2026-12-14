@@ -75,7 +75,7 @@ export interface ITerminalProfileService {
 	getDefaultProfileName(): string | undefined;
 	getDefaultProfile(os?: OperatingSystem): ITerminalProfile | undefined;
 	readonly onDidChangeAvailableProfiles: Event<ITerminalProfile[]>;
-	getContributedDefaultProfile(shellLaunchConfig: IShellLaunchConfig): Promise<IExtensionTerminalProfile | undefined>;
+	getContributedDefaultProfile(shellLaunchConfig: IShellLaunchConfig, includeGlobalOverride?: boolean): Promise<IExtensionTerminalProfile | undefined>;
 	registerContributedProfile(args: IRegisterContributedProfileArgs): Promise<void>;
 	registerInternalContributedProfile(profile: IExtensionTerminalProfile): IDisposable;
 	getContributedProfileProvider(extensionIdentifier: string, id: string): ITerminalProfileProvider | undefined;
@@ -87,15 +87,17 @@ export interface ITerminalProfileService {
 	 * Dispose the returned disposable to remove the override.
 	 */
 	overrideDefaultProfile(extensionIdentifier: string, id: string): IDisposable;
+	/** Registers a resolver for a default profile override associated with a terminal cwd. */
+	registerDefaultProfileOverrideResolver(resolver: (cwd: URI) => IExtensionTerminalProfile | undefined): IDisposable;
 	/**
 	 * The contributed profile that {@link overrideDefaultProfile} made the default,
-	 * if it is available.
+	 * if it is available and `includeGlobalOverride` is true.
 	 */
-	getDefaultProfileOverride(): Promise<IExtensionTerminalProfile | undefined>;
+	getDefaultProfileOverride(cwd?: URI, includeGlobalOverride?: boolean): Promise<IExtensionTerminalProfile | undefined>;
 }
 
 export interface ITerminalProfileProvider {
-	createContributedTerminalProfile(options: ICreateContributedTerminalProfileOptions): Promise<void>;
+	createContributedTerminalProfile(options: ICreateContributedTerminalProfileOptions): Promise<number | void>;
 }
 
 export interface IShellLaunchConfigResolveOptions {

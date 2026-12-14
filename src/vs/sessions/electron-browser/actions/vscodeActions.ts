@@ -45,7 +45,7 @@ import { ILabelService, Verbosity } from '../../../platform/label/common/label.j
 import { OPEN_VSCODE_WINDOW_COMMAND_ID, RETURN_TO_VSCODE_EDITOR_COMMAND_ID, SHOULD_SHOW_RETURN_TO_VSCODE_EDITOR_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IChat, ISession, ISessionWorkspaceConfig, isSessionCreated } from '../../../workbench/services/sessions/common/session.js';
 import { IResolvedSessionWorkspaceFile, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
-import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
+import { extUriBiasedIgnorePathCase, isEqualAuthority } from '../../../base/common/resources.js';
 import { isWorkspaceIdentifier } from '../../../platform/workspace/common/workspace.js';
 
 export class OpenSessionInVSCodeAction extends Action2 {
@@ -138,7 +138,7 @@ export async function openSessionInVSCode(accessor: ServicesAccessor, session: I
 		return nativeHostService.openWindow(remoteAuthority ? { remoteAuthority } : undefined);
 	}
 
-	const openedEnvironmentAuthority = gitHubEnvironmentAuthority && folders.every(folder => folder.workingDirectory.scheme === AGENT_HOST_SCHEME && folder.workingDirectory.authority === gitHubEnvironmentAuthority) ? gitHubEnvironmentAuthority : undefined;
+	const openedEnvironmentAuthority = gitHubEnvironmentAuthority && folders.every(folder => folder.workingDirectory.scheme === AGENT_HOST_SCHEME && isEqualAuthority(folder.workingDirectory.authority, gitHubEnvironmentAuthority)) ? gitHubEnvironmentAuthority : undefined;
 	const foldersToOpen: IFolderToOpen[] = [];
 	let tunnelAuthority: string | undefined;
 	for (const folder of folders) {

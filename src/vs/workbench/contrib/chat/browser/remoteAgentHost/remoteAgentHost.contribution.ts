@@ -16,6 +16,7 @@ import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../comm
 import { CloudSandboxAgentHostService } from './cloudSandboxAgentHostService.js';
 import { CloudSandboxApiService } from './cloudSandboxApiService.js';
 import { CloudSandboxDraftPreparationService } from './cloudSandboxDraftPreparationService.js';
+import { GitHubEnvironmentWorkspaceService, IGitHubEnvironmentWorkspaceService } from './gitHubEnvironmentWorkspaceConnector.js';
 import { CloudSandboxModelCatalogService, ICloudSandboxModelCatalogService } from './cloudSandboxModels.js';
 import { CloudSandboxTelemetryService, ICloudSandboxTelemetryService } from './cloudSandboxTelemetry.js';
 import { EditorCloudSandboxContribution } from './editorCloudSandboxContribution.js';
@@ -51,6 +52,8 @@ registerSingleton(IGitHubEnvironmentDevTunnelService, GitHubEnvironmentDevTunnel
 registerSingleton(IMissionControlAvailabilityService, MissionControlAvailabilityService, InstantiationType.Delayed);
 registerSingleton(IRemoteAgentHostConnectionCustomizationService, RemoteAgentHostConnectionCustomizationService, InstantiationType.Delayed);
 registerSingleton(IAgentHostAdvertisedAuthenticationResolver, RemoteAgentHostAuthenticationResolver, InstantiationType.Delayed);
+// The workspace connector admits user-local GitHub Environment connections before their sessions are listed.
+registerSingleton(IGitHubEnvironmentWorkspaceService, GitHubEnvironmentWorkspaceService, InstantiationType.Eager);
 
 // Before RemoteAgentHostContribution: an editor window can already be connected to the GitHub Environment of its folders,
 // and that connection must be set up with the cloud sandbox customization this contribution registers.

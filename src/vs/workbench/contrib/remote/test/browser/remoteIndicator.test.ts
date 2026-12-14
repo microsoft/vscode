@@ -11,7 +11,6 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IExtensionGalleryService, IExtensionManagementService } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
 import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
-import { IVirtualWorkspaceConnectionStatusService, VirtualWorkspaceConnectionStatusService } from '../../../../services/remote/common/virtualWorkspaceConnectionStatus.js';
 import { IStatusbarEntry, IStatusbarService } from '../../../../services/statusbar/browser/statusbar.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { RemoteStatusIndicator } from '../../browser/remoteIndicator.js';
@@ -26,10 +25,6 @@ suite('RemoteStatusIndicator', () => {
 		const workspace = testWorkspace(folderA, folderB);
 		const onDidChangeWorkspaceFolders = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
 		const onDidChangeWorkbenchState = store.add(new Emitter<WorkbenchState>());
-		const connectionStatus = store.add(new VirtualWorkspaceConnectionStatusService());
-		connectionStatus.setStatus(scheme, 'env-a', { state: 'connected' });
-		connectionStatus.setStatus(scheme, 'env-b', { state: 'disconnected' });
-
 		let text: string | undefined;
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(IWorkspaceContextService, {
@@ -37,7 +32,6 @@ suite('RemoteStatusIndicator', () => {
 			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 			onDidChangeWorkbenchState: onDidChangeWorkbenchState.event,
 		});
-		instantiationService.stub(IVirtualWorkspaceConnectionStatusService, connectionStatus);
 		instantiationService.stub(IStatusbarService, {
 			addEntry: (entry: IStatusbarEntry) => {
 				text = entry.text;
@@ -55,9 +49,6 @@ suite('RemoteStatusIndicator', () => {
 		onDidChangeWorkspaceFolders.fire({ added: [], removed: [toWorkspaceFolder(folderA)], changed: [] });
 		texts.push(text);
 
-		connectionStatus.setStatus(scheme, 'env-b', { state: 'connected' });
-		texts.push(text);
-
-		assert.deepStrictEqual(texts, ['$(remote) env-a', '$(alert) Disconnected from env-b', '$(remote) env-b']);
+		assert.deepStrictEqual(texts, ['$(remote) env-a', '$(remote) env-b']);
 	});
 });

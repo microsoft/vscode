@@ -453,7 +453,7 @@ suite('VS Code Actions', () => {
 
 	test('opens a GitHub Environment chat with its folder in an editor window that connects to the environment', async () => {
 		const { authority, calls } = stubGitHubEnvironment();
-		const folder = toAgentHostUri(URI.from({ scheme: 'file', path: '/c:/Users/test/project' }), authority);
+		const folder = toAgentHostUri(URI.from({ scheme: 'file', path: '/c:/Users/test/project' }), authority.toUpperCase());
 		const resource = URI.from({ scheme: remoteAgentHostSessionTypeId(authority, 'copilotcli'), path: '/remote', fragment: 'chat' });
 		disposables.add(labelService.registerFormatter(agentHostConnectionLabelFormatter(authority, 'Windows dev box', PathStyle.Windows)));
 		instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({

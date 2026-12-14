@@ -11,13 +11,15 @@ import { URI } from '../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
+import { identityAgentHostResourceUriMapper, toAgentHostUri } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentSessionMetadata } from '../../../../../../../platform/agentHost/common/agentService.js';
+import { PathStyle, type InitializeResult } from '../../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { type INotification } from '../../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { ROOT_STATE_URI, SessionStatus, withSessionMultiRootMetadata, withSessionWorkspaceless } from '../../../../../../../platform/agentHost/common/state/sessionState.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../../platform/workspace/common/workspace.js';
+import { IWorkbenchEnvironmentService } from '../../../../../../services/environment/common/environmentService.js';
 import { AgentHostSessionListStore, IAgentHostSessionListConnection } from '../../../../browser/agentSessions/agentHost/agentHostSessionListStore.js';
 
 suite('AgentHostSessionListStore - project root', () => {
@@ -34,14 +36,15 @@ suite('AgentHostSessionListStore - project root', () => {
 	});
 
 	/** The sessions list of a window on `folders`, of the workspace file `configuration` if any, while matching by project root as `matchProjectRoot` says. */
-	function createList(sessions: readonly IAgentSessionMetadata[], options?: { readonly folders?: readonly string[]; readonly configuration?: string }) {
+	function createList(sessions: readonly IAgentSessionMetadata[], options?: { readonly folders?: readonly (string | URI)[]; readonly configuration?: string; readonly pathStyle?: PathStyle }) {
 		const matchProjectRoot = observableValue('matchProjectRoot', false);
 		const listAllSessions = observableValue('listAllSessions', false);
 		let calls = 0;
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IWorkbenchEnvironmentService, { untitledWorkspacesHome: URI.file('/untitled-workspaces') });
 		instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({ registerSessionResource: (backendSession: URI) => backendSession }));
-		const folders = (options?.folders ?? ['/work/vscode']).map(folder => upcastPartial<IWorkspaceFolder>({ uri: URI.file(folder) }));
+		const folders = (options?.folders ?? ['/work/vscode']).map(folder => upcastPartial<IWorkspaceFolder>({ uri: URI.isUri(folder) ? folder : URI.file(folder) }));
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			getWorkspace: () => upcastPartial<IWorkspace>(options?.configuration ? { configuration: URI.file(options.configuration), folders } : { uri: URI.file('/work/vscode'), folders }),
 			onDidChangeWorkspaceFolders: Event.None,
@@ -51,6 +54,9 @@ suite('AgentHostSessionListStore - project root', () => {
 		const connection: IAgentHostSessionListConnection = {
 			onDidNotification: onDidNotification.event,
 			resourceUris: identityAgentHostResourceUriMapper,
+			...(options?.pathStyle === undefined ? {} : {
+				initializeResult: observableValue('initializeResult', upcastPartial<InitializeResult>({ environment: { pathStyle: options.pathStyle } })),
+			}),
 			listSessions: async () => { calls++; return [...sessions]; },
 			disposeChat: async () => { },
 			disposeSession: async () => { },
@@ -71,7 +77,7 @@ suite('AgentHostSessionListStore - project root', () => {
 	}
 
 	test('matches a window\'s workspace by the workspace file its sessions record, not by shared folders: a folder window lists none of a workspace file, a workspace window only those of its own file', async () => {
-		const run = async (sessions: readonly IAgentSessionMetadata[], options: { readonly folders?: readonly string[]; readonly configuration?: string }) => {
+		const run = async (sessions: readonly IAgentSessionMetadata[], options: { readonly folders?: readonly (string | URI)[]; readonly configuration?: string }) => {
 			const { matchProjectRoot, shown, settle } = createList(sessions, options);
 			await settle();
 			const byFolder = shown();
@@ -95,6 +101,28 @@ suite('AgentHostSessionListStore - project root', () => {
 		assert.deepStrictEqual({ folderWindow, workspaceWindow }, {
 			folderWindow: { byFolder: ['folder'], byProject: ['folder'] },
 			workspaceWindow: { byFolder: ['own-file'], byProject: ['own-file'] },
+		});
+	});
+
+	test('matches remote workspace folders with the host path casing rules', async () => {
+		const authority = 'cloudsandbox__test';
+		const folder = toAgentHostUri(URI.file('/workspace/Repo'), authority);
+		const sessions = [
+			{ ...session('case-different', '/workspace/repo/src', '/workspace/other'), workingDirectories: [toAgentHostUri(URI.file('/workspace/repo/src'), authority)] },
+			{ ...session('same-case', '/workspace/Repo/src', '/workspace/other'), workingDirectories: [toAgentHostUri(URI.file('/workspace/Repo/src'), authority)] },
+		];
+		const run = async (pathStyle: PathStyle) => {
+			const list = createList(sessions, { folders: [folder], pathStyle });
+			await list.settle();
+			return list.shown();
+		};
+
+		assert.deepStrictEqual({
+			posix: await run(PathStyle.Posix),
+			windows: await run(PathStyle.Windows),
+		}, {
+			posix: ['same-case'],
+			windows: ['case-different', 'same-case'],
 		});
 	});
 

@@ -13,21 +13,14 @@ import { cloudSandboxAddress } from '../../../../platform/agentHost/common/cloud
 import { IMissionControlEnvironmentService } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostService } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
-import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
-import { ILabelService } from '../../../../platform/label/common/label.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
-import { VirtualWorkspaceContext } from '../../../common/contextkeys.js';
 import { IHostService } from '../../../services/host/browser/host.js';
-import { IAgentHostTerminalService } from '../../terminal/browser/agentHostTerminalService.js';
-import { ITerminalService } from '../../terminal/browser/terminal.js';
-import { getGitHubEnvironmentWorkspaceFolders } from '../browser/remoteAgentHost/gitHubEnvironmentWorkspaceConnector.js';
 import { ConnectMissionControlEnvironmentCommand, missionControlConnectPrecondition } from '../browser/remoteAgentHost/missionControlEnvironmentActions.js';
 
 export const ConnectGitHubEnvironmentWorkspaceCommand = 'workbench.action.remote.connectGitHubEnvironment';
-const OpenGitHubEnvironmentTerminalCommand = 'workbench.action.remote.openGitHubEnvironmentTerminal';
+
 /** Group in the Remote indicator menu; must match the `virtualfs_<order>_<scheme>_<grouping>` format the indicator expects. */
 const GitHubEnvironmentRemoteIndicatorMenuGroup = `virtualfs_45_${AGENT_HOST_SCHEME}_github`;
 
@@ -82,45 +75,5 @@ registerAction2(class extends Action2 {
 				notifications.error(localize('browseGitHubEnvironmentFailed', "Failed to browse folders on '{0}': {1}", label, toErrorMessage(error)));
 			}
 		}
-	}
-});
-
-registerAction2(class extends Action2 {
-	constructor() {
-		const precondition = ContextKeyExpr.and(missionControlConnectPrecondition, VirtualWorkspaceContext.isEqualTo(AGENT_HOST_SCHEME));
-		super({
-			id: OpenGitHubEnvironmentTerminalCommand,
-			title: localize2('openGitHubEnvironmentTerminal', "Open Terminal on GitHub Environment"),
-			category: localize2('remote.category', "Remote"),
-			f1: true,
-			precondition,
-			menu: {
-				id: MenuId.StatusBarRemoteIndicatorMenu,
-				group: GitHubEnvironmentRemoteIndicatorMenuGroup,
-				order: 2,
-				when: precondition,
-			},
-		});
-	}
-
-	override async run(accessor: ServicesAccessor): Promise<void> {
-		const workspace = accessor.get(IWorkspaceContextService);
-		const agentHostTerminals = accessor.get(IAgentHostTerminalService);
-		const terminals = accessor.get(ITerminalService);
-		const labels = accessor.get(ILabelService);
-		const notifications = accessor.get(INotificationService);
-
-		const [first] = getGitHubEnvironmentWorkspaceFolders(workspace);
-		if (!first) {
-			notifications.info(localize('noGitHubEnvironmentFolder', "No folder of this window is on a GitHub Environment."));
-			return;
-		}
-		const [environmentId, folder] = first;
-		const instance = await agentHostTerminals.createTerminalForEntry(cloudSandboxAddress(environmentId), { cwd: folder });
-		if (!instance) {
-			notifications.warn(localize('gitHubEnvironmentTerminalNotConnected', "Cannot open a terminal on '{0}' because it is not connected.", labels.getHostLabel(AGENT_HOST_SCHEME, folder.authority)));
-			return;
-		}
-		await terminals.focusInstance(instance);
 	}
 });

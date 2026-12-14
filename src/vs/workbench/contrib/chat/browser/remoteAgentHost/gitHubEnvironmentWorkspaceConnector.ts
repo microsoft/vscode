@@ -6,17 +6,18 @@
 import { rejectIfNotCanceled, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableMap, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, IReader, observableSignalFromEvent, observableValue, runOnChange, waitForState } from '../../../../../base/common/observable.js';
-import { StopWatch } from '../../../../../base/common/stopwatch.js';
+import { derived, observableValue, runOnChange, waitForState } from '../../../../../base/common/observable.js';
+import { isWeb } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { findRemoteAgentHostSessionTypeAuthority } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
+import type { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority, agentHostConnectionLabelFormatter } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { cloudSandboxAddress, cloudSandboxEnvironmentIdFromAuthority, CloudSandboxRequestError } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
-import { isPassiveRelayConnection } from '../../../../../platform/agentHost/common/meta/relayConnectionMeta.js';
 import { GitHubEnvironmentsEnabledSettingId, IMissionControlEnvironmentService, MissionControlConnectBlockedError, MissionControlConnectBlockedReason } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -28,15 +29,12 @@ import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService, IPromptChoice, Severity } from '../../../../../platform/notification/common/notification.js';
 import { NotificationActionTelemetryId, NotificationTelemetryId } from '../../../../../platform/notification/common/notificationTelemetry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { ErrorPlaceholderEditor } from '../../../../browser/parts/editor/editorPlaceholder.js';
-import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../../../common/editor.js';
 import { IAgentHostFileSystemService } from '../../../../services/agentHost/common/agentHostFileSystemService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
-import { IVirtualWorkspaceConnectionStatus, IVirtualWorkspaceConnectionStatusService } from '../../../../services/remote/common/virtualWorkspaceConnectionStatus.js';
 import { ChatSessionsExtensions, IAsyncChatSessionActivationRegistry } from '../../common/chatSessionsService.js';
 
 /**
@@ -59,6 +57,8 @@ export const IGitHubEnvironmentWorkspaceService = createDecorator<IGitHubEnviron
  */
 export interface IGitHubEnvironmentWorkspaceService {
 	readonly _serviceBrand: undefined;
+	/** Fires when the window's admission state for an environment changes. */
+	readonly onDidChangeConnectionState: Event<string>;
 	/**
 	 * Resolves `true` once this window is connected to the environment of the
 	 * given `vscode-agent-host` authority, and `false` when its connection
@@ -84,50 +84,45 @@ export interface IGitHubEnvironmentWorkspaceService {
  * Returns the first workspace folder on each GitHub Environment, keyed by
  * environment id, in workspace folder order.
  */
-export function getGitHubEnvironmentWorkspaceFolders(workspaceContextService: IWorkspaceContextService): Map<string, URI> {
+export function getGitHubEnvironmentWorkspaceFolders(workspaceContextService: IWorkspaceContextService, configuredEntries: readonly IRemoteAgentHostEntry[] = []): Map<string, URI> {
 	const folders = new Map<string, URI>();
 	for (const folder of workspaceContextService.getWorkspace().folders) {
 		const environmentId = folder.uri.scheme === AGENT_HOST_SCHEME ? cloudSandboxEnvironmentIdFromAuthority(folder.uri.authority) : undefined;
-		if (environmentId !== undefined && !folders.has(environmentId)) {
+		const address = environmentId === undefined ? undefined : cloudSandboxAddress(environmentId);
+		const isManagedSandbox = address !== undefined && configuredEntries.some(entry =>
+			entry.connection.type === RemoteAgentHostEntryType.CloudSandbox
+			&& entry.connection.address === address
+			&& entry.connection.environmentKind !== 'user-local'
+		);
+		if (environmentId !== undefined && !isManagedSandbox && !folders.has(environmentId)) {
 			folders.set(environmentId, folder.uri);
 		}
 	}
 	return folders;
 }
 
-type ConnectTrigger = 'startup' | 'folderAdded' | 'retry' | 'hostOnline' | 'connectedElsewhere' | 'terminal' | 'turnedOff';
-type ConnectState = 'connecting' | 'connected' | 'failed';
-
-type WorkspaceRestoreEvent = {
-	trigger: ConnectTrigger;
-	outcome: 'success' | 'blocked' | 'failure' | 'cancelled';
-	reason: MissionControlConnectBlockedReason | 'none';
-	retried: boolean;
-	durationMs: number;
-};
-
-type WorkspaceRestoreClassification = {
-	trigger: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What started the attempt: the window opening, a workspace folder on the environment added after the window opened, the user, the environment coming online after a failed attempt, another part of the window connecting to the environment after a failed attempt, a terminal requested on the environment after a failed attempt or a lost connection, or GitHub Environments turned off while connected, which names the reason.' };
-	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the window connected, was blocked by a precondition, failed, or was cancelled.' };
-	reason: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The precondition that blocked the attempt, or none.' };
-	retried: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the attempt connected again by itself after a transient service failure.' };
-	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Time from the start of the attempt until it ended, in milliseconds.' };
-	owner: 'federicobrancasi';
-	comment: 'Tracks how an editor window whose workspace folder is on a GitHub Environment connects to that environment.';
-};
+type ConnectState = 'connecting' | 'connected' | 'failed' | 'disconnected';
 
 export class GitHubEnvironmentWorkspaceService extends Disposable implements IGitHubEnvironmentWorkspaceService {
 	declare readonly _serviceBrand: undefined;
 
+	private readonly _onDidChangeConnectionState = this._register(new Emitter<string>());
+	readonly onDidChangeConnectionState = this._onDidChangeConnectionState.event;
 	private readonly _environments = this._register(new DisposableMap<string, GitHubEnvironmentWorkspaceConnection>());
 
 	constructor(
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
+		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
 	) {
 		super();
+		if (isWeb) {
+			return;
+		}
+
 		this._update(false);
 		this._register(this._workspaceContextService.onDidChangeWorkspaceFolders(() => this._update(true)));
+		this._register(this._remoteAgentHostService.onDidChangeConfiguredEntries(() => this._update(false)));
 
 		// Opening a chat of a workspace environment right after the window
 		// opens must wait for the connection that registers its chat sessions.
@@ -169,7 +164,7 @@ export class GitHubEnvironmentWorkspaceService extends Disposable implements IGi
 	}
 
 	private _update(folderAdded: boolean): void {
-		const workspaceFolders = getGitHubEnvironmentWorkspaceFolders(this._workspaceContextService);
+		const workspaceFolders = getGitHubEnvironmentWorkspaceFolders(this._workspaceContextService, this._remoteAgentHostService.configuredEntries);
 		for (const environmentId of [...this._environments.keys()]) {
 			if (!workspaceFolders.has(environmentId)) {
 				this._environments.deleteAndDispose(environmentId);
@@ -177,7 +172,17 @@ export class GitHubEnvironmentWorkspaceService extends Disposable implements IGi
 		}
 		for (const environmentId of workspaceFolders.keys()) {
 			if (!this._environments.has(environmentId)) {
-				this._environments.set(environmentId, this._instantiationService.createInstance(GitHubEnvironmentWorkspaceConnection, environmentId, folderAdded));
+				const address = cloudSandboxAddress(environmentId);
+				this._environments.set(environmentId, this._instantiationService.createInstance(
+					GitHubEnvironmentWorkspaceConnection,
+					environmentId,
+					folderAdded,
+					() => {
+						if (!this._store.isDisposed) {
+							this._onDidChangeConnectionState.fire(address);
+						}
+					},
+				));
 			}
 		}
 	}
@@ -197,6 +202,8 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 	/** Why Mission Control turned down the last attempt, if it did. */
 	private _blockedReason: MissionControlConnectBlockedReason | undefined;
 	private readonly _reservation = this._register(new MutableDisposable());
+	private readonly _fileSystemRegistration = this._register(new MutableDisposable());
+	private _registeredConnection: IAgentConnection | undefined;
 	private readonly _notification = this._register(new MutableDisposable());
 
 	/**
@@ -207,6 +214,7 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 	constructor(
 		private readonly _environmentId: string,
 		folderAdded: boolean,
+		private readonly _onDidChangeConnectionState: () => void,
 		@IAgentHostFileSystemService private readonly _fileSystemService: IAgentHostFileSystemService,
 		@IMissionControlEnvironmentService private readonly _missionControlService: IMissionControlEnvironmentService,
 		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
@@ -219,8 +227,6 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		@IEditorService private readonly _editorService: IEditorService,
 		@ILabelService private readonly _labelService: ILabelService,
 		@ILogService private readonly _logService: ILogService,
-		@ITelemetryService private readonly _telemetryService: ITelemetryService,
-		@IVirtualWorkspaceConnectionStatusService private readonly _connectionStatusService: IVirtualWorkspaceConnectionStatusService,
 	) {
 		super();
 		this._address = cloudSandboxAddress(_environmentId);
@@ -229,7 +235,7 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		// Waiters must not outlive the folder that this connection is for.
 		this._register(toDisposable(() => {
 			this._attempt?.dispose(true);
-			this._state.set('failed', undefined);
+			this._setState('failed');
 		}));
 
 		// Signing in, turning on a setting, a policy allowing GitHub Environments
@@ -238,20 +244,12 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		const online = derived(reader => this._missionControlService.hosts.read(reader).some(host => host.id === _environmentId && host.status === 'online'));
 		this._register(runOnChange(online, isOnline => {
 			if (isOnline && this._state.get() === 'failed') {
-				this._connect('hostOnline');
+				this._connect(true);
 			}
 		}));
 		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._onDidChangeConnections()));
 
-		// Lets the remote indicator show the state of the window's connection.
-		const connectionsChanged = observableSignalFromEvent(this, this._remoteAgentHostService.onDidChangeConnections);
-		this._register(autorun(reader => {
-			connectionsChanged.read(reader);
-			this._connectionStatusService.setStatus(AGENT_HOST_SCHEME, this._authority, this._connectionStatus(this._state.read(reader), reader));
-		}));
-		this._register(toDisposable(() => this._connectionStatusService.setStatus(AGENT_HOST_SCHEME, this._authority, undefined)));
-
-		this._connect(folderAdded ? 'folderAdded' : 'startup');
+		this._connect(folderAdded);
 	}
 
 	async whenConnected(token: CancellationToken): Promise<boolean> {
@@ -260,9 +258,9 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 	}
 
 	connect(token: CancellationToken): Promise<boolean> {
-		if (this._state.get() === 'failed') {
+		if (this._state.get() === 'failed' || this._state.get() === 'disconnected') {
 			// Sets the state to connecting before it returns, so this waits for the new attempt.
-			this._connect('terminal');
+			this._connect(true);
 		}
 		return this.whenConnected(token);
 	}
@@ -271,22 +269,19 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		return this._state.get() === 'connected';
 	}
 
-	private async _connect(trigger: ConnectTrigger): Promise<void> {
+	private async _connect(afterStartup: boolean): Promise<void> {
 		if (this._attempt) {
 			return;
 		}
 		this._blockedReason = undefined;
 		const attempt = this._attempt = new CancellationTokenSource();
-		const stopWatch = StopWatch.create();
-		this._state.set('connecting', undefined);
+		this._setState('connecting');
 		this._notification.clear();
 		// Reads of the folder wait for the connection instead of failing.
 		this._reservation.value = this._fileSystemService.reserveAuthority(this._authority, CONNECT_RESERVATION_MS);
 		let error = await this._tryConnect(attempt.token);
-		let retried = false;
 		const retryDelay = transientRetryDelay(error);
-		if (retryDelay !== undefined && !this._store.isDisposed && !this._isConnected()) {
-			retried = true;
+		if (retryDelay !== undefined && !this._store.isDisposed) {
 			this._logService.info(`[GitHubEnvironmentWorkspace] Connecting to ${this._address} again in ${retryDelay} ms after a transient failure`, error);
 			// A new reservation, taken before the old one is released, keeps reads waiting.
 			this._reservation.value = this._fileSystemService.reserveAuthority(this._authority, CONNECT_RESERVATION_MS);
@@ -298,28 +293,22 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		attempt.dispose();
 		this._attempt = undefined;
 
-		// Another part of the window may have connected to it, such as the chat
-		// sessions of a managed sandbox, but Mission Control turning the window
-		// down still wins.
-		if (error === undefined || (!(error instanceof MissionControlConnectBlockedError) && this._isConnected())) {
+		// A connection made by another part of the window does not admit this
+		// workspace; only a successful Mission Control connection does.
+		if (error === undefined) {
 			// The connection's registration releases the reservation.
-			this._logWorkspaceRestore(trigger, 'success', 'none', retried, stopWatch);
-			this._onConnected(trigger !== 'startup');
+			this._onConnected(afterStartup);
 			return;
 		}
 
 		// Reads fail now instead of waiting for a connection that is not coming.
 		this._reservation.clear();
-		this._state.set('failed', undefined);
+		this._setState('failed');
 		if (error instanceof MissionControlConnectBlockedError) {
 			this._blockedReason = error.reason;
-			this._logWorkspaceRestore(trigger, 'blocked', error.reason, retried, stopWatch);
 			this._notifyBlocked(error.reason);
-		} else if (isCancellationError(error)) {
-			this._logWorkspaceRestore(trigger, 'cancelled', 'none', retried, stopWatch);
-		} else {
+		} else if (!isCancellationError(error)) {
 			this._logService.warn(`[GitHubEnvironmentWorkspace] Could not connect to ${this._address}`, error);
-			this._logWorkspaceRestore(trigger, 'failure', 'none', retried, stopWatch);
 			this._notifyFailed(error);
 		}
 	}
@@ -338,7 +327,8 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 	}
 
 	private _onConnected(afterStartup: boolean): void {
-		this._state.set('connected', undefined);
+		this._updateFileSystemAuthority();
+		this._setState('connected');
 		this._cacheLabel();
 		this._reopenFailedEditors();
 		if (afterStartup) {
@@ -357,13 +347,14 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		// a failed attempt. Mission Control admits the window before it uses
 		// that connection; after turning it down, only a change it reports
 		// through the hosts, or the user, starts another attempt.
-		if (this._state.get() === 'failed' && !this._attempt && this._blockedReason === undefined && this._isConnected()) {
-			this._connect('connectedElsewhere');
+		if ((this._state.get() === 'failed' || this._state.get() === 'disconnected') && !this._attempt && this._blockedReason === undefined && this._isConnected()) {
+			this._connect(true);
 			return;
 		}
 		if (this._state.get() !== 'connected') {
 			return;
 		}
+		this._updateFileSystemAuthority();
 		const status = this._remoteAgentHostService.connections.find(connection => connection.address === this._address)?.status;
 		// The protocol client restores dropped transports itself.
 		if (RemoteAgentHostConnectionStatus.isConnected(status) || RemoteAgentHostConnectionStatus.isConnecting(status) || RemoteAgentHostConnectionStatus.isReconnecting(status)) {
@@ -372,27 +363,32 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		// While GitHub Environments are turned off, connecting fails at once
 		// with the reason, which tells more than a Reconnect that can't succeed.
 		if (!this._missionControlService.enabled) {
-			this._connect('turnedOff');
+			this._connect(true);
 			return;
 		}
 		// Reconnecting here would undo a disconnect the user asked for.
 		this._reservation.clear();
-		this._state.set('failed', undefined);
+		this._setState('disconnected');
 		this._showNotification(Severity.Warning, localize('gitHubEnvironmentWorkspace.connectionLost', "Lost the connection to the GitHub Environment '{0}' that this window's folder is on.", this._displayName()), [this._retryChoice(localize('gitHubEnvironmentWorkspace.reconnect', "Reconnect"))], NotificationTelemetryId.RemoteAgentHostGitHubEnvironmentConnectionLost);
 	}
 
-	private _connectionStatus(state: ConnectState, reader: IReader): IVirtualWorkspaceConnectionStatus {
-		switch (state) {
-			case 'connecting':
-				return { state: 'connecting' };
-			case 'failed':
-				return { state: 'disconnected' };
+	private _setState(state: ConnectState): void {
+		if (this._state.get() !== state) {
+			this._state.set(state, undefined);
+			this._onDidChangeConnectionState();
 		}
-		const status = this._remoteAgentHostService.connections.find(connection => connection.address === this._address)?.status;
-		if (RemoteAgentHostConnectionStatus.isReconnecting(status)) {
-			return { state: 'reconnecting' };
+	}
+
+	private _updateFileSystemAuthority(): void {
+		const connection = this._remoteAgentHostService.getConnection(this._address);
+		if (connection === this._registeredConnection) {
+			return;
 		}
-		return { state: 'connected', readOnly: isPassiveRelayConnection(this._remoteAgentHostService.getConnection(this._address)?.initializeResult.read(reader)) };
+		this._fileSystemRegistration.clear();
+		this._registeredConnection = connection;
+		if (connection) {
+			this._fileSystemRegistration.value = this._fileSystemService.registerAuthority(this._authority, connection);
+		}
 	}
 
 	private _isConnected(): boolean {
@@ -433,7 +429,7 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 	}
 
 	private _retryChoice(label: string): IPromptChoice {
-		return { label, run: () => this._connect('retry') };
+		return { label, run: () => this._connect(true) };
 	}
 
 	private _showNotification(severity: Severity, message: string, choices: IPromptChoice[], telemetry = NotificationTelemetryId.RemoteAgentHostGitHubEnvironmentConnectError): void {
@@ -447,7 +443,7 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 			return host.displayName ?? host.name;
 		}
 		const label = this._labelService.getHostLabel(AGENT_HOST_SCHEME, this._authority);
-		return label && label !== this._authority ? label : this._environmentId;
+		return label && label !== this._authority ? label : localize('gitHubEnvironmentWorkspace.environment', "GitHub Environment");
 	}
 
 	/** Remember the environment's name and path style so the next window shows them before it connects. */
@@ -475,16 +471,6 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 			}
 		}
 	}
-
-	private _logWorkspaceRestore(trigger: ConnectTrigger, outcome: WorkspaceRestoreEvent['outcome'], reason: WorkspaceRestoreEvent['reason'], retried: boolean, stopWatch: StopWatch): void {
-		this._telemetryService.publicLog2<WorkspaceRestoreEvent, WorkspaceRestoreClassification>('missionControlEditorWorkspaceRestore', {
-			trigger,
-			outcome,
-			reason,
-			retried,
-			durationMs: Math.round(stopWatch.elapsed()),
-		});
-	}
 }
 
 /**
@@ -500,13 +486,4 @@ function transientRetryDelay(error: unknown): number | undefined {
 	}
 	const delay = missionControlRetryDelay(error.code, error.retryAfterSeconds, 1);
 	return delay <= MAX_AUTOMATIC_RETRY_DELAY_MS ? delay : undefined;
-}
-
-/** Starts the connections before the window restores its editors, so their reads wait for them. */
-export class GitHubEnvironmentWorkspaceContribution implements IWorkbenchContribution {
-	static readonly ID = 'workbench.contrib.gitHubEnvironmentWorkspace';
-
-	constructor(
-		@IGitHubEnvironmentWorkspaceService _service: IGitHubEnvironmentWorkspaceService,
-	) { }
 }

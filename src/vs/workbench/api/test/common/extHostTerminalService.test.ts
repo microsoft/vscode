@@ -8,6 +8,7 @@ import type * as vscode from 'vscode';
 import { Emitter } from '../../../../base/common/event.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { ExtensionIdentifier, IExtensionDescription } from '../../../../platform/extensions/common/extensions.js';
 import { IShellLaunchConfigDto } from '../../../../platform/terminal/common/terminal.js';
 import { MainContext, MainThreadTerminalServiceShape } from '../../common/extHost.protocol.js';
 import { ArgumentProcessor, ExtHostCommands } from '../../common/extHostCommands.js';
@@ -18,6 +19,35 @@ import { TestRPCProtocol } from './testRPCProtocol.js';
 
 suite('ExtHostTerminalService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('$createContributedProfileTerminal returns the created terminal id', async () => {
+		const rpcProtocol = new TestRPCProtocol();
+		const commands = new class extends mock<ExtHostCommands>() {
+			override registerArgumentProcessor(_processor: ArgumentProcessor): void { }
+		};
+		const initData = new class extends mock<IExtHostInitDataService>() {
+			override readonly remote = { authority: 'test+remote', isRemote: true, connectionData: null };
+		};
+		const service = store.add(new WorkerExtHostTerminalService(commands, rpcProtocol, initData));
+		rpcProtocol.set(MainContext.MainThreadTerminalService, new class extends mock<MainThreadTerminalServiceShape>() {
+			override async $registerProcessSupport(): Promise<void> { }
+			override $registerProfileProvider(): void { }
+			override $unregisterProfileProvider(): void { }
+			override async $createTerminal(extHostTerminalId: string): Promise<void> {
+				service.$acceptTerminalOpened(73, extHostTerminalId, 'profile', {} as IShellLaunchConfigDto);
+			}
+		});
+		const extension = new class extends mock<IExtensionDescription>() {
+			override readonly identifier = new ExtensionIdentifier('test.terminal');
+			override readonly enabledApiProposals: readonly string[] = [];
+		};
+		store.add(service.registerProfileProvider(extension, 'profile', {
+			provideTerminalProfile: () => ({ options: { name: 'profile' } }),
+		}));
+
+		assert.strictEqual(await service.$createContributedProfileTerminal('profile', {}), 73);
+		store.add(service.getTerminalById(73)!);
+	});
 
 	test('$acceptTerminalClosed cancels in-flight link providers and clears the link cache', async () => {
 		const rpcProtocol = new TestRPCProtocol();

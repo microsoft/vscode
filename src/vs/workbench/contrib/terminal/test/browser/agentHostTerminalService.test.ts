@@ -5,14 +5,17 @@
 
 import assert from 'assert';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, IReference, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
+import { hasKey } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AgentHostClientConnectionKind } from '../../../../../platform/agentHost/common/agentHostTelemetry.js';
+import { AGENT_HOST_SCHEME, agentHostAuthority, createAgentHostResourceUriMapper } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IAgentSubscription } from '../../../../../platform/agentHost/common/state/agentSubscription.js';
@@ -25,7 +28,7 @@ import { IPickOptions, IQuickInputService, IQuickPickItem, QuickPickInput } from
 import { IExtensionTerminalProfile, IShellLaunchConfig, ITerminalChildProcess } from '../../../../../platform/terminal/common/terminal.js';
 import { AgentHostPty } from '../../browser/agentHostPty.js';
 import { AgentHostTerminalService } from '../../browser/agentHostTerminalService.js';
-import { ICreateTerminalOptions, ITerminalChatService, ITerminalInstance, ITerminalService } from '../../browser/terminal.js';
+import { ICreateTerminalOptions, ITerminalChatService, ITerminalInstance, ITerminalLocationOptions, ITerminalService } from '../../browser/terminal.js';
 import { ITerminalProfileProvider, ITerminalProfileService } from '../../common/terminal.js';
 
 let nextTestInstanceId = 1;
@@ -56,12 +59,18 @@ class TestTerminalInstance extends mock<ITerminalInstance>() {
 class TestTerminalService extends mock<ITerminalService>() {
 	private readonly _ptyFactories: NonNullable<IShellLaunchConfig['customPtyImplementation']>[] = [];
 	readonly createdConfigs: IShellLaunchConfig[] = [];
+	readonly createdLocations: (ITerminalLocationOptions | undefined)[] = [];
+	parentInstance: ITerminalInstance | undefined;
 	failNextCreation = false;
 	disposeInstanceOnCreation = false;
 	onCreatingInstance: ((instance: ITerminalInstance) => void) | undefined;
 
 	constructor(private readonly _store: Pick<DisposableStore, 'add'>) {
 		super();
+	}
+
+	override getInstanceFromId(id: number): ITerminalInstance | undefined {
+		return this.parentInstance?.instanceId === id ? this.parentInstance : undefined;
 	}
 
 	override async createTerminal(options?: ICreateTerminalOptions): Promise<ITerminalInstance> {
@@ -71,6 +80,7 @@ class TestTerminalService extends mock<ITerminalService>() {
 		assert.ok(factory);
 		this._ptyFactories.push(factory);
 		this.createdConfigs.push(config as IShellLaunchConfig);
+		this.createdLocations.push(options?.location);
 		if (this.failNextCreation) {
 			this.failNextCreation = false;
 			throw new Error('terminal creation failed');
@@ -93,18 +103,24 @@ class TestTerminalService extends mock<ITerminalService>() {
 class TestAgentConnection extends mock<IAgentConnection>() {
 	createTerminalCallCount = 0;
 	readonly createdChannels: string[] = [];
+	readonly createdTerminalParams: CreateTerminalParams[] = [];
 	disposeTerminalCallCount = 0;
 	disposedSubscriptions = 0;
 	/** The terminal history the host's snapshot replays when a pty attaches or reconnects. */
 	terminalContent: TerminalContentPart[] = [];
 	readonly dispatchedActions: (SessionAction | TerminalAction | ClientAnnotationsAction | IRootConfigChangedAction)[] = [];
 
-	constructor(override readonly clientId = 'test-client', override readonly clientConnectionKind: AgentHostClientConnectionKind = AgentHostClientConnectionKind.Local) {
+	constructor(
+		override readonly clientId = 'test-client',
+		override readonly clientConnectionKind: AgentHostClientConnectionKind = AgentHostClientConnectionKind.Local,
+		override readonly resourceUris = createAgentHostResourceUriMapper(agentHostAuthority('test')),
+	) {
 		super();
 	}
 
 	override async createTerminal(params: CreateTerminalParams): Promise<void> {
 		this.createTerminalCallCount++;
+		this.createdTerminalParams.push(params);
 		this.createdChannels.push(params.channel);
 	}
 
@@ -151,6 +167,7 @@ suite('AgentHostTerminalService', () => {
 	let remoteHosts: IRemoteAgentHostConnectionInfo[];
 	let pickedLabel: string | undefined;
 	let service: AgentHostTerminalService;
+	let resolveDefaultProfileOverride: ((cwd: URI) => IExtensionTerminalProfile | undefined) | undefined;
 
 	setup(() => {
 		terminalService = new TestTerminalService(store);
@@ -160,6 +177,7 @@ suite('AgentHostTerminalService', () => {
 		contributedProfiles = [];
 		remoteHosts = [];
 		pickedLabel = undefined;
+		resolveDefaultProfileOverride = undefined;
 		service = store.add(new AgentHostTerminalService(
 			terminalService,
 			new class extends mock<ITerminalChatService>() {
@@ -176,6 +194,14 @@ suite('AgentHostTerminalService', () => {
 					contributedProfiles.push(profile);
 					return toDisposable(() => contributedProfiles.splice(contributedProfiles.indexOf(profile), 1));
 				}
+				override registerDefaultProfileOverrideResolver(resolver: (cwd: URI) => IExtensionTerminalProfile | undefined): IDisposable {
+					resolveDefaultProfileOverride = resolver;
+					return toDisposable(() => {
+						if (resolveDefaultProfileOverride === resolver) {
+							resolveDefaultProfileOverride = undefined;
+						}
+					});
+				}
 			},
 			new class extends mock<IQuickInputService>() {
 				override pick<T extends IQuickPickItem>(picks: Promise<QuickPickInput<T>[]> | QuickPickInput<T>[], options?: IPickOptions<T> & { canPickMany: true }): Promise<T[] | undefined>;
@@ -188,6 +214,23 @@ suite('AgentHostTerminalService', () => {
 			new class extends NullLogService { readonly _logBrand = undefined; },
 			new class extends mock<IRemoteAgentHostService>() { override readonly connections = remoteHosts; },
 		));
+	});
+
+	test('resolves a default profile override from the Agent Host cwd authority', () => {
+		const address = 'ssh://devbox';
+		const authority = agentHostAuthority(address);
+		store.add(service.registerEntry({ name: 'devbox', address, getConnection: () => connection }));
+
+		const profile = {
+			extensionIdentifier: 'vscode.agent-host-terminal',
+			id: address,
+			title: 'Agent Host (devbox)',
+		};
+		assert.deepStrictEqual({
+			canonical: resolveDefaultProfileOverride?.(URI.from({ scheme: AGENT_HOST_SCHEME, authority, path: '/workspace' })),
+			mixedCase: resolveDefaultProfileOverride?.(URI.from({ scheme: AGENT_HOST_SCHEME, authority: authority.toUpperCase(), path: '/workspace' })),
+		}, { canonical: profile, mixedCase: profile });
+		assert.strictEqual(resolveDefaultProfileOverride?.(URI.file('/workspace')), undefined);
 	});
 
 	test('terminals are titled by their process with the default icon unless named, like local terminals, and name a remote host by its current name and mark its pty as remote', async () => {
@@ -277,6 +320,83 @@ suite('AgentHostTerminalService', () => {
 			contributed: ['Agent Host (agents-3)'],
 			profiles: ['Agent Host (agents-3)'],
 			createdTerminals: 1,
+		});
+	});
+
+	test('reconnects only terminals for the host address and keeps the newest client during overlapping recovery', async () => {
+		const address = 'ssh://host-a';
+		const otherAddress = 'ssh://host-b';
+		const otherConnection = new TestAgentConnection('host-b-client');
+		store.add({ dispose: () => otherConnection.disposeEmitters() });
+		remoteHosts.push(
+			{ address, name: 'Host A', clientId: connection.clientId, status: RemoteAgentHostConnectionStatus.connected },
+			{ address: otherAddress, name: 'Host B', clientId: otherConnection.clientId, status: RemoteAgentHostConnectionStatus.connected },
+		);
+		await service.createTerminal(connection);
+		const pty = terminalService.createPty();
+		await pty.start();
+		await service.createTerminal(otherConnection);
+		const otherPty = terminalService.createPty();
+		await otherPty.start();
+
+		const reconnects: string[] = [];
+		let otherHostReconnects = 0;
+		let resolveFirstReconnect: (recovered: boolean) => void = () => { };
+		const firstReconnect = new Promise<boolean>(resolve => resolveFirstReconnect = resolve);
+		pty.reconnect = nextConnection => {
+			reconnects.push(nextConnection.clientId);
+			return nextConnection.clientId === 'client-2' ? firstReconnect : Promise.resolve(true);
+		};
+		otherPty.reconnect = async () => {
+			otherHostReconnects++;
+			return true;
+		};
+
+		const connection2 = new TestAgentConnection('client-2');
+		const connection3 = new TestAgentConnection('client-3');
+		store.add({ dispose: () => connection2.disposeEmitters() });
+		store.add({ dispose: () => connection3.disposeEmitters() });
+		const reconnect2 = service.reconnectTerminals(connection2, address);
+		const reconnect3 = service.reconnectTerminals(connection3, address);
+		const result3 = await reconnect3;
+		resolveFirstReconnect(false);
+		const result2 = await reconnect2;
+		const resultAfterRecovery = await service.reconnectTerminals(connection3, address);
+
+		assert.deepStrictEqual({
+			reconnects,
+			otherHostReconnects,
+			result2,
+			result3,
+			resultAfterRecovery,
+		}, {
+			reconnects: ['client-2', 'client-3'],
+			otherHostReconnects: 0,
+			result2: { recovered: 0, total: 1 },
+			result3: { recovered: 1, total: 1 },
+			resultAfterRecovery: { recovered: 0, total: 0 },
+		});
+	});
+
+	test('retries a terminal reconnection after it fails on the same connection', async () => {
+		const address = 'ssh://host-a';
+		store.add(service.registerEntry({ name: 'Host A', address, getConnection: () => connection }));
+		await service.createTerminal(connection);
+		const pty = terminalService.createPty();
+		await pty.start();
+
+		let attempts = 0;
+		pty.reconnect = async () => ++attempts > 1;
+		const replacement = new TestAgentConnection('replacement-client');
+		store.add({ dispose: () => replacement.disposeEmitters() });
+
+		const failedAttempt = await service.reconnectTerminals(replacement, address);
+		const retry = await service.reconnectTerminals(replacement, address);
+
+		assert.deepStrictEqual({ attempts, failedAttempt, retry }, {
+			attempts: 2,
+			failedAttempt: { recovered: 0, total: 1 },
+			retry: { recovered: 1, total: 1 },
 		});
 	});
 
@@ -390,6 +510,41 @@ suite('AgentHostTerminalService', () => {
 		assert.deepStrictEqual(known, [['ssh://devbox', cwd.fsPath], ['ssh://devbox', cwd.fsPath], [undefined, undefined]]);
 	});
 
+	test('preserves the requested cwd in the launch config for split terminals', async () => {
+		const cwd = URI.from({ scheme: 'vscode-agent-host', authority: 'devbox', path: '/workspace' });
+
+		const instance = await service.createTerminal(connection, { cwd });
+
+		assert.deepStrictEqual(instance.shellLaunchConfig.cwd, cwd);
+	});
+
+	test('preserves the remote host in the launch config without changing the PTY cwd', async () => {
+		const address = 'cloudsandbox:env';
+		const authority = agentHostAuthority(address);
+		connection = new TestAgentConnection('remote-client', AgentHostClientConnectionKind.MissionControl, createAgentHostResourceUriMapper(authority));
+		store.add({ dispose: () => connection.disposeEmitters() });
+		remoteHosts.push(new class extends mock<IRemoteAgentHostConnectionInfo>() {
+			override readonly address = address;
+			override readonly clientId = connection.clientId;
+			override readonly status = RemoteAgentHostConnectionStatus.connected;
+		}());
+		const cwd = URI.file('/workspace');
+		const instance = await service.createTerminal(connection, { cwd });
+		const pty = terminalService.createPty();
+		await pty.start();
+
+		const launchCwd = instance.shellLaunchConfig.cwd;
+		assert.deepStrictEqual({
+			launchCwd: URI.isUri(launchCwd) ? { scheme: launchCwd.scheme, authority: launchCwd.authority, path: launchCwd.path } : launchCwd,
+			requestedCwd: service.getRequestedCwd(instance),
+			protocolCwd: connection.createdTerminalParams[0].cwd,
+		}, {
+			launchCwd: { scheme: AGENT_HOST_SCHEME, authority, path: cwd.path },
+			requestedCwd: cwd,
+			protocolCwd: cwd.toString(),
+		});
+	});
+
 	test('a profile terminal opens in its host\'s own default folder, else in the shared default, unless a folder is given', async () => {
 		const devbox = new TestAgentConnection('devbox-client');
 		store.add({ dispose: () => devbox.disposeEmitters() });
@@ -420,15 +575,45 @@ suite('AgentHostTerminalService', () => {
 		entries.add(service.registerEntry({ name: 'devbox', address: 'devbox', getConnection: () => devbox }));
 		const created: string[] = [];
 		terminalService.onCreatingInstance = instance => created.push(`${service.getAgentHostAddress(instance)} ${service.getRequestedCwd(instance)?.path}`);
-		const onDevbox = URI.from({ scheme: 'vscode-agent-host', authority: 'devbox', path: '/C:/Users/me/other' });
+		const onDevbox = URI.from({ scheme: 'vscode-agent-host', authority: 'DEVBOX', path: '/C:/Users/me/other' });
 
 		// No host is picked here, so the picker profile must not ask.
-		await profileProviders.get('__quickpick__')!.createContributedTerminalProfile({ cwd: onDevbox });
+		await profileProviders.get('__quickpick__')!.createContributedTerminalProfile({ cwd: onDevbox.toString() });
 		service.getProfileForConnection('__local__');
 		await profileProviders.get('__local__')!.createContributedTerminalProfile({ cwd: onDevbox });
 		entries.dispose();
 
-		assert.deepStrictEqual(created, ['devbox /C:/Users/me/other', 'devbox /C:/Users/me/other']);
+		assert.deepStrictEqual(created, ['devbox /c:/Users/me/other', 'devbox /C:/Users/me/other']);
+	});
+
+	test('a split profile terminal keeps the selected parent after host resolution', async () => {
+		const parent = store.add(new TestTerminalInstance());
+		terminalService.parentInstance = parent;
+		store.add(service.registerEntry({ name: 'devbox', address: 'devbox', getConnection: () => connection }));
+
+		await profileProviders.get('devbox')!.createContributedTerminalProfile({
+			location: { parentTerminal: parent.instanceId },
+		});
+
+		const location = terminalService.createdLocations.at(-1);
+		assert.ok(location && typeof location === 'object' && hasKey(location, { parentTerminal: true }));
+		assert.strictEqual(await location.parentTerminal, parent);
+	});
+
+	test('a folder on an unregistered host does not open a terminal on a different host', async () => {
+		const entries = new DisposableStore();
+		entries.add(service.registerEntry({ name: 'This Computer', address: '__local__', getConnection: () => connection }));
+		entries.add(service.registerEntry({ name: 'devbox', address: 'devbox', getConnection: () => connection }));
+		const created: string[] = [];
+		terminalService.onCreatingInstance = instance => created.push(service.getAgentHostAddress(instance) ?? 'unknown');
+		const onOtherHost = URI.from({ scheme: 'vscode-agent-host', authority: 'other', path: '/workspace' });
+
+		await assert.rejects(profileProviders.get('__quickpick__')!.createContributedTerminalProfile({ cwd: onOtherHost }), /No Agent Host is registered/);
+		service.getProfileForConnection('__local__');
+		await assert.rejects(profileProviders.get('__local__')!.createContributedTerminalProfile({ cwd: onOtherHost }), /No Agent Host is registered/);
+		entries.dispose();
+
+		assert.deepStrictEqual(created, []);
 	});
 
 	test('a terminal on a host that is still connecting opens once the host connects, and none opens if it does not', async () => {
@@ -443,12 +628,16 @@ suite('AgentHostTerminalService', () => {
 			waitForConnection: () => new Promise(resolve => connect = connection => resolve(current = connection)),
 		}));
 		const log: string[] = [];
-		terminalService.onCreatingInstance = instance => log.push(`terminal on ${service.getAgentHostAddress(instance)}`);
+		const instanceIds: number[] = [];
+		terminalService.onCreatingInstance = instance => {
+			log.push(`terminal on ${service.getAgentHostAddress(instance)}`);
+			instanceIds.push(instance.instanceId);
+		};
 
 		const fromProfile = profileProviders.get('devbox')!.createContributedTerminalProfile({});
 		log.push('-- the host connects');
 		connect(devbox);
-		await fromProfile;
+		assert.strictEqual(await fromProfile, instanceIds[0]);
 		current = undefined;
 		const fromAddress = service.createTerminalForEntry('devbox');
 		log.push('-- the host connects again');
@@ -458,7 +647,7 @@ suite('AgentHostTerminalService', () => {
 		const failing = profileProviders.get('devbox')!.createContributedTerminalProfile({});
 		log.push('-- the host fails to connect');
 		connect(undefined);
-		await failing;
+		await assert.rejects(failing, CancellationError);
 
 		assert.deepStrictEqual(log, [
 			'-- the host connects',

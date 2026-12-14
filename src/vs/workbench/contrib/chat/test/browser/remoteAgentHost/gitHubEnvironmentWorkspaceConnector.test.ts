@@ -7,9 +7,9 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
-import { Emitter } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { derived, observableValue } from '../../../../../../base/common/observable.js';
+import { observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
@@ -19,8 +19,8 @@ import { IAgentConnection } from '../../../../../../platform/agentHost/common/ag
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { cloudSandboxAddress, CloudSandboxRequestError } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IMissionControlEnvironmentService, IMissionControlHost, MissionControlConnectBlockedError, MissionControlConnectBlockedReason } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { InitializeResult, PathStyle } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
+import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { PathStyle } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -30,7 +30,6 @@ import { ILabelService, ResourceLabelFormatter } from '../../../../../../platfor
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationHandle, INotificationService, IPromptChoice, IPromptOptions, NotificationMessage, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { Registry } from '../../../../../../platform/registry/common/platform.js';
-import { ITelemetryData, ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, toWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
 import { ErrorPlaceholderEditor } from '../../../../../browser/parts/editor/editorPlaceholder.js';
 import { IVisibleEditorPane } from '../../../../../common/editor.js';
@@ -39,8 +38,7 @@ import { IAgentHostFileSystemService } from '../../../../../services/agentHost/c
 import { IEditorGroup } from '../../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IPreferencesService, ISettingsEditorOptions } from '../../../../../services/preferences/common/preferences.js';
-import { IVirtualWorkspaceConnectionStatusService, VirtualWorkspaceConnectionStatusService } from '../../../../../services/remote/common/virtualWorkspaceConnectionStatus.js';
-import { GitHubEnvironmentWorkspaceService } from '../../../browser/remoteAgentHost/gitHubEnvironmentWorkspaceConnector.js';
+import { getGitHubEnvironmentWorkspaceFolders, GitHubEnvironmentWorkspaceService } from '../../../browser/remoteAgentHost/gitHubEnvironmentWorkspaceConnector.js';
 import { ChatSessionsExtensions, IAsyncChatSessionActivationContribution, IAsyncChatSessionActivationRegistry } from '../../../common/chatSessionsService.js';
 
 const environmentId = '8c27c272-c3b5-4bdb-8e6f-c7638669f52b';
@@ -54,7 +52,7 @@ function folderUri(path: string, folderAuthority = authority): URI {
 }
 
 function host(status: string): IMissionControlHost {
-	return { id: environmentId, name: 'DEVBOX 2 GH ENV', kind: 'user-local', status };
+	return { id: environmentId, name: 'Harbor environment', kind: 'user-local', status };
 }
 
 /** The chat session activators that `create` registers, by the session types they activate. */
@@ -69,6 +67,28 @@ function withAddedActivators<T, K extends string>(create: () => T, sessionTypes:
 
 suite('GitHubEnvironmentWorkspaceService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('does not treat a managed cloud sandbox workspace as a GitHub Environment', () => {
+		const workspaceContextService = new class extends mock<IWorkspaceContextService>() {
+			override getWorkspace(): IWorkspace {
+				return {
+					id: 'test',
+					uri: undefined,
+					folders: [toWorkspaceFolder(folderUri('/workspace'))],
+				};
+			}
+		};
+		const configuredEntries: IRemoteAgentHostEntry[] = [{
+			name: 'Managed sandbox',
+			connection: {
+				type: RemoteAgentHostEntryType.CloudSandbox,
+				environmentId,
+				address,
+			},
+		}];
+
+		assert.deepStrictEqual([...getGitHubEnvironmentWorkspaceFolders(workspaceContextService, configuredEntries)], []);
+	});
 
 	test('connects once to the environment of the window\'s folders and remembers its label', async () => {
 		const context = fixture({
@@ -85,10 +105,28 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 			log: [
 				`reserve ${authority} 90000`,
 				`connect ${environmentId}`,
-				'telemetry startup success none',
-				`cacheLabel ${authority} DEVBOX 2 \\`,
+				`cacheLabel ${authority} Harbor environment \\`,
 			],
 			connected: true,
+		});
+	});
+
+	test('registers the filesystem authority before exposing the connection and releases it on disconnect', async () => {
+		const context = fixture();
+		const connected = context.service.whenConnected(authority, CancellationToken.None);
+		await context.succeed();
+		const didConnect = await connected;
+
+		context.setStatus(RemoteAgentHostConnectionStatus.disconnected);
+
+		assert.deepStrictEqual({
+			didConnect,
+			authorityRegistrations: context.authorityRegistrations,
+			disposedAuthorityRegistrations: context.disposedAuthorityRegistrations,
+		}, {
+			didConnect: true,
+			authorityRegistrations: [{ authority, connected: false }],
+			disposedAuthorityRegistrations: [authority],
 		});
 	});
 
@@ -104,23 +142,23 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		}
 		assert.deepStrictEqual(results, {
 			signedOut: {
-				log: ['release', 'telemetry startup blocked signedOut', `prompt Warning remoteAgentHost.githubEnvironment.connectError [Sign In] Sign in to GitHub to open the files of this window's folder on the GitHub Environment 'DEVBOX 2 GH ENV'.`, 'signIn'],
+				log: ['release', `prompt Warning remoteAgentHost.githubEnvironment.connectError [Sign In] Sign in to GitHub to open the files of this window's folder on the GitHub Environment 'Harbor environment'.`, 'signIn'],
 				connected: false,
 			},
 			disabled: {
-				log: ['release', 'telemetry startup blocked disabled', `prompt Warning remoteAgentHost.githubEnvironment.connectError [Open Settings] Turn on GitHub Environments to open the files of this window's folder on 'DEVBOX 2 GH ENV'.`, 'openSettings @id:chat.agentHost.githubEnvironments.enabled,chat.remoteAgentHostsEnabled,chat.disableAIFeatures'],
+				log: ['release', `prompt Warning remoteAgentHost.githubEnvironment.connectError [Open Settings] Turn on GitHub Environments to open the files of this window's folder on 'Harbor environment'.`, 'openSettings @id:chat.agentHost.githubEnvironments.enabled,chat.remoteAgentHostsEnabled,chat.disableAIFeatures'],
 				connected: false,
 			},
 			policyDisabled: {
-				log: ['release', 'telemetry startup blocked policyDisabled', `prompt Warning remoteAgentHost.githubEnvironment.connectError [] Your organization has turned off GitHub Environments, so this window can't open the files of its folder on 'DEVBOX 2 GH ENV'.`],
+				log: ['release', `prompt Warning remoteAgentHost.githubEnvironment.connectError [] Your organization has turned off GitHub Environments, so this window can't open the files of its folder on 'Harbor environment'.`],
 				connected: false,
 			},
 			requireSSOUnsatisfied: {
-				log: ['release', 'telemetry startup blocked requireSSOUnsatisfied', `prompt Warning remoteAgentHost.githubEnvironment.connectError [] GitHub Environments requires an account in an organization approved by your administrator, so this window can't open the files of its folder on 'DEVBOX 2 GH ENV'.`],
+				log: ['release', `prompt Warning remoteAgentHost.githubEnvironment.connectError [] GitHub Environments requires an account in an organization approved by your administrator, so this window can't open the files of its folder on 'Harbor environment'.`],
 				connected: false,
 			},
 			notFound: {
-				log: ['release', 'telemetry startup blocked notFound', `prompt Warning remoteAgentHost.githubEnvironment.connectError [] The signed-in GitHub account has no GitHub Environment 'DEVBOX 2 GH ENV', so this window can't open the files of its folder.`],
+				log: ['release', `prompt Warning remoteAgentHost.githubEnvironment.connectError [] The signed-in GitHub account has no GitHub Environment 'Harbor environment', so this window can't open the files of its folder.`],
 				connected: false,
 			},
 		});
@@ -133,13 +171,25 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		await context.succeed();
 		assert.deepStrictEqual(context.log.slice(2), [
 			'release',
-			'telemetry startup failure none',
-			`prompt Error remoteAgentHost.githubEnvironment.connectError [Retry] Couldn't connect to the GitHub Environment 'DEVBOX 2 GH ENV' that this window's folder is on: relay unreachable`,
+			`prompt Error remoteAgentHost.githubEnvironment.connectError [Retry] Couldn't connect to the GitHub Environment 'Harbor environment' that this window's folder is on: relay unreachable`,
 			'closeNotification',
 			`reserve ${authority} 90000`,
 			`connect ${environmentId}`,
-			'telemetry retry success none',
-			`cacheLabel ${authority} DEVBOX 2 \\`,
+			`cacheLabel ${authority} Harbor environment \\`,
+			'command workbench.files.action.refreshFilesExplorer',
+			`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
+		]);
+	});
+
+	test('refreshes a folder added after startup once its environment connects', async () => {
+		const context = fixture({ folders: [] });
+		context.setFolders([folderUri('/C:/Users/me/repo')]);
+		await context.succeed();
+
+		assert.deepStrictEqual(context.log, [
+			`reserve ${authority} 90000`,
+			`connect ${environmentId}`,
+			`cacheLabel ${authority} Harbor environment \\`,
 			'command workbench.files.action.refreshFilesExplorer',
 			`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
 		]);
@@ -161,10 +211,29 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 				'release',
 				`connect ${environmentId}`,
 				'release',
-				'telemetry startup failure none retried',
-				`prompt Error remoteAgentHost.githubEnvironment.connectError [Retry] Couldn't connect to the GitHub Environment 'DEVBOX 2 GH ENV' that this window's folder is on: Mission Control connect failed: HTTP 503 code=environment_connection_unavailable`,
+				`prompt Error remoteAgentHost.githubEnvironment.connectError [Retry] Couldn't connect to the GitHub Environment 'Harbor environment' that this window's folder is on: Mission Control connect failed: HTTP 503 code=environment_connection_unavailable`,
 			],
-			unreachable: ['release', 'telemetry startup failure none'],
+			unreachable: [
+				'release',
+				`prompt Error remoteAgentHost.githubEnvironment.connectError [Retry] Couldn't connect to the GitHub Environment 'Harbor environment' that this window's folder is on: unreachable`,
+			],
+		});
+	}));
+
+	test('retries a transient Mission Control failure before admitting an existing connection', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const context = fixture({ hosts: [host('online')] });
+		context.connections = [{ address, name: 'Harbor environment', status: RemoteAgentHostConnectionStatus.connected, pathStyle: PathStyle.Windows }];
+		const connected = context.service.whenConnected(authority, CancellationToken.None);
+		await context.fail(new CloudSandboxRequestError(503, 'Mission Control connect failed: HTTP 503 code=environment_connection_unavailable', undefined, { code: 'environment_connection_unavailable' }));
+		await timeout(MAX_TRANSIENT_DELAY_MS);
+		await context.succeed();
+
+		assert.deepStrictEqual({
+			connected: await connected,
+			attempts: context.log.filter(entry => entry.startsWith('connect')),
+		}, {
+			connected: true,
+			attempts: [`connect ${environmentId}`, `connect ${environmentId}`],
 		});
 	}));
 
@@ -178,11 +247,9 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		await context.succeed();
 		context.hosts.set([host('offline')], undefined);
 		context.hosts.set([host('online')], undefined);
-		assert.deepStrictEqual(context.log.filter(entry => entry.startsWith('connect') || entry.startsWith('telemetry')), [
+		assert.deepStrictEqual(context.log.filter(entry => entry.startsWith('connect')), [
 			`connect ${environmentId}`,
-			'telemetry startup failure none',
 			`connect ${environmentId}`,
-			'telemetry hostOnline success none',
 		]);
 	});
 
@@ -218,16 +285,37 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		assert.deepStrictEqual({ whileReconnecting, lost, reconnect: context.log.slice(lost.length) }, {
 			whileReconnecting: [],
 			// Reads fail instead of waiting for a connection that is not coming.
-			lost: ['release', `prompt Warning remoteAgentHost.githubEnvironment.connectionLost [Reconnect] Lost the connection to the GitHub Environment 'DEVBOX 2' that this window's folder is on.`],
+			lost: ['release', `prompt Warning remoteAgentHost.githubEnvironment.connectionLost [Reconnect] Lost the connection to the GitHub Environment 'Harbor environment' that this window's folder is on.`],
 			reconnect: [
 				'closeNotification',
 				`reserve ${authority} 90000`,
 				`connect ${environmentId}`,
-				'telemetry retry success none',
-				`cacheLabel ${authority} DEVBOX 2 \\`,
+				`cacheLabel ${authority} Harbor environment \\`,
 				'command workbench.files.action.refreshFilesExplorer',
 				`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
 			],
+		});
+	});
+
+	test('waits for an explicit reconnect after the user disconnects', async () => {
+		const context = fixture({ hosts: [host('online')] });
+		await context.succeed();
+		context.setStatus(RemoteAgentHostConnectionStatus.disconnected);
+		context.hosts.set([host('offline')], undefined);
+		context.hosts.set([host('online')], undefined);
+		const attemptsBeforeRetry = context.log.filter(entry => entry.startsWith('connect'));
+
+		context.prompts.at(-1)!.choices[0].run();
+		await context.succeed();
+
+		assert.deepStrictEqual({
+			attemptsBeforeRetry,
+			allAttempts: context.log.filter(entry => entry.startsWith('connect')),
+			connected: context.service.isConnected(authority),
+		}, {
+			attemptsBeforeRetry: [`connect ${environmentId}`],
+			allAttempts: [`connect ${environmentId}`, `connect ${environmentId}`],
+			connected: true,
 		});
 	});
 
@@ -244,8 +332,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 			'release',
 			`connect ${environmentId}`,
 			'release',
-			'telemetry turnedOff blocked policyDisabled',
-			`prompt Warning remoteAgentHost.githubEnvironment.connectError [] Your organization has turned off GitHub Environments, so this window can't open the files of its folder on 'DEVBOX 2'.`,
+			`prompt Warning remoteAgentHost.githubEnvironment.connectError [] Your organization has turned off GitHub Environments, so this window can't open the files of its folder on 'Harbor environment'.`,
 		]);
 	});
 
@@ -273,8 +360,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 				'closeNotification',
 				`reserve ${authority} 90000`,
 				`connect ${environmentId}`,
-				'telemetry terminal success none',
-				`cacheLabel ${authority} DEVBOX 2 \\`,
+				`cacheLabel ${authority} Harbor environment \\`,
 				'command workbench.files.action.refreshFilesExplorer',
 				`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
 			],
@@ -284,7 +370,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		});
 	});
 
-	test('treats an environment that another part of the window connected to as connected, unless Mission Control turns the window down', async () => {
+	test('does not admit an existing connection when Mission Control discovery fails', async () => {
 		const peer = { address, name: 'Managed', status: RemoteAgentHostConnectionStatus.connected };
 		const failed = fixture();
 		failed.connections = [peer];
@@ -293,26 +379,27 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		denied.connections = [peer];
 		await denied.fail(new MissionControlConnectBlockedError('notFound'));
 		assert.deepStrictEqual({
-			failed: failed.log,
-			denied: denied.log,
-			deniedConnected: await denied.service.whenConnected(authority, CancellationToken.None),
-			deniedStatus: denied.connectionStatus.getStatus(AGENT_HOST_SCHEME, authority)?.state,
+			failed: { connected: await failed.service.whenConnected(authority, CancellationToken.None), log: failed.log },
+			denied: { connected: await denied.service.whenConnected(authority, CancellationToken.None), log: denied.log },
 		}, {
-			failed: [
-				`reserve ${authority} 90000`,
-				`connect ${environmentId}`,
-				'telemetry startup success none',
-				`cacheLabel ${authority} Managed /`,
-			],
-			denied: [
-				`reserve ${authority} 90000`,
-				`connect ${environmentId}`,
-				'release',
-				'telemetry startup blocked notFound',
-				`prompt Warning remoteAgentHost.githubEnvironment.connectError [] The signed-in GitHub account has no GitHub Environment 'DEVBOX 2 GH ENV', so this window can't open the files of its folder.`,
-			],
-			deniedConnected: false,
-			deniedStatus: 'disconnected',
+			failed: {
+				connected: false,
+				log: [
+					`reserve ${authority} 90000`,
+					`connect ${environmentId}`,
+					'release',
+					`prompt Error remoteAgentHost.githubEnvironment.connectError [Retry] Couldn't connect to the GitHub Environment 'GitHub Environment' that this window's folder is on: relay unreachable`,
+				],
+			},
+			denied: {
+				connected: false,
+				log: [
+					`reserve ${authority} 90000`,
+					`connect ${environmentId}`,
+					'release',
+					`prompt Warning remoteAgentHost.githubEnvironment.connectError [] The signed-in GitHub account has no GitHub Environment 'Harbor environment', so this window can't open the files of its folder.`,
+				],
+			},
 		});
 	});
 
@@ -323,37 +410,34 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		await denied.fail(new MissionControlConnectBlockedError('policyDisabled'));
 		for (const context of [failed, denied]) {
 			context.log.length = 0;
-			context.connections = [{ address, name: 'DEVBOX 2', status: RemoteAgentHostConnectionStatus.connected, pathStyle: PathStyle.Windows }];
+			context.connections = [{ address, name: 'Harbor environment', status: RemoteAgentHostConnectionStatus.connected, pathStyle: PathStyle.Windows }];
 			context.setStatus(RemoteAgentHostConnectionStatus.connected);
 		}
 		const connected = failed.service.whenConnected(authority, CancellationToken.None);
 		await failed.succeed();
-		const status = (context: typeof failed) => context.connectionStatus.getStatus(AGENT_HOST_SCHEME, authority)?.state;
 		assert.deepStrictEqual({
-			failed: { connected: await connected, status: status(failed), log: failed.log },
-			denied: { connected: await denied.service.whenConnected(authority, CancellationToken.None), status: status(denied), log: denied.log },
+			failed: { connected: await connected, log: failed.log },
+			denied: { connected: await denied.service.whenConnected(authority, CancellationToken.None), log: denied.log },
 		}, {
 			failed: {
 				connected: true,
-				status: 'connected',
 				log: [
 					'closeNotification',
 					`reserve ${authority} 90000`,
 					`connect ${environmentId}`,
-					'telemetry connectedElsewhere success none',
-					`cacheLabel ${authority} DEVBOX 2 \\`,
+					`cacheLabel ${authority} Harbor environment \\`,
 					'command workbench.files.action.refreshFilesExplorer',
 					`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
 				],
 			},
-			denied: { connected: false, status: 'disconnected', log: [] },
+			denied: { connected: false, log: [] },
 		});
 	});
 
 	test('stays silent when the attempt is cancelled', async () => {
 		const context = fixture();
 		await context.fail(new CancellationError());
-		assert.deepStrictEqual(context.log.slice(2), ['release', 'telemetry startup cancelled none']);
+		assert.deepStrictEqual(context.log.slice(2), ['release']);
 	});
 
 	test('whenConnected answers false for other authorities and cancelled waits', async () => {
@@ -384,20 +468,6 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 			attemptCancelled: true,
 			connected: false,
 		});
-	});
-
-	test('refreshes the explorer and the folder settings once connected to the environment of a folder added after the window opened', async () => {
-		const context = fixture({ folders: [] });
-		context.setFolders([folderUri('/C:/Users/me/repo')]);
-		await context.succeed();
-		assert.deepStrictEqual(context.log, [
-			`reserve ${authority} 90000`,
-			`connect ${environmentId}`,
-			'telemetry folderAdded success none',
-			`cacheLabel ${authority} DEVBOX 2 \\`,
-			'command workbench.files.action.refreshFilesExplorer',
-			`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
-		]);
 	});
 
 	test('holds chat activation for the window\'s environment until its connection attempt ends, then defers to the connection\'s activators', async () => {
@@ -449,26 +519,10 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		});
 	});
 
-	test('publishes the state of the connection for the Remote indicator and removes it when the folder leaves', async () => {
-		const context = fixture();
-		const states = () => {
-			const status = context.connectionStatus.getStatus(AGENT_HOST_SCHEME, authority.toUpperCase());
-			return status ? `${status.state}${status.readOnly ? ' readOnly' : ''}` : 'none';
-		};
-		const seen = [states()];
-		store.add(context.connectionStatus.onDidChangeStatus(() => seen.push(states())));
-		await context.succeed();
-		context.setStatus(RemoteAgentHostConnectionStatus.reconnecting);
-		context.setStatus(RemoteAgentHostConnectionStatus.disconnected);
-		context.prompts.at(-1)!.choices[0].run();
-		context.passive.set(true, undefined);
-		await context.succeed();
-		context.setFolders([]);
-		assert.deepStrictEqual(seen, ['connecting', 'connected', 'reconnecting', 'disconnected', 'connecting', 'connected readOnly', 'disconnected', 'none']);
-	});
-
 	function fixture(options: { folders?: URI[]; hosts?: IMissionControlHost[] } = {}) {
 		const log: string[] = [];
+		const authorityRegistrations: { authority: string; connected: boolean }[] = [];
+		const disposedAuthorityRegistrations: string[] = [];
 		const prompts: { severity: Severity; choices: IPromptChoice[] }[] = [];
 		const connects: { token: CancellationToken; result: DeferredPromise<void> }[] = [];
 		const hosts = observableValue<readonly IMissionControlHost[]>('hosts', options.hosts ?? []);
@@ -476,15 +530,13 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		const foldersChanged = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
 		let folders = (options.folders ?? [folderUri('/C:/Users/me/repo')]).map(toWorkspaceFolder);
 		const instantiation = store.add(new TestInstantiationService());
-		const passive = observableValue('passive', false);
-		const initializeResult = derived(reader => (passive.read(reader) ? { _meta: { 'copilot.passive': true } } : {}) as InitializeResult);
 		const context = {
 			instantiation,
-			passive,
-			connectionStatus: store.add(new VirtualWorkspaceConnectionStatusService()),
 			log,
 			prompts,
 			connects,
+			authorityRegistrations,
+			disposedAuthorityRegistrations,
 			hosts,
 			enabled: true,
 			connections: [] as IRemoteAgentHostConnectionInfo[],
@@ -507,7 +559,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 				};
 			},
 			async succeed(): Promise<void> {
-				context.connections = [{ address, name: 'DEVBOX 2', status: RemoteAgentHostConnectionStatus.connected, pathStyle: PathStyle.Windows }];
+				context.connections = [{ address, name: 'Harbor environment', status: RemoteAgentHostConnectionStatus.connected, pathStyle: PathStyle.Windows }];
 				connects.at(-1)!.result.complete();
 				await timeout(0);
 			},
@@ -532,6 +584,10 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 			}
 		});
 		instantiation.stub(IAgentHostFileSystemService, new class extends mock<IAgentHostFileSystemService>() {
+			override registerAuthority(registeredAuthority: string) {
+				context.authorityRegistrations.push({ authority: registeredAuthority, connected: context.service.isConnected(authority) });
+				return toDisposable(() => context.disposedAuthorityRegistrations.push(registeredAuthority));
+			}
 			override reserveAuthority(reserved: string, timeoutMs: number) {
 				log.push(`reserve ${reserved} ${timeoutMs}`);
 				return toDisposable(() => log.push('release'));
@@ -549,15 +605,15 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		});
 		instantiation.stub(IRemoteAgentHostService, new class extends mock<IRemoteAgentHostService>() {
 			override readonly onDidChangeConnections = connectionsChanged.event;
+			override readonly onDidChangeConfiguredEntries = Event.None;
+			override get configuredEntries() { return []; }
 			override get connections() { return context.connections; }
 			override getDisplayNameOverride() { return undefined; }
 			override getConnection(connectionAddress: string) {
-				return connectionAddress === address && context.connections.length ? new class extends mock<IAgentConnection>() {
-					override readonly initializeResult = initializeResult;
+				return connectionAddress === address && context.connections.some(connection => connection.address === address && RemoteAgentHostConnectionStatus.isConnected(connection.status)) ? new class extends mock<IAgentConnection>() {
 				} : undefined;
 			}
 		});
-		instantiation.stub(IVirtualWorkspaceConnectionStatusService, context.connectionStatus);
 		instantiation.stub(INotificationService, new class extends mock<INotificationService>() {
 			override prompt(severity: Severity, message: NotificationMessage, choices: IPromptChoice[], promptOptions?: IPromptOptions): INotificationHandle {
 				prompts.push({ severity, choices });
@@ -608,15 +664,6 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 			}
 		});
 		instantiation.stub(ILogService, new NullLogService());
-		instantiation.stub(ITelemetryService, new class extends mock<ITelemetryService>() {
-			override publicLog2(eventName: string, data?: ITelemetryData) {
-				if (eventName === 'missionControlEditorWorkspaceRestore') {
-					const event = data as { trigger: string; outcome: string; reason: string; retried: boolean };
-					log.push(`telemetry ${event.trigger} ${event.outcome} ${event.reason}${event.retried ? ' retried' : ''}`);
-				}
-			}
-		});
-
 		context.service = store.add(instantiation.createInstance(GitHubEnvironmentWorkspaceService));
 		return context;
 	}

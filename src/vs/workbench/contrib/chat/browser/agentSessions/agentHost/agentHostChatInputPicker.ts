@@ -647,11 +647,12 @@ export class AgentHostChatInputPicker extends Disposable {
 				}
 			}));
 			this._draftListeners.add(this._workspaceContextService.onDidChangeWorkspaceFolders(() => this._invalidateInitialResolve()));
+			const workingDirectory = this._readWorkingDirectory();
 			const prepared = this._provisional.getResolvedConfig(sessionResource) ?? this._provisional.getPreparedSessionConfig(sessionResource);
 			if (prepared) {
 				this._initialResolved = { sessionResource, result: prepared };
 			} else {
-				void this._refreshInitialResolved(sessionResource, localProvider, resolution);
+				void this._refreshInitialResolved(sessionResource, localProvider, resolution, workingDirectory);
 				if (this._initialResolved?.result !== this._initialConfig.value) {
 					this._initialResolved = undefined;
 				}
@@ -670,7 +671,7 @@ export class AgentHostChatInputPicker extends Disposable {
 			void this._provisional.getOrCreate(
 				sessionResource,
 				localProvider,
-				this._readWorkingDirectory(),
+				workingDirectory,
 			);
 			this._renderChip();
 			return;
@@ -751,8 +752,8 @@ export class AgentHostChatInputPicker extends Disposable {
 		this._initialConfig.clear();
 	}
 
-	private async _refreshInitialResolved(sessionResource: URI, provider: string, resolution: IAgentHostSessionResolution): Promise<void> {
-		const result = await this._initialConfig.resolve(sessionResource, provider, resolution, this._readWorkingDirectory(), this._provisional.getInitialSessionConfig());
+	private async _refreshInitialResolved(sessionResource: URI, provider: string, resolution: IAgentHostSessionResolution, workingDirectory: URI | undefined): Promise<void> {
+		const result = await this._initialConfig.resolve(sessionResource, provider, resolution, workingDirectory, this._provisional.getInitialSessionConfig());
 		if (result && result === this._initialConfig.value && isEqual(this._widget.viewModel?.sessionResource, sessionResource) && this._initialConfig.isCurrent(sessionResource, resolution)) {
 			this._initialResolved = { sessionResource, result };
 			this._renderChip();

@@ -11,7 +11,10 @@ import { constObservable, type IObservable } from '../../../../base/common/obser
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileChangesEvent, FileChangeType, FilePermission, FileSystemProviderErrorCode, FileType, IFileChange, type IFileWriteOptions, toFileSystemProviderErrorCode } from '../../../files/common/files.js';
+import { AgentHostClientFileSystemProvider } from '../../common/agentHostClientFileSystemProvider.js';
 import { AgentHostFileSystemProvider, agentHostRemotePath, agentHostUri, type IRemoteFilesystemConnection, type IRemoteWatchHandle } from '../../common/agentHostFileSystemProvider.js';
+import { toAgentClientUri } from '../../common/agentClientUri.js';
+import { AgentHostClientConnectionKind } from '../../common/agentHostTelemetry.js';
 import type { IAgentConnection } from '../../common/agentService.js';
 import { remoteAgentHostSessionTypeId } from '../../common/agentHostSessionType.js';
 import { AGENT_HOST_LABEL_FORMATTER, AGENT_HOST_SCHEME, agentHostAuthority, agentHostAuthorityPrefixPattern, createAgentHostResourceUriMapper, createEditorRemoteAgentHostResourceUriMapper, fromAgentHostUri, identityAgentHostResourceUriMapper, isAgentHostContentRefUri, toAgentHostContentUri, toAgentHostUri } from '../../common/agentHostUri.js';
@@ -20,6 +23,7 @@ import { AhpErrorCodes } from '../../common/state/protocol/errors.js';
 import { ProtocolError } from '../../common/state/sessionProtocol.js';
 import { buildMcpResourceUri } from '../../common/mcpResourceUri.js';
 import { ROOT_STATE_URI } from '../../common/state/sessionState.js';
+import { DEFAULT_MAX_REASSEMBLY_BYTES } from '../../common/webPubSub/chunking.js';
 
 suite('AgentHostFileSystemProvider - URI helpers', () => {
 
@@ -462,6 +466,33 @@ suite('AgentHostFileSystemProvider - authority registrations', () => {
 		}
 		async resourceMkdir(): Promise<{}> { return {}; }
 	}
+
+	test('resolves an Agent Host URI when its authority differs from the registration only by case', async () => {
+		const provider = disposables.add(new AgentHostFileSystemProvider());
+		const connection = new NamedConnection('host');
+		disposables.add(provider.registerAuthority('host', connection));
+		const resource = agentHostUri('host', '/workspace/file').with({ authority: 'HOST' });
+
+		const contents = VSBuffer.wrap(await provider.readFile(resource)).toString();
+
+		assert.deepStrictEqual({ contents, reads: connection.readCalls.map(uri => uri.toString()) }, {
+			contents: 'host',
+			reads: [URI.file('/workspace/file').toString()],
+		});
+	});
+
+	test('keeps case-sensitive Agent Host client identifiers distinct', async () => {
+		const provider = disposables.add(new AgentHostClientFileSystemProvider());
+		const lowerConnection = new NamedConnection('lower');
+		const upperConnection = new NamedConnection('upper');
+		disposables.add(provider.registerAuthority('client', lowerConnection));
+		disposables.add(provider.registerAuthority('CLIENT', upperConnection));
+
+		const lowerContents = VSBuffer.wrap(await provider.readFile(toAgentClientUri(URI.file('/workspace/file'), 'client'))).toString();
+		const upperContents = VSBuffer.wrap(await provider.readFile(toAgentClientUri(URI.file('/workspace/file'), 'CLIENT'))).toString();
+
+		assert.deepStrictEqual({ lowerContents, upperContents }, { lowerContents: 'lower', upperContents: 'upper' });
+	});
 
 	test('disposing a stale registration does not remove a newer registration for the same authority', async () => {
 		const provider = disposables.add(new AgentHostFileSystemProvider());
@@ -1241,6 +1272,7 @@ suite('AgentHostFileSystemProvider - resolve / mkdir / copy / watch', () => {
 		readonly copyCalls: ResourceCopyParams[] = [];
 		readonly writeCalls: ResourceWriteParams[] = [];
 		readonly watchCalls: CreateResourceWatchParams[] = [];
+		clientConnectionKind?: AgentHostClientConnectionKind;
 		onDidReconnect?: Event<void>;
 		initializeResult?: IObservable<InitializeResult | undefined>;
 		rootState?: IAgentConnection['rootState'];
@@ -1356,6 +1388,42 @@ suite('AgentHostFileSystemProvider - resolve / mkdir / copy / watch', () => {
 			{ uri: fromAgentHostUri(textFile).toString(), encoding: ContentEncoding.Utf8, bytes: text },
 			{ uri: fromAgentHostUri(binaryFile).toString(), encoding: ContentEncoding.Base64, bytes: binary },
 		]);
+	});
+
+	test('relay writes encode control-heavy UTF-8 as Base64 before it exceeds the message limit', async () => {
+		const { provider, connection } = setup();
+		connection.clientConnectionKind = AgentHostClientConnectionKind.MissionControl;
+		const content = new Uint8Array(6 * 1024 * 1024).fill(1);
+
+		await provider.writeFile(agentHostUri('remote', '/control-heavy.txt'), content, { create: true, overwrite: true, unlock: false, atomic: false });
+
+		const write = connection.writeCalls[0];
+		const decoded = decodeBase64(write.data).buffer;
+		assert.deepStrictEqual({
+			encoding: write.encoding,
+			byteLength: decoded.byteLength,
+			allBytesPreserved: decoded.every(byte => byte === 1),
+		}, {
+			encoding: ContentEncoding.Base64,
+			byteLength: content.byteLength,
+			allBytesPreserved: true,
+		});
+	});
+
+	test('relay writes allow UTF-8 payloads within the serialized message limit', async () => {
+		const { provider, connection } = setup();
+		connection.clientConnectionKind = AgentHostClientConnectionKind.MissionControl;
+		const content = new Uint8Array(DEFAULT_MAX_REASSEMBLY_BYTES - 1536).fill(0x61);
+
+		await provider.writeFile(agentHostUri('remote', '/near-limit.txt'), content, { create: true, overwrite: true, unlock: false, atomic: false });
+
+		assert.deepStrictEqual({
+			encoding: connection.writeCalls[0].encoding,
+			dataLength: connection.writeCalls[0].data.length,
+		}, {
+			encoding: ContentEncoding.Utf8,
+			dataLength: content.byteLength,
+		});
 	});
 
 	test('copy delegates to resourceCopy with overwrite mapped to !failIfExists', async () => {

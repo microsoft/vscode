@@ -10,11 +10,14 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { type ISettableObservable, observableValue, waitForState } from '../../../base/common/observable.js';
 import { URI } from '../../../base/common/uri.js';
+import { localize } from '../../../nls.js';
 import { createFileSystemProviderError, FileChangeType, FilePermission, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, IFileChange, IFileDeleteOptions, IFileOverwriteOptions, IFileSystemProvider, IFileSystemProviderWithFileRealpathCapability, IFileWriteOptions, IStat, IWatchOptions, toFileSystemProviderErrorCode } from '../../files/common/files.js';
+import { AgentHostClientConnectionKind } from './agentHostTelemetry.js';
 import { getAgentHostPathStyle, type IAgentHostEnvironmentConnection } from './agentHostPathStyle.js';
 import { fromAgentHostUri, isAgentHostContentRefUri, toAgentHostUri } from './agentHostUri.js';
 import { MCP_RESOURCE_SCHEME } from './mcpResourceUri.js';
 import { AGENT_BUILTIN_CUSTOMIZATION_SCHEME, AGENT_BUILTIN_SKILL_SCHEME } from './agentHostCustomizationUri.js';
+import { DEFAULT_MAX_REASSEMBLY_BYTES } from './webPubSub/chunking.js';
 import { ContentEncoding, PathStyle, type CreateResourceWatchParams, type DirectoryEntry, type ResourceCopyParams, type ResourceCopyResult, type ResourceDeleteParams, type ResourceDeleteResult, type ResourceListResult, type ResourceMkdirParams, type ResourceMkdirResult, type ResourceMoveParams, type ResourceMoveResult, type ResourceReadResult, type ResourceRequestParams, type ResourceRequestResult, type ResourceResolveParams, type ResourceResolveResult, type ResourceWriteParams, type ResourceWriteResult } from './state/protocol/commands.js';
 import { AhpErrorCodes } from './state/protocol/errors.js';
 import { ProtocolError } from './state/sessionProtocol.js';
@@ -28,6 +31,7 @@ import { ROOT_STATE_URI } from './state/sessionState.js';
  * filesystems (server→client) satisfy this contract.
  */
 export interface IRemoteFilesystemConnection extends IAgentHostEnvironmentConnection {
+	readonly clientConnectionKind?: AgentHostClientConnectionKind;
 	/** Fires when the same logical connection recovers its transport or expired relay authorization. */
 	readonly onDidReconnect?: Event<void>;
 	resourceList(uri: URI): Promise<ResourceListResult>;
@@ -68,6 +72,25 @@ export interface IRemoteFilesystemConnection extends IAgentHostEnvironmentConnec
  */
 export interface IRemoteWatchHandle extends IDisposable {
 	readonly onDidChange: Event<readonly IFileChange[]>;
+}
+
+const RELAY_WRITE_SIZE_LIMIT = DEFAULT_MAX_REASSEMBLY_BYTES;
+const textEncoder = new TextEncoder();
+
+function getSerializedWriteSize(params: ResourceWriteParams, contentByteLength: number): number {
+	const dataByteLength = params.encoding === ContentEncoding.Utf8 ? contentByteLength : params.data.length;
+	let escapedDataByteLength = dataByteLength;
+	if (params.encoding === ContentEncoding.Utf8) {
+		for (let i = 0; i < params.data.length; i++) {
+			const charCode = params.data.charCodeAt(i);
+			if (charCode === 0x22 || charCode === 0x5C || charCode === 0x08 || charCode === 0x09 || charCode === 0x0A || charCode === 0x0C || charCode === 0x0D) {
+				escapedDataByteLength++;
+			} else if (charCode < 0x20) {
+				escapedDataByteLength += 5;
+			}
+		}
+	}
+	return textEncoder.encode(JSON.stringify({ ...params, data: '' })).byteLength - 2 + escapedDataByteLength + 1024;
 }
 
 /**
@@ -255,6 +278,10 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
 		super();
 	}
 
+	protected _normalizeAuthority(authority: string): string {
+		return authority;
+	}
+
 	/**
 	 * Register a mapping from a URI authority to a connection.
 	 * Returns a disposable that unregisters the mapping. Multiple
@@ -266,6 +293,7 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
 	 * operations.
 	 */
 	registerAuthority(authority: string, connection: IRemoteFilesystemConnection): IDisposable {
+		authority = this._normalizeAuthority(authority);
 		let entry = this._authorities.get(authority);
 		if (!entry) {
 			entry = {
@@ -315,6 +343,7 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
 	 * `Unavailable`. Does nothing while a connection is registered.
 	 */
 	reserveAuthority(authority: string, timeoutMs: number): IDisposable {
+		authority = this._normalizeAuthority(authority);
 		let entry = this._authorities.get(authority);
 		if (entry && entry.connections.length > 0) {
 			return Disposable.None;
@@ -402,7 +431,7 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
 		const store = new DisposableStore();
 		const handleHolder = store.add(new MutableDisposable<IDisposable>());
 		const reconnectListener = store.add(new MutableDisposable<IDisposable>());
-		const authority = resource.authority;
+		const authority = this._normalizeAuthority(resource.authority);
 		const remoteResource = this._decodeUri(resource);
 		const params: CreateResourceWatchParams = {
 			channel: ROOT_STATE_URI,
@@ -615,12 +644,24 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
 				data = encodeBase64(VSBuffer.wrap(content));
 				encoding = ContentEncoding.Base64;
 			}
-			await connection.resourceWrite({
+			let params: ResourceWriteParams = {
 				channel: ROOT_STATE_URI,
 				uri: originalUri.toString(),
 				data,
 				encoding,
-			});
+			};
+			if (connection.clientConnectionKind === AgentHostClientConnectionKind.WebPubSub || connection.clientConnectionKind === AgentHostClientConnectionKind.MissionControl) {
+				if (encoding === ContentEncoding.Utf8 && getSerializedWriteSize(params, content.byteLength) > RELAY_WRITE_SIZE_LIMIT) {
+					params = { ...params, data: encodeBase64(VSBuffer.wrap(content)), encoding: ContentEncoding.Base64 };
+				}
+				if (getSerializedWriteSize(params, content.byteLength) > RELAY_WRITE_SIZE_LIMIT) {
+					throw createFileSystemProviderError(
+						localize('agentHostFileSystem.writeTooLarge', "File is too large to write over the Agent Host relay."),
+						FileSystemProviderErrorCode.FileTooLarge,
+					);
+				}
+			}
+			await connection.resourceWrite(params);
 		} catch (err) {
 			throw this._mapError(err, FileSystemProviderErrorCode.NoPermissions);
 		}
@@ -704,6 +745,7 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
 	}
 
 	private async _getConnectionState(authority: string): Promise<{ connection: IRemoteFilesystemConnection; entry: IAuthorityEntry; version: number }> {
+		authority = this._normalizeAuthority(authority);
 		const entry = this._authorities.get(authority);
 		if (!entry) {
 			throw createFileSystemProviderError(
@@ -723,6 +765,7 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
 	}
 
 	private async _readFromConnection<T>(authority: string, operation: (connection: IRemoteFilesystemConnection) => Promise<T>): Promise<T> {
+		authority = this._normalizeAuthority(authority);
 		while (true) {
 			const { connection, entry, version } = await this._getConnectionState(authority);
 			if (this._authorities.get(authority) !== entry || entry.activeConnectionVersion.get() !== version) {
@@ -801,6 +844,10 @@ export abstract class AHPFileSystemProvider extends Disposable implements IFileS
  * ```
  */
 export class AgentHostFileSystemProvider extends AHPFileSystemProvider {
+	protected override _normalizeAuthority(authority: string): string {
+		return authority.toLowerCase();
+	}
+
 	protected _decodeUri(resource: URI): URI {
 		return fromAgentHostUri(resource);
 	}

@@ -4,17 +4,18 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
-import { Disposable, DisposableMap } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, derived, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { localize } from '../../../../../nls.js';
 import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
-import { cloudSandboxAddress } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { cloudSandboxAddress, cloudSandboxEnvironmentIdFromAuthority } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
-import { IVirtualWorkspaceConnectionStatusService } from '../../../../services/remote/common/virtualWorkspaceConnectionStatus.js';
 import { IAgentHostEntryRegistration, IAgentHostTerminalService } from '../../../terminal/browser/agentHostTerminalService.js';
 import { ITerminalProfileService } from '../../../terminal/common/terminal.js';
 import { getGitHubEnvironmentWorkspaceFolders, IGitHubEnvironmentWorkspaceService } from './gitHubEnvironmentWorkspaceConnector.js';
@@ -24,8 +25,7 @@ import { getGitHubEnvironmentWorkspaceFolders, IGitHubEnvironmentWorkspaceServic
  * GitHub Environments that the workspace folders of an editor window are on,
  * whether or not the window is connected to them: their terminals start in
  * that folder, and a new terminal opens a shell on the environment of the
- * first such folder that is connected or connecting, or else of the first such
- * folder, instead of on this computer. A terminal requested on an environment
+ * first such folder, instead of on this computer. A terminal requested on an environment
  * waits for the window's connection to it, and connects again if the last
  * attempt failed or the connection was lost; if that fails too, no terminal
  * opens.
@@ -33,6 +33,32 @@ import { getGitHubEnvironmentWorkspaceFolders, IGitHubEnvironmentWorkspaceServic
 export class GitHubEnvironmentTerminalContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.gitHubEnvironmentTerminal';
+
+	private readonly _terminalContribution = this._register(new MutableDisposable<GitHubEnvironmentTerminalContributionImpl>());
+
+	constructor(
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
+		@IInstantiationService private readonly _instantiationService: IInstantiationService,
+		// Start the workspace listener before the first environment folder can be added.
+		@IGitHubEnvironmentWorkspaceService _workspaceService: IGitHubEnvironmentWorkspaceService,
+	) {
+		super();
+		this._register(this._workspaceContextService.onDidChangeWorkspaceFolders(() => this._update()));
+		this._update();
+	}
+
+	private _update(): void {
+		if (getGitHubEnvironmentWorkspaceFolders(this._workspaceContextService).size > 0) {
+			if (!this._terminalContribution.value) {
+				this._terminalContribution.value = this._instantiationService.createInstance(GitHubEnvironmentTerminalContributionImpl);
+			}
+		} else {
+			this._terminalContribution.clear();
+		}
+	}
+}
+
+class GitHubEnvironmentTerminalContributionImpl extends Disposable {
 
 	private readonly _entries = this._register(new DisposableMap<string, IAgentHostEntryRegistration>());
 	/** The workspace folder on each GitHub Environment. */
@@ -46,19 +72,14 @@ export class GitHubEnvironmentTerminalContribution extends Disposable implements
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@ITerminalProfileService terminalProfileService: ITerminalProfileService,
 		@IGitHubEnvironmentWorkspaceService private readonly _gitHubEnvironmentWorkspaceService: IGitHubEnvironmentWorkspaceService,
-		@IVirtualWorkspaceConnectionStatusService private readonly _connectionStatusService: IVirtualWorkspaceConnectionStatusService,
 		@ILabelService private readonly _labelService: ILabelService,
 	) {
 		super();
 
 		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._reconcile()));
+		this._register(this._remoteAgentHostService.onDidChangeConfiguredEntries(() => this._reconcile()));
 		this._register(this._remoteAgentHostService.onDidChangeDisplayName(() => this._reconcile()));
 		this._register(this._workspaceContextService.onDidChangeWorkspaceFolders(() => this._reconcile()));
-		this._register(this._connectionStatusService.onDidChangeStatus(e => {
-			if (e.scheme === AGENT_HOST_SCHEME) {
-				this._reconcile();
-			}
-		}));
 
 		// With several hosts, the service collapses unused ones into a
 		// single picker profile; asking for the host's profile names it.
@@ -68,12 +89,14 @@ export class GitHubEnvironmentTerminalContribution extends Disposable implements
 				return undefined;
 			}
 			const profiles = this._agentHostTerminalService.profiles.read(reader);
-			return profiles.find(p => p.address === address) ?? this._agentHostTerminalService.getProfileForConnection(address);
+			return profiles.find(p => p.address === address);
 		});
 		this._register(autorun(reader => {
+			const address = this._defaultHost.read(reader);
 			const profile = defaultProfile.read(reader);
-			if (profile) {
-				reader.store.add(terminalProfileService.overrideDefaultProfile(profile.extensionIdentifier, profile.profileId));
+			const defaultProfileForHost = profile ?? (address === undefined ? undefined : this._agentHostTerminalService.getProfileForConnection(address));
+			if (defaultProfileForHost) {
+				reader.store.add(terminalProfileService.overrideDefaultProfile(defaultProfileForHost.extensionIdentifier, defaultProfileForHost.profileId));
 			}
 		}));
 
@@ -81,7 +104,7 @@ export class GitHubEnvironmentTerminalContribution extends Disposable implements
 	}
 
 	private _reconcile(): void {
-		this._workspaceFolders = getGitHubEnvironmentWorkspaceFolders(this._workspaceContextService);
+		this._workspaceFolders = getGitHubEnvironmentWorkspaceFolders(this._workspaceContextService, this._remoteAgentHostService.configuredEntries);
 		const addresses: string[] = [];
 		for (const environmentId of this._workspaceFolders.keys()) {
 			const address = cloudSandboxAddress(environmentId);
@@ -107,7 +130,12 @@ export class GitHubEnvironmentTerminalContribution extends Disposable implements
 			}
 		}
 
-		this._defaultHost.set(addresses.find(address => this._isEnvironmentAvailable(address)) ?? addresses[0], undefined);
+		const workspaceFolders = this._workspaceContextService.getWorkspace().folders;
+		const defaultAddress = workspaceFolders.length > 0 && workspaceFolders.every(folder => {
+			const environmentId = folder.uri.scheme === AGENT_HOST_SCHEME ? cloudSandboxEnvironmentIdFromAuthority(folder.uri.authority) : undefined;
+			return environmentId !== undefined && this._workspaceFolders.has(environmentId);
+		}) ? addresses[0] : undefined;
+		this._defaultHost.set(defaultAddress, undefined);
 	}
 
 	/**
@@ -139,15 +167,6 @@ export class GitHubEnvironmentTerminalContribution extends Disposable implements
 		return this._getConnection(address);
 	}
 
-	/**
-	 * Whether this window is connected to the GitHub Environment of a
-	 * workspace folder or is still connecting to it.
-	 */
-	private _isEnvironmentAvailable(address: string): boolean {
-		const status = this._connectionStatusService.getStatus(AGENT_HOST_SCHEME, agentHostAuthority(address));
-		return !!status && status.state !== 'disconnected';
-	}
-
 	/** The name of the GitHub Environment of a workspace folder. */
 	private _getEnvironmentName(address: string): string {
 		const info = this._remoteAgentHostService.connections.find(connection => connection.address === address);
@@ -156,6 +175,6 @@ export class GitHubEnvironmentTerminalContribution extends Disposable implements
 		}
 		const authority = agentHostAuthority(address);
 		const hostLabel = this._labelService.getHostLabel(AGENT_HOST_SCHEME, authority);
-		return hostLabel && hostLabel !== authority ? hostLabel : address;
+		return hostLabel && hostLabel !== authority ? hostLabel : localize('gitHubEnvironmentTerminal.environment', "GitHub Environment");
 	}
 }
