@@ -1,0 +1,325 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Comment threads, styled like the floating comment widget of the code editor (see review.css in the workbench). */
+
+.md-thread-ranges,
+.md-threads {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+
+.md-thread-range-rect {
+	position: absolute;
+	box-sizing: border-box;
+	background-color: var(--vscode-editorCommentsWidget-rangeBackground);
+	border-bottom: 1px solid var(--vscode-editorCommentsWidget-unresolvedBorder);
+}
+
+.md-thread-range-resolved .md-thread-range-rect {
+	border-bottom-color: var(--vscode-editorCommentsWidget-resolvedBorder);
+}
+
+.md-thread-range-active .md-thread-range-rect {
+	background-color: var(--vscode-editorCommentsWidget-rangeActiveBackground, var(--vscode-editorCommentsWidget-rangeBackground));
+}
+
+.md-thread {
+	position: absolute;
+	z-index: 15;
+	box-sizing: border-box;
+	width: min(340px, var(--md-thread-available-width, 340px));
+	pointer-events: auto;
+	color: var(--vscode-foreground);
+	font-family: var(--vscode-font-family);
+	font-size: var(--vscode-font-size);
+	line-height: 1.4;
+	background-color: var(--vscode-peekViewResult-background, var(--vscode-editorWidget-background));
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-editorCommentsWidget-unresolvedBorder));
+	border-radius: 8px;
+	box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+	overflow: hidden;
+}
+
+.md-thread:focus-within {
+	border-color: var(--vscode-focusBorder);
+}
+
+.md-thread-busy {
+	opacity: 0.7;
+}
+
+/* Collapsed, a thread is a badge with its number of comments. */
+.md-thread-badge {
+	display: none;
+}
+
+.md-thread.md-thread-collapsed {
+	width: auto;
+	border-radius: 12px;
+}
+
+.md-thread.md-thread-collapsed > :not(.md-thread-badge) {
+	display: none;
+}
+
+.md-thread.md-thread-collapsed > .md-thread-badge {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 8px;
+	border: 0;
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	cursor: pointer;
+}
+
+.md-thread-header {
+	display: flex;
+	align-items: center;
+	padding: 4px 4px 4px 12px;
+}
+
+.md-thread-title {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: 1 1 auto;
+	min-width: 0;
+	font-weight: 600;
+}
+
+.md-thread-title > .codicon {
+	color: var(--vscode-descriptionForeground);
+}
+
+.md-thread-title-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.md-thread-actions,
+.md-thread-comment-actions {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+
+.md-thread-action {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 22px;
+	height: 22px;
+	padding: 0 3px;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--vscode-icon-foreground, var(--vscode-foreground));
+	font: inherit;
+	cursor: pointer;
+}
+
+.md-thread-action:hover:not(:disabled) {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.md-thread-action:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.md-thread-action:focus-visible,
+.md-thread-button:focus-visible,
+.md-thread-menu-item:focus-visible,
+.md-thread-badge:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.md-thread-menu {
+	position: absolute;
+	top: 100%;
+	right: 0;
+	z-index: 1;
+	display: flex;
+	flex-direction: column;
+	min-width: 140px;
+	padding: 4px;
+	background-color: var(--vscode-menu-background);
+	color: var(--vscode-menu-foreground);
+	border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, transparent));
+	border-radius: 6px;
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+}
+
+.md-thread-menu-item {
+	padding: 4px 8px;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.md-thread-menu-item:hover:not(:disabled) {
+	background-color: var(--vscode-menu-selectionBackground);
+	color: var(--vscode-menu-selectionForeground);
+}
+
+.md-thread-comments {
+	max-height: 320px;
+	overflow-y: auto;
+}
+
+/* Each comment's author is above it, in a row with the comment's actions, so that the comment fills the card's width. */
+.md-thread-comment {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	padding: 6px 12px;
+}
+
+.md-thread-comment:focus {
+	outline: none;
+}
+
+.md-thread-avatar {
+	display: flex;
+	margin-right: 6px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.md-thread-avatar img {
+	width: 20px;
+	height: 20px;
+	border-radius: 50%;
+}
+
+.md-thread-comment-header {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.md-thread-author {
+	font-weight: 600;
+}
+
+.md-thread-timestamp {
+	margin-left: 6px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.9em;
+}
+
+.md-thread-comment:not(:hover):not(:focus-within) .md-thread-comment-actions {
+	opacity: 0;
+}
+
+.md-thread-body,
+.md-thread-edit {
+	grid-column: 2 / -1;
+	margin-top: 2px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.md-thread-body code {
+	padding: 0 3px;
+	border-radius: 3px;
+	background-color: var(--vscode-textCodeBlock-background);
+	font-family: var(--vscode-editor-font-family);
+	font-size: 0.95em;
+}
+
+.md-thread-body a {
+	color: var(--vscode-textLink-foreground);
+}
+
+.md-thread-input {
+	scrollbar-width: thin;
+	box-sizing: border-box;
+	display: block;
+	width: 100%;
+	min-height: 26px;
+	max-height: 160px;
+	padding: 4px 6px;
+	resize: none;
+	color: var(--vscode-input-foreground);
+	background-color: var(--vscode-editorCommentsWidget-replyInputBackground, var(--vscode-input-background));
+	border: 0;
+	border-radius: 4px;
+	outline: 1px solid var(--vscode-input-border, transparent);
+	font: inherit;
+}
+
+.md-thread-input:focus {
+	outline-color: var(--vscode-focusBorder);
+}
+
+.md-thread-input::placeholder {
+	color: var(--vscode-input-placeholderForeground);
+}
+
+.md-thread-reply {
+	margin: 4px 12px 12px;
+}
+
+.md-thread-reply-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+	margin-top: 8px;
+}
+
+.md-thread-reply:not(.md-thread-reply-expanded) .md-thread-reply-actions {
+	display: none;
+}
+
+.md-thread-button {
+	padding: 3px 10px;
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 4px;
+	font: inherit;
+	cursor: pointer;
+}
+
+.md-thread-button-primary {
+	color: var(--vscode-button-foreground);
+	background-color: var(--vscode-button-background);
+}
+
+.md-thread-button-primary:hover:not(:disabled) {
+	background-color: var(--vscode-button-hoverBackground);
+}
+
+.md-thread-button-secondary {
+	color: var(--vscode-button-secondaryForeground);
+	background-color: var(--vscode-button-secondaryBackground);
+}
+
+.md-thread-button-secondary:hover:not(:disabled) {
+	background-color: var(--vscode-button-secondaryHoverBackground);
+}
+
+.md-thread-button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.md-thread-error:empty {
+	display: none;
+}
+
+.md-thread-error {
+	margin: 0 12px 12px;
+	color: var(--vscode-errorForeground);
+}

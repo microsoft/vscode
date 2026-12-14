@@ -1,0 +1,105 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { Event } from '../../../../../base/common/event.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { mock } from '../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IRange } from '../../../../../editor/common/core/range.js';
+import { Comment, CommentThread, CommentThreadCollapsibleState } from '../../../../../editor/common/languages.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { CommentService, ICommentController, ICommentInfo, ICommentService } from '../../browser/commentService.js';
+import { CommentThreadsView } from '../../browser/commentThreadsView.js';
+
+suite('CommentThreadsView', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const resource = URI.parse('file:///doc.md');
+	const range: IRange = { startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 5 };
+
+	function createThread(threadId: string, comments: Comment[], isTemplate = false): CommentThread<IRange> {
+		return new class extends mock<CommentThread<IRange>>() {
+			override readonly threadId = threadId;
+			override readonly resource = resource.toString();
+			override readonly range = range;
+			override comments = comments;
+			override readonly isTemplate = isTemplate;
+			override readonly isDisposed = false;
+			override readonly canReply = true;
+			override readonly label = undefined;
+			override readonly contextValue = undefined;
+			override readonly state = undefined;
+			override readonly collapsibleState = CommentThreadCollapsibleState.Expanded;
+			override readonly onDidChangeComments = Event.None;
+			override readonly onDidChangeLabel = Event.None;
+			override readonly onDidChangeState = Event.None;
+			override readonly onDidChangeCanReply = Event.None;
+			override readonly onDidChangeCollapsibleState = Event.None;
+			override isDocumentCommentThread(): this is CommentThread<IRange> { return true; }
+		}();
+	}
+
+	function createView() {
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = workbenchInstantiationService({}, disposables);
+		const service = disposables.add(instantiationService.createInstance(CommentService));
+		instantiationService.stub(ICommentService, service);
+		service.enableCommenting(true);
+		const threads = [
+			createThread('reviewed', [{ uniqueIdInThread: 1, body: 'Rename this', userName: 'Ada' }]),
+			createThread('draft', [], true),
+		];
+		const submitted: { threadId: string; text: string }[] = [];
+		service.registerCommentController('test', new class extends mock<ICommentController>() {
+			override readonly id = 'test';
+			override readonly label = 'Test';
+			override getDocumentComments(): Promise<ICommentInfo> {
+				return Promise.resolve({ uniqueOwner: 'test', label: 'Test', threads, commentingRanges: { resource, ranges: [range], fileComments: false } });
+			}
+			override getSubmitCommentThreadLabel(thread: CommentThread): string {
+				return thread.isTemplate ? 'Add Comment' : 'Reply';
+			}
+			override async submitCommentThread(thread: CommentThread, text: string): Promise<void> {
+				submitted.push({ threadId: thread.threadId, text });
+			}
+			override async createCommentThreadTemplate(): Promise<void> {
+				const template = createThread('new', [], true);
+				threads.push(template);
+				service.updateComments('test', { added: [template], removed: [], changed: [], pending: [] });
+			}
+		});
+		const view = disposables.add(instantiationService.createInstance(CommentThreadsView, resource));
+		return { view, submitted };
+	}
+
+	test('shows the threads that have comments, with the reply action of their controller', async () => {
+		const { view } = createView();
+		await Event.toPromise(view.onDidChange);
+
+		assert.deepStrictEqual({
+			canCreateThread: view.snapshot.canCreateThread,
+			threads: view.snapshot.threads.map(thread => ({
+				id: thread.id,
+				range: thread.range,
+				comments: thread.comments.map(comment => `${comment.author}: ${comment.body}`),
+				replyActions: thread.replyActions.map(action => action.label),
+			})),
+		}, {
+			canCreateThread: true,
+			threads: [{ id: 'test::reviewed', range, comments: ['Ada: Rename this'], replyActions: ['Reply'] }],
+		});
+	});
+
+	test('runs the actions of a thread, and starts a thread with the primary action of a new thread', async () => {
+		const { view, submitted } = createView();
+		await Event.toPromise(view.onDidChange);
+
+		await view.runAction(view.snapshot.threads[0].replyActions[0].id, 'Done');
+		await view.createThread(range, 'Why?');
+
+		assert.deepStrictEqual(submitted, [{ threadId: 'reviewed', text: 'Done' }, { threadId: 'new', text: 'Why?' }]);
+	});
+});

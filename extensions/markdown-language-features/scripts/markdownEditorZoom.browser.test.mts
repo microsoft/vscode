@@ -37,7 +37,7 @@ async function openEditor(t: TestContext) {
 				const range = { start, endExclusive: start + 9 };
 				connection.register(markdownEditorHost, {
 					async ready() {
-						renderer.comments({ version: host.version, comments: [{ ...range, id: 'one', body: 'A note' }], acceptsComments: false });
+						renderer.comments({ version: host.version, threads: [{ ...range, id: 'one', collapsed: false, comments: [{ id: '1', body: 'A note', author: 'Ada', actions: [] }], actions: [], replyActions: [] }], canCreateThread: false });
 						await renderer.diagnosticsChanged({});
 						document.body.dataset.ready = 'true';
 					},
@@ -124,7 +124,7 @@ it('keeps diagnostic hovers, comments and suggestions anchored to zoomed text', 
 	const mark = page.locator('.md-diagnostic-warning');
 	const text = await paragraph.boundingBox();
 	const underline = await mark.boundingBox();
-	const comment = await page.locator('.md-comment-widget').boundingBox();
+	const comment = await page.locator('.md-thread').boundingBox();
 	assert.ok(text && underline && comment && Math.abs(comment.y - text.y) < 10, 'comment follows its source line');
 	const glyphs = await paragraph.evaluate(p => {
 		const range = document.createRange();
