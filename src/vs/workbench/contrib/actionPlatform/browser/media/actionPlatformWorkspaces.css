@@ -643,3 +643,13 @@
 .action-platform-workspaces .ap-ws-switch.on .ap-ws-knob {
 	left: 21px;
 }
+
+.action-platform-workspaces.ap-ws-sidebar {
+	height: 100%;
+}
+
+.action-platform-workspaces.ap-ws-sidebar .ap-ws-rail {
+	flex: 1 1 auto;
+	border-right: 0;
+	padding: 8px;
+}
