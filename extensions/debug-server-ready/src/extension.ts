@@ -187,7 +187,10 @@ class ServerReadyDetector extends vscode.Disposable {
 	private async openExternalWithUri(session: vscode.DebugSession, uri: string) {
 
 		const args: ServerReadyAction = session.configuration.serverReadyAction;
-		switch (args.action || 'openExternally') {
+		const action = args.action || 'openExternally';
+		// the extension API offers no way to target a specific session's console, so this goes to the focused session's console
+		vscode.debug.activeDebugConsole.appendLine(vscode.l10n.t("Server ready at {0}, running serverReadyAction '{1}'...", uri, action));
+		switch (action) {
 
 			case 'openExternally':
 				await vscode.env.openExternal(vscode.Uri.parse(uri));
