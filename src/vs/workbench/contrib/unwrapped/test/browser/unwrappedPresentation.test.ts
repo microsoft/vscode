@@ -188,8 +188,8 @@ suite('VS Code Unwrapped presentation', () => {
 			caption: unwrappedShareCaption(snapshot),
 			summaryEnding: unwrappedSummary(snapshot).slice(-2),
 		}, {
-			caption: 'My VS Code Unwrapped 2026: The Night Owl\nRecorded chat turns: 1\n\n#vscodeunwrapped',
-			summaryEnding: ['', '#vscodeunwrapped'],
+			caption: 'My VS Code Reflections 2026: The Night Owl\nRecorded chat turns: 1\n\n#vscodereflections',
+			summaryEnding: ['', '#vscodereflections'],
 		});
 	});
 

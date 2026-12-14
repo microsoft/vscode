@@ -169,13 +169,13 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 	const giftHint = localize('unwrapped.gift.hint', "Click to unwrap");
 	pages.push({
 		id: 'gift', kind: 'gift', accent: 'blue',
-		eyebrow: localize('unwrapped.gift.eyebrow', "VS Code Unwrapped"),
+		eyebrow: localize('unwrapped.gift.eyebrow', "VS Code Reflections"),
 		title: giftTitle,
 		caption: giftHint,
 		scene: layout => unwrappedGiftScene('ready', layout),
 		text: lines(giftTitle, localize('unwrapped.gift.text', "Press Right Arrow or Enter to unwrap your year.")),
 	});
-	const introTitle = localize('unwrapped.intro.title', "Here's what you built in {0}.", year);
+	const introTitle = localize('unwrapped.intro.title', "Here's what your {0} looked like.", year);
 	pages.push({
 		id: 'intro', kind: 'intro', accent: 'blue',
 		eyebrow: localize('unwrapped.intro.eyebrow', "Your year in VS Code"),
@@ -221,7 +221,7 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 	}
 	const steps = unwrappedNextSteps(snapshot, { suggestChat: chapters.some(chapter => chapter.id === 'tryChat') });
 	const nextEyebrow = localize('unwrapped.next.eyebrow', "Where you could go next");
-	const nextTitle = localize('unwrapped.next.title', "Ideas for {0}.", year + 1);
+	const nextTitle = localize('unwrapped.next.title', "Here's where you could go in {0}.", year + 1);
 	pages.push({
 		id: 'next', kind: 'next', accent: 'green',
 		eyebrow: nextEyebrow,
@@ -231,7 +231,7 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 		scene: layout => unwrappedYearDigitsScene(year + 1, layout),
 		text: lines(nextEyebrow, nextTitle, ...steps.map(step => localize('unwrapped.next.text', "{0}: {1}", step.title, step.detail))),
 	});
-	const finaleEyebrow = localize('unwrapped.finale.eyebrow', "{0} Unwrapped", year);
+	const finaleEyebrow = localize('unwrapped.finale.eyebrow', "{0} Reflections", year);
 	const finaleTitle = localize('unwrapped.finale.title', "Happy coding!");
 	const finaleCaption = verdict ? localize('unwrapped.finale.verdict', "You're {0}.", verdict.title) : undefined;
 	const stats = unwrappedFinaleStats(history);

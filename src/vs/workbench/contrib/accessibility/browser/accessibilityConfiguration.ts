@@ -84,7 +84,7 @@ export const enum AccessibilityVerbositySettingId {
 	EmptyFileEditorSearch = 'accessibility.verbosity.emptyFileEditorSearch',
 	SessionsListNotification = 'accessibility.verbosity.sessionsListNotification',
 	SessionsGetStarted = 'accessibility.verbosity.sessionsGetStarted',
-	SessionsUnwrapped = 'accessibility.verbosity.sessionsUnwrapped',
+	SessionsUnwrapped = 'accessibility.verbosity.sessionsReflections',
 	SessionCanvas = 'accessibility.verbosity.sessionCanvas',
 	ChatQuestionCarousel = 'accessibility.verbosity.chatQuestionCarousel',
 	Survey = 'accessibility.verbosity.survey',
@@ -299,7 +299,7 @@ const configuration: IConfigurationNode = {
 			...baseVerbosityProperty
 		},
 		[AccessibilityVerbositySettingId.SessionsUnwrapped]: {
-			description: localize('verbosity.sessionsUnwrapped', "Provide information about how to access accessibility help when VS Code Unwrapped is focused."),
+			description: localize('verbosity.sessionsReflections', "Provide information about how to access accessibility help when VS Code Reflections is focused."),
 			...baseVerbosityProperty
 		},
 		[AccessibilityVerbositySettingId.SessionCanvas]: {

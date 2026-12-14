@@ -91,7 +91,7 @@
 	transition: --unwrapped-accent 700ms ease;
 }
 
-/* Unwrapped is a short seasonal moment, so each page gets a bold wash of its own color. */
+/* Reflections is a short seasonal moment, so each page gets a bold wash of its own color. */
 .unwrapped-view .unwrapped-tint {
 	position: absolute;
 	inset: 0;

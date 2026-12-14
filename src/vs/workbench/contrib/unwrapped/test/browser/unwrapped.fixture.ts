@@ -114,7 +114,7 @@ async function renderShareImage(context: ComponentFixtureContext): Promise<void>
 	logo.src = FileAccess.asBrowserUri('vs/workbench/contrib/unwrapped/browser/media/vscode-icon.svg').toString(true);
 	await logo.decode();
 	renderUnwrappedStoryImage(canvas, {
-		brand: 'VS Code Unwrapped',
+		brand: 'VS Code Reflections',
 		eyebrow: `${unwrappedFixtureYear} Unwrapped`,
 		title: 'Happy coding!',
 		caption: 'You\'re The Marathoner.',

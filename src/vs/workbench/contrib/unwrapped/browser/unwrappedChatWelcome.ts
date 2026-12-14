@@ -12,7 +12,7 @@ import { ChatAgentLocation } from '../../chat/common/constants.js';
 import { renderUnwrappedCard } from './unwrappedCard.js';
 
 /**
- * Shows the VS Code Unwrapped card in the center of an empty Chat.
+ * Shows the VS Code Reflections card in the center of an empty Chat.
  */
 export class UnwrappedChatWelcome extends Disposable implements IWorkbenchContribution, IChatWelcomeContentContribution {
 

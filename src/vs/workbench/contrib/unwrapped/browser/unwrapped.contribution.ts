@@ -34,7 +34,7 @@ const UNWRAPPED_VIEW_CONTAINER_ID = 'workbench.view.unwrapped';
 const UNWRAPPED_SIDEBAR_VIEW_ID = 'workbench.view.unwrapped.launcher';
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
-	EditorPaneDescriptor.create(UnwrappedEditor, UnwrappedEditor.ID, localize('unwrapped.editor', "VS Code Unwrapped")),
+	EditorPaneDescriptor.create(UnwrappedEditor, UnwrappedEditor.ID, localize('unwrapped.editor', "VS Code Reflections")),
 	[new SyncDescriptor(UnwrappedEditorInput)]
 );
 
@@ -42,7 +42,7 @@ registerAction2(class OpenUnwrappedAction extends Action2 {
 	constructor() {
 		super({
 			id: OPEN_UNWRAPPED_COMMAND_ID,
-			title: localize2('unwrapped.open', "Open VS Code Unwrapped"),
+			title: localize2('unwrapped.open', "Open VS Code Reflections"),
 			category: Categories.Help,
 			precondition: UnwrappedEnabled,
 			f1: true,
@@ -99,7 +99,7 @@ class UnwrappedLauncherView extends ViewPane {
 
 const viewContainer = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({
 	id: UNWRAPPED_VIEW_CONTAINER_ID,
-	title: localize2('unwrapped.viewContainer', "VS Code Unwrapped"),
+	title: localize2('unwrapped.viewContainer', "VS Code Reflections"),
 	icon: unwrappedIcon,
 	ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [UNWRAPPED_VIEW_CONTAINER_ID, { mergeViewWithContainerWhenSingleView: true }]),
 	storageId: UNWRAPPED_VIEW_CONTAINER_ID,
@@ -112,7 +112,7 @@ const viewContainer = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewCo
 const viewsRegistry = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry);
 viewsRegistry.registerViews([{
 	id: UNWRAPPED_SIDEBAR_VIEW_ID,
-	name: localize2('unwrapped.viewContainer', "VS Code Unwrapped"),
+	name: localize2('unwrapped.viewContainer', "VS Code Reflections"),
 	containerIcon: unwrappedIcon,
 	ctorDescriptor: new SyncDescriptor(UnwrappedLauncherView),
 	when: UnwrappedEnabled,
@@ -121,7 +121,7 @@ viewsRegistry.registerViews([{
 viewsRegistry.registerViewWelcomeContent(UNWRAPPED_SIDEBAR_VIEW_ID, {
 	content: localize(
 		{ key: 'unwrapped.welcome', comment: ['Do not translate the command link syntax'] },
-		"Your year in VS Code: your busiest moments, languages, and more.\n[Open VS Code Unwrapped](command:{0})",
+		"What your year in VS Code looked like, and where you could go next.\n[Open VS Code Reflections](command:{0})",
 		OPEN_UNWRAPPED_COMMAND_ID
 	),
 });

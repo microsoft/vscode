@@ -42,7 +42,7 @@ class UnwrappedContribution extends Disposable {
 		};
 		this._register(registerSessionsListNavigationItem({
 			id: 'unwrapped', viewId: UNWRAPPED_VIEW_ID,
-			label: localize('unwrapped.sidebar', "VS Code Unwrapped"),
+			label: localize('unwrapped.sidebar', "VS Code Reflections"),
 			icon: Codicon.gift,
 			when: sessionsUnwrappedEnabled,
 		}));
@@ -61,8 +61,8 @@ registerWorkbenchContribution2(UnwrappedContribution.ID, UnwrappedContribution, 
 registerAction2(class ShowUnwrappedAction extends Action2 {
 	constructor() {
 		super({
-			id: 'sessions.unwrapped.open',
-			title: localize2('unwrapped.open', "Open VS Code Unwrapped"),
+			id: 'sessions.reflections.open',
+			title: localize2('unwrapped.open', "Open VS Code Reflections"),
 			category: SessionsCategories.Sessions,
 			precondition: sessionsUnwrappedEnabled,
 			f1: true,

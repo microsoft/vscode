@@ -20,7 +20,7 @@ import { IWorkbenchLayoutService, Parts } from '../../../../services/layout/brow
 import '../../browser/unwrapped.contribution.js';
 import { OPEN_UNWRAPPED_COMMAND_ID, renderUnwrappedCard } from '../../browser/unwrappedCard.js';
 import { UnwrappedEditor, UnwrappedEditorInput } from '../../browser/unwrappedEditor.js';
-import { legacyUnwrappedEnabledSetting, UnwrappedEnabled, unwrappedEnabledSetting } from '../../common/unwrappedConfiguration.js';
+import { legacyUnwrappedEnabledSettings, UnwrappedEnabled, unwrappedEnabledSetting } from '../../common/unwrappedConfiguration.js';
 
 suite('VS Code Unwrapped opening', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -93,23 +93,25 @@ suite('VS Code Unwrapped opening', () => {
 		assert.strictEqual(openEditor.callCount, 0);
 	});
 
-	test('honors the preview opt-out before the setting is migrated', async () => {
-		const contextKeys = store.add(new ContextKeyService(configurationService));
-		const initiallyEnabled = contextKeys.contextMatchesRules(UnwrappedEnabled);
-		await configurationService.setUserConfiguration(legacyUnwrappedEnabledSetting, false);
-		configurationService.onDidChangeConfigurationEmitter.fire({
-			source: ConfigurationTarget.USER,
-			affectedKeys: new Set([legacyUnwrappedEnabledSetting]),
-			change: { keys: [legacyUnwrappedEnabledSetting], overrides: [] },
-			affectsConfiguration: key => key === legacyUnwrappedEnabledSetting,
-		});
-		const instantiationService = store.add(new TestInstantiationService());
-		const openEditor = sinon.stub();
-		instantiationService.stub(IEditorService, { openEditor });
-		await runOpenCommand(instantiationService);
+	for (const legacySetting of legacyUnwrappedEnabledSettings) {
+		test(`honors an opt-out in ${legacySetting} before the setting is migrated`, async () => {
+			const contextKeys = store.add(new ContextKeyService(configurationService));
+			const initiallyEnabled = contextKeys.contextMatchesRules(UnwrappedEnabled);
+			await configurationService.setUserConfiguration(legacySetting, false);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectedKeys: new Set([legacySetting]),
+				change: { keys: [legacySetting], overrides: [] },
+				affectsConfiguration: key => key === legacySetting,
+			});
+			const instantiationService = store.add(new TestInstantiationService());
+			const openEditor = sinon.stub();
+			instantiationService.stub(IEditorService, { openEditor });
+			await runOpenCommand(instantiationService);
 
-		assert.deepStrictEqual([initiallyEnabled, contextKeys.contextMatchesRules(UnwrappedEnabled), openEditor.callCount], [true, false, 0]);
-	});
+			assert.deepStrictEqual([initiallyEnabled, contextKeys.contextMatchesRules(UnwrappedEnabled), openEditor.callCount], [true, false, 0]);
+		});
+	}
 
 	test('closes the tab without starting the recap if Unwrapped is disabled during opening', async () => {
 		const instantiationService = store.add(new TestInstantiationService());

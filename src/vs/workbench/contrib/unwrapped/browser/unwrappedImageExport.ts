@@ -11,7 +11,7 @@ import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.
 import { IFileService } from '../../../../platform/files/common/files.js';
 
 export function unwrappedExportFileName(year: number): string {
-	return `VS-Code-Unwrapped-${year}.png`;
+	return `VS-Code-Reflections-${year}.png`;
 }
 
 /** Encodes and saves the shared image. The canvas holds only the privacy-filtered story card, never a screenshot of the workbench. */
@@ -29,7 +29,7 @@ export class UnwrappedImageExport {
 	async save(canvas: HTMLCanvasElement, fileName: string): Promise<void> {
 		const data = await this.encode(canvas);
 		const destination = await this.fileDialogService.showSaveDialog({
-			title: localize('unwrapped.export.dialog', "Save VS Code Unwrapped Image"),
+			title: localize('unwrapped.export.dialog', "Save VS Code Reflections Image"),
 			defaultUri: joinPath(await this.fileDialogService.defaultFilePath(), fileName),
 			filters: [{ name: 'PNG', extensions: ['png'] }],
 			availableFileSystems: [Schemas.file],

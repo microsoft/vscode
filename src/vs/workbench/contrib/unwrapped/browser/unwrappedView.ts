@@ -45,7 +45,7 @@ import { IUnwrappedEffects, IUnwrappedPoint, IUnwrappedScene, IUnwrappedToy, Unw
 import { IUnwrappedHistory, IUnwrappedHistoryService } from './unwrappedHistory.js';
 import { UnwrappedImageExport, unwrappedExportFileName } from './unwrappedImageExport.js';
 import { renderUnwrappedStoryImage } from './unwrappedStoryImage.js';
-import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapterDetails, unwrappedChapters, unwrappedShareCaption } from './unwrappedPresentation.js';
+import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapterDetails, unwrappedChapters, unwrappedShareCaption, unwrappedShareHashtag } from './unwrappedPresentation.js';
 import { IUnwrappedSceneLayout, isUnwrappedRibbon, unwrappedFireworkTones, unwrappedGiftScene, UnwrappedGiftState, unwrappedTrophyTop, unwrappedVortexScene } from './unwrappedScenes.js';
 import { IUnwrappedPage, UnwrappedAccent, unwrappedStoryPages } from './unwrappedStory.js';
 
@@ -95,12 +95,12 @@ interface IPageView {
 }
 
 /**
- * VS Code Unwrapped as a story: a gift to open, then one page per chapter on a card that sits on a soft backdrop like
+ * VS Code Reflections as a story: a gift to open, then one page per chapter on a card that sits on a soft backdrop like
  * a small window. Every page is drawn from one field of characters that dissolves into the next, and moves at the
  * reader's pace: click the right side to go on, the left side to go back, or let autoplay turn the pages.
  */
 export class UnwrappedView extends AbstractCustomView {
-	readonly title = constObservable(localize('unwrapped.title', "VS Code Unwrapped"));
+	readonly title = constObservable(localize('unwrapped.title', "VS Code Reflections"));
 	override readonly maxWidth = 4096;
 	private readonly state = observableValue<UnwrappedState>(this, { kind: 'loading' });
 	private readonly scan = this._register(new MutableDisposable<CancellationTokenSource>());
@@ -258,13 +258,13 @@ export class UnwrappedView extends AbstractCustomView {
 				}, refreshHistory);
 				if (!scan.token.isCancellationRequested) {
 					this.state.set({ kind: 'ready', history: this.withoutAiIfDisabled(result) }, undefined);
-					status(localize('unwrapped.ready', "Your VS Code Unwrapped is ready."));
+					status(localize('unwrapped.ready', "Your VS Code Reflections is ready."));
 				}
 			} catch (error) {
 				if (!isCancellationError(error) && !scan.token.isCancellationRequested) {
 					this.logService.error('[Unwrapped] History scan failed.');
 					this.state.set({ kind: 'error' }, undefined);
-					status(localize('unwrapped.loadFailed', "VS Code Unwrapped could not read local history. Use Refresh to try again."));
+					status(localize('unwrapped.loadFailed', "VS Code Reflections could not read local history. Use Refresh to try again."));
 				}
 			} finally {
 				if (!scan.token.isCancellationRequested) {
@@ -276,7 +276,7 @@ export class UnwrappedView extends AbstractCustomView {
 			const state = this.state.read(reader);
 			root.setAttribute('aria-busy', String(state.kind === 'loading'));
 			if (state.kind === 'loading') {
-				this.showMessage('loading', localize('unwrapped.loading.title', "Wrapping up your year…"), localize('unwrapped.scanning', "Reading history on this device…"));
+				this.showMessage('loading', localize('unwrapped.loading.title', "Looking back on your year…"), localize('unwrapped.scanning', "Reading history on this device…"));
 				return;
 			}
 			if (state.kind === 'error') {
@@ -703,7 +703,7 @@ export class UnwrappedView extends AbstractCustomView {
 			const sign = DOM.append(text, DOM.$('.unwrapped-sign'));
 			const logo = DOM.append(sign, DOM.$<HTMLImageElement>('img.unwrapped-logo', { alt: '' }));
 			logo.src = this.logoUrl();
-			DOM.append(sign, DOM.$('span')).textContent = '#vscodeunwrapped';
+			DOM.append(sign, DOM.$('span')).textContent = unwrappedShareHashtag;
 		}
 		this.renderActions(text, page);
 
@@ -1296,7 +1296,7 @@ export class UnwrappedView extends AbstractCustomView {
 	createAccessibleProvider(type: AccessibleViewType): AccessibleContentProvider {
 		const previous = DOM.getActiveElement();
 		const content = type === AccessibleViewType.Help ? [
-			localize('unwrapped.help.orientation', "VS Code Unwrapped tells the story of your year one page at a time, starting with a gift to unwrap. Press Enter or Right Arrow to unwrap it."),
+			localize('unwrapped.help.orientation', "VS Code Reflections tells the story of your year one page at a time, then suggests where you could go next. It starts with a gift to unwrap. Press Enter or Right Arrow to unwrap it."),
 			localize('unwrapped.help.arrows', "Press Right Arrow or Left Arrow for the next or previous page, and Home or End for the first or last page. Focus moves to the new page's heading. The Previous Page and Next Page buttons beside the story do the same."),
 			localize('unwrapped.help.autoplay', "Pages turn on their own every few seconds unless reduced motion or a screen reader is active. Press Space or use Pause to stop autoplay, and Play to resume it."),
 			localize('unwrapped.help.toy', "Some pages have something to play with, such as racing a ranking or flipping an hourglass, unless reduced motion is on. Press Enter or use the button at the foot of the page to play it. On the saves page, the Save keyboard shortcut plays it too."),

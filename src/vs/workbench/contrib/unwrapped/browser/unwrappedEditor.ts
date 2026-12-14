@@ -26,10 +26,10 @@ import { IEditorGroup } from '../../../services/editor/common/editorGroupsServic
 import { affectsUnwrappedEnabled, isUnwrappedEnabled } from '../common/unwrappedConfiguration.js';
 import { UnwrappedView } from './unwrappedView.js';
 
-export const unwrappedIcon = registerIcon('unwrapped-view-icon', Codicon.gift, localize('unwrappedViewIcon', "Icon of VS Code Unwrapped."));
+export const unwrappedIcon = registerIcon('unwrapped-view-icon', Codicon.gift, localize('unwrappedViewIcon', "Icon of VS Code Reflections."));
 
 /**
- * The single editor that hosts VS Code Unwrapped in an editor window.
+ * The single editor that hosts VS Code Reflections in an editor window.
  */
 export class UnwrappedEditorInput extends EditorInput {
 
@@ -52,7 +52,7 @@ export class UnwrappedEditorInput extends EditorInput {
 	override get capabilities(): EditorInputCapabilities { return EditorInputCapabilities.Readonly | EditorInputCapabilities.Singleton; }
 
 	override getName(): string {
-		return localize('unwrapped.editorName', "VS Code Unwrapped");
+		return localize('unwrapped.editorName', "VS Code Reflections");
 	}
 
 	override getIcon(): ThemeIcon {

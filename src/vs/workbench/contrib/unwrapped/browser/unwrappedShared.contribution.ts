@@ -13,12 +13,12 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { ConfigurationKeyValuePairs, ConfigurationMigration, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry, workbenchConfigurationNodeBase } from '../../../common/configuration.js';
 import { WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
-import { legacyUnwrappedEnabledSetting, UnwrappedEnabled, unwrappedEnabledSetting } from '../common/unwrappedConfiguration.js';
+import { legacyUnwrappedEnabledSettings, UnwrappedEnabled, unwrappedEnabledSetting } from '../common/unwrappedConfiguration.js';
 import { IUnwrappedHistoryService, UnwrappedHistory } from './unwrappedHistory.js';
 import { UnwrappedUsageTracker } from './unwrappedUsage.js';
 import { UnwrappedFocused, getFocusedUnwrappedView } from './unwrappedView.js';
 
-// Registrations shared by every window that hosts VS Code Unwrapped.
+// Registrations shared by every window that hosts VS Code Reflections.
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	...workbenchConfigurationNodeBase,
@@ -27,23 +27,23 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
-			description: localize('workbench.unwrapped.enabled', "Controls whether VS Code Unwrapped is available. Turning this off hides Unwrapped and stops it from tracking editor and extension usage. It does not delete existing history."),
+			description: localize('workbench.reflections.enabled', "Controls whether VS Code Reflections is available. Turning this off hides Reflections and stops it from tracking editor and extension usage. It does not delete existing history."),
 		},
-		[legacyUnwrappedEnabledSetting]: {
+		...Object.fromEntries(legacyUnwrappedEnabledSettings.map(setting => [setting, {
 			type: 'boolean',
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
-			deprecationMessage: localize('workbench.unwrapped.enabled.legacy', "Use the {0} setting instead.", unwrappedEnabledSetting),
-		},
+			deprecationMessage: localize('workbench.reflections.enabled.legacy', "Use the {0} setting instead.", unwrappedEnabledSetting),
+		}])),
 	},
 });
 
 Registry.as<IConfigurationMigrationRegistry>(WorkbenchConfigurationExtensions.ConfigurationMigration).registerConfigurationMigrations([
-	[legacyUnwrappedEnabledSetting, unwrappedEnabledSetting],
-	['accessibility.verbosity.sessionsWrapped', AccessibilityVerbositySettingId.SessionsUnwrapped],
+	...legacyUnwrappedEnabledSettings.map(setting => [setting, unwrappedEnabledSetting]),
+	...['accessibility.verbosity.sessionsUnwrapped', 'accessibility.verbosity.sessionsWrapped'].map(setting => [setting, AccessibilityVerbositySettingId.SessionsUnwrapped]),
 ].map(([key, replacement]): ConfigurationMigration => ({
 	key,
-	includeApplication: key === legacyUnwrappedEnabledSetting,
+	includeApplication: (legacyUnwrappedEnabledSettings as readonly string[]).includes(key),
 	migrateFn: (value, valueAccessor) => {
 		const updates: ConfigurationKeyValuePairs = [];
 		if (typeof value === 'boolean' && valueAccessor(replacement) === undefined) {

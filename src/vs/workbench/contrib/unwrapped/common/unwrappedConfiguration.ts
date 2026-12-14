@@ -6,18 +6,19 @@
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 
-export const legacyUnwrappedEnabledSetting = 'workbench.wrapped.enabled';
-export const unwrappedEnabledSetting = 'workbench.unwrapped.enabled';
+export const unwrappedEnabledSetting = 'workbench.reflections.enabled';
+/** Earlier names of {@link unwrappedEnabledSetting}, newest first. */
+export const legacyUnwrappedEnabledSettings = ['workbench.unwrapped.enabled', 'workbench.wrapped.enabled'] as const;
 // Honor a preview opt-out even before configuration migration runs.
 export const UnwrappedEnabled = ContextKeyExpr.and(
 	ContextKeyExpr.has(`config.${unwrappedEnabledSetting}`),
-	ContextKeyExpr.regex(`config.${legacyUnwrappedEnabledSetting}`, /^false$/).negate(),
+	...legacyUnwrappedEnabledSettings.map(setting => ContextKeyExpr.regex(`config.${setting}`, /^false$/).negate()),
 );
 
 export function affectsUnwrappedEnabled(event: IConfigurationChangeEvent): boolean {
-	return event.affectsConfiguration(unwrappedEnabledSetting) || event.affectsConfiguration(legacyUnwrappedEnabledSetting);
+	return event.affectsConfiguration(unwrappedEnabledSetting) || legacyUnwrappedEnabledSettings.some(setting => event.affectsConfiguration(setting));
 }
 
 export function isUnwrappedEnabled(configurationService: IConfigurationService): boolean {
-	return !!configurationService.getValue<boolean>(unwrappedEnabledSetting) && configurationService.getValue<boolean>(legacyUnwrappedEnabledSetting) !== false;
+	return !!configurationService.getValue<boolean>(unwrappedEnabledSetting) && legacyUnwrappedEnabledSettings.every(setting => configurationService.getValue<boolean>(setting) !== false);
 }

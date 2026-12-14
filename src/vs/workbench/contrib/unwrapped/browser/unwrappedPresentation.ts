@@ -9,7 +9,7 @@ import { isUUID } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { IUnwrappedBlobby, IUnwrappedEditorSnapshot, IUnwrappedGitActivity, IUnwrappedGitHub, IUnwrappedRanking, IUnwrappedSnapshot } from '../common/unwrapped.js';
 
-export const unwrappedShareHashtag = '#vscodeunwrapped';
+export const unwrappedShareHashtag = '#vscodereflections';
 
 export interface IUnwrappedChapter {
 	readonly id: string;
@@ -148,7 +148,7 @@ function formatToolkitName(name: string): string {
 }
 
 function unwrappedSummaryTitle(year: number): string {
-	return localize('unwrapped.summary.title', "VS Code Unwrapped {0}", year);
+	return localize('unwrapped.summary.title', "VS Code Reflections {0}", year);
 }
 
 export function unwrappedShareCaption(snapshot: IUnwrappedSnapshot): string {
@@ -799,7 +799,7 @@ export function unwrappedChapters(snapshot: IUnwrappedSnapshot, github?: IUnwrap
 	const verdict = unwrappedVerdict(snapshot);
 	chapters.push({
 		id: 'summary', label: localize('unwrapped.chapter.summary', "Your Summary"),
-		title: localize('unwrapped.summary.heading', "Your year, unwrapped"),
+		title: localize('unwrapped.summary.heading', "Your year in review"),
 		value: String(snapshot.year),
 		caption: localize('unwrapped.summary.caption', "your year at a glance"),
 		details: [

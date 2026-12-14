@@ -16,7 +16,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { affectsUnwrappedEnabled, isUnwrappedEnabled } from '../common/unwrappedConfiguration.js';
 
-export const OPEN_UNWRAPPED_COMMAND_ID = 'workbench.action.openUnwrapped';
+export const OPEN_UNWRAPPED_COMMAND_ID = 'workbench.action.openReflections';
 
 export function renderUnwrappedCard(
 	container: HTMLElement,
@@ -57,17 +57,17 @@ export function renderUnwrappedCard(
 }
 
 /**
- * Creates the card that invites the user to open VS Code Unwrapped. The button and
+ * Creates the card that invites the user to open VS Code Reflections. The button and
  * its listener are added to `store`.
  */
 function createUnwrappedCard(commandService: ICommandService, store: DisposableStore): HTMLElement {
 	const copy = $('.welcome-unwrapped-card-copy', {},
 		$('p.welcome-unwrapped-card-kicker', {}, localize('unwrapped.card.kicker', "Your Year in Review")),
-		$('h2.welcome-unwrapped-card-title', {}, localize('unwrapped.card.title', "VS Code Unwrapped")),
+		$('h2.welcome-unwrapped-card-title', {}, localize('unwrapped.card.title', "VS Code Reflections")),
 		$('p.welcome-unwrapped-card-description', {}, localize('unwrapped.card.description', "Rediscover your busiest hours, favorite languages, and go-to tools.")),
 	);
 	const button = store.add(new Button(copy, defaultButtonStyles));
-	button.label = localize('unwrapped.card.open', "Open VS Code Unwrapped");
+	button.label = localize('unwrapped.card.open', "Open VS Code Reflections");
 	store.add(button.onDidClick(() => {
 		commandService.executeCommand(OPEN_UNWRAPPED_COMMAND_ID).catch(onUnexpectedError);
 	}));
