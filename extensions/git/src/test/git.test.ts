@@ -46,6 +46,20 @@ suite('git', () => {
 			assert.match(result.stdout, /^git version /);
 		});
 
+		test('clones a local path with spaces and preserves a literal %20 in the folder name', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-clone-'));
+			try {
+				const source = path.join(directory, 'Application Support', 'repo%20name');
+				await fs.promises.mkdir(source, { recursive: true });
+				await git.init(source);
+
+				const clone = await git.clone(source, { parentPath: directory, progress: { report: () => { } } });
+				assert.strictEqual(path.basename(await git.getRepositoryRoot(clone)), 'repo%20name');
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
 		test('ignores an inherited GIT_INDEX_FILE but honors explicitly provided ones', async () => {
 			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-index-file-'));
 			// Environment variable names are case-insensitive on Windows, so use a different casing there.
