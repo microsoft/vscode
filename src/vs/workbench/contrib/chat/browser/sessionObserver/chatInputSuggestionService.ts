@@ -102,9 +102,9 @@ function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: str
 		suggestedOptionLabels(q?.selectedOptions, options).some(l => picked.includes(l)) || (!!q?.freeform?.trim() && typed.includes(q.freeform.trim()));
 	const suggested = e.suggestion.answer;
 	// Taken words count only while an answer starts from them, as a send does from a reply taken in the composer, and a
-	// rejection taken as suggested only without feedback of the user's own.
+	// rejection with words taken as suggested only without feedback of the user's own.
 	const answered = (question: number | undefined) => question !== undefined && questions ? questions[question]?.words ?? '' : words;
-	const kept = !!e.accepted && (e.takes.size ? [...e.takes].some(([question, taken]) => !!taken && startsFrom(answered(question), taken.words)) : !(suggested?.decision === 'reject' && words.trim()));
+	const kept = !!e.accepted && (e.takes.size ? [...e.takes].some(([question, taken]) => !!taken && startsFrom(answered(question), taken.words)) : !(suggested?.decision === 'reject' && suggested.freeform?.trim() && words.trim()));
 	// Several questions are compared one by one: a pick or words one suggestion gives another question aren't its.
 	return kept || (suggested?.questions && questions
 		? suggested.questions.some((q, i) => !!questions[i] && uses(q, questions[i].selected, questions[i].words, questions[i].options))

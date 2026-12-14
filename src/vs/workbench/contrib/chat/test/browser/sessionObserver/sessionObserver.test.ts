@@ -373,6 +373,16 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, undefined]);
 	});
 
+	test('answer surfaces: choosing the Reject a verdict-only suggestion stars goes with it, whatever feedback comes along', () => {
+		const session = URI.parse('agent-host-copilotcli:/s14');
+		const { service, submissions } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'v', answer: { reviewId: 'v', decision: 'reject' } });
+		const claim = store.add(service.claimAnswerSurface(session, 'planDecision', 'v'));
+		claim.reportInteraction('accepted');
+		claim.submit(['Reject'], 'Keep one PR');
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['v']);
+	});
+
 	test('answer surfaces: an answer goes with the suggestion whose words were taken only while it starts from them', async () => {
 		const session = URI.parse('agent-host-codex:/s3');
 		const { service, submissions, provide, provider, answerBox } = suggestionHarness(session);
