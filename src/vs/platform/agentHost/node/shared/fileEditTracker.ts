@@ -47,6 +47,7 @@ interface ICompletedEdit {
 	readonly beforeContent: VSBuffer;
 	readonly beforeExisted: boolean;
 	readonly afterContent: VSBuffer;
+	readonly afterExisted: boolean;
 	readonly toolInput: unknown;
 	readonly mode: string | undefined;
 	readonly lease: IDisposable;
@@ -200,6 +201,7 @@ export class FileEditTracker extends Disposable {
 				beforeContent: before.content,
 				beforeExisted: before.existed,
 				afterContent: after.content,
+				afterExisted: after.existed,
 				toolInput: pending.toolInput,
 				mode: pending.mode,
 				lease: pending.lease,
@@ -276,7 +278,8 @@ export class FileEditTracker extends Disposable {
 		const afterText = edit.afterContent.toString();
 		const completionTime = Date.now();
 
-		const isCreate = !edit.beforeExisted && afterBytes.length > 0;
+		// Existence, not size, tells a created file from an edited one: either can be empty.
+		const isCreate = !edit.beforeExisted && edit.afterExisted;
 
 		let addedLines: number | undefined;
 		let removedLines: number | undefined;
@@ -321,7 +324,8 @@ export class FileEditTracker extends Disposable {
 
 		const content: ToolResultFileEditContent = {
 			type: ToolResultContentType.FileEdit,
-			before: {
+			// A created file has no before state, as when the edit is restored from the database, so undoing it removes the file.
+			before: isCreate ? undefined : {
 				uri: this._paths.toUri(filePath).toString(),
 				content: { uri: buildSessionDbUri(storageUri, toolCallId, filePath, 'before') },
 			},

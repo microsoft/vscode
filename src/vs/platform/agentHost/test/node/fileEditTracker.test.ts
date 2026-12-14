@@ -26,6 +26,7 @@ import { InstantiationService } from '../../../instantiation/common/instantiatio
 import { ServiceCollection } from '../../../instantiation/common/serviceCollection.js';
 import { IDiffComputeService } from '../../common/diffComputeService.js';
 import { createFileEditContentDigest, getFileEditAttributionMarker, IAgentEditAttribution, IAgentEditAttributionService, NullAgentEditAttributionService } from '../../common/fileEditAttribution.js';
+import { normalizeFileEdit } from '../../common/fileEditDiff.js';
 import { parseSessionDbUri } from '../../common/sessionDbUri.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
 import { buildChatUri, ToolResultContentType } from '../../common/state/sessionState.js';
@@ -681,6 +682,39 @@ suite('FileEditTracker', () => {
 			kind: 'create',
 			addedLines: 1,
 			removedLines: 0,
+		});
+	});
+
+	test('reports a created file without a before state, and an edited empty file with one', async () => {
+		const cases = {
+			created: { before: undefined, after: 'created' },
+			createdEmpty: { before: undefined, after: '' },
+			existingEmpty: { before: '', after: 'filled' },
+			neverWritten: { before: undefined, after: undefined },
+		};
+		const actual: Record<string, object> = {};
+		for (const [name, { before, after }] of Object.entries(cases)) {
+			const path = `/workspace/${name}.txt`;
+			if (before !== undefined) {
+				await fileService.writeFile(URI.file(path), VSBuffer.fromString(before));
+			}
+			await tracker.trackEditStart(path);
+			if (after !== undefined) {
+				await fileService.writeFile(URI.file(path), VSBuffer.fromString(after));
+			}
+			await tracker.completeEdit(path);
+			const fileEdit = await tracker.takeCompletedEdit('turn-1', name, path, '', undefined, undefined, false);
+			// The edit as a client receives it.
+			const live = normalizeFileEdit(JSON.parse(JSON.stringify(fileEdit)));
+			const persisted = (await db.getAllFileEdits()).find(record => record.toolCallId === name);
+			actual[name] = { live: live?.kind, hasBefore: live?.beforeContentUri !== undefined, persisted: persisted?.kind };
+		}
+
+		assert.deepStrictEqual(actual, {
+			created: { live: 'create', hasBefore: false, persisted: 'create' },
+			createdEmpty: { live: 'create', hasBefore: false, persisted: 'create' },
+			existingEmpty: { live: 'edit', hasBefore: true, persisted: 'edit' },
+			neverWritten: { live: 'edit', hasBefore: true, persisted: 'edit' },
 		});
 	});
 
