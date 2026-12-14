@@ -121,7 +121,7 @@ export function tokenScopesFor(value: string | undefined): ActionPlatformTokenSc
 }
 
 export function resolveVerificationUri(server: string, start: IActionPlatformDeviceCode): string {
-	const verify = start.verification_uri_complete || start.verification_uri || `${server}/device`;
+	const verify = start.verification_uri || `${server}/device`;
 
 	if (/^https?:/.test(verify)) {
 		return verify;

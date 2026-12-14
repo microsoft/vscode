@@ -7,7 +7,7 @@ import assert from 'assert';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ActionPlatformApiError, normalizeServerUrl, pollDeviceToken, tokenScopesFor } from '../../common/actionPlatform.js';
+import { ActionPlatformApiError, normalizeServerUrl, pollDeviceToken, resolveVerificationUri, tokenScopesFor } from '../../common/actionPlatform.js';
 
 suite('ActionPlatform device flow', () => {
 
@@ -78,6 +78,15 @@ suite('ActionPlatform device flow', () => {
 		assert.deepStrictEqual(
 			[normalizeServerUrl(' https://cloud.example.io/ '), normalizeServerUrl('ftp://x'), normalizeServerUrl(''), tokenScopesFor('write'), tokenScopesFor('')],
 			['https://cloud.example.io', undefined, undefined, ['read', 'write'], ['read', 'write', 'release', 'admin']]
+		);
+	});
+
+	test('opens the plain verification page so the user types the code', () => {
+		const start = { device_code: 'd', user_code: 'ABCD-1234', verification_uri: '/device', verification_uri_complete: '/device?user_code=ABCD-1234', expires_in: 600, interval: 5 };
+
+		assert.deepStrictEqual(
+			[resolveVerificationUri('https://cloud.example.io', start), resolveVerificationUri('https://cloud.example.io', { ...start, verification_uri: undefined })],
+			['https://cloud.example.io/device', 'https://cloud.example.io/device']
 		);
 	});
 });
