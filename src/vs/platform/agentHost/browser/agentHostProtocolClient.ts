@@ -398,6 +398,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private _channelSubscriptionGeneration = 0;
 	private readonly _pendingChannelSubscriptions = new Map<string, {
 		generation: number;
+		/** Cancelled by {@link unsubscribe} so a subscribe still waiting to be sent is dropped. */
+		cancellation: CancellationTokenSource;
 		requests: number;
 		windowed: boolean;
 		readonly messages: { readonly message: ProtocolMessage; readonly bytes: number }[];
@@ -1758,8 +1760,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 					scopes: params.scopes ? [...params.scopes] : undefined,
 					...(expiresIn === undefined ? {} : { expiresIn }),
 				}, this._state.kind === AgentHostClientState.Connecting
-					? { bypassInitializeQueue: true, bypassReconnectGate: true, authenticationToken }
-					: { bypassReconnectGate: true, authenticationToken });
+					? { bypassInitializeQueue: true, bypassReconnectGate: true, token: authenticationToken }
+					: { bypassReconnectGate: true, token: authenticationToken });
 			} catch (error) {
 				if (error instanceof CancellationError && authenticationToken.isCancellationRequested) {
 					return;
@@ -2306,11 +2308,12 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	private async _subscribeWindowedChannel(channel: string, receive: ChannelReceiveLimits | undefined, acceptWindow: (flowControl: ChannelFlowControl) => void, options: { readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly view?: CommandMap['subscribe']['params']['view'] } = {}): Promise<SubscribeResult> {
-		const pending = this._pendingChannelSubscriptions.get(channel) ?? { generation: 0, requests: 0, windowed: false, messages: [], bufferedBytes: 0 };
+		const pending = this._pendingChannelSubscriptions.get(channel) ?? { generation: 0, cancellation: new CancellationTokenSource(), requests: 0, windowed: false, messages: [], bufferedBytes: 0 };
 		this._pendingChannelSubscriptions.set(channel, pending);
 		pending.requests++;
 		pending.windowed ||= receive !== undefined;
 		const generation = pending.generation;
+		const token = pending.cancellation.token;
 		let finished = false;
 		const finish = () => {
 			if (finished) {
@@ -2327,6 +2330,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				} finally {
 					if (pending.requests === 0) {
 						this._pendingChannelSubscriptions.delete(channel);
+						pending.cancellation.dispose();
 					}
 				}
 			}
@@ -2339,6 +2343,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				...(receive ? { flowControl: { receive } } : {}),
 			}, {
 				...requestOptions,
+				token,
 				acceptResult: value => {
 					if (pending.generation !== generation) {
 						throw new CancellationError();
@@ -2449,6 +2454,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		const pending = this._pendingChannelSubscriptions.get(channel);
 		if (pending) {
 			pending.generation++;
+			pending.cancellation.dispose(true);
+			pending.cancellation = new CancellationTokenSource();
 		}
 		this._sendNotification('unsubscribe', { channel });
 		this._windowedChannels.deleteAndDispose(channel);
@@ -3352,7 +3359,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			channel: ROOT_STATE_URI,
 			...normalizedParams,
 			scopes: normalizedParams.scopes ? [...normalizedParams.scopes] : undefined,
-		}, { authenticationToken: operation.token, modelSource });
+		}, { token: operation.token, modelSource });
 		if (operation.token.isCancellationRequested) {
 			throw new CancellationError();
 		}
@@ -4661,9 +4668,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private async _dispatchRequest<TResult>(
 		method: string,
 		params: unknown,
-		options: { readonly bypassInitializeQueue?: boolean; readonly allowIncompatibleUpgrade?: boolean; readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly acceptResult?: (result: unknown) => void; readonly authenticationToken?: CancellationToken; readonly modelSource?: IAgentHostModelSourceRegistration } = {},
+		options: { readonly bypassInitializeQueue?: boolean; readonly allowIncompatibleUpgrade?: boolean; readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly acceptResult?: (result: unknown) => void; readonly token?: CancellationToken; readonly modelSource?: IAgentHostModelSourceRegistration } = {},
 	): Promise<TResult> {
-		if (options.authenticationToken?.isCancellationRequested) {
+		if (options.token?.isCancellationRequested) {
 			throw new CancellationError();
 		}
 		if (this._state.kind === AgentHostClientState.Closed) {
@@ -4681,7 +4688,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			if (method === 'authenticate') {
 				const ready = Event.toPromise(Event.filter(this.onDidChangeConnectionState, state => state !== AgentHostClientState.Connecting));
 				try {
-					await raceCancellationError(ready, options.authenticationToken ?? CancellationToken.None);
+					await raceCancellationError(ready, options.token ?? CancellationToken.None);
 				} finally {
 					ready.cancel();
 				}
@@ -4705,9 +4712,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				break;
 			}
 			try {
-				await raceCancellationError(current.reconnect.gate.p, options.authenticationToken ?? CancellationToken.None);
+				await raceCancellationError(current.reconnect.gate.p, options.token ?? CancellationToken.None);
 			} catch (error) {
-				if (options.authenticationToken?.isCancellationRequested) {
+				if (options.token?.isCancellationRequested) {
 					throw error;
 				}
 				// Transient attempt failure — swallow and re-check state on the
@@ -4726,7 +4733,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			const handshake = this._authenticationHandshake;
 			const encryption = this._encryptAuthentication(params as CommandMap['authenticate']['params'], options.modelSource);
 			if (encryption instanceof Promise) {
-				const encrypted = await this._raceClose(raceCancellationError(encryption, options.authenticationToken ?? CancellationToken.None), transport);
+				const encrypted = await this._raceClose(raceCancellationError(encryption, options.token ?? CancellationToken.None), transport);
 				if (transport !== this._transport || handshake !== this._authenticationHandshake || current !== this._state
 					|| (current.kind === AgentHostClientState.Reconnecting && !current.reconnect.transportConnected)) {
 					if (options.bypassReconnectGate) {
@@ -4740,7 +4747,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			}
 		}
 
-		if (options.authenticationToken?.isCancellationRequested) {
+		if (options.token?.isCancellationRequested) {
 			throw new CancellationError();
 		}
 		const { request, result } = this._createRequest<TResult>(method, params, options.timeoutMs, options.acceptResult);
