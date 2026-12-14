@@ -171,6 +171,9 @@ import './contrib/providers/remoteAgentHost/browser/wslAgentHost.contribution.js
 // WebSocket agent host — reconciles configured WebSocket hosts into session providers
 import './contrib/providers/remoteAgentHost/browser/webSocketAgentHost.contribution.js';
 
+// Remote agent host terminal profiles — registers terminal profiles for connected agent hosts
+import './contrib/providers/remoteAgentHost/browser/remoteAgentHostTerminal.contribution.js';
+
 // Remote agent host session provider — discovers agents and registers sessions
 import './contrib/providers/remoteAgentHost/browser/remoteAgentHost.contribution.js';
 import './contrib/providers/remoteAgentHost/browser/remoteAgentHostActions.js';

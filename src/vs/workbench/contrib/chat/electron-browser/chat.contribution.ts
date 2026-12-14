@@ -46,6 +46,8 @@ import { IAgentSessionsService } from '../browser/agentSessions/agentSessionsSer
 import { ChatViewPaneTarget, IChatWidgetService } from '../browser/chat.js';
 import { ChatSessionPosition, openChatSession } from '../browser/chatSessions/chatSessions.contribution.js';
 import { CopilotCliSessionLinkOpener } from '../browser/copilotCliSessionLink.js';
+import { GitHubEnvironmentTerminalContribution } from '../browser/remoteAgentHost/gitHubEnvironmentTerminalContribution.js';
+import { GitHubEnvironmentWorkspaceContribution, GitHubEnvironmentWorkspaceService, IGitHubEnvironmentWorkspaceService } from '../browser/remoteAgentHost/gitHubEnvironmentWorkspaceConnector.js';
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
 import { type AgentInfo, type RootState } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
@@ -284,6 +286,12 @@ registerWorkbenchContribution2(AgentHostModelRouterRegistrar.ID, AgentHostModelR
 registerWorkbenchContribution2(OpenWorkspaceInAgentsContribution.ID, OpenWorkspaceInAgentsContribution, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(AgentsWindowInvitationContribution.ID, AgentsWindowInvitationContribution, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(CopilotHarnessIntroductionContribution.ID, CopilotHarnessIntroductionContribution, WorkbenchPhase.Eventually);
+// An editor window whose folders are on a GitHub Environment connects to it through GitHub, and opens its terminals there.
+// Only in the desktop app: elsewhere, Open in Editor hands a GitHub Environment over through a Dev Tunnel.
+// Eager and BlockRestore: the connection must start, and the terminal profile exist, before editors and the terminal panel restore.
+registerSingleton(IGitHubEnvironmentWorkspaceService, GitHubEnvironmentWorkspaceService, InstantiationType.Eager);
+registerWorkbenchContribution2(GitHubEnvironmentWorkspaceContribution.ID, GitHubEnvironmentWorkspaceContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2(GitHubEnvironmentTerminalContribution.ID, GitHubEnvironmentTerminalContribution, WorkbenchPhase.BlockRestore);
 
 // How long to wait for the agent host to surface an AgentInfo before
 // throwing an error. Long enough for normal startup, short enough to avoid

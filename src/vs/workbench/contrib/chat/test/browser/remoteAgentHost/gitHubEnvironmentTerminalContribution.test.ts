@@ -17,12 +17,11 @@ import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHos
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
-import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IVirtualWorkspaceConnectionStatus, IVirtualWorkspaceConnectionStatusChangeEvent, IVirtualWorkspaceConnectionStatusService } from '../../../../../services/remote/common/virtualWorkspaceConnectionStatus.js';
 import { IAgentHostEntry, IAgentHostTerminalProfileInfo, IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { ITerminalProfileService } from '../../../../terminal/common/terminal.js';
+import { GitHubEnvironmentTerminalContribution } from '../../../browser/remoteAgentHost/gitHubEnvironmentTerminalContribution.js';
 import { IGitHubEnvironmentWorkspaceService } from '../../../browser/remoteAgentHost/gitHubEnvironmentWorkspaceConnector.js';
-import { RemoteAgentHostTerminalContribution } from '../../../browser/remoteAgentHost/remoteAgentHostTerminalContribution.js';
 
 const devbox = cloudSandboxAddress('devbox-id');
 const other = cloudSandboxAddress('other-id');
@@ -32,10 +31,10 @@ function folderOn(address: string, path: string): URI {
 	return URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path });
 }
 
-suite('RemoteAgentHostTerminalContribution', () => {
+suite('GitHubEnvironmentTerminalContribution', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function fixture(options: { sessionsWindow?: boolean; folders: URI[]; connections: IRemoteAgentHostConnectionInfo[]; statuses?: Record<string, IVirtualWorkspaceConnectionStatus['state']>; hostLabels?: Record<string, string> }) {
+	function fixture(options: { folders: URI[]; connections: IRemoteAgentHostConnectionInfo[]; statuses?: Record<string, IVirtualWorkspaceConnectionStatus['state']>; hostLabels?: Record<string, string> }) {
 		const log: string[] = [];
 		const entries = new Map<string, IAgentHostEntry>();
 		const profiles = observableValue<readonly IAgentHostTerminalProfileInfo[]>('profiles', []);
@@ -49,9 +48,6 @@ suite('RemoteAgentHostTerminalContribution', () => {
 		let connections = options.connections;
 		const instantiation = store.add(new TestInstantiationService());
 
-		instantiation.stub(IWorkbenchEnvironmentService, new class extends mock<IWorkbenchEnvironmentService>() {
-			override readonly isSessionsWindow = !!options.sessionsWindow;
-		});
 		instantiation.stub(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() {
 			override readonly onDidChangeWorkspaceFolders = foldersChanged.event;
 			override getWorkspace(): IWorkspace {
@@ -117,7 +113,7 @@ suite('RemoteAgentHostTerminalContribution', () => {
 			}
 		});
 
-		store.add(instantiation.createInstance(RemoteAgentHostTerminalContribution));
+		store.add(instantiation.createInstance(GitHubEnvironmentTerminalContribution));
 		return {
 			log,
 			entries,
@@ -163,6 +159,8 @@ suite('RemoteAgentHostTerminalContribution', () => {
 		context.setConnections([connected(devbox, 'DEVBOX 2'), connected(offline, 'Offline')]);
 		context.log.push('-- it disconnects');
 		context.setConnections([connected(devbox, 'DEVBOX 2')]);
+		context.log.push('-- the Dev Box is renamed');
+		context.rename(devbox, 'DEVBOX 3');
 		context.log.push('-- the Dev Box disconnects too');
 		context.setConnections([]);
 		context.log.push('-- the GitHub Environment folders leave the window');
@@ -178,7 +176,10 @@ suite('RemoteAgentHostTerminalContribution', () => {
 			'-- it disconnects',
 			'default profile no longer Offline',
 			'default profile DEVBOX 2',
+			'-- the Dev Box is renamed',
+			'rename DEVBOX 2 to DEVBOX 3',
 			'-- the Dev Box disconnects too',
+			'rename DEVBOX 3 to DEVBOX 2',
 			'default profile no longer DEVBOX 2',
 			'default profile Offline',
 			'-- the GitHub Environment folders leave the window',
@@ -238,24 +239,4 @@ suite('RemoteAgentHostTerminalContribution', () => {
 		]);
 	});
 
-	test('the Agents window opens terminals on every connected host, in the shared default folder, and keeps this computer as the default', () => {
-		const context = fixture({
-			sessionsWindow: true,
-			folders: [folderOn(devbox, '/C:/Users/me/repo')],
-			connections: [
-				connected(devbox, 'DEVBOX 2'),
-				connected('ssh://buildbox', 'buildbox'),
-				{ address: other, name: 'Connecting', status: RemoteAgentHostConnectionStatus.connecting },
-			],
-		});
-		context.rename('ssh://buildbox', 'agents-3');
-		context.setConnections([connected('ssh://buildbox', 'agents-3')]);
-
-		assert.deepStrictEqual(context.log, [
-			'register DEVBOX 2 in the shared default folder',
-			'register buildbox in the shared default folder',
-			'rename buildbox to agents-3',
-			'unregister DEVBOX 2',
-		]);
-	});
 });

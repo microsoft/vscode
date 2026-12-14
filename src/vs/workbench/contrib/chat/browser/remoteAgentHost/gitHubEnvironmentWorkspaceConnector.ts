@@ -35,7 +35,6 @@ import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../../../common/editor.js';
 import { IAgentHostFileSystemService } from '../../../../services/agentHost/common/agentHostFileSystemService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
-import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
 import { IVirtualWorkspaceConnectionStatus, IVirtualWorkspaceConnectionStatusService } from '../../../../services/remote/common/virtualWorkspaceConnectionStatus.js';
 import { ChatSessionsExtensions, IAsyncChatSessionActivationRegistry } from '../../common/chatSessionsService.js';
@@ -117,15 +116,10 @@ export class GitHubEnvironmentWorkspaceService extends Disposable implements IGi
 	private readonly _environments = this._register(new DisposableMap<string, GitHubEnvironmentWorkspaceConnection>());
 
 	constructor(
-		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 	) {
 		super();
-		// The Agents window connects to environments for its own sessions.
-		if (environmentService.isSessionsWindow) {
-			return;
-		}
 		this._update();
 		this._register(this._workspaceContextService.onDidChangeWorkspaceFolders(() => this._update()));
 

@@ -38,7 +38,6 @@ import { EditorInput } from '../../../../../common/editor/editorInput.js';
 import { IAgentHostFileSystemService } from '../../../../../services/agentHost/common/agentHostFileSystemService.js';
 import { IEditorGroup } from '../../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
-import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IPreferencesService, ISettingsEditorOptions } from '../../../../../services/preferences/common/preferences.js';
 import { IVirtualWorkspaceConnectionStatusService, VirtualWorkspaceConnectionStatusService } from '../../../../../services/remote/common/virtualWorkspaceConnectionStatus.js';
 import { GitHubEnvironmentWorkspaceService } from '../../../browser/remoteAgentHost/gitHubEnvironmentWorkspaceConnector.js';
@@ -91,11 +90,6 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 			],
 			connected: true,
 		});
-	});
-
-	test('does nothing in the Agents window', async () => {
-		const context = fixture({ sessionsWindow: true });
-		assert.deepStrictEqual({ log: context.log, connected: await context.service.whenConnected(authority, CancellationToken.None) }, { log: [], connected: false });
 	});
 
 	test('explains why it could not connect, with the action that fixes it', async () => {
@@ -392,7 +386,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		});
 	});
 
-	test('a failed connection attempt releases chat activation, and none is held without the folder or in the Agents window', async () => {
+	test('a failed connection attempt releases chat activation, and none is held without the folder', async () => {
 		const sessionType = remoteAgentHostSessionTypeId(authority, 'copilotcli');
 		const { context, added, registry } = withAddedActivators(() => fixture(), { environment: sessionType });
 		const [activator] = added.environment;
@@ -403,11 +397,9 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		assert.deepStrictEqual({
 			activatedAfterFailure,
 			matchesWithoutFolder: registry.getActivators(sessionType).includes(activator),
-			agentsWindow: withAddedActivators(() => fixture({ sessionsWindow: true }), { environment: sessionType }).added.environment.length,
 		}, {
 			activatedAfterFailure: false,
 			matchesWithoutFolder: false,
-			agentsWindow: 0,
 		});
 	});
 
@@ -429,7 +421,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		assert.deepStrictEqual(seen, ['connecting', 'connected', 'reconnecting', 'disconnected', 'connecting', 'connected readOnly', 'disconnected', 'none']);
 	});
 
-	function fixture(options: { folders?: URI[]; sessionsWindow?: boolean; hosts?: IMissionControlHost[] } = {}) {
+	function fixture(options: { folders?: URI[]; hosts?: IMissionControlHost[] } = {}) {
 		const log: string[] = [];
 		const prompts: { severity: Severity; choices: IPromptChoice[] }[] = [];
 		const connects: { token: CancellationToken; result: DeferredPromise<void> }[] = [];
@@ -487,9 +479,6 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 			},
 		};
 
-		instantiation.stub(IWorkbenchEnvironmentService, new class extends mock<IWorkbenchEnvironmentService>() {
-			override readonly isSessionsWindow = !!options.sessionsWindow;
-		});
 		instantiation.stub(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() {
 			override readonly onDidChangeWorkspaceFolders = foldersChanged.event;
 			override getWorkspace(): IWorkspace {
