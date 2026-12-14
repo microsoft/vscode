@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { SSHRemoteAgentHostProxiesSettingId } from '../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import * as nls from '../../../../../nls.js';
 import { registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { AgentHostLocalFilePermissionsSettingId } from '../../../../../platform/agentHost/common/agentHostResourceService.js';
@@ -31,23 +30,6 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
-		},
-		[SSHRemoteAgentHostProxiesSettingId]: {
-			type: 'object',
-			default: {},
-			scope: ConfigurationScope.APPLICATION,
-			ignoreSync: true,
-			restricted: true,
-			tags: ['advanced'],
-			description: nls.localize('chat.sshRemoteAgentHostProxies', "HTTP and HTTPS proxy URLs used to download or update the VS Code CLI and start a dedicated agent host over SSH. Use ssh:<alias> for an SSH config host or user@host:port for an explicit connection. The proxy must be reachable from the SSH host."),
-			additionalProperties: {
-				type: 'object',
-				additionalProperties: false,
-				properties: {
-					httpProxy: { type: 'string', description: nls.localize('chat.sshRemoteAgentHostProxies.http', "Proxy URL for HTTP requests.") },
-					httpsProxy: { type: 'string', description: nls.localize('chat.sshRemoteAgentHostProxies.https', "Proxy URL for HTTPS requests.") },
-				},
-			},
 		},
 		'chat.sshRemoteAgentHostCommand': {
 			type: 'string',
