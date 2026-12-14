@@ -41,10 +41,17 @@ KeybindingsRegistry.registerKeybindingRule({
 	when: ContextKeyExpr.and(ChatContextKeys.inChatInput, ContextKeyExpr.or(InlineCompletionContextKeys.inlineSuggestionVisible, InlineCompletionContextKeys.inlineEditVisible)),
 });
 
+/** Words of a suggestion the user took into an answer, and the question of the carousel they answer. */
+interface ITakenWords {
+	readonly words: string;
+	readonly question?: number;
+}
+
 interface IEntry {
 	readonly suggestion: IChatInputSuggestion;
 	shown: boolean;
 	accepted?: true;
+	took?: ITakenWords;
 	dismissed?: boolean;
 }
 
@@ -52,6 +59,7 @@ interface ISuggestionItem extends InlineCompletion {
 	readonly entry: IEntry;
 	readonly session: URI;
 	readonly answerRequestId?: string;
+	readonly answerWords?: ITakenWords;
 }
 
 const norm = (s: string) => s.replace(/\s+/g, ' ').trimStart().toLowerCase();
@@ -88,8 +96,12 @@ function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: str
 	const uses = (q: IChatInputSuggestionQuestionAnswer | undefined, picked: readonly string[], typed: string, options = picked) =>
 		suggestedOptionLabels(q?.selectedOptions, options).some(l => picked.includes(l)) || (!!q?.freeform?.trim() && typed.includes(q.freeform.trim()));
 	const suggested = e.suggestion.answer;
+	// Taken words count only while the answer starts from them, as a send does from a reply taken in the composer, and a
+	// rejection taken as suggested only without feedback of the user's own.
+	const answered = e.took?.question !== undefined && questions ? questions[e.took.question]?.words ?? '' : words;
+	const kept = !!e.accepted && (e.took ? startsFrom(answered, e.took.words) : !(suggested?.decision === 'reject' && answered.trim()));
 	// Several questions are compared one by one: a pick or words one suggestion gives another question aren't its.
-	return !!e.accepted || (suggested?.questions && questions
+	return kept || (suggested?.questions && questions
 		? suggested.questions.some((q, i) => !!questions[i] && uses(q, questions[i].selected, questions[i].words, questions[i].options))
 		: [suggested, ...suggested?.questions ?? []].some(q => uses(q, selected, words, questions?.length === 1 ? questions[0].options : undefined)));
 }
@@ -382,10 +394,13 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return {
 			get answer() { return entryForSurface()?.suggestion.answer; },
 			onDidChangeAnswer,
-			reportInteraction: state => {
+			reportInteraction: (state, words) => {
 				const entry = entryForSurface();
 				if (entry) {
 					target.shown = entry;
+					if (words !== undefined) {
+						entry.took = { words };
+					}
 					this.reportInteraction(session, entry, state);
 				}
 			},
@@ -477,7 +492,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			range: new Range(1, 1, end.lineNumber, end.column),
 			entry,
 			session,
-			...(question ? { answerRequestId: question.requestId } : {}),
+			...(question ? { answerRequestId: question.requestId, answerWords: { words: text, question: question.index } } : {}),
 		};
 		return { items: [item], enableForwardStability: true };
 	}
@@ -513,6 +528,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		if (e) {
 			if (!item.answerRequestId) {
 				this.taken.set(item.session, { id: e.suggestion.id, text: suggestionText(e.suggestion) });
+			} else {
+				e.took = item.answerWords;
 			}
 			this.reportInteraction(item.session, e, 'accepted');
 		}

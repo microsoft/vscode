@@ -430,7 +430,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 				e.stopPropagation();
 				textarea.value = suggested;
 				textarea.dispatchEvent(new (dom.getWindow(textarea).Event)(dom.EventType.INPUT));
-				this._answerClaim.value?.reportInteraction('accepted');
+				this._answerClaim.value?.reportInteraction('accepted', suggested);
 			}
 		}));
 

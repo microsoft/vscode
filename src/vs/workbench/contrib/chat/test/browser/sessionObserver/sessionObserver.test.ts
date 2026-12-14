@@ -340,15 +340,27 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, 'described']);
 	});
 
-	test('answer surfaces: suggested feedback taken in with Tab and then rewritten still links the decision', () => {
+	test('answer surfaces: an answer goes with the suggestion whose words were taken only while it starts from them', async () => {
 		const session = URI.parse('agent-host-codex:/s3');
-		const { service, states, submissions } = suggestionHarness(session);
-		service.setSuggestion(session, { id: 'p1', answer: { reviewId: 'r1', freeform: 'Split step 3 into two PRs' } });
-		const claim = store.add(service.claimAnswerSurface(session, 'planDecision', 'r1'));
-		claim.reportInteraction('accepted');
-		claim.submit([], 'Keep one PR, but add a migration test');
-		assert.deepStrictEqual(states.map(s => s.state), ['accepted']);
-		assert.deepStrictEqual(submissions.map(s => [s.kind, s.fromSuggestion?.id]), [['planDecision', 'p1']]);
+		const { service, submissions, provide, provider, answerBox } = suggestionHarness(session);
+		const review = (id: string, feedback: string, took?: string, decision: 'approve' | 'reject' = 'reject') => {
+			service.setSuggestion(session, { id, answer: { reviewId: id, decision, freeform: 'Split step 3 into two PRs' } });
+			const claim = store.add(service.claimAnswerSurface(session, 'planDecision', id));
+			claim.reportInteraction('accepted', took);
+			claim.submit([decision === 'approve' ? 'Approve' : 'Reject'], feedback);
+		};
+		review('kept', 'Split step 3 into two PRs, with a test each', 'Split step 3 into two PRs');
+		review('rewritten', 'Keep one PR, but add a migration test', 'Split step 3 into two PRs');
+		// Rejected or approved as suggested, with the user's own feedback beside the decision.
+		review('own', 'Keep one PR');
+		review('decision', '');
+		review('approved', 'Keep one PR', undefined, 'approve');
+		service.setSuggestion(session, { id: 'box', answer: { questionId: 'q1', freeform: 'with coverage' } });
+		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'q1'));
+		const item = (await provide(answerBox(claim)))!;
+		provider.handleEndOfLifetime?.({ items: [item] }, item, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
+		claim.submit([], 'no coverage yet', [{ selected: [], words: 'no coverage yet' }]);
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['kept', undefined, undefined, 'decision', 'approved', undefined]);
 	});
 
 	test('a targeted answer belongs only to its request, even when reused suggestion ids and stale editor callbacks overlap', async () => {

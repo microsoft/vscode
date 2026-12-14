@@ -79,7 +79,8 @@ export interface IChatRequestSubmission {
 export interface IChatInputAnswerSurface extends IDisposable {
 	readonly answer: IChatInputSuggestion['answer'];
 	readonly onDidChangeAnswer: Event<void>;
-	reportInteraction(state: 'shown' | 'accepted'): void;
+	/** With the suggestion's `words` the user took into their answer, when they took words. */
+	reportInteraction(state: 'shown' | 'accepted', words?: string): void;
 	/** With each question's own answer, in order, when there are several. */
 	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly string[] }[]): void;
 	/** Offers the question at `index` of the carousel's `count` its suggested words in the answer box of `model`. */
