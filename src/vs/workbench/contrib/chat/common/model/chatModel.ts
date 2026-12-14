@@ -333,6 +333,8 @@ export interface IChatResponseModel {
 	readonly completedAt?: number;
 	/** Known completion timestamp for display. Undefined for legacy responses whose completion time was synthesized during restore. */
 	readonly completionTimestamp?: number;
+	/** Shared provider revision or retry generation when the request ID alone cannot identify this completion. */
+	completionEventId?: string;
 	/** The state of this response */
 	readonly state: ResponseModelState;
 	/** @internal */
@@ -1455,6 +1457,8 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 	private readonly _shouldBeBlocked = observableValue<boolean>(this, false);
 	private readonly _timestamp: number;
 	private _completionTimestamp: number | undefined;
+	private _reopenCount = 0;
+	public completionEventId?: string;
 	private _timeSpentWaitingAccumulator: number;
 	private _elapsedMs: number | undefined;
 	private readonly _timingChanged = observableSignal(this);
@@ -1980,6 +1984,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			this._timingChanged.trigger(undefined);
 		}
 		this._completionTimestamp = undefined;
+		this.completionEventId = JSON.stringify([this.requestId, ++this._reopenCount]);
 		this._elapsedMs = undefined;
 		this._modelState.set({ value: ResponseModelState.Pending }, undefined);
 		this._onDidChange.fire(defaultChatResponseModelChangeReason);

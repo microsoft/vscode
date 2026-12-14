@@ -14371,7 +14371,7 @@ suite('AgentHostChatContribution', () => {
 			const languageModels = new Map<string, ILanguageModelChatMetadata>([
 				['agent-host-copilot:opus-4.7', upcastPartial<ILanguageModelChatMetadata>({ name: 'Opus 4.7', pricing: '15x' })],
 			]);
-			const { sessionHandler, agentHostService, chatAgentService, instantiationService } = createContribution(disposables, { languageModels });
+			const { sessionHandler, agentHostService, chatAgentService, chatService, instantiationService } = createContribution(disposables, { languageModels });
 			const timings: { invocationKind: string; hasResponseText: boolean; outcome: string }[] = [];
 			instantiationService.get(ILogService).info = message => {
 				if (message?.startsWith('[AgentHostFirstResponse] ')) {
@@ -14389,6 +14389,12 @@ suite('AgentHostChatContribution', () => {
 			});
 			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/retry-turn' });
 			const { turnPromise, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			const start = Date.parse((agentHostService.turnActions[0].action as ITurnStartedAction).startedAt);
+			const response = upcastPartial<IChatResponseModel>({});
+			const lastRequest = upcastPartial<IChatRequestModel>({ id: turnId, response });
+			chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+				sessionResource, lastRequest, getRequests: () => [lastRequest], onDidChangePendingRequests: Event.None, getPendingRequests: () => [],
+			}));
 			fire({
 				type: ActionType.ChatResponsePart,
 				turnId,
@@ -14419,6 +14425,7 @@ suite('AgentHostChatContribution', () => {
 				part: { kind: ResponsePartKind.Error, error: { errorType: 'requestFailed', message: 'failed' }, resumable: true },
 			});
 			const failedResult = await turnPromise;
+			const failedEvent = response.completionEventId;
 			const retryButton = failedResult.errorDetails?.confirmationButtons?.at(-1);
 			assert.deepStrictEqual(retryButton, {
 				data: { agentHostResumeTurn: true },
@@ -14489,6 +14496,7 @@ suite('AgentHostChatContribution', () => {
 			});
 
 			const retryResult = await retryPromise;
+			assert.deepStrictEqual([failedEvent, response.completionEventId], [`revision:${start + 100}`, `revision:${start + 200}`]);
 			assert.deepStrictEqual(timings.map(timing => ({
 				kind: timing.invocationKind, text: timing.hasResponseText, outcome: timing.outcome,
 			})), [

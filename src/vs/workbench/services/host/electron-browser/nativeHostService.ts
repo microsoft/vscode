@@ -202,8 +202,8 @@ class WorkbenchHostService extends Disposable implements IHostService {
 		});
 	}
 
-	clearWindowAttention(keys: readonly string[], through = Date.now()): Promise<void> {
-		return this.nativeHostService.clearWindowAttention(keys, through);
+	clearWindowAttention(keys: readonly string[], through = Date.now(), eventId?: string): Promise<void> {
+		return this.nativeHostService.clearWindowAttention(keys, through, eventId);
 	}
 
 	restart(): Promise<void> {
@@ -268,7 +268,7 @@ class WorkbenchHostService extends Disposable implements IHostService {
 
 			// A toast action can handle the notification without focusing a window.
 			if (options.dedupeKey && (result.clicked || typeof result.actionIndex === 'number')) {
-				await this.clearWindowAttention([options.dedupeKey], options.notifyTimestamp);
+				await this.clearWindowAttention([options.dedupeKey], options.notifyTimestamp, options.notifyEventId);
 			}
 			return result;
 		} finally {

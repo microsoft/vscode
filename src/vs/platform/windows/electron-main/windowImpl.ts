@@ -9,6 +9,7 @@ import { CancellationToken } from '../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { LRUCache } from '../../../base/common/map.js';
 import { FileAccess, Schemas } from '../../../base/common/network.js';
 import { join } from '../../../base/common/path.js';
 import { getMarks, mark } from '../../../base/common/performance.js';
@@ -462,7 +463,14 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 
 			case FocusMode.Notify: {
 				const key = options?.notifyKey;
-				this.notifyFocusKeys.set(key, Math.max(this.notifyFocusKeys.get(key) ?? 0, options?.notifyTimestamp ?? 0));
+				let events = this.notifyFocusKeys.get(key);
+				if (!events) {
+					// An unfocused window can receive many successive completions for the same chat.
+					events = new LRUCache(100);
+					this.notifyFocusKeys.set(key, events);
+				}
+				const eventId = options?.notifyEventId;
+				events.set(eventId, Math.max(events.get(eventId) ?? 0, options?.notifyTimestamp ?? 0));
 				const disposables = this.notifyFocusDisposable.value = new DisposableStore();
 				this.showNotifyFocus(disposables);
 				break;
@@ -482,7 +490,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 	}
 
 	private readonly notifyFocusDisposable = this._register(new MutableDisposable<DisposableStore>());
-	private readonly notifyFocusKeys = new Map<string | undefined, number>();
+	private readonly notifyFocusKeys = new Map<string | undefined, LRUCache<string | undefined, number>>();
 
 	protected showNotifyFocus(disposables: DisposableStore): void {
 		// Badge
@@ -502,10 +510,22 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 		}
 	}
 
-	clearWindowAttention(keys: readonly string[], through: number): void {
+	clearWindowAttention(keys: readonly string[], through: number, eventId?: string): void {
 		for (const key of keys) {
-			const timestamp = this.notifyFocusKeys.get(key);
-			if (timestamp !== undefined && timestamp <= through) {
+			const events = this.notifyFocusKeys.get(key);
+			if (!events) {
+				continue;
+			}
+			if (eventId !== undefined) {
+				events.delete(eventId);
+			} else {
+				for (const [id, timestamp] of [...events]) {
+					if (timestamp <= through) {
+						events.delete(id);
+					}
+				}
+			}
+			if (!events.size) {
 				this.notifyFocusKeys.delete(key);
 			}
 		}

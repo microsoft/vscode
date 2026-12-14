@@ -29,7 +29,7 @@ export interface IBaseWindow extends IDisposable {
 
 	readonly lastFocusTime: number;
 	focus(options?: IWindowFocusOptions): void;
-	clearWindowAttention(keys: readonly string[], through: number): void;
+	clearWindowAttention(keys: readonly string[], through: number, eventId?: string): void;
 
 	setRepresentedFilename(name: string): void;
 	getRepresentedFilename(): string | undefined;

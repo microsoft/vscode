@@ -3,11 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { addDisposableListener, EventType, getActiveWindow } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { isCancellationError, onUnexpectedError } from '../../../../base/common/errors.js';
-import { Emitter } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { autorun, constObservable, derived, IObservable, IReader, observableFromEvent, observableSignalFromEvent, observableValue, runOnChange, waitForState } from '../../../../base/common/observable.js';
@@ -31,9 +32,11 @@ import { ISessionsService } from '../../../../workbench/contrib/sessions/browser
 import { ShownChatReadMarker } from '../../../../workbench/contrib/sessions/browser/shownChatReadMarker.js';
 import { isSideChat, ISideChatPlacementService } from '../../../../workbench/contrib/sessions/browser/sideChatPlacement.js';
 import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
+import { getChatNotificationKeys } from '../../../../workbench/contrib/chat/common/chatNotification.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../workbench/services/editor/common/editorService.js';
+import { IHostService } from '../../../../workbench/services/host/browser/host.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { IChatHostOpener, IChatHostOpenerService } from '../../../../workbench/services/sessions/browser/chatHostOpener.js';
 import { SessionGridPaneKind } from '../../../../workbench/services/sessions/browser/sessionGridPane.js';
@@ -102,6 +105,7 @@ export class SideChatTab extends Disposable implements ISessionChatViewHost {
 		@ISessionsListModelService sessionsListModelService: ISessionsListModelService,
 		@ISessionAgentMergeService sessionAgentMergeService: ISessionAgentMergeService,
 		@IWorkbenchLayoutService layoutService: IWorkbenchLayoutService,
+		@IHostService hostService: IHostService,
 	) {
 		super();
 		this.input = this._register(new ChatEditorInput(chatResource));
@@ -144,6 +148,10 @@ export class SideChatTab extends Disposable implements ISessionChatViewHost {
 
 		// It is read once its tab shows while the side pane shows its editors, not while it is hidden or shows only Details.
 		const editorPartVisible = observableFromEvent(this, layoutService.onDidChangePartVisibility, () => layoutService.isVisible(Parts.EDITOR_PART, mainWindow));
+		const visibleView = derived(this, reader => {
+			const view = this._view.read(reader);
+			return editorPartVisible.read(reader) && view?.visible.read(reader) ? view : undefined;
+		});
 		const readMarker = new ShownChatReadMarker(_sessionsManagementService, extUri);
 		this._register(autorun(reader => {
 			const shown = this._shown.read(reader);
@@ -151,8 +159,24 @@ export class SideChatTab extends Disposable implements ISessionChatViewHost {
 				readMarker.reset();
 				return;
 			}
-			const visible = editorPartVisible.read(reader) && !!this._view.read(reader)?.visible.read(reader);
-			readMarker.update(shown.session, visible ? shown.chat : undefined, reader);
+			readMarker.update(shown.session, visibleView.read(reader) ? shown.chat : undefined, reader);
+		}));
+
+		// A side-pane tab is not the window host's selected grid chat.
+		this._register(autorun(reader => {
+			const view = visibleView.read(reader);
+			const shown = this._shown.read(reader);
+			if (!view || !shown) {
+				return;
+			}
+			const acknowledge = () => {
+				if (hostService.hasFocus && getActiveWindow() === mainWindow) {
+					void hostService.clearWindowAttention(getChatNotificationKeys(shown.chat.resource));
+				}
+			};
+			reader.store.add(addDisposableListener(view.element, EventType.FOCUS_IN, acknowledge));
+			reader.store.add(Event.any(hostService.onDidChangeFocus, hostService.onDidChangeActiveWindow)(acknowledge));
+			acknowledge();
 		}));
 
 		const sessionsChanged = observableSignalFromEvent(this, _sessionsManagementService.onDidChangeSessions);

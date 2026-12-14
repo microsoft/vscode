@@ -15,6 +15,7 @@ import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { detectImageMimeType } from '../../../../../../base/common/image.js';
 import { getChatErrorDetailsFromMeta, getCopilotPlanFromEntitlement, IChatErrorContext } from '../../../common/chatErrorMessages.js';
+import { getChatCompletionEventId } from '../../../common/chatNotification.js';
 import { Disposable, DisposableMap, DisposableResourceMap, DisposableSet, DisposableStore, IReference, MutableDisposable, toDisposable, type IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { LRUCache, ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -4855,6 +4856,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// its absence as a terminal transition.
 		let terminated = false;
 		let seenActive = false;
+		let activeRevision: string | undefined;
 		const finish = (lastTurn: Turn | undefined) => {
 			if (terminated) {
 				return;
@@ -4886,6 +4888,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 			if (state.activeTurn?.id === opts.turnId) {
 				seenActive = true;
+				activeRevision = chatState$.read(reader)?.modifiedAt;
 				return;
 			}
 			// Also treat a completed turn we discover in `turns` as
@@ -4897,6 +4900,15 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 			if (!seenActive) {
 				return;
+			}
+			// A resumed turn keeps its ID. Use the same revision as the catalog, including for clients that joined mid-retry.
+			const chat = chatState$.read(reader);
+			if (opts.subAgentInvocationId === undefined && lastTurn && chat && !chat.activeTurn && chat.turns.at(-1) === lastTurn && chat.modifiedAt !== activeRevision) {
+				const request = this._chatService.getSession(opts.sessionResource)?.lastRequest;
+				const revision = Date.parse(chat.modifiedAt);
+				if (request?.id === opts.turnId && request.response && Number.isFinite(revision)) {
+					request.response.completionEventId = getChatCompletionEventId(revision);
+				}
 			}
 			finish(lastTurn);
 		}));

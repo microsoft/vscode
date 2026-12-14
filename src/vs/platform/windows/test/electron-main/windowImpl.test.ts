@@ -391,6 +391,28 @@ suite('BaseWindow - window visibility and focus', () => {
 		});
 	});
 
+	test('resolving an input matches its identity in either arrival order, not a renderer cutoff', () => {
+		const attention = new WindowAttention();
+		const editor = createWindow(false).window;
+		const agents = createWindow(false).window;
+		const notify = (window: TestWindow, notifyEventId: string, notifyTimestamp: number) =>
+			attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'input', notifyEventId, notifyTimestamp });
+		notify(editor, 'A', 90);
+		notify(agents, 'B', 100);
+		notify(agents, 'A', 110);
+		attention.clear([editor, agents], ['input'], 110, 'A');
+		const resolved = [editor.notifying, agents.notifying];
+		notify(editor, 'A', 120);
+		attention.clear([editor, agents], ['input'], 80, 'B');
+		const earlier = [editor.notifying, agents.notifying];
+		attention.clear([editor, agents], ['input'], 130, 'C');
+		notify(editor, 'C', 140);
+		notify(agents, 'D', 125);
+		assert.deepStrictEqual({ resolved, earlier, late: [editor.notifying, agents.notifying] }, {
+			resolved: [false, true], earlier: [false, false], late: [false, true],
+		});
+	});
+
 	test('an unkeyed attention request survives a chat acknowledgment', () => {
 		const { window } = createWindow(false);
 		window.focus({ mode: FocusMode.Notify });

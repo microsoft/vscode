@@ -21,7 +21,7 @@ import { IChatModel, IChatRequestNeedsInputInfo } from '../common/model/chatMode
 import { observeChatModelIsIdle } from '../common/model/chatModelIdle.js';
 import { IChatQuestionCarousel, IChatService, IChatToolInvocation, ToolConfirmKind } from '../common/chatService/chatService.js';
 import { migrateLegacyTerminalToolSpecificData } from '../common/chat.js';
-import { ChatNotificationKind, getChatNotificationDedupeKey, getChatNotificationKeys, getChatNotificationResource } from '../common/chatNotification.js';
+import { ChatNotificationKind, getChatNotificationDedupeKey, getChatNotificationKeys, getChatNotificationResource, getToolInputEventId } from '../common/chatNotification.js';
 import { ChatConfiguration, ChatNotificationMode } from '../common/constants.js';
 import { IChatWidget, IChatWidgetService } from './chat.js';
 
@@ -40,8 +40,9 @@ function getCompletionSince(model: IChatModel, watchingSince: number): number | 
 }
 
 interface IPendingInputAttention {
-	key: string;
+	readonly keys: Set<string>;
 	readonly timestamp: number;
+	readonly eventId: string | undefined;
 }
 
 /**
@@ -60,6 +61,7 @@ export async function showChatSessionToast(hostService: IHostService, targetWind
 		actions: [toast.action],
 		dedupeKey: toast.dedupeKey,
 		notifyTimestamp,
+		notifyEventId: toast.eventId,
 	}, token);
 	if (result.clicked || typeof result.actionIndex === 'number') {
 		await hostService.focus(targetWindow, { mode: FocusMode.Force });
@@ -173,16 +175,20 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 
 			// Only notify on transition from false -> true
 			if (!previousNeedsInput && currentNeedsInput && newValue) {
+				const response = model.lastRequest?.response;
+				const tool = response?.pendingToolInvocations.get()[0];
+				const prompt = response?.response.value.find(part => part === tool || ((part.kind === 'questionCarousel' || part.kind === 'planReview') && !part.isUsed));
 				input = {
-					key: getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput),
-					timestamp: model.lastRequest?.response?.isPendingConfirmation.get()?.startedWaitingAt ?? Date.now(),
+					keys: new Set([getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput)]),
+					timestamp: response?.isPendingConfirmation.get()?.startedWaitingAt ?? Date.now(),
+					eventId: prompt?.kind === 'questionCarousel' || prompt?.kind === 'planReview' ? prompt.resolveId : tool && getToolInputEventId(tool.toolCallId, tool.state.get().type),
 				};
 				void this._notifyIfNeeded(model, newValue, input);
 			} else if (previousNeedsInput && !currentNeedsInput && input) {
 				// Clear any active notification for this session when input is no longer needed
 				this._clearNotification(model.sessionResource);
-				const currentKey = getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput);
-				void this._hostService.clearWindowAttention(input.key === currentKey ? [input.key] : [input.key, currentKey], input.timestamp);
+				input.keys.add(getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput));
+				void this._hostService.clearWindowAttention([...input.keys], input.timestamp, input.eventId);
 				input = undefined;
 			}
 		}));
@@ -221,14 +227,13 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				return;
 			}
 
-			input.key = getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput);
+			const dedupeKey = getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput);
+			input.keys.add(dedupeKey);
 			const response = model.lastRequest?.response;
 			const question = response?.response.value.find((part): part is IChatQuestionCarousel => part.kind === 'questionCarousel' && !part.isUsed);
 			if (!isFocused) {
-				const tool = response?.pendingToolInvocations.get()[0];
 				await this._hostService.focus(targetWindow, {
-					mode: FocusMode.Notify, notifyKey: input.key, notifyTimestamp: input.timestamp,
-					notifyEventId: question?.resolveId ?? (tool ? `${tool.toolCallId}:${tool.state.get().type}` : undefined),
+					mode: FocusMode.Notify, notifyKey: dedupeKey, notifyTimestamp: input.timestamp, notifyEventId: input.eventId,
 				});
 				if (cts.token.isCancellationRequested) {
 					return;
@@ -245,8 +250,9 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				title: sanitizeOSToastText(notificationTitle),
 				body: this._getNotificationBody(sessionResource, info, isQuestionCarousel),
 				actions: [actionLabel],
-				dedupeKey: input.key,
+				dedupeKey,
 				notifyTimestamp: input.timestamp,
+				notifyEventId: input.eventId,
 			}, cts.token);
 
 			if (cts.token.isCancellationRequested) {
@@ -297,7 +303,7 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				action: localize('openChatAction', "Open Session"),
 				dedupeKey: getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.Idle),
 				timestamp: idleSince,
-				eventId: model.lastRequest?.id,
+				eventId: model.lastRequest?.response?.completionEventId ?? model.lastRequest?.id,
 			}, async () => {
 				const openedWidget = await this._chatWidgetService.openSession(getChatNotificationResource(model));
 				openedWidget?.focusInput();

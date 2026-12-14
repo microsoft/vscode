@@ -77,7 +77,8 @@ import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, t
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ResolveSessionConfigResult, type SessionConfigPropertySchema, type SessionConfigSchema, type SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, type ProtectedResourceMetadata, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, SearchLifecycleStatus, SearchResultKind, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { SessionOriginKind, type SessionOrigin } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
+import { ToolCallStatus } from '../../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
+import { SessionInputRequestKind, SessionOriginKind, type SessionOrigin } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, isChatAction, isSessionAction, NotificationType, type SessionSummaryChanges } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { AHP_SESSION_NOT_FOUND, AhpErrorCodes, ClientProtocolError, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
@@ -101,7 +102,8 @@ import { AgentHostCanvas } from '../../../../canvases/common/agentHostCanvas.js'
 import { openCanvasWithExtensionConsent } from '../../../../canvases/common/agentHostCanvasConsent.js';
 import type { ICanvasOpenOptions } from '../../../../../common/canvasReference.js';
 import { ChatMode } from '../../../../chat/common/chatModes.js';
-import { IChatSendRequestOptions, IChatService, type IChatModelReference } from '../../../../chat/common/chatService/chatService.js';
+import { getToolInputEventId } from '../../../../chat/common/chatNotification.js';
+import { IChatSendRequestOptions, IChatService, IChatToolInvocation, type IChatModelReference } from '../../../../chat/common/chatService/chatService.js';
 import type { IChatResponseModel } from '../../../../chat/common/model/chatModel.js';
 import { IChatSessionsService } from '../../../../chat/common/chatSessionsService.js';
 import { assertAutomationSessionTemplate, IAutomationSessionTemplate } from '../../../../chat/common/automations/automation.js';
@@ -2579,6 +2581,28 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			return this._defaultChatBackendUri.get();
 		}
 		return chatResource.fragment ? this._additionalChats.get(chatResource.fragment)?.backendUri : undefined;
+	}
+
+	async resolvePendingInputId(chat: URI, token: CancellationToken): Promise<string | undefined> {
+		// Only the session's input queue is needed, never the chat transcript. Release the subscription after the snapshot.
+		const subscription = createActiveSessionSubscriptionObs<SessionState>(this._options, constObservable(true), StateComponents.Session, constObservable(this.backendUri));
+		const state = await waitForState(derived(reader => subscription.read(reader).read(reader)), value => value !== undefined, undefined, token);
+		if (state instanceof Error) {
+			throw state;
+		}
+		const resource = isEqual(chat, this.resource) ? state?.defaultChat : this.getBackendChatResource(chat)?.toString();
+		const input = state?.inputNeeded?.find(entry => entry.chat === resource && entry.kind !== SessionInputRequestKind.ToolClientExecution);
+		switch (input?.kind) {
+			case SessionInputRequestKind.ChatInput:
+				return input.request.id;
+			case SessionInputRequestKind.ToolConfirmation:
+				return getToolInputEventId(input.toolCall.toolCallId, input.toolCall.status === ToolCallStatus.PendingResultConfirmation
+					? IChatToolInvocation.StateKind.WaitingForPostApproval : IChatToolInvocation.StateKind.WaitingForConfirmation);
+			case SessionInputRequestKind.ToolAuthentication:
+				return getToolInputEventId(input.toolCall.toolCallId, IChatToolInvocation.StateKind.WaitingForAuthentication);
+			default:
+				return undefined;
+		}
 	}
 
 	/** Whether the host advertises the chat as a move source; a session's default chat never is. */

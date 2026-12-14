@@ -5,8 +5,9 @@
 
 import assert from 'assert';
 import { pixelSpinnerIcon } from '../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { timeout } from '../../../../../base/common/async.js';
-import { Emitter } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
@@ -32,6 +33,7 @@ import { ISideChatPlacementService } from '../../../../../workbench/contrib/sess
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
+import { IHostService } from '../../../../../workbench/services/host/browser/host.js';
 import { ChatHostOpenerService, IChatHostOpenerService } from '../../../../../workbench/services/sessions/browser/chatHostOpener.js';
 import { ISessionsHostLayoutService } from '../../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { ChatInteractivity, ChatOriginKind, IChat, ISession, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
@@ -190,6 +192,7 @@ suite('SideChatPaneContribution', () => {
 			}
 		};
 		instantiationService.stub(IWorkbenchLayoutService, upcastPartial<IWorkbenchLayoutService>({ isVisible: () => editorVisible, onDidChangePartVisibility: onDidChangePartVisibility.event }));
+		instantiationService.stub(IHostService, upcastPartial<IHostService>({ hasFocus: false, onDidChangeFocus: Event.None, onDidChangeActiveWindow: Event.None }));
 		instantiationService.stub(IEditorService, upcastPartial<IEditorService>(editors as unknown as Partial<IEditorService>));
 		const group = upcastPartial<IEditorGroupsService['mainPart']['activeGroup']>({
 			id: 1,
@@ -480,7 +483,7 @@ suite('SideChatPaneContribution', () => {
 	test('a side chat is read once its tab shows while the editor area does', () => {
 		const { store, instantiationService, side, sideRead, setEditorVisible, reads } = setup();
 		const tab = store.add(instantiationService.createInstance(SideChatTab, side.resource, () => { }));
-		store.add(tab.attach(upcastPartial<ChatEditorContent>({ visible: constObservable(true) })));
+		store.add(tab.attach(upcastPartial<ChatEditorContent>({ visible: constObservable(true), element: document.createElement('div') })));
 
 		setEditorVisible(false);
 		sideRead.set(false, undefined);
@@ -488,6 +491,38 @@ suite('SideChatPaneContribution', () => {
 		setEditorVisible(true);
 
 		assert.deepStrictEqual({ whileHidden, shown: reads }, { whileHidden: [], shown: ['side'] });
+	});
+
+	test('only a visible side chat acknowledges attention on reveal, window focus and focus within the tab', () => {
+		const { store, instantiationService, side, setEditorVisible } = setup();
+		const focus = store.add(new Emitter<boolean>());
+		const activeWindow = store.add(new Emitter<number>());
+		const cleared: string[][] = [];
+		let focused = false;
+		instantiationService.stub(IHostService, upcastPartial<IHostService>({
+			get hasFocus() { return focused; },
+			onDidChangeFocus: focus.event,
+			onDidChangeActiveWindow: activeWindow.event,
+			clearWindowAttention: async keys => { cleared.push([...keys]); },
+		}));
+		const tab = store.add(instantiationService.createInstance(SideChatTab, side.resource, () => { }));
+		const element = document.createElement('div');
+		const visible = observableValue('visible', true);
+		store.add(tab.attach(upcastPartial<ChatEditorContent>({ visible, element })));
+		const background = cleared.splice(0);
+		focused = true;
+		focus.fire(true);
+		activeWindow.fire(mainWindow.vscodeWindowId);
+		element.dispatchEvent(new FocusEvent('focusin'));
+		visible.set(false, undefined);
+		activeWindow.fire(mainWindow.vscodeWindowId);
+		element.dispatchEvent(new FocusEvent('focusin'));
+		setEditorVisible(false);
+		visible.set(true, undefined);
+		const beforeReveal = cleared.splice(0);
+		setEditorVisible(true);
+		const keys = ['needsInput', 'idle', 'attention'].map(kind => `chat-session:${side.resource}:${kind}`);
+		assert.deepStrictEqual({ background, beforeReveal, revealed: cleared }, { background: [], beforeReveal: [keys, keys, keys], revealed: [keys] });
 	});
 
 	test('a side chat tab shows the side chat icon, and its status while it works, waits, failed, or is unread', async () => {

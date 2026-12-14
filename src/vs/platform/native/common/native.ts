@@ -424,7 +424,7 @@ export interface ICommonNativeHostService {
 	 * Defaults to {@link FocusMode.Transfer}.
 	 */
 	focusWindow(options?: INativeHostOptions & IWindowFocusOptions): Promise<void>;
-	clearWindowAttention(keys: readonly string[], through: number): Promise<void>;
+	clearWindowAttention(keys: readonly string[], through: number, eventId?: string): Promise<void>;
 
 	// Dialogs
 	showMessageBox(options: MessageBoxOptions & INativeHostOptions): Promise<MessageBoxReturnValue>;

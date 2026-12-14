@@ -19,6 +19,7 @@ export interface IToastOptions {
 	readonly dedupeKey?: string;
 	/** The event whose window attention this toast acknowledges when activated. */
 	readonly notifyTimestamp?: number;
+	readonly notifyEventId?: string;
 
 	readonly title: string;
 	readonly body?: string;
@@ -80,8 +81,8 @@ export interface IHostService {
 	 */
 	focus(targetWindow: Window, options?: IWindowFocusOptions): Promise<void>;
 
-	/** Acknowledge matching attention up to the given event time (default: now) without transferring focus. */
-	clearWindowAttention(keys: readonly string[], through?: number): Promise<void>;
+	/** Acknowledge an exact event, or all attention through the given time (default: now) when viewing a chat. */
+	clearWindowAttention(keys: readonly string[], through?: number, eventId?: string): Promise<void>;
 
 	//#endregion
 

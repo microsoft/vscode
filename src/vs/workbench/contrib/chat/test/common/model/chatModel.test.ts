@@ -3085,6 +3085,7 @@ suite('ChatResponseModel', () => {
 		model.setResponse(request, { errorDetails: { message: 'failed' } });
 		response.complete();
 		const firstElapsedMs = response.elapsedMs;
+		const firstCompletion = response.completionEventId ?? request.id;
 
 		clock.tick(5000);
 		response.reopen();
@@ -3094,9 +3095,11 @@ suite('ChatResponseModel', () => {
 		assert.deepStrictEqual({
 			firstElapsedMs,
 			finalElapsedMs: response.elapsedMs,
+			newCompletion: (response.completionEventId ?? request.id) !== firstCompletion,
 		}, {
 			firstElapsedMs: 1000,
 			finalElapsedMs: 3000,
+			newCompletion: true,
 		});
 	});
 

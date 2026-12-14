@@ -37,10 +37,12 @@ class TestHostService extends mock<IHostService>() {
 	readonly attention: IWindowFocusOptions[] = [];
 	readonly acknowledged: string[] = [];
 	acknowledgedThrough: number | undefined;
+	acknowledgedEvent: string | undefined;
 
-	override async clearWindowAttention(keys: readonly string[], through?: number): Promise<void> {
+	override async clearWindowAttention(keys: readonly string[], through?: number, eventId?: string): Promise<void> {
 		this.acknowledged.push(...keys);
 		this.acknowledgedThrough = through;
+		this.acknowledgedEvent = eventId;
 	}
 
 	override async hadLastFocus(): Promise<boolean> {
@@ -87,7 +89,7 @@ class TestChatWidgetService extends mock<IChatWidgetService>() {
 	}
 }
 
-function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: { requestInProgress?: boolean; hasRequest?: boolean; questionId?: string } = {}): {
+function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: { requestInProgress?: boolean; hasRequest?: boolean; questionId?: string; planId?: string } = {}): {
 	model: IChatModel;
 	requestInProgress: ReturnType<typeof observableValue<boolean>>;
 	requestNeedsInput: ReturnType<typeof observableValue<IChatRequestNeedsInputInfo | undefined>>;
@@ -105,7 +107,9 @@ function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: {
 		override readonly isPendingConfirmation = constObservable(undefined);
 		override readonly pendingToolInvocations = constObservable([]);
 		override readonly response = new class extends mock<IResponse>() {
-			override readonly value = options.questionId ? [{ kind: 'questionCarousel' as const, resolveId: options.questionId, questions: [], allowSkip: true }] : [];
+			override readonly value = options.planId
+				? [{ kind: 'planReview' as const, resolveId: options.planId, title: 'Plan', content: '', actions: [], canProvideFeedback: false }]
+				: options.questionId ? [{ kind: 'questionCarousel' as const, resolveId: options.questionId, questions: [], allowSkip: true }] : [];
 		};
 	};
 	const lastRequest = options.hasRequest === false ? undefined : new class extends mock<IChatRequestModel>() {
@@ -261,16 +265,19 @@ suite('ChatWindowNotifier', () => {
 		assert.deepStrictEqual({ revealed, activated, ambiguous: host.acknowledged }, { revealed: keys, activated: keys, ambiguous: [] });
 	});
 
-	test('requests keyed attention for input and completion in a background window', async () => {
-		const { model, requestNeedsInput, endLastResponse } = createModel(store, 'background', { questionId: 'question-1' });
+	function backgroundWidgets(): TestChatWidgetService {
 		const targetWindow = upcastPartial<Window & typeof globalThis>({ document: upcastPartial<Document>({ hasFocus: () => false }) });
-		const widgets = new class extends TestChatWidgetService {
+		return new class extends TestChatWidgetService {
 			override getWidgetBySessionResource(): IChatWidget {
 				const defaultView = upcastPartial<Window & typeof globalThis>({ window: targetWindow });
 				return upcastPartial<IChatWidget>({ visible: true, domNode: upcastPartial<HTMLElement>({ ownerDocument: upcastPartial<Document>({ defaultView }) }) });
 			}
 		}();
-		const host = createNotifier(model, widgets);
+	}
+
+	test('requests keyed attention for input and completion in a background window', async () => {
+		const { model, requestNeedsInput, endLastResponse } = createModel(store, 'background', { questionId: 'question-1' });
+		const host = createNotifier(model, backgroundWidgets());
 		requestNeedsInput.set({ title: 'Approval' }, undefined);
 		await flushNotifications();
 		requestNeedsInput.set(undefined, undefined);
@@ -280,6 +287,36 @@ suite('ChatWindowNotifier', () => {
 			['chat-session:test:/background:needsInput', 'number', 'question-1'],
 			['chat-session:test:/background:idle', 'number', 'request-background'],
 		]);
+	});
+
+	test('a delayed copy of a resolved plan review uses the same identity across windows', async () => {
+		const first = createModel(store, 'plan', { planId: 'review' });
+		const second = createModel(store, 'plan', { planId: 'review' });
+		const editor = createNotifier(first.model, backgroundWidgets());
+		const agents = createNotifier(second.model, backgroundWidgets());
+		first.requestNeedsInput.set({ title: 'Plan' }, undefined);
+		await flushNotifications();
+		first.requestNeedsInput.set(undefined, undefined);
+		second.requestNeedsInput.set({ title: 'Plan' }, undefined);
+		await flushNotifications();
+		assert.deepStrictEqual([editor.attention[0].notifyEventId, editor.toasts[0].notifyEventId, editor.acknowledgedEvent, agents.attention[0].notifyEventId],
+			['review', 'review', 'review', 'review']);
+	});
+
+	test('a preserved request can notify again after acknowledgment with a new completion revision', async () => {
+		const { model, requestInProgress, endLastResponse } = createModel(store, 'retry');
+		const host = createNotifier(model, backgroundWidgets());
+		const response = model.lastRequest!.response!;
+		response.completionEventId = 'first';
+		endLastResponse({ errorDetails: { message: 'failed' } });
+		await flushNotifications();
+		const first = host.toasts[0];
+		await host.clearWindowAttention([first.dedupeKey!], first.notifyTimestamp, first.notifyEventId);
+		requestInProgress.set(true, undefined);
+		response.completionEventId = 'retry';
+		endLastResponse();
+		await flushNotifications();
+		assert.deepStrictEqual([host.acknowledgedEvent, ...host.attention.map(item => item.notifyEventId)], ['first', 'first', 'retry']);
 	});
 
 	test('attention toasts without a provider timestamp capture one before requesting focus', async () => {
@@ -301,6 +338,21 @@ suite('ChatWindowNotifier', () => {
 		assert.deepStrictEqual({ keys: host.acknowledged, through: host.acknowledgedThrough }, {
 			keys: ['chat-session:test:/approval:needsInput', 'chat-session:test:/parent#moved:needsInput'],
 			through: host.toasts[0].notifyTimestamp,
+		});
+	});
+
+	test('a move during the delay retains the original, dispatched and final approval keys', async () => {
+		const { model, requestNeedsInput } = createModel(store, 'original', { questionId: 'question' });
+		const host = createNotifier(model, backgroundWidgets());
+		requestNeedsInput.set({ title: 'Question' }, undefined);
+		setChatNotificationResource(model, URI.parse('test:/dispatched'));
+		await flushNotifications();
+		setChatNotificationResource(model, URI.parse('test:/final'));
+		requestNeedsInput.set(undefined, undefined);
+		assert.deepStrictEqual({ dispatched: host.toasts[0].dedupeKey, keys: host.acknowledged, event: host.acknowledgedEvent }, {
+			dispatched: 'chat-session:test:/dispatched:needsInput',
+			keys: ['chat-session:test:/original:needsInput', 'chat-session:test:/dispatched:needsInput', 'chat-session:test:/final:needsInput'],
+			event: 'question',
 		});
 	});
 
@@ -368,6 +420,7 @@ suite('ChatWindowNotifier', () => {
 			actions: ['Open Session'],
 			dedupeKey: 'chat-session:test:/idle:idle',
 			notifyTimestamp: model.lastRequest?.response?.completionTimestamp,
+			notifyEventId: 'request-idle',
 		}]);
 	});
 

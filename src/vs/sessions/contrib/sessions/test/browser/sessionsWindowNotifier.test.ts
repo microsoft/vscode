@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { constObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
@@ -79,6 +79,8 @@ class TestHostService extends mock<IHostService>() {
 	readonly toasts: IToastOptions[] = [];
 	readonly focusModes: (FocusMode | undefined)[] = [];
 	readonly attention = new Set<string>();
+	attentionEvent: string | undefined;
+	acknowledgedEvent: string | undefined;
 	override hasFocus = false;
 	toastResult: IToastResult = { supported: true, clicked: false };
 
@@ -86,10 +88,12 @@ class TestHostService extends mock<IHostService>() {
 		this.focusModes.push(options?.mode);
 		if (options?.notifyKey) {
 			this.attention.add(options.notifyKey);
+			this.attentionEvent = options.notifyEventId;
 		}
 	}
 
-	override async clearWindowAttention(keys: readonly string[]): Promise<void> {
+	override async clearWindowAttention(keys: readonly string[], _through?: number, eventId?: string): Promise<void> {
+		this.acknowledgedEvent = eventId;
 		for (const key of keys) {
 			this.attention.delete(key);
 		}
@@ -285,7 +289,36 @@ suite('SessionsWindowNotifier', () => {
 		assert.deepStrictEqual(host.toasts.map(toast => toast.dedupeKey), ['chat-session:test:/parent#peer:idle']);
 	});
 
-	test('keeps the provider completion time and pending notification when a peer is added', async () => {
+	test('a newly hydrated peer inherits a simultaneous input transition but not restored history', async () => {
+		const setup = (initial: SessionStatus, peerFirst: boolean) => {
+			const { session, status } = createSession('parent', initial);
+			const main = upcastPartial<IChat>({ ...chatDefaults(), resource: session.resource, status: constObservable(SessionStatus.InProgress) });
+			const peer = upcastPartial<IChat>({ ...chatDefaults(), resource: session.resource.with({ fragment: 'peer' }), status: constObservable(SessionStatus.NeedsInput), title: session.title, workspace: session.workspace });
+			const chats = observableValue<readonly IChat[]>('chats', [main]);
+			const { host } = createNotifier(upcastPartial<ISession>({ ...session, chats, resolvePendingInputId: async resource => resource.fragment === 'peer' ? 'approval' : undefined }), {
+				[ChatConfiguration.NotifyWindowOnConfirmation]: ChatNotificationMode.WindowNotFocused,
+			});
+			transaction(tx => {
+				if (peerFirst) {
+					chats.set([main, peer], tx);
+				}
+				status.set(SessionStatus.NeedsInput, tx);
+				if (!peerFirst) {
+					chats.set([main, peer], tx);
+				}
+			});
+			return host;
+		};
+		const live = setup(SessionStatus.InProgress, false);
+		const peerFirst = setup(SessionStatus.InProgress, true);
+		const restored = setup(SessionStatus.NeedsInput, false);
+		await flushNotifications();
+		const events = (host: TestHostService) => host.toasts.map(toast => [toast.dedupeKey, toast.notifyEventId]);
+		const expected = [['chat-session:test:/parent#peer:needsInput', 'approval']];
+		assert.deepStrictEqual([events(live), events(peerFirst), events(restored)], [expected, expected, []]);
+	});
+
+	test('keeps the completion revision and local transition time when a peer is added', async () => {
 		const { session, status } = createSession('parent', SessionStatus.InProgress);
 		const updatedAt = observableValue('updatedAt', new Date(10));
 		const main = upcastPartial<IChat>({ ...chatDefaults(), resource: session.resource, status, updatedAt, title: session.title, workspace: session.workspace });
@@ -294,13 +327,16 @@ suite('SessionsWindowNotifier', () => {
 		const { host } = createNotifier(upcastPartial<ISession>({ ...session, chats, updatedAt }), {
 			[ChatConfiguration.NotifyWindowOnResponseReceived]: ChatNotificationMode.WindowNotFocused,
 		});
+		const before = Date.now();
 		transaction(tx => {
 			updatedAt.set(new Date(20), tx);
 			status.set(SessionStatus.Completed, tx);
 		});
+		const after = Date.now();
 		chats.set([main, peer], undefined);
 		await flushNotifications();
-		assert.deepStrictEqual(host.toasts.map(toast => [toast.dedupeKey, toast.notifyTimestamp]), [['chat-session:test:/parent:idle', 20]]);
+		assert.deepStrictEqual(host.toasts.map(toast => [toast.dedupeKey, toast.notifyEventId, toast.notifyTimestamp! >= before && toast.notifyTimestamp! <= after]),
+			[['chat-session:test:/parent:idle', 'revision:20', true]]);
 	});
 
 	test('a transport error does not resolve a pending approval', async () => {
@@ -323,17 +359,54 @@ suite('SessionsWindowNotifier', () => {
 		assert.deepStrictEqual({ offline, resolved: [...host.attention] }, { offline: ['chat-session:test:/remote:needsInput'], resolved: [] });
 	});
 
-	test('uses confirmation setting for needs-input transitions', async () => {
+	test('uses the shared input ID even when the provider revision does not change', async () => {
+		const { session, status } = createSession('remote', SessionStatus.InProgress);
+		const { host } = createNotifier(upcastPartial<ISession>({ ...session, resolvePendingInputId: async () => 'question-1' }), {
+			[ChatConfiguration.NotifyWindowOnConfirmation]: ChatNotificationMode.WindowNotFocused,
+		});
+		status.set(SessionStatus.NeedsInput, undefined);
+		await flushNotifications();
+		status.set(SessionStatus.InProgress, undefined);
+		assert.deepStrictEqual([host.attentionEvent, host.toasts[0].notifyEventId, host.acknowledgedEvent], ['question-1', 'question-1', 'question-1']);
+	});
+
+	test('a canceled input lookup neither notifies nor acknowledges input in another window', async () => {
+		const { session, status } = createSession('remote', SessionStatus.InProgress);
+		const pending = new DeferredPromise<string>();
+		const started = new DeferredPromise<CancellationToken>();
+		const { host } = createNotifier(upcastPartial<ISession>({
+			...session,
+			resolvePendingInputId: async (_resource, token) => {
+				await started.complete(token);
+				return pending.p;
+			},
+		}), { [ChatConfiguration.NotifyWindowOnConfirmation]: ChatNotificationMode.WindowNotFocused });
+		status.set(SessionStatus.NeedsInput, undefined);
+		const token = await started.p;
+		host.attention.add('chat-session:test:/remote:needsInput');
+		status.set(SessionStatus.InProgress, undefined);
+		await pending.complete('old');
+		await flushNotifications();
+		assert.deepStrictEqual({ canceled: token.isCancellationRequested, toasts: host.toasts, attention: [...host.attention] }, {
+			canceled: true, toasts: [], attention: ['chat-session:test:/remote:needsInput'],
+		});
+	});
+
+	test('uses confirmation setting and local time for needs-input transitions on a slow host', async () => {
 		const { session, status } = createSession('needs-input', SessionStatus.InProgress);
 		const updatedAt = observableValue('updatedAt', new Date(10));
-		const { host } = createNotifier(upcastPartial<ISession>({ ...session, updatedAt }), {
+		const { host } = createNotifier(upcastPartial<ISession>({ ...session, updatedAt, resolvePendingInputId: async () => undefined }), {
 			[ChatConfiguration.NotifyWindowOnConfirmation]: ChatNotificationMode.WindowNotFocused,
 		});
 
 		updatedAt.set(new Date(20), undefined);
+		const before = Date.now();
 		status.set(SessionStatus.NeedsInput, undefined);
+		const after = Date.now();
 		await flushNotifications();
 
+		const timestamp = host.toasts[0].notifyTimestamp;
+		assert.ok(timestamp !== undefined && timestamp >= before && timestamp <= after);
 		assert.deepStrictEqual({
 			toasts: host.toasts,
 			focusModes: host.focusModes,
@@ -344,7 +417,8 @@ suite('SessionsWindowNotifier', () => {
 				body: 'Needs input in vscode.',
 				actions: ['Open Session'],
 				dedupeKey: 'chat-session:test:/needs-input:needsInput',
-				notifyTimestamp: 20,
+				notifyTimestamp: timestamp,
+				notifyEventId: undefined,
 			}],
 			focusModes: [FocusMode.Notify],
 			attention: ['chat-session:test:/needs-input:needsInput'],
