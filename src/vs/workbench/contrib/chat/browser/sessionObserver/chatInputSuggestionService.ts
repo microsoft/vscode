@@ -79,6 +79,10 @@ function completion(current: string, text: string): string {
 		const typed = norm(current);
 		for (let end = 0; end <= text.length; end++) {
 			if (norm(text.slice(0, end)) === typed) {
+				// Typing that ends in spaces or an indent has typed the suggestion's whole run of them.
+				while (/\s$/.test(typed) && /\s/.test(text[end] ?? '')) {
+					end++;
+				}
 				return current + text.slice(end);
 			}
 		}
