@@ -734,6 +734,12 @@ importers:
         specifier: ^1.1.0
         version: 1.1.0
 
+  extensions/action-platform:
+    devDependencies:
+      '@types/node':
+        specifier: 24.x
+        version: 24.13.2
+
   extensions/configuration-editing:
     dependencies:
       jsonc-parser:
