@@ -625,7 +625,15 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			await this.platform.runCommand({ cwd, argv: ['gh', 'pr', 'ready', String(pullRequest.number)], timeoutMs: 60_000 });
 		}
 
-		const merge = await this.platform.runCommand({ cwd, argv: ['gh', 'pr', 'merge', String(pullRequest.number), '--squash', '--delete-branch'], timeoutMs: 120_000 });
+		let merge = await this.platform.runCommand({ cwd, argv: ['gh', 'pr', 'merge', String(pullRequest.number), '--squash'], timeoutMs: 120_000 });
+
+		if (merge.code !== 0) {
+			const state = await this.platform.runCommand({ cwd, argv: ['gh', 'pr', 'view', String(pullRequest.number), '--json', 'state', '--jq', '.state'], timeoutMs: 30_000 });
+
+			if (state.code === 0 && state.output.trim() === 'MERGED') {
+				merge = { ...merge, code: 0 };
+			}
+		}
 
 		if (merge.code !== 0) {
 			const reason = merge.output.trim().split('\n').slice(-5).join(' ');

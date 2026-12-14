@@ -59,6 +59,7 @@ import {
 	laneError,
 	laneStepState,
 	taskRounds,
+	type ITaskRound,
 	LIVE_FILTERS,
 	LiveFilter,
 	matchesLiveFilter,
@@ -347,6 +348,9 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 	private stageFilter: LaneStage | undefined;
 	private readonly expanded = new Map<string, boolean>();
 	private descriptionExpanded = false;
+	private roundsOpen = false;
+	private readonly openRounds = new Set<number>();
+	private sendingChanges = false;
 	private tab: DetailTab = 'live';
 	private detailKey: string | undefined;
 	private liveFilter: LiveFilter = 'all';
@@ -436,6 +440,8 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 			this.expanded.clear();
 			this.liveClearedAt.clear();
 			this.descriptionExpanded = false;
+			this.roundsOpen = false;
+			this.openRounds.clear();
 			this.following = true;
 			this.liveScrollTop = undefined;
 			this.detailKey = undefined;
@@ -613,11 +619,11 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		if (task.state === TaskState.Draft) {
 			this.renderDraft(this.main, task, store);
 		} else {
+			this.renderReviewQueue(this.main, task, store);
 			this.renderMetrics(this.main, task, store);
 			this.renderPipeline(this.main, task, store);
 			this.renderLanes(this.main, task, store);
 			this.renderInspector(this.main, task, store);
-			this.renderReviewQueue(this.main, task, store);
 		}
 
 		focusByKey(this.main, focusKey);
@@ -777,6 +783,10 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		for (const metric of METRICS) {
 			const value = counters[metric];
 			const active = this.metricFilter === metric;
+			if (!value && !active) {
+				continue;
+			}
+
 			const cell = button(bar, `.ap-td-metric.${metric}${active ? '.active' : ''}${value ? '' : '.zero'}`, '', store, () => {
 				this.metricFilter = active ? undefined : metric;
 				this.render();
@@ -816,23 +826,79 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 	private renderPipeline(container: HTMLElement, task: ITask, store: DisposableStore): void {
 		const rounds = taskRounds(task);
-		const wrapper = append(container, $('.ap-td-rounds'));
+		const current = rounds[rounds.length - 1];
+		const head = append(container, $('.ap-td-pipeline-head'));
 
-		rounds.forEach((round, roundIndex) => {
-			const closed = roundIndex < rounds.length - 1;
+		append(head, $('h2')).textContent = localize('actionPlatform.mc.pipelineTitle', "Pipeline");
 
-			if (rounds.length > 1) {
-				const title = append(wrapper, $(`.ap-td-round-title${closed ? '.closed' : ''}`));
+		if (rounds.length > 1) {
+			append(head, $('span.ap-td-faint')).textContent = localize('actionPlatform.mc.roundOf', "Round {0} of {1}", rounds.length, rounds.length);
+		}
 
-				title.textContent = !round.from || !round.to
-					? localize('actionPlatform.mc.round.first', "Round {0}", roundIndex + 1)
-					: round.from.failed
-						? localize('actionPlatform.mc.round.afterFailure', "Round {0} \u00b7 back to {1} after {2} failed", roundIndex + 1, stageLabel(round.to), stageLabel(round.from.stage))
-						: localize('actionPlatform.mc.round.afterChanges', "Round {0} \u00b7 back to {1} after changes were requested", roundIndex + 1, stageLabel(round.to));
+		this.renderRound(append(container, $('.ap-td-rounds')), current.apps, task.apps.length > 1, rounds.length - 1, false, store);
+
+		if (rounds.length < 2) {
+			return;
+		}
+
+		const previous = rounds.length - 1;
+		const section = append(container, $('.ap-td-history'));
+		const bar = append(section, $('.ap-td-history-bar'));
+		const toggle = button(bar, '.ap-td-link-button.ap-td-history-toggle', '', store, () => {
+			this.roundsOpen = !this.roundsOpen;
+			this.render();
+		});
+
+		toggle.appendChild(renderIcon(this.roundsOpen ? Codicon.chevronDown : Codicon.chevronRight));
+		append(toggle, $('span')).textContent = localize('actionPlatform.mc.previousRounds', "Previous rounds ({0})", previous);
+		toggle.setAttribute('aria-expanded', String(this.roundsOpen));
+		toggle.dataset.focusKey = 'rounds';
+
+		if (!this.roundsOpen) {
+			return;
+		}
+
+		const list = append(section, $('.ap-td-history-list'));
+
+		for (let index = previous - 1; index >= 0; index--) {
+			this.renderHistoryRow(list, rounds[index], index, store);
+		}
+	}
+
+	private renderHistoryRow(list: HTMLElement, round: ITaskRound, index: number, store: DisposableStore): void {
+		const open = this.openRounds.has(index);
+		const row = append(list, $('.ap-td-history-row'));
+		const head = button(row, '.ap-td-history-head', '', store, () => {
+			if (open) {
+				this.openRounds.delete(index);
+			} else {
+				this.openRounds.add(index);
 			}
 
-			this.renderRound(wrapper, round.apps, task.apps.length > 1, roundIndex, closed, store);
+			this.render();
 		});
+		const trigger = !round.from || !round.to
+			? localize('actionPlatform.mc.round.start', "Started")
+			: round.from.failed
+				? localize('actionPlatform.mc.round.triggerFailure', "{0} failed", stageLabel(round.from.stage))
+				: localize('actionPlatform.mc.round.triggerChanges', "Changes requested");
+		const states = LANE_STAGES.map(stage => aggregateStep(round.apps, stage));
+		const failed = states.find(view => view.state === 'failed');
+		const last = [...states].reverse().find(view => view.state === 'done' || view.state === 'failed');
+		const at = states.reduce<number | undefined>((latest, view) => view.at !== undefined && (latest === undefined || view.at > latest) ? view.at : latest, undefined);
+
+		head.setAttribute('aria-expanded', String(open));
+		head.appendChild(renderIcon(open ? Codicon.chevronDown : Codicon.chevronRight));
+		append(head, $('span.ap-td-history-round')).textContent = localize('actionPlatform.mc.round.number', "Round {0}", index + 1);
+		append(head, $('span.ap-td-history-trigger')).textContent = trigger;
+		append(head, $('span.ap-td-history-stage')).textContent = round.to ? stageLabel(round.to) : '';
+		append(head, $(`span.ap-td-history-result.${failed ? 'failed' : 'done'}`)).textContent = failed ? localize('actionPlatform.mc.round.failed', "Failed at {0}", stageLabel(failed.stage)) : last ? localize('actionPlatform.mc.round.passed', "Reached {0}", stageLabel(last.stage)) : '';
+		append(head, $('span.ap-td-faint')).textContent = at !== undefined ? fromNow(at, true, true) : '';
+		head.dataset.focusKey = `round/${index}`;
+
+		if (open) {
+			this.renderRound(append(row, $('.ap-td-history-body')), round.apps, round.apps.length > 1, index, true, store);
+		}
 	}
 
 	private renderRound(container: HTMLElement, apps: readonly ITaskApp[], many: boolean, roundIndex: number, closed: boolean, store: DisposableStore): void {
@@ -1213,10 +1279,11 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 			return;
 		}
 
-		const card = append(container, $('.ap-td-card.ap-mc-review'));
+		const card = append(container, $('.ap-td-card.ap-mc-review.ap-td-action-panel'));
+		const title = append(card, $('.ap-td-action-title'));
 
-		append(card, $('h2')).textContent = localize('actionPlatform.mc.readyForReview', "Ready for review");
-		append(card, $('.ap-t-muted')).textContent = localize('actionPlatform.mc.reviewGate', "The only gate: review the diff, then approve or send changes back.");
+		title.appendChild(renderIcon(Codicon.passFilled));
+		append(title, $('h2')).textContent = localize('actionPlatform.mc.readyForReview', "Ready for review");
 
 		for (const lane of lanes) {
 			const row = append(card, $('.ap-mc-review-row'));
@@ -1225,9 +1292,10 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 			append(row, $('strong')).textContent = lane.appName;
 
 			const facts = [
-				git ? localize('actionPlatform.mc.reviewFiles', "{0} files, {1} commits", git.files.length, git.commits.length) : undefined,
 				lane.pullRequest ? `PR #${lane.pullRequest.number}${lane.pullRequest.draft ? localize('actionPlatform.mc.draftSuffix', " (draft)") : ''}` : undefined,
-				lane.ci ? `CI ${lane.ci.status}` : undefined,
+				this.testsSummary(lane),
+				lane.ci ? `CI #${lane.ci.runNumber} ${lane.ci.status}` : undefined,
+				git ? localize('actionPlatform.mc.reviewFiles', "{0} files, {1} commits", git.files.length, git.commits.length) : undefined,
 			];
 
 			append(row, $('span.ap-t-muted')).textContent = facts.filter(Boolean).join(' \u00b7 ');
@@ -1253,7 +1321,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 			merge.dataset.focusKey = `merge/${lane.appId}`;
 			merge.disabled = !canRunLaneAction(LaneAction.Merge, lane, context);
-			merge.title = this.canWrite ? '' : localize('actionPlatform.mc.needsWrite', "Needs write scope");
+			merge.title = !this.canWrite ? localize('actionPlatform.mc.needsWrite', "Needs write scope") : lane.pullRequest?.draft ? localize('actionPlatform.mc.mergeDraft', "The pull request is a draft. Merge marks it ready first, then merges it.") : '';
 		}
 
 		if (!task.apps.some(lane => canRunLaneAction(LaneAction.RequestChanges, lane, this.laneContext(task, lane)))) {
@@ -1262,21 +1330,48 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 		const area = append(card, $('textarea.ap-mc-composer')) as HTMLTextAreaElement;
 
-		area.placeholder = localize('actionPlatform.mc.requestChangesHint', "Describe the changes. The text is sent to every worktree ready for review.");
+		area.placeholder = localize('actionPlatform.mc.requestChangesHint', "Describe requested changes...");
+		area.rows = 1;
 		area.value = this.drafts.get('review') ?? '';
-		store.add(addDisposableListener(area, EventType.INPUT, () => this.drafts.set('review', area.value)));
-		button(append(card, $('.ap-t-actions.ap-mc-gap')), '.ap-td-btn', localize('actionPlatform.mc.requestChanges', "Request Changes"), store, async () => {
+
+		const fit = () => {
+			area.style.height = 'auto';
+			area.style.height = `${Math.min(area.scrollHeight, 220)}px`;
+		};
+		const send = button(append(card, $('.ap-t-actions.ap-mc-gap')), '.ap-td-btn', this.sendingChanges ? localize('actionPlatform.mc.sending', "Sending...") : localize('actionPlatform.mc.requestChanges', "Request Changes"), store, async () => {
 			const text = area.value.trim();
 
-			if (!text) {
+			if (!text || this.sendingChanges) {
 				return;
 			}
 
+			this.sendingChanges = true;
 			this.drafts.delete('review');
 			area.blur();
 			this.bus.emit({ taskId: task.id, kind: 'input', text, source: 'you' });
-			await this.engine.requestChanges(task.id, text);
+
+			try {
+				await this.engine.requestChanges(task.id, text);
+			} finally {
+				this.sendingChanges = false;
+			}
 		});
+		const sync = () => {
+			send.disabled = !area.value.trim() || this.sendingChanges;
+			fit();
+		};
+
+		store.add(addDisposableListener(area, EventType.INPUT, () => {
+			this.drafts.set('review', area.value);
+			sync();
+		}));
+		store.add(addDisposableListener(area, EventType.KEY_DOWN, (event: KeyboardEvent) => {
+			if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+				event.preventDefault();
+				send.click();
+			}
+		}));
+		sync();
 	}
 
 	private lastLine(appId: string): string | undefined {
