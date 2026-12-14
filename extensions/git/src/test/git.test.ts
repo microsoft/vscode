@@ -10,7 +10,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { LogOutputChannel, window } from 'vscode';
-import { isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
+import { fromNow, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
 suite('git', () => {
 	suite('Git process input', () => {
@@ -951,6 +951,18 @@ suite('git', () => {
 				stripCommitMessageComments('Merge branch \'x\'\n\n  - indented\n \n\n# Conflicts:\n#\ta.txt\n'),
 				'Merge branch \'x\'\n\n  - indented'
 			);
+		});
+	});
+
+	suite('fromNow', () => {
+		test('rounds relative commit dates to the nearest unit', () => {
+			const minute = 60 * 1000;
+			const hour = 60 * minute;
+			const day = 24 * hour;
+			const now = Date.now();
+			const ages = [hour + 15 * minute, hour + 55 * minute, 20 * day + 21 * hour];
+
+			assert.deepStrictEqual(ages.map(age => fromNow(now - age, true, true)), ['1 hour ago', '2 hours ago', '3 weeks ago']);
 		});
 	});
 
