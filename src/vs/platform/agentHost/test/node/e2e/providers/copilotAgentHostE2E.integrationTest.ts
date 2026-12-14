@@ -237,14 +237,14 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 			assert.ok(question?.kind === ChatInputQuestionKind.SingleSelect);
 			const paused = await fetchSessionWithChat(client, session);
 			assert.deepStrictEqual({
-				options: question.options.map(option => option.label),
-				confirmationIncludesPrompt: question.message.includes(followup),
+				options: question.options.map(option => ({ label: option.label, includesPrompt: option.description?.includes(followup) })),
+				messageIncludesPrompt: question.message.includes(followup),
 				activeTurn: paused.activeTurn?.id,
 				queued: paused.queuedMessages ?? [],
 				generatedInstructionsReachedModel: lease.observedModelRequestBodies.some(body => body.includes('## Handoffs') && body.includes(followup)),
 			}, {
-				options: ['Start Implementation'],
-				confirmationIncludesPrompt: true,
+				options: [{ label: 'Start Implementation', includesPrompt: true }],
+				messageIncludesPrompt: false,
 				activeTurn: firstTurnId,
 				queued: [],
 				generatedInstructionsReachedModel: true,

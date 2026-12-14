@@ -77,6 +77,7 @@ const nullConfigurationManager: IConfigurationManager = {
 
 const nullAdapterManager: IAdapterManager = {
 	onDidRegisterDebugger: Event.None,
+	onDidChangeBreakpointSupport: Event.None,
 	hasEnabledDebuggers(): boolean { return false; },
 	async getDebugAdapterDescriptor() { return undefined; },
 	getDebuggerLabel() { return undefined; },
