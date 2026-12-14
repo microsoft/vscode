@@ -624,16 +624,16 @@ suite('Sessions - SessionsList', () => {
 			assert.ok(titleOnlyDoneIcon);
 			const flatContainer = harness.createContainer(400, 200);
 			const flatList = harness.store.add(harness.instantiationService.createInstance(SessionsFlatList, flatContainer, { onSessionOpen: () => { } }));
-			flatList.setSessions([archived.session]);
+			const unreadArchived = buildTestSession({ id: 'unread-archived', title: 'Unread archived', isArchived: true, isRead: false });
+			flatList.setSessions([archived.session, unreadArchived.session]);
 			flatList.layout(200, 400);
-			const flatArchivedIcon = flatContainer.querySelector<HTMLElement>('.session-icon .codicon-pass-filled');
-			assert.ok(flatArchivedIcon);
+			const flatArchivedIcons = flatContainer.querySelectorAll<HTMLElement>('.session-icon .codicon-pass-filled');
 			assert.deepStrictEqual({
 				archivedDoneIconHidden: mainWindow.getComputedStyle(archivedDoneIcon).visibility === 'hidden',
 				titleOnlyDoneIconHidden: mainWindow.getComputedStyle(archivedStatusIcon).visibility === 'hidden',
 				titleOnlyDoneGlyphRetained: archivedStatusIcon.contains(titleOnlyDoneIcon),
 				titleOnlyDoneIconClass: idleQuickRow.querySelector('.session-item')?.classList.contains('hide-archived-status-icon'),
-				flatArchivedIconVisible: mainWindow.getComputedStyle(flatArchivedIcon).visibility === 'visible',
+				flatArchivedIcons: Array.from(flatArchivedIcons, icon => mainWindow.getComputedStyle(icon).visibility),
 				activeChild: !!list.getItemRow({ session: archived.session.resource, chat: archived.chats.get('active-child')!.chat.resource }),
 				doneChildGlyph: !!doneChildRow?.querySelector('.session-chat-icon .codicon-pass-filled'),
 				titleOnlyInline: quickRow?.querySelector('.session-item')?.classList.contains('nested-status-inline'),
@@ -646,7 +646,7 @@ suite('Sessions - SessionsList', () => {
 				titleOnlyDoneIconHidden: true,
 				titleOnlyDoneGlyphRetained: true,
 				titleOnlyDoneIconClass: true,
-				flatArchivedIconVisible: true,
+				flatArchivedIcons: ['visible', 'visible'],
 				activeChild: true,
 				doneChildGlyph: true,
 				titleOnlyInline: false,

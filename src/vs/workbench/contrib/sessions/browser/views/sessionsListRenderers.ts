@@ -2018,8 +2018,8 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.supportsMultipleChatsContext.set(capabilities.supportsMultipleChats);
 			template.supportsDeleteContext.set(capabilities.supportsDelete === true);
 			const completedStateIcon = getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element));
-			const hasArchivedStatusIcon = isArchived && !statusNeedsAttention.read(reader);
-			const hideArchivedStatusIcon = this.rowConfig.hideArchivedStatusIconInDoneSection === true && hasArchivedStatusIcon;
+			const inDoneSection = isArchived && this.rowConfig.hideArchivedStatusIconInDoneSection === true;
+			const hasArchivedStatusIcon = isArchived && (!inDoneSection || !statusNeedsAttention.read(reader));
 
 			// The status icon widget snaps on row recycling and cross-fades real state changes. A session that likely needs the
 			// user shows the input icon, though it waits for no input request.
@@ -2028,7 +2028,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			const inline = usesInlineStatus.read(reader);
 			template.container.classList.toggle('nested-status-inline', inline);
 			template.container.classList.toggle('nested-status-quiet', !inline && !!this.rowConfig.nestedStatus?.enabled.read(reader) && !statusNeedsAttention.read(reader));
-			template.container.classList.toggle('hide-archived-status-icon', hideArchivedStatusIcon);
+			template.container.classList.toggle('hide-archived-status-icon', inDoneSection && hasArchivedStatusIcon);
 			template.inlineStatusContainer.classList.toggle('visible', inlineStatusVisible.read(reader));
 			if (inline) {
 				// The details row uses the 12px compact glyph; Compact's trailing edge keeps the 16px glyph.
