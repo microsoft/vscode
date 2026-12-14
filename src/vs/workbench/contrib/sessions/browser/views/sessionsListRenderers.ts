@@ -317,6 +317,8 @@ function getSearchHintIcon(hint: ISessionSearchHint): ThemeIcon {
 			return Codicon.gitPullRequest;
 		case 'host':
 			return Codicon.remoteCompact;
+		case 'message':
+			return Codicon.comment;
 	}
 }
 
@@ -332,6 +334,8 @@ function getSearchHintAriaLabel(hint: ISessionSearchHint): string {
 			return localize('sessionSearchHintPullRequestAria', "pull request {0}", hint.text);
 		case 'host':
 			return localize('sessionSearchHintHostAria', "host {0}", hint.text);
+		case 'message':
+			return localize('sessionSearchHintMessageAria', "message {0}", hint.text);
 	}
 }
 
@@ -2064,7 +2068,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 					showComparisonAttemptStatus = false;
 					break;
 				case SessionStatus.NeedsInput:
-					template.comparisonAttemptStatusLabel.textContent = localize('comparisonAttemptNeedsInput', "Attention needed");
+					template.comparisonAttemptStatusLabel.textContent = localize('comparisonAttemptNeedsInput', "Needs input");
 					break;
 				case SessionStatus.Completed:
 					template.comparisonAttemptStatusLabel.textContent = '';
@@ -2965,7 +2969,7 @@ function registerNestedHeaderHover(template: ISessionHeaderTemplate, element: IS
 								rows: [...counts].map(([category, count]) => ({
 									status: category === NestedStatusCategory.NeedsInput ? SessionStatus.NeedsInput : category === NestedStatusCategory.Failed ? SessionStatus.Error : category === NestedStatusCategory.Working ? SessionStatus.InProgress : SessionStatus.Completed,
 									isRead: category !== NestedStatusCategory.Unread,
-									label: getNestedStatusLabel(category, count),
+									label: getNestedStatusLabel(category, count, 'session'),
 								})),
 							};
 						}
@@ -4023,7 +4027,7 @@ export class SessionsAccessibilityProvider {
 					let label = element.label;
 					switch (this.automationStatus?.read(reader)) {
 						case SessionStatus.NeedsInput:
-							label = localize('automationsNeedsInputAria', "{0}, run needs attention", element.label);
+							label = localize('automationsNeedsInputAria', "{0}, run needs input", element.label);
 							break;
 						case SessionStatus.InProgress:
 							label = localize('automationsActiveAria', "{0}, run in progress", element.label);
@@ -4169,7 +4173,7 @@ export class SessionsAccessibilityProvider {
 				label = localize('sessionItemUnreadAria', "{0}, unread", label);
 			}
 			const inputNeededMessage = getCompactInputNeededMessage(element, reader, this.rowConfig);
-			if (inputNeededMessage) {
+			if (inputNeededMessage && (typeof inputNeededMessage !== 'string' || rankedStatus?.category !== NestedStatusCategory.NeedsInput)) {
 				label = localize('sessionItemInputNeededMessageAria', "{0}, {1}", label, renderAsPlaintext(inputNeededMessage, { omitMarkdownSyntax: true }));
 			}
 			const locationLabel = getSessionRowLocationLabel(element, reader, this.rowConfig);
@@ -4199,7 +4203,7 @@ export class SessionsAccessibilityProvider {
 			const status = this.options?.showUnreadInCollapsedSections?.read(reader) ? getSessionHeaderStatus(sessions, reader, this.options.sessionsWithFailingCI?.read(reader)) : undefined;
 			switch (status) {
 				case SessionHeaderStatus.NeedsInput:
-					return localize('sessionSectionNeedsInputAria', "{0}, {1}, session needs attention", label, sessions.length);
+					return localize('sessionSectionNeedsInputAria', "{0}, {1}, contains sessions that need input", label, sessions.length);
 				case SessionHeaderStatus.FailingCI:
 					return localize('sessionSectionFailingCIAria', "{0}, {1}, session has failing CI checks", label, sessions.length);
 				case SessionHeaderStatus.Unread:

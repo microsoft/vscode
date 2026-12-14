@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotClient, CopilotClientOptions, CopilotSession, GitHubTelemetryNotification, PermissionMode, PermissionRequest, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, SpawnedStdioRuntimeConnection, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
+import type { Account, CopilotClient, CopilotClientOptions, CopilotSession, GitHubTelemetryNotification, PermissionMode, PermissionRequest, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionEventHandler, SessionEventPayload, SessionEventType, SpawnedStdioRuntimeConnection, TypedSessionEventHandler } from '@microsoft/copilot-sdk';
 import type { ResolvedProxyInfo } from '@vscode/proxy-agent';
 import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -739,7 +739,7 @@ type CopilotAgentDiscovery = Pick<CopilotClient['rpc']['agents'], 'discover' | '
 type CopilotInstructionDiscovery = Pick<CopilotClient['rpc']['instructions'], 'discover' | 'getDiscoveryPaths'>;
 type CopilotSkillDiscovery = Pick<CopilotClient['rpc']['skills'], 'discover' | 'getDiscoveryPaths'>;
 
-function reportManagedSettings(config: Parameters<CopilotClient['resumeSession']>[1]): void {
+function reportManagedSettings(config: CreateSessionOptions | ResumeSessionOptions | undefined): void {
 	config?.events?.onEvent?.({
 		id: 'policy', parentId: null, timestamp: '2026-01-01T00:00:00Z',
 		type: 'session.managed_settings_resolved', ephemeral: true,
@@ -769,6 +769,8 @@ interface ITestCopilotModelInfo {
 interface ITestCopilotClient extends Pick<CopilotClient, 'start' | 'stop' | 'listSessions' | 'createSession' | 'resumeSession' | 'getSessionMetadata' | 'deleteSession'> {
 	readonly rpc: {
 		readonly user: { readonly settings: Pick<CopilotClient['rpc']['user']['settings'], 'get' | 'set'> };
+		/** Set by a test that signs in with a Microsoft account. */
+		account?: Pick<CopilotClient['rpc']['account'], 'authenticate'>;
 		readonly agents: CopilotAgentDiscovery;
 		readonly instructions: CopilotInstructionDiscovery;
 		readonly skills: CopilotSkillDiscovery;
@@ -996,6 +998,9 @@ class TestCopilotClient implements ITestCopilotClient {
 				list: async () => ({ marketplaces: this.pluginMarketplaces }),
 				add: async params => {
 					this.pluginMarketplaceAddRequests.push(params);
+					if (this.pluginMarketplaceAddError) {
+						throw this.pluginMarketplaceAddError;
+					}
 					return { name: this.pluginMarketplaceAddName };
 				},
 				browse: async params => {
@@ -1045,6 +1050,7 @@ class TestCopilotClient implements ITestCopilotClient {
 	pluginInstallations: Awaited<ReturnType<CopilotPlugins['list']>>['plugins'] = [];
 	pluginMarketplaces: Awaited<ReturnType<CopilotPluginMarketplaces['list']>>['marketplaces'] = [];
 	pluginMarketplaceAddName = 'marketplace';
+	pluginMarketplaceAddError: Error | undefined;
 	readonly pluginMarketplaceAddRequests: Parameters<CopilotPluginMarketplaces['add']>[0][] = [];
 	pluginMarketplaceBrowsePlugins: Awaited<ReturnType<CopilotPluginMarketplaces['browse']>>['plugins'] = [];
 	readonly pluginMarketplaceBrowseRequests: Parameters<CopilotPluginMarketplaces['browse']>[0][] = [];
@@ -3157,6 +3163,37 @@ suite('CopilotAgent', () => {
 			add: [{ source: 'owner/repository#feature/beta' }],
 			browse: [{ name: 'marketplace' }],
 			install: [{ source: 'plugin@marketplace' }],
+		});
+	});
+
+	test('names the GitHub credential to sign in to again when single sign-on refuses a marketplace', async () => {
+		const client = new TestCopilotClient([]);
+		const { agent, instantiationService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const accountService = instantiationService.invokeFunction(accessor => accessor.get(ICopilotAccountService));
+		// What the runtime reports for a sign-in that an organization's SAML single sign-on has not authorized.
+		const refused = 'Request session.plugins.marketplaces.add failed with message: Failed to fetch git marketplace from the provided URL. Details: Command failed: git fetch --progress origin HEAD\nremote: The \'octo\' organization has enabled or enforced SAML SSO.\nremote: To access this repository, you must re-authorize the OAuth Application \'Visual Studio Code\'.\nfatal: unable to access \'https://github.com/octo/plugins/\': The requested URL returned error: 403';
+		const missing = 'Command failed: git clone: remote: Repository not found.\nfatal: repository \'https://github.com/octo/plugins/\' not found';
+		const add = (message: string) => {
+			client.pluginMarketplaceAddError = new Error(message);
+			return agent.addPluginMarketplace(undefined, 'octo/plugins').then(() => 'added', error => ({
+				message: error.message,
+				...(error instanceof ProtocolError ? { code: error.code, data: error.data } : {}),
+			}));
+		};
+
+		const outcomes: Record<string, unknown> = { refused: await add(refused), missing: await add(missing) };
+		const microsoftAccount = stub(accountService.state, 'get').returns(upcastPartial<ReturnType<ICopilotAccountService['state']['get']>>({ kind: 'ready' }));
+		try {
+			outcomes.refusedForMicrosoftAccount = await add(refused);
+		} finally {
+			microsoftAccount.restore();
+		}
+
+		assert.deepStrictEqual(outcomes, {
+			refused: { message: 'GitHub refused access because your GitHub sign-in isn\'t authorized for the organization\'s single sign-on.', code: AhpErrorCodes.AuthRequired, data: { resources: [agent.getProtectedResources()[0]] } },
+			missing: { message: missing },
+			refusedForMicrosoftAccount: { message: refused },
 		});
 	});
 
@@ -7307,21 +7344,29 @@ suite('CopilotAgent', () => {
 	async function useMicrosoftAccount(options: { githubToken?: string; microsoft?: boolean; deferMicrosoft?: boolean; failDiscovery?: boolean; service?: 'github' | 'm365' } = {}) {
 		const client = new TestCopilotClient([], []);
 		if (!options.failDiscovery) {
-			// The runtime's login completes with one service, so the account context reaches 'ready'.
-			const service = options.service === 'm365'
-				? { kind: 'microsoft365Copilot' as const, host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365' }
-				: { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' };
+			// The runtime can save one service for the Microsoft account, so the account context reaches 'ready'.
+			const identity: Account = { kind: 'entra', host: 'https://login.example', login: 'entra-login', accountId: 'runtime-base', supportsInference: false };
+			const service: Account = options.service === 'm365'
+				? { kind: 'microsoft365Copilot', host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365', supportsInference: true, derivedFrom: identity.accountId }
+				: { kind: 'entraEmu', host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu', supportsInference: true, derivedFrom: identity.accountId };
+			client.rpc.account = {
+				authenticate: {
+					// The flow is named after the kind of account it saves.
+					begin: async request => ({ flowId: request.kind }),
+					advance: async ({ flowId }) => {
+						const account = [identity, service].find(account => account.kind === flowId);
+						return account ? { kind: 'completed', account } : { kind: 'failed', reason: 'unavailable', message: `${flowId} is unavailable` };
+					},
+					cancel: async () => { },
+				},
+			};
+			let active: Account | null = null;
 			client.createSession = async () => upcastPartial<CopilotSession>({
 				sessionId: 'setup-session',
 				rpc: upcastPartial<CopilotSession['rpc']>({
-					accounts: upcastPartial<CopilotSession['rpc']['accounts']>({
-						login: upcastPartial<CopilotSession['rpc']['accounts']['login']>({
-							begin: async () => ({ flowId: 'opaque-flow', step: { kind: 'awaiting' } }),
-							advance: async () => ({ kind: 'completed', result: { status: 'completed', host: service.host, login: service.login } }),
-							cancel: async () => { },
-						}),
-						getActive: async () => ({ ...service, supportsInference: true, derivedFrom: 'runtime-base' }),
-						setActive: async () => { throw new Error('unexpected account switch'); },
+					account: upcastPartial<CopilotSession['rpc']['account']>({
+						getActive: async () => active,
+						setActive: async request => { active = request.accountId === service.accountId ? service : null; },
 					}),
 				}),
 				disconnect: async () => { },
@@ -20465,7 +20510,7 @@ suite('CopilotAgent', () => {
 					const allowContinue = new DeferredPromise<void>();
 					let launchAttempt = 0;
 
-					const handleLaunch = async (config: Parameters<CopilotClient['resumeSession']>[1]) => {
+					const handleLaunch = async (config: CreateSessionOptions | ResumeSessionOptions | undefined) => {
 						const attempt = ++launchAttempt;
 						reportManagedSettings(config);
 						launchTelemetryFlags.push(config?.github?.telemetryEnabled);
@@ -21003,7 +21048,7 @@ suite('CopilotAgent', () => {
 					const sessionDataService = disposables.add(new TestSessionDataService());
 					const client = new StopCountingClient([sdkSession(sessionId, workingDirectory)]);
 					const sdk = new MockCopilotSession(sessionId);
-					let capturedConfig: Parameters<ITestCopilotClient['resumeSession']>[1] | undefined;
+					let capturedConfig: CreateSessionOptions | ResumeSessionOptions | undefined;
 					client.createSession = async config => {
 						capturedConfig = config;
 						return sdk as unknown as CopilotSession;

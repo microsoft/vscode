@@ -111,6 +111,7 @@ import { NonReconnectableTransportError } from '../common/state/sessionTransport
 import type { IRemoteAgentHostReconnectPolicy } from '../common/reconnectPolicy.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../common/state/protocol/channels-changeset/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from '../common/state/protocol/channels-automation/commands.js';
+import type { CreateSearchParams, CreateSearchResult } from '../common/state/protocol/channels-search/commands.js';
 import type { CreateResourceWatchParams, CreateResourceWatchResult, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWriteParams, ResourceWriteResult } from '../common/state/sessionProtocol.js';
 import type { ActionEnvelope, ChatAction, ClientAnnotationsAction, ClientAutomationAction, ClientAutomationRunAction, ClientChangesetAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, TerminalAction } from '../common/state/sessionActions.js';
 import { readSessionMultiRootMetadata, type ComponentToState, type ModelResponseState, type RootState, type StateComponents } from '../common/state/sessionState.js';
@@ -572,8 +573,12 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		this._protocolClient?.unsubscribe(resource);
 	}
 
-	subscribeCustomChannel(channel: string) {
-		return this._requireClient().subscribeCustomChannel(channel);
+	subscribeConnectionChannel(channel: string) {
+		return this._requireClient().subscribeConnectionChannel(channel);
+	}
+
+	createSearch(params: CreateSearchParams): Promise<CreateSearchResult> {
+		return this._requireClient().createSearch(params);
 	}
 
 	getActiveSubscriptions(): readonly IActiveSubscriptionInfo[] {

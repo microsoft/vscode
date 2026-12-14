@@ -18,6 +18,13 @@ import { DevContainerEngine, getDevContainerEngines, IDevContainerAgentHostMainS
 import { RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 
+export function getDevContainerConfigurationUris(workspaceUri: URI): URI[] {
+	return [
+		URI.joinPath(workspaceUri, '.devcontainer', 'devcontainer.json'),
+		URI.joinPath(workspaceUri, '.devcontainer.json'),
+	];
+}
+
 /** Experimental setting that enables Dev Container Agent Host sessions. */
 export const DevContainerAgentHostEnabledSettingId = 'chat.agentHost.devContainer.enabled';
 

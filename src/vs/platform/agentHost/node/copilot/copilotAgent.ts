@@ -41,6 +41,7 @@ import { detectLibcSync } from '../../../../base/node/libc.js';
 import { localize } from '../../../../nls.js';
 import { IParsedAgent, IParsedPlugin, IParsedRule, parsePlugin, PluginFormat, type IMcpServerDefinition } from '../../../agentPlugins/common/pluginParsers.js';
 import { IFileService } from '../../../files/common/files.js';
+import { isSamlEnforcementError } from '../../../github/common/githubTransport.js';
 import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
 import { ILogService, LogLevel } from '../../../log/common/log.js';
 import type { IMcpServerConfiguration } from '../../../mcp/common/mcpPlatformTypes.js';
@@ -145,6 +146,7 @@ import { CopilotNextActionPredictionHub, nextActionPredictionOptions } from './c
 import { CopilotAgentSession, CopilotProjectExtensionRevocationError, createCanvasConsentExpiredError, type ICopilotCanvasHandoff, type ICopilotWorkingDirectoryChangeTransaction } from './copilotAgentSession.js';
 import { CopilotSandboxCertificate } from './copilotSandboxCertificate.js';
 import { readCopilotSessionMetadataEvents, toCopilotSessionMetadataEvent } from './copilotSessionMetadataEvents.js';
+import { readCopilotUserMessages } from './copilotUserMessages.js';
 import { deferCopilotSdkExecution, getDeferredCopilotSdkExecution } from './copilotSessionExecutionMarker.js';
 import { readCopilotSessionEvents, restoreStoredShellOutputs } from './copilotSessionHistory.js';
 import { CopilotSessionSync } from './copilotSessionSync.js';
@@ -4328,15 +4330,35 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	async addPluginMarketplace(session: URI | undefined, source: string, chat?: URI): Promise<IAgentPluginMarketplace> {
 		const liveSession = this._findPluginOperationSession(session, chat);
-		const result = liveSession
-			? await liveSession.addPluginMarketplace(source)
-			: await this._retryAfterClosedConnection('addPluginMarketplace', client => this._pluginMutations.run('add marketplace', () => client.rpc.plugins.marketplaces.add({ source })));
+		let result: { readonly name: string };
+		try {
+			result = liveSession
+				? await liveSession.addPluginMarketplace(source)
+				: await this._retryAfterClosedConnection('addPluginMarketplace', client => this._pluginMutations.run('add marketplace', () => client.rpc.plugins.marketplaces.add({ source })));
+		} catch (error) {
+			throw this._toMarketplaceSignInRequired(error);
+		}
 		const marketplaces = await this.listPluginMarketplaces(session, chat);
 		const marketplace = marketplaces.find(marketplace => marketplace.name === result.name);
 		if (!marketplace) {
 			throw new Error(`Added plugin marketplace '${result.name}' was not present in the refreshed marketplace inventory.`);
 		}
 		return marketplace;
+	}
+
+	/**
+	 * Lets a client offer a new GitHub sign-in when an organization's single sign-on refused the one in use.
+	 * A Microsoft account's GitHub credential is the runtime's own, which signing in to GitHub does not replace.
+	 */
+	private _toMarketplaceSignInRequired(error: unknown): unknown {
+		if (!isSamlEnforcementError(getErrorMessage(error)) || isMicrosoftCopilotAccountContext(this._accountService.state.get())) {
+			return error;
+		}
+		return new ProtocolError(
+			AhpErrorCodes.AuthRequired,
+			localize('copilot.addPluginMarketplace.singleSignOnRequired', "GitHub refused access because your GitHub sign-in isn't authorized for the organization's single sign-on."),
+			{ resources: [this._gitHubEndpointService.getCopilotResource()] },
+		);
 	}
 
 	async browsePluginMarketplace(session: URI | undefined, name: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceItem[]> {
@@ -6843,6 +6865,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (resource) {
 			yield* readCopilotSessionMetadataEvents(chat, resource.fsPath, token, afterEventId, onDidReadEventId);
 		}
+	}
+
+	async getUserMessages(session: URI, providerData: string | undefined, token: CancellationToken): Promise<readonly string[]> {
+		// Unloaded chats have no backing in memory: their SDK id comes from the host's stored provider data.
+		const sdkSessionId = (providerData !== undefined ? decodeProviderData(providerData)?.sdkSessionId : undefined) ?? this._sdkConversationId(session);
+		if (!sdkSessionId || sdkSessionId === '.' || sdkSessionId === '..' || /[/\\:]/.test(sdkSessionId)) {
+			return [];
+		}
+		return readCopilotUserMessages(resourceJoinPath(this._copilotHomeService.home, 'session-state', sdkSessionId, 'events.jsonl').fsPath, token);
 	}
 
 	async synchronizeChatSessionTitle(chat: URI, title: string): Promise<boolean> {

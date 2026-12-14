@@ -24,7 +24,7 @@ import type { AgentPermissionDecisionSource } from './meta/agentPermissionRespon
 import type { IChatSurfaceMeta } from './meta/agentChatSurfaceMeta.js';
 import type { IAgentChatUsage } from './meta/agentUsageMeta.js';
 import type { INextActionSuggestionTake } from './meta/agentNextActionPredictionMeta.js';
-import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestOutcome } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { AuthenticateTarget, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { CanvasState } from './state/protocol/channels-canvas/state.js';
@@ -2433,6 +2433,8 @@ export interface IAgentNextActionPrediction {
 	forgetReleased?(chat: URI): void;
 	/** The suggestion the user took for the message of a turn the host is about to send. */
 	attribute?(turnId: string, take: INextActionSuggestionTake): void;
+	/** Asks the runtime session that runs the chat for a suggestion now. */
+	suggest?(chat: URI): Promise<IAgentHostNextActionPredictionSuggestOutcome>;
 }
 
 export interface IAgent {
@@ -2666,6 +2668,13 @@ export interface IAgent {
 
 	/** Read genuine persisted metadata without creating or resuming a provider session. */
 	readChatSessionEvents?(chat: URI, context: IAgentChatContext, token: CancellationToken, afterEventId?: string, onDidReadEventId?: (id: string) => void): AsyncIterable<IAgentChatSessionEvent>;
+
+	/**
+	 * The text of the user's own messages in the session's default chat, oldest first, read from persisted history
+	 * without loading the session. `providerData` is the chat's stored backing, as given to {@link materializeChat}.
+	 * Used to index session search.
+	 */
+	getUserMessages?(session: URI, providerData: string | undefined, token: CancellationToken): Promise<readonly string[]>;
 
 	/** Synchronize a host-owned title into an already-live provider session. */
 	synchronizeChatSessionTitle?(chat: URI, title: string): Promise<boolean>;
