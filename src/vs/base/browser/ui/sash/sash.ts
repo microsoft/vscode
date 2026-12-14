@@ -10,7 +10,7 @@ import { EventType, Gesture } from '../../touch.js';
 import { Delayer } from '../../../common/async.js';
 import { memoize } from '../../../common/decorators.js';
 import { Emitter, Event } from '../../../common/event.js';
-import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../common/lifecycle.js';
 import { isMacintosh } from '../../../common/platform.js';
 import './sash.css';
 
@@ -264,6 +264,7 @@ export class Sash extends Disposable {
 	private readonly _onDidChange = this._register(new Emitter<ISashEvent>());
 	private readonly _onDidReset = this._register(new Emitter<void>());
 	private readonly _onDidEnd = this._register(new Emitter<void>());
+	private readonly dragDisposable = this._register(new MutableDisposable<DisposableStore>());
 	private readonly orthogonalStartSashDisposables = this._register(new DisposableStore());
 	private _orthogonalStartSash: Sash | undefined;
 	private readonly orthogonalStartDragHandleDisposables = this._register(new DisposableStore());
@@ -595,21 +596,25 @@ export class Sash extends Disposable {
 		const onPointerUp = (e: PointerEvent) => {
 			EventHelper.stop(e, false);
 
-			style.remove();
-
 			this.el.classList.remove('active');
 			this._onDidEnd.fire();
 
-			disposables.dispose();
-
-			for (const iframe of iframes) {
-				iframe.classList.remove(PointerEventsDisabledCssClass);
-			}
+			this.dragDisposable.clear();
 		};
 
 		pointerEventFactory.onPointerMove(onPointerMove, null, disposables);
 		pointerEventFactory.onPointerUp(onPointerUp, null, disposables);
 		disposables.add(pointerEventFactory);
+		disposables.add(toDisposable(() => {
+			style.remove();
+
+			for (const iframe of iframes) {
+				iframe.classList.remove(PointerEventsDisabledCssClass);
+			}
+		}));
+
+		// Owned by the sash so that disposing it mid-drag releases the global listeners, cursor style and iframe shield
+		this.dragDisposable.value = disposables;
 	}
 
 	private onPointerDoublePress(e: MouseEvent): void {

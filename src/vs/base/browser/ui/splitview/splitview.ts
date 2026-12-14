@@ -1024,8 +1024,8 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 	/**
 	 * Ends an active sash drag: re-enables pointer events on the views and
 	 * disposes the drag state. Called when the drag ends normally and when
-	 * views are removed mid-drag, since the drag state refers to the old views
-	 * and the dragged sash may be disposed before it reports the end.
+	 * views are added or removed mid-drag, since the drag state refers to the
+	 * old views and the dragged sash may be disposed before it reports the end.
 	 */
 	private endSashDrag(): void {
 		if (!this.sashDragState) {
@@ -1164,6 +1164,8 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		this.state = State.Busy;
 
 		try {
+			this.endSashDrag();
+
 			// Add view
 			const container = $('.split-view-view');
 

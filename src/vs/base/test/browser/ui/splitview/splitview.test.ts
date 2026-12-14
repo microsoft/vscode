@@ -682,6 +682,28 @@ suite('Splitview', () => {
 		assert.deepStrictEqual({ pointerEvents: pointerEvents(), size: view1.size }, { pointerEvents: [''], size: 300 });
 	});
 
+	test('adding a view during a sash drag ends the drag (#231311)', () => {
+		const view1 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const view2 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const view3 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const splitview = store.add(new SplitView(container, { orientation: Orientation.HORIZONTAL }));
+		splitview.layout(300);
+
+		splitview.addView(view1, Sizing.Distribute);
+		splitview.addView(view2, Sizing.Distribute);
+
+		const targetWindow = getWindow(container);
+		container.querySelector('.monaco-sash')!.dispatchEvent(new MouseEvent('mousedown', { clientX: 150, bubbles: true }));
+		splitview.addView(view3, 100, 0);
+		targetWindow.dispatchEvent(new MouseEvent('mousemove', { clientX: 200 }));
+		targetWindow.dispatchEvent(new MouseEvent('mouseup', { clientX: 200 }));
+
+		assert.deepStrictEqual({
+			pointerEvents: [...container.querySelectorAll<HTMLElement>('.split-view-view')].map(e => e.style.pointerEvents),
+			sizes: [view3.size, view1.size, view2.size]
+		}, { pointerEvents: ['', '', ''], sizes: [100, 150, 50] });
+	});
+
 	test('context propagates to views', () => {
 		const view1 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
 		const view2 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
