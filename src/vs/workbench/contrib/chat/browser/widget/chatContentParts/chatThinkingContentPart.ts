@@ -9,7 +9,7 @@ import { HoverStyle } from '../../../../../../base/browser/ui/hover/hover.js';
 import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { ScrollbarVisibility } from '../../../../../../base/common/scrollable.js';
 import { IChatExternalEdit, IChatMarkdownContent, IChatTerminalToolInvocationData, IChatThinkingPart, IChatToolInvocation, IChatToolInvocationSerialized } from '../../../common/chatService/chatService.js';
-import { IChatContentPart, IChatContentPartDiffData, IChatContentPartDiffSource, IChatContentPartRenderContext } from './chatContentParts.js';
+import { IChatContentPart, IChatContentPartDiffData, IChatContentPartDiffSource, IChatContentPartRenderContext, registerChatContentKeyboardScrolling } from './chatContentParts.js';
 import { aggregateChatEditDiffs, ChatEditStatsButton } from './chatEditStatsButton.js';
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
 import { ChatConfiguration, ChatProgressVerbosity, ThinkingDisplayMode } from '../../../common/constants.js';
@@ -747,6 +747,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		if (this._collapseButton) {
 			this._register(this._collapseButton.onDidClick(() => {
 				if (this.fixedScrollingMode) {
+					this.pendingFocusCollapse.clear();
 					if (this.streamingCompleted) {
 						this.domNode.classList.add('chat-thinking-fixed-mode-animated');
 					}
@@ -993,7 +994,17 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 				handleMouseWheel: true,
 				alwaysConsumeMouseWheel: false
 			}));
-			this._register(this.scrollableElement.onScroll(e => this.handleScroll(e.scrollTop)));
+			const viewport = this.scrollableElement.getDomNode();
+			viewport.setAttribute('role', 'group');
+			viewport.ariaLabel = localize('chat.thinking.progress', "Thinking progress");
+			this._register(registerChatContentKeyboardScrolling(this.scrollableElement, this.wrapper));
+			this._register(this.scrollableElement.onScroll(e => {
+				const overflows = e.scrollHeight > e.height;
+				if (overflows !== (e.oldScrollHeight > e.oldHeight)) {
+					viewport.tabIndex = overflows ? 0 : -1;
+				}
+				this.handleScroll(e.scrollTop);
+			}));
 
 			let pendingMutationRefresh: IDisposable | undefined;
 			const mutationObserver = new MutationObserver(() => {
@@ -1060,7 +1071,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			this.syncDimensionsAndScheduleScroll();
 
 			this.updateDropdownClickability();
-			return this.scrollableElement.getDomNode();
+			return viewport;
 		}
 
 		this.updateDropdownClickability();
@@ -1773,6 +1784,11 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 				return;
 			}
 			this.pendingFocusCollapse.clear();
+			if (this.fixedScrollingMode && !event.relatedTarget) {
+				// The completed response disclosure can reparent and refocus the control in the same turn.
+				queueMicrotask(() => this.collapseContentWhenUnfocused());
+				return;
+			}
 			this.setExpanded(false);
 		});
 	}
@@ -1962,6 +1978,12 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		this.domNode.classList.remove('chat-thinking-fade-top', 'chat-thinking-fade-bottom');
 		this.streamingCompleted = true;
 		this.setContentAnimationEnabled(!this.isVerboseToolChain && !this.fixedScrollingMode);
+
+		// A live fixed panel shows its contents even though its disclosure starts collapsed.
+		if (newlyCompleted && this.scrollableElement && !this.isExpanded() && isAncestorOfActiveElement(this.scrollableElement.getDomNode())) {
+			this.setExpanded(true);
+			this.collapseContentWhenUnfocused();
+		}
 
 		// Now that streaming is complete, render any aggregated images that were
 		// deferred while scrolling was pinned in fixed scrolling mode.

@@ -898,6 +898,76 @@ suite('ChatThinkingContentPart', () => {
 	});
 
 	suite('Fixed scrolling panel', () => {
+		test('only overflowing live reasoning is a keyboard scroll stop', async () => {
+			const part = createThinkingContentPart(createThinkingPart('Short'), createMockRenderContext());
+			const container = $('.interactive-session', undefined, $('.interactive-response', undefined, $('.value', undefined, part.domNode)));
+			container.style.width = '400px';
+			mainWindow.document.body.appendChild(container);
+			disposables.add(toDisposable(() => container.remove()));
+			const viewport = part.domNode.querySelector<HTMLElement>('.monaco-scrollable-element')!;
+			const body = part.domNode.querySelector<HTMLElement>('.chat-thinking-collapsible')!;
+			const frame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			await frame();
+			const short = viewport.tabIndex;
+			part.updateThinking(createThinkingPart('Text without links. '.repeat(300)));
+			await frame();
+			viewport.focus();
+			const scroll = (key: string, keyCode: number) => {
+				viewport.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true }));
+				return body.scrollTop;
+			};
+			const live = { tabIndex: viewport.tabIndex, focused: mainWindow.document.activeElement === viewport, named: !!viewport.ariaLabel };
+			const bottom = body.scrollTop;
+			const up = scroll('PageUp', 33);
+			const top = scroll('Home', 36);
+			const down = scroll('ArrowDown', 40);
+			const end = scroll('End', 35);
+			part.finalizeTitleIfDefault();
+			await frame();
+			assert.deepStrictEqual({
+				short, live, pagedUp: up > 0 && up < bottom, top, movedDown: down > 0 && down < up, atEnd: end === bottom,
+				completed: { tabIndex: viewport.tabIndex, focused: mainWindow.document.activeElement === viewport, inert: viewport.inert },
+			}, {
+				short: -1, live: { tabIndex: 0, focused: true, named: true }, pagedUp: true, top: 0, movedDown: true, atEnd: true,
+				completed: { tabIndex: -1, focused: true, inert: false },
+			});
+		});
+
+		test('keeps focused tool controls operable until focus leaves the completed panel', async () => {
+			const part = createThinkingContentPart(createThinkingPart('Inspecting files'), createMockRenderContext());
+			const container = mainWindow.document.body.appendChild($('div', undefined, part.domNode));
+			disposables.add(toDisposable(() => container.remove()));
+			const first = $('button', undefined, 'Inspect');
+			const second = $('button', undefined, 'Open');
+			const tool = $('div', undefined, first, second);
+			tool.style.height = '400px';
+			part.appendItem(() => ({ domNode: tool }), 'read');
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			const viewport = part.domNode.querySelector<HTMLElement>('.monaco-scrollable-element')!;
+			first.focus();
+			const pageDown = new KeyboardEvent('keydown', { key: 'PageDown', keyCode: 34, bubbles: true, cancelable: true });
+			first.dispatchEvent(pageDown);
+			part.finalizeTitleIfDefault();
+			part.markAsInactive();
+			await timeout(0);
+			const completed = { expanded: part.expanded.get(), focused: mainWindow.document.activeElement === first, inert: viewport.inert };
+			// The completed response disclosure moves its children and restores focus synchronously.
+			const disclosure = container.appendChild($('details', { open: true }));
+			disclosure.appendChild(part.domNode);
+			first.focus();
+			await timeout(0);
+			second.focus();
+			const movedWithin = mainWindow.document.activeElement === second && part.expanded.get();
+			second.blur();
+			second.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+			await timeout(0);
+			assert.deepStrictEqual({
+				consumed: pageDown.defaultPrevented, completed, movedWithin, expanded: part.expanded.get(), inert: viewport.inert,
+			}, {
+				consumed: false, completed: { expanded: true, focused: true, inert: false }, movedWithin: true, expanded: false, inert: true,
+			});
+		});
+
 		test('should have fixed mode class', () => {
 			const content = createThinkingPart('**Scrolling content**');
 			const context = createMockRenderContext(false);

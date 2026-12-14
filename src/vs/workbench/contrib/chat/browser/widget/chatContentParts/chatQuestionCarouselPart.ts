@@ -26,7 +26,7 @@ import { Checkbox } from '../../../../../../base/browser/ui/toggle/toggle.js';
 import { IChatQuestion, IChatQuestionCarousel, IChatQuestionAnswerValue, IChatQuestionValidation, IChatSingleSelectAnswer, IChatMultiSelectAnswer } from '../../../common/chatService/chatService.js';
 import { findQuestionValidationFailure, getDisplayedQuestionText, getOptionsWithDefaultsFirst, isBooleanQuestion } from '../../../common/chatService/chatQuestionCarouselHelpers.js';
 import { CHAT_QUESTION_PASSWORD_MASK, ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
-import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
+import { IChatContentPart, IChatContentPartRenderContext, registerChatContentKeyboardScrolling } from './chatContentParts.js';
 import { IChatRendererContent, isResponseVM } from '../../../common/model/chatViewModel.js';
 import { ChatTreeItem } from '../../chat.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
@@ -59,8 +59,6 @@ const MAX_CAROUSEL_VIEWPORT_RATIO = 0.45;
 const ANSWERS_VISIBLE_THRESHOLD = 24;
 /** How much of the content preceding the answers stays visible when scrolling them into view. */
 const ANSWERS_REVEAL_CONTEXT = 32;
-/** How far the scroll body moves for one arrow key press. */
-const BODY_SCROLL_LINE_HEIGHT = 20;
 
 /**
  * The title renders as one line of inline markdown, so a leading block marker must not start a block:
@@ -1058,32 +1056,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		bodyScrollableNode.setAttribute('aria-label', localize('chat.questionCarousel.details', "Question details"));
 		this._questionContainer.appendChild(bodyScrollableNode);
 
-		// Focusing an offscreen descendant can scroll the content without updating the scrollbar.
-		questionRenderStore.add(dom.addDisposableListener(bodyContent, dom.EventType.SCROLL, () => {
-			bodyScrollable.setScrollPosition({ scrollTop: bodyContent.scrollTop });
-		}));
-
-		// The scrollable element has no keyboard support of its own, so scroll when the wrapper itself has focus.
-		questionRenderStore.add(dom.addDisposableListener(bodyScrollableNode, dom.EventType.KEY_DOWN, (e: KeyboardEvent) => {
-			if (e.target !== bodyScrollableNode) {
-				return;
-			}
-			const { height, scrollHeight } = bodyScrollable.getScrollDimensions();
-			const { scrollTop } = bodyContent;
-			let newScrollTop: number;
-			switch (new StandardKeyboardEvent(e).keyCode) {
-				case KeyCode.UpArrow: newScrollTop = scrollTop - BODY_SCROLL_LINE_HEIGHT; break;
-				case KeyCode.DownArrow: newScrollTop = scrollTop + BODY_SCROLL_LINE_HEIGHT; break;
-				case KeyCode.PageUp: newScrollTop = scrollTop - Math.max(height - BODY_SCROLL_LINE_HEIGHT, BODY_SCROLL_LINE_HEIGHT); break;
-				case KeyCode.PageDown: newScrollTop = scrollTop + Math.max(height - BODY_SCROLL_LINE_HEIGHT, BODY_SCROLL_LINE_HEIGHT); break;
-				case KeyCode.Home: newScrollTop = 0; break;
-				case KeyCode.End: newScrollTop = scrollHeight; break;
-				default: return;
-			}
-			e.preventDefault();
-			e.stopPropagation();
-			bodyScrollable.setScrollPosition({ scrollTop: newScrollTop });
-		}));
+		questionRenderStore.add(registerChatContentKeyboardScrolling(bodyScrollable, bodyContent));
 
 		// Validation message element below the scrollable area (not inside it)
 		this._validationMessageElement = dom.$('.chat-question-validation-message');
