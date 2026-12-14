@@ -1016,6 +1016,29 @@ suite('Mission Control inventory', () => {
 		});
 	}
 
+	for (const stage of ['resolving its account', 'listing environments']) {
+		test(`a connection still ${stage} names the host policy that withdraws it`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const context = fixture();
+			const pending = new DeferredPromise<void>();
+			let started: Promise<unknown>;
+			if (stage === 'resolving its account') {
+				context.setAccountLookup(pending.p);
+				started = timeout(0);
+			} else {
+				started = context.setList(pending.p.then(() => [host('remote')]));
+			}
+			const connected = context.service.connect('remote', CancellationToken.None).then(() => undefined, (error: unknown) => error);
+			await started;
+			context.hostPolicy.set('disabled', undefined);
+			const error = await connected;
+			assert.deepStrictEqual({
+				reason: error instanceof MissionControlConnectBlockedError ? error.reason : error,
+				connects: context.calls.connects,
+				events: context.events.map(event => event.data?.outcome),
+			}, { reason: 'policyDisabled', connects: [], events: ['cancelled'] });
+		}));
+	}
+
 	for (const gate of ['remote-disabled', 'environments-disabled', 'AI-disabled', 'AI-master-setting'] as const) {
 		test(`${gate} never discovers or connects hosts`, async () => {
 			const { service, calls, configuration, disableAI } = fixture();

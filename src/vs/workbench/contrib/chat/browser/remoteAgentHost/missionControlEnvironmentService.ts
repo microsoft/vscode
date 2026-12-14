@@ -361,7 +361,9 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 				}
 				throw new Error(localize('missionControl.connectTimedOut', "Connecting to the environment timed out. Ensure its owning application is running, then reconnect."));
 			}
-			throw error;
+			// A connection withdrawn because GitHub Environments became unavailable names the reason.
+			const blocked = isCancellationError(error) && !(error instanceof MissionControlConnectBlockedError) && !token.isCancellationRequested ? this._connectBlockedReason() : undefined;
+			throw blocked ? new MissionControlConnectBlockedError(blocked) : error;
 		} finally {
 			if (this._connects.get(id) === source) {
 				this._connects.deleteAndDispose(id);
@@ -555,6 +557,8 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 	}
 
 	private _withdraw(): void {
+		// A window learning its first account is not an invalidation: connections started before it continue.
+		const invalidated = this._store.isDisposed || this._accountKey !== undefined || !this.enabled;
 		this._generation++;
 		this.discoveredOnlineHostIds.set(new Set(), undefined);
 		this._discoveryCancellation.value?.cancel();
@@ -563,6 +567,12 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 		for (const host of this.hosts.get()) {
 			this._cancelConnect(host.id);
 			void this._connections.disconnect(host.id).catch(error => this._log.error('Failed to withdraw Mission Control host', error));
+		}
+		if (invalidated) {
+			// Connections that are still resolving the account or listing environments have no listed host yet.
+			for (const id of [...this._connects.keys()]) {
+				this._cancelConnect(id);
+			}
 		}
 		this._accountKey = undefined;
 		this.ownEnvironmentId.set(undefined, undefined);
