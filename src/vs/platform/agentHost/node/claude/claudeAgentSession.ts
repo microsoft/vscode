@@ -18,7 +18,7 @@ import { ILogService } from '../../../log/common/log.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
 import { ISyncedCustomization } from '../../common/agentPluginManager.js';
 import { ClaudePermissionMode } from '../../common/claudeSessionConfigKeys.js';
-import { ClaudeRuntimeEffortLevel, toRuntimeEffortLevel, resolveClaudeEffort } from '../../common/claudeModelConfig.js';
+import { toRuntimeEffortLevel, resolveClaudeEffort } from '../../common/claudeModelConfig.js';
 import { AgentPermissionKind, AgentSignal, IAgentSessionProjectInfo, isUserPermissionDecision, type IAgentChatOwnerRef, type IAgentPermissionResponseContext } from '../../common/agent.js';
 import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
@@ -1063,16 +1063,6 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	}
 
 	/**
-	 * Seed the pipeline's current + applied config cache from
-	 * materialize-time `Options`. The SDK already starts with these
-	 * values, so the cache prevents a redundant first `setModel` /
-	 * `applyFlagSettings` call.
-	 */
-	seedBijectiveState(state: { model?: string; effort?: ClaudeRuntimeEffortLevel; permissionMode?: PermissionMode }): void {
-		this._requirePipeline().seedCurrentConfig(state.model, state.effort, state.permissionMode);
-	}
-
-	/**
 	 * Send a user prompt. Performs the per-turn pre-flight before
 	 * yielding to the pipeline:
 	 *
@@ -1126,6 +1116,9 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		} finally {
 			this._hostInstructions = undefined;
 			this._agentMergeTurn = false;
+			// MCP handlers run before the turn's `result`, so a client tool
+			// result still buffered here can no longer be consumed.
+			this._pendingClientToolCalls.clearBufferedResults();
 		}
 	}
 
@@ -1220,6 +1213,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 			this._pendingPermissions.denyAll(false);
 			this._skippedServerToolResults.clear();
 			this._pendingUserInputs.denyAll({ response: ChatInputResponseKind.Cancel });
+			this._pendingClientToolCalls.clearBufferedResults();
 		}
 	}
 
@@ -1501,24 +1495,28 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 
 	/**
 	 * Resolve a parked client-tool MCP handler with the workbench-supplied
-	 * result. Returns `true` if a matching deferred was found and settled.
+	 * result. Returns `true` if the result was delivered or buffered.
 	 * Unknown ids are a benign no-op — `agentSideEffects.ts` forwards every
 	 * `ChatToolCallComplete` envelope, so SDK-owned tool completions land
 	 * here too and must NOT throw.
+	 *
+	 * The workbench runs a client tool as soon as `content_block_stop` marks
+	 * it ready, but the SDK only invokes the MCP handler after the message
+	 * finishes streaming and `canUseTool` resolves. The first result for a
+	 * client tool call of the running turn is buffered so the handler
+	 * resolves when it registers; duplicates are ignored, and results no
+	 * handler consumed are dropped when the turn ends.
 	 */
 	completeClientToolCall(toolCallId: string, result: ToolCallResult): boolean {
-		const converted = convertToolCallResult(result, toolCallId);
-		return this._pendingClientToolCalls.respond(toolCallId, converted);
-	}
-
-	/**
-	 * Drive a yield-restart so the SDK picks up the new client-tool set
-	 * on its next user request. Public entry point for callers that need
-	 * to force a tool-only rebind; internal pre-flight goes through
-	 * {@link _rebindForSyncedState}.
-	 */
-	async rebindForClientTools(): Promise<void> {
-		await this._rebindForSyncedState();
+		const accepted = this._pipeline?.acceptClientToolResult(toolCallId) ?? false;
+		if (this._pendingClientToolCalls.has(toolCallId)) {
+			return this._pendingClientToolCalls.respond(toolCallId, convertToolCallResult(result, toolCallId));
+		}
+		if (!accepted) {
+			return false;
+		}
+		this._pendingClientToolCalls.respondOrBuffer(toolCallId, convertToolCallResult(result, toolCallId));
+		return true;
 	}
 
 	// #endregion

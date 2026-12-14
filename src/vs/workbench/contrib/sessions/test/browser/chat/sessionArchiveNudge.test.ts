@@ -14,7 +14,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
-import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ChatSessionArchiveActionWordingSettingId } from '../../../../../../platform/chat/common/sessionArchiveActions.js';
@@ -1081,16 +1081,20 @@ suite('SessionArchiveNudge', () => {
 		});
 	});
 
-	test('opens both automatic cleanup settings from the nudge', async () => {
+	test('opens both automatic cleanup settings from the nudge when the settings editor exists', async () => {
 		const context = setup();
 		context.setPullRequest(1, GitHubPullRequestState.Merged);
-		const nudge = context.createNudge();
-		await nudge.options.get()!.onOpenCleanupSettings();
+		const withoutSettingsEditor = context.createNudge().options.get()!.onOpenCleanupSettings;
+		store.add(CommandsRegistry.registerCommand('workbench.action.openSettings', () => { }));
+		await context.createNudge().options.get()!.onOpenCleanupSettings?.();
 
-		assert.deepStrictEqual(context.commands, [{
-			id: 'workbench.action.openSettings',
-			args: [AUTOMATIC_MERGED_SESSION_CLEANUP_SETTINGS_QUERY],
-		}]);
+		assert.deepStrictEqual({ withoutSettingsEditor, commands: context.commands }, {
+			withoutSettingsEditor: undefined,
+			commands: [{
+				id: 'workbench.action.openSettings',
+				args: [AUTOMATIC_MERGED_SESSION_CLEANUP_SETTINGS_QUERY],
+			}],
+		});
 	});
 
 	test('shows the compact nudge only after three successful uses and remembers across reloads', async () => {

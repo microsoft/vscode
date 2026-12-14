@@ -2309,7 +2309,7 @@ suite('ChatPetWidget', () => {
 			isLast: actions[actions.length - 1] === hide,
 			enabled: service.enabled.get(),
 		}, {
-			label: 'Hide Pet',
+			label: 'Hide Blobby',
 			isLast: true,
 			enabled: false,
 		});

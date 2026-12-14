@@ -35,11 +35,6 @@ export interface GitChange {
 	readonly modifiedUri: URI | undefined;
 }
 
-export interface GitDiffChange extends GitChange {
-	readonly insertions: number;
-	readonly deletions: number;
-}
-
 export interface GitRemote {
 	readonly name: string;
 	readonly fetchUrl?: string;
@@ -87,8 +82,6 @@ export interface IGitRepository {
 	updateState(state: GitRepositoryState): void;
 
 	getRefs(query: GitRefQuery, token?: CancellationToken): Promise<GitRef[]>;
-	diffBetweenWithStats(ref1: string, ref2: string, path?: string): Promise<GitDiffChange[]>;
-	diffBetweenWithStats2(ref: string, path?: string): Promise<GitDiffChange[]>;
 
 	/**
 	 * Stages the given files, including files that were deleted from disk, and commits the index.
@@ -106,8 +99,6 @@ export interface IGitExtensionDelegate {
 	openRepository(uri: URI, token?: CancellationToken): Promise<IGitRepository | undefined>;
 
 	getRefs(root: URI, query?: GitRefQuery, token?: CancellationToken): Promise<GitRef[]>;
-	diffBetweenWithStats(root: URI, ref1: string, ref2: string, path?: string): Promise<GitDiffChange[]>;
-	diffBetweenWithStats2(root: URI, ref: string, path?: string): Promise<GitDiffChange[]>;
 	commitFiles(root: URI, files: readonly URI[], message: string, options?: GitCommitOptions): Promise<void>;
 }
 

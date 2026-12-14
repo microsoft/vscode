@@ -38,7 +38,7 @@ suite('AgentHostCheckoutOperationContribution', () => {
 		return { contribution, stateManager };
 	}
 
-	test('advertises Checkout only for the uncommitted changeset on a new session', () => {
+	test('advertises only Checkout on the unused draft uncommitted changeset', () => {
 		const { contribution, stateManager } = createContribution();
 
 		const checkoutOperations = contribution.getOperations({
@@ -63,12 +63,6 @@ suite('AgentHostCheckoutOperationContribution', () => {
 			checkoutOperations: [{
 				id: 'checkout',
 				label: 'Checkout',
-				group: 'checkout',
-				scopes: [ChangesetOperationScope.Changeset],
-				status: ChangesetOperationStatus.Idle,
-			}, {
-				id: 'create-branch',
-				label: 'Create Branch',
 				group: 'checkout',
 				scopes: [ChangesetOperationScope.Changeset],
 				status: ChangesetOperationStatus.Idle,

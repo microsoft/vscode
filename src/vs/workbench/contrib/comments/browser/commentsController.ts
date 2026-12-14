@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IMouseEvent } from '../../../../base/browser/mouseEvent.js';
 import { Action, IAction } from '../../../../base/common/actions.js';
 import { coalesce } from '../../../../base/common/arrays.js';
 import { findFirstIdxMonotonousOrArrLen } from '../../../../base/common/arraysFind.js';
@@ -10,6 +11,7 @@ import { CancelablePromise, createCancelablePromise, Delayer } from '../../../..
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { combinedDisposable, Disposable, DisposableStore, dispose, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { LRUCache } from '../../../../base/common/map.js';
+import { isMacintosh } from '../../../../base/common/platform.js';
 import './media/review.css';
 import { ICodeEditor, IEditorMouseEvent, isCodeEditor, isDiffEditor } from '../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
@@ -21,6 +23,7 @@ import { ModelDecorationOptions, TextModel } from '../../../../editor/common/mod
 import * as languages from '../../../../editor/common/languages.js';
 import * as nls from '../../../../nls.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { IMenuService, MenuId } from '../../../../platform/actions/common/actions.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../platform/quickinput/common/quickInput.js';
 import { CommentGlyphWidget } from './commentGlyphWidget.js';
@@ -55,6 +58,8 @@ import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uri
 import { threadHasMeaningfulComments } from './commentsModel.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 
 export const ID = 'editor.contrib.review';
 
@@ -396,6 +401,13 @@ class CommentingRangeDecorator {
 }
 
 /**
+ * Whether a mouse event opens a context menu: a right click, or on macOS a click with Ctrl held.
+ */
+export function isContextMenuMouseEvent(event: Pick<IMouseEvent, 'rightButton' | 'leftButton' | 'ctrlKey'>, macintosh: boolean = isMacintosh): boolean {
+	return event.rightButton || (macintosh && event.leftButton && event.ctrlKey);
+}
+
+/**
 * Navigate to the next or previous comment in the current thread.
 * @param type
 */
@@ -536,6 +548,7 @@ export class CommentController extends Disposable implements IEditorContribution
 		getOtherWidgets: widget => Array.from(this._floatingWidgets).filter(other => other !== widget),
 		getRoom: () => this._floatingWidgetRoom
 	};
+	private readonly _isEditorWindow: boolean;
 
 	constructor(
 		editor: ICodeEditor,
@@ -543,17 +556,20 @@ export class CommentController extends Disposable implements IEditorContribution
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@ICodeEditorService private readonly codeEditorService: ICodeEditorService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
+		@IMenuService private readonly menuService: IMenuService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@IViewsService private readonly viewsService: IViewsService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
-		@IContextKeyService contextKeyService: IContextKeyService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@INotificationService private readonly notificationService: INotificationService,
-		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService
 	) {
 		super();
+		this._isEditorWindow = !IsSessionsWindowContext.getValue(contextKeyService);
 		this._commentInfos = [];
 		this._commentWidgets = [];
 		this._pendingNewCommentCache = {};
@@ -1218,6 +1234,7 @@ export class CommentController extends Disposable implements IEditorContribution
 			continueOnCommentReply = this.commentService.removeContinueOnComment({ uniqueOwner, uri: editor.uri, range: thread.range, isReply: true });
 		}
 		const threadStyle = this.configurationService.getValue<CommentThreadStyle>(COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING);
+		this.logThreadStyleTrigger();
 		const pending = pendingComment ?? continueOnCommentReply?.comment;
 		const commentWidget: ICommentThreadEditorWidget = threadStyle === 'floating'
 			? this.instantiationService.createInstance(ReviewFloatingWidget, this.editor, uniqueOwner, thread, pending, pendingEdits, this._floatingWidgetHost)
@@ -1254,6 +1271,17 @@ export class CommentController extends Disposable implements IEditorContribution
 	}
 
 	/**
+	 * Logs the experiment trigger of the thread style once an editor shows a comment thread, whose widget the style
+	 * decides. Commenting ranges look the same in either style. The Agents window shows comment widgets only while another
+	 * experiment-controlled setting opts in, so its windows don't log it.
+	 */
+	private logThreadStyleTrigger(): void {
+		if (this._isEditorWindow) {
+			logUnconfiguredSettingExperimentTrigger(this.telemetryService, this.configurationService, COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING);
+		}
+	}
+
+	/**
 	 * Sorts threads that are about to be displayed by where their code starts when they are shown in floating widgets.
 	 * A floating widget moves the widgets for later code that are in its way, so showing them in the order of their code
 	 * places each one once.
@@ -1265,7 +1293,41 @@ export class CommentController extends Disposable implements IEditorContribution
 	}
 
 	private onEditorMouseDown(e: IEditorMouseEvent): void {
-		this.mouseDownInfo = (e.target.element?.className.indexOf('comment-range-glyph') ?? -1) >= 0 ? parseMouseDownInfoFromEvent(e) : null;
+		const isCommentGlyph = (e.target.element?.className.indexOf('comment-range-glyph') ?? -1) >= 0;
+
+		if (isCommentGlyph && isContextMenuMouseEvent(e.event)) {
+			this.mouseDownInfo = null;
+			e.event.preventDefault();
+			e.event.stopPropagation();
+			this.showCommentGlyphContextMenu(e);
+			return;
+		}
+
+		this.mouseDownInfo = isCommentGlyph ? parseMouseDownInfoFromEvent(e) : null;
+	}
+
+	private showCommentGlyphContextMenu(e: IEditorMouseEvent): void {
+		if (!this.editor) {
+			return;
+		}
+
+		const actions = this.menuService.getMenuActions(MenuId.CommentGlyphContext, this.contextKeyService, { shouldForwardArgs: true });
+		const menuActions = actions.flatMap(([, items]) => items);
+
+		if (menuActions.length === 0) {
+			return;
+		}
+
+		const useShadowDOM = this.editor.getOption(EditorOption.useShadowDOM);
+		const domNode = this.editor.getDomNode();
+		this.contextMenuService.showContextMenu({
+			domForShadowRoot: useShadowDOM && domNode ? domNode : undefined,
+			getAnchor: () => ({ x: e.event.posx, y: e.event.posy }),
+			getActions: () => menuActions,
+			onHide: () => {
+				this.editor?.focus();
+			}
+		});
 	}
 
 	private onEditorMouseUp(e: IEditorMouseEvent): void {
@@ -1444,6 +1506,7 @@ export class CommentController extends Disposable implements IEditorContribution
 		if (!this.editor) {
 			return;
 		}
+		this.commentService.logCommentAction(ownerId, 'startThread', 0);
 		this.commentService.createCommentThreadTemplate(ownerId, this.editor.getModel()!.uri, range, this.editor.getId());
 		this.processNextThreadToAdd();
 		return;

@@ -4,14 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { coalesce, distinct } from '../../../../../../base/common/arrays.js';
-import { DeferredPromise, Delayer } from '../../../../../../base/common/async.js';
+import { DeferredPromise, Delayer, raceCancellation, raceTimeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { onUnexpectedError } from '../../../../../../base/common/errors.js';
 import { hash } from '../../../../../../base/common/hash.js';
 import { Disposable, IDisposable, IReference } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { equals } from '../../../../../../base/common/objects.js';
-import { derived, IObservable, ISettableObservable, observableValue, transaction } from '../../../../../../base/common/observable.js';
+import { derived, IObservable, ISettableObservable, observableFromEvent, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { type IExtUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { isCopilotAgentHostSessionType, isRemoteAgentHostSessionType } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
@@ -19,13 +19,20 @@ import type { AgentCustomization, SessionActiveClient, ToolDefinition } from '..
 import type { ClientPluginCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CLIENT_SEMANTIC_SEARCH_REFERENCE_NAME, CLIENT_SEMANTIC_SEARCH_TOOL_ID, SEMANTIC_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/semanticSearchConstants.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
-import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
+import { SyncDescriptor } from '../../../../../../platform/instantiation/common/descriptors.js';
+import { registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
 import { createDecorator, IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
+import { RunTestTool, TestFailureTool } from '../../../../testing/common/testingChatAgentTool.js';
+import { ITestResultService } from '../../../../testing/common/testResultService.js';
+import { ITestService } from '../../../../testing/common/testService.js';
 import type { ICustomizationSyncProvider } from '../../../common/customizationHarnessService.js';
 import { ILanguageModelToolsService, IToolData, IToolSet } from '../../../common/tools/languageModelToolsService.js';
 import { RenameToolId } from '../../tools/renameTool.js';
+import { Extensions as WorkbenchExtensions, IWorkbenchContributionsRegistry } from '../../../../../common/contributions.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { AgentCustomizationSyncProvider } from './agentCustomizationSyncProvider.js';
 import { resolveCustomizationRefs, resolveLocalCustomAgents } from './agentHostLocalCustomizations.js';
@@ -93,6 +100,13 @@ export interface IAgentHostActiveClientService {
 	moveSessionTools(source: URI, target: URI): void;
 	clearSessionTools(sessionResource: URI): void;
 	acquireSessionTools(sessionResource: URI): IReference<IObservable<readonly ToolDefinition[]>>;
+	/**
+	 * Resolves once the workbench contributions created after restore have
+	 * registered their client tools, or after a bounded wait. A turn snapshots
+	 * client tools when it starts, so it waits for this before claiming the
+	 * active client.
+	 */
+	whenStartupToolsRegistered(token: CancellationToken): Promise<void>;
 }
 
 /** Owns the customization bundle and resolution lifecycle for one working-directory scope. */
@@ -106,6 +120,7 @@ class AgentCustomizationScope extends Disposable {
 	private readonly _isResolved = observableValue('agentCustomizationsResolved', false);
 	private readonly _initialResolution = new DeferredPromise<void>();
 	private readonly _activeClients = new Map<string, IObservable<SessionActiveClient>>();
+	private readonly _tools: IObservable<readonly ToolDefinition[]>;
 	private _refCount = 0;
 	private _updateSeq = 0;
 	private _isDisposed = false;
@@ -119,7 +134,7 @@ class AgentCustomizationScope extends Disposable {
 	}
 
 	get tools(): IObservable<readonly ToolDefinition[]> {
-		return this._getClientTools(this._sessionType);
+		return this._tools;
 	}
 
 	get isResolved(): IObservable<boolean> {
@@ -132,13 +147,14 @@ class AgentCustomizationScope extends Disposable {
 		scopeKey: string,
 		private readonly _syncProvider: ICustomizationSyncProvider,
 		private readonly _includeUserStorage: boolean,
-		private readonly _getClientTools: (sessionType: string) => IObservable<readonly ToolDefinition[]>,
+		getClientTools: (sessionType: string, roots: readonly URI[]) => IObservable<readonly ToolDefinition[]>,
 		private readonly _onDispose: () => void,
 		@IFileService private readonly _fileService: IFileService,
 		@IAgentHostClientCustomizationsService private readonly _clientCustomizations: IAgentHostClientCustomizationsService,
 		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
+		this._tools = getClientTools(this._sessionType, this._roots);
 		const preserveAgentFileCollisions = isCopilotCliSessionType(_sessionType);
 		this._bundler = this._register(instantiationService.createInstance(SyncedCustomizationBundler, createScopeAuthority(_sessionType, scopeKey), { preserveAgentFileCollisions }));
 		this._standaloneBundler = this._register(instantiationService.createInstance(SyncedCustomizationBundler, createStandaloneScopeAuthority(_sessionType, scopeKey), { standalone: true, preserveAgentFileCollisions }));
@@ -262,6 +278,8 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 
 	private readonly _allToolsObs: IObservable<readonly IToolData[]>;
 	private readonly _allToolSetsObs: IObservable<Iterable<IToolSet>>;
+	private readonly _workspaceFoldersObs: IObservable<readonly IWorkspaceFolder[]>;
+	private readonly _hasTestResultsObs: IObservable<boolean>;
 	private readonly _clientToolsByType = new Map<string, IObservable<readonly ToolDefinition[]>>();
 	private readonly _sessionTools = new ResourceMap<ISettableObservable<readonly ToolDefinition[]>>();
 	private readonly _sessionToolObservers = new ResourceMap<number>();
@@ -269,19 +287,39 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 	private readonly _scopes = new Map<string, AgentCustomizationScope>();
 	private readonly _mcpServerSupportScopes = new Map<string, AgentHostMcpServerSupportScope>();
 	private readonly _syncProviders = new Map<string, AgentCustomizationSyncProvider>();
+	private _startupToolsWait: Promise<void> | undefined;
 	private _isDisposed = false;
 
+	/**
+	 * @param _startupToolsRegistered Resolves once the contributions that
+	 * register client tools during startup have been created; `undefined` when
+	 * there is nothing to wait for.
+	 */
 	constructor(
+		private _startupToolsRegistered: Promise<void> | undefined,
 		@ILanguageModelToolsService private readonly _toolsService: ILanguageModelToolsService,
 		@IStorageService private readonly _storageService: IStorageService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@IAgentHostToolSetEnablementService private readonly _toolSetEnablementService: IAgentHostToolSetEnablementService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
+		@ITestService private readonly _testService: ITestService,
+		@ITestResultService private readonly _testResultService: ITestResultService,
 	) {
 		super();
 		this._allToolsObs = this._toolsService.observeTools(undefined);
 		this._allToolSetsObs = this._toolsService.toolSets;
+		this._workspaceFoldersObs = observableFromEvent(
+			this,
+			this._workspaceContextService.onDidChangeWorkspaceFolders,
+			() => this._workspaceContextService.getWorkspace().folders,
+		);
+		this._hasTestResultsObs = observableFromEvent(
+			this,
+			this._testResultService.onResultsChanged,
+			() => this._testResultService.results.some(r => r.tasks.length > 0),
+		);
 	}
 
 	acquireScope(sessionType: string, roots: readonly URI[]): IAgentCustomizationScope {
@@ -298,7 +336,7 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 				this.getSyncProvider(sessionType),
 				// A host that does not share the client's filesystem needs user storage shipped over the wire.
 				isRemoteAgentHostSessionType(sessionType),
-				type => this._getClientTools(type),
+				(type, scopeRoots) => this._getScopeClientTools(type, scopeRoots),
 				() => this._removeScope(serviceScopeKey, createdScope),
 			);
 			scope = createdScope;
@@ -424,6 +462,20 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 		};
 	}
 
+	whenStartupToolsRegistered(token: CancellationToken): Promise<void> {
+		const startupToolsRegistered = this._startupToolsRegistered;
+		if (!startupToolsRegistered) {
+			return Promise.resolve();
+		}
+		// Bounded so a stalled restore delays turns once instead of blocking them.
+		this._startupToolsWait ??= raceTimeout(startupToolsRegistered, STARTUP_TOOLS_REGISTRATION_TIMEOUT).then(() => {
+			this._startupToolsRegistered = undefined;
+			// Tool registrations notify observers after a debounce; the turn must see them now.
+			this._toolsService.flushToolUpdates();
+		});
+		return raceCancellation(this._startupToolsWait, token);
+	}
+
 	private _getSessionTools(sessionResource: URI): ISettableObservable<readonly ToolDefinition[]> {
 		let tools = this._sessionTools.get(sessionResource);
 		if (!tools) {
@@ -431,6 +483,34 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 			this._sessionTools.set(sessionResource, tools);
 		}
 		return tools;
+	}
+
+	private _getScopeClientTools(sessionType: string, roots: readonly URI[]): IObservable<readonly ToolDefinition[]> {
+		const baseTools = this._getClientTools(sessionType);
+		const isRemote = isRemoteAgentHostSessionType(sessionType);
+		return derived(reader => {
+			const tools = baseTools.read(reader);
+			if (isRemote || roots.length === 0) {
+				return tools.filter(tool => tool.name !== RUN_TESTS_TOOL_NAME && tool.name !== TEST_FAILURE_TOOL_NAME);
+			}
+			const workspaceFolders = this._workspaceFoldersObs.read(reader);
+			// Require exact folder equality (not isEqualOrParent) so git worktrees nested inside a repo folder are withheld.
+			const rootsMatchWorkspace = workspaceFolders.length > 0
+				&& roots.every(root => workspaceFolders.some(folder => this._uriIdentityService.extUri.isEqual(root, folder.uri)));
+			if (!rootsMatchWorkspace) {
+				return tools.filter(tool => tool.name !== RUN_TESTS_TOOL_NAME && tool.name !== TEST_FAILURE_TOOL_NAME);
+			}
+			const hasControllers = this._testService.testControllers.read(reader).size > 0;
+			const allowRunTests = hasControllers;
+			const allowTestFailure = hasControllers || this._hasTestResultsObs.read(reader);
+			if (allowRunTests && allowTestFailure) {
+				return tools;
+			}
+			return tools.filter(tool =>
+				(allowRunTests || tool.name !== RUN_TESTS_TOOL_NAME)
+				&& (allowTestFailure || tool.name !== TEST_FAILURE_TOOL_NAME)
+			);
+		});
 	}
 
 	private _getClientTools(sessionType: string): IObservable<readonly ToolDefinition[]> {
@@ -551,4 +631,11 @@ function createStandaloneScopeAuthority(sessionType: string, scopeKey: string): 
 /** Debounce window (ms) used to coalesce bursts of customization change events into a single re-resolution. */
 const CUSTOMIZATION_UPDATE_DEBOUNCE_DELAY = 50;
 
-registerSingleton(IAgentHostActiveClientService, AgentHostActiveClientService, InstantiationType.Delayed);
+/** Upper bound (ms) for turns waiting on tools that contributions register after restore. */
+const STARTUP_TOOLS_REGISTRATION_TIMEOUT = 5_000;
+
+const RUN_TESTS_TOOL_NAME = RunTestTool.DEFINITION.toolReferenceName ?? RunTestTool.ID;
+const TEST_FAILURE_TOOL_NAME = TestFailureTool.DEFINITION.toolReferenceName ?? TestFailureTool.ID;
+
+// Client tools such as `create_dev_container` are registered by `AfterRestored` contributions.
+registerSingleton(IAgentHostActiveClientService, new SyncDescriptor(AgentHostActiveClientService, [Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench).whenRestored], true));

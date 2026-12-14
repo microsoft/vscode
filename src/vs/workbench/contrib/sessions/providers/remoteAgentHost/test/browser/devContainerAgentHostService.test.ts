@@ -17,7 +17,7 @@ import { URI } from '../../../../../../../base/common/uri.js';
 import { devContainerSamples, devContainerSampleUri } from '../../../../../../../platform/agentHost/common/devContainerSamples.js';
 import { findDevContainerEnvironment } from '../../../../../../../platform/agentHost/common/devContainerEnvironments.js';
 import { getAgentHostExtensionInitializeResultMeta } from '../../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
-import { IDevContainerAgentHostMainService, IDevContainerEngines, IDevContainerHostFolderContainer } from '../../../../../../../platform/agentHost/common/devContainerAgentHost.js';
+import { DevContainerFolderContainersError, IDevContainerAgentHostMainService, IDevContainerEngines, IDevContainerHostFolderContainer } from '../../../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { resolveDevContainerSourceWorkspace } from '../../../../browser/openInVSCodeUtils.js';
 import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
@@ -2178,9 +2178,41 @@ suite('Dev Container Agent Host Service', () => {
 			await timeout(0);
 			const failed = { runningCount: undefined, stoppedCount: undefined, dockerCount: undefined, wslcCount: undefined };
 			assert.deepStrictEqual(telemetry.events, [
-				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'local', outcome: 'timedOut', ...failed } },
-				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'listed', runningCount: 2, stoppedCount: 1, dockerCount: 2, wslcCount: 1 } },
-				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'failed', ...failed } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'local', outcome: 'timedOut', failureCause: 'timeout', ...failed } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'listed', failureCause: undefined, runningCount: 2, stoppedCount: 1, dockerCount: 2, wslcCount: 1 } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'failed', failureCause: 'hostConnection', ...failed } },
+			]);
+		});
+
+		test('reports why a listing failed, as classified where it failed', async () => {
+			const remoteService = store.add(new TestRemoteAgentHostService());
+			remoteService.configuredEntries = [{ name: 'Build', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:build', hostName: 'build' } }];
+			const telemetry = new TestTelemetryService();
+			// Shared-process IPC delivers this computer's error with its name and message only.
+			const localError = Object.assign(new Error('Cannot list Docker containers (exit 1)'), { name: new DevContainerFolderContainersError('daemon', '').name });
+			const discovery = store.add(new DevContainerFolderDiscovery(
+				() => upcastPartial<IDevContainerAgentHostConnector>({ listLocalFolderContainers: () => Promise.reject(localError) }),
+				remoteService,
+				new TestConfigurationService({ [DevContainerAgentHostEnabledSettingId]: true, [RemoteAgentHostsEnabledSettingId]: true, [DevContainerDiscoveryEnabledSettingId]: true }),
+				new NullLogService(),
+				telemetry,
+			));
+			await discovery.refresh();
+			// The protocol client rejects with the cause its host sent, `timeout` when every engine stalled, or `hostOutdated` when the host sent none.
+			for (const error of [new DevContainerFolderContainersError('daemon', 'Failed'), new DevContainerFolderContainersError('timeout', 'Failed'), new DevContainerFolderContainersError('hostOutdated', 'Failed'), new Error('Unexpected')]) {
+				remoteService.setHostConnection('ssh:build', new class extends mock<IAgentConnection>() {
+					override readonly initializeResult = constObservable({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: getAgentHostExtensionInitializeResultMeta(true, true) });
+					override readonly devContainerService = upcastPartial<IDevContainerAgentHostMainService>({ listFolderContainers: () => Promise.reject(error) });
+				}());
+				await timeout(0);
+			}
+			const failed = { runningCount: undefined, stoppedCount: undefined, dockerCount: undefined, wslcCount: undefined };
+			assert.deepStrictEqual(telemetry.events, [
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'local', outcome: 'failed', failureCause: 'daemon', ...failed } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'failed', failureCause: 'daemon', ...failed } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'timedOut', failureCause: 'timeout', ...failed } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'failed', failureCause: 'hostOutdated', ...failed } },
+				{ eventName: 'vscodeAgents.devContainer/folderDiscovery', data: { hostKind: 'ssh', outcome: 'failed', failureCause: 'other', ...failed } },
 			]);
 		});
 	});

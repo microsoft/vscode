@@ -15,6 +15,27 @@ import { isResponseSelectionSupported } from '../../../browser/chat.js';
 suite('Chat Accessibility Help', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('explains suggested request shortcuts and that drafts are not sent automatically', () => {
+		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true);
+		assert.ok(help.includes('<keybinding:workbench.action.chat.takeSuggestedRequestIntoInput>'));
+		assert.ok(help.includes('<keybinding:workbench.action.chat.dismissSuggestedRequest>'));
+		assert.ok(help.includes('not sent until you send it'));
+	});
+
+	test('names the Suggest Next Message key and what it suggests', () => {
+		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true);
+		assert.deepStrictEqual({
+			key: help.includes('Suggest Next Message<keybinding:chat.nextActionPrediction.suggest>'),
+			setting: help.includes('chat.nextActionPrediction.enabled'),
+			abstain: help.includes('you hear No suggestion right now'),
+		}, { key: true, setting: true, abstain: true });
+	});
+
+	test('leaves out Suggest Next Message while suggestions on request are off', () => {
+		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false);
+		assert.ok(!help.includes('Suggest Next Message'));
+	});
+
 	test('keeps confirmation and reading guidance without implementation guarantees', () => {
 		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true);
 		assert.deepStrictEqual({
@@ -229,7 +250,7 @@ suite('Chat Accessibility Help', () => {
 			return {
 				sessionChanges: help.includes('changes across the whole session instead of showing a Changes pill'),
 				disclosure: help.includes('Enter or Space to expand or collapse it'),
-				openFile: help.includes('Up and Down Arrow to choose a file, and Enter to open it in a regular editor at its first edit.'),
+				openFile: help.includes('Up and Down Arrow to choose a file, and Enter to open it in a regular editor at its first edit, or in a diff editor when the chat.editing.reviewInDiffEditor setting is enabled.'),
 				headingActions: help.includes('The Keep, Undo, and View All Edits buttons after the heading keep or undo the changes to every file in the working set, or open all of them in a diff editor')
 					? 'Keep, Undo, View All Edits'
 					: help.includes('The Keep and View All Edits buttons after the heading keep the changes to every file in the working set, or open all of them in a diff editor') ? 'Keep, View All Edits' : undefined,
