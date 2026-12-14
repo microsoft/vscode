@@ -1063,9 +1063,35 @@ suite('RemoteSessionMessageRouter', () => {
 		connections.registerSessionResource(backendSession, 'second');
 		assert.strictEqual(prepared.toolSpecificData, undefined);
 		const result = await tool.invoke(invocation, async () => 0, { report: () => { } }, CancellationToken.None);
-		assert.strictEqual(result.toolSpecificData?.kind, 'sessionCreated');
+		const target = result.toolSpecificData;
+		assert.ok(target?.kind === 'sessionCreated');
+		assert.ok(result.toolResultMessage && typeof result.toolResultMessage !== 'string');
+		assert.ok(result.toolResultMessage.value.includes(target.openLink));
 		assert.deepStrictEqual([first.dispatched.map(entry => entry.channel), second.dispatched.length],
 			[[buildChatUri(backendSession, 'original-chat').toString()], 0]);
+	});
+
+	test('isolates copied-link approvals with the same call ID in different originating chats', async () => {
+		const { tool, first, second, sessions, connections } = setup();
+		connections.registerSessionResource(backendSession, 'first');
+		const makeInvocation = (sessionResource: URI, message: string): IToolInvocation => ({
+			callId: 'shared-copy-link-id',
+			toolId: tool.getToolData().id,
+			context: { sessionResource },
+			parameters: { session: buildExternalOpenSessionLinkUri('vscode-insiders', backendSession, 'original-chat'), message },
+		});
+		const firstInvocation = makeInvocation(sessions[0].resource, 'First chat');
+		const secondInvocation = makeInvocation(sessions[2].resource, 'Second chat');
+		for (const invocation of [firstInvocation, secondInvocation]) {
+			await tool.prepareToolInvocation({
+				toolCallId: invocation.callId, chatSessionResource: invocation.context?.sessionResource, parameters: invocation.parameters,
+			}, CancellationToken.None);
+		}
+
+		tool.handleConfirmationDenied(secondInvocation);
+		await assert.rejects(tool.invoke(secondInvocation, async () => 0, { report: () => { } }, CancellationToken.None), /no confirmed destination/);
+		await tool.invoke(firstInvocation, async () => 0, { report: () => { } }, CancellationToken.None);
+		assert.deepStrictEqual([first.dispatched.map(entry => entry.action.message.text), second.dispatched.length], [['First chat'], 0]);
 	});
 
 	test('tool accepts a copied frontend link and rejects a mismatched authority', async () => {
