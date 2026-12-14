@@ -44,6 +44,13 @@ export interface MarkdownRenderOptions {
 
 	readonly sanitizerConfig?: MarkdownSanitizerConfig;
 
+	/**
+	 * Lets the browser load an image only once it is rendered in or near the visible area,
+	 * instead of when the Markdown is rendered. Use this where many images can be rendered
+	 * that are hidden or far away, such as in a long or collapsed transcript.
+	 */
+	readonly lazyLoadImages?: boolean;
+
 	readonly markedOptions?: MarkdownRendererMarkedOptions;
 	readonly markedExtensions?: marked.MarkedExtension[];
 }
@@ -454,6 +461,10 @@ function replaceChildrenPreservingCodeBlocks(target: HTMLElement, source: HTMLEl
 function rewriteRenderedLinks(markdown: IMarkdownString, options: MarkdownRenderOptions, root: HTMLElement, disposables: DisposableStore) {
 	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	for (const el of root.querySelectorAll('img, audio, video, source')) {
+		if (options.lazyLoadImages && el.tagName === 'IMG') {
+			// Set before the browser starts loading the image, which it does once this task ends
+			el.setAttribute('loading', 'lazy');
+		}
 		const src = el.getAttribute('src'); // Get the raw 'src' attribute value as text, not the resolved 'src'
 		if (src) {
 			let href = src;

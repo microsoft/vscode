@@ -565,6 +565,45 @@ suite('ChatResourceGroupWidget', () => {
 		}, { initialFilePills: 1, initialImages: 0, finalImages: 1, decoded: true, hoverImages: 1 });
 	});
 
+	test('tool result thumbnails wait in a collapsed section until it is expanded', async () => {
+		const reads: string[] = [];
+		instantiationService.stub(IFileService, store.add(new class extends TestFileService {
+			override async readFile(uri: URI) {
+				reads.push(uri.path);
+				return { ...await super.readFile(uri), value: decodeBase64(imageData) };
+			}
+		}()));
+		const section = dom.append(mainWindow.document.body, dom.$<HTMLDetailsElement>('details'));
+		store.add(toDisposable(() => section.remove()));
+		const widget = store.add(instantiationService.createInstance(ChatResourceGroupWidget, [
+			{ kind: 'data', uri: URI.file('/generated/embedded.png'), mimeType: 'image/png', base64Value: imageData },
+			{ kind: 'data', uri: URI.file('/generated/referenced.png'), mimeType: 'image/png' },
+			{ kind: 'data', uri: URI.file('/generated/bytes.png'), mimeType: 'image/png', value: decodeBase64(imageData).buffer },
+		], undefined));
+		section.append(dom.$('summary'), widget.domNode);
+		const state = () => ({ reads: [...reads], images: snapshot(widget).images, filePills: snapshot(widget).filePills });
+
+		// Longer than a deferral by time alone would take
+		await timeout(300);
+		const collapsed = state();
+		section.open = true;
+		await new Promise<void>(resolve => {
+			const observer = new MutationObserver(() => {
+				if (snapshot(widget).images === 3) {
+					observer.disconnect();
+					resolve();
+				}
+			});
+			observer.observe(widget.domNode, { childList: true, subtree: true });
+			store.add(toDisposable(() => observer.disconnect()));
+		});
+
+		assert.deepStrictEqual({ collapsed, expanded: state() }, {
+			collapsed: { reads: [], images: 0, filePills: 2 },
+			expanded: { reads: ['/generated/referenced.png'], images: 3, filePills: 0 },
+		});
+	});
+
 	test('tool result thumbnails show an image placeholder, not a warning, until they are ready', async () => {
 		const widget = render([{ kind: 'data', uri: resource, mimeType: 'image/png', value: decodeBase64(imageData).buffer }], false);
 		const state = () => ({

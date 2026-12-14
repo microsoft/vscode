@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../browser/window.js';
-import { fillInIncompleteTokens, renderMarkdown, renderAsPlaintext } from '../../browser/markdownRenderer.js';
+import { fillInIncompleteTokens, MarkdownRenderOptions, renderMarkdown, renderAsPlaintext } from '../../browser/markdownRenderer.js';
 import { escapeMarkdownLinkText, IMarkdownString, MarkdownString, removeMarkdownEscapes } from '../../common/htmlContent.js';
 import { toDisposable } from '../../common/lifecycle.js';
 import * as marked from '../../common/marked/marked.js';
@@ -332,6 +332,12 @@ suite('MarkdownRenderer', () => {
 			})).element;
 
 			assert.strictEqual(result.querySelectorAll('img').length, 1);
+		});
+
+		test('images load lazily only when asked to', () => {
+			const markdown = { value: '![image](data:image/png;base64,AA==)' };
+			const loading = (options?: MarkdownRenderOptions) => store.add(renderMarkdown(markdown, options)).element.querySelector('img')?.getAttribute('loading');
+			assert.deepStrictEqual([loading(), loading({ lazyLoadImages: true })], [null, 'lazy']);
 		});
 
 		test('image width from title params', () => {

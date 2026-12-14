@@ -572,7 +572,16 @@ suite('ChatMarkdownContentPart', () => {
 			await fileService.writeFile(resource, imageBytes);
 		});
 
+		/** Chat images load once they are rendered near the visible area, as in a transcript. */
+		function show(part: ChatMarkdownContentPart): void {
+			if (!part.domNode.isConnected) {
+				mainWindow.document.body.appendChild(part.domNode);
+				disposables.add(toDisposable(() => part.domNode.remove()));
+			}
+		}
+
 		async function waitForImage(part: ChatMarkdownContentPart): Promise<HTMLImageElement> {
+			show(part);
 			const image = part.domNode.querySelector('img')!;
 			if (image.complete && image.naturalWidth > 0) {
 				return image;
@@ -767,6 +776,7 @@ suite('ChatMarkdownContentPart', () => {
 		test('preserves alternative text when the browser cannot decode the image', async () => {
 			await fileService.writeFile(resource, VSBuffer.fromString('not an image'));
 			const part = createMarkdownPart('![Robot](./image.png)');
+			show(part);
 			const image = part.domNode.querySelector('img')!;
 			const failed = new DeferredPromise<void>();
 			disposables.add(addDisposableListener(image, 'error', () => failed.complete()));

@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../../../base/browser/dom.js';
-import { disposableTimeout } from '../../../../../../base/common/async.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../../base/common/event.js';
@@ -26,6 +25,7 @@ import { ILabelService } from '../../../../../../platform/label/common/label.js'
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IProgressService, ProgressLocation } from '../../../../../../platform/progress/common/progress.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { runWhenNearViewport } from '../../../../../browser/chatImageVisibility.js';
 import { REVEAL_IN_EXPLORER_COMMAND_ID } from '../../../../files/browser/fileConstants.js';
 import { CHAT_ATTACHABLE_IMAGE_MIME_TYPES, getAttachableImageExtension } from '../../../common/model/chatModel.js';
 import { IChatRequestVariableEntry, isImageVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
@@ -37,12 +37,6 @@ import { IChatCollapsibleIODataPart } from './chatToolInputOutputContentPart.js'
 export interface IChatToolOutputResourceToolbarContext {
 	parts: IChatCollapsibleIODataPart[];
 }
-
-/**
- * Delay in milliseconds before decoding base64 image data.
- * This avoids expensive decode operations during scrolling.
- */
-const IMAGE_DECODE_DELAY_MS = 100;
 
 /**
  * A reusable widget for rendering a group of resource data parts (files, images)
@@ -73,7 +67,7 @@ export class ChatResourceGroupWidget extends Disposable {
 		this._fillInResourceGroup(parts, el.items, el.actions);
 	}
 
-	private async _fillInResourceGroup(parts: IChatCollapsibleIODataPart[], itemsContainer: HTMLElement, actionsContainer: HTMLElement) {
+	private _fillInResourceGroup(parts: IChatCollapsibleIODataPart[], itemsContainer: HTMLElement, actionsContainer: HTMLElement) {
 		// Only ordinary attachment thumbnails use the deferred file-placeholder path.
 		const entries: IChatRequestVariableEntry[] = [];
 		const imageBase64Data = new Map<string, IChatImageBase64Data>();
@@ -91,27 +85,16 @@ export class ChatResourceGroupWidget extends Disposable {
 					}
 					const value = part.base64Value === undefined ? part.value : undefined;
 					entries.push({ kind: 'image', id, name, value: value ?? part.uri, mimeType: imageMimeType, isURL: !value && part.base64Value === undefined, references: [{ kind: 'reference', reference: part.uri }] });
-				} else if (part.base64Value) {
-					// Defer base64 decode - use file placeholder for now
-					entries.push({ kind: 'file', id: generateUuid(), name, fullName: part.uri.path, value: part.uri });
-					deferredImageParts.push({ index: i, part, mimeType: imageMimeType });
-				} else if (part.value) {
+				} else if (!part.base64Value && part.value) {
 					entries.push({ kind: 'image', id: generateUuid(), name, value: part.value, mimeType: imageMimeType, isURL: false, references: [{ kind: 'reference', reference: part.uri }] });
 				} else {
-					const value = await this._fileService.readFile(part.uri).then(f => f.value.buffer, () => undefined);
-					if (!value) {
-						entries.push({ kind: 'file', id: generateUuid(), name, fullName: part.uri.path, value: part.uri });
-					} else {
-						entries.push({ kind: 'image', id: generateUuid(), name, value, mimeType: imageMimeType, isURL: false, references: [{ kind: 'reference', reference: part.uri }] });
-					}
+					// The bytes are decoded or read once the group is visible - use a file placeholder for now
+					entries.push({ kind: 'file', id: generateUuid(), name, fullName: part.uri.path, value: part.uri });
+					deferredImageParts.push({ index: i, part, mimeType: imageMimeType });
 				}
 			} else {
 				entries.push({ kind: 'file', id: generateUuid(), name, fullName: part.uri.path, value: part.uri });
 			}
-		}
-
-		if (this._store.isDisposed) {
-			return;
 		}
 
 		const attachments = this._register(this._instantiationService.createInstance(
@@ -160,22 +143,29 @@ export class ChatResourceGroupWidget extends Disposable {
 		}));
 		toolbar.context = { parts } satisfies IChatToolOutputResourceToolbarContext;
 
-		// Second pass: decode base64 images asynchronously and update in place
+		// Second pass: load the deferred images and update in place. That waits until the group is near
+		// the visible area, so that a group that is collapsed away or far off does not load its images.
 		if (deferredImageParts.length > 0) {
-			this._register(disposableTimeout(() => {
+			this._register(runWhenNearViewport(this.domNode, async () => {
 				for (const { index, part, mimeType } of deferredImageParts) {
+					let value: Uint8Array | undefined;
 					try {
-						const value = decodeBase64(part.base64Value!).buffer;
-						entries[index] = { kind: 'image', id: generateUuid(), name: part.name ?? basename(part.uri), value, mimeType, isURL: false, references: [{ kind: 'reference', reference: part.uri }] };
+						value = part.base64Value ? decodeBase64(part.base64Value).buffer : (await this._fileService.readFile(part.uri)).value.buffer;
 					} catch {
-						// Keep the file placeholder on decode failure
+						// Keep the file placeholder when the image cannot be decoded or read
+					}
+					if (this._store.isDisposed) {
+						return;
+					}
+					if (value) {
+						entries[index] = { kind: 'image', id: generateUuid(), name: part.name ?? basename(part.uri), value, mimeType, isURL: false, references: [{ kind: 'reference', reference: part.uri }] };
 					}
 				}
 
 				// Update attachments in place
 				attachments.updateVariables(entries);
 				this._onDidChangeHeight.fire();
-			}, IMAGE_DECODE_DELAY_MS));
+			}));
 		}
 	}
 }
