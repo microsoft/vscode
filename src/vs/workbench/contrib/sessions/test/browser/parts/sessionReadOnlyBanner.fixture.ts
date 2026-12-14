@@ -71,7 +71,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/readOnlyBanner/' }, {
 		labels: { kind: 'screenshot' },
 		render: (context) => renderBanner(context, {
 			icon: Codicon.debugPause,
-			message: 'vscode-remote-try-node [Dev Container] stopped after 15 minutes of inactivity. Send a message to start it again.',
+			message: 'vscode-remote-try-node [Dev Container] stopped after 15 minutes of inactivity. Start it to continue.',
 			action: { label: 'Start vscode-remote-try-node [Dev Container]', run: () => console.log('Start') },
 		}),
 	}),

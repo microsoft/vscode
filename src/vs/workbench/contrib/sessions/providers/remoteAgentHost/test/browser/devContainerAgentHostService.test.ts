@@ -1216,7 +1216,7 @@ suite('Dev Container Agent Host Service', () => {
 		});
 	});
 
-	test('remembers a container stopped after inactivity across reloads until it starts again', async () => {
+	test('remembers a container stopped after inactivity, and the timeout that stopped it, across reloads until it starts again', async () => {
 		const storageService = store.add(new InMemoryStorageService());
 		const configurationService = new TestConfigurationService({ [DevContainerIdleTimeoutSettingId]: 900 });
 		const sourceWorkspace = URI.file('/source');
@@ -1256,7 +1256,7 @@ suite('Dev Container Agent Host Service', () => {
 				status: provider.status,
 				idleStopped: provider.config.devContainerLifecycle!.idleStopped?.get(),
 				stoppedState: stoppedState && { title: stoppedState.title, description: stoppedState.description, message: stoppedState.message },
-				lastStopReasons: JSON.parse(storageService.get('devContainerAgentHost.connections', StorageScope.APPLICATION)!).map((stored: { lastStopReason?: string }) => stored.lastStopReason),
+				storedStops: JSON.parse(storageService.get('devContainerAgentHost.connections', StorageScope.APPLICATION)!).map((stored: { lastStopReason?: string; idleTimeoutSeconds?: number }) => ({ lastStopReason: stored.lastStopReason, idleTimeoutSeconds: stored.idleTimeoutSeconds })),
 			};
 		};
 
@@ -1265,42 +1265,56 @@ suite('Dev Container Agent Host Service', () => {
 		provider.publishSession();
 		await provider.config.devContainerLifecycle!.stop('idle');
 		const stopped = describe(provider);
+		// A shorter timeout set after the stop doesn't change the copy of the stop it didn't cause.
 		await configurationService.setUserConfiguration(DevContainerIdleTimeoutSettingId, 60);
 		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === DevContainerIdleTimeoutSettingId }));
-		const shortTimeoutDescription = provider.config.stoppedState?.get()?.description;
+		const afterSettingChange = provider.config.stoppedState?.get()?.description;
 		const reloaded = startService();
 		const restored = describe(reloaded);
 		await reloaded.config.devContainerLifecycle!.connect();
 
-		assert.deepStrictEqual({ stopped, shortTimeoutDescription, restored, resumed: describe(reloaded) }, {
-			stopped: {
-				status: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.HostNotRunning),
-				idleStopped: true,
-				stoppedState: {
-					title: 'source [Dev Container] Stopped',
-					description: 'Stopped after 15 minutes of inactivity. Start it to continue.',
-					message: 'source [Dev Container] stopped after 15 minutes of inactivity. Send a message to start it again.',
-				},
-				lastStopReasons: ['idle'],
+		const stoppedAfter15Minutes = {
+			status: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.HostNotRunning),
+			idleStopped: true,
+			stoppedState: {
+				title: 'source [Dev Container] Stopped',
+				description: 'Stopped after 15 minutes of inactivity. Start it to continue.',
+				message: 'source [Dev Container] stopped after 15 minutes of inactivity. Start it to continue.',
 			},
-			shortTimeoutDescription: 'Stopped after a period of inactivity. Start it to continue.',
-			restored: {
-				status: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.HostNotRunning),
-				idleStopped: true,
-				stoppedState: {
-					title: 'source [Dev Container] Stopped',
-					description: 'Stopped after a period of inactivity. Start it to continue.',
-					message: 'source [Dev Container] stopped after a period of inactivity. Send a message to start it again.',
-				},
-				lastStopReasons: ['idle'],
-			},
+			storedStops: [{ lastStopReason: 'idle', idleTimeoutSeconds: 900 }],
+		};
+		assert.deepStrictEqual({ stopped, afterSettingChange, restored, resumed: describe(reloaded) }, {
+			stopped: stoppedAfter15Minutes,
+			afterSettingChange: 'Stopped after 15 minutes of inactivity. Start it to continue.',
+			restored: stoppedAfter15Minutes,
 			resumed: {
 				status: RemoteAgentHostConnectionStatus.connected,
 				idleStopped: false,
 				stoppedState: undefined,
-				lastStopReasons: [undefined],
+				storedStops: [{ lastStopReason: undefined, idleTimeoutSeconds: undefined }],
 			},
 		});
+	});
+
+	test('names no duration for a container stopped by a short or unknown idle timeout', () => {
+		const stoppedState = (stop: object) => {
+			const storageService = store.add(new InMemoryStorageService());
+			storageService.store('devContainerAgentHost.connections', JSON.stringify([{ workspaceUri: URI.file('/source').toString(), name: 'Source Dev Container', lastStopReason: 'idle', ...stop }]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+			const service = store.add(new TestDevContainerAgentHostService(
+				store.add(new TestInstantiationService()),
+				store.add(new TestRemoteAgentHostService()),
+				store.add(new TestSessionsProvidersService()),
+				storageService,
+			));
+			const state = service.provider!.config.stoppedState?.get();
+			return state && { description: state.description, message: state.message };
+		};
+		const durationFree = {
+			description: 'Stopped after a period of inactivity. Start it to continue.',
+			message: 'source [Dev Container] stopped after a period of inactivity. Start it to continue.',
+		};
+
+		assert.deepStrictEqual({ short: stoppedState({ idleTimeoutSeconds: 60 }), unknown: stoppedState({}) }, { short: durationFree, unknown: durationFree });
 	});
 
 	test('connects a restored workspace, and rebuilds its connection, with its remembered engine until its container is removed', async () => {
@@ -1706,6 +1720,59 @@ suite('Dev Container Agent Host Service', () => {
 				`[DevContainerAgentHost] Removing the Dev Container of source (${address}, docker) (reason: delete).`,
 				`[DevContainerAgentHost] Removed the Dev Container of source (${address}, docker) (reason: delete).`,
 			],
+		});
+	});
+
+	test('keeps a container that is starting again reported as connecting while other connections change', async () => {
+		const instantiationService = store.add(new TestInstantiationService());
+		const remoteAgentHostService = store.add(new TestRemoteAgentHostService());
+		const service = store.add(new TestDevContainerAgentHostService(
+			instantiationService,
+			remoteAgentHostService,
+			store.add(new TestSessionsProvidersService()),
+			store.add(new InMemoryStorageService()),
+		));
+		const sourceWorkspace = URI.file('/source');
+		const address = devContainerAddress(sourceWorkspace);
+		const connected = (): IDevContainerAgentHostConnection => ({
+			address,
+			name: 'Source Dev Container',
+			transportFactory: () => undefined as never,
+			engine: 'docker',
+			workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/source' }),
+		});
+		let resuming = false;
+		const resumed = new DeferredPromise<IDevContainerAgentHostConnection>();
+		const resumeStarted = new DeferredPromise<void>();
+		store.add(service.registerConnector({
+			isAvailable: async () => true,
+			showLog: async () => { },
+			createConnection: async () => {
+				if (!resuming) {
+					return connected();
+				}
+				resumeStarted.complete();
+				return resumed.p;
+			},
+			stopContainer: async () => true,
+			removeContainer: async () => true,
+		}));
+		instantiationService.stubInstance(AgentHostProtocolClient, new TestAgentConnection());
+
+		await service.connect(sourceWorkspace, CancellationToken.None);
+		const provider = service.provider!;
+		await provider.config.devContainerLifecycle!.stop('idle');
+		resuming = true;
+		const resume = provider.config.devContainerLifecycle!.connect();
+		await resumeStarted.p;
+		remoteAgentHostService.setHostConnection('ssh:other', undefined);
+		const whileStarting = provider.status;
+		resumed.complete(connected());
+		await resume;
+
+		assert.deepStrictEqual({ whileStarting, afterStart: provider.status }, {
+			whileStarting: RemoteAgentHostConnectionStatus.connecting,
+			afterStart: RemoteAgentHostConnectionStatus.connected,
 		});
 	});
 

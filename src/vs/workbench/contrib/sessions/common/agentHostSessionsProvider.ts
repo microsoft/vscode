@@ -81,7 +81,7 @@ export interface IAgentHostStoppedState {
 	readonly title: string;
 	/** Empty-state description. The chat input is hidden there, so this points at the empty state's Start action. */
 	readonly description: string;
-	/** Banner shown above a visible transcript, where the chat input stays usable. */
+	/** Banner shown above a visible transcript. This points at the banner's Start action. */
 	readonly message: string;
 	readonly icon: ThemeIcon;
 }
