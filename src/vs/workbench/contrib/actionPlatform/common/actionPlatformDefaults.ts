@@ -22,6 +22,7 @@ export const enum ActionPlatformTaskSettings {
 	AutoReview = 'actionPlatform.tasks.autoReview',
 	AutoDeploy = 'actionPlatform.tasks.autoDeploy',
 	DeployScope = 'actionPlatform.tasks.deployScope',
+	TokenBudget = 'actionPlatform.tasks.tokenBudget',
 	DefaultProvider = 'actionPlatform.agents.defaultProvider',
 	Models = 'actionPlatform.agents.models',
 	MaxParallel = 'actionPlatform.agents.maxParallel',
@@ -33,6 +34,7 @@ export const enum ActionPlatformTaskSettings {
 	AddWorktreesToWorkspace = 'actionPlatform.agents.addWorktreesToWorkspace',
 	FollowMaxPreviewTabs = 'actionPlatform.agents.followMaxPreviewTabs',
 	WatcherExcludes = 'actionPlatform.agents.watcherExcludes',
+	ExecutionGuard = 'actionPlatform.agents.executionGuard',
 	OutputRetentionLines = 'actionPlatform.output.retentionLines',
 	OutputRetentionDays = 'actionPlatform.output.retentionDays',
 }
@@ -55,12 +57,14 @@ export interface ITaskDefaults {
 	readonly autoReview: boolean;
 	readonly autoDeploy: boolean;
 	readonly deployScope: string;
+	readonly tokenBudget: number;
 	readonly permissionPolicy: PermissionPolicy;
 	readonly timeoutMinutes: number;
 	readonly briefingTokenBudget: number;
 	readonly outputMaxLines: number;
 	readonly followMode: boolean;
 	readonly addWorktreesToWorkspace: boolean;
+	readonly executionGuard: boolean;
 }
 
 export const RECOMMENDED_SETTINGS: Readonly<Record<ActionPlatformTaskSettings, unknown>> = {
@@ -78,6 +82,7 @@ export const RECOMMENDED_SETTINGS: Readonly<Record<ActionPlatformTaskSettings, u
 	[ActionPlatformTaskSettings.AutoReview]: true,
 	[ActionPlatformTaskSettings.AutoDeploy]: false,
 	[ActionPlatformTaskSettings.DeployScope]: '',
+	[ActionPlatformTaskSettings.TokenBudget]: 0,
 	[ActionPlatformTaskSettings.DefaultProvider]: '',
 	[ActionPlatformTaskSettings.Models]: {},
 	[ActionPlatformTaskSettings.MaxParallel]: 3,
@@ -89,6 +94,7 @@ export const RECOMMENDED_SETTINGS: Readonly<Record<ActionPlatformTaskSettings, u
 	[ActionPlatformTaskSettings.AddWorktreesToWorkspace]: true,
 	[ActionPlatformTaskSettings.FollowMaxPreviewTabs]: 3,
 	[ActionPlatformTaskSettings.WatcherExcludes]: ['node_modules', '.git', 'dist', 'build', 'out'],
+	[ActionPlatformTaskSettings.ExecutionGuard]: true,
 	[ActionPlatformTaskSettings.OutputRetentionLines]: 5000,
 	[ActionPlatformTaskSettings.OutputRetentionDays]: 14,
 };
@@ -153,12 +159,14 @@ export function resolveDefaults(read: SettingsReader, clis: readonly ICliDetecti
 		autoReview: autonomous || read(ActionPlatformTaskSettings.AutoReview) !== false,
 		autoDeploy: autonomous || read(ActionPlatformTaskSettings.AutoDeploy) === true,
 		deployScope: asString(read(ActionPlatformTaskSettings.DeployScope), ''),
+		tokenBudget: asNumber(read(ActionPlatformTaskSettings.TokenBudget), 0, 0, 1_000_000_000),
 		permissionPolicy: autonomous ? 'allowAll' : policy === 'strict' || policy === 'allowAll' ? policy : 'recommended',
 		timeoutMinutes: asNumber(read(ActionPlatformTaskSettings.TimeoutMinutes), 60, 1, 24 * 60),
 		briefingTokenBudget: asNumber(read(ActionPlatformTaskSettings.BriefingTokenBudget), 12000, 500, 200000),
 		outputMaxLines: asNumber(read(ActionPlatformTaskSettings.OutputMaxLines), 10000, 100, 1000000),
 		followMode: read(ActionPlatformTaskSettings.FollowMode) === true,
 		addWorktreesToWorkspace: read(ActionPlatformTaskSettings.AddWorktreesToWorkspace) !== false,
+		executionGuard: read(ActionPlatformTaskSettings.ExecutionGuard) !== false,
 	};
 }
 

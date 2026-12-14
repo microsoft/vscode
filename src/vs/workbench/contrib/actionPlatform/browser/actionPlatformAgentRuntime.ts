@@ -27,6 +27,7 @@ import {
 	IToolCall,
 } from '../common/actionPlatformAgents.js';
 import { agentProvider } from '../common/agents/agentProviders.js';
+import { guardEvent, IGuardStep } from '../common/contextEngine/executionGuard.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 
 export const IActionPlatformAgentRuntime = createDecorator<IActionPlatformAgentRuntime>('actionPlatformAgentRuntime');
@@ -37,6 +38,7 @@ export interface IAgentRunRequest {
 	readonly excludeFile?: URI;
 	readonly timeoutMinutes: number;
 	readonly outputMaxLines: number;
+	readonly executionGuard?: boolean;
 }
 
 export interface IAgentRunResult {
@@ -50,6 +52,7 @@ export interface IAgentRunResult {
 	readonly lastLines: readonly string[];
 	readonly denied?: IToolCall;
 	readonly allowed?: IToolCall;
+	readonly guardStopped?: string;
 }
 
 export interface IAgentRunEvent {
@@ -96,6 +99,9 @@ interface IRun {
 	allowed?: IToolCall;
 	finishedTurn: boolean;
 	grace?: IDisposable;
+	guardSteps: readonly IGuardStep[];
+	guardWarning?: string;
+	guardStopped?: string;
 }
 
 const EXIT_GRACE_MS = 20000;
@@ -139,7 +145,7 @@ export class ActionPlatformAgentRuntime extends Disposable implements IActionPla
 	start(request: IAgentRunRequest): { readonly runId: string; readonly result: Promise<IAgentRunResult> } {
 		const runId = generateUuid();
 		const provider = agentProvider(request.provider);
-		const run: IRun = { request, provider, parser: provider.createParser(), deferred: new DeferredPromise(), events: [], lines: [], resultText: '', isError: false, stopped: false, finishedTurn: false };
+		const run: IRun = { request, provider, parser: provider.createParser(), deferred: new DeferredPromise(), events: [], lines: [], resultText: '', isError: false, stopped: false, finishedTurn: false, guardSteps: [] };
 
 		this.runs.set(runId, run);
 		this.launch(runId, run, request.options).catch(err => this.finish(runId, null, false, String(err?.message ?? err)));
@@ -269,6 +275,31 @@ export class ActionPlatformAgentRuntime extends Disposable implements IActionPla
 
 				break;
 		}
+
+		this.guard(runId, run, event);
+	}
+
+	private guard(runId: string, run: IRun, event: AgentEvent): void {
+		if (!run.request.executionGuard || run.guardStopped) {
+			return;
+		}
+
+		const { steps, decision } = guardEvent(run.guardSteps, event);
+
+		run.guardSteps = steps;
+
+		if (decision.action === 'stop') {
+			run.guardStopped = decision.reason;
+			this.emit(runId, run, { kind: 'error', message: `Execution guard stopped the run: ${decision.reason}` });
+			this.platform.agentSignal({ id: runId, signal: 'interrupt' });
+
+			return;
+		}
+
+		if (decision.action === 'warn' && decision.reason !== run.guardWarning) {
+			run.guardWarning = decision.reason;
+			this.emit(runId, run, { kind: 'raw', text: `Execution guard warning: ${decision.reason}` });
+		}
 	}
 
 	private check(runId: string, run: IRun, call: IToolCall): void {
@@ -312,6 +343,7 @@ export class ActionPlatformAgentRuntime extends Disposable implements IActionPla
 			lastLines: run.lines.slice(-50),
 			denied: run.pending?.call ?? run.denied,
 			allowed: run.allowed,
+			guardStopped: run.guardStopped,
 		});
 	}
 

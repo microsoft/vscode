@@ -3,6 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { AgentEvent, commandOf } from '../actionPlatformAgents.js';
+
 export type GuardAction = 'continue' | 'warn' | 'stop';
 
 export type GuardStepKind = 'command' | 'file' | 'error';
@@ -77,4 +79,54 @@ export function evaluateGuard(steps: readonly IGuardStep[], usedTokens: number, 
 	}
 
 	return { action: 'continue', reason: '' };
+}
+
+const MAX_GUARD_STEPS = 50;
+
+function fileOf(input: Readonly<Record<string, unknown>>): string {
+	const value = input.file_path ?? input.path ?? input.filePath;
+
+	return typeof value === 'string' ? value : '';
+}
+
+/**
+ * Maps an agent event to the step the execution guard tracks, if any.
+ */
+export function guardStepOf(event: AgentEvent): IGuardStep | undefined {
+	if (event.kind === 'toolCall') {
+		const command = commandOf(event.call.input);
+
+		if (command) {
+			return { kind: 'command', key: command };
+		}
+
+		const file = fileOf(event.call.input);
+
+		return file ? { kind: 'file', key: `${event.call.name} ${file}` } : undefined;
+	}
+
+	if (event.kind === 'toolResult' && event.isError) {
+		return { kind: 'error', key: event.output.trim().split('\n')[0].slice(0, 200) };
+	}
+
+	if (event.kind === 'error') {
+		return { kind: 'error', key: event.message.trim().split('\n')[0].slice(0, 200) };
+	}
+
+	return undefined;
+}
+
+/**
+ * Adds an agent event to the steps of one run and decides whether the run continues, warns or stops.
+ */
+export function guardEvent(steps: readonly IGuardStep[], event: AgentEvent, limits: IGuardLimits = DEFAULT_GUARD_LIMITS): { readonly steps: readonly IGuardStep[]; readonly decision: IGuardDecision } {
+	const step = guardStepOf(event);
+
+	if (!step) {
+		return { steps, decision: { action: 'continue', reason: '' } };
+	}
+
+	const next = [...steps, step].slice(-MAX_GUARD_STEPS);
+
+	return { steps: next, decision: evaluateGuard(next, 0, limits) };
 }

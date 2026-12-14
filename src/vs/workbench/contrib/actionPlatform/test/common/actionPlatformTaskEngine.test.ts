@@ -9,6 +9,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { buildTaskGitCommand } from '../../../../../platform/actionPlatformRequest/common/actionPlatformGit.js';
 import { resolveDefaults, RECOMMENDED_SETTINGS, ActionPlatformTaskSettings } from '../../common/actionPlatformDefaults.js';
 import { IActionPlatformPipelineRun } from '../../common/actionPlatformPipelines.js';
+import { guardEvent, IGuardStep } from '../../common/contextEngine/executionGuard.js';
 import { branchName, detectTestCommand, IEngineAgentRun, IEnginePorts, isConventionalCommit, slugify, TaskEngine } from '../../common/actionPlatformTaskEngine.js';
 import { deriveTaskState, draftLane, ITask, LaneStage, TASK_SCHEMA_VERSION, TaskState } from '../../common/actionPlatformTasks.js';
 
@@ -23,6 +24,9 @@ interface IScenario {
 	readonly reviews?: string[];
 	readonly quality?: { readonly commands: string[][]; readonly codes: number[] };
 	readonly deploy?: { readonly scope: string; readonly result: string };
+	readonly testOutput?: string;
+	readonly tokenBudget?: number;
+	readonly guardStopped?: string;
 }
 
 function makeTask(apps = ['api']): ITask {
@@ -34,6 +38,8 @@ function makeTask(apps = ['api']): ITask {
 function harness(initial: ITask, scenario: IScenario = {}) {
 	let task = initial;
 	const calls: string[] = [];
+	const prompts: string[] = [];
+	const warnings: string[] = [];
 	const tests = [...(scenario.tests ?? [0])];
 	const ci = [...(scenario.ci ?? ['success'])];
 	const ciRuns = new Map<string, IActionPlatformPipelineRun[]>();
@@ -76,6 +82,7 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 		},
 		agent: {
 			run: async request => {
+				prompts.push(request.prompt);
 				calls.push(`agent ${request.lane.appId}${request.resumeSessionId ? ' resume' : ''}${request.prompt.startsWith('# Automatic review') ? ' review' : request.prompt.startsWith('# Deliver') ? ' deliver' : ''}`);
 
 				if (request.prompt.startsWith('# Automatic review')) {
@@ -90,6 +97,10 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 					scenario.cancelOnAgent.cancel();
 
 					return { ...agentRun, stopped: true };
+				}
+
+				if (scenario.guardStopped) {
+					return { ...agentRun, guardStopped: scenario.guardStopped };
 				}
 
 				return agentRun;
@@ -112,7 +123,7 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 
 				calls.push(`tests ${code}`);
 
-				return { code, output: code ? 'FAIL' : 'ok' };
+				return { code, output: code ? scenario.testOutput ?? 'FAIL' : 'ok' };
 			},
 		},
 		store: {
@@ -126,11 +137,12 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 			},
 		},
 		app: (_task, lane) => ({ repo: `/root/o/p/${lane.appName}`, defaultBranch: 'develop' }),
-		defaults: () => resolveDefaults(key => key === ActionPlatformTaskSettings.AutoReview ? scenario.autoReview === true : key === ActionPlatformTaskSettings.AutoDeploy ? !!scenario.deploy : key === ActionPlatformTaskSettings.DeployScope ? scenario.deploy?.scope : RECOMMENDED_SETTINGS[key as ActionPlatformTaskSettings], [{ id: 'claude', installed: true }]),
+		defaults: () => resolveDefaults(key => key === ActionPlatformTaskSettings.AutoReview ? scenario.autoReview === true : key === ActionPlatformTaskSettings.AutoDeploy ? !!scenario.deploy : key === ActionPlatformTaskSettings.DeployScope ? scenario.deploy?.scope : key === ActionPlatformTaskSettings.TokenBudget ? scenario.tokenBudget ?? 0 : RECOMMENDED_SETTINGS[key as ActionPlatformTaskSettings], [{ id: 'claude', installed: true }]),
 		sleep: async () => undefined,
+		warn: (_taskId, _appId, message) => { warnings.push(message); },
 	};
 
-	return { engine: new TaskEngine(ports), calls, get task() { return task; } };
+	return { engine: new TaskEngine(ports), calls, prompts, warnings, get task() { return task; } };
 }
 
 function laneSummary(task: ITask) {
@@ -259,6 +271,55 @@ suite('ActionPlatform task engine', () => {
 		h.engine.dispose();
 
 		assert.deepStrictEqual([laneSummary(h.task)[0].status, laneSummary(h.task)[0].attempt, h.calls.filter(call => call.startsWith('push')).length, h.calls.filter(call => call.startsWith('agent')), h.task.apps[0].ci], ['done', 1, 2, ['agent api', 'agent api resume'], { runNumber: 2, status: 'success' }]);
+	});
+
+	test('retry feedback is optimized and keeps the error line', async () => {
+		const lines = Array.from({ length: 150 }, (_, index) => index === 80 ? 'Error: expected 200 got 500' : `pass ${index}`);
+		const h = harness(makeTask(), { tests: [1, 0], testOutput: lines.join('\n') });
+
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		h.engine.dispose();
+
+		const retry = h.prompts[1];
+
+		assert.deepStrictEqual([h.prompts.length, retry.includes('Error: expected 200 got 500'), retry.includes('[49 lines omitted]'), retry.includes('pass 60\n'), retry.includes('pass 149')], [2, true, true, false, true]);
+	});
+
+	test('the token budget warns, then stops new agent runs and blocks the lane', async () => {
+		const warned = harness(makeTask(), { tests: [1, 0], tokenBudget: 18 });
+		const stopped = harness(makeTask(), { tests: [1], tokenBudget: 10 });
+
+		await warned.engine.runLane('T-1', 'api', CancellationToken.None);
+		await stopped.engine.runLane('T-1', 'api', CancellationToken.None);
+		[warned, stopped].forEach(h => h.engine.dispose());
+
+		assert.deepStrictEqual([warned, stopped].map(h => [laneSummary(h.task)[0].status, laneSummary(h.task)[0].reason, h.calls.filter(call => call.startsWith('agent')).length, h.warnings]), [
+			['done', undefined, 2, ['The task used 15 of its 18 token budget.']],
+			['blocked', 'The task reached its token budget (15 of 10 tokens). Raise actionPlatform.tasks.tokenBudget to continue.', 1, []],
+		]);
+	});
+
+	test('the execution guard warns on repeated steps, stops at five and blocks the lane', async () => {
+		let steps: readonly IGuardStep[] = [];
+		const actions: string[] = [];
+
+		for (let index = 0; index < 5; index++) {
+			const result = guardEvent(steps, { kind: 'toolCall', call: { id: String(index), name: 'Bash', input: { command: 'pnpm test' } } });
+
+			steps = result.steps;
+			actions.push(result.decision.action);
+		}
+
+		const h = harness(makeTask(), { guardStopped: 'loop: command "pnpm test" repeated 5 times' });
+
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		h.engine.dispose();
+
+		assert.deepStrictEqual([actions, laneSummary(h.task)[0].status, laneSummary(h.task)[0].reason], [
+			['continue', 'continue', 'warn', 'warn', 'stop'],
+			'blocked',
+			'The execution guard stopped the agent: loop: command "pnpm test" repeated 5 times',
+		]);
 	});
 
 	test('read-only scope, bad commits and stop', async () => {

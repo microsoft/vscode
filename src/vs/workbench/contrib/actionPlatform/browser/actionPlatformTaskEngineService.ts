@@ -183,6 +183,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			},
 			defaults: () => this.detection.defaults(),
 			sleep: (ms, token) => timeout(ms, token),
+			warn: (taskId, appId, message) => this.log(taskId, { at: Date.now(), appId, kind: 'warning', text: message }),
 		};
 	}
 
@@ -280,6 +281,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			excludeFile: joinPath(URI.file(request.repo), '.git', 'info', 'exclude'),
 			timeoutMinutes: defaults.timeoutMinutes,
 			outputMaxLines: defaults.outputMaxLines,
+			executionGuard: defaults.executionGuard,
 		});
 		const key = laneKey(request.task.id, request.lane.appId);
 		const entry = { taskId: request.task.id, appId: request.lane.appId, transcript: [] as string[] };

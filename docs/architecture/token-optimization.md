@@ -44,6 +44,12 @@ The headline number in the UI is `inputTokens + outputTokens`. The tooltip shows
 
 Pure, provider-agnostic modules now live in `common/contextEngine/`, each with unit tests and a page here: [output optimizer](output-optimizer.md), [execution guard](execution-guard.md), [context engine](context-engine.md), [task memory](memory.md), [checkpoints](checkpoints.md), [model router](router.md), [budgets](budgets.md) and [usage dashboard model](usage-dashboard.md). None of them is wired into the task engine, the agent runtime or the UI yet.
 
+## Wired into the task engine
+
+- Output optimizer: the failing test, quality check and CI output that the engine sends back to the agent in a retry prompt goes through `optimizeOutput`, which keeps the head, the tail and every error line of the middle. The agent's own output and the text read by the review and deploy result parsers are not optimized.
+- Execution guard: with `actionPlatform.agents.executionGuard` on (default), the agent runtime feeds each run's tool calls (command or file) and errors to the guard. The same step 3 times in a row logs a warning event; 5 times interrupts the run, records the reason in the lane's events and blocks the lane. Guard state lives in the run and ends with it.
+- Budgets: `actionPlatform.tasks.tokenBudget` (0 = off) limits the input and output tokens of a task across all its lanes. At 80% the engine logs a warning event; at the limit it starts no new agent run for the task and blocks the lane with the reason.
+
 ## Not built yet
 
-Wiring of the modules above, persistence implementations for memory and checkpoints, the native agent runtime for API providers and the dashboard UI. Nothing in this document claims a measured saving. Savings are only measured by the included benchmark helper on given input and are not yet validated on real runs.
+The model router, project memory, checkpoints, context ranking and the dashboard are not wired into the task engine; they exist only as tested pure modules. Persistence for memory and checkpoints, a daily budget and the native agent runtime for API providers are not built. Nothing in this document claims a measured saving. Savings are only measured by the included benchmark helper on given input and are not yet validated on real runs.

@@ -11,6 +11,8 @@ import { buildBriefing, IBriefingNote, parseContextUpdates } from './actionPlatf
 import { ITaskDefaults } from './actionPlatformDefaults.js';
 import { buildDeployPrompt, buildReviewPrompt, parseDeployResult, parseReviewResult } from './actionPlatformAutomation.js';
 import { CiState, ciStateOf, IActionPlatformPipelineRun, latestRunFor } from './actionPlatformPipelines.js';
+import { budgetStatus } from './contextEngine/budgets.js';
+import { optimizeOutput } from './contextEngine/outputOptimizer.js';
 import { IStageRecord, ITask, ITaskApp, LaneStage, LaneStatus, TaskErrorKind } from './actionPlatformTasks.js';
 
 export const PROTECTED_BRANCHES = ['main', 'master', 'develop'];
@@ -134,6 +136,7 @@ export interface IEngineAgentRun {
 	readonly usage: IAgentUsage;
 	readonly lastLines: readonly string[];
 	readonly allowed?: IToolCall;
+	readonly guardStopped?: string;
 }
 
 export interface IEngineAgentRequest {
@@ -178,6 +181,7 @@ export interface IEnginePorts {
 	app(task: ITask, lane: ITaskApp): IEngineApp | undefined;
 	defaults(): ITaskDefaults;
 	sleep(ms: number, token: CancellationToken): Promise<void>;
+	warn?(taskId: string, appId: string, message: string): void;
 }
 
 export interface ILaneChange {
@@ -189,6 +193,22 @@ export interface ILaneChange {
 const MAX_AGENT_LAUNCHES = 6;
 const MAX_REVIEW_ROUNDS = 3;
 const CI_MAX_WAIT = 2 * 60 * 60_000;
+const BUDGET_WARN_RATIO = 0.8;
+
+/**
+ * Sums the agent usage of every lane of a task.
+ */
+export function taskUsage(task: ITask): IAgentUsage {
+	let inputTokens = 0;
+	let outputTokens = 0;
+
+	for (const lane of task.apps) {
+		inputTokens += lane.usage?.inputTokens ?? 0;
+		outputTokens += lane.usage?.outputTokens ?? 0;
+	}
+
+	return { inputTokens, outputTokens };
+}
 
 export class TaskEngine {
 
@@ -430,6 +450,8 @@ export class TaskEngine {
 		let allowOnce: string[] = [];
 
 		for (let launch = 0; launch < MAX_AGENT_LAUNCHES; launch++) {
+			this.checkBudget(taskId, appId, launch === 0);
+
 			const result = await this.ports.agent.run({ task, lane, worktree, repo: app.repo, prompt, resumeSessionId, allowOnce, testCommand }, token);
 
 			await this.setLane(taskId, appId, current => ({
@@ -446,6 +468,10 @@ export class TaskEngine {
 					costEstimate: result.usage.costEstimate === undefined ? current.usage?.costEstimate : (current.usage?.costEstimate ?? 0) + result.usage.costEstimate,
 				}
 			}));
+
+			if (result.guardStopped) {
+				throw new TaskEngineError('agent', `The execution guard stopped the agent: ${result.guardStopped}`, true);
+			}
 
 			if (result.stopped || token.isCancellationRequested) {
 				throw new TaskEngineError('user', 'Stopped');
@@ -480,6 +506,24 @@ export class TaskEngine {
 		throw new TaskEngineError('agent', 'The agent was relaunched too many times');
 	}
 
+	private checkBudget(taskId: string, appId: string, warn: boolean): void {
+		const budget = this.ports.defaults().tokenBudget;
+
+		if (!budget) {
+			return;
+		}
+
+		const status = budgetStatus(taskUsage(this.task(taskId)), { tokens: budget, warnRatio: BUDGET_WARN_RATIO });
+
+		if (status.state === 'stop') {
+			throw new TaskEngineError('policy', `The task reached its token budget (${status.tokens} of ${budget} tokens). Raise actionPlatform.tasks.tokenBudget to continue.`, true);
+		}
+
+		if (status.state === 'warn' && warn) {
+			this.ports.warn?.(taskId, appId, `The task used ${status.tokens} of its ${budget} token budget.`);
+		}
+	}
+
 	private async retryOrBlock(taskId: string, appId: string, kind: 'tests' | 'ci', failure: string, token: CancellationToken): Promise<LaneStage> {
 		const lane = this.lane(taskId, appId);
 		const max = this.ports.defaults().maxRetries;
@@ -508,6 +552,7 @@ export class TaskEngine {
 
 		const result = await this.ports.tests.run(worktree, command);
 		const output = result.output.split('\n').slice(-200).join('\n');
+		const feedback = optimizeOutput(result.output).text;
 
 		await this.record(taskId, appId, LaneStage.Tests, { input: command.join(' '), output });
 
@@ -517,7 +562,7 @@ export class TaskEngine {
 
 		await this.record(taskId, appId, LaneStage.Tests, { status: 'failed', error: { kind: 'tests', message: `${command.join(' ')} exited with ${result.code}` } });
 
-		return this.retryOrBlock(taskId, appId, 'tests', `The tests failed (\`${command.join(' ')}\`). Find the cause and fix it, do not stop at a report. Run the failing test alone first: if it passes alone and only times out in the full run, make it reliable (fix the slow or leaking code, or give that test a longer timeout) instead of skipping it. Never delete or skip a test to make it pass. Run the full tests again and commit.\n\n\`\`\`\n${output}\n\`\`\``, token);
+		return this.retryOrBlock(taskId, appId, 'tests', `The tests failed (\`${command.join(' ')}\`). Find the cause and fix it, do not stop at a report. Run the failing test alone first: if it passes alone and only times out in the full run, make it reliable (fix the slow or leaking code, or give that test a longer timeout) instead of skipping it. Never delete or skip a test to make it pass. Run the full tests again and commit.\n\n\`\`\`\n${feedback}\n\`\`\``, token);
 	}
 
 	private async qualityStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {
@@ -538,8 +583,6 @@ export class TaskEngine {
 			}
 
 			const result = await this.ports.tests.run(worktree, command);
-			const output = result.output.split('\n').slice(-200).join('\n');
-
 			report.push(`$ ${command.join(' ')} -> ${result.code === 0 ? 'ok' : `exit ${result.code}`}`);
 
 			await this.record(taskId, appId, LaneStage.Quality, { input: commands.map(entry => entry.join(' ')).join('\n'), output: report.join('\n') });
@@ -547,7 +590,7 @@ export class TaskEngine {
 			if (result.code !== 0) {
 				await this.record(taskId, appId, LaneStage.Quality, { status: 'failed', error: { kind: 'tests', message: `${command.join(' ')} exited with ${result.code}` } });
 
-				return this.retryOrBlock(taskId, appId, 'tests', `The quality check \`${command.join(' ')}\` failed. Fix every reported problem, run the check again and commit.\n\n\`\`\`\n${output}\n\`\`\``, token);
+				return this.retryOrBlock(taskId, appId, 'tests', `The quality check \`${command.join(' ')}\` failed. Fix every reported problem, run the check again and commit.\n\n\`\`\`\n${optimizeOutput(result.output).text}\n\`\`\``, token);
 			}
 		}
 
@@ -721,7 +764,7 @@ export class TaskEngine {
 			}
 
 			if (run && (state === CiState.Failure || state === CiState.Cancelled)) {
-				const prompt = await this.ports.platform.ciPrompt(task, appId, run.number).catch(() => `CI run #${run.number} failed.`);
+				const prompt = optimizeOutput(await this.ports.platform.ciPrompt(task, appId, run.number).catch(() => `CI run #${run.number} failed.`)).text;
 
 				await this.record(taskId, appId, LaneStage.Ci, { status: 'failed', error: { kind: 'ci', message: `CI run #${run.number} ${state}` } });
 
