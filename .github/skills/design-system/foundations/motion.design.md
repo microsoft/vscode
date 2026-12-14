@@ -285,9 +285,11 @@ Keep the listening boundary around the input surface rather than moving its cont
 
 Check [Brand expression](brand-expression.design.md#match-intensity-to-the-context) before adding expressive motion. Use one focal point and keep motion within the surface it supports.
 
-Reuse complete choreography with its existing drawing, timing, and scope. Don't copy its timing into ordinary transitions or loading indicators.
+Reuse complete choreography with its existing drawing, timing, and scope. Keep ordinary transitions and loading indicators on their standard timing.
 
-Carry one motif through the change. For example, resolve a pixel pattern into an image without adding a separate reveal effect.
+Within a transition, let one form change state. For example, resolve a pixel pattern directly into the image.
+
+Make ambient loops calm and seamless, and stop them when their surface leaves view. For [unknown progress](#unknown-progress), show activity without implying how close the task is to finishing.
 
 Check the movement in the full workflow and on repeat visits. If it competes with reading, the next action, or nearby motion, simplify it or use stillness.
 
