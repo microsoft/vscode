@@ -8,7 +8,7 @@ import { HighlightedLabel, IHighlight } from '../../../../base/browser/ui/highli
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable } from '../../../../base/common/observable.js';
-import { truncateLongLines } from '../../../../base/common/strings.js';
+import { removeAnsiEscapeCodes, truncateLongLines } from '../../../../base/common/strings.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -204,7 +204,15 @@ export class DebugExpressionRenderer {
 
 		// escapeNewLines shifts highlights in place, so copy them to keep the hover's highlights intact
 		const highlights = options.singleLine ? options.highlights?.map(h => ({ ...h })) : options.highlights;
-		const renderedValue = options.singleLine ? HighlightedLabel.escapeNewLines(value, highlights ?? []) : value;
+		let renderedValue = value;
+		if (options.singleLine) {
+			if (supportsANSI) {
+				HighlightedLabel.escapeNewLines(removeAnsiEscapeCodes(value), highlights ?? []);
+				renderedValue = HighlightedLabel.escapeNewLines(value, []);
+			} else {
+				renderedValue = HighlightedLabel.escapeNewLines(value, highlights ?? []);
+			}
+		}
 		if (supportsANSI) {
 			container.appendChild(handleANSIOutput(renderedValue, linkDetector, session ? session.root : undefined, highlights, hoverBehavior, maxLineLength || undefined));
 		} else {
