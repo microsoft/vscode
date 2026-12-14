@@ -82,7 +82,7 @@ suite('ActionPlatform mission control', () => {
 		], [
 			[LaneAction.Stop, LaneAction.Pause, LaneAction.SendInstruction, LaneAction.Permission],
 			[LaneAction.Merge, LaneAction.RequestChanges],
-			[LaneAction.RequestChanges],
+			[LaneAction.Merge, LaneAction.RequestChanges],
 			[LaneAction.Retry],
 			[],
 		]);

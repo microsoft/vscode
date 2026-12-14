@@ -401,6 +401,26 @@ export class TaskEngine {
 		return app;
 	}
 
+	async ensurePullRequest(taskId: string, appId: string): Promise<IEnginePullRequest | undefined> {
+		const lane = this.lane(taskId, appId);
+
+		if (lane.pullRequest) {
+			return lane.pullRequest;
+		}
+
+		if (!lane.branch) {
+			return undefined;
+		}
+
+		const found = await this.platformCall(() => this.ports.platform.findPullRequest(this.task(taskId), appId, lane.branch!)).catch(() => undefined);
+
+		if (found) {
+			await this.setLane(taskId, appId, current => ({ ...current, pullRequest: found }));
+		}
+
+		return found;
+	}
+
 	async setLane(taskId: string, appId: string, change: (lane: ITaskApp) => ITaskApp): Promise<ITaskApp> {
 		const task = await this.ports.store.update(taskId, current => ({ ...current, apps: current.apps.map(lane => lane.appId === appId ? change(lane) : lane) }));
 		const lane = task.apps.find(app => app.appId === appId)!;

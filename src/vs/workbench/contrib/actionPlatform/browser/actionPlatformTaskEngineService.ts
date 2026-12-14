@@ -110,6 +110,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		@IActionPlatformWorkspaces private readonly workspaces: IActionPlatformWorkspaces,
 		@IFileService private readonly fileService: IFileService,
 		@IOpenerService private readonly openerService: IOpenerService,
+		@INotificationService private readonly notificationService: INotificationService,
 	) {
 		super();
 		this.enginePorts = this.ports();
@@ -574,10 +575,12 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 	}
 
 	async openPullRequestForMerge(taskId: string, appId: string): Promise<void> {
-		const url = this.tasks.get(taskId)?.apps.find(lane => lane.appId === appId)?.pullRequest?.url;
+		const url = this.tasks.get(taskId)?.apps.find(lane => lane.appId === appId)?.pullRequest?.url ?? (await this.engine.ensurePullRequest(taskId, appId))?.url;
 
 		if (url) {
 			await this.openerService.open(URI.parse(url));
+		} else {
+			this.notificationService.warn(localize('actionPlatform.engine.noPullRequest', "No pull request was found for this branch. Push it first."));
 		}
 	}
 

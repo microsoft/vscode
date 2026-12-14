@@ -239,7 +239,7 @@ export function canRunLaneAction(action: LaneAction, lane: Pick<ITaskApp, 'stage
 		case LaneAction.Permission:
 			return !!lane.pendingPermission;
 		case LaneAction.Merge:
-			return lane.stage === LaneStage.Review && lane.status !== 'failed' && !!lane.pullRequest && context.canWrite;
+			return lane.stage === LaneStage.Review && lane.status !== 'failed';
 		case LaneAction.RequestChanges:
 			return lane.stage === LaneStage.Review && !active;
 	}
