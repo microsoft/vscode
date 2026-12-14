@@ -472,7 +472,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		const inputId = box ? answerInputId(clientId, box.requestId, box.questionId) : composerInputId(clientId);
 		// Versions only grow for the connection's life, across bridges: a relaunched session's start below the old one's would be ignored.
 		this._lastVersion = Math.max(this._lastVersion + 1, Date.now());
-		const where = box ? { requestId: box.requestId, questionId: box.questionId } : {};
+		// Only a form's fields are in its request's schema: the runtime would hide another box's words as a secret's.
+		const where = box ? { requestId: box.requestId, ...(this._runtimeToAhp.get(box.requestId)?.request === 'elicitation' ? { questionId: box.questionId } : {}) } : {};
 		const request: NextActionPredictionUpdateInputRequest = {
 			inputId,
 			version: this._lastVersion,

@@ -289,6 +289,19 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(session.inputs.slice(count).map(i => [i.requestId ?? 'composer', i.focused]), [['composer', false], ['rt-2', true]]);
 	});
 
+	test('a question\'s answer box outside a form and the plan review\'s feedback box report no field, so the runtime keeps their words', () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.linkRequest('rt-1', 'ahp-1', 'user_input', ['answer']);
+		bridge.linkRequest('rt-2', 'ahp-2', 'exit_plan_mode', ['feedback']);
+		bridge.linkRequest('rt-3', 'ahp-3', 'elicitation', ['color']);
+		for (const [requestId, questionId] of [['ahp-1', 'answer'], ['ahp-2', 'feedback'], ['ahp-3', 'color']]) {
+			bridge.updatePresence('w', { ...sharingPresence, inputFocused: false, focusedAnswer: { requestId, question: 0 } });
+			bridge.updateInput('w', { kind: 'answer', requestId, questionId, text: 'go on' });
+		}
+		assert.deepStrictEqual(session.inputs.filter(i => i.text).map(i => [i.requestId, i.questionId]), [['rt-1', undefined], ['rt-2', undefined], ['rt-3', 'color']]);
+	});
+
 	test('each input reports its own focus, and only the focused one carries its text: the composer, or the answer box its window focused', () => {
 		const session = new FakeSession();
 		const { bridge } = createBridge(session);
