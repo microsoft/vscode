@@ -4455,6 +4455,7 @@ suite('AgentHostChatContribution', () => {
 						asked.push(agentHostService.dispatchedActions.flatMap(({ action }) => action.type === ActionType.ChatDraftChanged ? [action.draft?.text] : []));
 						return Promise.resolve(outcomes[asked.length - 1]);
 					},
+					showRequested: () => true,
 				},
 			});
 			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/requested-suggestion' });
