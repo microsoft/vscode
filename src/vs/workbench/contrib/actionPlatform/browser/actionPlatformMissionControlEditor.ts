@@ -407,7 +407,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 		send.disabled = !this.signedIn || !task.apps.length || this.tasksService.isReadOnly(task.id);
 		send.title = this.signedIn ? '' : localize('actionPlatform.mc.signInToSend', "Sign in to send tasks.");
-		button(actions, '.ap-t-btn', localize('actionPlatform.mc.edit', "Edit"), store, () => this.commandService.executeCommand(ActionPlatformTaskCommands.OpenTasks));
+		button(actions, '.ap-t-btn', localize('actionPlatform.mc.edit', "Edit"), store, () => this.commandService.executeCommand(ActionPlatformTaskCommands.NewTask, { editTaskId: task.id }));
 		button(actions, '.ap-t-btn', localize('actionPlatform.mc.discardDraft', "Discard Draft"), store, async () => {
 			const { confirmed } = await this.dialogService.confirm({ message: localize('actionPlatform.mc.confirmDiscard', "Discard this draft? It is archived and can be shown again from the Tasks list.") });
 

@@ -41,6 +41,8 @@ import './actionPlatformLook.js';
 import './actionPlatformQuickSetup.js';
 import './actionPlatformTasksService.js';
 import './actionPlatformTasksEditor.js';
+import './actionPlatformNewTaskEditor.js';
+import './actionPlatformTasksView.js';
 import './actionPlatformAgentRuntime.js';
 import './actionPlatformContextUpdates.js';
 import './actionPlatformTaskEngineService.js';
