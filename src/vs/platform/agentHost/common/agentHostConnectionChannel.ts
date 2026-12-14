@@ -6,46 +6,48 @@
 import type { Event } from '../../../base/common/event.js';
 import type { IDisposable } from '../../../base/common/lifecycle.js';
 
-// Channels with a scheme of their own, served over AHP's `subscribe`, `dispatchAction`, `action` and `unsubscribe`
-// outside the protocol's channel types. AHP reserves `x-` names for such implementation-defined channel schemes and
-// action types, which peers use by agreement (`docs/specification/overview.md`, Extensions).
+// Connection channels: channels a host serves to one client connection at a time over AHP's `subscribe`,
+// `dispatchAction`, `action` and `unsubscribe`, outside the replicated state every client shares. Each subscription
+// has its own state and actions, which the host does not keep for replay. They include protocol-defined channels such
+// as `ahp-search:` and implementation-defined ones, whose `x-` schemes and action types peers use by agreement
+// (`docs/specification/overview.md`, Extensions).
 
-/** An action on a custom channel. Its `type` names the channel's scheme, as in `x-example/changed`. */
-export interface IAgentHostCustomChannelAction {
+/** An action on a connection channel, as in `search/queryChanged` or `x-example/changed`. */
+export interface IAgentHostConnectionChannelAction {
 	readonly type: string;
 	readonly [key: string]: unknown;
 }
 
-/** Serves one custom channel scheme on a host. */
-export interface IAgentHostCustomChannelProvider {
+/** Serves one connection channel scheme on a host. */
+export interface IAgentHostConnectionChannelProvider {
 	/**
 	 * Opens `channel` for one client connection. Throws a `ProtocolError` to refuse it. The host closes it when the
 	 * client unsubscribes, subscribes to it again, or disconnects.
 	 */
-	open(channel: string, clientId: string): IAgentHostCustomChannel;
+	open(channel: string, clientId: string): IAgentHostConnectionChannel;
 }
 
-/** A custom channel the host opened for one client connection. */
-export interface IAgentHostCustomChannel extends IDisposable {
+/** A connection channel the host opened for one client connection. */
+export interface IAgentHostConnectionChannel extends IDisposable {
 	/** The chat or session the channel shows. The client must be able to see it, as when it subscribes to it. */
 	readonly resource?: string;
 	/** The channel's state when it opens, sent as the `subscribe` snapshot. */
 	readonly state: object;
 	/** The host's actions, sent to the client after the snapshot. */
-	readonly onDidAction: Event<IAgentHostCustomChannelAction>;
+	readonly onDidAction: Event<IAgentHostConnectionChannelAction>;
 	/** An action the client dispatched on the channel. */
-	dispatch(action: IAgentHostCustomChannelAction): void;
+	dispatch(action: IAgentHostConnectionChannelAction): void;
 }
 
-/** A client's subscription to a custom channel. It subscribes again whenever its connection reconnects. */
-export interface IAgentHostCustomChannelSubscription extends IDisposable {
+/** A client's subscription to a connection channel. It subscribes again whenever its connection reconnects. */
+export interface IAgentHostConnectionChannelSubscription extends IDisposable {
 	/**
 	 * The channel's state, each time the host sends it: when subscribed, and again after a reconnect. The host has
 	 * then forgotten what the client sent on the channel before.
 	 */
 	readonly onDidSnapshot: Event<unknown>;
 	/** The host's actions after the latest snapshot. */
-	readonly onDidAction: Event<IAgentHostCustomChannelAction>;
+	readonly onDidAction: Event<IAgentHostConnectionChannelAction>;
 	/** Sends an action on the channel. Dropped until the channel is subscribed, and while the connection is down. */
-	dispatch(action: IAgentHostCustomChannelAction): void;
+	dispatch(action: IAgentHostConnectionChannelAction): void;
 }

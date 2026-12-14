@@ -10,6 +10,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, IReader, observableSignalFromEvent } from '../../../../../base/common/observable.js';
+import { isWeb } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService, LOCAL_AGENT_HOST_SCHEME_PREFIX } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -85,12 +86,32 @@ const ContinuableRemoteProviderIdsContext = new RawContextKey<string[]>('session
 const ContinuableRemoteSessionTypesContext = new RawContextKey<string[]>('sessions.continuableRemoteSessionTypes', [], { type: 'array', description: localize('continuableRemoteSessionTypes', "The session types of the sessions of remotes that are or can be shared as GitHub environments.") });
 
 /**
- * Tracks the remotes whose sessions can continue through a GitHub environment: those shared as one, also while
- * disconnected, and those this window can share as one.
+ * Tracks the remotes whose sessions can continue through a GitHub environment, in windows that support GitHub
+ * environments.
  */
 export class ContinuableRemotesContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.sessions.continuableRemotes';
+
+	constructor(
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IProductService productService: IProductService,
+	) {
+		super();
+		// Server-web does not ship the GitHub authentication browser bundle that GitHub environments need (#344852).
+		// The tracker is not created there, because creating the sharing service it depends on looks up GitHub sessions.
+		const isServerWeb = isWeb && productService.embedderIdentifier === 'server-distro';
+		if (!isServerWeb) {
+			this._register(instantiationService.createInstance(ContinuableRemotesTracker));
+		}
+	}
+}
+
+/**
+ * Tracks the remotes whose sessions can continue through a GitHub environment: those shared as one, also while
+ * disconnected, and those this window can share as one.
+ */
+class ContinuableRemotesTracker extends Disposable {
 
 	constructor(
 		@IAgentHostConnectionsService connectionsService: IAgentHostConnectionsService,

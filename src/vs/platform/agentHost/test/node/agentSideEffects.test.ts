@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { readChatUsage } from '../../common/meta/agentUsageMeta.js';
+import { withModelResponsesCapabilityMeta } from '../../common/meta/agentModelResponsesMeta.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { DeferredPromise, SequencerByKey, timeout } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -42,7 +43,7 @@ import { ChatStateSubscription } from '../../common/state/agentSubscription.js';
 import { ChangesSummary, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, ConfirmationOptionKind, type CustomizationEnablement, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind } from '../../common/state/protocol/state.js';
 import { ActionType, ActionEnvelope, AuthRequiredReason, type ChatAction, type ChatInputCompletedAction, type ChatToolCallReadyAction, type INotification, type ProgressParams, type SessionAction, type StateAction } from '../../common/state/sessionActions.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
-import { buildSubagentChatUri, buildChatUri, buildDefaultChatUri, ChatInteractivity, createErrorResponsePart, CustomizationLoadStatus, MessageAttachmentKind, MessageKind, withSessionGitState, type MessageAttachment, PendingMessageKind, readUsageInfoMeta, ResponsePartKind, ROOT_STATE_URI, SessionLifecycle, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, customizationId, type ChatInputRequest, type ClientPluginCustomization, type Customization, type ISessionGitHubState, type McpServerCustomization, type PluginCustomization, type ToolCallResult, type Turn } from '../../common/state/sessionState.js';
+import { buildSubagentChatUri, buildChatUri, buildDefaultChatUri, AGENT_UTILITY_MODEL_META_KEY, ChatInteractivity, createErrorResponsePart, CustomizationLoadStatus, MessageAttachmentKind, MessageKind, withSessionGitState, type MessageAttachment, PendingMessageKind, readUsageInfoMeta, ResponsePartKind, ROOT_STATE_URI, SessionLifecycle, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, customizationId, type ChatInputRequest, type ClientPluginCustomization, type Customization, type ISessionGitHubState, type McpServerCustomization, type PluginCustomization, type ToolCallResult, type Turn } from '../../common/state/sessionState.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
@@ -2826,7 +2827,7 @@ suite('AgentSideEffects', () => {
 				usage: undefined,
 			}]);
 
-			const error = Event.toPromise(Event.filter(stateManager.onDidEmitEnvelope, (envelope): envelope is ActionEnvelope =>
+			const error = Event.toPromise(Event.filter(stateManager.onDidEmitEnvelope, envelope =>
 				envelope.action.type === ActionType.ChatError && envelope.channel === defaultChatUri));
 			sideEffects.handleAction(defaultChatUri, {
 				type: ActionType.ChatTurnStarted,
@@ -2862,7 +2863,7 @@ suite('AgentSideEffects', () => {
 			stateManager.addChat(sessionUri.toString(), peerChatUri, creationTimeChatStorageResource(sessionUri.toString(), peerChatUri, buildDefaultChatUri(sessionUri.toString())), { title: 'Peer' });
 			stateManager.dispatchClientAction(peerChatUri, chatTurnStarted('active-turn', 'Remember X', '2025-01-01T00:00:00.000Z'), { clientId: 'test', clientSeq: 1 });
 
-			const error = Event.toPromise(Event.filter(stateManager.onDidEmitEnvelope, (envelope): envelope is ActionEnvelope =>
+			const error = Event.toPromise(Event.filter(stateManager.onDidEmitEnvelope, envelope =>
 				envelope.action.type === ActionType.ChatError && envelope.channel === defaultChatUri));
 			sideEffects.handleAction(defaultChatUri, {
 				type: ActionType.ChatTurnStarted,
@@ -5242,6 +5243,20 @@ suite('AgentSideEffects', () => {
 
 			assert.strictEqual(action.type, ActionType.RootAgentsChanged);
 			assert.deepStrictEqual(action.agents[0].models[0]._meta, { multiplierNumeric: 2 });
+		});
+
+		test('publishes the agent\'s utility model recommendation in its metadata, and withdraws it', async () => {
+			const published: unknown[] = [];
+			disposables.add(stateManager.onDidEmitEnvelope(e => {
+				if (e.action.type === ActionType.RootAgentsChanged) {
+					published.push(e.action.agents[0]?._meta);
+				}
+			}));
+			agent.setModels([{ provider: 'mock', id: 'small', name: 'Small', supportsVision: false, _meta: withModelResponsesCapabilityMeta(undefined) }]);
+			agent.setUtilityModel({ id: 'small', config: { thinkingLevel: 'off' } });
+			agent.setUtilityModel(undefined);
+
+			assert.deepStrictEqual(published, [undefined, { [AGENT_UTILITY_MODEL_META_KEY]: { id: 'small', config: { thinkingLevel: 'off' } } }, undefined]);
 		});
 
 		test('unchanged model observable update does not dispatch unchanged agent infos', async () => {
