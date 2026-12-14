@@ -150,6 +150,7 @@
 	display: none;
 }
 
+/* Adjacent icon buttons in every titlebar toolbar (left, center and right) sit 2px apart. */
 .monaco-workbench .part.titlebar > .titlebar-container.sessions-titlebar-container .monaco-toolbar .actions-container {
 	gap: var(--vscode-spacing-size20);
 }
@@ -247,11 +248,6 @@
 
 .monaco-workbench .part.titlebar > .sessions-titlebar-container > .titlebar-left > .left-toolbar-container .monaco-action-bar .action-item {
 	display: flex;
-}
-
-/* Spacing between the left toolbar's actions. */
-.monaco-workbench .part.titlebar > .sessions-titlebar-container > .titlebar-left > .left-toolbar-container .monaco-action-bar .actions-container {
-	gap: var(--vscode-spacing-size20);
 }
 
 /* Application menu: the first entry of the left toolbar, shaped like its actions. */
