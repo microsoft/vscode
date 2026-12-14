@@ -26,6 +26,7 @@ import { IAccessibilityService } from '../../../../../platform/accessibility/com
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IExtensionRemoteAgentHostsService } from '../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IRemoteAgentHostService, NullRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { SessionConfigKey } from '../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { ResolveSessionConfigResult } from '../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { IActionViewItemFactory, IActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
@@ -82,6 +83,7 @@ import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from 
 import { NullLanguageModelsService } from '../../../../../workbench/contrib/chat/test/common/languageModels.js';
 import { IHistoryService } from '../../../../../workbench/services/history/common/history.js';
 import { IAuthenticationService } from '../../../../../workbench/services/authentication/common/authentication.js';
+import { ICopilotHomeService } from '../../../../../workbench/services/environment/common/copilotHomeService.js';
 import { IWorkbenchGitHubService } from '../../../../../workbench/services/github/common/githubService.js';
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { IsPhoneLayoutContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
@@ -687,6 +689,16 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 				override getContainer() { return container; }
 			}());
 			reg.defineInstance(ISearchService, new class extends mock<ISearchService>() { }());
+			reg.defineInstance(IAgentHostConnectionsService, new class extends mock<IAgentHostConnectionsService>() {
+				override readonly onDidChangeSessionResolution = Event.None;
+				override resolveSessionResource() { return undefined; }
+				override resolveSessionResourceIdentity() { return undefined; }
+			}());
+			reg.defineInstance(ICopilotHomeService, new class extends mock<ICopilotHomeService>() {
+				override readonly home = URI.file('/fixture/.copilot');
+				override readonly source = 'userHome';
+			}());
+			reg.defineInstance(IRemoteAgentHostService, new NullRemoteAgentHostService());
 			reg.defineInstance(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 				override readonly onDidChangeSessionTypes = Event.None;
 				override readonly onDidSendRequest = Event.None;
@@ -971,10 +983,6 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 		menuService.addItem(MenuId.ChatExecuteSecondary, { command: { id: 'sessions.sendLater', title: 'Send Later...', icon: Codicon.clock }, group: 'navigation' });
 	}
 	if (withControlPickers) {
-		instantiationService.stub(IAgentHostConnectionsService, {
-			onDidChangeSessionResolution: Event.None,
-			resolveSessionResource: () => undefined,
-		});
 		instantiationService.stub(IAgentWorkbenchLayoutService, { mainContainer: container });
 		instantiationService.stub(ISessionsHostLayoutService, {});
 		instantiationService.stub(ISessionChangesService, {});
