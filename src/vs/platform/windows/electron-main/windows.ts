@@ -4,9 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import electron, { Display, Rectangle } from 'electron';
-import { Sequencer } from '../../../base/common/async.js';
+import { rejectIfNotCanceled, Sequencer } from '../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { Color } from '../../../base/common/color.js';
 import { Event } from '../../../base/common/event.js';
+import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { join } from '../../../base/common/path.js';
 import { IProcessEnvironment, isLinux, isMacintosh, isWindows } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
@@ -170,30 +172,38 @@ const linuxRecoveryDialogs = isLinux ? new Sequencer() : undefined;
 
 export async function runWindowRecovery(
 	window: ICodeWindow,
-	showDialog: () => Promise<electron.MessageBoxReturnValue>,
+	showDialog: (token: CancellationToken) => Promise<electron.MessageBoxReturnValue>,
 	recover: (result: electron.MessageBoxReturnValue) => Promise<void>
 ): Promise<void> {
 	if (!linuxRecoveryDialogs) {
-		return recover(await showDialog());
+		return recover(await showDialog(CancellationToken.None));
 	}
 
 	const config = window.config;
-	// The old config stays visible until the replacement renderer finishes loading.
-	let loadStarted = false;
-	const loadListener = Event.once(window.onWillLoad)(() => loadStarted = true);
-	const result = await linuxRecoveryDialogs.queue(async () => {
-		loadListener.dispose();
-		if (loadStarted || !window.win || window.win.isDestroyed() || window.config !== config) {
-			return undefined;
-		}
+	const store = new DisposableStore();
+	const cancellation = store.add(new CancellationTokenSource());
+	// The old config can remain visible while a new renderer loads behind either dialog queue.
+	store.add(Event.once(Event.any(window.onWillLoad, window.onDidClose, window.onDidDestroy))(() => cancellation.cancel()));
+	const isCurrent = () => !cancellation.token.isCancellationRequested && window.win && !window.win.isDestroyed() && window.config === config;
 
-		return showDialog();
-	});
+	let result: electron.MessageBoxReturnValue | undefined;
+	try {
+		result = await linuxRecoveryDialogs.queue(async () => {
+			if (!isCurrent()) {
+				return undefined;
+			}
+
+			return showDialog(cancellation.token).catch(rejectIfNotCanceled);
+		});
+		if (!result || !isCurrent()) {
+			return;
+		}
+	} finally {
+		store.dispose();
+	}
 
 	// Reopening can block on workspace I/O, so only the dialog belongs in the queue.
-	if (result) {
-		await recover(result);
-	}
+	await recover(result);
 }
 
 /**

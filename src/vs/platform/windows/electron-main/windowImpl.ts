@@ -1185,7 +1185,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 						message = localize('appGoneDetails', "The window terminated unexpectedly (reason: '{0}', code: '{1}')", details.reason, details.exitCode ?? '<unknown>');
 					}
 
-					await runWindowRecovery(this, () => this.dialogMainService.showMessageBox({
+					await runWindowRecovery(this, token => this.dialogMainService.showMessageBox({
 						type: 'warning',
 						buttons: [
 							this._config?.workspace ? localize({ key: 'reopen', comment: ['&& denotes a mnemonic'] }, "&&Reopen") : localize({ key: 'newWindow', comment: ['&& denotes a mnemonic'] }, "&&New Window"),
@@ -1196,7 +1196,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 							localize('appGoneDetailWorkspace', "We are sorry for the inconvenience. You can reopen the window to continue where you left off.") :
 							localize('appGoneDetailEmptyWindow', "We are sorry for the inconvenience. You can open a new empty window to start again."),
 						checkboxLabel: this._config?.workspace ? localize('doNotRestoreEditors', "Don't restore editors") : undefined
-					}, this._win), ({ response, checkboxChecked }) => this.destroyWindow(response === 0, checkboxChecked));
+					}, this._win, token), ({ response, checkboxChecked }) => this.destroyWindow(response === 0, checkboxChecked));
 				}
 				break;
 			case WindowError.RESPONSIVE:

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { BrowserWindow, BrowserWindowConstructorOptions, MessageBoxReturnValue, WebContents } from 'electron';
+import type { BrowserWindow, BrowserWindowConstructorOptions, MessageBoxOptions, MessageBoxReturnValue, WebContents } from 'electron';
 import sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -13,6 +13,7 @@ import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
+import { DialogMainService } from '../../../dialogs/electron-main/dialogMainService.js';
 import { IEnvironmentMainService } from '../../../environment/electron-main/environmentMainService.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { NullLogService } from '../../../log/common/log.js';
@@ -55,7 +56,7 @@ suite('Window recovery', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createWindow(onWillLoad: Event<ILoadEvent> = Event.None): ICodeWindow {
-		return upcastPartial<ICodeWindow>({ win: upcastPartial<BrowserWindow>({ isDestroyed: () => false }), onWillLoad });
+		return upcastPartial<ICodeWindow>({ win: upcastPartial<BrowserWindow>({ id: 1, isDestroyed: () => false }), onWillLoad, onDidClose: Event.None, onDidDestroy: Event.None });
 	}
 
 	const close = { response: 1, checkboxChecked: false };
@@ -92,6 +93,48 @@ suite('Window recovery', () => {
 	});
 
 	if (isLinux) {
+		test('skips a recovery dialog invalidated in the per-window dialog queue', async () => {
+			const willLoad = store.add(new Emitter<ILoadEvent>());
+			const window = createWindow(willLoad.event);
+			const answer = new DeferredPromise<MessageBoxReturnValue>();
+			const queued = new DeferredPromise<void>();
+			const events: string[] = [];
+			const dialogs = new class extends DialogMainService {
+				protected override doShowMessageBox(options: MessageBoxOptions): Promise<MessageBoxReturnValue> {
+					events.push(options.message);
+					return answer.p;
+				}
+			}(store.add(new NullLogService()), upcastPartial<IProductService>({ nameLong: 'Test' }));
+
+			const existing = dialogs.showMessageBox({ message: 'existing' }, window.win!);
+			const recovery = runWindowRecovery(window, token => {
+				const result = dialogs.showMessageBox({ message: 'recovery' }, window.win!, token);
+				queued.complete();
+				return result;
+			}, async () => { events.push('recover'); });
+
+			await queued.p;
+			willLoad.fire({ workspace: undefined, reason: LoadReason.RELOAD });
+			await answer.complete(close);
+			await Promise.all([existing, recovery]);
+			assert.deepStrictEqual(events, ['existing']);
+		});
+
+		test('ignores the answer when the window starts loading while its recovery dialog is open', async () => {
+			const willLoad = store.add(new Emitter<ILoadEvent>());
+			const shown = new DeferredPromise<void>();
+			const answer = new DeferredPromise<MessageBoxReturnValue>();
+			const recovery = runWindowRecovery(createWindow(willLoad.event), () => {
+				shown.complete();
+				return answer.p;
+			}, async () => assert.fail('should not destroy the replacement renderer'));
+
+			await shown.p;
+			willLoad.fire({ workspace: undefined, reason: LoadReason.RELOAD });
+			await answer.complete(close);
+			await recovery;
+		});
+
 		test('skips windows closed or reloaded while waiting for recovery', async () => {
 			const answer = new DeferredPromise<MessageBoxReturnValue>();
 			const first = runWindowRecovery(createWindow(), () => answer.p, async () => { });
