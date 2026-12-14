@@ -8,7 +8,7 @@ import { CancellationToken } from '../../../../../../base/common/cancellation.js
 import { isCancellationError } from '../../../../../../base/common/errors.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
+import { LRUCache, ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { shorten } from '../../../../../../base/common/labels.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { autorun, type IObservable } from '../../../../../../base/common/observable.js';
@@ -61,7 +61,10 @@ const SYNCED_FROM_CLIENT = 'syncedFromClient' as const;
 
 type PluginMeta = { item: ICustomizationItem; nonce: string | undefined; status: ReturnType<typeof toStatusString>; statusMessage: string | undefined; enabled: boolean | undefined; disabledReason: CustomizationDisabledReason | undefined; delivery: typeof SYNCED_FROM_CLIENT | undefined; isBundleItem: boolean; isDraft: boolean; pluginLabel: string | undefined };
 
-type LoadedPluginChildren = { readonly load: CustomizationLoadState; readonly children: readonly ICustomizationItem[] };
+type LoadedPluginChildren = { readonly load: CustomizationLoadState; readonly children: readonly ChildCustomization[] };
+
+/** How many sessions keep the contents of their loaded plugins, see {@link AgentCustomizationItemProvider._lastLoadedPluginChildren}. */
+const LAST_LOADED_PLUGIN_CHILDREN_SESSIONS = 10;
 
 
 export class AgentCustomizationItemProvider extends Disposable implements ICustomizationItemProvider {
@@ -70,8 +73,8 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 
 	/** Cache: pluginUri → last expansion (keyed by nonce and label so we re-fetch on content or display-name changes). */
 	private readonly _expansionCache = new ResourceMap<{ nonce: string | undefined; pluginLabel: string | undefined; children: readonly ICustomizationItem[] }>();
-	/** The child items of the plugins the host last reported as loaded, by session and item key, shown while the host reloads them. */
-	private readonly _lastLoadedPluginChildren = new ResourceMap<{ readonly request: number; readonly children: ReadonlyMap<string, LoadedPluginChildren> }>();
+	/** The contents of the plugins the host last reported as loaded, by session and item key, shown while the host reloads them. */
+	private readonly _lastLoadedPluginChildren = new LRUCache<string, { readonly request: number; readonly children: ReadonlyMap<string, LoadedPluginChildren> }>(LAST_LOADED_PLUGIN_CHILDREN_SESSIONS);
 	private _customizationRequests = 0;
 	private readonly _sourceFolderReadiness = new ResourceMap<{
 		readonly bounded: Promise<boolean | undefined>;
@@ -488,7 +491,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 			return [];
 		}
 
-		const previouslyLoaded = this._lastLoadedPluginChildren.get(sessionResource);
+		const previouslyLoaded = this._lastLoadedPluginChildren.get(sessionResource.toString());
 		const lastLoadedPluginChildren = new Map<string, LoadedPluginChildren>();
 		const directoryCustomizations = [];
 		for (const sessionCustomization of [...customizations, ...draftPlugins]) {
@@ -509,6 +512,8 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 				const reloading = sessionCustomization.load?.kind === CustomizationLoadStatus.Loading && sessionCustomization.children === undefined
 					? previouslyLoaded?.children.get(key)
 					: undefined;
+				const load = reloading?.load ?? sessionCustomization.load;
+				const children = reloading?.children ?? sessionCustomization.children;
 
 				// Always show session customizations as distinct plugin entries.
 				// The synthetic bundle is an implementation detail and is not
@@ -525,8 +530,8 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 				const pluginMeta = {
 					item,
 					nonce: (sessionCustomization as ClientPluginCustomization).nonce,
-					status: toStatusString(reloading?.load ?? sessionCustomization.load),
-					statusMessage: toStatusMessage(reloading?.load ?? sessionCustomization.load),
+					status: toStatusString(load),
+					statusMessage: toStatusMessage(load),
 					enabled: isCustomizationEnabled(sessionCustomization),
 					disabledReason: getCustomizationDisabledReason(sessionCustomization, isBundleItem ? undefined : sessionCustomization),
 					delivery,
@@ -535,15 +540,11 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 					pluginLabel: isBundleItem ? undefined : item.name,
 				} satisfies PluginMeta;
 				plugins.push(pluginMeta);
-				if (reloading) {
-					lastLoadedPluginChildren.set(key, reloading);
-					expandPromises.push(Promise.resolve(reloading.children));
-				} else if (sessionCustomization.children !== undefined) {
-					const children = this.toPluginChildItems(pluginMeta, sessionCustomization);
-					if (sessionCustomization.load?.kind === CustomizationLoadStatus.Loaded) {
-						lastLoadedPluginChildren.set(key, { load: sessionCustomization.load, children });
+				if (children !== undefined) {
+					if (load?.kind === CustomizationLoadStatus.Loaded) {
+						lastLoadedPluginChildren.set(key, { load, children });
 					}
-					expandPromises.push(Promise.resolve(children));
+					expandPromises.push(Promise.resolve(this.toPluginChildItems(pluginMeta, sessionCustomization, children)));
 				} else {
 					expandPromises.push(pluginUri && pluginMeta.isDraft ? this._expandPluginContents(pluginMeta, token) : Promise.resolve([]));
 				}
@@ -551,11 +552,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 		}
 		// Overlapping requests can finish out of order; keep what the newest snapshot loaded.
 		if (!previouslyLoaded || previouslyLoaded.request < request) {
-			if (lastLoadedPluginChildren.size) {
-				this._lastLoadedPluginChildren.set(sessionResource, { request, children: lastLoadedPluginChildren });
-			} else {
-				this._lastLoadedPluginChildren.delete(sessionResource);
-			}
+			this._lastLoadedPluginChildren.set(sessionResource.toString(), { request, children: lastLoadedPluginChildren });
 		}
 
 		// Resolve published children and scan only unpublished draft plugin directories.
@@ -905,9 +902,9 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 		return draftCustomizations.filter(customization => !sessionKeys.has(`${customization.type}:${customization.id}`)).map(customization => ({ ...customization, clientId: this._connection.clientId }));
 	}
 
-	private toPluginChildItems(plugin: PluginMeta, customization: PluginCustomization): ICustomizationItem[] {
+	private toPluginChildItems(plugin: PluginMeta, customization: PluginCustomization, children: readonly ChildCustomization[]): ICustomizationItem[] {
 		const items: ICustomizationItem[] = [];
-		for (const child of customization.children ?? []) {
+		for (const child of children) {
 			if (!toPromptsType(child.type)) {
 				continue;
 			}

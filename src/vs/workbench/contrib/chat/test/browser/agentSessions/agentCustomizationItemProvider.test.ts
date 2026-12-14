@@ -1354,6 +1354,7 @@ suite('AgentCustomizationItemProvider', () => {
 		const plugin: PluginCustomization = {
 			type: CustomizationType.Plugin, id: 'sample', uri: pluginUri.toString(), name: 'Sample Plugin', clientId: 'vscode',
 			load: { kind: CustomizationLoadStatus.Loaded }, children: [skill('commit'), skill('review')],
+			enablement: [{ kind: CustomizationEnablementKind.Global, enabled: false }],
 		};
 		class TestCustomizationService extends NullAgentHostCustomizationService {
 			override getCustomizations(sessionResource: URI): readonly Customization[] {
@@ -1365,12 +1366,13 @@ suite('AgentCustomizationItemProvider', () => {
 			new NullLogService(), new TestCustomizationService(), ...makeSources(), labelService,
 		));
 		const session = URI.parse('agent-host-copilot:/session');
-		const provide = async () => (await provider.provideChatSessionCustomizations(session, CancellationToken.None)).map(({ name, status }) => `${name}: ${status}`);
+		const provide = async () => (await provider.provideChatSessionCustomizations(session, CancellationToken.None)).map(({ name, status, enabled }) => `${name}: ${status}${enabled === false ? ', disabled' : ''}`);
 
 		const loaded = await provide();
 		// Other callers, such as slash command completions, ask for other sessions in between.
 		await provider.provideChatSessionCustomizations(URI.parse('agent-host-copilot:/other-session'), CancellationToken.None);
-		// The host publishes a reloaded plugin without its contents until it has parsed them.
+		// The host publishes a reloaded plugin, here re-enabled, without its contents until it has parsed them.
+		plugin.enablement = undefined;
 		plugin.load = { kind: CustomizationLoadStatus.Loading };
 		plugin.children = undefined;
 		const reloading = await provide();
@@ -1379,7 +1381,7 @@ suite('AgentCustomizationItemProvider', () => {
 		const reloaded = await provide();
 
 		assert.deepStrictEqual({ loaded, reloading, reloaded }, {
-			loaded: ['Sample Plugin: loaded', 'commit: loaded', 'review: loaded'],
+			loaded: ['Sample Plugin: loaded, disabled', 'commit: loaded, disabled', 'review: loaded, disabled'],
 			reloading: ['Sample Plugin: loading', 'commit: loaded', 'review: loaded'],
 			reloaded: ['Sample Plugin: loaded', 'review: loaded'],
 		});
