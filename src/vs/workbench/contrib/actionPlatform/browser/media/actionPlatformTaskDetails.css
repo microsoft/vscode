@@ -35,7 +35,8 @@
 	width: 100%;
 	height: 100%;
 	box-sizing: border-box;
-	overflow: hidden;
+	overflow-x: hidden;
+	overflow-y: auto;
 	padding: 16px 20px;
 	display: flex;
 	flex-direction: column;
@@ -45,11 +46,15 @@
 .action-platform-tasks.ap-td .ap-td-main {
 	display: flex;
 	flex-direction: column;
-	flex: 0 1 auto;
+	flex: 1 1 auto;
 	gap: 12px;
 	min-width: 0;
-	min-height: 0;
+	min-height: 240px;
 	overflow-y: auto;
+}
+
+.action-platform-tasks.ap-td .ap-td-main > * {
+	flex-shrink: 0;
 }
 
 .action-platform-tasks.ap-td.ap-td-logs-max .ap-td-main {
