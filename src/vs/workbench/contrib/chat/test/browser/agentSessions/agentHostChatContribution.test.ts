@@ -24136,7 +24136,7 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual(bound, ['/shipped']);
 		});
 
-		test('a send or a queued message of a taken suggestion carries the take its chat\'s Next Action Prediction attributes', async () => {
+		test('a send, a queued message or a steering message of a taken suggestion carries the take its chat\'s Next Action Prediction attributes', async () => {
 			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables, {
 				nextActionPrediction: { attributionFor: (_resource, text) => text === 'Run the tests' ? { id: 'taken' } : undefined },
 			});
@@ -24162,13 +24162,13 @@ suite('AgentHostChatContribution', () => {
 			const chatModel = createPendingChatModel(resource, pending);
 			chatService.setSession(resource, chatModel.model);
 			agentHostService.dispatchedActions.length = 0;
-			for (const [id, text] of [['taken', 'Run the tests'], ['typed', 'Run them all']]) {
-				pending.push({ request: upcastPartial<IChatRequestModel>({ id, message: { text, parts: [] }, variableData: { variables: [] } }), kind: ChatRequestQueueKind.Queued, sendOptions: {} });
+			for (const [id, text, kind] of [['taken', 'Run the tests', ChatRequestQueueKind.Queued], ['typed', 'Run them all', ChatRequestQueueKind.Queued], ['steered', 'Run the tests', ChatRequestQueueKind.Steering]] as const) {
+				pending.push({ request: upcastPartial<IChatRequestModel>({ id, message: { text, parts: [] }, variableData: { variables: [] } }), kind, sendOptions: {} });
 			}
 			chatModel.firePendingRequestsChanged();
 			assert.deepStrictEqual({ sent, queued: metas() }, {
 				sent: [[ActionType.ChatTurnStarted, 'taken']],
-				queued: [[ActionType.ChatPendingMessageSet, 'taken'], [ActionType.ChatPendingMessageSet, undefined]],
+				queued: [[ActionType.ChatPendingMessageSet, 'taken'], [ActionType.ChatPendingMessageSet, undefined], [ActionType.ChatPendingMessageSet, 'taken']],
 			});
 		});
 
