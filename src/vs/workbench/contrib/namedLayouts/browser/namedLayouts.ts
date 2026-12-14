@@ -76,6 +76,8 @@ export interface INamedLayoutsService {
 
 	/**
 	 * Saves the active layout and applies the given layout to this window. Zen mode ends and a maximized editor group is restored first.
+	 * The editors of the main window that are still open move back into the editor groups that they were in when the window of this
+	 * workspace left the given layout last, if its editor grid applies.
 	 * @returns whether the layout is active, which it is not when another window deleted it or named layouts are disabled.
 	 */
 	switchLayout(layout: INamedLayout): Promise<boolean>;
@@ -92,7 +94,7 @@ export interface INamedLayoutsService {
 	renameLayout(layout: INamedLayout, name: string): Promise<boolean>;
 
 	/**
-	 * Deletes a named layout. When it is active, the default layout is applied first.
+	 * Deletes a named layout. When it is active, the default layout is applied first, as when switching to it.
 	 * @returns false while named layouts are disabled.
 	 */
 	deleteLayout(layout: INamedLayout): Promise<boolean>;
