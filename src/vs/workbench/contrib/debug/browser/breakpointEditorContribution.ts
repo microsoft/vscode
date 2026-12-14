@@ -416,7 +416,10 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 		const breakpoints = distinct(allBreakpoints, bp => `${bp.lineNumber}:${bp.column}`);
 		const atLocation = (bp: IBreakpoint) => allBreakpoints.filter(other => other.lineNumber === bp.lineNumber && other.column === bp.column);
 		const remove = (bp: IBreakpoint) => this.debugService.removeBreakpoints(atLocation(bp).map(other => other.getId()));
-		const toggle = (bp: IBreakpoint) => Promise.all(atLocation(bp).map(other => this.debugService.enableOrDisableBreakpoints(!bp.enabled, other)));
+		const toggle = (bp: IBreakpoint) => {
+			const enabled = !bp.enabled;
+			return Promise.all(atLocation(bp).map(other => this.debugService.enableOrDisableBreakpoints(enabled, other)));
+		};
 
 		if (breakpoints.length === 1) {
 			const breakpointType = breakpoints[0].logMessage ? nls.localize('logPoint', "Logpoint") : nls.localize('breakpoint', "Breakpoint");
@@ -548,7 +551,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 				// In practice this happens for the first breakpoint that was set on a line
 				// We could have also rendered this first decoration as part of desiredBreakpointDecorations however at that moment we have no location information
 				const icon = candidate.breakpoint ? getBreakpointMessageAndIcon(this.debugService.state, this.debugService.getModel().areBreakpointsActivated(), candidate.breakpoint, this.labelService, this.debugService.getModel()).icon : icons.breakpoint.disabled;
-				const contextMenuActions = () => this.getContextMenuActions(candidate.breakpoint ? [candidate.breakpoint] : [], activeCodeEditor.getModel().uri, candidate.range.startLineNumber, candidate.range.startColumn);
+				const contextMenuActions = () => this.getContextMenuActions(candidate.breakpoint ? breakpoints : [], activeCodeEditor.getModel().uri, candidate.range.startLineNumber, candidate.range.startColumn);
 				const inlineWidget = new InlineBreakpointWidget(activeCodeEditor, decorationId, ThemeIcon.asClassName(icon), candidate.breakpoint, this.debugService, this.contextMenuService, contextMenuActions);
 
 				return {
@@ -586,7 +589,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 					let inlineWidget: InlineBreakpointWidget | undefined = undefined;
 					const breakpoint = breakpoints[index];
 					if (desiredBreakpointDecorations[index].options.before) {
-						const contextMenuActions = () => this.getContextMenuActions([breakpoint], activeCodeEditor.getModel().uri, breakpoint.lineNumber, breakpoint.column);
+						const contextMenuActions = () => this.getContextMenuActions(breakpoints, activeCodeEditor.getModel().uri, breakpoint.lineNumber, breakpoint.column);
 						inlineWidget = new InlineBreakpointWidget(activeCodeEditor, decorationId, desiredBreakpointDecorations[index].options.glyphMarginClassName, breakpoint, this.debugService, this.contextMenuService, contextMenuActions);
 					}
 
