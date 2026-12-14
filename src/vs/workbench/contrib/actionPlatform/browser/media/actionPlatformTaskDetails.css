@@ -393,7 +393,8 @@
 
 .action-platform-tasks.ap-td .ap-td-stepper {
 	display: grid;
-	grid-template-columns: repeat(8, minmax(0, 1fr));
+	grid-auto-flow: column;
+	grid-auto-columns: minmax(0, 1fr);
 	padding: 12px 4px 8px;
 	border: 1px solid var(--ap-border);
 	border-radius: 8px;
@@ -448,7 +449,7 @@
 }
 
 .action-platform-tasks.ap-td .ap-td-step-name {
-	font-size: 12px;
+	font-size: 11px;
 	color: var(--ap-muted);
 	white-space: nowrap;
 	overflow: hidden;
@@ -1082,6 +1083,8 @@
 	}
 
 	.action-platform-tasks.ap-td .ap-td-stepper {
+		grid-auto-flow: row;
+		grid-auto-columns: auto;
 		grid-template-columns: 1fr;
 		padding: 8px;
 		gap: 0;
