@@ -60,6 +60,39 @@ suite('Sessions - Agents Part Card', () => {
 		return { container, card };
 	}
 
+	test('keeps full-surface cards motionless while surrounding parts retain transitions', () => {
+		const container = append(mainWindow.document.body, $('.monaco-workbench.agent-sessions-workbench'));
+		store.add(toDisposable(() => container.remove()));
+		const sessionsCard = append(container, $('.part.sessionspart.agents-part-card'));
+		const customViewCard = append(container, $('.part.customviewgridpart.agents-part-card'));
+		const auxiliaryBar = append(container, $('.part.auxiliarybar'));
+		const panel = append(container, $('.part.panel'));
+		const sideBarContent = append(append(container, $('.part.sidebar')), $('.content'));
+		const transition = (element: HTMLElement) => {
+			const style = mainWindow.getComputedStyle(element);
+			return { property: style.transitionProperty, duration: style.transitionDuration };
+		};
+		const motionEnabled = !mainWindow.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+		assert.deepStrictEqual({
+			sessions: transition(sessionsCard),
+			customView: transition(customViewCard),
+			...(motionEnabled ? {
+				auxiliaryBar: transition(auxiliaryBar),
+				panel: transition(panel),
+				sideBarContent: transition(sideBarContent),
+			} : {}),
+		}, {
+			sessions: { property: 'all', duration: '0s' },
+			customView: { property: 'all', duration: '0s' },
+			...(motionEnabled ? {
+				auxiliaryBar: { property: 'opacity, margin-top, margin-right, margin-bottom', duration: '0.25s, 0.25s, 0.25s, 0.25s' },
+				panel: { property: 'opacity, margin-top, margin-right, margin-bottom', duration: '0.25s, 0.25s, 0.25s, 0.25s' },
+				sideBarContent: { property: 'opacity, transform', duration: '0.25s, 0.25s' },
+			} : {}),
+		});
+	});
+
 	for (const compact of [false, true]) {
 		test(`resolves component-specific semantic corners in Agents with compact layout ${compact}`, () => {
 			const configuration = new TestConfigurationService({
@@ -724,6 +757,7 @@ suite('Sessions - Agents Part Card', () => {
 				isModernUICompact: () => false,
 				getPanelSpacing() { return this.isModernUICompact() ? 0 : 4; },
 				isVisible: (partId: Parts) => partId === Parts.PANEL_PART
+					|| partId === Parts.SESSIONS_PART
 					|| (partId === Parts.SIDEBAR_PART && sidebarVisible)
 					|| ((partId === Parts.EDITOR_PART || partId === Parts.AUXILIARYBAR_PART) && editorPaneVisible),
 				getPanelAlignment: () => alignment,
@@ -731,13 +765,16 @@ suite('Sessions - Agents Part Card', () => {
 		};
 		const layoutPanel = PanelPart.prototype.layout as (this: typeof part, width: number, height: number, top: number, left: number) => void;
 		const states = [
-			{ name: 'full span', sidebar: true, editorPane: true, alignment: 'justify' as const, width: 798 },
-			{ name: 'full span without sidebar', sidebar: false, editorPane: true, alignment: 'justify' as const, width: 794 },
-			{ name: 'chat aligned', sidebar: true, editorPane: true, alignment: 'center' as const, width: 794 },
-			{ name: 'chat aligned without sidebar', sidebar: false, editorPane: true, alignment: 'center' as const, width: 790 },
-			{ name: 'chat aligned without side pane', sidebar: false, editorPane: false, alignment: 'center' as const, width: 794 },
+			{ name: 'full span', sidebar: true, editorPane: true, alignment: 'justify' as const, dock: false, width: 798 },
+			{ name: 'full span without sidebar', sidebar: false, editorPane: true, alignment: 'justify' as const, dock: false, width: 794 },
+			{ name: 'full span beside dock', sidebar: true, editorPane: true, alignment: 'justify' as const, dock: true, width: 797 },
+			{ name: 'chat aligned beside side pane', sidebar: true, editorPane: true, alignment: 'center' as const, dock: true, width: 794 },
+			{ name: 'chat aligned without sidebar', sidebar: false, editorPane: true, alignment: 'center' as const, dock: false, width: 790 },
+			{ name: 'chat aligned beside dock without side pane', sidebar: false, editorPane: false, alignment: 'center' as const, dock: true, width: 793 },
+			{ name: 'chat aligned without side pane or dock', sidebar: false, editorPane: false, alignment: 'center' as const, dock: false, width: 794 },
 		];
 
+		container.classList.add('modern-ui-tabs', 'modern-ui-connected-editor-tabs', 'dock-detail-panel', AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS);
 		const actual = states.map(state => {
 			sidebarVisible = state.sidebar;
 			editorPaneVisible = state.editorPane;
@@ -746,6 +783,7 @@ suite('Sessions - Agents Part Card', () => {
 			container.classList.toggle('noeditorpane', !state.editorPane);
 			container.classList.toggle('panel-alignment-center', state.alignment === 'center');
 			container.classList.toggle('panel-alignment-justify', state.alignment === 'justify');
+			container.classList.toggle('session-activity-bar-column-visible', state.dock);
 			layoutPanel.call(part, 800, 200, 400, 0);
 
 			return {
@@ -760,7 +798,7 @@ suite('Sessions - Agents Part Card', () => {
 			name: state.name,
 			renderedWidth: state.width,
 			contentWidth: state.width,
-			layout: [state.width, 194, 400, 0],
+			layout: [state.width, 195, 400, 0],
 		})));
 	});
 

@@ -81,6 +81,21 @@ export interface ITrackedSessionDatabases extends IDisposable {
 
 export const IAgentHostChangesetService = createDecorator<IAgentHostChangesetService>('agentHostChangesetService');
 
+/** Options for {@link IAgentHostChangesetService.refreshBranchChangeset}. */
+export interface IRefreshBranchChangesetOptions {
+	/**
+	 * Recompute even when the repository, base branch and working tree are as they were at the last computation. Set it
+	 * when something the Branch changeset shows changed without them, such as a file's review state.
+	 */
+	readonly force?: boolean;
+	/**
+	 * The base branch changed, so the files the Branch changeset shows are no result for its inputs. Implies
+	 * {@link force}. The changeset reports `Computing`, keeping its files for clients to show, until a computation that
+	 * started after the call publishes its result.
+	 */
+	readonly baseBranchChanged?: boolean;
+}
+
 /**
  * Owns the lifecycle of static and per-turn changesets for the agent host:
  * registers the `<session>/changeset/{uncommitted,session,turn/<id>}` URIs
@@ -167,8 +182,9 @@ export interface IAgentHostChangesetService {
 	 * the working directory is unavailable; {@link onWorkingDirectoryAvailable}
 	 * recomputes the current subscriptions after materialization or restore.
 	 * Git-only; does not accept a strategy or fall back to tracked edits.
+	 * A computation whose inputs equal those of the last one is skipped unless forced.
 	 */
-	refreshBranchChangeset(session: ProtocolURI): void;
+	refreshBranchChangeset(session: ProtocolURI, options?: IRefreshBranchChangesetOptions): void;
 
 	/**
 	 * Refreshes the session changeset once its working directory is available.
@@ -196,7 +212,8 @@ export interface IAgentHostChangesetService {
 	 * is dispatched to its kind-specific recompute (branch / session / uncommitted
 	 * / turn); the individual recomputes skip when the working directory is
 	 * not yet known. Used as the session-level refresh entry point after
-	 * materialization and git-state changes.
+	 * materialization. A git-state refresh recomputes only the Branch and
+	 * Uncommitted Changes of the refreshed folder instead.
 	 */
 	recomputeSubscribedChangesets(session: ProtocolURI): void;
 
@@ -212,15 +229,11 @@ export interface IAgentHostChangesetService {
 	/**
 	 * Computes and publishes the compare-turns changeset between
 	 * `originalTurnId` (the "from" endpoint) and `modifiedTurnId` (the
-	 * "to" endpoint) on `session`. Diff direction is
-	 * `originalTurnId.current → modifiedTurnId.current` — endpoint-to-
-	 * endpoint, so it captures what differs between the two turn states.
-	 *
-	 * Implemented via git: both refs come from the per-turn checkpoint
-	 * captured at the end of each turn. When either checkpoint is missing
-	 * (non-git session, baseline never captured, capture failure), the
-	 * changeset transitions to `status: Error` instead of rejecting; no
-	 * SDK edit-tracker fallback exists.
+	 * "to" endpoint) on `session`: the tracked file edits of the turns after
+	 * `originalTurnId` up to and including `modifiedTurnId`, from each file's
+	 * first snapshot in them to its last. Edits made outside file edit tools
+	 * are not included. The changeset transitions to `status: Error` instead
+	 * of rejecting when `session` has no such range of turns.
 	 *
 	 * Compare-turns changesets are not persisted and are computed once
 	 * on subscribe (no live recompute).
@@ -296,6 +309,12 @@ export interface IAgentHostChangesetService {
 
 	/** Cancels pending changeset work after a chat or folder owner is removed. */
 	onChangesetOwnerRemoved?(owner: ProtocolURI): void;
+
+	/**
+	 * Aggregates the session's Branch summary from the Branch changesets of its current summary owners.
+	 * Runs no Git: use it when the set of owners changed and the changesets of the retained ones are current.
+	 */
+	refreshBranchSummary?(session: ProtocolURI): void;
 
 	/**
 	 * Computes the chat's Session Changes aggregate when the chat has turns

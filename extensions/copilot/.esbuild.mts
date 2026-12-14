@@ -5,7 +5,7 @@
 
 import * as esbuild from 'esbuild';
 import * as fs from 'fs';
-import { copyFile, mkdir, readdir, rename } from 'fs/promises';
+import { copyFile, mkdir, readdir, rename, rm } from 'fs/promises';
 import { glob } from 'glob';
 import * as path from 'path';
 
@@ -42,8 +42,6 @@ const baseNodeBuildOptions = {
 		'@azure/opentelemetry-instrumentation-azure-sdk',
 		'electron', // this is for simulation workbench,
 		'sqlite3',
-		'node-pty', // Required by @github/copilot
-		'@github/copilot',
 		...(isDev ? [] : ['dotenv', 'source-map-support'])
 	],
 	platform: 'node',
@@ -167,7 +165,6 @@ const nodeExtHostBuildOptions = {
 		{ in: './src/platform/parser/node/parserWorker.ts', out: 'worker2' },
 		{ in: './src/platform/tokenizer/node/tikTokenizerWorker.ts', out: 'tikTokenizerWorker' },
 		{ in: './src/platform/diff/node/diffWorkerMain.ts', out: 'diffWorker' },
-		{ in: './src/extension/chatSessions/copilotcli/node/copilotCLITodoWorker.ts', out: 'copilotCLITodoWorker' },
 		{ in: './src/extension/onboardDebug/node/copilotDebugWorker/index.ts', out: 'copilotDebugCommand' },
 		...(shippedBundlesOnly ? [] : [
 			{ in: './src/test-extension.ts', out: 'test-extension' },
@@ -291,6 +288,8 @@ async function moveSourceMapsToSeparateDir(): Promise<void> {
 		'./node_modules/@vscode/copilot-typescript-server-plugin/dist',
 	];
 
+	// Start from an empty folder, so that it only holds the source maps of this build.
+	await rm(sourceMapOutDir, { recursive: true, force: true });
 	await mkdir(sourceMapOutDir, { recursive: true });
 
 	for (const dir of outputDirs) {

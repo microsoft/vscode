@@ -425,7 +425,15 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 				label: nls.localize('editBreakpoint', "Edit {0}...", breakpointType),
 				enabled: true,
 				run: () => Promise.resolve(this.showBreakpointWidget(breakpoints[0].lineNumber, breakpoints[0].column))
-			})); actions.push(toAction({
+			}));
+			if (breakpoints[0].condition || breakpoints[0].hitCondition) {
+				actions.push(toAction({
+					id: 'debug.clearBreakpointCondition',
+					label: nls.localize('clearCondition', "Clear Condition"),
+					run: () => this.debugService.updateBreakpoints(breakpoints[0].originalUri, new Map([[breakpoints[0].getId(), { condition: undefined, hitCondition: undefined }]]), false)
+				}));
+			}
+			actions.push(toAction({
 				id: `workbench.debug.viewlet.action.toggleBreakpoint`,
 				label: breakpoints[0].enabled ? nls.localize('disableBreakpoint', "Disable {0}", breakpointType) : nls.localize('enableBreakpoint', "Enable {0}", breakpointType),
 				enabled: true,

@@ -9,7 +9,7 @@ import * as net from 'net';
 import { ProcessTimeRunOnceScheduler } from '../../../base/common/async.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { PendingMigrationError, isCancellationError, isSigPipeError, onUnexpectedError, onUnexpectedExternalError } from '../../../base/common/errors.js';
-import { Event } from '../../../base/common/event.js';
+import { Emitter, Event } from '../../../base/common/event.js';
 import * as performance from '../../../base/common/performance.js';
 import { IURITransformer } from '../../../base/common/uriIpc.js';
 import { Promises } from '../../../base/node/pfs.js';
@@ -160,6 +160,10 @@ let onTerminate = function (reason: string) {
 	nativeExit();
 };
 
+// Fires when a remote extension host loses its renderer. The extension host keeps running and
+// waits for the renderer to reconnect.
+const onDidLoseRendererConnection = new Emitter<void>();
+
 function readReconnectionValue(envKey: string, fallback: number): number {
 	const raw = process.env[envKey];
 	if (typeof raw !== 'string' || raw.trim().length === 0) {
@@ -233,6 +237,8 @@ function _createExtHostProtocol(): Promise<IMessagePassingProtocol> {
 					}
 					if (protocol) {
 						// reconnection case
+						// The renderer can notice a lost connection that this side never saw
+						onDidLoseRendererConnection.fire();
 						disconnectRunner1.cancel();
 						disconnectRunner2.cancel();
 						protocol.beginAcceptReconnection(socket, initialDataChunk);
@@ -247,6 +253,7 @@ function _createExtHostProtocol(): Promise<IMessagePassingProtocol> {
 
 						// Wait for rich client to reconnect
 						protocol.onSocketClose(() => {
+							onDidLoseRendererConnection.fire();
 							// The socket has closed, let's give the renderer a certain amount of time to reconnect
 							disconnectRunner1.schedule();
 						});
@@ -450,6 +457,7 @@ async function startExtensionHostProcess(): Promise<void> {
 	const hostUtils = new class NodeHost implements IHostUtils {
 		declare readonly _serviceBrand: undefined;
 		public readonly pid = process.pid;
+		public readonly onDidLoseConnection = onDidLoseRendererConnection.event;
 		exit(code: number) { nativeExit(code); }
 		fsExists(path: string) { return Promises.exists(path); }
 		fsRealpath(path: string) { return Promises.realpath(path); }

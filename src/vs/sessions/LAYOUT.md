@@ -52,7 +52,7 @@ The workbench omits the standard Activity Bar, Status Bar, and Banner. Part posi
 | Editor | File, browser, diff, and other editor inputs |
 | Auxiliary Bar | Session details such as changes and files |
 | Panel | Terminal and other panel views |
-| Custom View Grid | Full-surface contributed views that replace session content |
+| Custom View Grid | Contributed views that replace session content and keep the desktop bottom Panel |
 | Session Activity Bar column | The active chat's Session Activity Bar; a fixed-width grid view, not a part, shown only while that strip is in it |
 
 ### Chat windows
@@ -82,6 +82,10 @@ last-open combination must not restore an old width or treat a closed grid node'
 zero width as a user resize.
 
 The desktop Panel supports two profile-scoped alignments. The default justified alignment places it below the Sessions Part and side pane, preserving the original spanning layout. Center alignment places it below the Sessions Part only, allowing the side pane to use the full content height. Switching alignment reparents the existing grid views without changing panel height or side-pane width. The mobile presentation keeps the justified topology.
+
+The experimental `sessions.experimental.detailsPosition` setting places Details to the left or right of, above, or below editor content within the desktop side pane. The side pane stays beside the Sessions Part, and the workbench grid and Panel alignment do not change. Tabs remain full-width; the editor header follows horizontal content insets and stays above the vertically stacked Editor/Details composition. Left and right positions share the remembered detail width. Detail width and height are remembered independently as window geometry, not session/chat state.
+
+With `sessions.experimental.floatingDetails`, the same Details part overlays visible editor content without reserving editor width or height. Floating presentation takes precedence over the docked detail position without discarding that preference. Existing Details visibility controls whether the floating widget is present. Within that visible widget, the editor part owns transient collapsed, hover/focus-preview, and pinned-open states; these do not write session/chat visibility profiles. The compact widget previews on hover or keyboard focus. Pointer exit schedules a brief dismissal that is canceled on re-entry, focus, pinning, or disposal. An item opening from the view dismisses an unpinned preview immediately; folder expansion does not. The pin control keeps the view open across selections. Unpinning a hovered or focused view returns to preview without collapsing, changing geometry, or moving focus; the normal preview dismissal rules then resume. Escape collapses and returns focus to the editor. Explicit view-focus commands reveal and pin the content before focusing its tree. Expanded width and the saved height limit remain independent of the compact widget's size. Views that expose an intrinsic height shrink to fit their contents and grow only to that limit; other views retain manual sizing. Floating presentation temporarily relaxes view body minimums and restores them when docking or hiding the widget. Content changes do not overwrite saved geometry preferences. When no editor content is visible, Details retain their full-pane presentation. These desktop options do not change the startup phone workbench.
 
 ## Sessions Part
 
@@ -142,9 +146,11 @@ Session providers register internal per-session directories as resource label ho
 
 ## Custom views
 
-`ICustomViewService` owns the active contributed full-surface view.
+`ICustomViewService` owns the active contributed view.
 
-A custom view is mutually exclusive with the Sessions Part, grid Editor, Auxiliary Bar, and Panel. The title bar and Sidebar remain available. Covered parts retain desired visibility separately from effective grid visibility so their state can be restored when the custom view closes.
+A custom view is mutually exclusive with the Sessions Part, grid Editor, and Auxiliary Bar. On the desktop layout every custom view keeps the bottom Panel; on the phone layout it also replaces the Panel. Each custom-view opening starts with the Panel hidden, and the custom view shows no Panel toggle: only commands and keybindings open it. Its transient panel visibility is independent of the covered session's desired visibility, which is restored when the custom view closes. The title bar and Sidebar remain available. Covered parts retain desired visibility separately from effective grid visibility so their state can be restored when the custom view closes.
+
+`SessionsTerminalContribution` isolates interactive panel terminals by custom-view identity while a custom view is active. Session terminals are hidden rather than reused by the custom view; custom-view terminals stay alive but are hidden when leaving it and cannot be adopted by a session, even with the same working directory. Returning to that custom view in the same window restores its terminals without opening the Panel. Terminal creation still uses the local user-home default, and session terminal routing resumes when the custom view closes. Tool terminals and terminals shown in chat windows retain their existing ownership.
 
 Inbox projects constituent notifications into exclusive session workflow tabs. Hold and occurrence-scoped Done state belong to Inbox, not the provider runtime or the session's archived state. Selecting a row previews evidence without marking the session read. Opening the full session clears completion notifications through the existing read state, but outstanding questions, approvals, CI failures, and review requests remain independent.
 

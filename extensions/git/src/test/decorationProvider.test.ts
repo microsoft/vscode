@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
 import * as assert from 'assert';
 import * as path from 'path';
 import * as sinon from 'sinon';
@@ -58,6 +57,14 @@ suite('git ignore decorations', () => {
 		const decoration = provider.provideFileDecoration(Uri.file(path.join(root, 'ignored.txt')));
 
 		onDidCloseRepository.fire(repository);
+		clock.tick(500);
+
+		assert.deepStrictEqual({ checkedPaths, decoration: await decoration }, { checkedPaths: [], decoration: undefined });
+	});
+
+	test('does not decorate resources that are not files', async () => {
+		const decoration = provider.provideFileDecoration(Uri.file(path.join(root, 'ignored.txt')).with({ scheme: 'custom' }));
+
 		clock.tick(500);
 
 		assert.deepStrictEqual({ checkedPaths, decoration: await decoration }, { checkedPaths: [], decoration: undefined });

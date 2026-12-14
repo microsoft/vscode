@@ -3,13 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { AssistantMessageToolRequest, Attachment, BinaryAssetData, SessionEvent, SessionEventPayload, ToolExecutionCompleteContent, ToolExecutionCompleteContentResource, ToolExecutionCompleteContentShellExit, ToolExecutionCompleteData, ToolExecutionCompleteResult } from '@github/copilot-sdk';
+import type { AssistantMessageToolRequest, Attachment, BinaryAssetData, SessionEvent, SessionEventPayload, ToolExecutionCompleteContent, ToolExecutionCompleteContentResource, ToolExecutionCompleteContentShellExit, ToolExecutionCompleteData, ToolExecutionCompleteResult } from '@microsoft/copilot-sdk';
 import { decodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { basename } from '../../../../base/common/path.js';
 import { basename as resourceBasename } from '../../../../base/common/resources.js';
 import { hasKey, isString } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
-import { restoreRecordedResponseParts, type IRecordedResponseParts } from './copilotReasoningTiming.js';
+import { hasSavedMessageText, restoreRecordedResponseParts, type IRecordedResponseParts } from './copilotReasoningTiming.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { AgentSession, COPILOT_CLI_AGENT_PROVIDER_ID } from '../../common/agent.js';
 import { stripRedundantCdPrefix } from '../../common/commandLineHelpers.js';
@@ -18,7 +18,7 @@ import { IFileEditRecord, ISessionDatabase, IToolResultResource, MAX_TOOL_RESULT
 import { MessageAttachmentKind, type ContentRef, type MessageAttachment } from '../../common/state/protocol/state.js';
 import { createErrorResponsePart, MessageKind, ResponsePartKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildSubagentSessionUri, type AgentSelection, type ErrorInfo, type Message, type ModelSelection, type ResponsePart, type StringOrMarkdown, type TerminalCommandResult, type ToolCallCompletedState, type ToolResultContent, type ToolResultSubagentContent, type ToolResultTerminalContent, type Turn, type UsageInfo } from '../../common/state/sessionState.js';
 import { copilotSdkPathToUri, resolveCopilotSdkPath, type ICopilotSdkPathMapper } from './copilotWorkspace.js';
-import { CopilotToolName, getInvocationMessage, getPastTenseMessage, getSdkImageGenerationMetadata, getToolIntention, getShellLanguage, getSubagentMetadata, getPhaseTaskCompleteMarkdown, getTaskCompleteMarkdown, getToolDisplayName, getToolInputString, getToolKind, getToolSummaryInputContract, isEditTool, isHiddenTool, isTaskCompleteTool, synthesizeSkillToolCall, type SkillToolCallResolver, type TaskCompletionReview, type ToolAgentNameResolver } from './copilotToolDisplay.js';
+import { CopilotToolName, getInvocationMessage, getPastTenseMessage, getSdkImageGenerationMetadata, getToolIntention, getShellLanguage, getSubagentMetadata, getPhaseTaskCompleteMarkdown, getTaskCompleteMarkdown, getToolDisplayName, getToolInputString, getToolKind, getToolSummaryInputContract, getViewedResourceType, getSdkToolCallError, isEditTool, isHiddenTool, isTaskCompleteTool, synthesizeSkillToolCall, type SkillToolCallResolver, type TaskCompletionReview, type ToolAgentNameResolver } from './copilotToolDisplay.js';
 import { imageGenerationToolMetaKey } from '../../common/meta/agentImageGenerationMeta.js';
 import { AgentSystemNotificationKind, toAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { buildSessionDbUri } from '../../common/sessionDbUri.js';
@@ -27,8 +27,9 @@ import { buildCopilotSystemNotification, getCopilotSubagentDisplayNames } from '
 import { COPILOT_FUSION_PHASE_AGENT_NAME, formatFusionReviewContent, getFusionPhaseToolCallId, isCopilotFusionEvent, getFusionPhasePresentation, isProvisionalFusionConversationEvent } from './copilotFusionProgress.js';
 import { FusionReplayState } from './copilotFusionReplay.js';
 import { isInterAgentUserMessage, isSyntheticUserMessage } from './copilotFusionEventIdentity.js';
+import { appliedSteerMessage, AutomaticAnswers, isNextActionPredictionSteer, withoutAutomaticAnswerNote } from './copilotNextActionPrediction.js';
 import { CopilotFusionMessageChunks } from './copilotFusionMessageChunks.js';
-import { buildChatErrorInfoFromCopilotSdkFields } from './copilotSdkChatError.js';
+import { buildChatErrorInfoFromCopilotSdkFields, createStaticContextBlockedError, STATIC_CONTEXT_BLOCKED_WARNING_TYPE } from './copilotSdkChatError.js';
 import { buildMcpChannel, buildMcpTopLevelCustomizationId } from '../shared/mcpCustomizationController.js';
 import { decodeTextBlobAttachmentData, normalizeBase64AttachmentData, readSimpleAttachmentDisplayKindFromMimeType } from './copilotAttachmentUtils.js';
 import { IMPORTED_TOOL_CALLS_DB_KEY, IMPORTED_TURN_DURATIONS_DB_KEY, parseImportedToolCalls, parseImportedTurnDurations, withImportedToolCalls, withImportedTurnDurations } from './buildSessionEvents.js';
@@ -74,7 +75,7 @@ function resolveToolDisplayPath(path: string, pathMapper: ICopilotSdkPathMapper,
  * leaves nothing — content that is only a `<userRequest>` wrapper — we fall
  * back to the wrapper's inner text so the message is not lost.
  */
-function stripPromptScaffolding(text: string): string {
+export function stripPromptScaffolding(text: string): string {
 	const withoutAux = text
 		.replace(/<reminder>[\s\S]*?<\/reminder>\s*/g, '')
 		.replace(/<system[-_]reminder>[\s\S]*?<\/system[-_]reminder>\s*/g, '')
@@ -274,7 +275,7 @@ export function appendSdkToolResultContent(content: ToolResultContent[], sdkCont
 
 /**
  * Reads the MCP App tool-result `_meta` the runtime carries as `mcpResultMeta`.
- * TODO: Read the field directly once the pinned `@github/copilot-sdk` declares it.
+ * TODO: Read the field directly once the pinned `@microsoft/copilot-sdk` declares it.
  */
 export function getSdkMcpResultMeta(result: ToolExecutionCompleteResult | undefined): Record<string, unknown> | undefined {
 	return (result as (ToolExecutionCompleteResult & { readonly mcpResultMeta?: Record<string, unknown> }) | undefined)?.mcpResultMeta;
@@ -316,6 +317,7 @@ interface IToolStartInfo {
 	readonly parameters: Record<string, unknown> | undefined;
 	readonly parentToolCallId?: string;
 	readonly mcpServerName?: string;
+	readonly mcpServerDisplayName?: string;
 	readonly mcpToolName?: string;
 	readonly mcpUiResourceUri?: string;
 	readonly hasNativeToolInputContract?: boolean;
@@ -359,6 +361,7 @@ export interface IMapSessionEventsOptions {
 	readonly agent?: AgentSelection;
 	readonly interruptedTurnError?: ErrorInfo;
 	readonly resolveSkill?: SkillToolCallResolver;
+	readonly resolveSubagentChatUri?: (toolCallId: string) => string;
 }
 
 function newTurnBuilder(id: string, text: string, options?: { attachments?: MessageAttachment[]; model?: ModelSelection; agent?: AgentSelection; origin?: MessageKind; startedAt?: string }): ITurnBuilder {
@@ -405,7 +408,7 @@ function readMcpUiResourceUri(source: unknown): string | undefined {
 	return readStringProperty(ui, 'resourceUri');
 }
 
-function makeToolStartInfo(toolName: string, rawArguments: unknown, parentToolCallId: string | undefined, pathMapper: ICopilotSdkPathMapper, workingDirectory: URI | undefined, source: unknown, resolveAgentName: ToolAgentNameResolver, toolTitle?: string, intentionSummary?: string | null): IToolStartInfo | undefined {
+function makeToolStartInfo(toolName: string, rawArguments: unknown, parentToolCallId: string | undefined, pathMapper: ICopilotSdkPathMapper, workingDirectory: URI | undefined, source: unknown, resolveAgentName: ToolAgentNameResolver, resolveAgentChat: (agentId: string) => string | undefined, toolTitle?: string, intentionSummary?: string | null): IToolStartInfo | undefined {
 	if (isHiddenTool(toolName)) {
 		return undefined;
 	}
@@ -426,7 +429,7 @@ function makeToolStartInfo(toolName: string, rawArguments: unknown, parentToolCa
 	return {
 		toolName,
 		displayName,
-		invocationMessage: getInvocationMessage(toolName, displayName, parameters, path => resolveToolDisplayPath(path, pathMapper, workingDirectory), resolveAgentName),
+		invocationMessage: getInvocationMessage(toolName, displayName, parameters, path => resolveToolDisplayPath(path, pathMapper, workingDirectory), resolveAgentName, resolveAgentChat),
 		toolInput: getToolInputString(toolName, parameters, toolArgs),
 		toolKind,
 		language: toolKind === 'terminal' ? getShellLanguage(toolName) : undefined,
@@ -436,6 +439,7 @@ function makeToolStartInfo(toolName: string, rawArguments: unknown, parentToolCa
 		parameters,
 		parentToolCallId,
 		mcpServerName: readStringProperty(source, 'mcpServerName'),
+		mcpServerDisplayName: readStringProperty(source, 'mcpServerDisplayName'),
 		mcpToolName,
 		mcpUiResourceUri: readMcpUiResourceUri(source),
 	};
@@ -513,6 +517,15 @@ export async function mapSessionEvents(
 	// `agentId` and the parent tool call id it was spawned from, so we map
 	// one to the other and resolve every later sub-agent event through it.
 	const parentToolCallIdByAgentId = new Map<string, string>();
+	for (const event of events) {
+		if ((event.type === 'subagent.started' || event.type === 'subagent.completed' || event.type === 'subagent.failed') && event.agentId && !parentToolCallIdByAgentId.has(event.agentId)) {
+			parentToolCallIdByAgentId.set(event.agentId, event.data.toolCallId);
+		}
+	}
+	const resolveAgentChat = (agentId: string) => {
+		const toolCallId = parentToolCallIdByAgentId.get(agentId);
+		return toolCallId === undefined ? undefined : options?.resolveSubagentChatUri?.(toolCallId);
+	};
 	const resolveParentToolCallId = (agentId: string | undefined, deprecatedParentToolCallId: string | undefined): string | undefined => {
 		const mapped = agentId ? parentToolCallIdByAgentId.get(agentId) : undefined;
 		return mapped ?? deprecatedParentToolCallId;
@@ -549,7 +562,7 @@ export async function mapSessionEvents(
 			const phaseToolCallId = resolveFusionPhaseToolCallId(event.agentId, event.data.fusion);
 			if (phaseToolCallId !== undefined && !isProvisionalFusionConversationEvent(event)) {
 				const call = fusionMessageChunks.accept(event, phaseToolCallId);
-				if (call?.hasToolRequests) {
+				if (call?.hasToolWork) {
 					for (const message of call.messages) {
 						fusionToolRoundMessages.add(message);
 					}
@@ -576,6 +589,8 @@ export async function mapSessionEvents(
 			if (e.agentId) {
 				parentToolCallIdByAgentId.set(e.agentId, e.data.toolCallId);
 			}
+		} else if ((e.type === 'subagent.completed' || e.type === 'subagent.failed') && e.agentId && !parentToolCallIdByAgentId.has(e.agentId)) {
+			parentToolCallIdByAgentId.set(e.agentId, e.data.toolCallId);
 		}
 		if (e.type === 'assistant.message' && !e.agentId) {
 			for (const request of e.data.toolRequests ?? []) {
@@ -589,7 +604,7 @@ export async function mapSessionEvents(
 			if (!e.agentId) {
 				const info = toolInfoByCallId.get(e.data.toolCallId);
 				// A Fusion phase's call is a root call, reviewed once the phase commits.
-				const isRootCall = !resolveParentToolCallId(e.agentId, e.data.parentToolCallId) && (!info?.parentToolCallId || !!e.data.fusion);
+				const isRootCall = !resolveParentToolCallId(e.agentId, readStringProperty(e.data, 'parentToolCallId')) && (!info?.parentToolCallId || !!e.data.fusion);
 				const isTaskComplete = info ? isTaskCompleteTool(info.toolName) : taskCompleteRequestCallIds.has(e.data.toolCallId);
 				// Only a successful call is reviewed.
 				if (isRootCall && isTaskComplete && e.data.success) {
@@ -606,8 +621,8 @@ export async function mapSessionEvents(
 		}
 		if (e.type === 'tool.execution_start') {
 			const d = e.data;
-			const parentToolCallId = resolveParentToolCallId(e.agentId, d.parentToolCallId) ?? resolveFusionPhaseToolCallId(e.agentId, d.fusion);
-			const info = makeToolStartInfo(d.toolName, d.arguments, parentToolCallId, pathMapper, workingDirectory, d, resolveAgentName, toolTitlesByCallId.get(d.toolCallId), toolIntentionsByCallId.get(d.toolCallId));
+			const parentToolCallId = resolveParentToolCallId(e.agentId, readStringProperty(d, 'parentToolCallId')) ?? resolveFusionPhaseToolCallId(e.agentId, d.fusion);
+			const info = makeToolStartInfo(d.toolName, d.arguments, parentToolCallId, pathMapper, workingDirectory, d, resolveAgentName, resolveAgentChat, toolTitlesByCallId.get(d.toolCallId), toolIntentionsByCallId.get(d.toolCallId));
 			if (!info) {
 				continue;
 			}
@@ -681,6 +696,7 @@ export async function mapSessionEvents(
 	const subagentModels = new Map<string, string>();
 	const subagentConfigurations = new Map<string, IAgentRuntimeModelConfiguration>();
 	const fusionReplay = new FusionReplayState(events);
+	const automaticAnswers = new AutomaticAnswers();
 
 	const recordSubagentModel = (parentToolCallId: string | undefined, model: string | undefined, configuration?: IAgentRuntimeModelConfiguration): void => {
 		if (!parentToolCallId || !model) {
@@ -702,6 +718,11 @@ export async function mapSessionEvents(
 
 	/** Envelope timestamp of the event currently being processed. */
 	let currentEventTimestamp: string | undefined;
+	/**
+	 * Whether a root model call was blocked on its static context since the open turn's last root
+	 * answer text or task_complete summary, which are the only recoveries the live session accepts.
+	 */
+	let rootStaticContextBlocked = false;
 
 	/** Records the current event as belonging to `builder`, so it bounds that turn's duration. */
 	const touch = (builder: ITurnBuilder | undefined): void => {
@@ -710,10 +731,30 @@ export async function mapSessionEvents(
 		}
 	};
 
+	/**
+	 * Ends an unanswered root turn whose model call was blocked on its static context
+	 * with that error. The runtime can end such a turn without a `session.error`, and an
+	 * empty final message does not count as an answer.
+	 */
+	const failStaticContextBlockedTurn = (): void => {
+		const blocked = rootStaticContextBlocked;
+		rootStaticContextBlocked = false;
+		if (!blocked || !parentBuilder || parentTurnTerminated || parentTurnState === TurnState.Error) {
+			return;
+		}
+		rootAssistantTurnActive = false;
+		rootRequestActive = false;
+		parentTurnState = TurnState.Error;
+		parentTurnTerminated = true;
+		parentBuilder.responseParts.push(createErrorResponsePart(createStaticContextBlockedError(), true));
+		parentBuilder.waitingStartedAt = currentEventTimestamp;
+	};
+
 	const flushParent = (): void => {
 		if (!parentBuilder) {
 			return;
 		}
+		failStaticContextBlockedTurn();
 		turns.push(finalizeTurn(parentBuilder, parentTurnState, options?.logService));
 		parentBuilder = undefined;
 		parentTurnState = TurnState.Cancelled;
@@ -885,6 +926,14 @@ export async function mapSessionEvents(
 			}
 			case 'user.message': {
 				if (isSyntheticUserMessage(e)) {
+					if (isNextActionPredictionSteer(e) && e.id) {
+						flushParent();
+						fusionReplay.beginTurn(e.id);
+						parentBuilder = newTurnBuilder(e.id, '', { startedAt: currentEventTimestamp });
+						parentBuilder.message = { ...appliedSteerMessage(e.data.content ?? ''), ...(currentModel ? { model: currentModel } : {}), ...(currentAgent ? { agent: currentAgent } : {}) };
+						fusionReplay.drain(parentBuilder.responseParts);
+						rootRequestActive = true;
+					}
 					continue;
 				}
 				const d = e.data;
@@ -945,8 +994,11 @@ export async function mapSessionEvents(
 				const content = d.content ?? '';
 				const reasoningText = d.reasoningText;
 				const hasToolRequests = !!d.toolRequests && d.toolRequests.length > 0;
-				const isPhaseWork = hasToolRequests || fusionToolRoundMessages.has(e);
-				const parentToolCallId = resolveParentToolCallId(e.agentId, d.parentToolCallId) ?? (isPhaseWork ? resolveFusionPhaseToolCallId(e.agentId, d.fusion) : undefined);
+				// A chunk with real tool work is phase work even when replay ends before its call's last chunk.
+				const isPhaseWork = fusionToolRoundMessages.has(e) || !!d.toolRequests?.some(request => !isTaskCompleteTool(request.name));
+				const explicitParentToolCallId = resolveParentToolCallId(e.agentId, readStringProperty(d, 'parentToolCallId'));
+				const fusionPhaseToolCallId = explicitParentToolCallId === undefined ? resolveFusionPhaseToolCallId(e.agentId, d.fusion) : undefined;
+				const parentToolCallId = explicitParentToolCallId ?? (isPhaseWork ? fusionPhaseToolCallId : undefined);
 				if ((!parentToolCallId && parentTurnTerminated && parentTurnState === TurnState.Error)
 					|| (parentToolCallId && terminatedSubagentTurns.has(parentToolCallId) && subagentTurnStates.get(parentToolCallId) === TurnState.Error)) {
 					break;
@@ -988,9 +1040,7 @@ export async function mapSessionEvents(
 				builder.responseParts.push(...original);
 				const recorded = recordedResponses?.get(e.id);
 				if (recorded) {
-					const matches = recorded.filter(part => part.kind === ResponsePartKind.Reasoning).map(part => part.content).join('') === (reasoningText ?? '')
-						&& recorded.filter(part => part.kind === ResponsePartKind.Markdown).map(part => part.content).join('') === content;
-					if (matches && original.length) {
+					if (hasSavedMessageText(recorded, reasoningText, content) && original.length) {
 						builder.recordedResponses.push({ responseId: e.id, original, recorded });
 					} else {
 						options?.logService?.warn(`[Copilot] Recorded response parts no longer match assistant message ${e.id}`);
@@ -999,16 +1049,21 @@ export async function mapSessionEvents(
 				if (!parentToolCallId && builder === parentBuilder && !parentTurnTerminated) {
 					parentTurnState = hasToolRequests ? TurnState.Cancelled : TurnState.Complete;
 				}
+				// Root answer text after a static-context block means the request recovered, as in the live session.
+				if (!parentToolCallId && builder === parentBuilder && content) {
+					rootStaticContextBlocked = false;
+				}
 				if (d.toolRequests?.length) {
 					if (!parentToolCallId && d.turnId && d.toolRequests.some(request => request.name === CopilotToolName.ImageGeneration)) {
 						builder.imageGenerationSdkTurnId = d.turnId;
 					}
-					appendFallbackToolRequests(builder, d.toolRequests, parentToolCallId);
+					// A phase answer shows in the main chat, but its task_complete still belongs to the phase.
+					appendFallbackToolRequests(builder, d.toolRequests, parentToolCallId ?? fusionPhaseToolCallId);
 				}
 				break;
 			}
 			case 'system.notification': {
-				const notification = buildCopilotSystemNotification(e, resolveAgentName);
+				const notification = buildCopilotSystemNotification(e, resolveAgentName, resolveAgentChat);
 				if (!notification) {
 					break;
 				}
@@ -1042,6 +1097,7 @@ export async function mapSessionEvents(
 					touch(builder);
 					break;
 				}
+				rootStaticContextBlocked = false;
 				if (parentBuilder && !parentTurnTerminated) {
 					rootAssistantTurnActive = false;
 					rootRequestActive = false;
@@ -1050,6 +1106,13 @@ export async function mapSessionEvents(
 					parentBuilder.responseParts.push(createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data), true));
 					parentBuilder.waitingStartedAt = currentEventTimestamp;
 					touch(parentBuilder);
+				}
+				break;
+			}
+			case 'session.warning': {
+				// A Keep Going run's block can arrive before its `assistant.turn_start` reopens the errored turn.
+				if (!e.agentId && e.data.warningType === STATIC_CONTEXT_BLOCKED_WARNING_TYPE && parentBuilder) {
+					rootStaticContextBlocked = true;
 				}
 				break;
 			}
@@ -1065,7 +1128,7 @@ export async function mapSessionEvents(
 				break;
 			}
 			case 'tool.execution_start': {
-				const parentToolCallId = resolveParentToolCallId(e.agentId, e.data.parentToolCallId) ?? resolveFusionPhaseToolCallId(e.agentId, e.data.fusion);
+				const parentToolCallId = resolveParentToolCallId(e.agentId, readStringProperty(e.data, 'parentToolCallId')) ?? resolveFusionPhaseToolCallId(e.agentId, e.data.fusion);
 				if (!parentToolCallId && parentBuilder && !parentTurnTerminated) {
 					parentTurnState = TurnState.Cancelled;
 					touch(parentBuilder);
@@ -1080,7 +1143,7 @@ export async function mapSessionEvents(
 					continue;
 				}
 				toolInfoByCallId.delete(d.toolCallId);
-				const subagentParentToolCallId = resolveParentToolCallId(e.agentId, d.parentToolCallId);
+				const subagentParentToolCallId = resolveParentToolCallId(e.agentId, readStringProperty(d, 'parentToolCallId'));
 				const parentToolCallId = subagentParentToolCallId ?? resolveFusionPhaseToolCallId(e.agentId, d.fusion);
 				if ((!parentToolCallId && parentTurnTerminated && parentTurnState === TurnState.Error)
 					|| (parentToolCallId && terminatedSubagentTurns.has(parentToolCallId) && subagentTurnStates.get(parentToolCallId) === TurnState.Error)) {
@@ -1095,14 +1158,21 @@ export async function mapSessionEvents(
 					// No active turn to attach this completion to.
 					continue;
 				}
-				const completedPart = makeToolCallPart(d.toolCallId, d, info, sessionUriStr, routingSession, providerId, rawSessionId, routingChatUri, storedEdits, storedResources, subagentInfoByToolCallId.get(d.toolCallId), pathMapper, workingDirectory, resolveAgentName, binaryAssets, readEventTimestamp(e));
+				const completedPart = makeToolCallPart(d.toolCallId, d, info, sessionUriStr, routingSession, providerId, rawSessionId, routingChatUri, storedEdits, storedResources, subagentInfoByToolCallId.get(d.toolCallId), pathMapper, workingDirectory, resolveAgentName, resolveAgentChat, binaryAssets, readEventTimestamp(e));
 				builder.responseParts.push(completedPart);
+				const automaticAnswer = automaticAnswers.completed(e);
+				if (automaticAnswer) {
+					builder.responseParts.push(automaticAnswer);
+				}
 				// Background task launch completion is not a child-turn boundary.
 				if (!parentToolCallId && subagentInfoByToolCallId.has(d.toolCallId) && info.parameters?.mode !== 'background') {
 					flushSubagent(d.toolCallId);
 				}
 				break;
 			}
+			case 'human_response.recorded':
+				automaticAnswers.recorded(e);
+				break;
 			case 'skill.invoked': {
 				const synth = synthesizeSkillToolCall(e.data, e.id, options?.resolveSkill);
 				const parentToolCallId = resolveParentToolCallId(e.agentId, undefined);
@@ -1155,6 +1225,11 @@ export async function mapSessionEvents(
 			case 'session.idle':
 				if (!e.agentId) {
 					rootRequestActive = false;
+					// The blocked execution ends here, as it does live; a later retry reopens the errored turn.
+					if (rootStaticContextBlocked) {
+						failStaticContextBlockedTurn();
+						touch(parentBuilder);
+					}
 				}
 				break;
 			default:
@@ -1162,6 +1237,7 @@ export async function mapSessionEvents(
 		}
 	}
 
+	failStaticContextBlockedTurn();
 	if (options && !(options instanceof URI) && options.interruptedTurnError && parentBuilder && rootRequestActive && parentTurnState !== TurnState.Error) {
 		parentBuilder.responseParts.push(createErrorResponsePart(options.interruptedTurnError, true));
 		parentTurnState = TurnState.Error;
@@ -1183,7 +1259,7 @@ export async function mapSessionEvents(
 				continue;
 			}
 			const info = toolInfoByCallId.get(request.toolCallId)
-				?? makeToolStartInfo(request.name, request.arguments, parentToolCallId, pathMapper, workingDirectory, request, resolveAgentName, request.toolTitle, request.intentionSummary);
+				?? makeToolStartInfo(request.name, request.arguments, parentToolCallId, pathMapper, workingDirectory, request, resolveAgentName, resolveAgentChat, request.toolTitle, request.intentionSummary);
 			if (!info) {
 				continue;
 			}
@@ -1207,6 +1283,7 @@ export async function mapSessionEvents(
 				pathMapper,
 				workingDirectory,
 				resolveAgentName,
+				resolveAgentChat,
 				binaryAssets,
 			));
 		}
@@ -1240,6 +1317,9 @@ export async function mapSessionEvents(
 		const summary = getTaskCompleteMarkdown(parameters, toolOutput, review);
 		if (summary) {
 			builder.responseParts.push({ kind: ResponsePartKind.Markdown, id: generateUuid(), content: summary });
+			if (!subagentParentToolCallId && builder === parentBuilder) {
+				rootStaticContextBlocked = false;
+			}
 		}
 		if (!subagentParentToolCallId && review?.outcome !== 'continue' && builder === parentBuilder && !parentTurnTerminated) {
 			parentTurnState = TurnState.Complete;
@@ -1378,12 +1458,14 @@ function makeToolCallPart(
 	pathMapper: ICopilotSdkPathMapper,
 	workingDirectory: URI | undefined,
 	resolveAgentName: ToolAgentNameResolver,
+	resolveAgentChat: (agentId: string) => string | undefined,
 	binaryAssets: ReadonlyMap<string, BinaryAssetData>,
 	completedAt?: string,
 ): ResponsePart {
 	const rawCompletion: (ToolExecutionCompleteData & { toolUsage?: unknown }) | undefined = d;
 	const imageGeneration = info.toolName === CopilotToolName.ImageGeneration ? getSdkImageGenerationMetadata(d?.result, rawCompletion?.toolUsage) : undefined;
 	const mcpServerName = info.mcpServerName ?? readStringProperty(d, 'mcpServerName');
+	const mcpServerDisplayName = info.mcpServerName !== undefined ? info.mcpServerDisplayName : readStringProperty(d, 'mcpServerDisplayName');
 	const mcpChannel = mcpServerName ? buildMcpChannel(chatURI, mcpServerName, providerId) : undefined;
 	const mcpToolName = info.mcpToolName ?? readStringProperty(d, 'mcpToolName');
 	const mcpUiResourceUri = info.mcpUiResourceUri ?? readMcpUiResourceUri(d);
@@ -1405,11 +1487,13 @@ function makeToolCallPart(
 			[imageGenerationToolMetaKey]: imageGeneration,
 			'vscode.toolCallDurationMs': info.toolName === CopilotToolName.ImageGeneration ? getToolCallDurationMs(info.startedAt, completedAt) : undefined,
 			'vscode.toolInputContract': info.hasNativeToolInputContract ? getToolSummaryInputContract(info.toolName) : undefined,
+			'vscode.viewedResourceType': info.hasNativeToolInputContract && d?.success ? getViewedResourceType(info.toolName, d.toolTelemetry) : undefined,
 			toolKind: info.toolKind,
 			language: info.language,
 			subagentDescription: info.subagentDescription,
 			subagentAgentName: info.subagentAgentName,
 			mcpServerName,
+			'vscode.mcpServerDisplayName': mcpServerName ? mcpServerDisplayName : undefined,
 			mcpToolName,
 			ui: mcpUi,
 		}),
@@ -1435,7 +1519,9 @@ function makeToolCallPart(
 		};
 	}
 	const toolOutput = d.error?.message ?? d.result?.content;
-	const displayOutput = d.error?.message ?? getSdkToolResultText(d.result);
+	// An answer Next Action Prediction gave carries a note for the model, never shown.
+	const resultText = getSdkToolResultText(d.result);
+	const displayOutput = d.error?.message ?? (info.toolName === CopilotToolName.AskUser && resultText !== undefined ? withoutAutomaticAnswerNote(resultText) : resultText);
 	const content: ToolResultContent[] = [];
 	if (displayOutput !== undefined) {
 		content.push({ type: ToolResultContentType.Text, text: displayOutput });
@@ -1518,11 +1604,11 @@ function makeToolCallPart(
 		...base,
 		status: ToolCallStatus.Completed,
 		success: d.success,
-		pastTenseMessage: getPastTenseMessage(info.toolName, info.displayName, info.parameters, d.success, d.success ? toolOutput : undefined, path => resolveToolDisplayPath(path, pathMapper, workingDirectory), resolveAgentName, imageGeneration),
+		pastTenseMessage: getPastTenseMessage(info.toolName, info.displayName, info.parameters, d.success, d.success ? toolOutput : undefined, path => resolveToolDisplayPath(path, pathMapper, workingDirectory), resolveAgentName, imageGeneration, resolveAgentChat),
 		content: content.length > 0 ? content : undefined,
 		structuredContent: d.result?.structuredContent as Record<string, unknown> | undefined,
 		resultMetadata: getSdkMcpResultMeta(d.result),
-		error: d.error,
+		error: getSdkToolCallError(d),
 		confirmed: ToolCallConfirmationReason.NotNeeded,
 	};
 	return { kind: ResponsePartKind.ToolCall, toolCall: tc };

@@ -5,51 +5,54 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
-import { generateUuid } from '../../../../../../base/common/uuid.js';
-import { bufferToStream, newWriteableBufferStream, VSBuffer } from '../../../../../../base/common/buffer.js';
+import { VSBuffer, bufferToStream, newWriteableBufferStream } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { IDefaultAccount, IEntitlementsData } from '../../../../../../base/common/defaultAccount.js';
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { isObject } from '../../../../../../base/common/types.js';
+import { URI } from '../../../../../../base/common/uri.js';
+import { generateUuid } from '../../../../../../base/common/uuid.js';
+import { IRequestContext, type IHeaders, type IRequestOptions } from '../../../../../../base/parts/request/common/request.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
-import { IRequestContext, type IHeaders, type IRequestOptions } from '../../../../../../base/parts/request/common/request.js';
 import { CLOUD_SANDBOX_AGENT_SLUG, CLOUD_SANDBOX_ON_DEMAND_ENVIRONMENT_ID, CloudSandboxAuthenticationRequiredError, CloudSandboxRequestError, type ICloudSandboxAuthenticationTarget, type ICloudSandboxConnectionRequest, type ICloudSandboxPreparedAuthentication, type ICloudSandboxSealTokenRequest } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
-import { SessionStatus } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/protocol/common/actions.js';
+import { SessionStatus } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { COPILOT_INTEGRATION_ID } from '../../../../../../platform/endpoint/common/licenseAgreement.js';
+import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IGitHubAccountClient } from '../../../../../../platform/github/common/account/account.js';
 import { AccountClient } from '../../../../../../platform/github/common/account/accountClient.js';
-import { IApiRequestProvider } from '../../../../../../platform/github/common/client/request.js';
 import { LocalApiRequestProvider } from '../../../../../../platform/github/common/client/localApiRequestProvider.js';
 import { LocalMissionControlRequestProvider } from '../../../../../../platform/github/common/client/localMissionControlRequestProvider.js';
+import { IApiRequestProvider } from '../../../../../../platform/github/common/client/request.js';
 import { SchemaError } from '../../../../../../platform/github/common/client/schema.js';
 import { IGitHubCredentials } from '../../../../../../platform/github/common/githubCredentialService.js';
 import { GitHubRestTextRequest, GitHubTransport, IGitHubTransport } from '../../../../../../platform/github/common/githubTransport.js';
-import { AccountHandle, RequestError } from '../../../../../../platform/github/common/types.js';
 import { GitHubRequestError, GitHubRequestTimeoutError } from '../../../../../../platform/github/common/githubTypes.js';
 import { ClientTokenResponse } from '../../../../../../platform/github/common/missionControl/environments.js';
 import { MutationUncertainError } from '../../../../../../platform/github/common/missionControl/missionControlClient.js';
 import type { TaskClient } from '../../../../../../platform/github/common/missionControl/tasks.js';
+import { AccountHandle, RequestError } from '../../../../../../platform/github/common/types.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
-import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { NullOpenerService } from '../../../../../../platform/opener/test/common/nullOpenerService.js';
-import { asText, IRequestService } from '../../../../../../platform/request/common/request.js';
-import { AuthenticationSession, AuthenticationSessionsChangeEvent, IAuthenticationService } from '../../../../../services/authentication/common/authentication.js';
-import { CloudSandboxApiService } from '../../../browser/remoteAgentHost/cloudSandboxApiService.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
+import { IRequestService, asText } from '../../../../../../platform/request/common/request.js';
+import { ITelemetryService, type ITelemetryData } from '../../../../../../platform/telemetry/common/telemetry.js';
+import { IUserDataProfile } from '../../../../../../platform/userDataProfile/common/userDataProfile.js';
+import { AuthenticationSession, AuthenticationSessionsChangeEvent, IAuthenticationGetSessionsOptions, IAuthenticationService } from '../../../../../services/authentication/common/authentication.js';
+import { IWorkbenchGitHubService, toGitHubAuthorizationContext } from '../../../../../services/github/common/githubService.js';
+import { DidChangeUserDataProfileEvent, IUserDataProfileService } from '../../../../../services/userDataProfile/common/userDataProfile.js';
 import { AgentHostLanguageModelProvider } from '../../../browser/agentSessions/agentHost/agentHostLanguageModelProvider.js';
+import { CloudSandboxApiService } from '../../../browser/remoteAgentHost/cloudSandboxApiService.js';
+import { CloudSandboxLifecycleTelemetry } from '../../../browser/remoteAgentHost/cloudSandboxLifecycleTelemetry.js';
+import { ICloudSandboxTelemetryService, type ICloudSandboxDiscoveryTelemetryData } from '../../../browser/remoteAgentHost/cloudSandboxTelemetry.js';
 import { ModelCard } from '../../../browser/widget/input/modelPicker/modelPickerCard.js';
 import { createModelAction } from '../../../browser/widget/input/modelPicker/modelPickerItemPrimitives.js';
 import { getModelConfigSummary } from '../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
-import { ICloudSandboxTelemetryService, type ICloudSandboxDiscoveryTelemetryData } from '../../../browser/remoteAgentHost/cloudSandboxTelemetry.js';
-import { IWorkbenchGitHubService } from '../../../../../services/github/common/githubService.js';
-import { ITelemetryService, type ITelemetryData } from '../../../../../../platform/telemetry/common/telemetry.js';
-import { IUserDataProfile } from '../../../../../../platform/userDataProfile/common/userDataProfile.js';
-import { DidChangeUserDataProfileEvent, IUserDataProfileService } from '../../../../../services/userDataProfile/common/userDataProfile.js';
-import { CloudSandboxLifecycleTelemetry } from '../../../browser/remoteAgentHost/cloudSandboxLifecycleTelemetry.js';
 
 function jsonResponse(body: unknown, statusCode = 200, headers: Record<string, string | string[]> = {}): IRequestContext {
 	return {
@@ -169,7 +172,8 @@ function createService(store: Pick<{ add<T extends { dispose(): void }>(t: T): T
 	readonly logService?: ILogService;
 	readonly onRequest?: (url: URL, token: CancellationToken, options: IRequestOptions) => IRequestContext | undefined | Promise<IRequestContext | undefined>;
 	readonly discoveryDate?: () => string;
-	readonly authenticationSessions?: (scopes?: readonly string[]) => Promise<readonly AuthenticationSession[]>;
+	readonly authenticationSessions?: (scopes?: readonly string[], options?: IAuthenticationGetSessionsOptions) => Promise<readonly AuthenticationSession[]>;
+	readonly defaultAccountService?: IDefaultAccountService;
 }): ITestSetup {
 	const requestedUrls: string[] = [];
 	const provisioningOutcomes: ProvisioningOutcome[] = [];
@@ -281,8 +285,8 @@ function createService(store: Pick<{ add<T extends { dispose(): void }>(t: T): T
 	}());
 	let selectedSessions: readonly AuthenticationSession[] = [];
 	const authentication = instantiationService.stub(IAuthenticationService, new class extends mock<IAuthenticationService>() {
-		override async getSessions(_providerId: string, scopes?: readonly string[]) {
-			selectedSessions = options.authenticationSessions ? await options.authenticationSessions(scopes) : [{ accessToken: 'tok', id: 's', account: { id: 'a', label: 'a' }, scopes: [] }];
+		override async getSessions(_providerId: string, scopes?: readonly string[], sessionOptions?: IAuthenticationGetSessionsOptions) {
+			selectedSessions = options.authenticationSessions ? await options.authenticationSessions(scopes, sessionOptions) : [{ accessToken: 'tok', id: 's', account: { id: 'a', label: 'a' }, scopes: [] }];
 			return selectedSessions;
 		}
 		override readonly onDidChangeSessions = authenticationChanges.event;
@@ -291,6 +295,9 @@ function createService(store: Pick<{ add<T extends { dispose(): void }>(t: T): T
 	}());
 	instantiationService.stub(IProductService, { defaultChatAgent: undefined } as unknown as IProductService);
 	instantiationService.stub(ILogService, options.logService ?? new NullLogService());
+	instantiationService.stub(IDefaultAccountService, options.defaultAccountService ?? {
+		currentDefaultAccount: null, getDefaultAccount: async () => null,
+	});
 	instantiationService.stub(ICloudSandboxTelemetryService, new class extends mock<ICloudSandboxTelemetryService>() {
 		override readonly lifecycle = new CloudSandboxLifecycleTelemetry(new class extends mock<ITelemetryService>() {
 			override publicLog2(_eventName: string, data?: ITelemetryData): void {
@@ -310,14 +317,14 @@ function createService(store: Pick<{ add<T extends { dispose(): void }>(t: T): T
 		}
 	}());
 	const transport = store.add(new class extends GitHubTransport {
-		override restText(account: AccountHandle, token: string, request: GitHubRestTextRequest, signal: AbortSignal) {
+		override restText(account: AccountHandle, token: string, request: GitHubRestTextRequest, cancellationToken: CancellationToken) {
 			typedRequests.push(request);
-			return super.restText(account, token, request, signal);
+			return super.restText(account, token, request, cancellationToken);
 		}
-	}(async (input, init = {}) => {
+	}(async (input, init = {}, fetchToken) => {
 		const lifetime = new DisposableStore();
 		try {
-			const token = init.signal ? CancellationToken.fromAbortSignal(init.signal, lifetime) : CancellationToken.None;
+			const token = fetchToken ? fetchToken : CancellationToken.None;
 			const headers = new Headers(init.headers);
 			const headerNames: Record<string, string> = {
 				accept: 'Accept', authorization: 'Authorization', 'content-type': 'Content-Type',
@@ -345,19 +352,22 @@ function createService(store: Pick<{ add<T extends { dispose(): void }>(t: T): T
 		}
 	}, undefined, false, options.logService ?? new NullLogService()));
 	instantiationService.stub(IWorkbenchGitHubService, new class extends mock<IWorkbenchGitHubService>() {
-		override async acquireAccountApiClient(authorization: IGitHubAccountClient['authorization']): Promise<IGitHubAccountClient> {
+		override async acquireAccountApiClient(...args: Parameters<IWorkbenchGitHubService['acquireAccountApiClient']>): Promise<IGitHubAccountClient> {
+			assert.ok(args.length === 3);
+			const [providerId, selectedSession] = args;
+			const authorization = toGitHubAuthorizationContext(providerId, selectedSession);
 			const session = selectedSessions.find(session => session.id === authorization.sessionId && session.account.id === authorization.accountId);
 			assert.ok(session);
 			assert.strictEqual(authorization.providerId, 'github');
 			const lifetime = new DisposableStore();
 			const invalidation = lifetime.add(new Emitter<void>());
 			clientInvalidations.push(invalidation);
-			const controller = new AbortController();
+			const controller = new CancellationTokenSource();
+			lifetime.add(toDisposable(() => controller.dispose(true)));
 			const state = { authorization, disposed: false };
 			clientLifetimes.push(state);
 			lifetime.add(toDisposable(() => {
 				state.disposed = true;
-				controller.abort(new CancellationError());
 			}));
 			let refresh = false;
 			const credentials: IGitHubCredentials = {
@@ -369,7 +379,7 @@ function createService(store: Pick<{ add<T extends { dispose(): void }>(t: T): T
 					if (!current) {
 						throw new GitHubRequestError('The selected authentication session is unavailable', 'authentication');
 					}
-					return { account: { host: 'api.github.com', accountId: current.account.id }, token: current.accessToken, generation: 0, signal: controller.signal };
+					return { account: { host: 'api.github.com', accountId: current.account.id }, token: current.accessToken, generation: 0, cancellationToken: controller.token };
 				},
 				handleRequestError: (_credential, error) => {
 					refresh ||= error instanceof GitHubRequestError && error.statusCode === 401;
@@ -379,9 +389,10 @@ function createService(store: Pick<{ add<T extends { dispose(): void }>(t: T): T
 				apiBaseUri: 'https://api.githubcopilot.com/agents',
 				feedApiBaseUri: 'https://api.github.com/cmc_internal/api/agents',
 				identityApiBaseUri: 'https://api.github.com/cmc_internal/api/agents',
+				portsApiBaseUri: 'https://ports.example.test/agents',
 				integrationId: COPILOT_INTEGRATION_ID,
-			}, credentials, transport, options.logService ?? new NullLogService(), controller.signal);
-			const rest = new LocalApiRequestProvider('https://api.github.com', transport, credentials, 'rest', controller.signal);
+			}, credentials, transport, options.logService ?? new NullLogService(), controller.token);
+			const rest = new LocalApiRequestProvider('https://api.github.com', transport, credentials, 'rest', controller.token);
 			return new AccountClient(authorization, {
 				rest, graphql: rest, missionControl: options.missionControlProvider ?? provider,
 				onDidInvalidate: invalidation.event,
@@ -444,6 +455,40 @@ suite('CloudSandboxApiService typed reads', () => {
 				{ path: '/agents/tasks/one', priority: 'interactive' },
 			],
 			repositories: [], legacyRequestOutcomes: [],
+		});
+	});
+
+	test('finds the task of a session that an environment mirrors by the session\'s resource on its agent host, page by page', async () => {
+		const h = createService(store, {
+			tasks: [], repositories: new Map(),
+			onRequest: url => {
+				if (url.pathname !== '/agents/sessions') {
+					return undefined;
+				}
+				return url.searchParams.get('cursor') === 'page-2'
+					? jsonResponse({ sessions: [{ id: 'mc-session-3', task_id: 'task-3', environment_id: 'env-1', ahp_resource_uri: 'copilotcli:/local-3', state: 'idle' }] })
+					: jsonResponse({
+						sessions: [
+							{ id: 'other-environment', task_id: 'task-0', environment_id: 'other', ahp_resource_uri: 'copilotcli:/local-1', state: 'idle' },
+							{ id: 'mc-session-1', task_id: 'task-1', environment_id: 'env-1', ahp_resource_uri: 'copilotcli:/local-1', state: 'idle' },
+							{ id: 'mc-session-2', environment_id: 'env-1', ahp_resource_uri: 'copilotcli:/local-2', state: 'idle' },
+						],
+					}, 200, { link: '<https://api.githubcopilot.com/agents/sessions?cursor=page-2&environment_id=env-1&page_size=100>; rel="next"' });
+			},
+		});
+
+		assert.deepStrictEqual({
+			mirrored: await h.service.findEnvironmentSessionTask('env-1', 'copilotcli:/local-1', CancellationToken.None),
+			withoutTask: await h.service.findEnvironmentSessionTask('env-1', 'copilotcli:/local-2', CancellationToken.None),
+			onSecondPage: await h.service.findEnvironmentSessionTask('env-1', 'copilotcli:/local-3', CancellationToken.None),
+			notListed: await h.service.findEnvironmentSessionTask('env-1', 'copilotcli:/local-4', CancellationToken.None),
+			requests: h.requestedUrls.map(url => new URL(url).searchParams.get('cursor') ?? 'page-1'),
+		}, {
+			mirrored: { taskId: 'task-1', sessionId: 'mc-session-1' },
+			withoutTask: undefined,
+			onSecondPage: { taskId: 'task-3', sessionId: 'mc-session-3' },
+			notListed: undefined,
+			requests: ['page-1', 'page-1', 'page-1', 'page-2', 'page-1', 'page-2'],
 		});
 	});
 
@@ -922,9 +967,12 @@ suite('CloudSandboxApiService discovery telemetry', () => {
 
 	test('detail endpoint failures do not block summary discovery or its checkpoint', async () => {
 		let fail = true;
+		// A fixed server date keeps the checkpoint from moving when the two scans straddle a second boundary.
+		const date = 'Tue, 22 Sep 2026 10:00:00 GMT';
 		const h = createService(store, {
 			tasks: [task('one', 'One', undefined, 's1', 'e1'), task('two', 'Two', undefined, 's2', 'e2')],
 			repositories: new Map(),
+			discoveryDate: () => date,
 			onRequest: url => fail && url.pathname === '/agents/tasks/two' ? jsonResponse({}, 503) : undefined,
 		});
 		await h.service.listSessions(CancellationToken.None);
@@ -1014,6 +1062,110 @@ suite('CloudSandboxApiService identity credentials', () => {
 	const accountKey = JSON.stringify(['github', 'a']);
 	const endpoint = 'https://api.github.com/cmc_internal/api/agents/environments/tokens';
 
+	suite('forwarded port authorization', () => {
+		const item = { port: 6080, url: 'https://12345678-1234-1234-1234-123456789abc--6080.test.adcproxy.io/' };
+		const session: AuthenticationSession = { accessToken: 'original', id: 's', account: { id: 'a', label: 'a' }, scopes: ['read:user', 'user:email', 'repo', 'workflow'] };
+		const listedPorts = () => jsonResponse({ ports: [{ ...item, visibility: 'private' }] });
+
+		test('rechecks the exact private forward for the selected environment before resolving its credential', async () => {
+			let listed = [{ ...item, url: item.url.slice(0, -1) }];
+			let silentLookups = 0;
+			const { service } = createService(store, {
+				tasks: [], repositories: new Map(),
+				authenticationSessions: async (_scopes, options) => {
+					if (options?.silent) {
+						silentLookups++;
+					}
+					return [session];
+				},
+				onRequest: url => jsonResponse({ ports: url.pathname.endsWith('/env-1/ports') ? listed.map(port => ({ ...port, visibility: 'private' })) : [] }),
+			});
+			const credential = (id: string) => service.getForwardedPortAccessToken(id, item, CancellationToken.None);
+			const current = await credential('env-1');
+			const wrongEnvironment = await credential('env-2');
+			listed = [{ ...item, url: item.url.replace('12345678-', '87654321-') }];
+			const replaced = await credential('env-1');
+			listed = [];
+			const removed = await credential('env-1');
+			assert.deepStrictEqual({ current, wrongEnvironment, replaced, removed, silentLookups }, { current: 'original', wrongEnvironment: undefined, replaced: undefined, removed: undefined, silentLookups: 1 });
+		});
+
+		test('returns the rotated token after the port list retries with the same grant', async () => {
+			let current = session;
+			const headers: IHeaders[string][] = [];
+			const { service, typedRequests } = createService(store, {
+				tasks: [], repositories: new Map(),
+				authenticationSessions: async () => [current],
+				onRequest: (_url, _token, options) => {
+					headers.push(options.headers?.Authorization);
+					if (headers.length === 1) {
+						current = { ...session, accessToken: 'replacement', scopes: [...session.scopes].reverse() };
+						return jsonResponse({}, 401);
+					}
+					return listedPorts();
+				},
+			});
+			const credential = await service.getForwardedPortAccessToken('env-1', item, CancellationToken.None);
+			assert.deepStrictEqual({ credential, headers, etags: typedRequests.map(request => request.etag) }, {
+				credential: 'replacement', headers: ['Bearer original', 'Bearer replacement'], etags: [false, false],
+			});
+		});
+
+		for (const [change, selected] of [
+			['account', [{ ...session, id: 'other', account: { id: 'b', label: 'b' } }, session]],
+			['session', [{ ...session, id: 'another-session' }, session]],
+			['permissions', [{ ...session, scopes: [...session.scopes, 'gist'] }]],
+			['issuer', [{ ...session, authorizationServer: URI.parse('https://other.example') }]],
+		] as const) {
+			test(`rejects a selected ${change} change during port verification`, async () => {
+				let sessions: readonly AuthenticationSession[] = [session];
+				const { service } = createService(store, {
+					tasks: [], repositories: new Map(),
+					authenticationSessions: async scopes => scopes ? sessions.filter(candidate => candidate.scopes.length === scopes.length) : sessions,
+					onRequest: () => {
+						sessions = selected;
+						return listedPorts();
+					},
+				});
+				await assert.rejects(service.getForwardedPortAccessToken('env-1', item, CancellationToken.None), isCancellationError);
+			});
+		}
+
+		test('reports sign-in required if the selected session disappears during verification', async () => {
+			let sessions: readonly AuthenticationSession[] = [session];
+			const { service } = createService(store, {
+				tasks: [], repositories: new Map(),
+				authenticationSessions: async () => sessions,
+				onRequest: () => {
+					sessions = [];
+					return listedPorts();
+				},
+			});
+			await assert.rejects(service.getForwardedPortAccessToken('env-1', item, CancellationToken.None), CloudSandboxAuthenticationRequiredError);
+		});
+
+		test('cancels without waiting for the post-verification credential lookup', async () => {
+			const controller = store.add(new CancellationTokenSource());
+			const pending = new DeferredPromise<readonly AuthenticationSession[]>();
+			const { service } = createService(store, {
+				tasks: [], repositories: new Map(),
+				authenticationSessions: async (_scopes, options) => {
+					if (options?.silent) {
+						controller.cancel();
+						return pending.p;
+					}
+					return [session];
+				},
+				onRequest: listedPorts,
+			});
+			try {
+				await assert.rejects(service.getForwardedPortAccessToken('env-1', item, controller.token), isCancellationError);
+			} finally {
+				await pending.complete([session]);
+			}
+		});
+	});
+
 	test('exchanges the selected GitHub credential without replacing REST authentication', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const started = Date.now();
 		const requests: { url: string; method?: string; authorization?: IHeaders[string]; contentType?: IHeaders[string]; data?: string }[] = [];
@@ -1059,6 +1211,16 @@ suite('CloudSandboxApiService identity credentials', () => {
 		assert.deepStrictEqual({ lookups, authorizations, requestOutcomes }, {
 			lookups: 1, authorizations: ['Bearer old'], requestOutcomes: [['mintIdentityToken', 'clientError']],
 		});
+	});
+
+	test('preserves network failure attribution when acquiring identity credentials', async () => {
+		const failure = new GitHubRequestError('network unavailable', 'network');
+		const { service } = createService(store, {
+			tasks: [], repositories: new Map(),
+			missionControlProvider: { request: async () => { throw failure; } },
+		});
+		await assert.rejects(service.getIdentityToken(accountKey, CancellationToken.None), error => error instanceof Error
+			&& error.name === 'CloudSandboxNetworkError' && error.cause === undefined);
 	});
 
 	test('refreshes the identity cache after a REST request recovers with a new GitHub credential', async () => {
@@ -1581,7 +1743,7 @@ suite('CloudSandboxApiService session feed', () => {
 	test('negotiates on the GitHub gateway with the task account and strips unused credentials', async () => {
 		const requests: { url: string; headers: IHeaders | undefined }[] = [];
 		const connection = feedConnection();
-		const { service } = createService(store, {
+		const { service, typedRequests } = createService(store, {
 			tasks: [], repositories: new Map(),
 			onRequest: (url, _token, options) => {
 				requests.push({ url: url.toString(), headers: options.headers });
@@ -1593,10 +1755,12 @@ suite('CloudSandboxApiService session feed', () => {
 			url: requests[0].url,
 			integration: requests[0].headers?.['Copilot-Integration-Id'],
 			authenticated: !!requests[0].headers?.Authorization,
+			metadata: typedRequests.map(request => ({ caller: request.caller, priority: request.priority })),
 			result,
 		}, {
 			url: 'https://api.github.com/cmc_internal/api/agents/feed/connect',
 			integration: COPILOT_INTEGRATION_ID, authenticated: true, result: connection,
+			metadata: [{ caller: 'mc.sessionFeed.connect', priority: 'mutation' }],
 		});
 	});
 
@@ -1633,7 +1797,7 @@ suite('CloudSandboxApiService session feed', () => {
 			}, {
 				onDidInvalidate: Event.None,
 				getCredential: async () => ({
-					account: { host: 'github.com', accountId: 'a' }, token: 'tok', generation: 0, signal: new AbortController().signal,
+					account: { host: 'github.com', accountId: 'a' }, token: 'tok', generation: 0, cancellationToken: CancellationToken.None,
 				}),
 				handleRequestError: () => { },
 			}, new class extends mock<IGitHubTransport>() {
@@ -3054,6 +3218,7 @@ suite('Mission Control environment discovery', () => {
 			tasks: [], repositories: new Map(),
 			onRequest: url => url.pathname.endsWith('/agents/environments') ? jsonResponse([{
 				id: 'host', kind: 'user-local', name: 'Native host', status: 'online',
+				last_heartbeat_at: '2026-11-13T12:00:00Z', capabilities: { current_sessions: 3 },
 				webpubsub: {
 					url: 'wss://relay.example.test', hub: 'hub', subprotocol: 'json.reliable.webpubsub.azure.v1',
 					access_token: 'must-not-be-cached', groups: { control: 'control', ingest_ack: 'ack', events: 'events', lifecycle: 'lifecycle' },
@@ -3063,7 +3228,7 @@ suite('Mission Control environment discovery', () => {
 		const first = await service.listEnvironments(CancellationToken.None);
 		assert.strictEqual(await service.listEnvironments(CancellationToken.None), first);
 		assert.strictEqual(service.getCachedEnvironments(), first);
-		assert.deepStrictEqual(first, [{ id: 'host', kind: 'user-local', name: 'Native host', status: 'online' }]);
+		assert.deepStrictEqual(first, [{ id: 'host', kind: 'user-local', name: 'Native host', status: 'online', lastHeartbeatAt: Date.parse('2026-11-13T12:00:00Z'), reportedSessionCount: 3 }]);
 		assert.strictEqual(requestedUrls.filter(url => url.endsWith('/agents/environments')).length, 1);
 		changeAuthentication();
 		assert.strictEqual(service.getCachedEnvironments(), undefined);
@@ -5920,8 +6085,65 @@ suite('CloudSandboxApiService reservation submission', () => {
 });
 
 suite('CloudSandboxApiService session creation', () => {
-
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const enabled of [false, true, undefined]) {
+		test(`account eligibility ${enabled} gates creation and reservation but not existing task access`, async () => {
+			const account = upcastPartial<IDefaultAccount>({ entitlementsData: upcastPartial<IEntitlementsData>({ cloud_sessions_enabled: enabled }) });
+			const { service, typedRequests } = createService(store, {
+				tasks: [task('existing-task', 'Existing', undefined, 'existing-session', 'existing-env')], repositories: new Map(),
+				defaultAccountService: new class extends mock<IDefaultAccountService>() {
+					override readonly currentDefaultAccount = account;
+					override async getDefaultAccount() { return account; }
+				}(),
+				onRequest: (_url, _token, options) => options.type === 'POST'
+					? jsonTaskResponse({
+						id: 'new-task', sessions: [{ id: 'new-session', environment_id: 'new-env' }],
+						...(JSON.parse(options.data ?? '{}').reserve ? { reserved: true, reservation_expires_at: '2030-01-01T00:10:00Z' } : {}),
+					}, 201)
+					: options.type === 'DELETE' ? jsonResponse({}, 204) : undefined,
+			});
+			const create = () => service.createSession({ prompt: 'hello' }, CancellationToken.None);
+			const reserve = () => service.reserveSession({ expectedAccountKey: JSON.stringify(['github', 'a']) }, CancellationToken.None);
+			if (enabled === false) {
+				await assert.rejects(create(), /Cloud session creation is not available/);
+				await assert.rejects(reserve(), /Cloud session creation is not available/);
+			} else {
+				await create();
+				await reserve();
+			}
+			const history = await service.listSessions(CancellationToken.None);
+			await service.deleteTask('existing-task', CancellationToken.None);
+			assert.deepStrictEqual({
+				mutations: typedRequests.filter(request => request.method !== 'GET').map(request => request.method),
+				history: history.kind === 'complete' ? history.sessions.map(session => session.taskId) : history.kind,
+			}, { mutations: enabled === false ? ['DELETE'] : ['POST', 'POST', 'DELETE'], history: ['existing-task'] });
+		});
+	}
+
+	for (const reserve of [false, true]) {
+		test(`rechecks eligibility after authentication before dispatching ${reserve ? 'reservation' : 'creation'}`, async () => {
+			let enabled = true;
+			const { service, requestedUrls } = createService(store, {
+				tasks: [], repositories: new Map(),
+				defaultAccountService: new class extends mock<IDefaultAccountService>() {
+					override get currentDefaultAccount(): IDefaultAccount {
+						return upcastPartial<IDefaultAccount>({ entitlementsData: upcastPartial<IEntitlementsData>({ cloud_sessions_enabled: enabled }) });
+					}
+					override async getDefaultAccount() { return this.currentDefaultAccount; }
+				}(),
+				authenticationSessions: async () => {
+					enabled = false;
+					return [{ accessToken: 'token', id: 's', account: { id: 'a', label: 'a' }, scopes: [] }];
+				},
+			});
+			let submitted = false;
+			await assert.rejects(reserve
+				? service.reserveSession({ expectedAccountKey: JSON.stringify(['github', 'a']) }, CancellationToken.None)
+				: service.createSession({ prompt: 'hello' }, CancellationToken.None, () => { submitted = true; }), /Cloud session creation is not available/);
+			assert.deepStrictEqual({ requestedUrls, submitted }, { requestedUrls: [], submitted: false });
+		});
+	}
 
 	test('binds creation lifecycle identity after the response and keeps reservation fallback distinct', async () => {
 		const environmentId = generateUuid();

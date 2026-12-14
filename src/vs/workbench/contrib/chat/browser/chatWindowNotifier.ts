@@ -6,7 +6,7 @@
 import * as dom from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { RunOnceScheduler, timeout } from '../../../../base/common/async.js';
-import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableResourceMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorunDelta, autorunIterableDelta, IObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -35,6 +35,32 @@ import { IChatWidgetService } from './chat.js';
 function hasCompletedSince(model: IChatModel, watchingSince: number): boolean {
 	const completedAt = model.lastRequest?.response?.completionTimestamp;
 	return completedAt !== undefined && completedAt >= watchingSince;
+}
+
+/**
+ * Shows a chat session's OS notification: calls for attention when its window isn't focused, and on a click focuses
+ * the window and opens the session with `open`.
+ */
+export async function showChatSessionToast(hostService: IHostService, targetWindow: Window, isFocused: boolean, toast: { readonly title: string | undefined; readonly body: string; readonly action: string; readonly dedupeKey: string }, open: () => Promise<void>, token: CancellationToken): Promise<void> {
+	if (!isFocused) {
+		await hostService.focus(targetWindow, { mode: FocusMode.Notify });
+	}
+	const title = toast.title ? localize('chatTitle', "Session: {0}", toast.title) : localize('chat.untitledChat', "Untitled Session");
+	const result = await hostService.showToast({
+		title: sanitizeOSToastText(title),
+		body: sanitizeOSToastText(toast.body),
+		actions: [toast.action],
+		dedupeKey: toast.dedupeKey,
+	}, token);
+	if (result.clicked || typeof result.actionIndex === 'number') {
+		await hostService.focus(targetWindow, { mode: FocusMode.Force });
+		await open();
+	}
+}
+
+/** Backticks read badly in OS toasts. */
+function sanitizeOSToastText(text: string): string {
+	return text.replace(/`/g, '\'');
 }
 
 /**
@@ -161,7 +187,7 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				: localize('allowAction', "Allow");
 
 			const result = await this._hostService.showToast({
-				title: this._sanitizeOSToastText(notificationTitle),
+				title: sanitizeOSToastText(notificationTitle),
 				body: this._getNotificationBody(sessionResource, info, isQuestionCarousel),
 				actions: [actionLabel],
 				dedupeKey: getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput),
@@ -201,24 +227,18 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 			return;
 		}
 		this._clearNotification(model.sessionResource);
-		if (!isFocused) {
-			await this._hostService.focus(targetWindow, { mode: FocusMode.Notify });
-		}
 		const cts = new CancellationTokenSource();
 		this._activeNotifications.set(model.sessionResource, toDisposable(() => cts.dispose(true)));
 		try {
-			const title = model.title ? localize('chatTitle', "Session: {0}", model.title) : localize('chat.untitledChat', "Untitled Session");
-			const result = await this._hostService.showToast({
-				title: this._sanitizeOSToastText(title),
+			await showChatSessionToast(this._hostService, targetWindow, isFocused, {
+				title: model.title,
 				body: localize('chat.idleNotificationDetail', "Session finished."),
-				actions: [localize('openChatAction', "Open Session")],
+				action: localize('openChatAction', "Open Session"),
 				dedupeKey: getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.Idle),
-			}, cts.token);
-			if (result.clicked || typeof result.actionIndex === 'number') {
-				await this._hostService.focus(targetWindow, { mode: FocusMode.Force });
+			}, async () => {
 				const openedWidget = await this._chatWidgetService.openSession(getChatNotificationResource(model));
 				openedWidget?.focusInput();
-			}
+			}, cts.token);
 		} finally {
 			this._clearNotification(model.sessionResource);
 		}
@@ -253,10 +273,10 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		}
 		const terminalCommand = this._getPendingTerminalCommand(sessionResource);
 		if (terminalCommand) {
-			return this._sanitizeOSToastText(terminalCommand);
+			return sanitizeOSToastText(terminalCommand);
 		}
 		if (info.detail) {
-			return this._sanitizeOSToastText(info.detail);
+			return sanitizeOSToastText(info.detail);
 		}
 		return localize('notificationDetail', "Approval needed to continue.");
 	}
@@ -289,10 +309,6 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		return lastResponse.response.value.some(
 			part => part.kind === 'questionCarousel' && !part.isUsed
 		);
-	}
-
-	private _sanitizeOSToastText(text: string): string {
-		return text.replace(/`/g, '\''); // convert backticks to single quotes
 	}
 
 	private _clearNotification(sessionResource: URI): void {

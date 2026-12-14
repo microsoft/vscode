@@ -14,6 +14,8 @@ on:
     paths:
       - .github/workflows/copilot-setup-steps.yml
 
+permissions: {}
+
 jobs:
   # The job MUST be called `copilot-setup-steps` or it will not be picked up by Copilot.
   copilot-setup-steps:
@@ -30,6 +32,8 @@ jobs:
     steps:
       - name: Checkout microsoft/vscode
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -57,6 +61,9 @@ jobs:
           sudo service xvfb start
 
       - name: Restore pnpm store cache
+        # Copilot runs these steps from main against the pull request head. A head from before
+        # this action existed, or a release branch without it, installs without the cached store.
+        if: hashFiles('.github/actions/restore-pnpm-store/action.yml') != ''
         uses: ./.github/actions/restore-pnpm-store
         with:
           key-prefix: pnpm-store-linux

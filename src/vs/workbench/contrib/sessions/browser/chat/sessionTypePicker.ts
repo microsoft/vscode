@@ -486,6 +486,12 @@ export class SessionTypePicker extends Disposable {
 		return this._picked;
 	}
 
+	get selectedSessionType(): IProviderSessionType | undefined {
+		const pick = this._picked;
+		return pick && this._folderSessionTypes.find(type =>
+			(!pick.providerId || type.providerId === pick.providerId) && type.sessionType.id === pick.sessionTypeId);
+	}
+
 	/**
 	 * The session types to offer for a session: all quick-chat types when the
 	 * session is a workspace-less quick chat, otherwise the folder's types.
@@ -932,10 +938,11 @@ export class SessionTypePicker extends Disposable {
 			return;
 		}
 
-		this._triggerSlot?.toggleAttribute('hidden', this._folderSessionTypes.length === 0);
+		const hidden = this._folderSessionTypes.length === 0 || this._isHiddenPeerChatPicker();
+		this._triggerSlot?.toggleAttribute('hidden', hidden);
 		dom.clearNode(this._triggerElement);
 
-		if (this._folderSessionTypes.length === 0 || this._isHiddenPeerChatPicker()) {
+		if (hidden) {
 			this._triggerElement.classList.add('hidden');
 			this._triggerSlot?.classList.remove('disabled');
 			this._isVisible.set(false, undefined);
