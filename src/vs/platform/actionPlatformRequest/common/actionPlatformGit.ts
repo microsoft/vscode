@@ -106,3 +106,148 @@ export function pullDecision(status: IActionPlatformGitStatus): ActionPlatformPu
 
 	return undefined;
 }
+
+export const BUNDLE_LIMIT = 1_900_000;
+
+export type TaskGitRequest =
+	| { readonly op: 'fetch'; readonly repo: string; readonly branch: string }
+	| { readonly op: 'branchExists'; readonly repo: string; readonly branch: string; readonly remote: boolean }
+	| { readonly op: 'worktreeAdd'; readonly repo: string; readonly path: string; readonly branch: string; readonly base: string; readonly existing: boolean }
+	| { readonly op: 'worktreeList'; readonly repo: string }
+	| { readonly op: 'worktreeRemove'; readonly repo: string; readonly path: string; readonly confirmed: boolean }
+	| { readonly op: 'branchDelete'; readonly repo: string; readonly branch: string; readonly confirmed: boolean }
+	| { readonly op: 'status'; readonly repo: string; readonly path: string }
+	| { readonly op: 'log'; readonly repo: string; readonly path: string; readonly base: string }
+	| { readonly op: 'diffStat'; readonly repo: string; readonly path: string; readonly base: string }
+	| { readonly op: 'currentBranch'; readonly repo: string; readonly path: string }
+	| { readonly op: 'bundle'; readonly repo: string; readonly path: string; readonly branch: string; readonly base: string; readonly file: string }
+	| { readonly op: 'push'; readonly repo: string; readonly path: string; readonly branch: string; readonly confirmed: boolean };
+
+export interface ITaskGitCommand {
+	readonly cwd: string;
+	readonly args: readonly string[];
+}
+
+export interface ITaskGitResult {
+	readonly ok: boolean;
+	readonly stdout: string;
+	readonly stderr: string;
+	readonly bundle?: string;
+	readonly bundleSize?: number;
+}
+
+export interface IWorktreeEntry {
+	readonly path: string;
+	readonly branch?: string;
+	readonly head?: string;
+}
+
+const REF = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]+(?<![./])$/;
+
+export function isSafeRef(value: string): boolean {
+	return typeof value === 'string' && value.length <= 200 && REF.test(value) && !value.endsWith('.lock');
+}
+
+function trimSlash(value: string): string {
+	return value.replace(/[\\/]+$/, '');
+}
+
+export function isInsideRepo(repo: string, path: string): boolean {
+	const root = trimSlash(repo);
+	const target = trimSlash(path);
+
+	return isAbsoluteFolder(root) && isAbsoluteFolder(target) && target !== root && (target.startsWith(`${root}/`) || target.startsWith(`${root}\\`));
+}
+
+function requireRef(value: string): string {
+	if (!isSafeRef(value)) {
+		throw new Error(`Invalid ref: ${value}`);
+	}
+
+	return value;
+}
+
+function requireWorktree(repo: string, path: string): string {
+	if (!isInsideRepo(repo, path)) {
+		throw new Error('Operation refused outside a task worktree');
+	}
+
+	return trimSlash(path);
+}
+
+function requireConfirmed(confirmed: boolean): void {
+	if (confirmed !== true) {
+		throw new Error('This operation needs an explicit confirmation');
+	}
+}
+
+export function buildTaskGitCommand(request: TaskGitRequest): ITaskGitCommand {
+	if (!request || !isAbsoluteFolder(request.repo)) {
+		throw new Error('Folder not allowed');
+	}
+
+	const repo = trimSlash(request.repo);
+
+	switch (request.op) {
+		case 'fetch':
+			return { cwd: repo, args: ['fetch', '--quiet', 'origin', requireRef(request.branch)] };
+		case 'branchExists':
+			return { cwd: repo, args: ['rev-parse', '--verify', '--quiet', request.remote ? `refs/remotes/origin/${requireRef(request.branch)}` : `refs/heads/${requireRef(request.branch)}`] };
+		case 'worktreeAdd': {
+			const path = requireWorktree(repo, request.path);
+
+			return request.existing
+				? { cwd: repo, args: ['worktree', 'add', '--', path, requireRef(request.branch)] }
+				: { cwd: repo, args: ['worktree', 'add', '-b', requireRef(request.branch), '--', path, `origin/${requireRef(request.base)}`] };
+		}
+		case 'worktreeList':
+			return { cwd: repo, args: ['worktree', 'list', '--porcelain'] };
+		case 'worktreeRemove':
+			requireConfirmed(request.confirmed);
+
+			return { cwd: repo, args: ['worktree', 'remove', '--', requireWorktree(repo, request.path)] };
+		case 'branchDelete':
+			requireConfirmed(request.confirmed);
+
+			return { cwd: repo, args: ['branch', '-d', '--', requireRef(request.branch)] };
+		case 'status':
+			return { cwd: requireWorktree(repo, request.path), args: ['status', '--porcelain=v2', '--branch'] };
+		case 'log':
+			return { cwd: requireWorktree(repo, request.path), args: ['log', '--format=%H%x09%s', `origin/${requireRef(request.base)}..HEAD`] };
+		case 'diffStat':
+			return { cwd: requireWorktree(repo, request.path), args: ['diff', '--stat', `origin/${requireRef(request.base)}...HEAD`] };
+		case 'currentBranch':
+			return { cwd: requireWorktree(repo, request.path), args: ['rev-parse', '--abbrev-ref', 'HEAD'] };
+		case 'bundle':
+			return { cwd: requireWorktree(repo, request.path), args: ['bundle', 'create', request.file, requireRef(request.branch), `^origin/${requireRef(request.base)}`] };
+		case 'push':
+			requireConfirmed(request.confirmed);
+
+			return { cwd: requireWorktree(repo, request.path), args: ['push', '--set-upstream', 'origin', `${requireRef(request.branch)}:${requireRef(request.branch)}`] };
+		default:
+			throw new Error('Unknown git operation');
+	}
+}
+
+export function parseWorktreeList(output: string): IWorktreeEntry[] {
+	const entries: IWorktreeEntry[] = [];
+	let current: { path?: string; branch?: string; head?: string } = {};
+
+	for (const line of `${output}\n`.split('\n')) {
+		if (!line.trim()) {
+			if (current.path) {
+				entries.push({ path: current.path, branch: current.branch, head: current.head });
+			}
+
+			current = {};
+		} else if (line.startsWith('worktree ')) {
+			current.path = line.slice('worktree '.length);
+		} else if (line.startsWith('branch ')) {
+			current.branch = line.slice('branch '.length).replace(/^refs\/heads\//, '');
+		} else if (line.startsWith('HEAD ')) {
+			current.head = line.slice('HEAD '.length);
+		}
+	}
+
+	return entries;
+}

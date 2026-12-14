@@ -1,0 +1,312 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.action-platform-tasks {
+	--ap-bg: #0d0d0d;
+	--ap-nav: #121212;
+	--ap-card: #141414;
+	--ap-picked: #171717;
+	--ap-selected: #1d1d1d;
+	--ap-border: #252525;
+	--ap-strong-border: #525252;
+	--ap-text: #f5f5f5;
+	--ap-muted: #a3a3a3;
+	--ap-faint: #737373;
+	--ap-ok: #4ade80;
+	--ap-ok-border: #1f3d2a;
+	--ap-warn: #facc15;
+	--ap-warn-border: #44391a;
+	--ap-info: #60a5fa;
+	--ap-info-border: #1e3350;
+	--ap-error: #f87171;
+	--ap-error-border: #4a1f1f;
+	--ap-mono: "Geist Mono", "SF Mono", Menlo, Consolas, monospace;
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	overflow: auto;
+	background: var(--ap-bg);
+	color: var(--ap-text);
+	font-family: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+	font-size: 13px;
+}
+
+.action-platform-tasks *,
+.action-platform-tasks *::before,
+.action-platform-tasks *::after {
+	box-sizing: border-box;
+}
+
+.action-platform-tasks button {
+	font-family: inherit;
+	cursor: pointer;
+}
+
+.action-platform-tasks button:hover:not(:disabled) {
+	filter: brightness(1.2);
+}
+
+.action-platform-tasks button:disabled {
+	cursor: default;
+	opacity: 0.5;
+}
+
+.action-platform-tasks button:focus-visible,
+.action-platform-tasks input:focus-visible,
+.action-platform-tasks textarea:focus-visible,
+.action-platform-tasks select:focus-visible {
+	outline: 2px solid var(--ap-info);
+	outline-offset: 2px;
+}
+
+.action-platform-tasks .ap-t-page {
+	padding: 20px 24px;
+	max-width: 1400px;
+	width: 100%;
+}
+
+.action-platform-tasks .ap-t-header {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin-bottom: 16px;
+	flex-wrap: wrap;
+}
+
+.action-platform-tasks h1 {
+	font-size: 20px;
+	font-weight: 600;
+	margin: 0;
+}
+
+.action-platform-tasks h2 {
+	font-size: 14px;
+	font-weight: 600;
+	margin: 0 0 8px;
+}
+
+.action-platform-tasks .ap-t-muted {
+	color: var(--ap-faint);
+}
+
+.action-platform-tasks .ap-t-mono {
+	font-family: var(--ap-mono);
+	font-size: 12px;
+}
+
+.action-platform-tasks .ap-t-end {
+	margin-left: auto;
+}
+
+.action-platform-tasks .ap-t-btn {
+	border: 1px solid var(--ap-border);
+	background: var(--ap-card);
+	color: var(--ap-text);
+	border-radius: 6px;
+	padding: 5px 12px;
+	font-size: 12px;
+	white-space: nowrap;
+}
+
+.action-platform-tasks .ap-t-btn.primary {
+	background: var(--ap-text);
+	color: var(--ap-bg);
+	border-color: var(--ap-text);
+}
+
+.action-platform-tasks .ap-t-btn.small {
+	padding: 2px 8px;
+	font-size: 11px;
+}
+
+.action-platform-tasks .ap-t-input,
+.action-platform-tasks select,
+.action-platform-tasks textarea {
+	background: var(--ap-card);
+	color: var(--ap-text);
+	border: 1px solid var(--ap-border);
+	border-radius: 6px;
+	padding: 5px 10px;
+	font-family: inherit;
+	font-size: 12px;
+}
+
+.action-platform-tasks textarea {
+	width: 100%;
+	min-height: 90px;
+	resize: vertical;
+}
+
+.action-platform-tasks .ap-t-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-bottom: 12px;
+}
+
+.action-platform-tasks .ap-t-chip {
+	border: 1px solid var(--ap-border);
+	background: transparent;
+	color: var(--ap-muted);
+	border-radius: 999px;
+	padding: 3px 10px;
+	font-size: 12px;
+}
+
+.action-platform-tasks .ap-t-chip[aria-pressed="true"] {
+	background: var(--ap-selected);
+	color: var(--ap-text);
+	border-color: var(--ap-strong-border);
+}
+
+.action-platform-tasks .ap-t-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 12px;
+}
+
+.action-platform-tasks .ap-t-card {
+	background: var(--ap-card);
+	border: 1px solid var(--ap-border);
+	border-radius: 8px;
+	padding: 14px 16px;
+	margin-bottom: 12px;
+}
+
+.action-platform-tasks .ap-t-card.info {
+	border-color: var(--ap-info-border);
+}
+
+.action-platform-tasks .ap-t-bulk {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px;
+	border: 1px solid var(--ap-info-border);
+	border-radius: 8px;
+	margin-bottom: 12px;
+}
+
+.action-platform-tasks table {
+	width: 100%;
+	border-collapse: collapse;
+}
+
+.action-platform-tasks th {
+	text-align: left;
+	font-size: 11px;
+	font-weight: 500;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--ap-faint);
+	padding: 6px 8px;
+	border-bottom: 1px solid var(--ap-border);
+	white-space: nowrap;
+}
+
+.action-platform-tasks td {
+	padding: 8px;
+	border-bottom: 1px solid var(--ap-border);
+	vertical-align: top;
+}
+
+.action-platform-tasks tr.selected td {
+	background: var(--ap-picked);
+}
+
+.action-platform-tasks .ap-t-group td {
+	color: var(--ap-muted);
+	font-size: 11px;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	background: var(--ap-nav);
+}
+
+.action-platform-tasks .ap-t-title {
+	font-weight: 500;
+}
+
+.action-platform-tasks .ap-t-actions {
+	display: flex;
+	gap: 4px;
+	flex-wrap: wrap;
+}
+
+.action-platform-tasks .ap-t-status {
+	display: inline-block;
+	border-radius: 999px;
+	padding: 1px 8px;
+	font-size: 11px;
+	border: 1px solid var(--ap-border);
+	white-space: nowrap;
+}
+
+.action-platform-tasks .ap-t-status.running,
+.action-platform-tasks .ap-t-status.pass {
+	color: var(--ap-ok);
+	border-color: var(--ap-ok-border);
+}
+
+.action-platform-tasks .ap-t-status.waiting,
+.action-platform-tasks .ap-t-status.warn {
+	color: var(--ap-warn);
+	border-color: var(--ap-warn-border);
+}
+
+.action-platform-tasks .ap-t-status.review {
+	color: var(--ap-info);
+	border-color: var(--ap-info-border);
+}
+
+.action-platform-tasks .ap-t-status.blocked,
+.action-platform-tasks .ap-t-status.failed,
+.action-platform-tasks .ap-t-status.fail {
+	color: var(--ap-error);
+	border-color: var(--ap-error-border);
+}
+
+.action-platform-tasks .ap-t-empty {
+	padding: 32px;
+	text-align: center;
+	color: var(--ap-muted);
+}
+
+.action-platform-tasks .ap-t-check {
+	display: flex;
+	gap: 12px;
+	align-items: baseline;
+	padding: 8px 0;
+	border-bottom: 1px solid var(--ap-border);
+}
+
+.action-platform-tasks .ap-t-check .ap-t-check-name {
+	min-width: 180px;
+	font-weight: 500;
+}
+
+.action-platform-tasks details > summary {
+	cursor: pointer;
+	color: var(--ap-muted);
+	margin-bottom: 8px;
+}
+
+.action-platform-tasks .ap-t-grid {
+	display: grid;
+	grid-template-columns: max-content 1fr;
+	gap: 8px 16px;
+	align-items: center;
+}
+
+.action-platform-tasks .ap-t-form-row {
+	margin-bottom: 10px;
+}
+
+.action-platform-tasks .ap-t-form-row label {
+	display: block;
+	color: var(--ap-muted);
+	margin-bottom: 4px;
+}

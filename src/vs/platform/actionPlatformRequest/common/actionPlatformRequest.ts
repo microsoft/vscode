@@ -13,6 +13,12 @@ export const enum ActionPlatformRequestCommand {
 	GitStatus = 'gitStatus',
 	GitClone = 'gitClone',
 	GitPull = 'gitPull',
+	DetectTools = 'detectTools',
+	TaskGit = 'taskGit',
+	RunCommand = 'runCommand',
+	AgentSpawn = 'agentSpawn',
+	AgentWrite = 'agentWrite',
+	AgentSignal = 'agentSignal',
 }
 
 export type ActionPlatformKeyringResult =

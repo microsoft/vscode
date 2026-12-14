@@ -29,13 +29,21 @@ import {
 	IActionPlatformResponse,
 	isAllowedActionPlatformUrl,
 } from '../common/actionPlatformRequest.js';
-import { IActionPlatformGitCloneRequest, IActionPlatformGitStatusRequest } from '../common/actionPlatformGit.js';
-import { gitClone, gitPull, gitStatus } from './actionPlatformGit.js';
+import { IActionPlatformGitCloneRequest, IActionPlatformGitStatusRequest, TaskGitRequest } from '../common/actionPlatformGit.js';
+import { AGENT_PROCESS_EVENT, IAgentSignalRequest, IAgentSpawnRequest, IAgentWriteRequest, ICommandRunRequest } from '../common/actionPlatformAgentProcess.js';
+import { gitClone, gitPull, gitStatus, taskGit } from './actionPlatformGit.js';
+import { AgentProcesses, detectTools, runCommand } from './actionPlatformAgents.js';
 
 export class ActionPlatformRequestChannel implements IServerChannel {
 
-	listen<T>(): Event<T> {
-		throw new Error('No events');
+	private readonly agents = new AgentProcesses();
+
+	listen<T>(_ctx: unknown, event: string): Event<T> {
+		if (event === AGENT_PROCESS_EVENT) {
+			return this.agents.onEvent as Event<unknown> as Event<T>;
+		}
+
+		throw new Error(`Unknown event: ${event}`);
 	}
 
 	async call<T>(_ctx: unknown, command: string, arg?: unknown, token: CancellationToken = CancellationToken.None): Promise<T> {
@@ -54,6 +62,18 @@ export class ActionPlatformRequestChannel implements IServerChannel {
 				return await gitClone(arg as IActionPlatformGitCloneRequest) as T;
 			case ActionPlatformRequestCommand.GitPull:
 				return await gitPull(arg as IActionPlatformGitStatusRequest) as T;
+			case ActionPlatformRequestCommand.DetectTools:
+				return await detectTools() as T;
+			case ActionPlatformRequestCommand.TaskGit:
+				return await taskGit(arg as TaskGitRequest) as T;
+			case ActionPlatformRequestCommand.RunCommand:
+				return await runCommand(arg as ICommandRunRequest) as T;
+			case ActionPlatformRequestCommand.AgentSpawn:
+				return await this.agents.spawn(arg as IAgentSpawnRequest) as T;
+			case ActionPlatformRequestCommand.AgentWrite:
+				return this.agents.write(arg as IAgentWriteRequest) as T;
+			case ActionPlatformRequestCommand.AgentSignal:
+				return this.agents.signal(arg as IAgentSignalRequest) as T;
 			default:
 				throw new Error(`Unknown command: ${command}`);
 		}
