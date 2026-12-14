@@ -15,6 +15,7 @@ export const DEFAULT_GITFLOW_RULES = [
 	'Use the action-platform MCP tools to read platform data. Never call its HTTP API directly.',
 	'Do not install packages, use the network or touch files outside the worktree. Ask first when you need to: Action Studio shows the request to the developer.',
 	'Never print, copy or commit secrets, tokens or the contents of .env files.',
+	'Write every issue, issue comment, commit message, branch name and pull request text in English, even when the task is written in another language.',
 ];
 
 export interface IBriefingTask {
