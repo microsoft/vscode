@@ -563,6 +563,10 @@ export class PaneView extends Disposable {
 		this.splitview.removeView(index, pane.isExpanded() ? Sizing.Distribute : undefined);
 		const paneItem = this.paneItems.splice(index, 1)[0];
 		paneItem.disposable.dispose();
+
+		if (this.paneToReveal === pane) {
+			this.paneToReveal = undefined;
+		}
 	}
 
 	movePane(from: Pane, to: Pane): void {
