@@ -397,8 +397,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private readonly _windowedStateChannels = new Map<string, number>();
 	private _channelSubscriptionGeneration = 0;
 	private readonly _pendingChannelSubscriptions = new Map<string, {
-		generation: number;
-		/** Cancelled by {@link unsubscribe} so a subscribe still waiting to be sent is dropped. */
+		/** Cancelled by {@link unsubscribe}: a subscribe not yet sent is dropped, and one already sent has its result discarded. */
 		cancellation: CancellationTokenSource;
 		requests: number;
 		windowed: boolean;
@@ -2308,11 +2307,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	private async _subscribeWindowedChannel(channel: string, receive: ChannelReceiveLimits | undefined, acceptWindow: (flowControl: ChannelFlowControl) => void, options: { readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly view?: CommandMap['subscribe']['params']['view'] } = {}): Promise<SubscribeResult> {
-		const pending = this._pendingChannelSubscriptions.get(channel) ?? { generation: 0, cancellation: new CancellationTokenSource(), requests: 0, windowed: false, messages: [], bufferedBytes: 0 };
+		const pending = this._pendingChannelSubscriptions.get(channel) ?? { cancellation: new CancellationTokenSource(), requests: 0, windowed: false, messages: [], bufferedBytes: 0 };
 		this._pendingChannelSubscriptions.set(channel, pending);
 		pending.requests++;
 		pending.windowed ||= receive !== undefined;
-		const generation = pending.generation;
 		const token = pending.cancellation.token;
 		let finished = false;
 		const finish = () => {
@@ -2345,7 +2343,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				...requestOptions,
 				token,
 				acceptResult: value => {
-					if (pending.generation !== generation) {
+					if (token.isCancellationRequested) {
 						throw new CancellationError();
 					}
 					const result = vObj({ flowControl: vOptionalProp(vUnknown()), snapshot: vOptionalProp(vUnknown()) }).validateOrThrow(value);
@@ -2363,7 +2361,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				},
 			});
 		} catch (error) {
-			throw pending.generation !== generation ? new CancellationError() : error;
+			throw token.isCancellationRequested ? new CancellationError() : error;
 		} finally {
 			finish();
 		}
@@ -2453,7 +2451,6 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		const channel = resource.toString();
 		const pending = this._pendingChannelSubscriptions.get(channel);
 		if (pending) {
-			pending.generation++;
 			pending.cancellation.dispose(true);
 			pending.cancellation = new CancellationTokenSource();
 		}
