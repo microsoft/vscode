@@ -136,13 +136,13 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			},
 			platform: {
 				canWrite: async () => !!(await this.platform.session())?.scopes.includes('write'),
-				createIssue: (task, appId, body) => this.platform.request(`${this.appPath(task, appId)}/issues`, { method: 'POST', body, organization: task.organizationId }, CancellationToken.None),
+				createIssue: (task, appId, body) => this.platform.request(`${this.appPath(task, this.registryId(task, appId))}/issues`, { method: 'POST', body, organization: task.organizationId }, CancellationToken.None),
 				findPullRequest: async (task, appId, branch) => {
-					const result = await this.platform.request<IEnginePullRequest | { pull_request?: IEnginePullRequest } | null>(`${this.appPath(task, appId)}/pull-request?branch=${encodeURIComponent(branch)}`, { organization: task.organizationId }, CancellationToken.None).catch(() => null);
+					const result = await this.platform.request<IEnginePullRequest | { pull_request?: IEnginePullRequest } | null>(`${this.appPath(task, this.registryId(task, appId))}/pull-request?branch=${encodeURIComponent(branch)}`, { organization: task.organizationId }, CancellationToken.None).catch(() => null);
 
 					return asPullRequest(result);
 				},
-				push: async (task, appId, body) => asPullRequest(await this.platform.request<unknown>(`${this.appPath(task, appId)}/push`, { method: 'POST', body, organization: task.organizationId }, CancellationToken.None)),
+				push: async (task, appId, body) => asPullRequest(await this.platform.request<unknown>(`${this.appPath(task, this.registryId(task, appId))}/push`, { method: 'POST', body, organization: task.organizationId }, CancellationToken.None)),
 				ciRuns: async (task, appId, branch) => (await this.platform.request<IActionPlatformPipelines>(`${this.appPath(task, appId)}/ci/runs?branch=${encodeURIComponent(branch)}`, { organization: task.organizationId }, CancellationToken.None)).runs ?? [],
 				ciPrompt: async (task, appId, run) => {
 					const result = await this.platform.request<{ prompt?: string } | string>(`${this.appPath(task, appId)}/ci/runs/${run}/prompt`, { organization: task.organizationId }, CancellationToken.None);
@@ -172,6 +172,12 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			defaults: () => this.detection.defaults(),
 			sleep: (ms, token) => timeout(ms, token),
 		};
+	}
+
+	private registryId(task: ITask, appId: string): string {
+		const entry = this.workspaces.apps().find(candidate => candidate.app.id === appId && candidate.project.id === task.projectId);
+
+		return entry?.app.registry_id ?? appId;
 	}
 
 	private appPath(task: ITask, appId: string): string {
