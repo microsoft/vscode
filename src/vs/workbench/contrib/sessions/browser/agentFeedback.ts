@@ -229,6 +229,9 @@ export interface IAgentFeedbackService {
 	/** File changes for the focused chat in the given session. */
 	getChatChanges(sessionResource: URI, reader?: IReader): readonly ISessionFileChange[];
 
+	/** Whether a session change or the live file system confirms that the feedback file is missing. */
+	isFeedbackFileDeleted(resourceUri: URI, changes: readonly ISessionFileChange[], reader?: IReader): boolean;
+
 	/**
 	 * Resolve the feedback scope shown for a file in the current session view, or
 	 * in the window of `hostSession` (see {@link getSessionForFile}), or
@@ -251,7 +254,7 @@ export interface IAgentFeedbackService {
 	 * Open an editor for the given session comment (feedback or code-review) at its range
 	 * and set it as the navigation anchor.
 	 */
-	revealSessionComment(sessionResource: URI, commentId: string, resourceUri: URI, range: IRange): Promise<void>;
+	revealSessionComment(sessionResource: URI, commentId: string, resourceUri: URI, range: IRange, codeSelection?: string): Promise<void>;
 
 	/**
 	 * Navigate to next/previous feedback item in a session.
