@@ -433,6 +433,9 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 
 	/** Why {@link enabled} is `false`, or `undefined` while it is `true`. */
 	private _connectBlockedReason(): MissionControlConnectBlockedReason | undefined {
+		if (this.enabled) {
+			return undefined;
+		}
 		const offSettings = [GitHubEnvironmentsEnabledSettingId, RemoteAgentHostsEnabledSettingId].filter(key => this._configuration.getValue<boolean>(key) !== true);
 		if (this._configuration.getValue<boolean>('chat.disableAIFeatures') === true) {
 			offSettings.push('chat.disableAIFeatures');
@@ -441,7 +444,7 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 		if (isGitHubEnvironmentsHostPolicyDenied(hostPolicy) || offSettings.some(key => this._configuration.inspect(key).policyValue !== undefined)) {
 			return hostPolicy === 'requireSSOUnsatisfied' ? 'requireSSOUnsatisfied' : 'policyDisabled';
 		}
-		return offSettings.length || this._entitlement.sentiment.hidden ? 'disabled' : undefined;
+		return 'disabled';
 	}
 
 	/**
