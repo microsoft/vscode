@@ -1018,6 +1018,38 @@ suite('LocalGitService', () => {
 			assert.strictEqual(expectations.length, 0);
 		});
 
+		test('resolves Git to an absolute path from PATH on Windows without falling back to bare git', async () => {
+			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) as cp.ExecFileException;
+			const winEnv: NodeJS.ProcessEnv = {
+				ProgramFiles: 'C:\\Program Files',
+				Path: '.;.\\bin;c:\\program files\\git\\cmd\\;"C:\\Custom Tools\\Git\\cmd"',
+			};
+			const expectations: IExecFileExpectation[] = [
+				{ command: 'C:\\Program Files\\Git\\cmd\\git.exe', args: ['--version'], error: enoent },
+				{ command: 'C:\\Custom Tools\\Git\\cmd\\git.exe', args: ['--version'], stdout: 'git version 2.45.0.windows.1\n' },
+				{ command: 'C:\\Custom Tools\\Git\\cmd\\git.exe', args: ['rev-parse', '--show-toplevel'], stdout: 'C:/repo\n' },
+			];
+			const service = store.add(createMockService(expectations, {
+				platform: 'win32',
+				env: winEnv,
+			}));
+
+			assert.strictEqual(await service.getRepositoryRoot('win-path', 'C:\\repo'), normalize('C:/repo'));
+			assert.strictEqual(expectations.length, 0);
+
+			// When Git is absent from standard directories and PATH, reject without invoking bare 'git'
+			const missingExpectations: IExecFileExpectation[] = [
+				{ command: 'C:\\Program Files\\Git\\cmd\\git.exe', args: ['--version'], error: enoent },
+				{ command: 'C:\\Custom Tools\\Git\\cmd\\git.exe', args: ['--version'], error: enoent },
+			];
+			const missingService = store.add(createMockService(missingExpectations, {
+				platform: 'win32',
+				env: winEnv,
+			}));
+			await assert.rejects(() => missingService.getFetchRemotes('win-missing', 'C:\\repo'), /ENOENT/);
+			assert.strictEqual(missingExpectations.length, 0);
+		});
+
 		test('executes commitFiles with real Git configured via git.path when PATH is empty', async () => {
 			const repoPath = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-outside-path-'));
 			temporaryDirectories.push(repoPath);

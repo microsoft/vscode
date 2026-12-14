@@ -114,12 +114,31 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 		return undefined;
 	}
 
+	private _getPathEntries(): readonly string[] {
+		const pathValue = this._getEnvValue('PATH');
+		if (!pathValue) {
+			return [];
+		}
+		const delimiter = this._platform === 'win32' ? ';' : ':';
+		return pathValue
+			.split(delimiter)
+			.map(entry => {
+				const trimmed = entry.trim();
+				return this._platform === 'win32' ? trimmed.replace(/^"(.*)"$/, '$1').trim() : trimmed;
+			})
+			.filter(Boolean);
+	}
+
 	private _getGitExecutableCandidates(hints: readonly string[]): readonly string[] {
 		const candidates: string[] = [];
 		const seen = new Set<string>();
 		const add = (candidate: string | undefined) => {
-			if (candidate && !seen.has(candidate)) {
-				seen.add(candidate);
+			if (!candidate) {
+				return;
+			}
+			const key = this._platform === 'win32' ? win32.normalize(candidate).toLowerCase() : candidate;
+			if (!seen.has(key)) {
+				seen.add(key);
 				candidates.push(candidate);
 			}
 		};
@@ -138,6 +157,12 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 			if (localAppData) {
 				add(win32.join(localAppData, 'Programs', 'Git', 'cmd', 'git.exe'));
 			}
+			for (const entry of this._getPathEntries()) {
+				if (win32.isAbsolute(entry)) {
+					add(win32.join(entry, 'git.exe'));
+				}
+			}
+			return candidates;
 		}
 
 		add('git');

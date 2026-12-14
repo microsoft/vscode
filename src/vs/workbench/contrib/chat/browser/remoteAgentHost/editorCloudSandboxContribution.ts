@@ -152,10 +152,11 @@ export class EditorCloudSandboxSessionContribution extends CloudSandboxSessionCo
 	) {
 		super(cloudSandboxService, apiService, draftPreparationService, _remoteService, connectionCustomizations, configurationService, instantiationService, _editorChatSessionsService, _editorLogService, chatEntitlementService, hostService, storageService, workspaceTrustManagementService);
 		const enabled = observableFromEvent(this, Event.any(configurationService.onDidChangeConfiguration, chatEntitlementService.onDidChangeSentiment), () => this._isEnabled());
+		const workspaceTrusted = observableFromEvent(this, workspaceTrustManagementService.onDidChangeTrust, () => workspaceTrustManagementService.isWorkspaceTrusted());
 		const workspaceChanged = observableSignalFromEvent(this, workspaceContextService.onDidChangeWorkspaceFolders);
 		const repositoriesChanged = observableSignalFromEvent(this, Event.any(scmService.onDidAddRepository, scmService.onDidRemoveRepository));
 		const repositoryRoots = derived(this, reader => {
-			if (!enabled.read(reader)) {
+			if (!enabled.read(reader) || !workspaceTrusted.read(reader)) {
 				return [];
 			}
 			workspaceChanged.read(reader);

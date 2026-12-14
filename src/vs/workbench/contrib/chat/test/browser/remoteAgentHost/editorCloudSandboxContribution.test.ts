@@ -233,6 +233,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 	readonly getAccountKey?: (accountKey: string | undefined) => Promise<string | undefined>;
 	readonly resolveSession?: (taskId: string) => Promise<ICloudSandboxDiscoveredSession>;
 	readonly storageService?: IStorageService;
+	readonly workspaceTrusted?: boolean;
 	readonly workspaceFolders?: readonly URI[];
 	readonly repositories?: readonly ITestRepository[];
 	readonly scmRepositories?: readonly ITestRepository[];
@@ -439,7 +440,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		override warn(message: string): void { calls.repositoryErrors.push(message); }
 	}());
 	instantiationService.stub(IStorageService, options?.storageService ?? store.add(new InMemoryStorageService()));
-	const workspaceTrust = store.add(new TestWorkspaceTrustManagementService(false));
+	const workspaceTrust = store.add(new TestWorkspaceTrustManagementService(options?.workspaceTrusted ?? true));
 	instantiationService.stub(IWorkspaceTrustManagementService, workspaceTrust);
 	instantiationService.stub(IHostService, new class extends mock<IHostService>() {
 		override readonly onDidChangeFocus = focusChanged.event;
@@ -3601,6 +3602,34 @@ suite('Editor cloud sandbox discovery', () => {
 		await h.refresh();
 		assert.deepStrictEqual({ items: h.items(), errors: h.calls.repositoryErrors }, {
 			items: [], errors: ['[CloudSandbox] Failed to resolve workspace repository'],
+		});
+	});
+
+	test('skips Git repository lookups in untrusted workspaces and runs them when trust is granted', async () => {
+		let lookups = 0;
+		const h = createHarness(store, {
+			workspaceTrusted: false,
+			resolveRepository: async () => {
+				lookups++;
+				return repository(['https://github.com/example/project.git']);
+			},
+		});
+		await h.refresh();
+		await timeout(0);
+		const untrusted = { lookups, items: h.items().map(item => item.resource.path) };
+
+		await h.workspaceTrust.setWorkspaceTrust(true);
+		await timeout(0);
+		const trusted = { lookups, items: h.items().map(item => item.resource.path) };
+
+		await h.workspaceTrust.setWorkspaceTrust(false);
+		await timeout(0);
+		const revoked = { lookups, items: h.items().map(item => item.resource.path) };
+
+		assert.deepStrictEqual({ untrusted, trusted, revoked }, {
+			untrusted: { lookups: 0, items: [] },
+			trusted: { lookups: 1, items: ['/original-task'] },
+			revoked: { lookups: 1, items: [] },
 		});
 	});
 
