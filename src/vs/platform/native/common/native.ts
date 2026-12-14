@@ -190,6 +190,14 @@ export interface IStartTracingOptions {
 	readonly enableHeapProfiling?: boolean;
 }
 
+export interface IWindowFocusOptions {
+	readonly mode?: FocusMode;
+	/** Identifies a notification whose window attention can be cleared across windows. */
+	readonly notifyKey?: string;
+	/** When the event was observed, before any delay in requesting attention. */
+	readonly notifyTimestamp?: number;
+}
+
 export const enum FocusMode {
 
 	/**
@@ -413,7 +421,8 @@ export interface ICommonNativeHostService {
 	 * @param options specify the specific window to focus and the focus mode.
 	 * Defaults to {@link FocusMode.Transfer}.
 	 */
-	focusWindow(options?: INativeHostOptions & { mode?: FocusMode }): Promise<void>;
+	focusWindow(options?: INativeHostOptions & IWindowFocusOptions): Promise<void>;
+	clearWindowAttention(keys: readonly string[]): Promise<void>;
 
 	// Dialogs
 	showMessageBox(options: MessageBoxOptions & INativeHostOptions): Promise<MessageBoxReturnValue>;

@@ -48,7 +48,7 @@ import { ILoggerMainService } from '../../log/electron-main/loggerService.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { errorHandler } from '../../../base/common/errors.js';
-import { FocusMode, IApplicationBadge } from '../../native/common/native.js';
+import { FocusMode, IApplicationBadge, IWindowFocusOptions } from '../../native/common/native.js';
 import { Color } from '../../../base/common/color.js';
 
 export interface IWindowCreationOptions {
@@ -450,7 +450,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 		}
 	}
 
-	focus(options?: { mode: FocusMode }): void {
+	focus(options?: IWindowFocusOptions): void {
 		if (isHiddenWindowMode(this.environmentMainService)) {
 			return; // focusing would show the window and activate the application
 		}
@@ -460,9 +460,12 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 				this.doFocusWindow();
 				break;
 
-			case FocusMode.Notify:
-				this.showNotifyFocus();
+			case FocusMode.Notify: {
+				this.notifyFocusKeys.add(options?.notifyKey);
+				const disposables = this.notifyFocusDisposable.value = new DisposableStore();
+				this.showNotifyFocus(disposables);
 				break;
+			}
 
 			case FocusMode.Force:
 				if (isMacintosh) {
@@ -477,12 +480,10 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 		}
 	}
 
-	private readonly notifyFocusDisposable = this._register(new MutableDisposable());
+	private readonly notifyFocusDisposable = this._register(new MutableDisposable<DisposableStore>());
+	private readonly notifyFocusKeys = new Set<string | undefined>();
 
-	private showNotifyFocus(): void {
-		const disposables = new DisposableStore();
-		this.notifyFocusDisposable.value = disposables;
-
+	protected showNotifyFocus(disposables: DisposableStore): void {
 		// Badge
 		disposables.add(DockBadgeManager.INSTANCE.acquireBadge(this));
 
@@ -500,7 +501,17 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 		}
 	}
 
+	clearWindowAttention(keys: readonly string[]): void {
+		for (const key of keys) {
+			this.notifyFocusKeys.delete(key);
+		}
+		if (!this.notifyFocusKeys.size) {
+			this.notifyFocusDisposable.clear();
+		}
+	}
+
 	private clearNotifyFocus(): void {
+		this.notifyFocusKeys.clear();
 		this.notifyFocusDisposable.clear();
 	}
 

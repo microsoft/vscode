@@ -184,6 +184,10 @@ export class BrowserHostService extends Disposable implements IHostService {
 		targetWindow.focus();
 	}
 
+	async clearWindowAttention(_keys: readonly string[]): Promise<void> {
+		// Browsers do not flash the window.
+	}
+
 	//#endregion
 
 

@@ -5,7 +5,7 @@
 
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { IHostService, IToastOptions, IToastResult } from '../browser/host.js';
-import { FocusMode, INativeHostService } from '../../../../platform/native/common/native.js';
+import { INativeHostService, IWindowFocusOptions } from '../../../../platform/native/common/native.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ILabelService, Verbosity } from '../../../../platform/label/common/label.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
@@ -195,11 +195,15 @@ class WorkbenchHostService extends Disposable implements IHostService {
 
 	//#region Lifecycle
 
-	focus(targetWindow: Window, options?: { mode?: FocusMode }): Promise<void> {
+	focus(targetWindow: Window, options?: IWindowFocusOptions): Promise<void> {
 		return this.nativeHostService.focusWindow({
-			mode: options?.mode,
+			...options,
 			targetWindowId: getWindowId(targetWindow)
 		});
+	}
+
+	clearWindowAttention(keys: readonly string[]): Promise<void> {
+		return this.nativeHostService.clearWindowAttention(keys);
 	}
 
 	restart(): Promise<void> {
@@ -254,16 +258,19 @@ class WorkbenchHostService extends Disposable implements IHostService {
 
 		try {
 			// Try native OS notifications first
-			const nativeToast = await this.nativeHostService.showToast({ ...options, id });
-			if (nativeToast.supported) {
-				return nativeToast;
+			let result = await this.nativeHostService.showToast({ ...options, id });
+			if (!result.supported) {
+				result = await showBrowserToast({
+					onDidCreateToast: (toast: IDisposable) => this.activeBrowserToasts.add(toast),
+					onDidDisposeToast: (toast: IDisposable) => this.activeBrowserToasts.deleteAndDispose(toast)
+				}, options, token);
 			}
 
-			// Then fallback to browser notifications
-			return await showBrowserToast({
-				onDidCreateToast: (toast: IDisposable) => this.activeBrowserToasts.add(toast),
-				onDidDisposeToast: (toast: IDisposable) => this.activeBrowserToasts.deleteAndDispose(toast)
-			}, options, token);
+			// A toast action can handle the notification without focusing a window.
+			if (options.dedupeKey && (result.clicked || typeof result.actionIndex === 'number')) {
+				await this.clearWindowAttention([options.dedupeKey]);
+			}
+			return result;
 		} finally {
 			listener.dispose();
 		}

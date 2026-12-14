@@ -10,7 +10,7 @@ import { IDisposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import { ISerializableCommandAction } from '../../action/common/action.js';
 import { NativeParsedArgs } from '../../environment/common/argv.js';
-import { FocusMode, IApplicationBadge } from '../../native/common/native.js';
+import { IApplicationBadge, IWindowFocusOptions } from '../../native/common/native.js';
 import { IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
 import { ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 import { DEFAULT_AUX_WINDOW_SIZE, DEFAULT_EMPTY_WINDOW_SIZE, DEFAULT_WORKSPACE_WINDOW_SIZE, INativeWindowConfiguration } from '../common/window.js';
@@ -28,7 +28,8 @@ export interface IBaseWindow extends IDisposable {
 	readonly win: electron.BrowserWindow | null;
 
 	readonly lastFocusTime: number;
-	focus(options?: { mode: FocusMode }): void;
+	focus(options?: IWindowFocusOptions): void;
+	clearWindowAttention(keys: readonly string[]): void;
 
 	setRepresentedFilename(name: string): void;
 	getRepresentedFilename(): string | undefined;

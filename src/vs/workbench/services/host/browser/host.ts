@@ -7,7 +7,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { FocusMode } from '../../../../platform/native/common/native.js';
+import { FocusMode, IWindowFocusOptions } from '../../../../platform/native/common/native.js';
 import { IWindowOpenable, IOpenWindowOptions, IOpenEmptyWindowOptions, IPoint, IRectangle, IOpenedMainWindow, IOpenedAuxiliaryWindow } from '../../../../platform/window/common/window.js';
 
 export const IHostService = createDecorator<IHostService>('hostService');
@@ -76,7 +76,10 @@ export interface IHostService {
 	 *
 	 * @param options How to focus the window, defaults to {@link FocusMode.Transfer}
 	 */
-	focus(targetWindow: Window, options?: { mode?: FocusMode }): Promise<void>;
+	focus(targetWindow: Window, options?: IWindowFocusOptions): Promise<void>;
+
+	/** Acknowledge matching attention requests in all windows without transferring focus. */
+	clearWindowAttention(keys: readonly string[]): Promise<void>;
 
 	//#endregion
 

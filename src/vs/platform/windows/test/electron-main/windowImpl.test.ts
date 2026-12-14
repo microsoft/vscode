@@ -6,6 +6,7 @@
 import assert from 'assert';
 import type { BrowserWindow, BrowserWindowConstructorOptions, WebContents } from 'electron';
 import sinon from 'sinon';
+import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -31,6 +32,12 @@ const workArea = { x: 0, y: 25, width: 1440, height: 875 };
 
 class TestWindow extends BaseWindow {
 	readonly id = 1;
+	notifying = false;
+
+	protected override showNotifyFocus(disposables: DisposableStore): void {
+		this.notifying = true;
+		disposables.add(toDisposable(() => this.notifying = false));
+	}
 
 	override setWin(win: BrowserWindow, options?: BrowserWindowConstructorOptions): void {
 		super.setWin(win, options);
@@ -207,7 +214,7 @@ suite('BaseWindow - restoring a window state', () => {
 	});
 });
 
-suite('BaseWindow - hidden window mode', () => {
+suite('BaseWindow - window visibility and focus', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	teardown(() => sinon.restore());
@@ -329,13 +336,39 @@ suite('BaseWindow - hidden window mode', () => {
 		});
 	}
 
+	test('acknowledging a shared notification preserves other attention and allows repeat notifications', () => {
+		const editor = createWindow(false).window;
+		const agents = createWindow(false).window;
+		for (const window of [editor, agents]) {
+			window.focus({ mode: FocusMode.Notify, notifyKey: 'shared' });
+		}
+		agents.focus({ mode: FocusMode.Notify, notifyKey: 'other' });
+		for (const window of [editor, agents]) {
+			window.clearWindowAttention(['shared']);
+		}
+		const afterShared = [editor.notifying, agents.notifying];
+		agents.clearWindowAttention(['other']);
+		const afterOther = agents.notifying;
+		agents.focus({ mode: FocusMode.Notify, notifyKey: 'shared' });
+		assert.deepStrictEqual({ afterShared, afterOther, repeated: agents.notifying }, {
+			afterShared: [false, true], afterOther: false, repeated: true
+		});
+	});
+
+	test('an unkeyed attention request survives a chat acknowledgment', () => {
+		const { window } = createWindow(false);
+		window.focus({ mode: FocusMode.Notify });
+		window.focus({ mode: FocusMode.Notify, notifyKey: 'chat' });
+		window.clearWindowAttention(['chat']);
+		assert.strictEqual(window.notifying, true);
+	});
+
 	for (const [mode, name] of [[FocusMode.Notify, 'Notify'], [FocusMode.Force, 'Force']] as const) {
 		test(`focus with mode ${name} touches neither window nor application when hidden`, () => {
 			const { window, show, focus } = createWindow(true);
-			const notifyFocus = sinon.spy(window as unknown as { showNotifyFocus(): void }, 'showNotifyFocus');
 			window.focus({ mode });
 
-			assert.deepStrictEqual([notifyFocus.callCount, show.callCount, focus.callCount], [0, 0, 0]);
+			assert.deepStrictEqual([window.notifying, show.callCount, focus.callCount], [false, 0, 0]);
 		});
 	}
 });

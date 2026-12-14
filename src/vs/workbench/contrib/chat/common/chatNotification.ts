@@ -27,3 +27,7 @@ export const enum ChatNotificationKind {
 export function getChatNotificationDedupeKey(sessionResource: URI, kind: ChatNotificationKind): string {
 	return `chat-session:${sessionResource.toString()}:${kind}`;
 }
+
+export function getChatNotificationKeys(resource: URI): string[] {
+	return [ChatNotificationKind.NeedsInput, ChatNotificationKind.Idle, ChatNotificationKind.Attention].map(kind => getChatNotificationDedupeKey(resource, kind));
+}

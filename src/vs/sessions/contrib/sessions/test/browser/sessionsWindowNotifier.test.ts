@@ -12,13 +12,14 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { FocusMode } from '../../../../../platform/native/common/native.js';
+import { FocusMode, IWindowFocusOptions } from '../../../../../platform/native/common/native.js';
 import { ChatConfiguration, ChatNotificationMode } from '../../../../../workbench/contrib/chat/common/constants.js';
 import { IChatModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { ChatWindowNotifier } from '../../../../../workbench/contrib/chat/browser/chatWindowNotifier.js';
 import { setChatNotificationResource } from '../../../../../workbench/contrib/chat/common/chatNotification.js';
+import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
 import { IHostService, IToastOptions, IToastResult } from '../../../../../workbench/services/host/browser/host.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
@@ -68,16 +69,28 @@ class TestSessionsService extends mock<ISessionsService>() {
 
 class TestHostService extends mock<IHostService>() {
 
-	override readonly onDidChangeFocus = Event.None;
+	constructor(override readonly onDidChangeFocus: Event<boolean> = Event.None) {
+		super();
+	}
 	override readonly onDidChangeActiveWindow = Event.None;
 	override readonly onDidChangeFullScreen = Event.None;
 	readonly toasts: IToastOptions[] = [];
 	readonly focusModes: (FocusMode | undefined)[] = [];
+	readonly attention = new Set<string>();
 	override hasFocus = false;
 	toastResult: IToastResult = { supported: true, clicked: false };
 
-	override async focus(_targetWindow: Window, options?: { mode?: FocusMode }): Promise<void> {
+	override async focus(_targetWindow: Window, options?: IWindowFocusOptions): Promise<void> {
 		this.focusModes.push(options?.mode);
+		if (options?.notifyKey) {
+			this.attention.add(options.notifyKey);
+		}
+	}
+
+	override async clearWindowAttention(keys: readonly string[]): Promise<void> {
+		for (const key of keys) {
+			this.attention.delete(key);
+		}
 	}
 
 	override async hadLastFocus(): Promise<boolean> {
@@ -148,10 +161,11 @@ suite('SessionsWindowNotifier', () => {
 		session: ISession,
 		configuration: Record<string, ChatNotificationMode>,
 		comparisons = comparisonService(),
-	): { notifier: SessionsWindowNotifier; sessions: TestSessionsService; host: TestHostService } {
+	): { notifier: SessionsWindowNotifier; sessions: TestSessionsService; host: TestHostService; focus: Emitter<boolean> } {
 		const management = new TestSessionsManagementService([session]);
 		const sessions = new TestSessionsService();
-		const host = new TestHostService();
+		const focus = store.add(new Emitter<boolean>());
+		const host = new TestHostService(focus.event);
 		const chat = new TestChatService();
 		const widgets = new TestChatWidgetService();
 		const notifier = store.add(new TestSessionsWindowNotifier(
@@ -165,7 +179,7 @@ suite('SessionsWindowNotifier', () => {
 			comparisons,
 		));
 		store.add(management);
-		return { notifier, sessions, host };
+		return { notifier, sessions, host, focus };
 	}
 
 	/**
@@ -177,6 +191,28 @@ suite('SessionsWindowNotifier', () => {
 		await timeout(0);
 		await timeout(0);
 	}
+
+	test('acknowledges only the selected chat on window focus and selection without widget focus', () => {
+		const { session } = createSession('parent', SessionStatus.InProgress);
+		const { sessions, host, focus } = createNotifier(session, {});
+		const show = (fragment: string) => sessions.activeSession.set(upcastPartial<ITestSessionWithChat>({
+			activeChat: constObservable(upcastPartial<IChat>({ resource: session.resource.with({ fragment }) })),
+		}), undefined);
+		for (const chat of ['first', 'second', 'inactive']) {
+			host.attention.add(`chat-session:test:/parent#${chat}:idle`);
+		}
+		show('first');
+		const background = [...host.attention];
+		host.hasFocus = true;
+		focus.fire(true);
+		const focused = [...host.attention];
+		show('second');
+		assert.deepStrictEqual({ background, focused, selected: [...host.attention] }, {
+			background: ['chat-session:test:/parent#first:idle', 'chat-session:test:/parent#second:idle', 'chat-session:test:/parent#inactive:idle'],
+			focused: ['chat-session:test:/parent#second:idle', 'chat-session:test:/parent#inactive:idle'],
+			selected: ['chat-session:test:/parent#inactive:idle'],
+		});
+	});
 
 	test('uses confirmation setting for needs-input transitions', async () => {
 		const { session, status } = createSession('needs-input', SessionStatus.InProgress);
@@ -190,6 +226,7 @@ suite('SessionsWindowNotifier', () => {
 		assert.deepStrictEqual({
 			toasts: host.toasts,
 			focusModes: host.focusModes,
+			attention: [...host.attention],
 		}, {
 			toasts: [{
 				title: 'Session: Fix needs-input',
@@ -198,7 +235,11 @@ suite('SessionsWindowNotifier', () => {
 				dedupeKey: 'chat-session:test:/needs-input:needsInput',
 			}],
 			focusModes: [FocusMode.Notify],
+			attention: ['chat-session:test:/needs-input:needsInput'],
 		});
+
+		status.set(SessionStatus.InProgress, undefined);
+		assert.deepStrictEqual([...host.attention], []);
 	});
 
 	test('uses response setting for completed and failed transitions', async () => {
@@ -664,7 +705,7 @@ suite('SessionsWindowNotifier', () => {
 		));
 		store.add(new class extends ChatWindowNotifier {
 			protected override _getBackgroundNotificationDelay(): number { return 0; }
-		}(chatService, widgets, host, configuration));
+		}(chatService, widgets, host, configuration, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true })));
 		needsInput.set({ title: 'Question' }, undefined);
 		base.status.set(SessionStatus.NeedsInput, undefined);
 		await flushNotifications();
