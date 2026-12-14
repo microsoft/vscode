@@ -166,23 +166,34 @@ export function isBackgroundThrottlingAllowed(environmentMainService: IEnvironme
 }
 
 // GTK gives only the newest modal dialog input, even when the dialogs have different parents.
-const linuxWindowRecovery = isLinux ? new Sequencer() : undefined;
+const linuxRecoveryDialogs = isLinux ? new Sequencer() : undefined;
 
-export function runWindowRecovery(window: ICodeWindow, recover: () => Promise<void>): Promise<void> {
-	if (!linuxWindowRecovery) {
-		return recover();
+export async function runWindowRecovery(
+	window: ICodeWindow,
+	showDialog: () => Promise<electron.MessageBoxReturnValue>,
+	recover: (result: electron.MessageBoxReturnValue) => Promise<void>
+): Promise<void> {
+	if (!linuxRecoveryDialogs) {
+		return recover(await showDialog());
 	}
 
 	const config = window.config;
 	// The old config stays visible until the replacement renderer finishes loading.
 	let loadStarted = false;
 	const loadListener = Event.once(window.onWillLoad)(() => loadStarted = true);
-	return linuxWindowRecovery.queue(async () => {
+	const result = await linuxRecoveryDialogs.queue(async () => {
 		loadListener.dispose();
-		if (!loadStarted && window.win && !window.win.isDestroyed() && window.config === config) {
-			await recover();
+		if (loadStarted || !window.win || window.win.isDestroyed() || window.config !== config) {
+			return undefined;
 		}
+
+		return showDialog();
 	});
+
+	// Reopening can block on workspace I/O, so only the dialog belongs in the queue.
+	if (result) {
+		await recover(result);
+	}
 }
 
 /**

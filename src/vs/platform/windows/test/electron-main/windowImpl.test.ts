@@ -4,9 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { BrowserWindow, BrowserWindowConstructorOptions, WebContents } from 'electron';
+import type { BrowserWindow, BrowserWindowConstructorOptions, MessageBoxReturnValue, WebContents } from 'electron';
 import sinon from 'sinon';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
@@ -58,46 +58,66 @@ suite('Window recovery', () => {
 		return upcastPartial<ICodeWindow>({ win: upcastPartial<BrowserWindow>({ isDestroyed: () => false }), onWillLoad });
 	}
 
-	test('only Linux waits for the previous window to finish recovering', async () => {
-		const answer = new DeferredPromise<void>();
+	const close = { response: 1, checkboxChecked: false };
+
+	test('only Linux waits for the previous dialog, but not for the window to reopen', async () => {
+		const firstShown = new DeferredPromise<void>();
+		const answer = new DeferredPromise<MessageBoxReturnValue>();
+		const reopen = new DeferredPromise<void>();
 		const events: string[] = [];
-		const first = runWindowRecovery(createWindow(), async () => {
+		const first = runWindowRecovery(createWindow(), () => {
 			events.push('first dialog');
-			await answer.p;
-			events.push('first reopened');
-		});
+			firstShown.complete();
+			return answer.p;
+		}, () => {
+			events.push('reopening');
+			return reopen.p;
+		}).then(() => events.push('first recovery done'));
 		const second = runWindowRecovery(createWindow(), async () => {
 			events.push('second dialog');
-		});
+			return close;
+		}, async () => { });
 
-		await answer.complete();
+		await firstShown.p;
+		await timeout(0);
+		events.push('answer first');
+		await answer.complete({ response: 0, checkboxChecked: false });
+		await timeout(0);
+		events.push('finish reopen');
+		await reopen.complete();
 		await Promise.all([first, second]);
 		assert.deepStrictEqual(events, isLinux
-			? ['first dialog', 'first reopened', 'second dialog']
-			: ['first dialog', 'second dialog', 'first reopened']);
+			? ['first dialog', 'answer first', 'reopening', 'second dialog', 'finish reopen', 'first recovery done']
+			: ['first dialog', 'second dialog', 'answer first', 'reopening', 'finish reopen', 'first recovery done']);
 	});
 
 	if (isLinux) {
 		test('skips windows closed or reloaded while waiting for recovery', async () => {
-			const answer = new DeferredPromise<void>();
-			const first = runWindowRecovery(createWindow(), () => answer.p);
+			const answer = new DeferredPromise<MessageBoxReturnValue>();
+			const first = runWindowRecovery(createWindow(), () => answer.p, async () => { });
 			const closed = { ...createWindow() };
 			const reloaded = { ...createWindow(), config: upcastPartial<INativeWindowConfiguration>({}) };
 			const willLoad = store.add(new Emitter<ILoadEvent>());
-			const shown: string[] = [];
+			const events: string[] = [];
+			const queue = (window: ICodeWindow, name: string) => runWindowRecovery(window, async () => {
+				events.push(`show ${name}`);
+				return close;
+			}, async () => {
+				events.push(`close ${name}`);
+			});
 			const pending = [
-				runWindowRecovery(closed, async () => { shown.push('closed'); }),
-				runWindowRecovery(reloaded, async () => { shown.push('reloaded'); }),
-				runWindowRecovery(createWindow(willLoad.event), async () => { shown.push('reloading'); }),
-				runWindowRecovery(createWindow(), async () => { shown.push('next'); })
+				queue(closed, 'closed'),
+				queue(reloaded, 'reloaded'),
+				queue(createWindow(willLoad.event), 'reloading'),
+				queue(createWindow(), 'next')
 			];
 
 			closed.win = null;
 			reloaded.config = upcastPartial<INativeWindowConfiguration>({});
 			willLoad.fire({ workspace: undefined, reason: LoadReason.RELOAD });
-			await answer.complete();
+			await answer.complete(close);
 			await Promise.all([first, ...pending]);
-			assert.deepStrictEqual(shown, ['next']);
+			assert.deepStrictEqual(events, ['show next', 'close next']);
 		});
 	}
 });
