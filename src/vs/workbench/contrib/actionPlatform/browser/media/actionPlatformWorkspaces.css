@@ -264,6 +264,11 @@
 	font-size: 14px;
 }
 
+.action-platform-workspaces .ap-ws-btn.ap-ws-btn-small {
+	padding: 4px 10px;
+	font-size: 12px;
+}
+
 .action-platform-workspaces .ap-ws-btn.primary {
 	background: var(--ap-text);
 	border-color: var(--ap-text);

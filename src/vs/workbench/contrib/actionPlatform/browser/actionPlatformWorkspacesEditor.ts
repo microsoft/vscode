@@ -315,6 +315,12 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 		sync.textContent = localize('actionPlatform.ws.syncSelected', "Sync {0} selected", selected.length);
 		sync.disabled = !selected.length || !!this.progress || !this.platform.supportsGit;
 
+		const openAll = this.button(header, '.ap-ws-btn', 'openAll', store, () => this.workspaces.openOrganization(organization, false));
+
+		openAll.textContent = localize('actionPlatform.ws.openAllProjects', "Open all projects");
+		openAll.title = localize('actionPlatform.ws.openAllProjectsTitle', "Open every cloned app of {0} in one workspace", organization.organization.name);
+		openAll.disabled = !apps.some(app => this.workspaces.isCloned(app));
+
 		if (this.progress) {
 			const card = append(main, $('.ap-ws-progress'));
 			const row = append(card, $('.ap-ws-progress-row'));
@@ -427,6 +433,12 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 			append(head, $('span.ap-ws-project-meta')).textContent = [project.project.team?.name, localize('actionPlatform.ws.appCount', "{0} apps", project.apps.length)].filter(Boolean).join(' · ');
 			append(head, $('span.ap-ws-project-selected')).textContent = localize('actionPlatform.ws.selectedCount', "{0} selected", keys.filter(key => this.workspaces.isSelected(key)).length);
 
+			const openProject = this.button(head, '.ap-ws-btn.ap-ws-btn-small', `openProject:${project.project.id}`, store, () => this.workspaces.openProject(project, false));
+
+			openProject.textContent = localize('actionPlatform.ws.openProject', "Open Project");
+			openProject.title = localize('actionPlatform.ws.openProjectTitle', "Open the {0} workspace", project.project.name);
+			openProject.disabled = !project.apps.some(app => this.workspaces.isCloned(app));
+
 			const scroller = append(card, $('.ap-ws-table-scroll'));
 			const table = append(scroller, $('table.ap-ws-table'));
 			const tbody = append(table, $('tbody'));
@@ -473,17 +485,17 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 		if (action === AppAction.Open) {
 			const split = append(container, $('.ap-ws-split'));
 			const multiRoot = this.configurationService.getValue<boolean>(ActionPlatformWorkspaceSettings.MultiRoot) !== false;
-			const main = this.button(split, '.ap-ws-action', `action:${app.key}`, store, () => this.commandService.executeCommand(multiRoot ? ActionPlatformWorkspaceCommands.AddToWorkspace : ActionPlatformWorkspaceCommands.Open, arg));
+			const main = this.button(split, '.ap-ws-action', `action:${app.key}`, store, () => this.commandService.executeCommand(ActionPlatformWorkspaceCommands.Open, arg));
 			const more = this.button(split, '.ap-ws-action.ap-ws-more', `more:${app.key}`, store, () => this.contextMenuService.showContextMenu({
 				getAnchor: () => more,
 				getActions: () => [
-					toAction({ id: ActionPlatformWorkspaceCommands.AddToWorkspace, label: localize('actionPlatform.ws.addToWorkspace', "Add to Workspace"), run: () => this.commandService.executeCommand(ActionPlatformWorkspaceCommands.AddToWorkspace, arg) }),
+					toAction({ id: ActionPlatformWorkspaceCommands.Open, label: localize('actionPlatform.ws.openProjectWorkspace', "Open Project Workspace"), run: () => this.commandService.executeCommand(ActionPlatformWorkspaceCommands.Open, arg) }),
 					toAction({ id: ActionPlatformWorkspaceCommands.OpenInNewWindow, label: localize('actionPlatform.ws.openInNewWindow', "Open in New Window"), run: () => this.commandService.executeCommand(ActionPlatformWorkspaceCommands.OpenInNewWindow, arg) }),
 				]
 			}));
 
 			main.textContent = localize('actionPlatform.ws.open', "Open");
-			main.title = multiRoot ? localize('actionPlatform.ws.addToWorkspace', "Add to Workspace") : localize('actionPlatform.ws.openHere', "Open in This Window");
+			main.title = multiRoot ? localize('actionPlatform.ws.openProjectWorkspace', "Open Project Workspace") : localize('actionPlatform.ws.openHere', "Open in This Window");
 			more.setAttribute('aria-label', localize('actionPlatform.ws.moreOpen', "More ways to open {0}", app.app.name));
 			more.setAttribute('aria-haspopup', 'menu');
 			append(more, $('span.codicon.codicon-chevron-down'));
@@ -519,7 +531,7 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 
 		const rows: ISettingRow[] = [
 			{ key: ActionPlatformWorkspaceSettings.SyncOnOpen, title: localize('actionPlatform.ws.syncOnOpen', "Sync on open"), text: localize('actionPlatform.ws.syncOnOpenText', "Pull every cloned app when Action Studio starts or you switch organization.") },
-			{ key: ActionPlatformWorkspaceSettings.MultiRoot, title: localize('actionPlatform.ws.multiRoot', "Open as multi-root workspace"), text: localize('actionPlatform.ws.multiRootText', "Each cloned app appears as a folder in one window, grouped by project.") },
+			{ key: ActionPlatformWorkspaceSettings.MultiRoot, title: localize('actionPlatform.ws.multiRoot', "Open as multi-root workspace"), text: localize('actionPlatform.ws.multiRootText', "Apps open in the saved workspace of their project, named organization · project.") },
 			{ key: ActionPlatformWorkspaceSettings.SyncNewApps, title: localize('actionPlatform.ws.newApps', "Clone new apps automatically"), text: localize('actionPlatform.ws.newAppsText', "When someone adds an app to a selected project, clone it here too.") },
 			{ key: ActionPlatformWorkspaceSettings.IncludeArchived, title: localize('actionPlatform.ws.archived', "Include archived apps"), text: localize('actionPlatform.ws.archivedText', "Show apps that are archived on the platform.") },
 		];

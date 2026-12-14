@@ -15,6 +15,7 @@ import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurati
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { TreeView, TreeViewPane } from '../../../browser/parts/views/treeView.js';
@@ -31,11 +32,9 @@ import {
 	TreeViewItemHandleArg,
 	ViewContainerLocation,
 } from '../../../common/views.js';
-import { IHostService } from '../../../services/host/browser/host.js';
-import { IWorkspaceEditingService } from '../../../services/workspaces/common/workspaceEditing.js';
 import { ActionPlatformCommands } from '../common/actionPlatform.js';
 import { ACTION_PLATFORM_DEFAULT_ROOT, ActionPlatformWorkspaceSettings, AppSyncStatus } from '../common/actionPlatformWorkspaces.js';
-import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorkspaces.js';
+import { IActionPlatformWorkspaces, IWorkspaceApp, IWorkspaceOrganization } from './actionPlatformWorkspaces.js';
 
 export const ACTION_PLATFORM_VIEW_CONTAINER_ID = 'workbench.view.actionPlatform';
 export const ACTION_PLATFORM_WORKSPACES_VIEW_ID = 'actionPlatform.workspaces';
@@ -46,8 +45,8 @@ export const enum ActionPlatformWorkspaceCommands {
 	Clone = 'actionPlatform.workspaces.clone',
 	Pull = 'actionPlatform.workspaces.pull',
 	Open = 'actionPlatform.workspaces.open',
-	AddToWorkspace = 'actionPlatform.workspaces.addToWorkspace',
 	OpenInNewWindow = 'actionPlatform.workspaces.openInNewWindow',
+	OpenAllProjects = 'actionPlatform.openAllProjects',
 }
 
 const APP_HANDLE = 'app:';
@@ -90,7 +89,7 @@ configurationRegistry.registerConfiguration({
 			type: 'boolean',
 			default: true,
 			scope: ConfigurationScope.MACHINE,
-			markdownDescription: localize('actionPlatform.multiRoot', "Open cloned apps as folders of one multi-root workspace. When off, Open replaces the folder of the current window.")
+			markdownDescription: localize('actionPlatform.multiRoot', "Open cloned apps in the saved workspace of their project, named `<organization> · <project>`. When off, Open opens the app folder alone.")
 		},
 		[ActionPlatformWorkspaceSettings.IncludeArchived]: {
 			type: 'boolean',
@@ -427,7 +426,7 @@ registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: ActionPlatformWorkspaceCommands.Open,
-			title: localize2('actionPlatform.open', "Open"),
+			title: localize2('actionPlatform.openProjectWorkspace', "Open Project Workspace"),
 			icon: Codicon.folderOpened,
 			menu: [
 				{ id: MenuId.ViewItemContext, when: ACTION_PLATFORM_CLONED_APP_ITEM, group: 'inline', order: 2 },
@@ -437,28 +436,11 @@ registerAction2(class extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor, arg?: TreeViewItemHandleArg): Promise<void> {
-		const app = appFromHandle(accessor.get(IActionPlatformWorkspaces), arg);
+		const workspaces = accessor.get(IActionPlatformWorkspaces);
+		const app = appFromHandle(workspaces, arg);
 
 		if (app) {
-			await accessor.get(IHostService).openWindow([{ folderUri: app.folder }], { forceReuseWindow: true });
-		}
-	}
-});
-
-registerAction2(class extends Action2 {
-	constructor() {
-		super({
-			id: ActionPlatformWorkspaceCommands.AddToWorkspace,
-			title: localize2('actionPlatform.addToWorkspace', "Add to Workspace"),
-			menu: { id: MenuId.ViewItemContext, when: ACTION_PLATFORM_CLONED_APP_ITEM, group: '2_open', order: 2 }
-		});
-	}
-
-	async run(accessor: ServicesAccessor, arg?: TreeViewItemHandleArg): Promise<void> {
-		const app = appFromHandle(accessor.get(IActionPlatformWorkspaces), arg);
-
-		if (app) {
-			await accessor.get(IWorkspaceEditingService).addFolders([{ uri: app.folder, name: app.app.name }]);
+			await workspaces.openApp(app, false);
 		}
 	}
 });
@@ -468,15 +450,46 @@ registerAction2(class extends Action2 {
 		super({
 			id: ActionPlatformWorkspaceCommands.OpenInNewWindow,
 			title: localize2('actionPlatform.openInNewWindow', "Open in New Window"),
-			menu: { id: MenuId.ViewItemContext, when: ACTION_PLATFORM_CLONED_APP_ITEM, group: '2_open', order: 3 }
+			menu: { id: MenuId.ViewItemContext, when: ACTION_PLATFORM_CLONED_APP_ITEM, group: '2_open', order: 2 }
 		});
 	}
 
 	async run(accessor: ServicesAccessor, arg?: TreeViewItemHandleArg): Promise<void> {
-		const app = appFromHandle(accessor.get(IActionPlatformWorkspaces), arg);
+		const workspaces = accessor.get(IActionPlatformWorkspaces);
+		const app = appFromHandle(workspaces, arg);
 
 		if (app) {
-			await accessor.get(IHostService).openWindow([{ folderUri: app.folder }], { forceNewWindow: true });
+			await workspaces.openApp(app, true);
+		}
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: ActionPlatformWorkspaceCommands.OpenAllProjects,
+			title: localize2('actionPlatform.openAllProjects', "Open All Projects"),
+			category,
+			icon: Codicon.multipleWindows,
+			f1: true,
+			menu: { id: MenuId.ViewTitle, when: inView, group: 'navigation', order: 1 }
+		});
+	}
+
+	async run(accessor: ServicesAccessor, organizationId?: string): Promise<void> {
+		const workspaces = accessor.get(IActionPlatformWorkspaces);
+		const quickInputService = accessor.get(IQuickInputService);
+		const candidates = workspaces.organizations.filter(o => typeof organizationId !== 'string' || o.organization.id === organizationId);
+		let organization: IWorkspaceOrganization | undefined = candidates[0];
+
+		if (candidates.length > 1) {
+			const pick = await quickInputService.pick(candidates.map(entry => ({ label: entry.organization.name, entry })), { placeHolder: localize('actionPlatform.pickOrganization', "Organization to open as one workspace") });
+
+			organization = pick?.entry;
+		}
+
+		if (organization) {
+			await workspaces.openOrganization(organization, false);
 		}
 	}
 });

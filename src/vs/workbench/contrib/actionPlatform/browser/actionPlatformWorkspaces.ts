@@ -4,22 +4,28 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IntervalTimer } from '../../../../base/common/async.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
-import { joinPath } from '../../../../base/common/resources.js';
+import { isEqual, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IActionPlatformGitStatus } from '../../../../platform/actionPlatformRequest/common/actionPlatformGit.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
+import { IHostService } from '../../../services/host/browser/host.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
+import { IWorkspaceEditingService } from '../../../services/workspaces/common/workspaceEditing.js';
 import { IActionPlatformMe } from '../common/actionPlatform.js';
 import {
 	ActionPlatformWorkspaceSettings,
@@ -35,6 +41,13 @@ import {
 	syncStatusOf,
 	visibleOrganizations,
 } from '../common/actionPlatformWorkspaces.js';
+import {
+	organizationWorkspaceFolders,
+	organizationWorkspaceSegments,
+	projectWorkspaceFolders,
+	projectWorkspaceSegments,
+	workspaceFileContent,
+} from '../common/actionPlatformWorkspaceFile.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 
 const SELECTED_KEY = 'actionPlatform.workspaces.selected';
@@ -78,6 +91,10 @@ export interface IActionPlatformWorkspaces {
 	sync(apps: readonly IWorkspaceApp[], onProgress?: (done: number, total: number) => void): Promise<void>;
 	clone(app: IWorkspaceApp): Promise<void>;
 	pull(apps: readonly IWorkspaceApp[], onEach?: () => void): Promise<void>;
+	isCloned(app: IWorkspaceApp): boolean;
+	openApp(app: IWorkspaceApp, newWindow: boolean): Promise<void>;
+	openProject(project: IWorkspaceProject, newWindow: boolean): Promise<void>;
+	openOrganization(organization: IWorkspaceOrganization, newWindow: boolean): Promise<void>;
 }
 
 export class ActionPlatformWorkspaces extends Disposable implements IActionPlatformWorkspaces {
@@ -107,6 +124,11 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 		@INotificationService private readonly notificationService: INotificationService,
 		@IProgressService private readonly progressService: IProgressService,
 		@ILogService private readonly logService: ILogService,
+		@IFileService private readonly fileService: IFileService,
+		@IHostService private readonly hostService: IHostService,
+		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
+		@IWorkspaceEditingService private readonly workspaceEditingService: IWorkspaceEditingService,
+		@ICommandService private readonly commandService: ICommandService,
 	) {
 		super();
 		this.selected = new Set(this.readList(SELECTED_KEY));
@@ -190,6 +212,10 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 			await this.load(cts.token);
 			await this.updateGit(this.apps(), fetch);
 			this._error = undefined;
+
+			if (!cts.token.isCancellationRequested) {
+				await this.updateWorkspaceFiles(this.apps());
+			}
 		} catch (err) {
 			if (!cts.token.isCancellationRequested) {
 				this._error = toErrorMessage(err);
@@ -245,6 +271,7 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 
 			this.gitStatus.set(app.key, await this.platform.gitClone(view.detail.url, app.folder.fsPath));
 			this.markSynced(app.key);
+			await this.updateWorkspaceFiles([app]);
 		} catch (err) {
 			this.notificationService.error(localize('actionPlatform.cloneFailed', "Could not clone {0}: {1}", app.app.name, toErrorMessage(err)));
 		} finally {
@@ -287,6 +314,129 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 
 		if (skipped.length) {
 			this.notificationService.warn(localize('actionPlatform.pullSkipped', "Not pulled: {0}", skipped.join(', ')));
+		}
+
+		await this.updateWorkspaceFiles(apps);
+	}
+
+	isCloned(app: IWorkspaceApp): boolean {
+		return !!this.gitStatus.get(app.key)?.repository;
+	}
+
+	async openApp(app: IWorkspaceApp, newWindow: boolean): Promise<void> {
+		if (this.configurationService.getValue<boolean>(ActionPlatformWorkspaceSettings.MultiRoot) === false) {
+			await this.hostService.openWindow([{ folderUri: app.folder }], newWindow ? { forceNewWindow: true } : { forceReuseWindow: true });
+
+			return;
+		}
+
+		const project = this.projectOf(app);
+
+		if (!project) {
+			return;
+		}
+
+		const file = await this.projectWorkspaceFile(project);
+		const workspace = this.contextService.getWorkspace();
+
+		if (!newWindow && isEqual(workspace.configuration ?? undefined, file)) {
+			if (!workspace.folders.some(folder => isEqual(folder.uri, app.folder))) {
+				await this.workspaceEditingService.addFolders([{ uri: app.folder, name: app.app.name }]);
+			}
+
+			await this.commandService.executeCommand('revealInExplorer', app.folder);
+
+			return;
+		}
+
+		await this.openProject(project, newWindow);
+	}
+
+	async openProject(project: IWorkspaceProject, newWindow: boolean): Promise<void> {
+		const file = await this.writeProjectWorkspace(project);
+
+		if (file) {
+			await this.openWorkspaceFile(file, newWindow);
+		} else {
+			this.notificationService.info(localize('actionPlatform.projectNotCloned', "No app of {0} is cloned on this machine yet.", project.project.name));
+		}
+	}
+
+	async openOrganization(organization: IWorkspaceOrganization, newWindow: boolean): Promise<void> {
+		const file = await this.writeOrganizationWorkspace(organization, true);
+
+		if (file) {
+			await this.openWorkspaceFile(file, newWindow);
+		} else {
+			this.notificationService.info(localize('actionPlatform.organizationNotCloned', "No app of {0} is cloned on this machine yet.", organization.organization.name));
+		}
+	}
+
+	private projectOf(app: IWorkspaceApp): IWorkspaceProject | undefined {
+		return this._organizations.find(o => o.organization.id === app.organization.id)?.projects.find(p => p.project.id === app.project.id);
+	}
+
+	private async openWorkspaceFile(file: URI, newWindow: boolean): Promise<void> {
+		if (!newWindow && isEqual(this.contextService.getWorkspace().configuration ?? undefined, file)) {
+			return;
+		}
+
+		await this.hostService.openWindow([{ workspaceUri: file }], newWindow ? { forceNewWindow: true } : { forceReuseWindow: true });
+	}
+
+	private async projectWorkspaceFile(project: IWorkspaceProject): Promise<URI> {
+		return joinPath(await this.rootFolder(), ...projectWorkspaceSegments(project.organization, project.project));
+	}
+
+	private async writeProjectWorkspace(project: IWorkspaceProject): Promise<URI | undefined> {
+		const apps = project.apps.filter(app => this.isCloned(app));
+
+		if (!apps.length) {
+			return undefined;
+		}
+
+		const file = await this.projectWorkspaceFile(project);
+
+		await this.writeIfChanged(file, workspaceFileContent(projectWorkspaceFolders(apps)));
+
+		return file;
+	}
+
+	private async writeOrganizationWorkspace(organization: IWorkspaceOrganization, create: boolean): Promise<URI | undefined> {
+		const apps = organization.projects.flatMap(p => p.apps).filter(app => this.isCloned(app));
+		const file = joinPath(await this.rootFolder(), ...organizationWorkspaceSegments(organization.organization));
+
+		if (!apps.length || (!create && !await this.fileService.exists(file))) {
+			return undefined;
+		}
+
+		await this.writeIfChanged(file, workspaceFileContent(organizationWorkspaceFolders(apps)));
+
+		return file;
+	}
+
+	private async writeIfChanged(file: URI, content: string): Promise<void> {
+		const current = await this.fileService.exists(file) ? (await this.fileService.readFile(file)).value.toString() : undefined;
+
+		if (current !== content) {
+			await this.fileService.writeFile(file, VSBuffer.fromString(content));
+		}
+	}
+
+	private async updateWorkspaceFiles(apps: readonly IWorkspaceApp[]): Promise<void> {
+		const projects = new Set(apps.map(app => this.projectOf(app)).filter((p): p is IWorkspaceProject => !!p));
+		const organizations = this._organizations.filter(o => [...projects].some(p => p.organization.id === o.organization.id));
+
+		try {
+			for (const project of projects) {
+				await this.writeProjectWorkspace(project);
+			}
+
+			for (const organization of organizations) {
+				await this.writeOrganizationWorkspace(organization, false);
+			}
+		} catch (err) {
+			this.logService.warn('[actionPlatform] workspace files', toErrorMessage(err));
 		}
 	}
 
