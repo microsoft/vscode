@@ -116,26 +116,27 @@ const { createPackage, uncache } = nodeRequire('asar') as {
 		// Extracting a newer Linux tarball over an old one can leave loose packages next to the archive.
 		const extensionRoot = join(packagedAppRoot, 'extensions', 'example');
 		const nestedImporter = join(packagedAppRoot, 'node_modules', '@test', 'dependency', 'node_modules', 'consumer');
-		for (const [directory, value] of [
-			[join(archiveSource, '@test', 'dependency'), 'archive'],
-			[join(packagedAppRoot, 'node_modules', '@test', 'dependency'), 'stale'],
+		for (const [directory, value, manifest] of [
+			[join(archiveSource, '@test', 'dependency'), 'archive', '{"name":"@test/dependency","main":"index.cjs"}'],
+			[join(packagedAppRoot, 'node_modules', '@test', 'dependency'), 'stale', '{"name":"@test/dependency","exports":{".":"./index.cjs"}}'],
 			[join(nestedImporter, 'node_modules', '@test', 'dependency'), 'nested'],
 			[join(extensionRoot, 'node_modules', '@test', 'dependency'), 'extension'],
 			[join(packagedAppRoot, 'node_modules', 'loose-only'), 'loose'],
 		]) {
 			await mkdir(directory, { recursive: true });
-			await writeFile(join(directory, 'package.json'), '{"main":"index.cjs"}');
+			await writeFile(join(directory, 'package.json'), manifest ?? '{"main":"index.cjs"}');
 			await writeFile(join(directory, 'index.cjs'), `exports.value = '${value}';`);
 		}
 		await writeFile(join(extensionRoot, 'index.mjs'), `export { value } from '@test/dependency';`);
 		await writeFile(join(nestedImporter, 'index.mjs'), `export { value } from '@test/dependency';`);
 		await writeFile(join(packagedOutRoot, 'precedence.mjs'), `
 			import { value as app } from '@test/dependency';
+			import { value as archivedSubpath } from '@test/dependency/index.cjs';
 			import { value as extension } from '../extensions/example/index.mjs';
 			import { value as nested } from '../node_modules/@test/dependency/node_modules/consumer/index.mjs';
 			import { value as loose } from 'loose-only';
 			const subpath = await import('cache-test/private.js').then(module => module.value, error => error.code);
-			process.stdout.write(JSON.stringify({ app, extension, nested, loose, subpath }));
+			process.stdout.write(JSON.stringify({ app, archivedSubpath, extension, nested, loose, subpath }));
 		`);
 
 		packagedArchivePath = join(packagedAppRoot, 'node_modules.asar');
@@ -243,6 +244,7 @@ const { createPackage, uncache } = nodeRequire('asar') as {
 
 		assert.deepStrictEqual(JSON.parse(stdout), {
 			app: 'archive',
+			archivedSubpath: 'archive',
 			extension: 'extension',
 			nested: 'nested',
 			loose: 'loose',

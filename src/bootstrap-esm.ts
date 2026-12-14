@@ -191,7 +191,11 @@ function enableASARSupport(): void {
 					} catch (error) {
 						trace?.(`  self-ref -> <throw> (${error instanceof Error ? error.message : String(error)})`);
 						if (error?.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') {
-							throw error;
+							// Without archived exports, the rejection came from a loose package further up the tree.
+							const { exports: packageExports } = asarRequire(packageJsonPath);
+							if (packageExports !== undefined && packageExports !== null) {
+								throw error;
+							}
 						}
 					}
 					// Packages without exports do not self-reference; resolve directly without allowing an escape.
