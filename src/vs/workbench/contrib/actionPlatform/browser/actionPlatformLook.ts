@@ -248,6 +248,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		'workbench.fontAliasing': 'antialiased',
 		'workbench.tree.indent': 12,
 		'workbench.tree.renderIndentGuides': 'onHover',
-		'breadcrumbs.icons': false
+		'breadcrumbs.icons': false,
+		'git.detectWorktrees': true,
+		'scm.alwaysShowRepositories': true
 	}
 }]);
