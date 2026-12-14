@@ -72,6 +72,12 @@ export interface IGitHubEnvironmentWorkspaceService {
 	 * for a terminal requested on that environment.
 	 */
 	connect(authority: string, token: CancellationToken): Promise<boolean>;
+	/**
+	 * Whether this window is connected to the environment of the given
+	 * `vscode-agent-host` authority. A connection that another part of the
+	 * window made doesn't count until Mission Control admits this window too.
+	 */
+	isConnected(authority: string): boolean;
 }
 
 /**
@@ -89,7 +95,7 @@ export function getGitHubEnvironmentWorkspaceFolders(workspaceContextService: IW
 	return folders;
 }
 
-type ConnectTrigger = 'startup' | 'retry' | 'hostOnline' | 'terminal' | 'turnedOff';
+type ConnectTrigger = 'startup' | 'folderAdded' | 'retry' | 'hostOnline' | 'connectedElsewhere' | 'terminal' | 'turnedOff';
 type ConnectState = 'connecting' | 'connected' | 'failed';
 
 type WorkspaceRestoreEvent = {
@@ -101,7 +107,7 @@ type WorkspaceRestoreEvent = {
 };
 
 type WorkspaceRestoreClassification = {
-	trigger: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What started the attempt: the window opening, the user, the environment coming online after a failed attempt, a terminal requested on the environment after a failed attempt or a lost connection, or GitHub Environments turned off while connected, which names the reason.' };
+	trigger: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What started the attempt: the window opening, a workspace folder on the environment added after the window opened, the user, the environment coming online after a failed attempt, another part of the window connecting to the environment after a failed attempt, a terminal requested on the environment after a failed attempt or a lost connection, or GitHub Environments turned off while connected, which names the reason.' };
 	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the window connected, was blocked by a precondition, failed, or was cancelled.' };
 	reason: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The precondition that blocked the attempt, or none.' };
 	retried: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the attempt connected again by itself after a transient service failure.' };
@@ -120,8 +126,8 @@ export class GitHubEnvironmentWorkspaceService extends Disposable implements IGi
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 	) {
 		super();
-		this._update();
-		this._register(this._workspaceContextService.onDidChangeWorkspaceFolders(() => this._update()));
+		this._update(false);
+		this._register(this._workspaceContextService.onDidChangeWorkspaceFolders(() => this._update(true)));
 
 		// Opening a chat of a workspace environment right after the window
 		// opens must wait for the connection that registers its chat sessions.
@@ -149,6 +155,10 @@ export class GitHubEnvironmentWorkspaceService extends Disposable implements IGi
 		return this._getEnvironment(authority)?.connect(token) ?? Promise.resolve(false);
 	}
 
+	isConnected(authority: string): boolean {
+		return this._getEnvironment(authority)?.isConnected() ?? false;
+	}
+
 	private _getEnvironment(authority: string): GitHubEnvironmentWorkspaceConnection | undefined {
 		const environmentId = cloudSandboxEnvironmentIdFromAuthority(authority);
 		return environmentId === undefined ? undefined : this._environments.get(environmentId);
@@ -158,7 +168,7 @@ export class GitHubEnvironmentWorkspaceService extends Disposable implements IGi
 		return findRemoteAgentHostSessionTypeAuthority(sessionType, [...this._environments.keys()].map(environmentId => agentHostAuthority(cloudSandboxAddress(environmentId))));
 	}
 
-	private _update(): void {
+	private _update(folderAdded: boolean): void {
 		const workspaceFolders = getGitHubEnvironmentWorkspaceFolders(this._workspaceContextService);
 		for (const environmentId of [...this._environments.keys()]) {
 			if (!workspaceFolders.has(environmentId)) {
@@ -167,7 +177,7 @@ export class GitHubEnvironmentWorkspaceService extends Disposable implements IGi
 		}
 		for (const environmentId of workspaceFolders.keys()) {
 			if (!this._environments.has(environmentId)) {
-				this._environments.set(environmentId, this._instantiationService.createInstance(GitHubEnvironmentWorkspaceConnection, environmentId));
+				this._environments.set(environmentId, this._instantiationService.createInstance(GitHubEnvironmentWorkspaceConnection, environmentId, folderAdded));
 			}
 		}
 	}
@@ -184,11 +194,19 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 	private readonly _authority: string;
 	private readonly _state = observableValue<ConnectState>(this, 'connecting');
 	private _attempt: CancellationTokenSource | undefined;
+	/** Why Mission Control turned down the last attempt, if it did. */
+	private _blockedReason: MissionControlConnectBlockedReason | undefined;
 	private readonly _reservation = this._register(new MutableDisposable());
 	private readonly _notification = this._register(new MutableDisposable());
 
+	/**
+	 * @param folderAdded Whether a workspace folder change, not the window
+	 * opening, brought the environment's first folder. The window read that
+	 * folder's settings before this connection reserved its authority.
+	 */
 	constructor(
 		private readonly _environmentId: string,
+		folderAdded: boolean,
 		@IAgentHostFileSystemService private readonly _fileSystemService: IAgentHostFileSystemService,
 		@IMissionControlEnvironmentService private readonly _missionControlService: IMissionControlEnvironmentService,
 		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
@@ -233,7 +251,7 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		}));
 		this._register(toDisposable(() => this._connectionStatusService.setStatus(AGENT_HOST_SCHEME, this._authority, undefined)));
 
-		this._connect('startup');
+		this._connect(folderAdded ? 'folderAdded' : 'startup');
 	}
 
 	async whenConnected(token: CancellationToken): Promise<boolean> {
@@ -249,10 +267,15 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		return this.whenConnected(token);
 	}
 
+	isConnected(): boolean {
+		return this._state.get() === 'connected';
+	}
+
 	private async _connect(trigger: ConnectTrigger): Promise<void> {
 		if (this._attempt) {
 			return;
 		}
+		this._blockedReason = undefined;
 		const attempt = this._attempt = new CancellationTokenSource();
 		const stopWatch = StopWatch.create();
 		this._state.set('connecting', undefined);
@@ -275,8 +298,10 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		attempt.dispose();
 		this._attempt = undefined;
 
-		// Another part of the window may have connected to it, such as the chat sessions of a managed sandbox.
-		if (error === undefined || this._isConnected()) {
+		// Another part of the window may have connected to it, such as the chat
+		// sessions of a managed sandbox, but Mission Control turning the window
+		// down still wins.
+		if (error === undefined || (!(error instanceof MissionControlConnectBlockedError) && this._isConnected())) {
 			// The connection's registration releases the reservation.
 			this._logWorkspaceRestore(trigger, 'success', 'none', retried, stopWatch);
 			this._onConnected(trigger !== 'startup');
@@ -287,6 +312,7 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		this._reservation.clear();
 		this._state.set('failed', undefined);
 		if (error instanceof MissionControlConnectBlockedError) {
+			this._blockedReason = error.reason;
 			this._logWorkspaceRestore(trigger, 'blocked', error.reason, retried, stopWatch);
 			this._notifyBlocked(error.reason);
 		} else if (isCancellationError(error)) {
@@ -327,10 +353,12 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 	}
 
 	private _onDidChangeConnections(): void {
-		// Another part of the window, such as the remote picker, connected after a failed attempt.
-		if (this._state.get() === 'failed' && !this._attempt && this._isConnected()) {
-			this._notification.clear();
-			this._onConnected(true);
+		// Another part of the window, such as the remote picker, connected after
+		// a failed attempt. Mission Control admits the window before it uses
+		// that connection; after turning it down, only a change it reports
+		// through the hosts, or the user, starts another attempt.
+		if (this._state.get() === 'failed' && !this._attempt && this._blockedReason === undefined && this._isConnected()) {
+			this._connect('connectedElsewhere');
 			return;
 		}
 		if (this._state.get() !== 'connected') {

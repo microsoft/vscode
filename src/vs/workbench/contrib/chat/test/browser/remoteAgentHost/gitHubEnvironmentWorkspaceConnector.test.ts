@@ -284,37 +284,69 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		});
 	});
 
-	test('treats an environment that another part of the window connected to as connected', async () => {
-		const context = fixture();
-		context.connections = [{ address, name: 'Managed', status: RemoteAgentHostConnectionStatus.connected }];
-		await context.fail(new MissionControlConnectBlockedError('notFound'));
-		assert.deepStrictEqual(context.log, [
-			`reserve ${authority} 90000`,
-			`connect ${environmentId}`,
-			'telemetry startup success none',
-			`cacheLabel ${authority} Managed /`,
-		]);
+	test('treats an environment that another part of the window connected to as connected, unless Mission Control turns the window down', async () => {
+		const peer = { address, name: 'Managed', status: RemoteAgentHostConnectionStatus.connected };
+		const failed = fixture();
+		failed.connections = [peer];
+		await failed.fail(new Error('relay unreachable'));
+		const denied = fixture({ hosts: [host('offline')] });
+		denied.connections = [peer];
+		await denied.fail(new MissionControlConnectBlockedError('notFound'));
+		assert.deepStrictEqual({
+			failed: failed.log,
+			denied: denied.log,
+			deniedConnected: await denied.service.whenConnected(authority, CancellationToken.None),
+			deniedStatus: denied.connectionStatus.getStatus(AGENT_HOST_SCHEME, authority)?.state,
+		}, {
+			failed: [
+				`reserve ${authority} 90000`,
+				`connect ${environmentId}`,
+				'telemetry startup success none',
+				`cacheLabel ${authority} Managed /`,
+			],
+			denied: [
+				`reserve ${authority} 90000`,
+				`connect ${environmentId}`,
+				'release',
+				'telemetry startup blocked notFound',
+				`prompt Warning remoteAgentHost.githubEnvironment.connectError [] The signed-in GitHub account has no GitHub Environment 'DEVBOX 2 GH ENV', so this window can't open the files of its folder.`,
+			],
+			deniedConnected: false,
+			deniedStatus: 'disconnected',
+		});
 	});
 
-	test('adopts a connection that another part of the window makes after a failed attempt', async () => {
-		const context = fixture();
-		await context.fail(new Error('relay unreachable'));
-		context.log.length = 0;
-		context.connections = [{ address, name: 'DEVBOX 2', status: RemoteAgentHostConnectionStatus.connected, pathStyle: PathStyle.Windows }];
-		context.setStatus(RemoteAgentHostConnectionStatus.connected);
+	test('adopts a connection that another part of the window makes after a failed attempt once Mission Control admits the window, and not after it turned the window down', async () => {
+		const failed = fixture();
+		await failed.fail(new Error('relay unreachable'));
+		const denied = fixture();
+		await denied.fail(new MissionControlConnectBlockedError('policyDisabled'));
+		for (const context of [failed, denied]) {
+			context.log.length = 0;
+			context.connections = [{ address, name: 'DEVBOX 2', status: RemoteAgentHostConnectionStatus.connected, pathStyle: PathStyle.Windows }];
+			context.setStatus(RemoteAgentHostConnectionStatus.connected);
+		}
+		const connected = failed.service.whenConnected(authority, CancellationToken.None);
+		await failed.succeed();
+		const status = (context: typeof failed) => context.connectionStatus.getStatus(AGENT_HOST_SCHEME, authority)?.state;
 		assert.deepStrictEqual({
-			connected: await context.service.whenConnected(authority, CancellationToken.None),
-			status: context.connectionStatus.getStatus(AGENT_HOST_SCHEME, authority)?.state,
-			log: context.log,
+			failed: { connected: await connected, status: status(failed), log: failed.log },
+			denied: { connected: await denied.service.whenConnected(authority, CancellationToken.None), status: status(denied), log: denied.log },
 		}, {
-			connected: true,
-			status: 'connected',
-			log: [
-				'closeNotification',
-				`cacheLabel ${authority} DEVBOX 2 \\`,
-				'command workbench.files.action.refreshFilesExplorer',
-				`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
-			],
+			failed: {
+				connected: true,
+				status: 'connected',
+				log: [
+					'closeNotification',
+					`reserve ${authority} 90000`,
+					`connect ${environmentId}`,
+					'telemetry connectedElsewhere success none',
+					`cacheLabel ${authority} DEVBOX 2 \\`,
+					'command workbench.files.action.refreshFilesExplorer',
+					`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
+				],
+			},
+			denied: { connected: false, status: 'disconnected', log: [] },
 		});
 	});
 
@@ -352,6 +384,20 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 			attemptCancelled: true,
 			connected: false,
 		});
+	});
+
+	test('refreshes the explorer and the folder settings once connected to the environment of a folder added after the window opened', async () => {
+		const context = fixture({ folders: [] });
+		context.setFolders([folderUri('/C:/Users/me/repo')]);
+		await context.succeed();
+		assert.deepStrictEqual(context.log, [
+			`reserve ${authority} 90000`,
+			`connect ${environmentId}`,
+			'telemetry folderAdded success none',
+			`cacheLabel ${authority} DEVBOX 2 \\`,
+			'command workbench.files.action.refreshFilesExplorer',
+			`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
+		]);
 	});
 
 	test('holds chat activation for the window\'s environment until its connection attempt ends, then defers to the connection\'s activators', async () => {
