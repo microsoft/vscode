@@ -225,7 +225,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual({ reports: session.reports.length, sessions: session.sessions }, { reports: 1, sessions: [{ sessions: listed('allowed') }, { sessions: [] }] });
 	});
 
-	test('a request for a suggestion reaches the runtime once it has the input sent before it', async () => {
+	test('a request for a suggestion reaches the runtime once it has every input sent before it', async () => {
 		const session = new FakeSession();
 		const { bridge } = createBridge(session);
 		bridge.start();
@@ -233,6 +233,9 @@ suite('CopilotNextActionPrediction', () => {
 		const applied = new DeferredPromise<void>();
 		session.inputResult = applied.p;
 		bridge.updateInput('w', { kind: 'composer', text: 'then update the' });
+		// A later input the runtime answers first: the request still waits for the earlier one.
+		session.inputResult = Promise.resolve();
+		bridge.updateInput('w', { kind: 'composer', text: 'then update the docs' });
 		const outcome = bridge.suggest();
 		await timeout(0);
 		const before = session.suggests;

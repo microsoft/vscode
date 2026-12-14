@@ -185,7 +185,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private readonly _presence = new Map<string, IPresenceEntry>();
 	private readonly _inputs = new Map<string, ITrackedInput>();
 	private _lastVersion = 0;
-	/** The runtime's answer to the last input sent: it may handle a later call first, so a request for a suggestion waits for it. */
+	/** The runtime's answers to the inputs sent: it may handle a later call first, so a request for a suggestion waits for them all. */
 	private _inputSent: Promise<unknown> = Promise.resolve();
 	private _reportedSessions = false;
 	private _readSessions: (() => Promise<readonly IAgentHostNextActionReportedSession[]>) | undefined;
@@ -485,8 +485,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		} else {
 			this._inputs.delete(inputId);
 		}
-		this._inputSent = this._rpc.nextActionPrediction.updateInput(request)
+		const sent = this._rpc.nextActionPrediction.updateInput(request)
 			.catch(error => this._logService.trace('[NAP] updateInput dropped', error));
+		this._inputSent = this._inputSent.then(() => sent);
 	}
 
 	settleRequest(runtimeRequestId: string | undefined): void {
