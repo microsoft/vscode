@@ -15,6 +15,7 @@ import { AgentEvent } from '../common/actionPlatformAgents.js';
 import { developerEditOfRuns, editedFileOfToolCall, IEditedRun } from '../common/actionPlatformAgentChanges.js';
 import { IActionPlatformAgentRuntime } from './actionPlatformAgentRuntime.js';
 import { IActionPlatformEventBus } from './actionPlatformEventBus.js';
+import { IActionPlatformTaskEngine } from './actionPlatformTaskEngineService.js';
 import { IActionPlatformTasksService } from './actionPlatformTasksService.js';
 import { IActionPlatformWorktrees } from './actionPlatformWorktrees.js';
 
@@ -37,6 +38,7 @@ class ActionPlatformDirtyGuard extends Disposable implements IWorkbenchContribut
 		@IActionPlatformWorktrees private readonly worktrees: IActionPlatformWorktrees,
 		@IActionPlatformTasksService private readonly tasks: IActionPlatformTasksService,
 		@IActionPlatformEventBus private readonly eventBus: IActionPlatformEventBus,
+		@IActionPlatformTaskEngine private readonly engine: IActionPlatformTaskEngine,
 		@ITextFileService private readonly textFileService: ITextFileService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IWorkingCopyService workingCopyService: IWorkingCopyService,
@@ -126,7 +128,9 @@ class ActionPlatformDirtyGuard extends Disposable implements IWorkbenchContribut
 
 		state.held.add(key);
 
-		if (!await this.runtime.pause(state.runId)) {
+		await this.engine.pause([state.taskId], state.appId);
+
+		if (!this.engine.isPaused(state.taskId, state.appId)) {
 			state.held.delete(key);
 		}
 
@@ -172,7 +176,7 @@ class ActionPlatformDirtyGuard extends Disposable implements IWorkbenchContribut
 			return;
 		}
 
-		await this.runtime.resume(state.runId);
+		await this.engine.resume([state.taskId], state.appId);
 	}
 
 	private onSaved(resource: URI): void {
@@ -188,13 +192,10 @@ class ActionPlatformDirtyGuard extends Disposable implements IWorkbenchContribut
 			return;
 		}
 
-		this.eventBus.emit({
-			taskId: state.taskId,
-			appId: state.appId,
-			kind: 'note',
-			text: localize('actionPlatform.dirtyGuard.developerEdit', "The developer changed {0}; re-read it before editing", match.relative),
-			source: 'engine'
-		});
+		const text = localize('actionPlatform.dirtyGuard.developerEdit', "The developer changed {0}; re-read it before editing", match.relative);
+
+		this.eventBus.emit({ taskId: state.taskId, appId: state.appId, kind: 'note', text, source: 'engine' });
+		void this.runtime.send(state.runId, text);
 	}
 }
 
