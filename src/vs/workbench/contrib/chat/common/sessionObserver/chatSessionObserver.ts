@@ -85,8 +85,11 @@ export interface IChatInputAnswerSurface extends IDisposable {
 	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly string[] }[]): void;
 	/** Offers the question at `index` of the carousel's `count` its suggested words in the answer box of `model`. */
 	bindAnswerBox(model: ITextModel, index: number, count: number): IDisposable;
-	/** Tells what an answer box that isn't a carousel question's now holds, so a take of the suggestion's words it no longer starts from is forgotten. */
-	noteWords(words: string): void;
+	/**
+	 * Tells what an answer box that isn't a carousel question's now holds, or with `index` the words question `index` saved,
+	 * so a take of the suggestion's words they no longer start from is forgotten.
+	 */
+	noteWords(words: string, index?: number): void;
 	/** Tells that question `index`'s answer box has focus, or with `focused` false that it lost it or went away, which clears the focus only while it is still that question's. */
 	focusAnswer(index: number, focused?: boolean): void;
 }

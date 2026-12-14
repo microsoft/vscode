@@ -2819,7 +2819,7 @@ suite('ChatQuestionCarouselPart', () => {
 							boxes.push(`bound ${index} of ${count}`);
 							return toDisposable(() => boxes.push(`unbound ${index}`));
 						},
-						noteWords: () => { },
+						noteWords: (words, index) => boxes.push(`noted ${index}: '${words}'`),
 						focusAnswer: (index, focused = true) => boxes.push(`${focused ? 'focus' : 'blur'} ${index}`),
 					};
 				},
@@ -2936,6 +2936,14 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual(items().map(i => i.classList.contains('checked')), [false, false]);
 			submit();
 			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValues: [], freeformValue: 'a weekly review view' });
+		});
+
+		test('a user\'s pick of an option tells the answer surface the question saved no words, so a take of them is judged', () => {
+			const s = stubSuggestions({ freeform: 'jest' });
+			createWidget(createPendingCarousel([runner()]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			const preselected = s.boxes.filter(b => b.startsWith('noted'));
+			items()[1].click();
+			assert.deepStrictEqual({ preselected, picked: s.boxes.filter(b => b.startsWith('noted')) }, { preselected: [], picked: ['noted 0: \'\''] });
 		});
 
 		test('a user\'s pick wins over a suggested answer in their own words', () => {
