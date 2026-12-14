@@ -241,8 +241,8 @@ importers:
         specifier: ^0.15.8
         version: 0.15.8
       '@vscode/sqlite3':
-        specifier: 5.1.12-vscode
-        version: 5.1.12-vscode
+        specifier: 5.1.15-vscode
+        version: 5.1.15-vscode
       '@vscode/tree-sitter-wasm':
         specifier: ^0.3.1
         version: 0.3.1
@@ -625,8 +625,8 @@ packages:
   '@vscode/spdlog@0.15.8':
     resolution: {integrity: sha512-Jh8M6b2vJfBmQua9aAiYa9sdd/htw+/71b7GZlI3v2DGbsAXIYo7gIokrfx1/0XtQPTPoJ8RKtQ9hNSPlnfXUQ==}
 
-  '@vscode/sqlite3@5.1.12-vscode':
-    resolution: {integrity: sha512-WLTftbMtK3Ni0s+q46qtKJ2CFtA3YrS5N4GcrETDCxqNTQAvk1LlYlG3RwGE6vZLcUqPt3TCHobijYeNUhEQ9Q==}
+  '@vscode/sqlite3@5.1.15-vscode':
+    resolution: {integrity: sha512-yHDlMMBXhgs30WEY3dB0uNYQEbQGBSZ2i26wZwQJ8t7erEdgTuOt+LR42ebvl3ug8oINA5Fl383UhCGnVnjyag==}
 
   '@vscode/tree-sitter-wasm@0.3.1':
     resolution: {integrity: sha512-RJFoomET6FajjG511fmQxeBQfU6M24a0aFZPqpid+ttIxanWf1VGytBG0UmsGjt07qmIPJS8U31D+aecuCucsQ==}
@@ -1221,7 +1221,7 @@ snapshots:
       mkdirp: 1.0.4
       node-addon-api: 7.1.0
 
-  '@vscode/sqlite3@5.1.12-vscode':
+  '@vscode/sqlite3@5.1.15-vscode':
     dependencies:
       node-addon-api: 8.7.0
       tar: 7.5.24
