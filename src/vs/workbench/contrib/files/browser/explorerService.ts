@@ -420,22 +420,31 @@ export class ExplorerService implements IExplorerService {
 			return Promise.resolve(undefined);
 		}
 
-		// Stat needs to be resolved first and then revealed
-		const options: IResolveFileOptions = { resolveTo: [resource], resolveMetadata: this.config.sortOrder === SortOrder.Modified, maxChildren: ExplorerItem.MAX_CHILDREN };
 		const root = this.findClosestRoot(resource);
 		if (!root) {
 			return undefined;
 		}
 
+		// Don't reapply the limit to already expanded ancestors on the way to the target.
+		let parent = root;
+		for (const name of this.uriIdentityService.extUri.relativePath(root.resource, resource)?.split('/') ?? []) {
+			const child = parent.getChild(name);
+			if (!child?.isDirectory) {
+				break;
+			}
+			parent = child;
+		}
+
+		const options: IResolveFileOptions = { resolveTo: [resource], resolveMetadata: this.config.sortOrder === SortOrder.Modified, maxChildren: ExplorerItem.MAX_CHILDREN };
 		try {
-			const stat = await this.fileService.resolve(root.resource, options);
+			const stat = await this.fileService.resolve(parent.resource, options);
 
 			// Convert to model
-			const modelStat = ExplorerItem.create(this.fileService, this.configurationService, this.filesConfigurationService, stat, undefined, options.resolveTo);
+			const modelStat = ExplorerItem.create(this.fileService, this.configurationService, this.filesConfigurationService, stat, parent.parent, options.resolveTo);
 			// Update Input with disk Stat
-			ExplorerItem.mergeLocalWithDisk(modelStat, root);
-			const item = root.find(resource);
-			await this.view.refresh(true, root);
+			ExplorerItem.mergeLocalWithDisk(modelStat, parent);
+			const item = parent.find(resource);
+			await this.view.refresh(true, parent);
 
 			// Once item is resolved, check again if folder should be expanded
 			if (item && !this.shouldAutoRevealItem(item, ignoreRevealExcludes)) {
@@ -443,8 +452,8 @@ export class ExplorerService implements IExplorerService {
 			}
 			await this.view.selectResource(item ? item.resource : undefined, reveal);
 		} catch (error) {
-			root.error = error;
-			await this.view.refresh(false, root);
+			parent.error = error;
+			await this.view.refresh(false, parent);
 		}
 	}
 
