@@ -21,6 +21,7 @@ Every commit on the `action-studio` branch that changes VS Code files must be li
 | `platform: native App page with pipelines` | Native App editor (no webview) opened by Details on the Workspaces page, the app tree nodes and `Action Platform: Open App`: header with local git state, default branch and token scope pills, tablist, Pipelines tab with runs, stages, failing tests, chunked log, rerun/retry/cancel behind a confirm panel and the fix prompt (copy or read-only document) | None | None |
 | `platform: App page deployments tab` | Read-only Deployments tab: current version, status, actor and time per scope, steps and events of the selected deployment, Open in Platform and the deploy fix prompt for failed ones | None | None |
 | `platform: App page releases tab` | Read-only Releases tab: tags with latest, prerelease and draft badges, notes, readiness checklist with fixes and the release timeline, Open in Platform | None | None |
+| `platform: App page context tab` | Context tab with search, reader, new, edit and delete (confirm panel, gated by write scope and the list's `can_write`/`can_delete`), and the agent briefing (copy with token estimate or read-only document) | None | None |
 | `platform: Action Studio README with screenshots` | Root README replaced with the Action Studio overview, feature tour, install, build, maintenance and settings; screenshots in `docs/images/` taken from the installed app against a local fake server with fictional data. LICENSE.txt unchanged | `README.md` | Low |
 
 ## Git for workspaces

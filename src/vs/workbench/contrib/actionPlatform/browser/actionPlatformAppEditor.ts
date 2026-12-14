@@ -39,6 +39,7 @@ import { IActionPlatformMe, nextTabIndex, scopeAccess, TOKEN_SCOPES } from '../c
 import { nextPollDelay } from '../common/actionPlatformPipelines.js';
 import { IActionPlatformAppView } from '../common/actionPlatformWorkspaces.js';
 import { AppTab, AppUi, IAppPageHost, IAppRequestOptions } from './actionPlatformAppParts.js';
+import { AppContextTab } from './actionPlatformAppContext.js';
 import { AppDeploymentsTab } from './actionPlatformAppDeployments.js';
 import { AppPipelinesTab } from './actionPlatformAppPipelines.js';
 import { AppReleasesTab } from './actionPlatformAppReleases.js';
@@ -60,6 +61,7 @@ const TAB_FACTORIES: readonly ((host: IAppPageHost) => AppTab)[] = [
 	host => new AppPipelinesTab(host),
 	host => new AppDeploymentsTab(host),
 	host => new AppReleasesTab(host),
+	host => new AppContextTab(host),
 ];
 
 export class ActionPlatformAppInput extends EditorInput {
