@@ -4,6 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IProposedContextUpdate } from './actionPlatformTasks.js';
+import { estimateTokens, selectContext } from './contextEngine/contextEngine.js';
+
+export { estimateTokens };
 
 export const CONTEXT_UPDATES_FENCE = 'context-updates';
 
@@ -47,6 +50,10 @@ export interface IBriefingNoteSummary {
 	readonly included: boolean;
 }
 
+export interface IBriefingOptions {
+	readonly memory?: string;
+}
+
 export interface IBriefing {
 	readonly markdown: string;
 	readonly tokens: number;
@@ -88,11 +95,28 @@ export function scrubSecrets(text: string): { text: string; dropped: number } {
 	return { text: lines.join('\n'), dropped };
 }
 
-export function estimateTokens(text: string): number {
-	return Math.ceil(text.length / 4);
+/**
+ * Renders task memory as a short section, keeping whole lines while they fit the token budget.
+ */
+export function memorySection(memory: string | undefined, budget: number): string {
+	const kept: string[] = [];
+	let tokens = estimateTokens('# Task memory\n\n');
+
+	for (const line of (memory ?? '').split('\n').map(entry => entry.trim()).filter(Boolean)) {
+		const cost = estimateTokens(`${line}\n`);
+
+		if (tokens + cost > budget) {
+			break;
+		}
+
+		kept.push(line);
+		tokens += cost;
+	}
+
+	return kept.length ? ['# Task memory', '', ...kept].join('\n') : '';
 }
 
-export function buildBriefing(task: IBriefingTask, app: IBriefingApp, notes: readonly IBriefingNote[], rules: readonly string[] | undefined, budget: number): IBriefing {
+export function buildBriefing(task: IBriefingTask, app: IBriefingApp, notes: readonly IBriefingNote[], rules: readonly string[] | undefined, budget: number, options?: IBriefingOptions): IBriefing {
 	let droppedLines = 0;
 	const clean = (text: string) => {
 		const result = scrubSecrets(text);
@@ -101,9 +125,9 @@ export function buildBriefing(task: IBriefingTask, app: IBriefingApp, notes: rea
 
 		return result.text.trim();
 	};
-	const sections: string[] = [];
+	const head: string[] = [];
 
-	sections.push([
+	head.push([
 		'# Task',
 		'',
 		`**${clean(task.title)}**`,
@@ -113,7 +137,7 @@ export function buildBriefing(task: IBriefingTask, app: IBriefingApp, notes: rea
 		...(task.extraInstruction?.trim() ? ['', clean(task.extraInstruction)] : []),
 	].join('\n'));
 
-	sections.push([
+	head.push([
 		'# App',
 		'',
 		`- Name: ${app.name}`,
@@ -123,27 +147,15 @@ export function buildBriefing(task: IBriefingTask, app: IBriefingApp, notes: rea
 		...(app.testCommand?.length ? [`- Tests: \`${app.testCommand.join(' ')}\``] : []),
 	].join('\n'));
 
-	sections.push(['# Rules', '', ...(rules?.length ? rules : DEFAULT_GITFLOW_RULES).map(rule => `- ${clean(rule)}`)].join('\n'));
+	head.push(['# Rules', '', ...(rules?.length ? rules : DEFAULT_GITFLOW_RULES).map(rule => `- ${clean(rule)}`)].join('\n'));
 
-	const summaries: IBriefingNoteSummary[] = [];
-	const included: string[] = [];
+	const memory = memorySection(options?.memory ? clean(options.memory) : undefined, Math.floor(budget / 10));
 
-	for (const note of notes) {
-		const body = `## ${clean(note.title)}\n\n${clean(note.body)}`;
-		const take = note.selected !== false;
-
-		summaries.push({ id: note.id, title: note.title, tokens: estimateTokens(body), included: take });
-
-		if (take) {
-			included.push(body);
-		}
+	if (memory) {
+		head.push(memory);
 	}
 
-	if (included.length) {
-		sections.push(['# Context notes', '', included.join('\n\n')].join('\n'));
-	}
-
-	sections.push([
+	const contract = [
 		'# Output contract',
 		'',
 		'Work until the change is complete and the tests pass, then commit. When you finish, propose updates to the app Context notes that would help the next agent, in one fenced block:',
@@ -153,9 +165,21 @@ export function buildBriefing(task: IBriefingTask, app: IBriefingApp, notes: rea
 		'```',
 		'',
 		'Use an empty list when there is nothing worth keeping. Nothing is saved until the developer approves it.',
-	].join('\n'));
+	].join('\n');
+	const compose = (bodies: readonly string[]) => `${[...head, ...(bodies.length ? [['# Context notes', '', bodies.join('\n\n')].join('\n')] : []), contract].join('\n\n')}\n`;
+	const candidates = notes.map(note => ({ note, body: `## ${clean(note.title)}\n\n${clean(note.body)}` }));
+	const wanted = candidates.filter(candidate => candidate.note.selected !== false);
+	let chosen = new Set(wanted.map(candidate => candidate.note.id));
 
-	const markdown = `${sections.join('\n\n')}\n`;
+	if (estimateTokens(compose(wanted.map(candidate => candidate.body))) > budget) {
+		const room = budget - estimateTokens(compose([])) - estimateTokens('# Context notes\n\n');
+		const selection = selectContext(`${task.title}\n${task.description}`, wanted.map(candidate => ({ id: candidate.note.id, text: candidate.body, updatedAt: 0 })), Math.max(0, room), 0);
+
+		chosen = new Set(selection.selected.map(item => item.id));
+	}
+
+	const summaries: IBriefingNoteSummary[] = candidates.map(candidate => ({ id: candidate.note.id, title: candidate.note.title, tokens: estimateTokens(candidate.body), included: chosen.has(candidate.note.id) }));
+	const markdown = compose(candidates.filter(candidate => chosen.has(candidate.note.id)).map(candidate => candidate.body));
 	const tokens = estimateTokens(markdown);
 
 	return { markdown, tokens, overBudget: tokens > budget, droppedLines, notes: summaries };

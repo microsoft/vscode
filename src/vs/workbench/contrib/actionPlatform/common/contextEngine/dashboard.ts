@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IAgentUsage } from '../actionPlatformAgents.js';
+import { ITask } from '../actionPlatformTasks.js';
 
 export interface IUsageRecord {
 	readonly taskId: string;
@@ -19,6 +20,8 @@ export interface IUsageRow {
 	readonly inputTokens: number;
 	readonly outputTokens: number;
 	readonly cacheReadTokens: number;
+	readonly cacheWriteTokens: number;
+	readonly requests: number;
 	readonly cost: number;
 	readonly savedTokens: number;
 }
@@ -38,6 +41,8 @@ function addRow(row: IUsageRow | undefined, key: string, record: IUsageRecord): 
 		inputTokens: (row?.inputTokens ?? 0) + record.usage.inputTokens,
 		outputTokens: (row?.outputTokens ?? 0) + record.usage.outputTokens,
 		cacheReadTokens: (row?.cacheReadTokens ?? 0) + (record.usage.cacheReadTokens ?? 0),
+		cacheWriteTokens: (row?.cacheWriteTokens ?? 0) + (record.usage.cacheCreationTokens ?? 0),
+		requests: (row?.requests ?? 0) + (record.usage.requests ?? 0),
 		cost: (row?.cost ?? 0) + (record.usage.costEstimate ?? 0),
 		savedTokens: (row?.savedTokens ?? 0) + saved,
 	};
@@ -58,7 +63,7 @@ function groupBy(records: readonly IUsageRecord[], keyOf: (record: IUsageRecord)
  * Aggregates usage records into totals per task, provider and day. Saved tokens come only from optimizer estimates.
  */
 export function buildUsageDashboard(records: readonly IUsageRecord[]): IUsageDashboard {
-	let total: IUsageRow = { key: 'total', inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cost: 0, savedTokens: 0 };
+	let total: IUsageRow = { key: 'total', inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, requests: 0, cost: 0, savedTokens: 0 };
 
 	for (const record of records) {
 		total = addRow(total, 'total', record);
@@ -70,4 +75,23 @@ export function buildUsageDashboard(records: readonly IUsageRecord[]): IUsageDas
 		byProvider: groupBy(records, record => record.provider),
 		byDay: groupBy(records, record => record.day),
 	};
+}
+
+/**
+ * Turns the usage of every lane into records, dated by the last update of its task (UTC day).
+ */
+export function taskUsageRecords(tasks: readonly ITask[]): IUsageRecord[] {
+	const records: IUsageRecord[] = [];
+
+	for (const task of tasks) {
+		const day = new Date(task.updatedAt).toISOString().slice(0, 10);
+
+		for (const lane of task.apps) {
+			if (lane.usage) {
+				records.push({ taskId: task.id, provider: lane.provider, day, usage: lane.usage });
+			}
+		}
+	}
+
+	return records;
 }

@@ -1,0 +1,79 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.action-platform-tasks.ap-usage {
+	height: 100%;
+	overflow-y: auto;
+	background: var(--ap-bg);
+	color: var(--ap-text);
+}
+
+.action-platform-tasks .ap-usage-title {
+	font-size: 18px;
+	font-weight: 600;
+	margin: 0;
+}
+
+.action-platform-tasks .ap-usage-counter-label {
+	color: var(--ap-muted);
+	font-size: 12px;
+}
+
+.action-platform-tasks .ap-usage-section {
+	margin-bottom: 20px;
+}
+
+.action-platform-tasks .ap-usage-heading {
+	font-size: 13px;
+	font-weight: 600;
+	margin: 0 0 8px;
+}
+
+.action-platform-tasks .ap-usage-table {
+	width: 100%;
+	border-collapse: collapse;
+	border: 1px solid var(--ap-border);
+	background: var(--ap-card);
+	font-variant-numeric: tabular-nums;
+}
+
+.action-platform-tasks .ap-usage-table th,
+.action-platform-tasks .ap-usage-table td {
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--ap-border);
+	text-align: right;
+	white-space: nowrap;
+}
+
+.action-platform-tasks .ap-usage-table th:first-child,
+.action-platform-tasks .ap-usage-table td:first-child {
+	text-align: left;
+	white-space: normal;
+}
+
+.action-platform-tasks .ap-usage-table th {
+	color: var(--ap-muted);
+	font-weight: 500;
+}
+
+.action-platform-tasks .ap-usage-bar-cell {
+	width: 160px;
+}
+
+.action-platform-tasks .ap-usage-bar {
+	height: 6px;
+	border-radius: 3px;
+	background: var(--ap-border);
+	overflow: hidden;
+}
+
+.action-platform-tasks .ap-usage-bar-fill {
+	height: 100%;
+	background: var(--ap-info);
+}
+
+.action-platform-tasks .ap-usage-empty {
+	color: var(--ap-muted);
+}

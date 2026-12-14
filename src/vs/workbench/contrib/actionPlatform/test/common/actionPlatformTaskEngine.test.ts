@@ -7,10 +7,12 @@ import assert from 'assert';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { buildTaskGitCommand } from '../../../../../platform/actionPlatformRequest/common/actionPlatformGit.js';
-import { resolveDefaults, RECOMMENDED_SETTINGS, ActionPlatformTaskSettings } from '../../common/actionPlatformDefaults.js';
+import { resolveDefaults, RECOMMENDED_SETTINGS, ActionPlatformTaskSettings, routeCandidates } from '../../common/actionPlatformDefaults.js';
 import { IActionPlatformPipelineRun } from '../../common/actionPlatformPipelines.js';
+import { ICheckpoint, ICheckpointPort } from '../../common/contextEngine/checkpoints.js';
 import { guardEvent, IGuardStep } from '../../common/contextEngine/executionGuard.js';
-import { branchName, detectTestCommand, IEngineAgentRun, IEnginePorts, isConventionalCommit, slugify, TaskEngine } from '../../common/actionPlatformTaskEngine.js';
+import { IMemoryPort, IMemoryState } from '../../common/contextEngine/memory.js';
+import { branchName, CHECKPOINT_SKIPPED, detectTestCommand, IEngineAgentRun, IEnginePorts, isConventionalCommit, slugify, TaskEngine } from '../../common/actionPlatformTaskEngine.js';
 import { deriveTaskState, draftLane, ITask, LaneStage, TASK_SCHEMA_VERSION, TaskState } from '../../common/actionPlatformTasks.js';
 
 interface IScenario {
@@ -27,6 +29,10 @@ interface IScenario {
 	readonly testOutput?: string;
 	readonly tokenBudget?: number;
 	readonly guardStopped?: string;
+	readonly checkpoints?: ICheckpointPort;
+	readonly head?: { sha: string };
+	readonly memory?: IMemoryPort;
+	readonly autoRoute?: boolean;
 }
 
 function makeTask(apps = ['api']): ITask {
@@ -40,6 +46,7 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 	const calls: string[] = [];
 	const prompts: string[] = [];
 	const warnings: string[] = [];
+	const events: string[] = [];
 	const tests = [...(scenario.tests ?? [0])];
 	const ci = [...(scenario.ci ?? ['success'])];
 	const ciRuns = new Map<string, IActionPlatformPipelineRun[]>();
@@ -56,7 +63,7 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 				worktrees.push(path);
 			},
 			isDirty: async () => false,
-			log: async () => (scenario.commits ?? ['feat: add health endpoint']).map((subject, index) => ({ sha: `sha${index}`, subject })),
+			log: async () => (scenario.commits ?? ['feat: add health endpoint']).map((subject, index) => ({ sha: index === 0 && scenario.head ? scenario.head.sha : `sha${index}`, subject })),
 			currentBranch: async () => task.apps[0].branch ?? '',
 			bundle: async () => ({ bundle: 'QUJD', size: 3 }),
 			addExclude: async (_repo, entry) => { calls.push(`exclude ${entry}`); },
@@ -71,7 +78,7 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 			findPullRequest: async () => scenario.existingPullRequest ? { number: 7, url: 'https://git/pr/7', draft: true } : undefined,
 			push: async (_task, appId, body) => {
 				calls.push(`push ${appId} ${body.branch} draft=${body.draft}`);
-				ciRuns.set(appId, [{ job: 'ci', number: ++ciNumber, status: ci.shift() ?? 'success', branch: body.branch, sha: 'sha0', started_at: String(ciNumber) }]);
+				ciRuns.set(appId, [{ job: 'ci', number: ++ciNumber, status: ci.shift() ?? 'success', branch: body.branch, sha: scenario.head?.sha ?? 'sha0', started_at: String(ciNumber) }]);
 
 				return { number: 7, url: 'https://git/pr/7', draft: true };
 			},
@@ -126,6 +133,10 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 				return { code, output: code ? scenario.testOutput ?? 'FAIL' : 'ok' };
 			},
 		},
+		checkpoints: scenario.checkpoints,
+		memory: scenario.memory,
+		routeCandidates: () => routeCandidates([{ id: 'claude', installed: true }]),
+		event: (_taskId, appId, kind, text) => { events.push(`${appId} ${kind} ${text}`); },
 		store: {
 			get: () => task,
 			update: async (_id, change) => {
@@ -137,12 +148,12 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 			},
 		},
 		app: (_task, lane) => ({ repo: `/root/o/p/${lane.appName}`, defaultBranch: 'develop' }),
-		defaults: () => resolveDefaults(key => key === ActionPlatformTaskSettings.AutoReview ? scenario.autoReview === true : key === ActionPlatformTaskSettings.AutoDeploy ? !!scenario.deploy : key === ActionPlatformTaskSettings.DeployScope ? scenario.deploy?.scope : key === ActionPlatformTaskSettings.TokenBudget ? scenario.tokenBudget ?? 0 : RECOMMENDED_SETTINGS[key as ActionPlatformTaskSettings], [{ id: 'claude', installed: true }]),
+		defaults: () => resolveDefaults(key => key === ActionPlatformTaskSettings.AutoRoute ? scenario.autoRoute === true : key === ActionPlatformTaskSettings.AutoReview ? scenario.autoReview === true : key === ActionPlatformTaskSettings.AutoDeploy ? !!scenario.deploy : key === ActionPlatformTaskSettings.DeployScope ? scenario.deploy?.scope : key === ActionPlatformTaskSettings.TokenBudget ? scenario.tokenBudget ?? 0 : RECOMMENDED_SETTINGS[key as ActionPlatformTaskSettings], [{ id: 'claude', installed: true }]),
 		sleep: async () => undefined,
 		warn: (_taskId, _appId, message) => { warnings.push(message); },
 	};
 
-	return { engine: new TaskEngine(ports), calls, prompts, warnings, get task() { return task; } };
+	return { engine: new TaskEngine(ports), calls, prompts, warnings, events, get task() { return task; } };
 }
 
 function laneSummary(task: ITask) {
@@ -151,6 +162,41 @@ function laneSummary(task: ITask) {
 
 suite('ActionPlatform task engine', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('task memory records stage facts and feeds the retry prompt', async () => {
+		const saved = new Map<string, IMemoryState>();
+		const memory: IMemoryPort = { load: async id => saved.get(id), save: async (id, state) => { saved.set(id, state); } };
+		const h = harness(makeTask(), { tests: [1, 0], memory });
+
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		h.engine.dispose();
+
+		const texts = (saved.get('T-1')?.facts ?? []).map(fact => fact.text);
+
+		assert.deepStrictEqual({
+			first: [h.prompts[0].includes('- api: worktree done (worktree)'), h.prompts[0].includes('tests failed')],
+			retryHasMemory: h.prompts[1].includes('# Task memory\n\n- api: issue done (issue)') && h.prompts[1].includes('- api: tests failed: pnpm test exited with 1 (tests)'),
+			facts: texts.filter(text => /failed|commit|pull request/.test(text)),
+		}, {
+			first: [true, false],
+			retryHasMemory: true,
+			facts: ['api: tests failed: pnpm test exited with 1', 'api: commit sha0 feat: add health endpoint', 'api: pull request https://git/pr/7'],
+		});
+	});
+
+	test('auto route picks the cheapest fitting model only when enabled and records the choice', async () => {
+		const routed = harness(makeTask(), { autoRoute: true });
+		const manual = harness(makeTask());
+
+		await routed.engine.runLane('T-1', 'api', CancellationToken.None);
+		await manual.engine.runLane('T-1', 'api', CancellationToken.None);
+		[routed, manual].forEach(h => h.engine.dispose());
+
+		assert.deepStrictEqual([routed, manual].map(h => ({ provider: h.task.apps[0].provider, model: h.task.apps[0].model, events: h.events })), [
+			{ provider: 'claude', model: 'haiku', events: ['api route Auto route: claude (haiku) for a low complexity task, estimated $0.0120 for 12000 briefing tokens.'] },
+			{ provider: 'claude', model: undefined, events: [] },
+		]);
+	});
 
 	test('a task without issue skips the issue stage and uses the slug branch', async () => {
 		const h = harness({ ...makeTask(), createIssue: false });
@@ -193,6 +239,57 @@ suite('ActionPlatform task engine', () => {
 			branch: 'feature/12-add-a-health-endpoint',
 			updates: 1,
 			usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0, requests: 0, costEstimate: undefined },
+		});
+	});
+
+	test('a resumed lane skips checkpointed stages while the inputs are unchanged', async () => {
+		const saved = new Map<string, ICheckpoint>();
+		const checkpoints: ICheckpointPort = { load: async (_id, stage) => saved.get(stage), save: async checkpoint => { saved.set(checkpoint.stage, checkpoint); } };
+		const head = { sha: 'sha0' };
+		const h = harness(makeTask(), { checkpoints, head });
+
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		await h.engine.setLane('T-1', 'api', lane => ({ ...lane, stage: LaneStage.Tests, stages: [] }));
+		h.calls.length = 0;
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+
+		const skipped = { calls: [...h.calls], skipped: (h.task.apps[0].stages ?? []).filter(record => record.input === CHECKPOINT_SKIPPED).map(record => record.stage) };
+
+		head.sha = 'sha9';
+		await h.engine.setLane('T-1', 'api', lane => ({ ...lane, stage: LaneStage.Tests, stages: [] }));
+		h.calls.length = 0;
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		h.engine.dispose();
+
+		assert.deepStrictEqual({ saved: [...saved.keys()].sort(), skipped, changed: { calls: h.calls, status: h.task.apps[0].status } }, {
+			saved: [LaneStage.Push, LaneStage.Quality, LaneStage.Tests].sort(),
+			skipped: { calls: [], skipped: [LaneStage.Tests, LaneStage.Quality, LaneStage.Push] },
+			changed: { calls: ['tests 0', 'push api feature/12-add-a-health-endpoint draft=true'], status: 'done' },
+		});
+	});
+
+	test('checkpoints never skip the agent or CI stages', async () => {
+		const loaded: string[] = [];
+		const checkpoints: ICheckpointPort = {
+			load: async (taskId, stage) => {
+				loaded.push(stage);
+
+				return { taskId, stage, inputHash: 'any', state: { next: LaneStage.Tests, output: '' }, savedAt: 1 };
+			},
+			save: async () => undefined,
+		};
+		const h = harness(makeTask(), { checkpoints });
+
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		await h.engine.setLane('T-1', 'api', lane => ({ ...lane, stage: LaneStage.Agent, stages: [] }));
+		h.calls.length = 0;
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		h.engine.dispose();
+
+		assert.deepStrictEqual({ agent: h.calls.filter(call => call.startsWith('agent')).length, loaded: [...new Set(loaded)].sort(), skipped: (h.task.apps[0].stages ?? []).filter(record => record.input === CHECKPOINT_SKIPPED).length }, {
+			agent: 1,
+			loaded: [LaneStage.Push, LaneStage.Quality, LaneStage.Tests].sort(),
+			skipped: 0,
 		});
 	});
 

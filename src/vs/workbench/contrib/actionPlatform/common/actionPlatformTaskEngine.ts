@@ -7,12 +7,15 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { IWorktreeEntry } from '../../../../platform/actionPlatformRequest/common/actionPlatformGit.js';
 import { IAgentUsage, IToolCall } from './actionPlatformAgents.js';
-import { buildBriefing, IBriefingNote, parseContextUpdates } from './actionPlatformBriefing.js';
+import { buildBriefing, estimateTokens, IBriefingNote, memorySection, parseContextUpdates } from './actionPlatformBriefing.js';
 import { ITaskDefaults } from './actionPlatformDefaults.js';
 import { buildDeployPrompt, buildReviewPrompt, parseDeployResult, parseReviewResult } from './actionPlatformAutomation.js';
 import { CiState, ciStateOf, IActionPlatformPipelineRun, latestRunFor } from './actionPlatformPipelines.js';
 import { budgetStatus } from './contextEngine/budgets.js';
+import { createCheckpoint, ICheckpointPort, restoreCheckpoint } from './contextEngine/checkpoints.js';
+import { EMPTY_MEMORY, IMemoryPort, pruneMemory, rememberFact, renderMemory } from './contextEngine/memory.js';
 import { optimizeOutput } from './contextEngine/outputOptimizer.js';
+import { IRouteCandidate, routeTask } from './contextEngine/router.js';
 import { IStageRecord, ITask, ITaskApp, LaneStage, LaneStatus, TaskErrorKind } from './actionPlatformTasks.js';
 
 export const PROTECTED_BRANCHES = ['main', 'master', 'develop'];
@@ -178,10 +181,14 @@ export interface IEnginePorts {
 	readonly agent: IEngineAgent;
 	readonly tests: IEngineTests;
 	readonly store: IEngineStore;
+	readonly checkpoints?: ICheckpointPort;
 	app(task: ITask, lane: ITaskApp): IEngineApp | undefined;
 	defaults(): ITaskDefaults;
 	sleep(ms: number, token: CancellationToken): Promise<void>;
 	warn?(taskId: string, appId: string, message: string): void;
+	readonly memory?: IMemoryPort;
+	routeCandidates?(): readonly IRouteCandidate[];
+	event?(taskId: string, appId: string, kind: string, text: string): void;
 }
 
 export interface ILaneChange {
@@ -194,6 +201,9 @@ const MAX_AGENT_LAUNCHES = 6;
 const MAX_REVIEW_ROUNDS = 3;
 const CI_MAX_WAIT = 2 * 60 * 60_000;
 const BUDGET_WARN_RATIO = 0.8;
+const MEMORY_MAX_FACTS = 20;
+const CHECKPOINT_STAGES: ReadonlyMap<LaneStage, LaneStage> = new Map([[LaneStage.Tests, LaneStage.Quality], [LaneStage.Quality, LaneStage.Commit], [LaneStage.Push, LaneStage.Ci]]);
+export const CHECKPOINT_SKIPPED = 'skipped (checkpoint)';
 
 /**
  * Sums the agent usage of every lane of a task.
@@ -217,6 +227,7 @@ export class TaskEngine {
 
 	private readonly issueLocks = new Map<string, Promise<void>>();
 	private readonly bases = new Map<string, string>();
+	private readonly memoryWrites = new Map<string, Promise<void>>();
 
 	constructor(private readonly ports: IEnginePorts) { }
 
@@ -254,13 +265,59 @@ export class TaskEngine {
 	}
 
 	private async runStage(taskId: string, appId: string, stage: LaneStage, token: CancellationToken): Promise<LaneStage> {
+		const inputs = await this.checkpointInputs(taskId, appId, stage);
+		const restored = inputs && this.ports.checkpoints ? restoreCheckpoint(await this.ports.checkpoints.load(taskId, stage).catch(() => undefined), stage, inputs) : undefined;
+
+		if (restored && restored.next === CHECKPOINT_STAGES.get(stage)) {
+			await this.record(taskId, appId, stage, { status: 'running', input: CHECKPOINT_SKIPPED });
+			await this.record(taskId, appId, stage, { status: 'done', output: restored.output });
+
+			return restored.next as LaneStage;
+		}
+
 		await this.record(taskId, appId, stage, { status: 'running' });
 
 		const next = await this.stage(taskId, appId, stage, token);
+		const lane = await this.record(taskId, appId, stage, { status: 'done' });
 
-		await this.record(taskId, appId, stage, { status: 'done' });
+		await this.rememberStage(taskId, lane, stage);
+
+		if (inputs && next === CHECKPOINT_STAGES.get(stage)) {
+			const output = lane.stages?.[lane.stages.length - 1]?.output ?? '';
+
+			await this.ports.checkpoints?.save(createCheckpoint(taskId, stage, inputs, { next, output }, Date.now())).catch(() => undefined);
+		}
 
 		return next;
+	}
+
+	private async checkpointInputs(taskId: string, appId: string, stage: LaneStage): Promise<Record<string, string> | undefined> {
+		if (!this.ports.checkpoints || !CHECKPOINT_STAGES.has(stage)) {
+			return undefined;
+		}
+
+		try {
+			const lane = this.lane(taskId, appId);
+			const app = this.app(taskId, appId);
+
+			if (!lane.worktreePath || !lane.branch || await this.ports.git.isDirty(app.repo, lane.worktreePath)) {
+				return undefined;
+			}
+
+			const base = this.bases.get(app.repo) ?? this.ports.defaults().baseBranch;
+			const head = (await this.ports.git.log(app.repo, lane.worktreePath, base))[0]?.sha;
+
+			if (!head) {
+				return undefined;
+			}
+
+			const command = stage === LaneStage.Tests ? (await this.ports.tests.command(lane.worktreePath))?.join(' ') ?? '' : '';
+			const quality = stage === LaneStage.Quality && this.ports.defaults().qualityChecks ? (await this.ports.tests.qualityCommands(lane.worktreePath)).map(entry => entry.join(' ')).join('\n') : '';
+
+			return { stage, branch: lane.branch, worktree: lane.worktreePath, base, head, command, quality };
+		} catch {
+			return undefined;
+		}
 	}
 
 	private stage(taskId: string, appId: string, stage: LaneStage, token: CancellationToken): Promise<LaneStage> {
@@ -419,6 +476,10 @@ export class TaskEngine {
 	}
 
 	private async agentStage(taskId: string, appId: string, feedback: string | undefined, token: CancellationToken): Promise<void> {
+		if (!feedback) {
+			await this.route(taskId, appId);
+		}
+
 		const task = this.task(taskId);
 		const app = this.app(taskId, appId);
 		const defaults = this.ports.defaults();
@@ -426,6 +487,7 @@ export class TaskEngine {
 		const worktree = lane.worktreePath!;
 		const testCommand = await this.ports.tests.command(worktree);
 		let prompt = feedback;
+		const memory = await this.memoryText(taskId);
 
 		if (!prompt || !lane.sessionId) {
 			const [notes, rules] = await Promise.all([
@@ -437,11 +499,16 @@ export class TaskEngine {
 				{ name: lane.appName, defaultBranch: app.defaultBranch, path: '.', branch: lane.branch, testCommand },
 				notes,
 				rules,
-				defaults.briefingTokenBudget
+				defaults.briefingTokenBudget,
+				{ memory }
 			);
 
 			prompt = feedback ? `${briefing.markdown}\n# Previous attempt\n\n${feedback}\n` : briefing.markdown;
 			lane = await this.setLane(taskId, appId, current => ({ ...current, briefing: briefing.markdown }));
+		} else {
+			const section = memorySection(memory, Math.max(0, defaults.briefingTokenBudget - estimateTokens(prompt)));
+
+			prompt = section ? `${prompt}\n\n${section}\n` : prompt;
 		}
 
 		await this.record(taskId, appId, LaneStage.Agent, { input: prompt });
@@ -506,6 +573,69 @@ export class TaskEngine {
 		throw new TaskEngineError('agent', 'The agent was relaunched too many times');
 	}
 
+	private async route(taskId: string, appId: string): Promise<void> {
+		const defaults = this.ports.defaults();
+		const task = this.task(taskId);
+		const lane = this.lane(taskId, appId);
+
+		if (!defaults.autoRoute || lane.model || lane.provider !== defaults.provider || !this.ports.routeCandidates) {
+			return;
+		}
+
+		const decision = routeTask(
+			{ filesTouched: 0, appsTouched: task.apps.length, descriptionTokens: estimateTokens(task.description), previousFailures: lane.attempt },
+			this.ports.routeCandidates(),
+			defaults.briefingTokenBudget
+		);
+
+		if (!decision) {
+			return;
+		}
+
+		await this.setLane(taskId, appId, current => ({ ...current, provider: decision.provider as ITaskApp['provider'], model: decision.model || undefined }));
+		this.ports.event?.(taskId, appId, 'route', `Auto route: ${decision.provider}${decision.model ? ` (${decision.model})` : ''} for a ${decision.complexity} complexity task, estimated $${decision.costEstimate.toFixed(4)} for ${defaults.briefingTokenBudget} briefing tokens.`);
+	}
+
+	private async memoryText(taskId: string): Promise<string> {
+		const state = await this.ports.memory?.load(taskId).catch(() => undefined);
+
+		return state ? renderMemory(state, Date.now()) : '';
+	}
+
+	private remember(taskId: string, text: string, source: string): Promise<void> {
+		const port = this.ports.memory;
+
+		if (!port) {
+			return Promise.resolve();
+		}
+
+		const previous = this.memoryWrites.get(taskId) ?? Promise.resolve();
+		const next = previous.then(async () => {
+			const now = Date.now();
+			const state = pruneMemory(await port.load(taskId).catch(() => undefined) ?? EMPTY_MEMORY, now);
+
+			await port.save(taskId, rememberFact(state, { text: text.replace(/\s+/g, ' ').trim().slice(0, 300), source, createdAt: now }, MEMORY_MAX_FACTS));
+		}).catch(() => undefined);
+
+		this.memoryWrites.set(taskId, next);
+
+		return next;
+	}
+
+	private rememberStage(taskId: string, lane: ITaskApp, stage: LaneStage): Promise<void> {
+		const output = lane.stages?.[lane.stages.length - 1]?.output ?? '';
+
+		if (stage === LaneStage.Push && lane.pullRequest) {
+			return this.remember(taskId, `${lane.appName}: pull request ${lane.pullRequest.url}`, stage);
+		}
+
+		if (stage === LaneStage.Commit && output) {
+			return this.remember(taskId, `${lane.appName}: commit ${output.split('\n')[0]}`, stage);
+		}
+
+		return this.remember(taskId, `${lane.appName}: ${stage} done`, stage);
+	}
+
 	private checkBudget(taskId: string, appId: string, warn: boolean): void {
 		const budget = this.ports.defaults().tokenBudget;
 
@@ -527,6 +657,12 @@ export class TaskEngine {
 	private async retryOrBlock(taskId: string, appId: string, kind: 'tests' | 'ci', failure: string, token: CancellationToken): Promise<LaneStage> {
 		const lane = this.lane(taskId, appId);
 		const max = this.ports.defaults().maxRetries;
+
+		const failed = [...(lane.stages ?? [])].reverse().find(record => record.status === 'failed');
+
+		if (failed?.error) {
+			await this.remember(taskId, `${lane.appName}: ${failed.stage} failed: ${failed.error.message}`, failed.stage);
+		}
 
 		if (lane.attempt >= max) {
 			throw new TaskEngineError(kind, kind === 'tests' ? `Tests still failing after ${max} automatic retries` : `CI still failing after ${max} automatic retries`, true);

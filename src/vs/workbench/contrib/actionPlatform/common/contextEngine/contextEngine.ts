@@ -3,8 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { estimateTokens } from '../actionPlatformBriefing.js';
-
 export interface IContextCandidate {
 	readonly id: string;
 	readonly text: string;
@@ -24,6 +22,13 @@ export interface IContextSelection {
 }
 
 const DAY = 86400000;
+
+/**
+ * Rough token count used for budgets: four characters per token.
+ */
+export function estimateTokens(text: string): number {
+	return Math.ceil(text.length / 4);
+}
 
 function keywords(text: string): Set<string> {
 	return new Set(text.toLowerCase().split(/[^a-z0-9_]+/).filter(word => word.length > 2));

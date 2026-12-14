@@ -16,6 +16,8 @@ import { InstantiationType, registerSingleton } from '../../../../platform/insta
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ITaskDefaults } from '../common/actionPlatformDefaults.js';
+import { ICheckpoint } from '../common/contextEngine/checkpoints.js';
+import { IMemoryState } from '../common/contextEngine/memory.js';
 import {
 	deriveTaskState,
 	generateTitle,
@@ -65,6 +67,10 @@ export interface IActionPlatformTasksService {
 	archive(ids: readonly string[]): Promise<void>;
 	appendEvents(id: string, events: readonly ITaskEventRecord[]): Promise<void>;
 	readEvents(id: string): Promise<ITaskEventRecord[]>;
+	loadCheckpoint(id: string, stage: string): Promise<ICheckpoint | undefined>;
+	saveCheckpoint(checkpoint: ICheckpoint): Promise<void>;
+	readMemory(id: string): Promise<IMemoryState | undefined>;
+	writeMemory(id: string, state: IMemoryState): Promise<void>;
 }
 
 const EVENTS_LIMIT = 5000;
@@ -249,6 +255,41 @@ export class ActionPlatformTasksService extends Disposable implements IActionPla
 		} catch {
 			return [];
 		}
+	}
+
+	async loadCheckpoint(id: string, stage: string): Promise<ICheckpoint | undefined> {
+		return (await this.readCheckpoints(id))[stage];
+	}
+
+	async saveCheckpoint(checkpoint: ICheckpoint): Promise<void> {
+		const all = { ...await this.readCheckpoints(checkpoint.taskId), [checkpoint.stage]: checkpoint };
+
+		await this.fileService.writeFile(joinPath(this.folder, `${checkpoint.taskId}.checkpoints.json`), VSBuffer.fromString(JSON.stringify(all, undefined, '\t')), { atomic: { postfix: '.tmp' } });
+	}
+
+	private async readCheckpoints(id: string): Promise<Record<string, ICheckpoint>> {
+		try {
+			const content = await this.fileService.readFile(joinPath(this.folder, `${id}.checkpoints.json`));
+			const parsed = JSON.parse(content.value.toString());
+
+			return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, ICheckpoint> : {};
+		} catch {
+			return {};
+		}
+	}
+
+	async readMemory(id: string): Promise<IMemoryState | undefined> {
+		try {
+			const data = JSON.parse((await this.fileService.readFile(joinPath(this.folder, `${id}.memory.json`))).value.toString());
+
+			return data && Array.isArray(data.facts) ? data as IMemoryState : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	async writeMemory(id: string, state: IMemoryState): Promise<void> {
+		await this.fileService.writeFile(joinPath(this.folder, `${id}.memory.json`), VSBuffer.fromString(JSON.stringify(state, undefined, '\t')), { atomic: { postfix: '.tmp' } });
 	}
 
 	private async write(task: ITask): Promise<void> {

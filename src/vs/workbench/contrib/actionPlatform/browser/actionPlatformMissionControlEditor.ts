@@ -716,6 +716,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 			toAction({ id: 'copyId', label: localize('actionPlatform.mc.copyTaskId', "Copy Task ID"), run: () => this.clipboardService.writeText(task.id) }),
 			toAction({ id: 'pauseEvery', label: localize('actionPlatform.mc.pauseEvery', "Pause Agents in Every Task"), run: () => this.commandService.executeCommand(ActionPlatformMissionControlCommands.PauseAll) }),
 			toAction({ id: 'stopEvery', label: localize('actionPlatform.mc.stopEvery', "Stop Agents in Every Task"), run: () => this.commandService.executeCommand(ActionPlatformMissionControlCommands.StopAll) }),
+			toAction({ id: 'usage', label: localize('actionPlatform.mc.openUsage', "Open Usage"), run: () => this.commandService.executeCommand('actionPlatform.openUsage') }),
 		]), false);
 
 		more.dataset.focusKey = 'more';

@@ -5,12 +5,37 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { buildBriefing, contextUpdateRequest, isSecretLine, parseContextUpdates } from '../../common/actionPlatformBriefing.js';
+import { buildBriefing, contextUpdateRequest, estimateTokens, isSecretLine, parseContextUpdates } from '../../common/actionPlatformBriefing.js';
 
 const FAKE_KEY = ['ghp', '_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('');
 
 suite('ActionPlatform briefing', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('notes are ranked against the task when they do not all fit, and memory gets its own section', () => {
+		const task = { title: 'Add a health endpoint', description: 'Return 200 on the health endpoint.' };
+		const app = { name: 'api', defaultBranch: 'develop', path: '.' };
+		const health = 'The health endpoint lives in src/health.ts.';
+		const notes = [
+			{ id: 'a-db', title: 'Database', body: 'Postgres migrations run with knex. '.repeat(60) },
+			{ id: 'b-health', title: 'Health', body: health },
+			{ id: 'c-off', title: 'Off', body: 'health', selected: false },
+		];
+		const base = buildBriefing(task, app, [], ['Rule one.'], 100000).tokens;
+		const budget = base + estimateTokens(`## Health\n\n${health}`) + 20;
+		const ranked = buildBriefing(task, app, notes, ['Rule one.'], budget);
+		const withMemory = buildBriefing(task, app, [], ['Rule one.'], 12000, { memory: '- api: tests failed (tests)' });
+
+		assert.deepStrictEqual({
+			included: ranked.notes.map(note => [note.id, note.included]),
+			overBudget: ranked.overBudget,
+			memory: withMemory.markdown.includes('- Rule one.\n\n# Task memory\n\n- api: tests failed (tests)\n\n# Output contract'),
+		}, {
+			included: [['a-db', false], ['b-health', true], ['c-off', false]],
+			overBudget: false,
+			memory: true,
+		});
+	});
 
 	test('full briefing snapshot', () => {
 		const briefing = buildBriefing(
@@ -71,7 +96,7 @@ suite('ActionPlatform briefing', () => {
 			50
 		);
 
-		assert.deepStrictEqual([briefing.droppedLines, briefing.markdown.includes(FAKE_KEY), briefing.markdown.includes('hunter22'), briefing.markdown.includes('harmless'), briefing.overBudget], [4, false, false, true, true]);
+		assert.deepStrictEqual([briefing.droppedLines, briefing.markdown.includes(FAKE_KEY), briefing.markdown.includes('hunter22'), briefing.markdown.includes('harmless'), briefing.notes[0].included, briefing.overBudget], [4, false, false, false, false, true]);
 		assert.deepStrictEqual([isSecretLine('const port = 8080;'), isSecretLine('token: string')], [false, false]);
 	});
 

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AGENT_CLIS, AgentCliId, gitSupportsWorktrees, ICliDetection, IToolDetection } from '../../../../platform/actionPlatformRequest/common/actionPlatformAgentProcess.js';
+import { IRouteCandidate } from './contextEngine/router.js';
 
 export const QUICK_SETUP_DONE_KEY = 'actionPlatform.quickSetup.done';
 
@@ -35,6 +36,7 @@ export const enum ActionPlatformTaskSettings {
 	FollowMaxPreviewTabs = 'actionPlatform.agents.followMaxPreviewTabs',
 	WatcherExcludes = 'actionPlatform.agents.watcherExcludes',
 	ExecutionGuard = 'actionPlatform.agents.executionGuard',
+	AutoRoute = 'actionPlatform.agents.autoRoute',
 	OutputRetentionLines = 'actionPlatform.output.retentionLines',
 	OutputRetentionDays = 'actionPlatform.output.retentionDays',
 }
@@ -65,6 +67,7 @@ export interface ITaskDefaults {
 	readonly followMode: boolean;
 	readonly addWorktreesToWorkspace: boolean;
 	readonly executionGuard: boolean;
+	readonly autoRoute: boolean;
 }
 
 export const RECOMMENDED_SETTINGS: Readonly<Record<ActionPlatformTaskSettings, unknown>> = {
@@ -95,6 +98,7 @@ export const RECOMMENDED_SETTINGS: Readonly<Record<ActionPlatformTaskSettings, u
 	[ActionPlatformTaskSettings.FollowMaxPreviewTabs]: 3,
 	[ActionPlatformTaskSettings.WatcherExcludes]: ['node_modules', '.git', 'dist', 'build', 'out'],
 	[ActionPlatformTaskSettings.ExecutionGuard]: true,
+	[ActionPlatformTaskSettings.AutoRoute]: false,
 	[ActionPlatformTaskSettings.OutputRetentionLines]: 5000,
 	[ActionPlatformTaskSettings.OutputRetentionDays]: 14,
 };
@@ -109,6 +113,22 @@ export function resetToRecommended(): ReadonlyArray<readonly [string, unknown]> 
 
 export function firstDetected(clis: readonly ICliDetection[]): AgentCliId | undefined {
 	return AGENT_CLIS.find(id => clis.some(cli => cli.id === id && cli.installed));
+}
+
+const ROUTE_TABLE: readonly Omit<IRouteCandidate, 'available'>[] = [
+	{ provider: 'claude', model: 'haiku', tier: 'low', costPerMillionTokens: 1 },
+	{ provider: 'claude', model: 'sonnet', tier: 'medium', costPerMillionTokens: 3 },
+	{ provider: 'claude', model: 'opus', tier: 'high', costPerMillionTokens: 15 },
+	{ provider: 'codex', model: '', tier: 'high', costPerMillionTokens: 10 },
+	{ provider: 'gemini', model: '', tier: 'medium', costPerMillionTokens: 2.5 },
+	{ provider: 'copilot', model: '', tier: 'medium', costPerMillionTokens: 3 },
+];
+
+/**
+ * Router candidates for the detected CLIs, with rough list prices per million tokens. An empty model keeps the CLI default.
+ */
+export function routeCandidates(clis: readonly ICliDetection[]): IRouteCandidate[] {
+	return ROUTE_TABLE.map(entry => ({ ...entry, available: clis.some(cli => cli.id === entry.provider && cli.installed) }));
 }
 
 export type SettingsReader = (key: ActionPlatformTaskSettings) => unknown;
@@ -167,6 +187,7 @@ export function resolveDefaults(read: SettingsReader, clis: readonly ICliDetecti
 		followMode: read(ActionPlatformTaskSettings.FollowMode) === true,
 		addWorktreesToWorkspace: read(ActionPlatformTaskSettings.AddWorktreesToWorkspace) !== false,
 		executionGuard: read(ActionPlatformTaskSettings.ExecutionGuard) !== false,
+		autoRoute: read(ActionPlatformTaskSettings.AutoRoute) === true,
 	};
 }
 

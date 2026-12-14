@@ -22,6 +22,7 @@ import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { AgentEvent, IToolCall } from '../common/actionPlatformAgents.js';
 import { IActionPlatformContextEntries } from '../common/actionPlatformContextEntries.js';
+import { routeCandidates } from '../common/actionPlatformDefaults.js';
 import { detectQualityCommands } from '../common/actionPlatformAutomation.js';
 import { IActionPlatformPipelines } from '../common/actionPlatformPipelines.js';
 import {
@@ -176,6 +177,10 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 				get: id => this.tasks.get(id),
 				update: (id, change) => this.tasks.update(id, change),
 			},
+			checkpoints: {
+				load: (taskId, stage) => this.tasks.loadCheckpoint(taskId, stage),
+				save: checkpoint => this.tasks.saveCheckpoint(checkpoint),
+			},
 			app: (task, lane) => {
 				const app = this.workspaces.apps().find(entry => entry.key === lane.appKey || (entry.app.id === lane.appId && entry.project.id === task.projectId));
 
@@ -184,6 +189,12 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			defaults: () => this.detection.defaults(),
 			sleep: (ms, token) => timeout(ms, token),
 			warn: (taskId, appId, message) => this.log(taskId, { at: Date.now(), appId, kind: 'warning', text: message }),
+			memory: {
+				load: taskId => this.tasks.readMemory(taskId),
+				save: (taskId, state) => this.tasks.writeMemory(taskId, state),
+			},
+			routeCandidates: () => routeCandidates(this.detection.current?.clis ?? []),
+			event: (taskId, appId, kind, text) => this.log(taskId, { at: Date.now(), appId, kind, text }),
 		};
 	}
 
