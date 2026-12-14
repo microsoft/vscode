@@ -10,7 +10,7 @@ import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../..
 import { derived, IObservable, observableValue } from '../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
-import { ILogService, NullLogService } from '../../../log/common/log.js';
+import { format, ILogService, NullLogService } from '../../../log/common/log.js';
 import { IEnvironmentService } from '../../../environment/common/environment.js';
 import { URI } from '../../../../base/common/uri.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
@@ -341,6 +341,7 @@ suite('RemoteAgentHostService', () => {
 	let createdClientOptions: (IAgentHostProtocolClientOptions | undefined)[];
 	let createdTransportTokens: (string | undefined)[];
 	let createdTransportFactories: (() => unknown)[];
+	let loggedErrors: string[];
 
 	setup(() => {
 		configService = new TestConfigurationService();
@@ -351,10 +352,15 @@ suite('RemoteAgentHostService', () => {
 		createdClientOptions = [];
 		createdTransportTokens = [];
 		createdTransportFactories = [];
+		loggedErrors = [];
 		resolveAuthentication = async () => [];
 
 		instantiationService = disposables.add(new TestInstantiationService());
-		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(ILogService, new class extends NullLogService {
+			override error(message: string | Error, ...args: unknown[]): void {
+				loggedErrors.push(format([message, ...args]));
+			}
+		}());
 		instantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		instantiationService.stub(IConfigurationService, configService as Partial<IConfigurationService>);
 		instantiationService.stub(IAgentHostAdvertisedAuthenticationResolver, {
@@ -2079,6 +2085,30 @@ suite('RemoteAgentHostService', () => {
 				clientId: undefined,
 				status: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.HostNotRunning),
 			});
+		});
+
+		test('logs connection failures with the error after a colon, hinting at settings only for WebSocket entries', async () => {
+			const factory = createFactory(RemoteAgentHostEntryType.WSL);
+			const entry: IRemoteAgentHostEntry = {
+				name: 'Ubuntu',
+				connection: { type: RemoteAgentHostEntryType.WSL, address: 'wsl:Ubuntu', distro: 'Ubuntu' },
+			};
+			const address = getEntryAddress(entry);
+			factory.stageFailure(entry, new NonReconnectableTransportError(`WSL distro 'Ubuntu' is not running.`, AgentHostTransportFailureReason.HostNotRunning));
+			while (service.connections.find(connection => connection.address === address)?.status.kind !== 'disconnected') {
+				await Event.toPromise(service.onDidChangeConnections);
+			}
+
+			configService.setEntries([{ name: 'Bad', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://bad:9999' } }]);
+			await waitForCreatedClients(1);
+			const connectionChanged = Event.toPromise(service.onDidChangeConnections);
+			createdClients[0].connectDeferred.error(new Error('Connection refused'));
+			await connectionChanged;
+
+			assert.deepStrictEqual(loggedErrors, [
+				`[RemoteAgentHost] Failed to create a connection to ${address}: WSL distro 'Ubuntu' is not running.`,
+				'[RemoteAgentHost] Failed to connect to bad:9999 (verify the address and connection token): Connection refused',
+			]);
 		});
 
 		test('starts a fresh dial when a reconnect is requested from the failure notification', async () => {

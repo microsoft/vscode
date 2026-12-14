@@ -117,6 +117,16 @@ function isAuthenticationFailureReason(reason: AgentHostTransportFailureReason |
 	return reason === AgentHostTransportFailureReason.AuthenticationFailed || reason === AgentHostTransportFailureReason.SSHAuthenticationFailed;
 }
 
+/**
+ * Prefix for a connection failure log line; the error is logged after the colon.
+ * Only WebSocket entries take their address and connection token from user
+ * settings, so only those get a hint to check them.
+ */
+function formatConnectionFailure(action: string, address: string, entry: IRemoteAgentHostEntry): string {
+	const hint = entry.connection.type === RemoteAgentHostEntryType.WebSocket ? ' (verify the address and connection token)' : '';
+	return `[RemoteAgentHost] Failed to ${action} ${address}${hint}:`;
+}
+
 export class RemoteAgentHostService extends Disposable implements IRemoteAgentHostService {
 	private readonly _diagnostics = new ConnectionDiagnosticBuffer();
 
@@ -856,7 +866,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 				return;
 			}
 			this._disposeRetainedReconnectEntry(address, true);
-			this._logService.error(`[RemoteAgentHost] Failed to create a connection to ${address}. Verify address and connectionToken`, err);
+			this._logService.error(formatConnectionFailure('create a connection to', address, entryToCreate), err);
 			// A factory can fail before any client exists — a stopped WSL distro is
 			// rejected by its precondition check, never reaching the handshake below.
 			// Retain the entry so its status remains visible to consumers.
@@ -1072,7 +1082,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			if (err instanceof AgentHostAuthenticationPendingError) {
 				this._logService.info(`[RemoteAgentHost] Waiting for authentication providers for ${address}`);
 			} else {
-				this._logService.error(`[RemoteAgentHost] Failed to connect to ${address}. Verify address and connectionToken`, err);
+				this._logService.error(formatConnectionFailure('connect to', address, entryToCreate), err);
 			}
 
 			// A transport that dropped mid-handshake leaves the protocol client
