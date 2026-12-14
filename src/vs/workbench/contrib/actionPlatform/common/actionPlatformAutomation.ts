@@ -123,15 +123,17 @@ export function buildDeployPrompt(request: { readonly branch: string; readonly p
 	return [
 		`# Deliver ${request.app}`,
 		'',
-		'Use only the Action Platform tools. Never call the platform HTTP API, never push and never run a deploy command by hand.',
+		'Follow the Action Platform workflow with its tools only. Never call the platform HTTP API, never push and never run a deploy command by hand. Never commit on main, master or develop.',
 		'',
-		`1. Merge ${target}: \`pull_requests_status\`, then \`pull_requests_merge\` as a dry run, then again with \`dry_run=false\`. Stop at the first refusal.`,
-		`2. \`apps_sync\` for ${request.app}, then \`releases_readiness\` for scope \`${request.scope}\`.`,
-		`3. Deploy: \`deployments_create\` for scope \`${request.scope}\` as a dry run, then with \`dry_run=false\` and \`background=true\`, and follow it with \`deployments_wait\` until it finishes.`,
-		'4. If a step is refused or fails, report the exact reason and stop. Never look for another way around a refusal.',
+		`1. Git-flow: \`branches_audit\` for ${request.branch} and \`gitflow_audit\`. Fix what fails (rename, reword commits, rebase on the base branch) and push with \`branches_push\`.`,
+		`2. Merge ${target}: \`pull_requests_status\`. If it is already merged, go on. Otherwise \`pull_requests_merge\` as a dry run, then with \`dry_run=false\`. Fix a refusal yourself (conflicts, failing checks, draft) and try again.`,
+		`3. \`apps_sync\` for ${request.app}.`,
+		`4. Release: \`releases_list\` and \`releases_readiness\` for scope \`${request.scope}\`. When the merged work has no release yet, \`releases_create\` as a dry run, then with \`dry_run=false\` (stable versions come only from main or master; pass \`branch\` otherwise), and \`releases_notes\`.`,
+		`5. Deploy: \`deployments_create\` for scope \`${request.scope}\` as a dry run, then with \`dry_run=false\` and \`background=true\`, and follow it with \`deployments_wait\` until it finishes. On a failed deployment use \`deployments_logs\`, fix the cause and retry; \`deployments_rollback\` only when the scope is broken.`,
+		'6. If a step is refused and you cannot fix the cause, report the exact reason and stop. Never look for another way around a refusal.',
 		'',
 		'Finish with exactly one line:',
-		'- `DEPLOY_RESULT: DONE <one sentence>` when the pull request is merged and the deployment succeeded.',
+		'- `DEPLOY_RESULT: DONE <one sentence>` when the pull request is merged, the release exists and the deployment succeeded.',
 		'- `DEPLOY_RESULT: BLOCKED <one sentence>` otherwise.',
 	].join('\n');
 }

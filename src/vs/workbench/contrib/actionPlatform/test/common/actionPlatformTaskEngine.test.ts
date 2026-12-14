@@ -80,7 +80,7 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 			},
 			findPullRequest: async () => scenario.existingPullRequest ? { number: 7, url: 'https://git/pr/7', draft: true } : undefined,
 			push: async (_task, appId, body) => {
-				calls.push(`push ${appId} ${body.branch} draft=${body.draft}`);
+				calls.push(`push ${appId} ${body.branch} pr=${body.pull_request}`);
 				ciRuns.set(appId, [{ job: 'ci', number: ++ciNumber, status: ci.shift() ?? 'success', branch: body.branch, sha: scenario.head?.sha ?? 'sha0', started_at: String(ciNumber) }]);
 
 				return { number: 7, url: 'https://git/pr/7', draft: true };
@@ -226,7 +226,7 @@ suite('ActionPlatform task engine', () => {
 				'worktree /root/o/p/api/.worktrees/add-a-health-endpoint feature/add-a-health-endpoint develop false',
 				'agent api',
 				'tests 0',
-				'push api feature/add-a-health-endpoint draft=true',
+				'push api feature/add-a-health-endpoint pr=false',
 			],
 			state: TaskState.ReadyForReview,
 			issue: undefined,
@@ -247,9 +247,9 @@ suite('ActionPlatform task engine', () => {
 				'worktree /root/o/p/api/.worktrees/12-add-a-health-endpoint feature/12-add-a-health-endpoint develop false',
 				'agent api',
 				'tests 0',
-				'push api feature/12-add-a-health-endpoint draft=true',
+				'push api feature/12-add-a-health-endpoint pr=false',
 			],
-			lanes: [{ stage: LaneStage.Review, status: 'done', attempt: 0, reason: undefined, pr: 7, stages: ['issue:done', 'worktree:done', 'agent:done', 'tests:done', 'quality:done', 'commit:done', 'push:done', 'ci:done'] }],
+			lanes: [{ stage: LaneStage.Review, status: 'done', attempt: 0, reason: undefined, pr: 7, stages: ['issue:done', 'worktree:done', 'agent:done', 'tests:done', 'quality:done', 'commit:done', 'push:done', 'pullRequest:done', 'ci:done'] }],
 			state: TaskState.ReadyForReview,
 			branch: 'feature/12-add-a-health-endpoint',
 			updates: 1,
@@ -278,8 +278,8 @@ suite('ActionPlatform task engine', () => {
 
 		assert.deepStrictEqual({ saved: [...saved.keys()].sort(), skipped, changed: { calls: h.calls, status: h.task.apps[0].status } }, {
 			saved: [LaneStage.Quality, LaneStage.Tests].sort(),
-			skipped: { calls: ['push api feature/12-add-a-health-endpoint draft=true'], skipped: [LaneStage.Tests, LaneStage.Quality] },
-			changed: { calls: ['tests 0', 'push api feature/12-add-a-health-endpoint draft=true'], status: 'done' },
+			skipped: { calls: ['push api feature/12-add-a-health-endpoint pr=false'], skipped: [LaneStage.Tests, LaneStage.Quality] },
+			changed: { calls: ['tests 0', 'push api feature/12-add-a-health-endpoint pr=false'], status: 'done' },
 		});
 	});
 
@@ -320,7 +320,7 @@ suite('ActionPlatform task engine', () => {
 		assert.deepStrictEqual([
 			[laneSummary(once.task)[0].status, laneSummary(once.task)[0].attempt, once.calls.filter(call => call.startsWith('agent')).length],
 			[laneSummary(always.task)[0].status, laneSummary(always.task)[0].attempt, always.calls.filter(call => call.startsWith('agent')).length, laneSummary(always.task)[0].reason, always.task.state],
-			always.calls.includes('push api feature/12-add-a-health-endpoint draft=true'),
+			always.calls.includes('push api feature/12-add-a-health-endpoint pr=false'),
 		], [
 			['done', 1, 2],
 			['blocked', 6, 7, 'Tests still failing after 6 automatic retries', TaskState.Blocked],

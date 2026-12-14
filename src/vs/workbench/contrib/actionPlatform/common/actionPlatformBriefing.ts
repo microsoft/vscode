@@ -17,6 +17,7 @@ export const DEFAULT_GITFLOW_RULES = [
 	'Never push, open pull requests or merge yourself: Action Studio does it after the tests pass.',
 	'Use the action-platform MCP tools to read platform data. Never call its HTTP API directly.',
 	'Do not install packages, use the network or touch files outside the worktree. Ask first when you need to: Action Studio shows the request to the developer.',
+	'Never ask the developer a question and never wait for an answer: nobody is watching. When information is missing, pick the safest reasonable option yourself, write the assumption in the commit body, and finish the work with the commits. A sibling repository you need is usually next to the parent of this worktree: read it from there.',
 	'Never print, copy or commit secrets, tokens or the contents of .env files.',
 	'Write every issue, issue comment, commit message, branch name and pull request text in English, even when the task is written in another language.',
 ];

@@ -60,7 +60,7 @@ suite('ActionPlatform events', () => {
 
 	test('timeline transitions of a lane', () => {
 		const base = { ...draftLane({ appId: 'api', appName: 'api' }, 'claude'), stage: LaneStage.Push, status: 'running' as const, branch: 'feature/x', worktreePath: '/w' };
-		const next = { ...base, stage: LaneStage.Ci, pullRequest: { number: 7, url: 'u', draft: true }, attempt: 1 };
+		const next = { ...base, stage: LaneStage.PullRequest, pullRequest: { number: 7, url: 'u', draft: true }, attempt: 1 };
 
 		assert.deepStrictEqual(laneTransitions(base, next).map(change => change.kind), ['push', 'pullRequest', 'retry']);
 	});

@@ -144,7 +144,7 @@ export function laneTransitions(previous: ITaskApp | undefined, next: ITaskApp):
 		changes.push({ kind: 'commit', text: `${name}: commits checked` });
 	}
 
-	if (previous && previous.stage === LaneStage.Push && next.stage === LaneStage.Ci) {
+	if (previous && previous.stage === LaneStage.Push && next.stage === LaneStage.PullRequest) {
 		changes.push({ kind: 'push', text: `${name}: pushed ${next.branch ?? ''}`.trim() });
 	}
 

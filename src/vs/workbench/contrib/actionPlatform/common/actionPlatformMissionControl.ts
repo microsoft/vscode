@@ -95,7 +95,7 @@ export function inspectStage(lane: ITaskApp, stage: LaneStage): IStageInspection
 	const input = record?.input ?? (stage === LaneStage.Agent ? lane.briefing : undefined);
 	let output = record?.output;
 
-	if (!output && stage === LaneStage.Push && lane.pullRequest) {
+	if (!output && stage === LaneStage.PullRequest && lane.pullRequest) {
 		output = lane.pullRequest.url;
 	}
 

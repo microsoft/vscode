@@ -140,7 +140,7 @@ export interface IEnginePlatform {
 	canWrite(): Promise<boolean>;
 	createIssue(task: ITask, appId: string, request: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }>;
 	findPullRequest(task: ITask, appId: string, branch: string): Promise<IEnginePullRequest | undefined>;
-	push(task: ITask, appId: string, request: { branch: string; bundle: string; pull_request: boolean; title: string; body: string; draft: boolean }): Promise<IEnginePullRequest | undefined>;
+	push(task: ITask, appId: string, request: { branch: string; bundle: string; pull_request: boolean; title?: string; body?: string; draft?: boolean }): Promise<IEnginePullRequest | undefined>;
 	ciRuns(task: ITask, appId: string, branch: string): Promise<readonly IActionPlatformPipelineRun[]>;
 	ciPrompt(task: ITask, appId: string, run: number): Promise<string>;
 	contextNotes(task: ITask, appId: string): Promise<IBriefingNote[]>;
@@ -387,7 +387,9 @@ export class TaskEngine {
 			case LaneStage.Commit:
 				return this.commitStage(taskId, appId, token);
 			case LaneStage.Push:
-				return this.pushStage(taskId, appId).then(() => LaneStage.Ci);
+				return this.pushStage(taskId, appId).then(() => LaneStage.PullRequest);
+			case LaneStage.PullRequest:
+				return this.pullRequestStage(taskId, appId).then(() => LaneStage.Ci);
 			case LaneStage.Ci:
 				return this.ciStage(taskId, appId, token);
 			case LaneStage.AutoReview:
@@ -727,7 +729,7 @@ export class TaskEngine {
 	private rememberStage(taskId: string, lane: ITaskApp, stage: LaneStage): Promise<void> {
 		const output = lane.stages?.[lane.stages.length - 1]?.output ?? '';
 
-		if (stage === LaneStage.Push && lane.pullRequest) {
+		if (stage === LaneStage.PullRequest && lane.pullRequest) {
 			return this.remember(taskId, `${lane.appName}: pull request ${lane.pullRequest.url}`, stage);
 		}
 
@@ -936,7 +938,7 @@ export class TaskEngine {
 	}
 
 	private async retryOrBlockCommit(taskId: string, appId: string, problems: string[], token: CancellationToken): Promise<LaneStage> {
-		const stage = await this.retryOrBlock(taskId, appId, 'tests', `Fix the commits: ${problems.join(' ')} Use Conventional Commits, one commit per concern (amend or reword local commits if needed).`, token).catch(err => {
+		const stage = await this.retryOrBlock(taskId, appId, 'tests', `Fix the commits: ${problems.join(' ')} Use Conventional Commits, one commit per concern (amend or reword local commits if needed). Do not ask questions and do not wait for answers: decide yourself, make the change and commit it.`, token).catch(err => {
 			if (err instanceof TaskEngineError && err.kind === 'tests') {
 				throw new TaskEngineError('git', problems.join(' '), true);
 			}
@@ -959,9 +961,10 @@ export class TaskEngine {
 		const commits = await this.gitCall(() => this.ports.git.log(app.repo, lane.worktreePath!, base));
 		const head = commits[0]?.sha;
 		const pushed = lane.stages?.filter(record => record.stage === LaneStage.Push && record.status === 'done').pop()?.output;
-		const existing = await this.platformCall(() => this.ports.platform.findPullRequest(task, appId, lane.branch!));
 
-		if (existing && pushed === head) {
+		const existing = pushed && pushed === head ? await this.platformCall(() => this.ports.platform.findPullRequest(task, appId, lane.branch!)) : undefined;
+
+		if (existing) {
 			await this.setLane(taskId, appId, current => ({ ...current, pullRequest: existing }));
 
 			return;
@@ -973,11 +976,41 @@ export class TaskEngine {
 			throw new TaskEngineError('git', `The branch bundle is ${Math.round(size / 1024)} KB, above the 1.9 MB limit. Push it with your git credentials.`, true);
 		}
 
-		const body = `${task.description}\n\n${task.issue ? `Closes #${task.issue.number}\n\n` : ''}Prepared by Action Studio (${task.id}).`;
-		const pullRequest = await this.platformCall(() => this.ports.platform.push(task, appId, { branch: lane.branch!, bundle, pull_request: true, title: task.title, body, draft: true }));
+		const pullRequest = await this.platformCall(() => this.ports.platform.push(task, appId, { branch: lane.branch!, bundle, pull_request: false }));
 
-		await this.setLane(taskId, appId, current => ({ ...current, pullRequest: pullRequest ?? existing ?? current.pullRequest }));
+		await this.setLane(taskId, appId, current => ({ ...current, pullRequest: pullRequest ?? current.pullRequest }));
 		await this.record(taskId, appId, LaneStage.Push, { output: head });
+	}
+
+	private async pullRequestStage(taskId: string, appId: string): Promise<void> {
+		const task = this.task(taskId);
+		const lane = this.lane(taskId, appId);
+		const existing = lane.pullRequest ?? await this.ensurePullRequest(taskId, appId);
+
+		if (existing) {
+			await this.record(taskId, appId, LaneStage.PullRequest, { output: existing.url });
+
+			return;
+		}
+
+		const app = this.app(taskId, appId);
+		const base = await this.baseOf(app);
+		const { bundle } = await this.gitCall(() => this.ports.git.bundle(app.repo, lane.worktreePath!, lane.branch!, base));
+
+		if (!bundle) {
+			throw new TaskEngineError('git', 'The branch bundle is too large to open the pull request. Push it with your git credentials.', true);
+		}
+
+		const body = `${task.description}\n\n${task.issue ? `Closes #${task.issue.number}\n\n` : ''}Prepared by Action Studio (${task.id}).`;
+		const opened = await this.platformCall(() => this.ports.platform.push(task, appId, { branch: lane.branch!, bundle, pull_request: true, title: task.title, body, draft: true }));
+		const pullRequest = opened ?? await this.ensurePullRequest(taskId, appId);
+
+		if (!pullRequest) {
+			throw new TaskEngineError('platform', 'The pull request was not opened');
+		}
+
+		await this.setLane(taskId, appId, current => ({ ...current, pullRequest }));
+		await this.record(taskId, appId, LaneStage.PullRequest, { output: pullRequest.url });
 	}
 
 	private async ciStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {

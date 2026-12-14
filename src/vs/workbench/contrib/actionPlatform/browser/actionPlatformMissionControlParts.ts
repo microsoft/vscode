@@ -30,7 +30,8 @@ export function stageLabel(stage: LaneStage): string {
 		case LaneStage.Tests: return localize('actionPlatform.mc.stage.tests', "Tests");
 		case LaneStage.Quality: return localize('actionPlatform.mc.stage.quality', "Quality");
 		case LaneStage.Commit: return localize('actionPlatform.mc.stage.commits', "Commits");
-		case LaneStage.Push: return localize('actionPlatform.mc.stage.push', "Push and PR");
+		case LaneStage.Push: return localize('actionPlatform.mc.stage.push', "Push");
+		case LaneStage.PullRequest: return localize('actionPlatform.mc.stage.pullRequest', "Pull Request");
 		case LaneStage.Ci: return localize('actionPlatform.mc.stage.ci', "CI");
 		case LaneStage.AutoReview: return localize('actionPlatform.mc.stage.autoReview', "Auto Review");
 		case LaneStage.Deploy: return localize('actionPlatform.mc.stage.deploy', "Deploy");

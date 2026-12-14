@@ -640,6 +640,13 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		this.mergeAfterFix.delete(laneKey(taskId, appId));
 		await this.engine.setLane(taskId, appId, lane => ({ ...lane, stage: LaneStage.Merged, status: 'done' }));
 		this.notificationService.info(localize('actionPlatform.engine.merged', "Pull request #{0} merged.", pullRequest.number));
+
+		const defaults = this.detection.defaults();
+
+		if (defaults.autoDeploy && defaults.deployScope) {
+			await this.engine.setLane(taskId, appId, lane => ({ ...lane, stage: LaneStage.Deploy, status: 'queued', attempt: 0 }));
+			this.startLane(taskId, appId);
+		}
 	}
 
 	resumeInterrupted(): void {
