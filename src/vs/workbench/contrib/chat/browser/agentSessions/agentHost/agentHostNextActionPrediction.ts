@@ -513,6 +513,8 @@ export class AgentHostNextActionPrediction extends Disposable {
 		if (!channel || !this._aiFeaturesEnabled() || !supportsRequestedNextActionSuggestions(this._connection.initializeResult.get())) {
 			return undefined;
 		}
+		// The host sends an input's text to the runtime only while it knows the input focused: what the user just focused goes first.
+		this._presenceScheduler.flush();
 		const id = generateUuid();
 		return new Promise(resolve => {
 			channel.requests.set(id, resolve);

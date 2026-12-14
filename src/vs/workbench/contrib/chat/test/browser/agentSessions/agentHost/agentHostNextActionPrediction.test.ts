@@ -513,6 +513,16 @@ suite('AgentHostNextActionPrediction', () => {
 			});
 		});
 
+		test('a suggestion the user asks for goes after the answer box they just focused, without the presence debounce', async () => {
+			const { feeder, resource, chat, presence, push, focusAnswer, requested } = setup();
+			push([]);
+			await timeout(80);
+			focusAnswer(resource, { requestId: 'ahp-1', question: 1 });
+			const sent = presence.length;
+			void feeder.suggest(resource);
+			assert.deepStrictEqual({ focused: presence.slice(sent).at(-1)?.find(p => p.chat === chat)?.focusedAnswer, requested: requested.length }, { focused: { requestId: 'ahp-1', question: 1 }, requested: 1 });
+		});
+
 		test('a host that never settles a requested suggestion is never asked for one', () => {
 			const { feeder, resource, push, requested } = setup({ ignoresRequests: true });
 			push([]);
