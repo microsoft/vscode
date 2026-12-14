@@ -70,6 +70,19 @@ suite('Debug - REPL', () => {
 		repl.removeReplExpressions();
 	});
 
+	test('repl appending to a long incomplete line stays linear', () => {
+		const session = disposables.add(createTestSession(model));
+		const repl = new ReplModel(configurationService);
+		// quadratic appending took tens of seconds here, far beyond the test timeout
+		for (let i = 0; i < 50000; i++) {
+			repl.appendToRepl(session, { output: `\rlooped ${i} times.`, sev: severity.Info });
+		}
+		repl.appendToRepl(session, { output: '\n', sev: severity.Info });
+		repl.appendToRepl(session, { output: 'next', sev: severity.Info });
+		const elements = <ReplOutputElement[]>repl.getReplElements();
+		assert.deepStrictEqual([elements.length, elements[0].value.endsWith('\rlooped 49999 times.\n'), elements[1].value], [2, true, 'next']);
+	});
+
 	test('repl output count', () => {
 		const session = disposables.add(createTestSession(model));
 		const repl = new ReplModel(configurationService);
