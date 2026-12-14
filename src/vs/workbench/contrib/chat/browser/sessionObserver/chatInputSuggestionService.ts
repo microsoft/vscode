@@ -223,8 +223,9 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
 			const taken = this.taken.get(session);
 			// A reply the user didn't take goes with the message only when the message is exactly its words.
+			const identical = this.getIdenticalSuggestion(session, text);
 			const fromSuggestion: IChatRequestSubmission['fromSuggestion'] = taken && this.taken.delete(session) ? { id: taken.id }
-				: entry && !entry.dismissed && sameText(text, suggestionText(entry.suggestion)) ? { id: entry.suggestion.id, identical: true } : undefined;
+				: identical !== undefined ? { id: identical, identical: true } : undefined;
 			this._onDidSubmitRequest.fire({ session, text, kind, ...(fromSuggestion ? { fromSuggestion } : {}) });
 			if (entry && this.entries.get(session) === entry) {
 				this.entries.delete(session);
@@ -331,6 +332,11 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 
 	getTakenSuggestion(session: URI): string | undefined {
 		return this.taken.get(session)?.id;
+	}
+
+	getIdenticalSuggestion(session: URI, text: string): string | undefined {
+		const entry = this.composerEntry(session);
+		return entry && !entry.dismissed && sameText(text, suggestionText(entry.suggestion)) ? entry.suggestion.id : undefined;
 	}
 
 	showRequested(session: URI, id: string): boolean {

@@ -742,8 +742,14 @@ export class AgentHostNextActionPrediction extends Disposable {
 			return this._submissions.splice(recorded, 1)[0].take;
 		}
 		const taken = this._suggestions.getTakenSuggestion(resource);
-		const id = taken !== undefined ? entry.suggestionId(taken) : undefined;
-		return id !== undefined ? { id } : undefined;
+		if (taken !== undefined) {
+			const id = entry.suggestionId(taken);
+			return id !== undefined ? { id } : undefined;
+		}
+		// A queued or steering message is attributed before its send is accepted, so before its exact words are recorded.
+		const identical = this._suggestions.getIdenticalSuggestion(resource, text);
+		const id = identical !== undefined ? entry.suggestionId(identical) : undefined;
+		return id !== undefined && !entry.suggestions.find(s => s.id === id)?.answers ? { id, identical: true } : undefined;
 	}
 
 	/** Tells each chat's host what the window shows of it, on the chat's channel, when that changed. */

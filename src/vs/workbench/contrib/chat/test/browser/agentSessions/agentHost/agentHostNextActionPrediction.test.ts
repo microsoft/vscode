@@ -114,6 +114,7 @@ suite('AgentHostNextActionPrediction', () => {
 			}
 			getSuggestion(session: URI) { return this.current.get(session); }
 			getTakenSuggestion(session: URI) { return this.taken.get(session); }
+			getIdenticalSuggestion(session: URI, text: string) { const s = this.current.get(session); return s?.text === text ? s.id : undefined; }
 			readonly requestedShows: string[] = [];
 			showRequested(_session: URI, id: string) { this.requestedShows.push(id); return false; }
 			dispose() { this.state.dispose(); this.submit.dispose(); this.focusChanged.dispose(); }
@@ -389,6 +390,12 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'accepted' }, { suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }]);
 		});
 
+		test('a queued or steering message of exactly a reply\'s words is attributed to it before its send is accepted', () => {
+			const { resource, feeder, push } = setup();
+			push([suggestion('r')]);
+			assert.deepStrictEqual([feeder.attributionFor(resource, 'text r'), feeder.attributionFor(resource, 'text r please')], [{ id: 'r', identical: true }, undefined]);
+		});
+
 		test('exactly the suggestion\'s words, untaken, are reported applied only: an answer at once, a message through its take', () => {
 			const { resource, feeder, reports, suggestions, push } = setup();
 			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ text: 'Blue' }] } })]);
@@ -411,7 +418,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const { resource, feeder, reports, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);
 			const local = suggestions.getSuggestion(resource)!.id;
-			assert.strictEqual(feeder.attributionFor(resource, 'Run the tests'), undefined);
+			assert.deepStrictEqual(feeder.attributionFor(resource, 'Run the tests'), { id: 'r', identical: true });
 			fire({ state: 'accepted' });
 			assert.deepStrictEqual(reports, [{ suggestionId: 'r', action: 'accepted' }]);
 			suggestions.submit.fire({ session: resource, requestId: 'other-question', text: 'Blue', kind: 'answer' });
