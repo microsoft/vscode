@@ -800,8 +800,6 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 
 	async addFeedbackAndSubmit(sessionResource: URI, resourceUri: URI, range: IRange, text: string, suggestion?: ICodeReviewSuggestion, context?: IAgentFeedbackContext, sourcePRReviewCommentId?: string, kind?: AgentFeedbackKind): Promise<void> {
 		this.addFeedback(sessionResource, resourceUri, range, text, suggestion, context, sourcePRReviewCommentId, kind);
-
-
 		await this.submitFeedback(sessionResource);
 	}
 
