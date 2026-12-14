@@ -7,6 +7,7 @@ import assert from 'assert';
 import type { BrowserWindow, BrowserWindowConstructorOptions, WebContents } from 'electron';
 import sinon from 'sinon';
 import { DeferredPromise } from '../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -19,7 +20,7 @@ import { IProductService } from '../../../product/common/productService.js';
 import { InMemoryTestStateMainService } from '../../../test/electron-main/workbenchTestServices.js';
 import { IThemeMainService } from '../../../theme/electron-main/themeMainService.js';
 import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT, getMacOSWindowControlsPosition, INativeWindowConfiguration } from '../../../window/common/window.js';
-import { ICodeWindow, IWindowState, WindowMode } from '../../../window/electron-main/window.js';
+import { ICodeWindow, ILoadEvent, IWindowState, LoadReason, WindowMode } from '../../../window/electron-main/window.js';
 import { URI } from '../../../../base/common/uri.js';
 import { NativeParsedArgs } from '../../../environment/common/argv.js';
 import { FocusMode } from '../../../native/common/native.js';
@@ -51,10 +52,10 @@ class TestWindow extends BaseWindow {
 }
 
 suite('Window recovery', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createWindow(): ICodeWindow {
-		return upcastPartial<ICodeWindow>({ win: upcastPartial<BrowserWindow>({ isDestroyed: () => false }) });
+	function createWindow(onWillLoad: Event<ILoadEvent> = Event.None): ICodeWindow {
+		return upcastPartial<ICodeWindow>({ win: upcastPartial<BrowserWindow>({ isDestroyed: () => false }), onWillLoad });
 	}
 
 	test('only Linux waits for the previous window to finish recovering', async () => {
@@ -80,17 +81,20 @@ suite('Window recovery', () => {
 		test('skips windows closed or reloaded while waiting for recovery', async () => {
 			const answer = new DeferredPromise<void>();
 			const first = runWindowRecovery(createWindow(), () => answer.p);
-			const closed = { win: createWindow().win };
-			const reloaded = { win: createWindow().win, config: upcastPartial<INativeWindowConfiguration>({}) };
+			const closed = { ...createWindow() };
+			const reloaded = { ...createWindow(), config: upcastPartial<INativeWindowConfiguration>({}) };
+			const willLoad = store.add(new Emitter<ILoadEvent>());
 			const shown: string[] = [];
 			const pending = [
-				runWindowRecovery(upcastPartial<ICodeWindow>(closed), async () => { shown.push('closed'); }),
-				runWindowRecovery(upcastPartial<ICodeWindow>(reloaded), async () => { shown.push('reloaded'); }),
+				runWindowRecovery(closed, async () => { shown.push('closed'); }),
+				runWindowRecovery(reloaded, async () => { shown.push('reloaded'); }),
+				runWindowRecovery(createWindow(willLoad.event), async () => { shown.push('reloading'); }),
 				runWindowRecovery(createWindow(), async () => { shown.push('next'); })
 			];
 
 			closed.win = null;
 			reloaded.config = upcastPartial<INativeWindowConfiguration>({});
+			willLoad.fire({ workspace: undefined, reason: LoadReason.RELOAD });
 			await answer.complete();
 			await Promise.all([first, ...pending]);
 			assert.deepStrictEqual(shown, ['next']);

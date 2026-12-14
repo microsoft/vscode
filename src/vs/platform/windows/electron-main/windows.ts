@@ -174,8 +174,12 @@ export function runWindowRecovery(window: ICodeWindow, recover: () => Promise<vo
 	}
 
 	const config = window.config;
+	// The old config stays visible until the replacement renderer finishes loading.
+	let loadStarted = false;
+	const loadListener = Event.once(window.onWillLoad)(() => loadStarted = true);
 	return linuxWindowRecovery.queue(async () => {
-		if (window.win && !window.win.isDestroyed() && window.config === config) {
+		loadListener.dispose();
+		if (!loadStarted && window.win && !window.win.isDestroyed() && window.config === config) {
 			await recover();
 		}
 	});
