@@ -262,11 +262,16 @@ export class ChatQueuePickerActionItem extends BaseActionViewItem {
 			}
 		};
 
+		// The dropdown stays available for an edited queued or steering message whose content was cleared, so that
+		// the message can be removed. Nothing can be sent from there.
+		const removeAction = this._getRemoveFromQueueAction();
+		const canSend = !removeAction || this._primaryActionAction.enabled || !!this.contextKeyService.getContextKeyValue(ChatContextKeys.inputHasSendableContent.key);
+
 		const sendAction: IActionWidgetDropdownAction = {
 			id: '_' + ChatSubmitAction.ID, // _ to avoid showing a keybinding which is not valid in this context
 			label: localize('chat.sendImmediately', "Stop and Send"),
 			tooltip: '',
-			enabled: true,
+			enabled: canSend,
 			icon: Codicon.arrowRight,
 			class: undefined,
 			hover: {
@@ -295,7 +300,7 @@ export class ChatQueuePickerActionItem extends BaseActionViewItem {
 		return [
 			...coalesce([sendAction, queueAction, steerAction, askInSideChatAction]),
 			...secondaryActions,
-			...coalesce([this._getRemoveFromQueueAction()]),
+			...coalesce([removeAction]),
 		];
 	}
 

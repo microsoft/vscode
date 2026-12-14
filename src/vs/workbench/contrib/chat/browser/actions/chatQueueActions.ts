@@ -558,6 +558,8 @@ export function registerChatQueueActions(): void {
 			ContextKeyExpr.or(
 				ChatContextKeys.inputHasText,
 				ContextKeyExpr.and(ChatContextKeys.hasSecondaryExecuteActions, ChatContextKeys.inputHasSendableContent),
+				// An edited queued or steering message can be removed from the dropdown even once its text is cleared.
+				editingQueueOrSteer,
 			),
 		),
 		group: 'navigation',

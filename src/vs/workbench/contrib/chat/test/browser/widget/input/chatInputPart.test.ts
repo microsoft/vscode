@@ -232,11 +232,13 @@ suite('ChatInputPart', () => {
 		});
 		instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
 		let labels: (string | undefined)[] = [];
+		let enabled: boolean[] = [];
 		let selectLast: (() => void) | undefined;
 		instantiationService.stub(IActionWidgetService, {
 			hide() { },
 			show: (_user, _preview, items, delegate) => {
 				labels = items.map(item => item.label);
+				enabled = items.map(item => !item.disabled);
 				const last = items.at(-1)?.item;
 				selectLast = () => last && delegate.onSelect(last);
 				delegate.onHide?.();
@@ -281,7 +283,15 @@ suite('ChatInputPart', () => {
 		pending = ['q1', 'q2'];
 		selectLast?.();
 		await timeout(0);
-		assert.deepStrictEqual({ offered, staleCalls, calls }, {
+
+		// With its content cleared, the edited message can still be removed but nothing can be sent.
+		ChatContextKeys.inputHasText.bindTo(contextKeyService).set(false);
+		open(queued);
+		const enabledWithoutContent = enabled;
+		open(undefined);
+		assert.deepStrictEqual({ offered, staleCalls, calls, enabledWithoutContent, enabledWithoutContentOrEdit: enabled }, {
+			enabledWithoutContent: [false, false, false, true],
+			enabledWithoutContentOrEdit: [true, false, false],
 			offered: ['Steer with Message', 'Steer with Message', 'Remove from Queue', 'Remove from Queue'],
 			staleCalls: [],
 			calls: ['finishedEditing', ['workbench.action.chat.removePendingRequest', { sessionResource, pendingRequestId: 'q1' }]],
