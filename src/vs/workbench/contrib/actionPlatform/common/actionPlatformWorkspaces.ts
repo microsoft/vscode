@@ -30,6 +30,8 @@ export interface IActionPlatformAppInProject {
 	readonly tearing_down?: boolean;
 	readonly archived?: boolean;
 	readonly ci?: string | null;
+	readonly url?: string;
+	readonly default_branch?: string;
 }
 
 export interface IActionPlatformProjectRow {

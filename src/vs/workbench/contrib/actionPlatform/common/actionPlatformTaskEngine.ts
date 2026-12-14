@@ -164,6 +164,7 @@ export interface IEngineStore {
 export interface IEngineApp {
 	readonly repo: string;
 	readonly defaultBranch: string;
+	readonly platformBranch?: string;
 }
 
 export interface IEnginePorts {
@@ -192,6 +193,7 @@ export class TaskEngine {
 	readonly onDidChangeLane: Event<ILaneChange> = this._onDidChangeLane.event;
 
 	private readonly issueLocks = new Map<string, Promise<void>>();
+	private readonly bases = new Map<string, string>();
 
 	constructor(private readonly ports: IEnginePorts) { }
 
@@ -365,15 +367,15 @@ export class TaskEngine {
 				throw new TaskEngineError('git', 'The worktree has uncommitted changes. Review them before resuming.', true);
 			}
 		} else if (await this.gitCall(() => this.ports.git.branchExists(app.repo, branch, false))) {
-			await this.gitCall(() => this.ports.git.worktreeAdd(app.repo, path, branch, defaults.baseBranch, true));
+			await this.gitCall(() => this.ports.git.worktreeAdd(app.repo, path, branch, this.bases.get(app.repo) ?? defaults.baseBranch, true));
 		} else {
-			await this.gitCall(() => this.ports.git.fetch(app.repo, defaults.baseBranch));
+			const base = await this.baseOf(app);
 
-			if (!await this.gitCall(() => this.ports.git.branchExists(app.repo, defaults.baseBranch, true))) {
-				throw new TaskEngineError('git', `origin/${defaults.baseBranch} does not exist. Choose another base branch in the defaults.`, true);
+			if (!await this.gitCall(() => this.ports.git.branchExists(app.repo, base, true))) {
+				throw new TaskEngineError('git', `origin/${base} does not exist. Choose another base branch in the defaults.`, true);
 			}
 
-			await this.gitCall(() => this.ports.git.worktreeAdd(app.repo, path, branch, defaults.baseBranch, false));
+			await this.gitCall(() => this.ports.git.worktreeAdd(app.repo, path, branch, base, false));
 		}
 
 		await this.setLane(taskId, appId, current => ({ ...current, branch, worktreePath: path }));
@@ -501,7 +503,7 @@ export class TaskEngine {
 	private async commitStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {
 		const lane = this.lane(taskId, appId);
 		const app = this.app(taskId, appId);
-		const base = this.ports.defaults().baseBranch;
+		const base = this.bases.get(app.repo) ?? this.ports.defaults().baseBranch;
 		const current = await this.gitCall(() => this.ports.git.currentBranch(app.repo, lane.worktreePath!));
 
 		if (PROTECTED_BRANCHES.includes(current) || current !== lane.branch) {
@@ -547,7 +549,7 @@ export class TaskEngine {
 		const task = this.task(taskId);
 		const lane = this.lane(taskId, appId);
 		const app = this.app(taskId, appId);
-		const base = this.ports.defaults().baseBranch;
+		const base = this.bases.get(app.repo) ?? this.ports.defaults().baseBranch;
 		const commits = await this.gitCall(() => this.ports.git.log(app.repo, lane.worktreePath!, base));
 		const head = commits[0]?.sha;
 		const pushed = lane.stages?.filter(record => record.stage === LaneStage.Push && record.status === 'done').pop()?.output;
@@ -611,6 +613,32 @@ export class TaskEngine {
 		}
 
 		throw new TaskEngineError('user', 'Stopped');
+	}
+
+	private async baseOf(app: IEngineApp): Promise<string> {
+		const configured = this.ports.defaults().baseBranch;
+		const known = this.bases.get(app.repo);
+
+		if (known) {
+			return known;
+		}
+
+		let base = configured;
+
+		try {
+			await this.gitCall(() => this.ports.git.fetch(app.repo, configured));
+		} catch (err) {
+			if (!app.platformBranch || app.platformBranch === configured) {
+				throw err;
+			}
+
+			base = app.platformBranch;
+			await this.gitCall(() => this.ports.git.fetch(app.repo, base));
+		}
+
+		this.bases.set(app.repo, base);
+
+		return base;
 	}
 
 	private async gitCall<T>(call: () => Promise<T>): Promise<T> {

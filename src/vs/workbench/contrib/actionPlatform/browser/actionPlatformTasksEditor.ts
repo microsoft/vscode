@@ -29,6 +29,8 @@ import { IThemeService } from '../../../../platform/theme/common/themeService.js
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
 import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
+import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
+import { VIEWLET_ID } from '../../files/common/files.js';
 import { TreeView, TreeViewPane } from '../../../browser/parts/views/treeView.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
@@ -83,6 +85,7 @@ export const enum ActionPlatformTaskCommands {
 
 const TASKS_VIEW_CONTAINER_ID = 'workbench.view.actionPlatformTasks';
 const TASKS_VIEW_ID = 'workbench.view.actionPlatformTasks.list';
+const TASKS_EXPLORER_VIEW_ID = 'workbench.view.actionPlatformTasks.explorer';
 
 const tasksIcon = registerIcon('action-platform-tasks-icon', Codicon.tasklist, localize('actionPlatform.tasksIcon', "Icon of the Action Platform Tasks view and editor."));
 
@@ -259,7 +262,7 @@ export class ActionPlatformTasksEditor extends EditorPane {
 
 	private async loadIssues(): Promise<void> {
 		const request = ++this.issuesRequest;
-		const apps = this.workspaces.apps().filter(app => this.workspaces.isCloned(app));
+		const apps = this.workspaces.apps();
 
 		this.issuesLoading = true;
 		this.render();
@@ -418,7 +421,7 @@ export class ActionPlatformTasksEditor extends EditorPane {
 	}
 
 	private renderIssues(container: HTMLElement, store: DisposableStore): void {
-		const apps = this.workspaces.apps().filter(app => this.workspaces.isCloned(app));
+		const apps = this.workspaces.apps();
 
 		if (!apps.length) {
 			append(container, $('.ap-t-empty')).textContent = localize('actionPlatform.issues.noApps', "No cloned apps. Clone an app to list its open issues.");
@@ -968,7 +971,7 @@ class TasksDataProvider implements ITreeViewDataProvider {
 
 		await this.tasks.ready;
 
-		return sortTasks(this.tasks.list({ filter: 'all', search: '' }), 'updated').filter(task => task.state === TaskState.Running || task.state === TaskState.Waiting).map(task => ({
+		return sortTasks(this.tasks.list({ filter: 'all', search: '' }), 'updated').map(task => ({
 			handle: task.id,
 			label: { label: task.title },
 			description: `${task.id} \u00b7 ${stateLabel(task.state)}`,
@@ -1001,8 +1004,14 @@ class ActionPlatformTasksContribution extends Disposable implements IWorkbenchCo
 		}, ViewContainerLocation.Sidebar);
 		const treeView = this._register(instantiationService.createInstance(TreeView, TASKS_VIEW_ID, localize('actionPlatform.tasksView', "Tasks")));
 
+		const explorerTreeView = this._register(instantiationService.createInstance(TreeView, TASKS_EXPLORER_VIEW_ID, localize('actionPlatform.tasksExplorerView', "Tasks")));
+
 		treeView.dataProvider = new TasksDataProvider(tasks);
-		this._register(tasks.onDidChangeTasks(() => treeView.refresh()));
+		explorerTreeView.dataProvider = new TasksDataProvider(tasks);
+		this._register(tasks.onDidChangeTasks(() => {
+			treeView.refresh();
+			explorerTreeView.refresh();
+		}));
 
 		const badge = this._register(new MutableDisposable());
 		const updateBadge = () => {
@@ -1025,6 +1034,23 @@ class ActionPlatformTasksContribution extends Disposable implements IWorkbenchCo
 			treeView,
 			order: 0
 		}], container);
+
+		const explorerContainer = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).get(VIEWLET_ID);
+
+		if (explorerContainer) {
+			// eslint-disable-next-line local/code-no-dangerous-type-assertions
+			Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry).registerViews([<ITreeViewDescriptor>{
+				id: TASKS_EXPLORER_VIEW_ID,
+				name: localize2('actionPlatform.tasksExplorerView', "Tasks"),
+				ctorDescriptor: new SyncDescriptor(TreeViewPane),
+				containerIcon: tasksIcon,
+				canToggleVisibility: true,
+				canMoveView: true,
+				when: ContextKeyExpr.equals('workbenchState', 'workspace'),
+				treeView: explorerTreeView,
+				order: 5
+			}], explorerContainer);
+		}
 
 		this._register(viewsService.onDidChangeViewContainerVisibility(e => {
 			if (e.id === TASKS_VIEW_CONTAINER_ID && e.visible) {

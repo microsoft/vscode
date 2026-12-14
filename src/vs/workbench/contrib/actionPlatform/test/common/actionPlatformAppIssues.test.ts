@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { issueTaskDescription, parseAppIssues } from '../../common/actionPlatformAppIssues.js';
+import { appIssuesArgv, githubRepository, issueTaskDescription, parseAppIssues } from '../../common/actionPlatformAppIssues.js';
 
 suite('ActionPlatform app issues', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -35,5 +35,13 @@ suite('ActionPlatform app issues', () => {
 
 	test('task description carries number, title and url', () => {
 		assert.strictEqual(issueTaskDescription({ number: 7, title: 'Fix login', url: 'https://x/7', labels: [], updatedAt: '' }), 'Resolve #7: Fix login\nhttps://x/7');
+	});
+
+	test('repository comes from the github url', () => {
+		assert.deepStrictEqual([githubRepository('https://github.com/dotflow-io/dotflow.git'), githubRepository('git@github.com:dotflow-io/docs.git'), githubRepository('https://gitlab.com/a/b.git'), githubRepository(undefined)], ['dotflow-io/dotflow', 'dotflow-io/docs', undefined, undefined]);
+	});
+
+	test('issues command targets the repository', () => {
+		assert.deepStrictEqual(appIssuesArgv('a/b').slice(0, 5), ['gh', 'issue', 'list', '--repo', 'a/b']);
 	});
 });

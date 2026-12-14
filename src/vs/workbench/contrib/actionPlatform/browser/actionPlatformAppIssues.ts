@@ -10,7 +10,7 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { APP_ISSUES_ARGV, IAppIssue, parseAppIssues } from '../common/actionPlatformAppIssues.js';
+import { appIssuesArgv, githubRepository, IAppIssue, parseAppIssues } from '../common/actionPlatformAppIssues.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorkspaces.js';
 
@@ -59,10 +59,6 @@ class ActionPlatformAppIssues extends Disposable implements IActionPlatformAppIs
 	}
 
 	async list(app: IWorkspaceApp, token: CancellationToken): Promise<IAppIssuesResult> {
-		if (!this.workspaces.isCloned(app)) {
-			return { issues: [] };
-		}
-
 		const cached = this.cache.get(app.key);
 
 		if (cached && Date.now() - cached.at < CACHE_MS) {
@@ -99,8 +95,14 @@ class ActionPlatformAppIssues extends Disposable implements IActionPlatformAppIs
 	}
 
 	private async run(app: IWorkspaceApp): Promise<IAppIssuesResult> {
+		const repository = githubRepository(app.app.url);
+
+		if (!repository) {
+			return { issues: [] };
+		}
+
 		try {
-			const run = await this.platform.runCommand({ cwd: app.folder.fsPath, argv: APP_ISSUES_ARGV, timeoutMs: 30_000 });
+			const run = await this.platform.runCommand({ cwd: this.workspaces.isCloned(app) ? app.folder.fsPath : '/', argv: appIssuesArgv(repository), timeoutMs: 30_000 });
 
 			if (run.timedOut) {
 				return unavailable(localize('actionPlatform.issues.timedOut', "timed out"));

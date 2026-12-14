@@ -136,7 +136,15 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			},
 			platform: {
 				canWrite: async () => !!(await this.platform.session())?.scopes.includes('write'),
-				createIssue: (task, appId, body) => this.platform.request(`${this.appPath(task, this.registryId(task, appId))}/issues`, { method: 'POST', body, organization: task.organizationId }, CancellationToken.None),
+				createIssue: async (task, appId, body) => {
+					const path = `${this.appPath(task, this.registryId(task, appId))}/issues`;
+
+					try {
+						return await this.platform.request(path, { method: 'POST', body, organization: task.organizationId }, CancellationToken.None);
+					} catch (error) {
+						throw new Error(`${error instanceof Error ? error.message : String(error)} (POST ${path})`);
+					}
+				},
 				findPullRequest: async (task, appId, branch) => {
 					const result = await this.platform.request<IEnginePullRequest | { pull_request?: IEnginePullRequest } | null>(`${this.appPath(task, this.registryId(task, appId))}/pull-request?branch=${encodeURIComponent(branch)}`, { organization: task.organizationId }, CancellationToken.None).catch(() => null);
 
@@ -167,7 +175,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			app: (task, lane) => {
 				const app = this.workspaces.apps().find(entry => entry.key === lane.appKey || (entry.app.id === lane.appId && entry.project.id === task.projectId));
 
-				return app && this.workspaces.isCloned(app) ? { repo: app.folder.fsPath, defaultBranch: this.workspaces.git(app.key)?.branch ?? 'develop' } : undefined;
+				return app && this.workspaces.isCloned(app) ? { repo: app.folder.fsPath, defaultBranch: this.workspaces.git(app.key)?.branch ?? 'develop', platformBranch: app.app.default_branch } : undefined;
 			},
 			defaults: () => this.detection.defaults(),
 			sleep: (ms, token) => timeout(ms, token),

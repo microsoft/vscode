@@ -16,7 +16,23 @@ export interface IParsedAppIssues {
 	readonly error?: string;
 }
 
-export const APP_ISSUES_ARGV: readonly string[] = ['gh', 'issue', 'list', '--state', 'open', '--limit', '30', '--json', 'number,title,url,labels,updatedAt'];
+const APP_ISSUES_FLAGS: readonly string[] = ['--state', 'open', '--limit', '30', '--json', 'number,title,url,labels,updatedAt'];
+
+/**
+ * The owner/name of a GitHub repository url, or undefined when the url is not a GitHub one.
+ */
+export function githubRepository(url: string | undefined): string | undefined {
+	const match = /github\.com[:/](?<owner>[^/\s]+)\/(?<name>[^/\s]+?)(?:\.git)?\/?$/.exec((url ?? '').trim());
+
+	return match?.groups ? `${match.groups.owner}/${match.groups.name}` : undefined;
+}
+
+/**
+ * The gh arguments listing the open issues of a repository.
+ */
+export function appIssuesArgv(repository: string): string[] {
+	return ['gh', 'issue', 'list', '--repo', repository, ...APP_ISSUES_FLAGS];
+}
 
 /**
  * Parses the JSON printed by `gh issue list --json number,title,url,labels,updatedAt`.
