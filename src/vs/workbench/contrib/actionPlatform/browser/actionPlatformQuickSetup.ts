@@ -62,7 +62,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		[ActionPlatformTaskSettings.DefaultProvider]: { type: 'string', default: '', enum: ['', ...AGENT_CLIS], scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.defaultProvider', "Agent used for new tasks. Empty uses the first detected of claude, codex, gemini and copilot.") },
 		[ActionPlatformTaskSettings.Models]: { type: 'object', default: {}, scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.models', "Model per agent provider, for example {\"claude\": \"sonnet\"}.") },
 		[ActionPlatformTaskSettings.MaxParallel]: { type: 'number', default: 3, minimum: 1, maximum: 16, scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.maxParallel', "Agents that run at the same time.") },
-		[ActionPlatformTaskSettings.PermissionPolicy]: { type: 'string', default: 'recommended', enum: ['recommended', 'strict'], scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.permissionPolicy', "What agents may do without asking. Strict also asks before running commands.") },
+		[ActionPlatformTaskSettings.PermissionPolicy]: { type: 'string', default: 'recommended', enum: ['recommended', 'strict', 'allowAll'], scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.permissionPolicy', "What agents may do without asking. Strict also asks before running commands. Allow All never asks and lets agents run any tool and command.") },
 		[ActionPlatformTaskSettings.TimeoutMinutes]: { type: 'number', default: 60, minimum: 1, scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.timeoutMinutes', "Minutes an agent run may take before it is stopped.") },
 		[ActionPlatformTaskSettings.BriefingTokenBudget]: { type: 'number', default: 12000, minimum: 500, scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.briefingTokenBudget', "Estimated tokens above which a briefing shows a warning.") },
 		[ActionPlatformTaskSettings.OutputMaxLines]: { type: 'number', default: 10000, minimum: 100, scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.outputMaxLines', "Maximum raw output lines kept per agent run.") },
@@ -346,7 +346,7 @@ export class ActionPlatformQuickSetupEditor extends EditorPane {
 		field(localize('actionPlatform.setup.branchPatternNoIssue', "Branch pattern without issue"), ActionPlatformTaskSettings.BranchPatternNoIssue, defaults.branchPatternNoIssue);
 		field(localize('actionPlatform.setup.baseBranch', "Base branch"), ActionPlatformTaskSettings.BaseBranch, defaults.baseBranch);
 		field(localize('actionPlatform.setup.retries', "Retries"), ActionPlatformTaskSettings.MaxRetries, defaults.maxRetries);
-		field(localize('actionPlatform.setup.policy', "Permission policy"), ActionPlatformTaskSettings.PermissionPolicy, defaults.permissionPolicy, ['recommended', 'strict']);
+		field(localize('actionPlatform.setup.policy', "Permission policy"), ActionPlatformTaskSettings.PermissionPolicy, defaults.permissionPolicy, ['recommended', 'strict', 'allowAll']);
 		field(localize('actionPlatform.setup.follow', "Follow mode"), ActionPlatformTaskSettings.FollowMode, defaults.followMode);
 		field(localize('actionPlatform.setup.addWorktrees', "Add worktrees to workspace"), ActionPlatformTaskSettings.AddWorktreesToWorkspace, defaults.addWorktreesToWorkspace);
 

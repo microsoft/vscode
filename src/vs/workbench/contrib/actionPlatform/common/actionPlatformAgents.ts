@@ -299,6 +299,10 @@ function evaluateCommand(command: string, worktree: string, policy: PermissionPo
 }
 
 export function evaluatePolicy(call: IToolCall, worktree: string, policy: PermissionPolicy, testCommand?: readonly string[]): IPolicyDecision {
+	if (policy === 'allowAll') {
+		return { allowed: true, category: 'other' };
+	}
+
 	const name = normalizeName(call.name);
 
 	if (name.startsWith('mcp__') || name.includes('/') || name.startsWith('mcp_')) {

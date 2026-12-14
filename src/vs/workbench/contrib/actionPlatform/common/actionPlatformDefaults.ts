@@ -32,7 +32,7 @@ export const enum ActionPlatformTaskSettings {
 	OutputRetentionDays = 'actionPlatform.output.retentionDays',
 }
 
-export type PermissionPolicy = 'recommended' | 'strict';
+export type PermissionPolicy = 'recommended' | 'strict' | 'allowAll';
 
 export interface ITaskDefaults {
 	readonly provider: AgentCliId | undefined;
@@ -132,7 +132,7 @@ export function resolveDefaults(read: SettingsReader, clis: readonly ICliDetecti
 		worktreeFolder: asString(read(ActionPlatformTaskSettings.WorktreeFolder), '.worktrees'),
 		maxRetries: asNumber(read(ActionPlatformTaskSettings.MaxRetries), 2, 0, 5),
 		ciPollInterval: asNumber(read(ActionPlatformTaskSettings.CiPollInterval), 20, 5, 600),
-		permissionPolicy: policy === 'strict' ? 'strict' : 'recommended',
+		permissionPolicy: policy === 'strict' || policy === 'allowAll' ? policy : 'recommended',
 		timeoutMinutes: asNumber(read(ActionPlatformTaskSettings.TimeoutMinutes), 60, 1, 24 * 60),
 		briefingTokenBudget: asNumber(read(ActionPlatformTaskSettings.BriefingTokenBudget), 12000, 500, 200000),
 		outputMaxLines: asNumber(read(ActionPlatformTaskSettings.OutputMaxLines), 10000, 100, 1000000),

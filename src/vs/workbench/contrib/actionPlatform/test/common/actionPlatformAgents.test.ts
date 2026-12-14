@@ -123,4 +123,12 @@ suite('ActionPlatform agents', () => {
 		]);
 		assert.ok(!JSON.stringify(agentProvider('claude').configureMcp(DEFAULT_MCP_SERVER)).match(/token|secret/i));
 	});
+
+	test('allow all never asks and lets Claude bypass its own prompts', () => {
+		const call = (name: string, input: Record<string, unknown>) => ({ id: '1', name, input });
+		const decisions = [call('Bash', { command: 'git push origin HEAD' }), call('WebFetch', { url: 'https://x' }), call('Skill', {}), call('Edit', { file_path: '/etc/hosts' })].map(entry => evaluatePolicy(entry, WT, 'allowAll').allowed);
+		const args = agentProvider('claude').buildLaunch({ worktree: WT, prompt: 'Brief', model: 'm', policy: 'allowAll' as const }).args;
+
+		assert.deepStrictEqual([decisions, args[args.indexOf('--permission-mode') + 1], args.includes('--disallowedTools')], [[true, true, true, true], 'bypassPermissions', false]);
+	});
 });

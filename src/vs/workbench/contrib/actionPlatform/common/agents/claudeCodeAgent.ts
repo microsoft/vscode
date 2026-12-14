@@ -113,11 +113,15 @@ export class ClaudeCodeAgent implements IAgentProvider {
 			'--output-format', 'stream-json',
 			'--input-format', 'stream-json',
 			'--verbose',
-			'--permission-mode', 'default',
+			'--permission-mode', options.policy === 'allowAll' ? 'bypassPermissions' : 'default',
 			'--mcp-config', options.mcpConfigPath ?? CLAUDE_MCP_CONFIG,
 			'--allowedTools', allowed.join(','),
-			'--disallowedTools', CLAUDE_DISALLOWED_TOOLS.filter(tool => !options.allowOnce?.includes(tool)).join(','),
 		];
+
+		if (options.policy !== 'allowAll') {
+			args.push('--disallowedTools', CLAUDE_DISALLOWED_TOOLS.filter(tool => !options.allowOnce?.includes(tool)).join(','));
+		}
+
 
 		if (options.model) {
 			args.push('--model', options.model);
