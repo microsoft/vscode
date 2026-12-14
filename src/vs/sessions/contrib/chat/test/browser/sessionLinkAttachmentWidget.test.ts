@@ -68,20 +68,25 @@ suite('SessionLinkAttachmentWidget', () => {
 
 		const attachment: IChatRequestSessionLinkVariableEntry = { kind: 'sessionLink', id: `sessionLink:${link}`, name: 'Session', value: link };
 		const widget = store.add(instantiationService.createInstance(SessionLinkAttachmentWidget, attachment, { shouldFocusClearButton: false, supportsDeletion: true }, document.createElement('div')));
-		const icon = () => {
-			const current = [...widget.element.querySelector('.chat-session-link-attachment-icon')!.children].filter(child => !(child as HTMLElement).dataset.iconFadingOut).at(-1)!;
-			return current.classList.contains('monaco-pixel-spinner') ? 'spinner' : [...current.classList].find(className => className.startsWith('codicon-'));
+		const codiconClass = (element: Element | null | undefined) => Array.from(element?.classList ?? []).find(className => className.startsWith('codicon-'));
+		const render = () => {
+			const label = widget.element.querySelector('.chat-attached-context-custom-text')!;
+			const status = label.nextElementSibling;
+			const statusGlyph = Array.from(status?.children ?? []).findLast(child => !child.hasAttribute('data-icon-fading-out'));
+			return {
+				leadingIcon: codiconClass(label.previousElementSibling),
+				label: label.textContent,
+				trailingStatus: status && !status.hasAttribute('hidden')
+					? (statusGlyph?.classList.contains('monaco-pixel-spinner') ? 'spinner' : codiconClass(statusGlyph) ?? 'empty')
+					: undefined,
+				displayName: widget.displayName,
+				ariaLabel: widget.element.ariaLabel,
+			};
 		};
-		const render = () => ({
-			label: widget.element.querySelector('.chat-attached-context-custom-text')?.textContent,
-			displayName: widget.displayName,
-			icon: icon(),
-			ariaLabel: widget.element.ariaLabel,
-		});
 		return { widget, render, opened, contextMenus, copied };
 	}
 
-	test('shows the title and status of the linked session as the sessions list does, and follows them', () => {
+	test('keeps the session icon before the title as the trailing status changes, including when a PR is present', () => {
 		const status = observableValue('status', SessionStatus.InProgress);
 		const isRead = observableValue('isRead', true);
 		const completedStateIcon = observableValue<ThemeIcon | undefined>('completedStateIcon', undefined);
@@ -109,11 +114,14 @@ suite('SessionLinkAttachmentWidget', () => {
 			title.set('Fixed the login bug', tx);
 		});
 		const completed = render();
+		isRead.set(true, undefined);
+		const completedRead = render();
 
-		assert.deepStrictEqual({ inProgress, needsInput, completed }, {
-			inProgress: { label: 'Fix the login bug', displayName: 'Fix the login bug', icon: 'spinner', ariaLabel: 'Link to session Fix the login bug, In Progress' },
-			needsInput: { label: 'Fix the login bug', displayName: 'Fix the login bug', icon: 'codicon-status-2', ariaLabel: 'Link to session Fix the login bug, Needs input' },
-			completed: { label: 'Fixed the login bug', displayName: 'Fixed the login bug', icon: 'codicon-status-3-unread-git-pull-request', ariaLabel: 'Link to session Fixed the login bug, Completed' },
+		assert.deepStrictEqual({ inProgress, needsInput, completed, completedRead }, {
+			inProgress: { leadingIcon: 'codicon-agent', label: 'Fix the login bug', trailingStatus: 'spinner', displayName: 'Fix the login bug', ariaLabel: 'Link to session Fix the login bug, In Progress' },
+			needsInput: { leadingIcon: 'codicon-agent', label: 'Fix the login bug', trailingStatus: 'codicon-status-2', displayName: 'Fix the login bug', ariaLabel: 'Link to session Fix the login bug, Needs input' },
+			completed: { leadingIcon: 'codicon-agent', label: 'Fixed the login bug', trailingStatus: 'codicon-status-3-unread-git-pull-request', displayName: 'Fixed the login bug', ariaLabel: 'Link to session Fixed the login bug, Completed' },
+			completedRead: { leadingIcon: 'codicon-agent', label: 'Fixed the login bug', trailingStatus: 'codicon-status-3-git-pull-request', displayName: 'Fixed the login bug', ariaLabel: 'Link to session Fixed the login bug, Completed' },
 		});
 	});
 
@@ -136,8 +144,8 @@ suite('SessionLinkAttachmentWidget', () => {
 			chat: createWidget([session], URI.parse(buildOpenSessionLinkUri(backendSession, 'chat-2'))).render(),
 			unknown: createWidget([]).render(),
 		}, {
-			chat: { label: 'Review the tests', displayName: 'Review the tests', icon: 'codicon-status-4', ariaLabel: 'Link to chat Review the tests, Failed' },
-			unknown: { label: 'Session', displayName: 'Session', icon: 'codicon-agent', ariaLabel: 'Link to session' },
+			chat: { leadingIcon: 'codicon-comment-discussion', label: 'Review the tests', trailingStatus: 'codicon-status-4', displayName: 'Review the tests', ariaLabel: 'Link to chat Review the tests, Failed' },
+			unknown: { leadingIcon: 'codicon-agent', label: 'Session', trailingStatus: undefined, displayName: 'Session', ariaLabel: 'Link to session' },
 		});
 	});
 

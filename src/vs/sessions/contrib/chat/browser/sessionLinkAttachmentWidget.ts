@@ -50,11 +50,8 @@ interface ISessionLinkState {
 }
 
 /**
- * The pill of a link to an agent session in the chat input, see
- * {@link IChatRequestSessionLinkVariableEntry}. It shows the title of the
- * session, or of the chat that the link opens, with the status icon that the
- * sessions list shows beside it, and opens it when activated. Its context menu
- * copies the link.
+ * The pill for a session or chat link in the chat input. It shows the link
+ * type before the title and the sessions list's status icon after it.
  */
 export class SessionLinkAttachmentWidget extends Disposable implements IChatAttachmentWidgetInstance {
 
@@ -106,10 +103,11 @@ export class SessionLinkAttachmentWidget extends Disposable implements IChatAtta
 		if (options.supportsDeletion) {
 			this._addRemoveHandlers(options.shouldFocusClearButton);
 		}
-		const iconContainer = dom.append(this.element, dom.$('span.chat-session-link-attachment-icon'));
-		iconContainer.ariaHidden = 'true';
+		const typeIcon = this._chatId ? Codicon.commentDiscussion : Codicon.agent;
+		dom.append(this.element, dom.$(`span.chat-session-link-attachment-type${ThemeIcon.asCSSSelector(typeIcon)}`, { 'aria-hidden': 'true' }));
 		const label = dom.append(this.element, dom.$('span.chat-attached-context-custom-text'));
-		const statusIcon = this._register(instantiationService.createInstance(SessionStatusIcon, iconContainer));
+		const statusContainer = dom.append(this.element, dom.$('span.chat-session-link-attachment-status', { 'aria-hidden': 'true' }));
+		const statusIcon = this._register(instantiationService.createInstance(SessionStatusIcon, statusContainer));
 
 		const sessionsChanged = observableSignalFromEvent(this, sessionsManagementService.onDidChangeSessions);
 		const session = derived(this, reader => {
@@ -121,6 +119,7 @@ export class SessionLinkAttachmentWidget extends Disposable implements IChatAtta
 			const state = current && this._readState(current, reader);
 			this._displayName = state?.title ?? unknownName;
 			label.textContent = this._displayName;
+			statusContainer.hidden = !state;
 			if (state) {
 				statusIcon.setStatus(state.status, state.isRead, state.isArchived, state.completedStateIcon, state.resource);
 				const statusLabel = getSessionConversationStatusLabel(state.status);
@@ -131,7 +130,6 @@ export class SessionLinkAttachmentWidget extends Disposable implements IChatAtta
 			} else {
 				// The session is not one that this window knows, or not yet.
 				statusIcon.reset();
-				dom.append(iconContainer, dom.$(ThemeIcon.asCSSSelector(this._chatId ? Codicon.commentDiscussion : Codicon.agent)));
 				this._tooltip = unknownName;
 				this.element.ariaLabel = this._chatId
 					? localize('sessionLinkAttachment.unknownChatAriaLabel', "Link to chat")
