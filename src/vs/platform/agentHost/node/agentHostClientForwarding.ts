@@ -26,7 +26,7 @@ import { parseGpgDirs, useKeyboxdPattern } from './clientForwardingHost.js';
 import { applyClientGitConfig, IClientGitConfigTarget } from './clientGitConfig.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
-import { readChatSandboxStates, readSessionSandboxState } from '../common/meta/agentSandboxStateMeta.js';
+import { type ISessionSandboxState, readChatSandboxStates, readSessionSandboxState } from '../common/meta/agentSandboxStateMeta.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { ActionType } from '../common/state/sessionActions.js';
 import { shellEscape } from './sshRemoteAgentHostHelpers.js';
@@ -99,6 +99,10 @@ interface IGpgPlan {
 type GpgSkipReason = 'noGnuPG' | 'ownKeys';
 
 const gitCredentialRequestValidator = vObj({ operation: clientGitCredentialOperationValidator, input: vString() });
+
+function sandboxWithholdsForwarding(state: ISessionSandboxState | undefined): boolean {
+	return state?.enabled === true || (state?.enabled === undefined && state?.error !== undefined);
+}
 
 const noForwarding: ClientForwardingDescription = { gitConfig: false, gitCredentials: false, sshAgent: false, gpgAgent: false, keyboxd: false };
 
@@ -329,8 +333,8 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 			const state = this._stateManager.getSessionState(session);
 			if (this._configurationService.getSessionSandboxEnabled(session)
 				|| this._configurationService.getSessionConfigValues(session)?.[SessionConfigKey.SandboxEnabled] === 'on'
-				|| readSessionSandboxState(state)?.enabled
-				|| [...readChatSandboxStates(state).values()].some(chat => chat.enabled)) {
+				|| sandboxWithholdsForwarding(readSessionSandboxState(state))
+				|| [...readChatSandboxStates(state).values()].some(sandboxWithholdsForwarding)) {
 				return session;
 			}
 		}

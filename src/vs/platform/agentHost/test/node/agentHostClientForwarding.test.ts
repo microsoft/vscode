@@ -399,14 +399,15 @@ suite('AgentHostClientForwarding', () => {
 			});
 			// The processes of a sandboxed session share the environment, so nothing is forwarded once it exists, not even
 			// what a pending lookup returns. Like the Copilot runtime, the session applies its sandbox state to its metadata.
+			const session = 'copilot:/sandboxed';
+			const target = { session, chat: buildDefaultChatUri(session) };
 			duringCredentialLookup = () => {
-				const session = 'copilot:/sandboxed';
 				stateManager.createSession({
 					resource: session, provider: 'copilot', title: 'Sandboxed', status: SessionStatus.Idle,
 					createdAt: '2026-01-01T00:00:00Z', modifiedAt: '2026-01-01T00:00:00Z',
 					defaultChat: buildDefaultChatUri(session),
 				});
-				configuration.setChatSandboxEnabled({ session, chat: buildDefaultChatUri(session) }, true);
+				configuration.setChatSandboxEnabled(target, true);
 			};
 			const sandboxed = {
 				gitOutput: await run('git', ['credential', 'fill'], 'protocol=https\nhost=example.com\n\n'),
@@ -414,6 +415,8 @@ suite('AgentHostClientForwarding', () => {
 				heldClosed: await heldClosed,
 				reply: [...await request(requestIdentities)],
 			};
+			configuration.reportChatSandboxConflict(target, 'Managed sandbox conflict', true);
+			const afterResumeConflict = [...await request(requestIdentities)];
 
 			registration.dispose();
 			await service.settled();
@@ -427,6 +430,7 @@ suite('AgentHostClientForwarding', () => {
 				gitOutput,
 				identity,
 				sandboxed,
+				afterResumeConflict,
 				requests,
 				afterClient,
 				events,
@@ -440,6 +444,7 @@ suite('AgentHostClientForwarding', () => {
 				gitOutput: 'protocol=https\nhost=example.com\nusername=user\npassword=secret\n',
 				identity: 'user.name Client User\nuser.email client@example.com\n',
 				sandboxed: { gitOutput: '', heldReply: 'agent:held', heldClosed: true, reply: [0, 0, 0, 5, 12, 0, 0, 0, 0] },
+				afterResumeConflict: [0, 0, 0, 5, 12, 0, 0, 0, 0],
 				requests: [['gitConfig'], ['open', 'ssh-agent'], ['gitCredential', 'get', true], ['open', 'ssh-agent'], ['gitCredential', 'get', true]],
 				afterClient: { sshAuthSock: true, reply: [0, 0, 0, 5, 12, 0, 0, 0, 0] },
 				// The second connection to the client's SSH agent is the same use.
