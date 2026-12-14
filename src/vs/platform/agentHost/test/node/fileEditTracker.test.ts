@@ -718,6 +718,22 @@ suite('FileEditTracker', () => {
 		});
 	});
 
+	test('reports a deleted file without an after state', async () => {
+		const path = '/workspace/deleted.txt';
+		await fileService.writeFile(URI.file(path), VSBuffer.fromString('deleted'));
+		await tracker.trackEditStart(path);
+		await fileService.del(URI.file(path));
+		await tracker.completeEdit(path);
+		const fileEdit = await tracker.takeCompletedEdit('turn-1', 'deleted', path, '', undefined, undefined, false);
+		// The edit as a client receives it.
+		const live = normalizeFileEdit(JSON.parse(JSON.stringify(fileEdit)));
+		const persisted = (await db.getAllFileEdits()).find(record => record.toolCallId === 'deleted');
+
+		assert.deepStrictEqual({ live: live?.kind, hasAfter: live?.afterContentUri !== undefined, persisted: persisted?.kind }, {
+			live: 'delete', hasAfter: false, persisted: 'delete',
+		});
+	});
+
 	for (const unreadable of ['before', 'after'] as const) {
 		test(`does not report the edit of an existing file that could not be read ${unreadable} the edit`, async () => {
 			const resource = URI.file('/workspace/unreadable.txt');

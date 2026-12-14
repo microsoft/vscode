@@ -16,11 +16,11 @@ import { ILogService } from '../../../log/common/log.js';
 import { IDiffComputeService, IOffsetEdit } from '../../common/diffComputeService.js';
 import { AttributedToolResultFileEditContent, FILE_EDIT_ATTRIBUTION_PROPERTY, IAgentEditAttributionService, IFileEditAttributionMarker } from '../../common/fileEditAttribution.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
-import { buildSessionDbUri } from '../../common/sessionDbUri.js';
-import { FileEditKind, ToolResultContentType, type ToolResultFileEditContent } from '../../common/state/sessionState.js';
+import { FileEditKind, type ToolResultFileEditContent } from '../../common/state/sessionState.js';
 import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { IAgentHostFileEditCoordinator } from '../agentHostFileEditCoordinator.js';
 import { getFileEditResourceKey } from '../fileEditPath.js';
+import { toToolResultFileEditContent } from '../fileEditToolResult.js';
 import { extractAiChunks } from './editChunkExtractor.js';
 import { IEditSurvivalReporterFactory } from './editSurvivalReporter.js';
 import { IEditArcReporterService } from './editArcReporter.js';
@@ -291,8 +291,9 @@ export class FileEditTracker extends Disposable {
 		const afterText = after.content.toString();
 		const completionTime = Date.now();
 
-		// Existence, not size, tells a created file from an edited one: either can be empty.
-		const isCreate = !before.existed && after.existed;
+		// Existence, not size, tells a created or deleted file from an edited one: any of them can be empty.
+		const kind = before.existed === after.existed ? FileEditKind.Edit : after.existed ? FileEditKind.Create : FileEditKind.Delete;
+		const isCreate = kind === FileEditKind.Create;
 
 		let addedLines: number | undefined;
 		let removedLines: number | undefined;
@@ -319,7 +320,7 @@ export class FileEditTracker extends Disposable {
 					turnId,
 					toolCallId,
 					filePath,
-					kind: isCreate ? FileEditKind.Create : FileEditKind.Edit,
+					kind,
 					beforeContent: beforeBytes,
 					afterContent: afterBytes,
 					addedLines,
@@ -335,19 +336,7 @@ export class FileEditTracker extends Disposable {
 		const autoTier = isThenable<string | undefined>(autoTierSnapshot) ? await autoTierSnapshot : autoTierSnapshot;
 		const storageUri = this._location.storage.toString();
 
-		const content: ToolResultFileEditContent = {
-			type: ToolResultContentType.FileEdit,
-			// A created file has no before state, as when the edit is restored from the database, so undoing it removes the file.
-			before: isCreate ? undefined : {
-				uri: this._paths.toUri(filePath).toString(),
-				content: { uri: buildSessionDbUri(storageUri, toolCallId, filePath, 'before') },
-			},
-			after: {
-				uri: this._paths.toUri(filePath).toString(),
-				content: { uri: buildSessionDbUri(storageUri, toolCallId, filePath, 'after') },
-			},
-			diff: addedLines !== undefined ? { added: addedLines, removed: removedLines } : undefined,
-		};
+		const content = toToolResultFileEditContent(storageUri, { toolCallId, filePath, kind, addedLines, removedLines }, path => this._paths.toUri(path));
 		if (this._paths.toUri(filePath).scheme !== Schemas.file) {
 			return content;
 		}

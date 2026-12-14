@@ -21,7 +21,7 @@ import { copilotSdkPathToUri, resolveCopilotSdkPath, type ICopilotSdkPathMapper 
 import { CopilotToolName, getInvocationMessage, getPastTenseMessage, getSdkImageGenerationMetadata, getToolIntention, getShellLanguage, getSubagentMetadata, getPhaseTaskCompleteMarkdown, getTaskCompleteMarkdown, getToolDisplayName, getToolInputString, getToolKind, getToolSummaryInputContract, getViewedResourceType, getSdkToolCallError, isEditTool, isHiddenTool, isTaskCompleteTool, synthesizeSkillToolCall, type SkillToolCallResolver, type TaskCompletionReview, type ToolAgentNameResolver } from './copilotToolDisplay.js';
 import { imageGenerationToolMetaKey } from '../../common/meta/agentImageGenerationMeta.js';
 import { AgentSystemNotificationKind, toAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
-import { buildSessionDbUri } from '../../common/sessionDbUri.js';
+import { toToolResultFileEditContent } from '../fileEditToolResult.js';
 import { getMediaMime } from '../../../../base/common/mime.js';
 import { buildCopilotSystemNotification, getCopilotSubagentDisplayNames } from './copilotSystemNotification.js';
 import { COPILOT_FUSION_PHASE_AGENT_NAME, formatFusionReviewContent, getFusionPhaseToolCallId, isCopilotFusionEvent, getFusionPhasePresentation, isProvisionalFusionConversationEvent } from './copilotFusionProgress.js';
@@ -1573,26 +1573,7 @@ function makeToolCallPart(
 	const edits = storedEdits?.get(d.toolCallId);
 	if (edits) {
 		for (const edit of edits) {
-			const beforeUri = edit.kind === 'rename' && edit.originalPath
-				? copilotSdkPathToUri(pathMapper, edit.originalPath).toString()
-				: copilotSdkPathToUri(pathMapper, edit.filePath).toString();
-			const afterUri = copilotSdkPathToUri(pathMapper, edit.filePath).toString();
-			const hasBefore = edit.kind !== 'create';
-			const hasAfter = edit.kind !== 'delete';
-			content.push({
-				type: ToolResultContentType.FileEdit,
-				before: hasBefore ? {
-					uri: beforeUri,
-					content: { uri: buildSessionDbUri(sessionUriStr, edit.toolCallId, edit.filePath, 'before') },
-				} : undefined,
-				after: hasAfter ? {
-					uri: afterUri,
-					content: { uri: buildSessionDbUri(sessionUriStr, edit.toolCallId, edit.filePath, 'after') },
-				} : undefined,
-				diff: (edit.addedLines !== undefined || edit.removedLines !== undefined)
-					? { added: edit.addedLines, removed: edit.removedLines }
-					: undefined,
-			});
+			content.push(toToolResultFileEditContent(sessionUriStr, edit, path => copilotSdkPathToUri(pathMapper, path)));
 		}
 	}
 
