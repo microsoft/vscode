@@ -5,7 +5,7 @@
 
 import { localize } from '../../../../nls.js';
 
-/** A note from someone on the VS Code team, shown on its own page in the story. */
+/** A note from someone on the VS Code team, shown beside a page of the story. */
 export interface IUnwrappedQuote {
 	readonly id: string;
 	readonly text: string;
@@ -15,15 +15,17 @@ export interface IUnwrappedQuote {
 	/** Their GitHub handle, without the @. */
 	readonly handle: string;
 	/**
-	 * The chapters the quote fits, by chapter ID. A quote with `thanks` can close the story, so keep those free of
-	 * anything that assumes AI use.
+	 * The pages the quote fits best, by page or chapter ID, such as `tokens` or `next`. Any quote can appear on any
+	 * page, so keep them readable on their own.
 	 */
 	readonly topics: readonly string[];
+	/** Whether the quote is about AI, so it is left out when AI features are turned off. */
+	readonly ai?: boolean;
 }
 
 /**
- * Sample quotes with made-up people, to hold the place until the team sends real ones. Each recap shows a few at
- * random, so the pool can grow without the story getting longer.
+ * Sample quotes with made-up people, to hold the place until the team sends real ones. Each page of a recap shows one,
+ * in a new random order every time, so the pool can grow as large as the team likes.
  */
 export function unwrappedQuotes(): readonly IUnwrappedQuote[] {
 	const pm = localize('unwrapped.quote.role.pm', "Product Manager, VS Code");
@@ -32,7 +34,7 @@ export function unwrappedQuotes(): readonly IUnwrappedQuote[] {
 	const manager = localize('unwrapped.quote.role.manager', "Engineering Manager, VS Code");
 	return [
 		{
-			id: 'sample-tokens', topics: ['tokens'],
+			id: 'sample-tokens', ai: true, topics: ['tokens'],
 			text: localize('unwrapped.quote.tokens', "Every token is a question someone cared enough to ask. Thank you for asking so many good ones."),
 			name: 'Sample Person A', role: pm, handle: 'sample-handle-a',
 		},
@@ -42,17 +44,17 @@ export function unwrappedQuotes(): readonly IUnwrappedQuote[] {
 			name: 'Sample Person B', role: engineer, handle: 'sample-handle-b',
 		},
 		{
-			id: 'sample-longest', topics: ['longest'],
+			id: 'sample-longest', ai: true, topics: ['longest'],
 			text: localize('unwrapped.quote.longest', "Long turns mean big problems. We love seeing what you hand off to the agent."),
 			name: 'Sample Person C', role: engineer, handle: 'sample-handle-c',
 		},
 		{
-			id: 'sample-models', topics: ['models'],
+			id: 'sample-models', ai: true, topics: ['models'],
 			text: localize('unwrapped.quote.models', "Picking the right model for the job is a skill. You clearly have it."),
 			name: 'Sample Person D', role: pm, handle: 'sample-handle-d',
 		},
 		{
-			id: 'sample-toolkit', topics: ['toolkit'],
+			id: 'sample-toolkit', ai: true, topics: ['toolkit'],
 			text: localize('unwrapped.quote.toolkit', "Skills and MCP servers are how you teach VS Code your way of working. Keep building your toolkit."),
 			name: 'Sample Person E', role: engineer, handle: 'sample-handle-e',
 		},
@@ -72,49 +74,53 @@ export function unwrappedQuotes(): readonly IUnwrappedQuote[] {
 			name: 'Sample Person H', role: manager, handle: 'sample-handle-h',
 		},
 		{
-			id: 'sample-thanks-1', topics: ['thanks'],
+			id: 'sample-thanks-1', topics: ['next'],
 			text: localize('unwrapped.quote.thanks1', "Every feature we shipped this year started with feedback from someone like you. Thank you."),
 			name: 'Sample Person I', role: pm, handle: 'sample-handle-i',
 		},
 		{
-			id: 'sample-thanks-2', topics: ['thanks'],
+			id: 'sample-thanks-2', topics: ['finale'],
 			text: localize('unwrapped.quote.thanks2', "We read every issue you file. Keep them coming, they shape what we build next."),
 			name: 'Sample Person J', role: engineer, handle: 'sample-handle-j',
 		},
 		{
-			id: 'sample-thanks-3', topics: ['thanks', 'year'],
+			id: 'sample-thanks-3', topics: ['intro', 'year'],
 			text: localize('unwrapped.quote.thanks3', "Showing up is the hardest part. You did it all year, and we're glad you did it with us."),
 			name: 'Sample Person K', role: designer, handle: 'sample-handle-k',
 		},
 	];
 }
 
-/** Where a quote goes in the story: after a chapter, or as the closing note before the ideas for next year. */
-export interface IUnwrappedQuotePlacement {
-	readonly quote: IUnwrappedQuote;
-	/** The chapter the quote follows, or undefined for the closing note. */
-	readonly after?: string;
-}
-
-function pick<T>(items: readonly T[], random: () => number): T | undefined {
-	return items.length ? items[Math.min(items.length - 1, Math.floor(random() * items.length))] : undefined;
+/** Who said a quote, as one line. */
+export function unwrappedQuoteAttribution(quote: IUnwrappedQuote): string {
+	return localize('unwrapped.quote.attribution', "{0}, {1} (@{2})", quote.name, quote.role, quote.handle);
 }
 
 /**
- * Chooses the quotes for one recap: one that fits a chapter the story tells, right after that chapter, and a closing
- * note of thanks. Quotes are never repeated, and each choice is random among the quotes that fit.
+ * Gives each page its own quote, shuffled again for every recap. A page gets a quote that names it when one is left,
+ * otherwise the next one in the shuffle that no later page names. Quotes repeat only once every one has been shown.
  */
-export function unwrappedPickQuotes(chapterIds: readonly string[], quotes: readonly IUnwrappedQuote[], random: () => number = Math.random): IUnwrappedQuotePlacement[] {
-	const placements: IUnwrappedQuotePlacement[] = [];
-	const told = chapterIds.filter(id => quotes.some(quote => quote.topics.includes(id)));
-	const after = pick(told, random);
-	if (after) {
-		const quote = pick(quotes.filter(quote => quote.topics.includes(after)), random)!;
-		placements.push({ quote, after });
+export function unwrappedQuotesForPages(pageIds: readonly string[], quotes: readonly IUnwrappedQuote[], random: () => number = Math.random): IUnwrappedQuote[] {
+	const shuffled = [...quotes];
+	for (let i = shuffled.length - 1; i > 0; i--) {
+		const j = Math.min(i, Math.floor(random() * (i + 1)));
+		[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
 	}
-	const closing = pick(quotes.filter(quote => quote.topics.includes('thanks') && !placements.some(placement => placement.quote === quote)), random);
-	if (closing) {
-		placements.push({ quote: closing });
-	}
-	return placements;
+	const result: IUnwrappedQuote[] = [];
+	let left: IUnwrappedQuote[] = [];
+	pageIds.forEach((id, i) => {
+		if (!shuffled.length) {
+			return;
+		}
+		if (!left.length) {
+			left = [...shuffled];
+		}
+		// Without a quote of its own, a page takes one that no later page is waiting for.
+		const later = pageIds.slice(i + 1);
+		const fits = left.findIndex(quote => quote.topics.includes(id));
+		const spare = left.findIndex(quote => !quote.topics.some(topic => later.includes(topic)));
+		const index = fits >= 0 ? fits : Math.max(0, spare);
+		result.push(left.splice(index, 1)[0]);
+	});
+	return result;
 }

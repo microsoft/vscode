@@ -47,7 +47,8 @@ import { UnwrappedImageExport, unwrappedExportFileName } from './unwrappedImageE
 import { IUnwrappedImageText, renderUnwrappedPageImage, renderUnwrappedStoryImage } from './unwrappedStoryImage.js';
 import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapterDetails, unwrappedChapters, unwrappedShareCaption, unwrappedShareHashtag } from './unwrappedPresentation.js';
 import { IUnwrappedSceneLayout, isUnwrappedRibbon, unwrappedFireworkTones, unwrappedGiftScene, UnwrappedGiftState, unwrappedTrophyTop, unwrappedVortexScene } from './unwrappedScenes.js';
-import { IUnwrappedPage, UnwrappedAccent, unwrappedQuoteAttribution, unwrappedStoryPages } from './unwrappedStory.js';
+import { IUnwrappedPage, UnwrappedAccent, unwrappedStoryPages } from './unwrappedStory.js';
+import { IUnwrappedQuote, unwrappedQuoteAttribution, unwrappedQuotes, unwrappedQuotesForPages } from './unwrappedQuotes.js';
 
 export const UNWRAPPED_VIEW_ID = 'sessions.unwrapped';
 export const UnwrappedFocused = new RawContextKey<boolean>('sessionsUnwrappedFocused', false);
@@ -68,6 +69,10 @@ const stageGap = 20;
 /** The controls under the card: their top margin, one row of buttons and the About summary, with a little slack. */
 const belowHeight = 72;
 const stagePadding = 20;
+/** The quote beside the stage: its distance from the page button, and how narrow or wide it can be. */
+const quoteGap = 32;
+const quoteMinWidth = 200;
+const quoteMaxWidth = 320;
 /** How long the drumroll before the verdict lasts, in milliseconds. */
 const drumroll = 950;
 /** How long after a page arrives its toy's hint appears, once the art has settled enough to play with. */
@@ -148,6 +153,10 @@ export class UnwrappedView extends AbstractCustomView {
 	private helpHintAnnounced = false;
 	/** Picks the notes from the team for each recap. Fixtures and stills fix it so the story is the same every time. */
 	quoteRandom: () => number = Math.random;
+	/** A note from the team for each page, beside the card when there is room. */
+	private quotes: readonly IUnwrappedQuote[] = [];
+	private quoteAside!: HTMLElement;
+	private quoteRoom = false;
 	private readonly viewportObserver = this._register(new MutableDisposable<DisposableStore>());
 	/** What toys can do to the card and the page: shake it, or do something later unless the page changes first. */
 	private readonly effects: IUnwrappedEffects = {
@@ -223,6 +232,9 @@ export class UnwrappedView extends AbstractCustomView {
 			this.playToy();
 		}));
 		this.nextButton = this.navButton(stage, 'next', Codicon.chevronRight, localize('unwrapped.nextPage', "Next Page"), () => this.go(this.index + 1, 'button'));
+		this.quoteAside = DOM.append(stage, DOM.$('aside.unwrapped-quote'));
+		this.quoteAside.setAttribute('aria-label', localize('unwrapped.quote.label', "From the VS Code team"));
+		this.quoteAside.hidden = true;
 
 		this.below = DOM.append(root, DOM.$('.unwrapped-below'));
 		// Links and hints sit above the buttons, so the buttons stay in one place from page to page.
@@ -295,8 +307,11 @@ export class UnwrappedView extends AbstractCustomView {
 					: localize('unwrapped.empty', "Your story is still ahead of you."), localize('unwrapped.empty.detail', "We didn't find any activity from {0} on this device. Chats from other devices, deleted chats and cloud sessions aren't included.", state.history.snapshot.year));
 				return;
 			}
-			const chapters = unwrappedChapters(state.history.snapshot, state.history.github, state.history.blobby, { suggestChat: this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled) });
-			this.pages = unwrappedStoryPages(state.history, chapters, { random: this.quoteRandom });
+			const chatEnabled = this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled);
+			const chapters = unwrappedChapters(state.history.snapshot, state.history.github, state.history.blobby, { suggestChat: chatEnabled });
+			this.pages = unwrappedStoryPages(state.history, chapters);
+			// Every load, including Refresh, deals the quotes out again.
+			this.quotes = unwrappedQuotesForPages(this.pages.map(page => page.id), unwrappedQuotes().filter(quote => chatEnabled || !quote.ai), this.quoteRandom);
 			this.setPlaying(!this.isReduced() && !this.accessibilityService.isScreenReaderOptimized(), false);
 			this.show(0, 'init');
 		}));
@@ -537,7 +552,7 @@ export class UnwrappedView extends AbstractCustomView {
 			this.later(drumroll + 650, () => this.field.burst(unwrappedCardWidth / 2, (unwrappedTrophyTop(layout) + 1) * unwrappedCellHeight, 36, ['gold', 'accent'], { speed: 0.3, up: 0.24 }));
 			return;
 		}
-		if ((page.kind === 'next' || page.kind === 'finale') && (from.kind === 'verdict' || from.kind === 'next' || from.kind === 'quote')) {
+		if ((page.kind === 'next' || page.kind === 'finale') && (from.kind === 'verdict' || from.kind === 'next')) {
 			this.field.morph(scene, { arc: 60, duration: 1000 });
 			return;
 		}
@@ -669,13 +684,6 @@ export class UnwrappedView extends AbstractCustomView {
 		if (page.note) {
 			DOM.append(text, DOM.$('p.unwrapped-note')).textContent = page.note;
 		}
-		if (page.quote) {
-			const attribution = DOM.append(text, DOM.$('p.unwrapped-attribution'));
-			attribution.setAttribute('aria-label', unwrappedQuoteAttribution(page.quote));
-			DOM.append(attribution, DOM.$('strong', { 'aria-hidden': 'true' })).textContent = page.quote.name;
-			DOM.append(attribution, DOM.$('span', { 'aria-hidden': 'true' })).textContent = page.quote.role;
-			DOM.append(attribution, DOM.$('span.unwrapped-handle', { 'aria-hidden': 'true' })).textContent = `@${page.quote.handle}`;
-		}
 		// The artwork draws these figures, but it is hidden from screen readers.
 		const details = page.chapter ? unwrappedChapterDetails(page.chapter) : [];
 		if (details.length) {
@@ -782,7 +790,28 @@ export class UnwrappedView extends AbstractCustomView {
 		button.element.classList.add('unwrapped-action-button');
 	}
 
+	/** The page's note from the team, beside the card. Loading, empty and error states have none. */
+	private renderQuote(page: IUnwrappedPage): void {
+		const quote = this.pages[this.index] === page ? this.quotes[this.index] : undefined;
+		const aside = this.quoteAside;
+		DOM.clearNode(aside);
+		aside.classList.toggle('has-quote', !!quote);
+		aside.hidden = !quote || !this.quoteRoom;
+		if (!quote) {
+			return;
+		}
+		const figure = DOM.append(aside, DOM.$('figure'));
+		DOM.append(figure, DOM.$('div.unwrapped-quote-eyebrow', { 'aria-hidden': 'true' })).textContent = localize('unwrapped.quote.eyebrow', "From the VS Code team");
+		DOM.append(DOM.append(figure, DOM.$('blockquote')), DOM.$('p')).textContent = quote.text;
+		const caption = DOM.append(figure, DOM.$('figcaption'));
+		caption.setAttribute('aria-label', unwrappedQuoteAttribution(quote));
+		DOM.append(caption, DOM.$('strong', { 'aria-hidden': 'true' })).textContent = quote.name;
+		DOM.append(caption, DOM.$('span', { 'aria-hidden': 'true' })).textContent = quote.role;
+		DOM.append(caption, DOM.$('span', { 'aria-hidden': 'true' })).textContent = `@${quote.handle}`;
+	}
+
 	private renderBelow(page: IUnwrappedPage): void {
+		this.renderQuote(page);
 		const first = this.pages.length === 0 || this.index === 0;
 		this.previousButton.disabled = !this.pages.length || this.index === 0;
 		this.nextButton.disabled = !this.pages.length || this.index >= this.pages.length - 1;
@@ -1476,6 +1505,13 @@ export class UnwrappedView extends AbstractCustomView {
 		this.frame.style.height = `${unwrappedCardHeight * scale}px`;
 		this.card.style.transform = `scale(${scale})`;
 		this.field.setScale(scale);
+		// The quote takes the space beside the stage when there is enough of it, and steps aside when there isn't.
+		const rootStyle = DOM.getWindow(this.root).getComputedStyle(this.root);
+		const content = width - (parseFloat(rootStyle.paddingLeft) + parseFloat(rootStyle.paddingRight) || 0);
+		const side = (content - unwrappedCardWidth * scale - 2 * (navWidth + stageGap)) / 2 - quoteGap;
+		this.quoteRoom = side >= quoteMinWidth;
+		this.quoteAside.style.width = `${Math.min(quoteMaxWidth, side)}px`;
+		this.quoteAside.hidden = !this.quoteRoom || !this.quoteAside.classList.contains('has-quote');
 		this.relayoutScene();
 	}
 

@@ -153,7 +153,6 @@ export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, {
 	GitHub: page('github'),
 	Blobby: page('blobby'),
 	Verdict: page('verdict'),
-	Quote: page('quote-year'),
 	Finale: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { page: 'finale' }) }),
 	EditorOnlyYear: page('editor', { history: createUnwrappedFixtureHistory({ withoutChat: true }) }),
 	Empty: defineComponentFixture({ render: context => renderUnwrapped(context, { history: emptyHistory() }) }),

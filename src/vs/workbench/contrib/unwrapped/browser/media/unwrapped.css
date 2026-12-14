@@ -332,23 +332,68 @@
 	outline-offset: 2px;
 }
 
-/* A note from the team: the quote is the heading, set smaller than a title, with who said it underneath. */
-.unwrapped-view .unwrapped-page.quote .unwrapped-title {
-	font-size: 22px;
-	font-weight: var(--vscode-fontWeight-regular);
-	line-height: 1.3;
+/* A note from the team, in the space beside the stage. It changes with each page. */
+.unwrapped-view .unwrapped-stage {
+	position: relative;
 }
 
-.unwrapped-view .unwrapped-attribution {
+.unwrapped-view .unwrapped-quote {
+	position: absolute;
+	top: 50%;
+	left: calc(100% + 32px);
+	transform: translateY(-50%);
+}
+
+.unwrapped-view .unwrapped-quote figure {
+	margin: 0;
+	padding-left: var(--vscode-spacing-size160);
+	border-left: 2px solid color-mix(in srgb, var(--vscode-foreground) 18%, transparent);
+}
+
+.unwrapped-view .unwrapped-quote-eyebrow {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	letter-spacing: 0.09em;
+	text-transform: uppercase;
+}
+
+.unwrapped-view .unwrapped-quote blockquote {
+	margin: var(--vscode-spacing-size80) 0 0;
+}
+
+.unwrapped-view .unwrapped-quote blockquote p {
+	margin: 0;
+	color: var(--vscode-foreground);
+	font-size: 17px;
+	line-height: 1.4;
+}
+
+.unwrapped-view .unwrapped-quote figcaption {
 	display: grid;
 	gap: var(--vscode-spacing-size20);
-	margin: var(--vscode-spacing-size160) 0 0;
+	margin-top: var(--vscode-spacing-size120);
 	color: var(--vscode-descriptionForeground);
 }
 
-.unwrapped-view .unwrapped-attribution strong {
-	color: var(--unwrapped-accent);
+.unwrapped-view .unwrapped-quote figcaption strong {
+	color: var(--vscode-foreground);
 	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.hc-black .unwrapped-view .unwrapped-quote figure,
+.hc-light .unwrapped-view .unwrapped-quote figure {
+	border-left-color: var(--vscode-contrastBorder);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-quote figure {
+	animation: unwrapped-quote-in 400ms ease-out both;
+}
+
+@keyframes unwrapped-quote-in {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
 }
 
 /* On the gift and the year, the words sit under the artwork, straight on the card. */

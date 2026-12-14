@@ -8,14 +8,13 @@ import { IUnwrappedSnapshot } from '../common/unwrapped.js';
 import { IUnwrappedHistory } from './unwrappedHistory.js';
 import { IUnwrappedChapter, IUnwrappedNextStep, IUnwrappedStat, formatUnwrappedNumber, formatUnwrappedRankingCount, unwrappedChapterText, unwrappedNextSteps, unwrappedVerdict } from './unwrappedPresentation.js';
 import { IUnwrappedScene } from './unwrappedField.js';
-import { IUnwrappedQuote, unwrappedPickQuotes, unwrappedQuotes } from './unwrappedQuotes.js';
-import { IUnwrappedSceneLayout, unwrappedBarsScene, unwrappedDailyScene, unwrappedDiffScene, unwrappedFloppyScene, unwrappedFrameScene, unwrappedGiftScene, unwrappedGraphScene, unwrappedHourglassScene, unwrappedLastDay, unwrappedLevelScene, unwrappedLockScene, unwrappedQuoteScene, unwrappedRankingScene, unwrappedTreeScene, unwrappedTrophyScene, unwrappedWaveScene, unwrappedYearDigitsScene } from './unwrappedScenes.js';
+import { IUnwrappedSceneLayout, unwrappedBarsScene, unwrappedDailyScene, unwrappedDiffScene, unwrappedFloppyScene, unwrappedFrameScene, unwrappedGiftScene, unwrappedGraphScene, unwrappedHourglassScene, unwrappedLastDay, unwrappedLevelScene, unwrappedLockScene, unwrappedRankingScene, unwrappedTreeScene, unwrappedTrophyScene, unwrappedWaveScene, unwrappedYearDigitsScene } from './unwrappedScenes.js';
 
 /** The chart color a page is built around. Each page gets its own, so moving through the story feels like turning pages. */
 export type UnwrappedAccent = 'blue' | 'purple' | 'green' | 'orange' | 'yellow';
 
 /** How a page arranges its text: above its artwork, or on a glass panel over it. */
-export type UnwrappedPageKind = 'gift' | 'intro' | 'chapter' | 'quote' | 'verdict' | 'next' | 'finale';
+export type UnwrappedPageKind = 'gift' | 'intro' | 'chapter' | 'verdict' | 'next' | 'finale';
 
 export interface IUnwrappedPage {
 	readonly id: string;
@@ -34,8 +33,6 @@ export interface IUnwrappedPage {
 	/** Suggestions to try next year, each a link. */
 	readonly steps?: readonly IUnwrappedNextStep[];
 	readonly chapter?: IUnwrappedChapter;
-	/** A note from the team, with who said it. */
-	readonly quote?: IUnwrappedQuote;
 	/** How long autoplay stays on the page. Undefined pages wait for the reader. */
 	readonly duration?: number;
 	readonly scene: (layout: IUnwrappedSceneLayout) => IUnwrappedScene;
@@ -60,26 +57,6 @@ function hourTicks(): { index: number; label: string }[] {
 
 function lines(...parts: (string | undefined)[]): string {
 	return parts.filter(part => !!part).join('\n');
-}
-
-/** Who said a quote, as one line. */
-export function unwrappedQuoteAttribution(quote: IUnwrappedQuote): string {
-	return localize('unwrapped.quote.attribution', "{0}, {1} (@{2})", quote.name, quote.role, quote.handle);
-}
-
-/** A page for a note from the team, in a color that differs from the pages either side of it. */
-function quotePage(id: string, quote: IUnwrappedQuote, before: UnwrappedAccent | undefined, after: UnwrappedAccent | undefined): IUnwrappedPage {
-	const eyebrow = localize('unwrapped.quote.eyebrow', "From the VS Code team");
-	const accent = (['orange', 'purple', 'green', 'blue', 'yellow'] as const).find(accent => accent !== before && accent !== after) ?? 'orange';
-	return {
-		id, kind: 'quote', accent,
-		eyebrow,
-		title: quote.text,
-		quote,
-		duration: defaultDuration + 1500,
-		scene: layout => unwrappedQuoteScene(layout),
-		text: lines(eyebrow, quote.text, unwrappedQuoteAttribution(quote)),
-	};
 }
 
 function rankItems(chapter: IUnwrappedChapter): { name: string; count: number; value: string }[] {
@@ -182,9 +159,8 @@ export function unwrappedFinaleStats(history: IUnwrappedHistory): IUnwrappedStat
 /**
  * Turns the recap into a story: a gift to open, the year it holds, one page per chapter, a personality reveal, ideas
  * for next year and a closing card to share. Chapters keep their order and wording; each gets artwork made from its own data.
- * Notes from the team are picked at random: one after a chapter it fits, and one before the ideas for next year.
  */
-export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readonly IUnwrappedChapter[], options: { readonly quotes?: readonly IUnwrappedQuote[]; readonly random?: () => number } = {}): IUnwrappedPage[] {
+export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readonly IUnwrappedChapter[]): IUnwrappedPage[] {
 	const { snapshot } = history;
 	const year = snapshot.year;
 	const hasChat = !!snapshot.turns;
@@ -209,9 +185,10 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 		text: introTitle,
 	});
 	const hasRhythm = chapters.some(chapter => chapter.id === 'rhythm');
-	const told = chapters.filter(chapter => chapter.id !== 'summary' && !(chapter.id === 'editorRhythm' && hasRhythm));
-	const quotes = unwrappedPickQuotes(told.map(chapter => chapter.id), options.quotes ?? unwrappedQuotes(), options.random);
-	for (const [i, chapter] of told.entries()) {
+	for (const chapter of chapters) {
+		if (chapter.id === 'summary' || (chapter.id === 'editorRhythm' && hasRhythm)) {
+			continue;
+		}
 		const { scene, note } = chapterScene(chapter, snapshot, hasChat);
 		pages.push({
 			id: chapter.id, kind: 'chapter', accent: accents[chapter.id] ?? 'blue',
@@ -227,11 +204,6 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 			scene,
 			text: lines(unwrappedChapterText(chapter), note),
 		});
-		const quote = quotes.find(placement => placement.after === chapter.id)?.quote;
-		if (quote) {
-			const next = told[i + 1];
-			pages.push(quotePage(`quote-${chapter.id}`, quote, pages[pages.length - 1].accent, next ? accents[next.id] ?? 'blue' : undefined));
-		}
 	}
 	const verdict = unwrappedVerdict(snapshot);
 	if (verdict) {
@@ -246,10 +218,6 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 			scene: layout => unwrappedTrophyScene(layout),
 			text: lines(eyebrow, localize('unwrapped.verdict.text', "You are {0}. {1}", verdict.title, verdict.tagline), ...verdict.evidence.map(item => item.text)),
 		});
-	}
-	const closing = quotes.find(placement => placement.after === undefined)?.quote;
-	if (closing) {
-		pages.push(quotePage('quote-thanks', closing, pages[pages.length - 1].accent, 'green'));
 	}
 	const steps = unwrappedNextSteps(snapshot, { suggestChat: chapters.some(chapter => chapter.id === 'tryChat') });
 	const nextEyebrow = localize('unwrapped.next.eyebrow', "Where you could go next");
