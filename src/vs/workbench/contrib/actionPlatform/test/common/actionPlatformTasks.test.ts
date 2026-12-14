@@ -20,6 +20,8 @@ import {
 	LaneStatus,
 	migrateTask,
 	nextTaskId,
+	pageOf,
+	quickFilterStates,
 	readyToSend,
 	sortTasks,
 	TASK_SCHEMA_VERSION,
@@ -120,5 +122,15 @@ suite('ActionPlatform tasks', () => {
 		assert.deepStrictEqual(bulkTargets([task('T-1', []), task('T-2', [lane(LaneStage.Agent, 'running')])], TaskAction.Send).map(t => t.id), ['T-1']);
 		assert.deepStrictEqual(readyToSend(task('T-1', [lane(LaneStage.Draft, 'idle'), lane(LaneStage.Draft, 'idle', 'web')])), { issues: 1, worktrees: 2, branches: 2, agents: 2 });
 		assert.deepStrictEqual([nextTaskId([]), nextTaskId(['T-2', 'T-10', 'x'])], ['T-1', 'T-11']);
+	});
+	test('quick filters and paging', () => {
+		const page = pageOf([1, 2, 3, 4, 5], 9, 2);
+
+		assert.deepStrictEqual([quickFilterStates('all'), quickFilterStates('needsYou'), quickFilterStates('done'), page], [
+			undefined,
+			[TaskState.Waiting, TaskState.Blocked, TaskState.Failed, TaskState.Draft],
+			[TaskState.ReadyForReview, TaskState.Done],
+			{ items: [5], page: 2, pages: 3 },
+		]);
 	});
 });

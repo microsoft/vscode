@@ -310,3 +310,157 @@
 	color: var(--ap-muted);
 	margin-bottom: 4px;
 }
+
+.action-platform-tasks .ap-t-gap {
+	margin-top: 8px;
+}
+
+.action-platform-tasks .ap-t-wide {
+	width: 100%;
+	margin-top: 8px;
+}
+
+.action-platform-tasks .ap-t-split {
+	display: grid;
+	grid-template-columns: minmax(280px, 2fr) 3fr;
+	gap: 16px;
+	align-items: start;
+}
+
+.action-platform-tasks .ap-t-left,
+.action-platform-tasks .ap-t-right {
+	min-width: 0;
+}
+
+.action-platform-tasks .ap-t-right {
+	position: sticky;
+	top: 0;
+}
+
+.action-platform-tasks .ap-t-composer textarea {
+	min-height: 70px;
+}
+
+.action-platform-tasks .ap-t-link {
+	background: none;
+	border: none;
+	color: var(--ap-info);
+	padding: 4px 0;
+	font-size: 12px;
+}
+
+.action-platform-tasks .ap-t-app-group {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	margin-top: 8px;
+}
+
+.action-platform-tasks .ap-t-app-group > .ap-t-muted {
+	font-size: 11px;
+	margin-right: 4px;
+}
+
+.action-platform-tasks .ap-t-list {
+	display: flex;
+	flex-direction: column;
+	margin-top: 8px;
+	border: 1px solid var(--ap-border);
+	border-radius: 8px;
+	overflow: hidden;
+}
+
+.action-platform-tasks .ap-t-item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--ap-border);
+	cursor: pointer;
+}
+
+.action-platform-tasks .ap-t-item:last-child {
+	border-bottom: none;
+}
+
+.action-platform-tasks .ap-t-item:hover {
+	background: var(--ap-picked);
+}
+
+.action-platform-tasks .ap-t-item.selected {
+	background: var(--ap-selected);
+}
+
+.action-platform-tasks .ap-t-item:focus-visible {
+	outline: 2px solid var(--ap-info);
+	outline-offset: -2px;
+}
+
+.action-platform-tasks .ap-t-item-text {
+	flex: 1;
+	min-width: 0;
+}
+
+.action-platform-tasks .ap-t-item-text > div {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.action-platform-tasks .ap-t-age {
+	font-size: 11px;
+	white-space: nowrap;
+}
+
+.action-platform-tasks .ap-t-hover {
+	visibility: hidden;
+}
+
+.action-platform-tasks .ap-t-item:hover .ap-t-hover,
+.action-platform-tasks .ap-t-item.selected .ap-t-hover,
+.action-platform-tasks .ap-t-item:focus-within .ap-t-hover {
+	visibility: visible;
+}
+
+.action-platform-tasks .ap-t-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	flex: none;
+	background: var(--ap-faint);
+}
+
+.action-platform-tasks .ap-t-dot.running {
+	background: var(--ap-warn);
+}
+
+.action-platform-tasks .ap-t-dot.waiting {
+	background: var(--ap-info);
+}
+
+.action-platform-tasks .ap-t-dot.review {
+	background: var(--ap-ok);
+}
+
+.action-platform-tasks .ap-t-dot.blocked,
+.action-platform-tasks .ap-t-dot.failed {
+	background: var(--ap-error);
+}
+
+.action-platform-tasks .ap-t-description {
+	white-space: pre-wrap;
+	color: var(--ap-muted);
+}
+
+.action-platform-tasks .ap-t-lane {
+	padding: 6px 0;
+	border-top: 1px solid var(--ap-border);
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.action-platform-tasks .ap-t-chip[aria-pressed="true"]::before {
+	content: "\2713  ";
+}

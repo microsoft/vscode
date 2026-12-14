@@ -375,3 +375,33 @@ export function laneUsage(task: ITask): { inputTokens: number; outputTokens: num
 export function draftLane(app: { appId: string; appName: string; appKey?: string }, provider: AgentCliId, model?: string): ITaskApp {
 	return { appId: app.appId, appName: app.appName, appKey: app.appKey, provider, model, stage: LaneStage.Draft, status: 'idle', attempt: 0 };
 }
+
+export const QUICK_FILTERS = ['all', 'running', 'needsYou', 'done'] as const;
+
+export type TaskQuickFilter = typeof QUICK_FILTERS[number];
+
+/**
+ * States shown by a quick filter chip of the Tasks list; `all` shows every unarchived task.
+ */
+export function quickFilterStates(filter: TaskQuickFilter): readonly TaskState[] | undefined {
+	switch (filter) {
+		case 'all':
+			return undefined;
+		case 'running':
+			return [TaskState.Running];
+		case 'needsYou':
+			return [TaskState.Waiting, TaskState.Blocked, TaskState.Failed, TaskState.Draft];
+		case 'done':
+			return [TaskState.ReadyForReview, TaskState.Done];
+	}
+}
+
+/**
+ * Slice of a list for a zero-based page, with the page clamped to the available pages.
+ */
+export function pageOf<T>(items: readonly T[], page: number, size: number): { readonly items: readonly T[]; readonly page: number; readonly pages: number } {
+	const pages = Math.max(1, Math.ceil(items.length / size));
+	const current = Math.min(Math.max(0, page), pages - 1);
+
+	return { items: items.slice(current * size, current * size + size), page: current, pages };
+}
