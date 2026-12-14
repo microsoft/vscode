@@ -39,7 +39,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			ignoreSync: true,
 			restricted: true,
 			tags: ['advanced'],
-			description: nls.localize('chat.sshRemoteAgentHostProxies', "HTTP and HTTPS proxy URLs for new dedicated agent hosts started over SSH. Use ssh:<alias> for an SSH config host or user@host:port for an explicit connection. The URLs must be reachable from the SSH host. This setting is read when a new agent host is started."),
+			description: nls.localize('chat.sshRemoteAgentHostProxies', "HTTP and HTTPS proxy URLs used to download or update the VS Code CLI and start a dedicated agent host over SSH. Use ssh:<alias> for an SSH config host or user@host:port for an explicit connection. The proxy must be reachable from the SSH host."),
 			additionalProperties: {
 				type: 'object',
 				additionalProperties: false,
