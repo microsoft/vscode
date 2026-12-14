@@ -6,12 +6,10 @@
 import { CancellationError } from '../../../../base/common/errors.js';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { isWeb } from '../../../../base/common/platform.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
-import { ACTION_PLATFORM_REQUEST_CHANNEL, ActionPlatformKeyringResult } from '../../../../platform/actionPlatformRequest/common/actionPlatformRequest.js';
+import { ActionPlatformKeyringResult } from '../../../../platform/actionPlatformRequest/common/actionPlatformRequest.js';
 import { IActionPlatformCliCredentials, looksLikeApiToken } from '../../../../platform/actionPlatformRequest/common/actionPlatformCli.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -44,6 +42,7 @@ import {
 	resolveVerificationUri,
 	tokenScopesFor,
 } from '../common/actionPlatform.js';
+import { IActionPlatformChannel } from '../common/actionPlatformChannel.js';
 import { ChannelActionPlatformTransport, hostOf, IActionPlatformRequestInit, IActionPlatformTransport, RequestServiceActionPlatformTransport, sendActionPlatformRequest } from '../common/actionPlatformHttp.js';
 
 const SESSIONS_SECRET_KEY = 'actionPlatform.sessions';
@@ -324,17 +323,9 @@ export class ActionPlatformAuthenticationProvider extends Disposable implements 
 }
 
 export function createActionPlatformTransport(instantiationService: IInstantiationService, requestService: IRequestService): IActionPlatformTransport {
-	if (!isWeb) {
-		try {
-			const channel = instantiationService.invokeFunction(accessor => accessor.get(IMainProcessService)).getChannel(ACTION_PLATFORM_REQUEST_CHANNEL);
+	const channel = instantiationService.invokeFunction(accessor => accessor.get(IActionPlatformChannel)).channel;
 
-			return new ChannelActionPlatformTransport(channel);
-		} catch {
-			return new RequestServiceActionPlatformTransport(requestService);
-		}
-	}
-
-	return new RequestServiceActionPlatformTransport(requestService);
+	return channel ? new ChannelActionPlatformTransport(channel) : new RequestServiceActionPlatformTransport(requestService);
 }
 
 function isSession(value: unknown): value is IActionPlatformSession {

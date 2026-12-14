@@ -6,17 +6,16 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { isWeb } from '../../../../base/common/platform.js';
 import { IChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { localize } from '../../../../nls.js';
 import {
 	IActionPlatformGitPullResult,
 	IActionPlatformGitStatus,
 } from '../../../../platform/actionPlatformRequest/common/actionPlatformGit.js';
-import { ACTION_PLATFORM_REQUEST_CHANNEL, ActionPlatformRequestCommand } from '../../../../platform/actionPlatformRequest/common/actionPlatformRequest.js';
+import { ActionPlatformRequestCommand } from '../../../../platform/actionPlatformRequest/common/actionPlatformRequest.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
+import { IActionPlatformChannel } from '../common/actionPlatformChannel.js';
 import { AuthenticationSessionsChangeEvent } from '../../../services/authentication/common/authentication.js';
 import { ActionPlatformAuthenticationProvider, IActionPlatformSession } from './actionPlatformAuthenticationProvider.js';
 
@@ -53,11 +52,12 @@ export class ActionPlatformService extends Disposable implements IActionPlatform
 
 	constructor(
 		@IInstantiationService instantiationService: IInstantiationService,
+		@IActionPlatformChannel channel: IActionPlatformChannel,
 	) {
 		super();
 		this.authProvider = this._register(instantiationService.createInstance(ActionPlatformAuthenticationProvider));
 		this.onDidChangeSessions = this.authProvider.onDidChangeSessions;
-		this.channel = mainProcessChannel(instantiationService);
+		this.channel = channel.channel;
 		this.supportsGit = !!this.channel;
 	}
 
@@ -101,18 +101,6 @@ export class ActionPlatformService extends Disposable implements IActionPlatform
 		}
 
 		return this.channel.call<T>(command, arg);
-	}
-}
-
-function mainProcessChannel(instantiationService: IInstantiationService): IChannel | undefined {
-	if (isWeb) {
-		return undefined;
-	}
-
-	try {
-		return instantiationService.invokeFunction(accessor => accessor.get(IMainProcessService)).getChannel(ACTION_PLATFORM_REQUEST_CHANNEL);
-	} catch {
-		return undefined;
 	}
 }
 

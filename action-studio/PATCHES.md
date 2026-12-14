@@ -14,6 +14,7 @@ Every commit on the `action-studio` branch that changes VS Code files must be li
 | `platform: pipeline and pull request status` | Status bar item and tree icon with the CI and pull request state of the current app branch, run log as a read-only document, open/rerun pipeline and open pull request commands, polling with backoff | None | None |
 | `platform: deployments and releases per app` | Read-only Deployments (per scope: version, status) and Releases (latest five, notes as read-only Markdown) nodes under each app, with Open in Platform links; no deploy or release actions | None | None |
 | `platform: app context and platform.toml support` | Read-only Context entries under each app (opened as Markdown documents) and, for files named `platform.toml`, key and section completion plus warnings for unknown sections and keys | None | None |
+| `platform: resolve the Action Platform channel in electron-browser` | The main-process channel comes from an `IActionPlatformChannel` service registered in `contrib/actionPlatform/electron-browser/` (web gets none), so browser code no longer reaches `IMainProcessService` and `valid-layers-check` passes | `src/vs/workbench/workbench.desktop.main.ts` (one import line) | Low |
 
 ## Git for workspaces
 
