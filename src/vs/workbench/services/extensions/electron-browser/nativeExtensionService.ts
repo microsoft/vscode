@@ -758,7 +758,7 @@ class RestartExtensionHostAction extends Action2 {
 			menu: {
 				id: MenuId.MenubarFileMenu,
 				group: '6_close',
-				order: 2
+				order: 6
 			}
 		});
 	}
