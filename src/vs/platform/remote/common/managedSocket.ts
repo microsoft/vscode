@@ -25,8 +25,13 @@ export const makeRawSocketHeaders = (path: string, query: string, deubgLabel: st
 
 	let authority = 'localhost';
 	if (target) {
-		// IPv6 literals must be enclosed in brackets
-		const host = (/:/.test(target.host) && !/\[/.test(target.host)) ? `[${target.host}]` : target.host;
+		let host = target.host;
+		if (host.includes(':')) {
+			// A zone ID only has meaning on this machine and is not valid in a URL authority
+			host = host.replace(/%[^\]]*/, '');
+			// IPv6 literals must be enclosed in brackets
+			host = host.startsWith('[') ? host : `[${host}]`;
+		}
 		authority = `${host}:${target.port}`;
 	}
 
