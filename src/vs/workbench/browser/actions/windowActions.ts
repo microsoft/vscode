@@ -385,7 +385,7 @@ export class ReloadWindowAction extends Action2 {
 			menu: {
 				id: MenuId.MenubarFileMenu,
 				group: '6_close',
-				order: 1
+				order: 5
 			}
 		});
 	}
