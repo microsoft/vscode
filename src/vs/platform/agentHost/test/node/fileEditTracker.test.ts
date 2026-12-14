@@ -18,7 +18,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { FileService } from '../../../files/common/fileService.js';
-import { IFileService } from '../../../files/common/files.js';
+import { FileOperationError, FileOperationResult, IFileService } from '../../../files/common/files.js';
 import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
@@ -716,6 +716,66 @@ suite('FileEditTracker', () => {
 			existingEmpty: { live: 'edit', hasBefore: true, persisted: 'edit' },
 			neverWritten: { live: 'edit', hasBefore: true, persisted: 'edit' },
 		});
+	});
+
+	for (const unreadable of ['before', 'after'] as const) {
+		test(`does not report the edit of an existing file that could not be read ${unreadable} the edit`, async () => {
+			const resource = URI.file('/workspace/unreadable.txt');
+			await fileService.writeFile(resource, VSBuffer.fromString('existing'));
+			const read = stub(fileService, 'readFile').callThrough();
+			read.onCall(unreadable === 'before' ? 0 : 1).rejects(new FileOperationError('denied', FileOperationResult.FILE_PERMISSION_DENIED));
+			try {
+				await tracker.trackEditStart(resource.fsPath);
+				const editingWhileRunning = fileEditCoordinator.isEditing(resource);
+				await fileService.writeFile(resource, VSBuffer.fromString(''));
+				await tracker.completeEdit(resource.fsPath);
+				const editingOnceCompleted = fileEditCoordinator.isEditing(resource);
+				const fileEdit = await tracker.takeCompletedEdit('turn-1', 'unreadable', resource.fsPath, '', undefined, undefined, false);
+
+				assert.deepStrictEqual({ editingWhileRunning, editingOnceCompleted, fileEdit, persisted: await db.getAllFileEdits() }, {
+					editingWhileRunning: true, editingOnceCompleted: false, fileEdit: undefined, persisted: [],
+				});
+			} finally {
+				read.restore();
+			}
+		});
+	}
+
+	test('records the next edit of a batch after one whose file could not be read', async () => {
+		const resource = URI.file('/workspace/batch-unreadable.txt');
+		await fileService.writeFile(resource, VSBuffer.fromString('existing'));
+		const read = stub(fileService, 'readFile').callThrough();
+		read.onCall(0).rejects(new FileOperationError('denied', FileOperationResult.FILE_PERMISSION_DENIED));
+		try {
+			await tracker.trackEditStart(resource.fsPath, undefined, 'first');
+			await tracker.trackEditStart(resource.fsPath, undefined, 'second');
+			await fileService.writeFile(resource, VSBuffer.fromString('first'));
+			await tracker.completeEdit(resource.fsPath, 'first');
+			await fileService.writeFile(resource, VSBuffer.fromString('second'));
+			await tracker.completeEdit(resource.fsPath, 'second');
+			const editingBeforeTaken = fileEditCoordinator.isEditing(resource);
+			const first = await tracker.takeCompletedEdit('turn-1', 'first', resource.fsPath, '', 'first', undefined, false);
+			const second = await tracker.takeCompletedEdit('turn-1', 'second', resource.fsPath, '', 'second', undefined, false);
+			const content = await db.readFileEditContent('second', resource.fsPath);
+
+			assert.deepStrictEqual({
+				editingBeforeTaken,
+				first,
+				second: normalizeFileEdit(JSON.parse(JSON.stringify(second)))?.kind,
+				persisted: (await db.getAllFileEdits()).map(record => `${record.toolCallId} ${record.kind}`),
+				change: `${VSBuffer.wrap(content!.beforeContent!)} -> ${VSBuffer.wrap(content!.afterContent!)}`,
+				editing: fileEditCoordinator.isEditing(resource),
+			}, {
+				editingBeforeTaken: true,
+				first: undefined,
+				second: 'edit',
+				persisted: ['second edit'],
+				change: 'existing -> second',
+				editing: false,
+			});
+		} finally {
+			read.restore();
+		}
 	});
 
 	test('before and after content can be read from database', async () => {

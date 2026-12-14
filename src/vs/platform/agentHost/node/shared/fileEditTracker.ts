@@ -11,7 +11,7 @@ import { Disposable, DisposableStore, IDisposable } from '../../../../base/commo
 import { equals } from '../../../../base/common/objects.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
-import { IFileService } from '../../../files/common/files.js';
+import { FileOperationResult, IFileService, toFileOperationResult } from '../../../files/common/files.js';
 import { ILogService } from '../../../log/common/log.js';
 import { IDiffComputeService, IOffsetEdit } from '../../common/diffComputeService.js';
 import { AttributedToolResultFileEditContent, FILE_EDIT_ATTRIBUTION_PROPERTY, IAgentEditAttributionService, IFileEditAttributionMarker } from '../../common/fileEditAttribution.js';
@@ -34,8 +34,8 @@ interface IFileSnapshot {
 
 /** An edit tool call on a file that started and hasn't completed. */
 interface IPendingEdit {
-	/** The file's content when the edit started. */
-	readonly before: Promise<IFileSnapshot>;
+	/** The file's content when the edit started, or `undefined` when it could not be read. */
+	readonly before: Promise<IFileSnapshot | undefined>;
 	/** How many edits of the file had completed when this one started, see {@link IFileEdits.completions}. */
 	readonly completionsBefore: number;
 	readonly toolInput: unknown;
@@ -43,11 +43,15 @@ interface IPendingEdit {
 	readonly lease: IDisposable;
 }
 
+/** A file before and after an edit. */
+interface IFileChange {
+	readonly before: IFileSnapshot;
+	readonly after: IFileSnapshot;
+}
+
 interface ICompletedEdit {
-	readonly beforeContent: VSBuffer;
-	readonly beforeExisted: boolean;
-	readonly afterContent: VSBuffer;
-	readonly afterExisted: boolean;
+	/** What the edit changed, or `undefined` when the file could not be read before or after it, so the edit isn't recorded. */
+	readonly change: IFileChange | undefined;
 	readonly toolInput: unknown;
 	readonly mode: string | undefined;
 	readonly lease: IDisposable;
@@ -146,7 +150,7 @@ export class FileEditTracker extends Disposable {
 				throw new CancellationError();
 			}
 			lease.add(edit);
-			return this._readFileWithExistence(filePath);
+			return this._readFileSnapshot(filePath);
 		};
 		const edits = this._getEdits(filePath);
 		const entry: IPendingEdit = {
@@ -189,8 +193,14 @@ export class FileEditTracker extends Disposable {
 		edits.completing++;
 		try {
 			const snapshot = await pending.before;
-			const after = await this._readFileWithExistence(filePath);
+			const after = snapshot && await this._readFileSnapshot(filePath);
 			if (this._store.isDisposed) {
+				return;
+			}
+			if (!snapshot || !after) {
+				// What the edit changed is unknown, so it is taken in its turn without being recorded.
+				this._runningEdits.delete(pending.lease);
+				edits.completed.push({ change: undefined, toolInput: pending.toolInput, mode: pending.mode, lease: pending.lease });
 				return;
 			}
 			// An edit that started before others of the file completed runs after them, so it starts from what the last of them wrote.
@@ -198,10 +208,7 @@ export class FileEditTracker extends Disposable {
 			edits.completions++;
 			edits.lastAfter = edits.pending.length ? after : undefined;
 			edits.completed.push({
-				beforeContent: before.content,
-				beforeExisted: before.existed,
-				afterContent: after.content,
-				afterExisted: after.existed,
+				change: { before, after },
 				toolInput: pending.toolInput,
 				mode: pending.mode,
 				lease: pending.lease,
@@ -240,7 +247,12 @@ export class FileEditTracker extends Disposable {
 		this._releaseEdits(edits.completed.splice(0, Math.max(completedIndex, 0)));
 		const [edit] = edits.completed.splice(0, 1);
 		this._deleteIfSettled(filePath, edits);
-		return this._completedEditSequencer.queue(getFileEditResourceKey(this._paths.toUri(filePath)), () => this._processCompletedEdit(edit, turnId, toolCallId, filePath, toolName, toolInput, modelId, isSubagent, clientContext, chatUri, autoTierSnapshot, fusionModel, copilotTrackingId))
+		const { change } = edit;
+		if (!change) {
+			this._runningEdits.delete(edit.lease);
+			return Promise.resolve(undefined);
+		}
+		return this._completedEditSequencer.queue(getFileEditResourceKey(this._paths.toUri(filePath)), () => this._processCompletedEdit(change, edit.mode, turnId, toolCallId, filePath, toolName, toolInput, modelId, isSubagent, clientContext, chatUri, autoTierSnapshot, fusionModel, copilotTrackingId))
 			.finally(() => this._runningEdits.delete(edit.lease));
 	}
 
@@ -266,20 +278,20 @@ export class FileEditTracker extends Disposable {
 		}
 	}
 
-	private async _processCompletedEdit(edit: ICompletedEdit, turnId: string, toolCallId: string, filePath: string, toolName: string, toolInput: unknown, modelId: string | undefined, isSubagent: boolean, clientContext: IAgentHostClientTelemetryContext | undefined, chatUri: string | undefined, autoTierSnapshot: string | Promise<string | undefined> | undefined, fusionModel: string | undefined, copilotTrackingId: string | undefined): Promise<ToolResultFileEditContent | undefined> {
+	private async _processCompletedEdit({ before, after }: IFileChange, mode: string | undefined, turnId: string, toolCallId: string, filePath: string, toolName: string, toolInput: unknown, modelId: string | undefined, isSubagent: boolean, clientContext: IAgentHostClientTelemetryContext | undefined, chatUri: string | undefined, autoTierSnapshot: string | Promise<string | undefined> | undefined, fusionModel: string | undefined, copilotTrackingId: string | undefined): Promise<ToolResultFileEditContent | undefined> {
 
 		if (!modelId) {
 			this._logService.warn(`[FileEditTracker] No modelId for completed edit: ${filePath} (turn=${turnId}, toolCall=${toolCallId}, tool=${toolName || '<unknown>'}). Edit-survival telemetry will be emitted with an empty modelId.`);
 		}
 
-		const beforeBytes = edit.beforeContent.buffer;
-		const afterBytes = edit.afterContent.buffer;
-		const beforeText = edit.beforeContent.toString();
-		const afterText = edit.afterContent.toString();
+		const beforeBytes = before.content.buffer;
+		const afterBytes = after.content.buffer;
+		const beforeText = before.content.toString();
+		const afterText = after.content.toString();
 		const completionTime = Date.now();
 
 		// Existence, not size, tells a created file from an edited one: either can be empty.
-		const isCreate = !edit.beforeExisted && edit.afterExisted;
+		const isCreate = !before.existed && after.existed;
 
 		let addedLines: number | undefined;
 		let removedLines: number | undefined;
@@ -398,7 +410,7 @@ export class FileEditTracker extends Disposable {
 				...(autoTier !== undefined ? { autoTier } : {}),
 				...(fusionModel !== undefined ? { fusionModel } : {}),
 				toolName,
-				mode: edit.mode,
+				mode,
 				completionTime,
 			}).catch(error => {
 				this._logService.warn(`[FileEditTracker] Failed to start ARC telemetry: ${filePath}`, error);
@@ -421,13 +433,22 @@ export class FileEditTracker extends Disposable {
 		await this._editAttributionService.flushSession(this._location.storage.toString());
 	}
 
-	private async _readFileWithExistence(filePath: string): Promise<IFileSnapshot> {
+	/**
+	 * Reads a file's content and whether the file exists. Returns `undefined`
+	 * when the read fails for another reason than the file being missing:
+	 * the file may well exist, so it must not be taken for a missing or an
+	 * empty one.
+	 */
+	private async _readFileSnapshot(filePath: string): Promise<IFileSnapshot | undefined> {
 		try {
 			const content = await this._fileService.readFile(this._paths.toFileServiceUri(filePath));
 			return { content: content.value, existed: true };
 		} catch (err) {
-			this._logService.trace(`[FileEditTracker] Could not read file for snapshot: ${filePath}`, err);
-			return { content: VSBuffer.fromString(''), existed: false };
+			if (err instanceof Error && toFileOperationResult(err) === FileOperationResult.FILE_NOT_FOUND) {
+				return { content: VSBuffer.fromString(''), existed: false };
+			}
+			this._logService.warn(`[FileEditTracker] Could not read file for snapshot, its edit is not recorded: ${filePath}`, err);
+			return undefined;
 		}
 	}
 }
