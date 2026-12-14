@@ -865,6 +865,51 @@ suite('ChatQuestionCarouselPart', () => {
 			}, { shouldAutoFocus });
 		}
 
+		test('reveals offscreen handoff options selected with arrows and digits', async () => {
+			createLayoutWidget(createMockCarousel([{
+				id: 'handoff',
+				type: 'singleSelect',
+				title: 'Hand Off',
+				allowFreeformInput: false,
+				submitOnOptionSelection: false,
+				options: Array.from({ length: 5 }, (_, index) => ({
+					id: String(index),
+					label: `Option ${index + 1}`,
+					value: String(index),
+					description: 'Review the plan before continuing with the next step. '.repeat(12),
+				})),
+			}]), true, false);
+			await settleLayout();
+
+			const body = widget.domNode.querySelector('.chat-question-body-scrollable')!;
+			const list = widget.domNode.querySelector('.chat-question-list')!;
+			const options = list.querySelectorAll('.chat-question-list-item');
+			const visible = (option: Element) => {
+				const viewport = body.getBoundingClientRect();
+				const row = option.getBoundingClientRect();
+				return row.top >= viewport.top - 1 && row.top < viewport.bottom;
+			};
+			const press = (key: string, keyCode: number) => list.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true }));
+
+			const initiallyVisible = visible(options[4]);
+			press('5', 53);
+			const digitRevealed = visible(options[4]);
+			press('ArrowUp', 38);
+			assert.deepStrictEqual({
+				initiallyVisible,
+				digitRevealed,
+				arrowRevealed: visible(options[3]),
+				activeOption: list.getAttribute('aria-activedescendant'),
+				submittedAnswers,
+			}, {
+				initiallyVisible: false,
+				digitRevealed: true,
+				arrowRevealed: true,
+				activeOption: options[3].id,
+				submittedAnswers: null,
+			});
+		});
+
 		test('aligns the title with header actions across resizing and acknowledgement', () => {
 			const container = mainWindow.document.createElement('div');
 			container.className = 'interactive-session';

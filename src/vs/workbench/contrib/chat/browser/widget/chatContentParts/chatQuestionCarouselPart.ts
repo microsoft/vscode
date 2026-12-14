@@ -1370,6 +1370,22 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this.updatePrimaryState();
 	}
 
+	private revealAnswerOption(option: HTMLElement): void {
+		const scrollable = this._bodyScrollable;
+		if (!scrollable) {
+			return;
+		}
+
+		const viewport = scrollable.getDomNode().getBoundingClientRect();
+		const row = option.getBoundingClientRect();
+		const offset = row.top < viewport.top || row.height > viewport.height
+			? row.top - viewport.top
+			: Math.max(0, row.bottom - viewport.bottom);
+		if (offset !== 0) {
+			scrollable.setScrollPosition({ scrollTop: scrollable.getScrollPosition().scrollTop + offset });
+		}
+	}
+
 	/**
 	 * Updates the nav button enabled state, the step indicator text and the primary footer controls.
 	 */
@@ -1753,6 +1769,11 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			this._freeformAnswerEditors.set(question.id, capturedFreeform);
 		}
 
+		const selectFromKeyboard = (index: number) => {
+			updateSelection(index);
+			this.revealAnswerOption(listItems[index]);
+		};
+
 		// Keyboard navigation for the list
 		this._inputBoxes.add(dom.addDisposableListener(selectContainer, dom.EventType.KEY_DOWN, (e: KeyboardEvent) => {
 			const event = new StandardKeyboardEvent(e);
@@ -1786,7 +1807,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				const numberIndex = event.keyCode - KeyCode.Digit1;
 				if (numberIndex < listItems.length) {
 					e.preventDefault();
-					updateSelection(numberIndex);
+					selectFromKeyboard(numberIndex);
 				} else if (freeformEditor && numberIndex === listItems.length) {
 					e.preventDefault();
 					updateSelection(-1);
@@ -1796,7 +1817,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			}
 
 			if (newIndex !== data.selectedIndex && newIndex >= 0) {
-				updateSelection(newIndex);
+				selectFromKeyboard(newIndex);
 			}
 		}));
 
