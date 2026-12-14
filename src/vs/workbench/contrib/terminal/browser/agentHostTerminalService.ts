@@ -14,6 +14,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { AgentHostClientConnectionKind } from '../../../../platform/agentHost/common/agentHostTelemetry.js';
+import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentConnection } from '../../../../platform/agentHost/common/agentService.js';
 import { IRemoteAgentHostService } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -366,9 +367,12 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 	private _registerProfile(key: string, entry: IAgentHostEntry, allEntries: IAgentHostEntry[]): IAgentHostProfileRegistration {
 		const provider: ITerminalProfileProvider = {
 			createContributedTerminalProfile: async (options) => {
-				let target: IAgentHostEntry | undefined = entry;
+				const cwd = options.cwd ? (typeof options.cwd === 'string' ? URI.file(options.cwd) : options.cwd) : undefined;
+				// A folder on a host, such as the workspace folder picked for a new
+				// terminal, opens the terminal on that host, whichever profile it uses.
+				let target: IAgentHostEntry | undefined = (cwd?.scheme === AGENT_HOST_SCHEME ? this._entries.find(e => agentHostAuthority(e.address) === cwd.authority) : undefined) ?? entry;
 
-				if (key === '__quickpick__') {
+				if (target === entry && key === '__quickpick__') {
 					const picks: (IQuickPickItem & { address: string })[] = allEntries.map(e => ({
 						label: localize('agentHostTerminal.profileName', "Agent Host ({0})", e.name),
 						address: e.address,
@@ -390,7 +394,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 				}
 
 				await this.createTerminal(connection, {
-					cwd: options.cwd ? (typeof options.cwd === 'string' ? URI.file(options.cwd) : options.cwd) : (target.getDefaultCwd?.() ?? this._defaultCwd),
+					cwd: cwd ?? target.getDefaultCwd?.() ?? this._defaultCwd,
 					location: options.location,
 				});
 			},

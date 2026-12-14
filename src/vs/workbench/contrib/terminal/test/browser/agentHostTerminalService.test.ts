@@ -411,6 +411,26 @@ suite('AgentHostTerminalService', () => {
 		assert.deepStrictEqual(created, ['devbox /C:/Users/me/repo', '__local__ /local/repo', 'devbox /given']);
 	});
 
+	test('a terminal in a folder on a host opens on that host, whichever profile creates it', async () => {
+		const devbox = new TestAgentConnection('devbox-client');
+		store.add({ dispose: () => devbox.disposeEmitters() });
+		// Removed before the service, which reconciles its profiles when an entry is removed.
+		const entries = new DisposableStore();
+		entries.add(service.registerEntry({ name: 'This Computer', address: '__local__', getConnection: () => connection }));
+		entries.add(service.registerEntry({ name: 'devbox', address: 'devbox', getConnection: () => devbox }));
+		const created: string[] = [];
+		terminalService.onCreatingInstance = instance => created.push(`${service.getAgentHostAddress(instance)} ${service.getRequestedCwd(instance)?.path}`);
+		const onDevbox = URI.from({ scheme: 'vscode-agent-host', authority: 'devbox', path: '/C:/Users/me/other' });
+
+		// No host is picked here, so the picker profile must not ask.
+		await profileProviders.get('__quickpick__')!.createContributedTerminalProfile({ cwd: onDevbox });
+		service.getProfileForConnection('__local__');
+		await profileProviders.get('__local__')!.createContributedTerminalProfile({ cwd: onDevbox });
+		entries.dispose();
+
+		assert.deepStrictEqual(created, ['devbox /C:/Users/me/other', 'devbox /C:/Users/me/other']);
+	});
+
 	test('a terminal on a host that is still connecting opens once the host connects, and none opens if it does not', async () => {
 		const devbox = new TestAgentConnection('devbox-client');
 		store.add({ dispose: () => devbox.disposeEmitters() });
