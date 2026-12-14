@@ -836,4 +836,58 @@ suite('ViewDescriptorService', () => {
 		});
 	});
 
+	test('a view that is in its default view container as the window does not have its own moves into it once the window has it, as its extension is installed or locations that apply create it, instead of being in both', function () {
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2'].map(id => ({ id, ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true }));
+		ViewsRegistry.registerViews(viewDescriptors, sidebarContainer);
+		const testObject = aViewDescriptorService();
+		testObject.whenExtensionsRegistered();
+		const extensionContainerId = `${viewContainerIdPrefix}-extension-${generateUuid()}`;
+		const generated = `workbench.views.service.${ViewContainerLocationToString(ViewContainerLocation.Panel)}.${generateUuid()}`;
+		const views = (viewContainer: ViewContainer | null) => viewContainer ? testObject.getViewContainerModel(viewContainer).allViewDescriptors.map(view => view.id) : null;
+
+		// The window has neither the view container of the extension nor a location for the generated one
+		testObject.setWindowViewLocationCustomizations({ viewContainerLocations: {}, viewLocations: { view1: extensionContainerId, view2: generated } });
+		const placed = views(sidebarContainer);
+
+		// eslint-disable-next-line local/code-no-any-casts
+		const extensionContainer = ViewContainersRegistry.registerViewContainer({ id: extensionContainerId, title: nls.localize2('test', 'test'), ctorDescriptor: new SyncDescriptor(<any>{}) }, ViewContainerLocation.Sidebar);
+		const installed = { sideBarContainer: views(sidebarContainer), extensionContainer: views(extensionContainer) };
+
+		testObject.setWindowViewLocationCustomizations({ viewContainerLocations: { [generated]: ViewContainerLocation.Panel }, viewLocations: { view1: extensionContainerId, view2: generated } });
+		const created = { sideBarContainer: views(sidebarContainer), extensionContainer: views(extensionContainer), generatedContainer: views(testObject.getViewContainerById(generated)) };
+
+		testObject.setWindowViewLocationCustomizations(undefined);
+		const shared = { sideBarContainer: views(sidebarContainer), extensionContainer: views(extensionContainer), generatedContainer: views(testObject.getViewContainerById(generated)) };
+		ViewContainersRegistry.deregisterViewContainer(extensionContainer);
+
+		assert.deepStrictEqual({ placed, installed, created, shared }, {
+			placed: ['view1', 'view2'],
+			installed: { sideBarContainer: ['view2'], extensionContainer: ['view1'] },
+			created: { sideBarContainer: [], extensionContainer: ['view1'], generatedContainer: ['view2'] },
+			shared: { sideBarContainer: ['view1', 'view2'], extensionContainer: [], generatedContainer: null },
+		});
+	});
+
+	test('a view that waits for its view container as the window starts is added to it as it is registered, without moving from its default view container', function () {
+		// Extensions are registered once, when the test says so
+		instantiationService.stub(IExtensionService, 'whenInstalledExtensionsRegistered', () => new Promise<boolean>(() => { }));
+		const extensionContainerId = `${viewContainerIdPrefix}-extension-${generateUuid()}`;
+		instantiationService.get(IStorageService).store('views.customizations', JSON.stringify({ viewContainerLocations: {}, viewLocations: { view1: extensionContainerId } }), StorageScope.PROFILE, StorageTarget.USER);
+		ViewsRegistry.registerViews([{ id: 'view1', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true }], sidebarContainer);
+		const testObject = aViewDescriptorService();
+		const moves: string[] = [];
+		disposables.add(testObject.onDidChangeContainer(({ views, from, to }) => moves.push(...views.map(view => `${view.id}: ${from.id} -> ${to.id}`))));
+
+		// eslint-disable-next-line local/code-no-any-casts
+		const extensionContainer = ViewContainersRegistry.registerViewContainer({ id: extensionContainerId, title: nls.localize2('test', 'test'), ctorDescriptor: new SyncDescriptor(<any>{}) }, ViewContainerLocation.Sidebar);
+		const registered = {
+			sideBarContainer: testObject.getViewContainerModel(sidebarContainer).allViewDescriptors.map(view => view.id),
+			extensionContainer: testObject.getViewContainerModel(extensionContainer).allViewDescriptors.map(view => view.id),
+			moves,
+		};
+		ViewContainersRegistry.deregisterViewContainer(extensionContainer);
+
+		assert.deepStrictEqual(registered, { sideBarContainer: [], extensionContainer: ['view1'], moves: [] });
+	});
+
 });

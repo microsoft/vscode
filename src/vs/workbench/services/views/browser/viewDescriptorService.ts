@@ -912,7 +912,20 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 			// Add views that were registered prior to this view container
 			const viewsToRegister = this.getViewsByContainer(viewContainer).filter(view => this.getDefaultContainerById(view.id) !== viewContainer);
 			if (viewsToRegister.length) {
-				this.addViews(viewContainer, viewsToRegister);
+				// A view that is in its default view container, as the window did not have this one once extensions were registered, moves
+				// from there
+				const viewsToAdd: IViewDescriptor[] = [];
+				for (const view of viewsToRegister) {
+					const defaultViewContainer = this.getDefaultContainerById(view.id);
+					if (defaultViewContainer && this.viewContainerModels.get(defaultViewContainer)?.viewContainerModel.allViewDescriptors.some(({ id }) => id === view.id)) {
+						this.moveViewsWithoutSaving([view], defaultViewContainer, viewContainer, ViewVisibilityState.Default);
+					} else {
+						viewsToAdd.push(view);
+					}
+				}
+				if (viewsToAdd.length) {
+					this.addViews(viewContainer, viewsToAdd);
+				}
 				this.contextKeyService.bufferChangeEvents(() => {
 					viewsToRegister.forEach(viewDescriptor => this.getOrCreateMovableViewContextKey(viewDescriptor).set(!!viewDescriptor.canMoveView));
 				});
