@@ -99,7 +99,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 	});
 
 	test('explains why it could not connect, with the action that fixes it', async () => {
-		const reasons: MissionControlConnectBlockedReason[] = ['signedOut', 'disabled', 'policyDisabled', 'unavailable', 'notFound'];
+		const reasons: MissionControlConnectBlockedReason[] = ['signedOut', 'disabled', 'policyDisabled', 'requireSSOUnsatisfied', 'notFound'];
 		const results: Record<string, unknown> = {};
 		for (const reason of reasons) {
 			const context = fixture({ hosts: [host('offline')] });
@@ -121,8 +121,8 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 				log: ['release', 'telemetry startup blocked policyDisabled', `prompt Warning remoteAgentHost.githubEnvironment.connectError [] Your organization has turned off GitHub Environments, so this window can't open the files of its folder on 'DEVBOX 2 GH ENV'.`],
 				connected: false,
 			},
-			unavailable: {
-				log: ['release', 'telemetry startup blocked unavailable', `prompt Warning remoteAgentHost.githubEnvironment.connectError [] GitHub Environments aren't available for your account, so this window can't open the files of its folder on 'DEVBOX 2 GH ENV'.`],
+			requireSSOUnsatisfied: {
+				log: ['release', 'telemetry startup blocked requireSSOUnsatisfied', `prompt Warning remoteAgentHost.githubEnvironment.connectError [] GitHub Environments requires an account in an organization approved by your administrator, so this window can't open the files of its folder on 'DEVBOX 2 GH ENV'.`],
 				connected: false,
 			},
 			notFound: {
@@ -235,6 +235,24 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 				`reloadConfiguration ${folderUri('/C:/Users/me/repo')}`,
 			],
 		});
+	});
+
+	test('names the reason instead of offering Reconnect when GitHub Environments are turned off while connected', async () => {
+		const context = fixture();
+		await context.succeed();
+		context.log.length = 0;
+		context.enabled = false;
+		context.setStatus(RemoteAgentHostConnectionStatus.disconnected);
+		// Connecting fails at once while GitHub Environments are turned off.
+		await context.fail(new MissionControlConnectBlockedError('policyDisabled'));
+		assert.deepStrictEqual(context.log, [
+			`reserve ${authority} 90000`,
+			'release',
+			`connect ${environmentId}`,
+			'release',
+			'telemetry turnedOff blocked policyDisabled',
+			`prompt Warning remoteAgentHost.githubEnvironment.connectError [] Your organization has turned off GitHub Environments, so this window can't open the files of its folder on 'DEVBOX 2'.`,
+		]);
 	});
 
 	test('connect starts another attempt only after a failed one, for a request that needs the environment', async () => {
@@ -430,6 +448,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 			prompts,
 			connects,
 			hosts,
+			enabled: true,
 			connections: [] as IRemoteAgentHostConnectionInfo[],
 			editors: [] as IVisibleEditorPane[],
 			service: undefined! as GitHubEnvironmentWorkspaceService,
@@ -485,6 +504,7 @@ suite('GitHubEnvironmentWorkspaceService', () => {
 		});
 		instantiation.stub(IMissionControlEnvironmentService, new class extends mock<IMissionControlEnvironmentService>() {
 			override readonly hosts = hosts;
+			override get enabled() { return context.enabled; }
 			override connect(id: string, token: CancellationToken): Promise<void> {
 				log.push(`connect ${id}`);
 				const result = new DeferredPromise<void>();

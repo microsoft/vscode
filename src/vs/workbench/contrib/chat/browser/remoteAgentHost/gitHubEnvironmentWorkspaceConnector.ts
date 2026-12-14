@@ -42,8 +42,8 @@ import { ChatSessionsExtensions, IAsyncChatSessionActivationRegistry } from '../
 
 /**
  * How long reads of a workspace folder on a GitHub Environment wait for its
- * connection. Longer than a Mission Control connect, which includes waiting
- * for the experiment availability and listing the account's environments.
+ * connection. Longer than a Mission Control connect, which includes listing
+ * the account's environments.
  */
 const CONNECT_RESERVATION_MS = 90_000;
 
@@ -90,7 +90,7 @@ export function getGitHubEnvironmentWorkspaceFolders(workspaceContextService: IW
 	return folders;
 }
 
-type ConnectTrigger = 'startup' | 'retry' | 'hostOnline' | 'terminal';
+type ConnectTrigger = 'startup' | 'retry' | 'hostOnline' | 'terminal' | 'turnedOff';
 type ConnectState = 'connecting' | 'connected' | 'failed';
 
 type WorkspaceRestoreEvent = {
@@ -102,7 +102,7 @@ type WorkspaceRestoreEvent = {
 };
 
 type WorkspaceRestoreClassification = {
-	trigger: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What started the attempt: the window opening, the user, the environment coming online after a failed attempt, or a terminal requested on the environment after a failed attempt or a lost connection.' };
+	trigger: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What started the attempt: the window opening, the user, the environment coming online after a failed attempt, a terminal requested on the environment after a failed attempt or a lost connection, or GitHub Environments turned off while connected, which names the reason.' };
 	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the window connected, was blocked by a precondition, failed, or was cancelled.' };
 	reason: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The precondition that blocked the attempt, or none.' };
 	retried: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the attempt connected again by itself after a transient service failure.' };
@@ -220,9 +220,9 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 			this._state.set('failed', undefined);
 		}));
 
-		// Signing in, turning on a setting, availability arriving and a peer
-		// window listing the environment all update the hosts; only an
-		// outside refresh changes this value, so retrying on it can't loop.
+		// Signing in, turning on a setting, a policy allowing GitHub Environments
+		// again and a peer window listing the environment all update the hosts;
+		// only an outside refresh changes this value, so retrying on it can't loop.
 		const online = derived(reader => this._missionControlService.hosts.read(reader).some(host => host.id === _environmentId && host.status === 'online'));
 		this._register(runOnChange(online, isOnline => {
 			if (isOnline && this._state.get() === 'failed') {
@@ -347,6 +347,12 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 		if (RemoteAgentHostConnectionStatus.isConnected(status) || RemoteAgentHostConnectionStatus.isConnecting(status) || RemoteAgentHostConnectionStatus.isReconnecting(status)) {
 			return;
 		}
+		// While GitHub Environments are turned off, connecting fails at once
+		// with the reason, which tells more than a Reconnect that can't succeed.
+		if (!this._missionControlService.enabled) {
+			this._connect('turnedOff');
+			return;
+		}
 		// Reconnecting here would undo a disconnect the user asked for.
 		this._reservation.clear();
 		this._state.set('failed', undefined);
@@ -390,8 +396,8 @@ class GitHubEnvironmentWorkspaceConnection extends Disposable {
 			case 'policyDisabled':
 				this._showNotification(Severity.Warning, localize('gitHubEnvironmentWorkspace.policyDisabled', "Your organization has turned off GitHub Environments, so this window can't open the files of its folder on '{0}'.", name), []);
 				return;
-			case 'unavailable':
-				this._showNotification(Severity.Warning, localize('gitHubEnvironmentWorkspace.unavailable', "GitHub Environments aren't available for your account, so this window can't open the files of its folder on '{0}'.", name), []);
+			case 'requireSSOUnsatisfied':
+				this._showNotification(Severity.Warning, localize('gitHubEnvironmentWorkspace.requireSSOUnsatisfied', "GitHub Environments requires an account in an organization approved by your administrator, so this window can't open the files of its folder on '{0}'.", name), []);
 				return;
 			case 'notFound':
 				this._showNotification(Severity.Warning, localize('gitHubEnvironmentWorkspace.notFound', "The signed-in GitHub account has no GitHub Environment '{0}', so this window can't open the files of its folder.", name), []);
