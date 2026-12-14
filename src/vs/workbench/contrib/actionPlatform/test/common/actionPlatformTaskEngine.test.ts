@@ -12,7 +12,7 @@ import { IActionPlatformPipelineRun } from '../../common/actionPlatformPipelines
 import { ICheckpoint, ICheckpointPort } from '../../common/contextEngine/checkpoints.js';
 import { guardEvent, IGuardStep } from '../../common/contextEngine/executionGuard.js';
 import { IMemoryPort, IMemoryState } from '../../common/contextEngine/memory.js';
-import { branchName, CHECKPOINT_SKIPPED, detectTestCommand, IEngineAgentRun, IEnginePorts, isConventionalCommit, slugify, TaskEngine } from '../../common/actionPlatformTaskEngine.js';
+import { branchName, CHECKPOINT_SKIPPED, detectInstallCommand, detectTestCommand, IEngineAgentRun, IEnginePorts, isConventionalCommit, slugify, TaskEngine } from '../../common/actionPlatformTaskEngine.js';
 import { deriveTaskState, draftLane, ITask, LaneStage, TASK_SCHEMA_VERSION, TaskState } from '../../common/actionPlatformTasks.js';
 
 interface IScenario {
@@ -30,6 +30,8 @@ interface IScenario {
 	readonly tokenBudget?: number;
 	readonly guardStopped?: string;
 	readonly agentFailure?: Partial<IEngineAgentRun>;
+	readonly installCommand?: readonly string[];
+	readonly installs?: string[];
 	readonly checkpoints?: ICheckpointPort;
 	readonly head?: { sha: string };
 	readonly memory?: IMemoryPort;
@@ -122,7 +124,15 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 		tests: {
 			command: async () => ['pnpm', 'test'],
 			qualityCommands: async () => scenario.quality?.commands ?? [],
+			installCommand: async () => scenario.installCommand,
 			run: async (_worktree, argv) => {
+				if (scenario.installCommand && argv.join(' ') === scenario.installCommand.join(' ')) {
+					calls.push(`install ${argv.join(' ')}`);
+					scenario.installs?.push(argv.join(' '));
+
+					return { code: 0, output: 'ok' };
+				}
+
 				if (argv[1] === 'run') {
 					const quality = scenario.quality!.codes.length > 1 ? scenario.quality!.codes.shift()! : scenario.quality!.codes[0];
 
@@ -267,8 +277,8 @@ suite('ActionPlatform task engine', () => {
 		h.engine.dispose();
 
 		assert.deepStrictEqual({ saved: [...saved.keys()].sort(), skipped, changed: { calls: h.calls, status: h.task.apps[0].status } }, {
-			saved: [LaneStage.Push, LaneStage.Quality, LaneStage.Tests].sort(),
-			skipped: { calls: [], skipped: [LaneStage.Tests, LaneStage.Quality, LaneStage.Push] },
+			saved: [LaneStage.Quality, LaneStage.Tests].sort(),
+			skipped: { calls: ['push api feature/12-add-a-health-endpoint draft=true'], skipped: [LaneStage.Tests, LaneStage.Quality] },
 			changed: { calls: ['tests 0', 'push api feature/12-add-a-health-endpoint draft=true'], status: 'done' },
 		});
 	});
@@ -293,7 +303,7 @@ suite('ActionPlatform task engine', () => {
 
 		assert.deepStrictEqual({ agent: h.calls.filter(call => call.startsWith('agent')).length, loaded: [...new Set(loaded)].sort(), skipped: (h.task.apps[0].stages ?? []).filter(record => record.input === CHECKPOINT_SKIPPED).length }, {
 			agent: 1,
-			loaded: [LaneStage.Push, LaneStage.Quality, LaneStage.Tests].sort(),
+			loaded: [LaneStage.Quality, LaneStage.Tests].sort(),
 			skipped: 0,
 		});
 	});
@@ -399,6 +409,22 @@ suite('ActionPlatform task engine', () => {
 			'The agent failed: permission for Bash was not granted (./node_modules/.bin/jest). Allow it and retry, or set the permission policy to allowAll.',
 			'The agent failed: boom',
 		]);
+	});
+
+	test('dependencies are installed in the worktree before the agent runs', async () => {
+		const installs: string[] = [];
+		const h = harness(makeTask(), { installCommand: ['npm', 'ci'], installs });
+
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		h.engine.dispose();
+
+		assert.deepStrictEqual([installs, h.calls.indexOf('install npm ci') < h.calls.findIndex(call => call.startsWith('agent'))], [['npm ci'], true]);
+		assert.deepStrictEqual([
+			detectInstallCommand({ packageJson: '{}', lockfiles: [], packageLock: true, nodeModules: false }),
+			detectInstallCommand({ packageJson: '{}', lockfiles: ['pnpm-lock.yaml'], packageLock: false, nodeModules: false }),
+			detectInstallCommand({ packageJson: '{}', lockfiles: [], packageLock: false, nodeModules: true }),
+			detectInstallCommand({ lockfiles: [], packageLock: false, nodeModules: false }),
+		], [['npm', 'ci'], ['pnpm', 'install', '--frozen-lockfile'], undefined, undefined]);
 	});
 
 	test('the token budget warns, then stops new agent runs and blocks the lane', async () => {

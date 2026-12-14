@@ -26,6 +26,7 @@ import { routeCandidates } from '../common/actionPlatformDefaults.js';
 import { detectQualityCommands } from '../common/actionPlatformAutomation.js';
 import { IActionPlatformPipelines } from '../common/actionPlatformPipelines.js';
 import {
+	detectInstallCommand,
 	detectTestCommand,
 	ICommit,
 	IEngineAgentRequest,
@@ -171,6 +172,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			tests: {
 				command: worktree => this.testCommand(worktree),
 				qualityCommands: worktree => this.qualityCommands(worktree),
+				installCommand: worktree => this.installCommand(worktree),
 				run: (worktree, argv) => this.platform.runCommand({ cwd: worktree, argv, timeoutMs: 30 * 60_000 }),
 			},
 			store: {
@@ -231,6 +233,22 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		if (!content.split('\n').includes(entry)) {
 			await this.fileService.writeFile(file, VSBuffer.fromString(`${content}${content && !content.endsWith('\n') ? '\n' : ''}${entry}\n`));
 		}
+	}
+
+	private async installCommand(worktree: string): Promise<string[] | undefined> {
+		const root = URI.file(worktree);
+		const exists = (name: string) => this.fileService.exists(joinPath(root, name));
+		let packageJson: string | undefined;
+
+		try {
+			packageJson = (await this.fileService.readFile(joinPath(root, 'package.json'))).value.toString();
+		} catch {
+			return undefined;
+		}
+
+		const lockfiles = (await Promise.all(['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb'].map(async name => await exists(name) ? name : undefined))).filter((name): name is string => !!name);
+
+		return detectInstallCommand({ packageJson, lockfiles, packageLock: await exists('package-lock.json'), nodeModules: await exists('node_modules') });
 	}
 
 	private async qualityCommands(worktree: string): Promise<string[][]> {

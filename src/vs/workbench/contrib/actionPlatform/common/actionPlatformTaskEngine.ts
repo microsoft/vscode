@@ -179,6 +179,7 @@ export interface IEngineTests {
 	command(worktree: string): Promise<readonly string[] | undefined>;
 	qualityCommands(worktree: string): Promise<readonly (readonly string[])[]>;
 	run(worktree: string, argv: readonly string[]): Promise<{ readonly code: number | null; readonly output: string }>;
+	installCommand?(worktree: string): Promise<readonly string[] | undefined>;
 }
 
 export interface IEngineStore {
@@ -219,7 +220,7 @@ const MAX_REVIEW_ROUNDS = 3;
 const CI_MAX_WAIT = 2 * 60 * 60_000;
 const BUDGET_WARN_RATIO = 0.8;
 const MEMORY_MAX_FACTS = 20;
-const CHECKPOINT_STAGES: ReadonlyMap<LaneStage, LaneStage> = new Map([[LaneStage.Tests, LaneStage.Quality], [LaneStage.Quality, LaneStage.Commit], [LaneStage.Push, LaneStage.Ci]]);
+const CHECKPOINT_STAGES: ReadonlyMap<LaneStage, LaneStage> = new Map([[LaneStage.Tests, LaneStage.Quality], [LaneStage.Quality, LaneStage.Commit]]);
 export const CHECKPOINT_SKIPPED = 'skipped (checkpoint)';
 
 /**
@@ -492,7 +493,35 @@ export class TaskEngine {
 		await this.setLane(taskId, appId, current => ({ ...current, branch, worktreePath: path }));
 	}
 
+	private async installDependencies(taskId: string, appId: string): Promise<void> {
+		const lane = this.lane(taskId, appId);
+
+		if (!lane.worktreePath || !this.ports.tests.installCommand) {
+			return;
+		}
+
+		try {
+			const argv = await this.ports.tests.installCommand(lane.worktreePath);
+
+			if (!argv) {
+				return;
+			}
+
+			await this.record(taskId, appId, LaneStage.Agent, { input: `install dependencies: ${argv.join(' ')}` });
+
+			const result = await this.ports.tests.run(lane.worktreePath, argv);
+
+			if (result.code !== 0) {
+				this.ports.warn?.(taskId, appId, `${argv.join(' ')} failed. ${result.output.split('\n').slice(-3).join(' ').slice(0, 300)}`);
+			}
+		} catch {
+			return;
+		}
+	}
+
 	private async agentStage(taskId: string, appId: string, feedback: string | undefined, token: CancellationToken): Promise<void> {
+		await this.installDependencies(taskId, appId);
+
 		if (!feedback) {
 			await this.route(taskId, appId);
 		}
@@ -898,6 +927,15 @@ export class TaskEngine {
 	private async ciStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {
 		const interval = this.ports.defaults().ciPollInterval * 1000;
 		const started = Date.now();
+
+		if (!this.lane(taskId, appId).pullRequest) {
+			const found = await this.platformCall(() => this.ports.platform.findPullRequest(this.task(taskId), appId, this.lane(taskId, appId).branch!)).catch(() => undefined);
+
+			if (found) {
+				await this.setLane(taskId, appId, current => ({ ...current, pullRequest: found }));
+			}
+		}
+
 		const lane = this.lane(taskId, appId);
 		const head = lane.stages?.filter(record => record.stage === LaneStage.Push && record.status === 'done').pop()?.output;
 
@@ -1034,4 +1072,24 @@ export function detectTestCommand(files: IProjectFiles): string[] | undefined {
 	}
 
 	return undefined;
+}
+
+export function detectInstallCommand(files: { readonly packageJson?: string; readonly lockfiles: readonly string[]; readonly packageLock: boolean; readonly nodeModules: boolean }): string[] | undefined {
+	if (!files.packageJson || files.nodeModules) {
+		return undefined;
+	}
+
+	if (files.lockfiles.includes('pnpm-lock.yaml')) {
+		return ['pnpm', 'install', '--frozen-lockfile'];
+	}
+
+	if (files.lockfiles.includes('yarn.lock')) {
+		return ['yarn', 'install', '--frozen-lockfile'];
+	}
+
+	if (files.lockfiles.includes('bun.lockb')) {
+		return ['bun', 'install', '--frozen-lockfile'];
+	}
+
+	return files.packageLock ? ['npm', 'ci'] : ['npm', 'install'];
 }
