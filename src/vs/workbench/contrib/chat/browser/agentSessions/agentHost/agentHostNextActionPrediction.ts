@@ -537,7 +537,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 		const session = content?.session ?? this._entries.get(channel.chat)?.session;
 		if (!content || session === undefined) {
 			if (error) {
-				this._logService.warn(`[NAP] invalid suggestions for ${channel.chat}: ${error.message}`);
+				this._logService.warn(`[Next Action Prediction] invalid suggestions for ${channel.chat}: ${error.message}`);
 			}
 			return;
 		}
@@ -692,7 +692,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 		try {
 			await this._attention.notify(resource, { body: steer.text });
 		} catch (error) {
-			this._logService.warn('[NAP] steer notification failed', error);
+			this._logService.warn('[Next Action Prediction] steer notification failed', error);
 		}
 	}
 

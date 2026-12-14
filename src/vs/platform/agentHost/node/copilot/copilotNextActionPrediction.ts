@@ -260,14 +260,14 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		try {
 			const { success } = await this._rpc.options.update({ execution: { nextActionPrediction } });
 			if (!success) {
-				this._logService.warn('[NAP] runtime did not apply options.update');
+				this._logService.warn('[Next Action Prediction] runtime did not apply options.update');
 			} else {
 				// Turning it on starts the runtime's prediction without the reported sessions.
 				void this._reportSessions();
 			}
 			return success;
 		} catch (error) {
-			this._logService.warn('[NAP] options.update failed', error);
+			this._logService.warn('[Next Action Prediction] options.update failed', error);
 			return false;
 		}
 	}
@@ -358,7 +358,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			await Promise.all([this._inputSent, this._optionsApplied()]);
 			return await this._rpc.nextActionPrediction.suggest();
 		} catch (error) {
-			this._logService.warn('[NAP] suggest failed', error);
+			this._logService.warn('[Next Action Prediction] suggest failed', error);
 			return { reason: 'failed' };
 		}
 	}
