@@ -85,7 +85,6 @@ import { SessionComparisonResult } from './sessionComparisonResult.js';
 import { ISessionPickerVisibility, noSessionPickerVisibility } from '../../common/sessionPickerVisibility.js';
 import { ISessionComparison, ISessionComparisonService, SessionComparisonParticipantRole } from '../../common/sessionComparison.js';
 import { IAgentsWindowDraft } from '../../../../../platform/window/common/window.js';
-import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../common/layoutConstants.js';
 import { AGENT_SESSIONS_RESPONSE_SELECTION_MENU_SETTING } from '../../common/chatConstants.js';
 
 const SESSION_CHAT_RESPONSE_INTERNAL_HORIZONTAL_PADDING = 12;
@@ -589,7 +588,6 @@ export class ChatView extends AbstractChatView {
 		this.onDidSubmitRequest = Event.map(this._widget.onDidAcceptRequest, ({ sessionResource, result }) => ({
 			sessionResource, completion: getChatRequestOutcome(result),
 		}));
-		this._widget.setMaximumWidth(AGENTS_CENTERED_CONTENT_MAX_WIDTH);
 		this._widget.render(this._widgetContainer, undefined, this._isActiveObs);
 		const translucentBackground = observeTranslucentSessionViewBackground(this.themeService, this._isActiveObs);
 		this._register(autorun(reader => {
@@ -1571,7 +1569,7 @@ export class ChatView extends AbstractChatView {
 	override setPrimary(primary: boolean, split = false): void {
 		if (this._isSplit !== split) {
 			this._isSplit = split;
-			this._widget.setMaximumWidth(split ? Number.POSITIVE_INFINITY : AGENTS_CENTERED_CONTENT_MAX_WIDTH);
+			this._widget.setMaximumWidth(split ? Number.POSITIVE_INFINITY : undefined);
 			this._layoutChatWidget();
 		}
 		if (this._isPrimaryObs.get() === primary) {

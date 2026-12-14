@@ -7,7 +7,7 @@ import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { derived, IObservable } from '../../../../../base/common/observable.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
-import { IChatLayoutService } from '../../common/widget/chatLayoutService.js';
+import { IChatLayoutService, observeChatMaxContentWidth } from '../../common/widget/chatLayoutService.js';
 
 const FONT_SIZE = 13;
 
@@ -16,6 +16,7 @@ export class ChatLayoutService extends Disposable implements IChatLayoutService 
 
 	readonly fontFamily: IObservable<string | null>;
 	readonly fontSize: IObservable<number>;
+	readonly maxContentWidth: IObservable<number>;
 
 	constructor(@IConfigurationService configurationService: IConfigurationService) {
 		super();
@@ -27,5 +28,7 @@ export class ChatLayoutService extends Disposable implements IChatLayoutService 
 		});
 
 		this.fontSize = observableConfigValue<number>('chat.fontSize', FONT_SIZE, configurationService);
+
+		this.maxContentWidth = observeChatMaxContentWidth(configurationService);
 	}
 }

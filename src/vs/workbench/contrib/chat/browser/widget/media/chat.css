@@ -10,7 +10,7 @@
 .interactive-session {
 	display: flex;
 	flex-direction: column;
-	max-width: 950px;
+	max-width: var(--chat-max-content-width, 950px);
 	height: 100%;
 	margin: auto;
 	position: relative;

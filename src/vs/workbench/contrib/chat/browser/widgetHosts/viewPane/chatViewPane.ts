@@ -51,6 +51,7 @@ import { IViewPaneOptions, ViewPane } from '../../../../../browser/parts/views/v
 import { Memento } from '../../../../../common/memento.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../../common/views.js';
 import { ILifecycleService, StartupKind } from '../../../../../services/lifecycle/common/lifecycle.js';
+import { IChatLayoutService, toCssMaxContentWidth } from '../../../common/widget/chatLayoutService.js';
 import { IChatViewTitleActionContext } from '../../../common/actions/chatActions.js';
 import { IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
@@ -234,6 +235,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		@IAccountPolicyGateService private readonly accountPolicyGateService: IAccountPolicyGateService,
 		@IChatOpenDiagnosticsService private readonly chatOpenDiagnosticsService: IChatOpenDiagnosticsService,
 		@IAgentHostUntitledProvisionalSessionService private readonly provisionalSessionService: IAgentHostUntitledProvisionalSessionService,
+		@IChatLayoutService private readonly chatLayoutService: IChatLayoutService,
 	) {
 		super(options, keybindingService2, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this.element.classList.add('chat-viewpane-container');
@@ -446,6 +448,11 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		this.viewPaneContainer = parent;
 		this.viewPaneContainer.classList.add('chat-viewpane');
 		this.updateViewPaneClasses(false);
+
+		// Align the title and sessions controls with the chat content width
+		this._register(autorun(reader => {
+			parent.style.setProperty('--chat-max-content-width', toCssMaxContentWidth(this.chatLayoutService.maxContentWidth.read(reader)));
+		}));
 
 		// Controls wrapper — sessions + chat live inside here
 		const controlsWrapper = append(parent, $('.voice-agent-controls-wrapper'));

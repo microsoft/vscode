@@ -77,6 +77,7 @@ export enum ChatViewSessionsOpenChatIn {
 }
 
 export enum ChatConfiguration {
+	MaxContentWidth = 'chat.maxContentWidth',
 	PluginsEnabled = 'chat.plugins.enabled',
 	PluginLocations = 'chat.pluginLocations',
 	PluginMarketplaces = 'chat.plugins.marketplaces',

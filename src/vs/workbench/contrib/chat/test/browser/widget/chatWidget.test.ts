@@ -1876,11 +1876,14 @@ suite('ChatWidget', () => {
 		]);
 	});
 
-	test('host can lift the default chat width cap', () => {
+	test('chat width follows chat.maxContentWidth unless the host overrides it', () => {
 		const inputWidths: number[] = [];
 		const layoutWidths: number[] = [];
+		const maxContentWidth = observableValue('maxContentWidth', 950);
+		const container = mainWindow.document.createElement('div');
 		const widget: ChatWidget = Object.assign(Object.create(ChatWidget.prototype), {
-			maximumWidth: 950,
+			chatLayoutService: { maxContentWidth },
+			container,
 			viewOptions: {},
 			_location: { location: ChatAgentLocation.Chat },
 			chatSuggestNextWidget: { height: 0 },
@@ -1893,14 +1896,29 @@ suite('ChatWidget', () => {
 			_layoutListForInputHeight: () => { },
 			_onDidLayout: { fire: ({ width }: { width: number }) => layoutWidths.push(width) },
 		});
+		const cssMaxWidths: string[] = [];
+		const layoutWithStyle = (width: number) => {
+			widget.layout(600, width);
+			cssMaxWidths.push(container.style.getPropertyValue('--chat-max-content-width'));
+		};
 
-		widget.layout(600, 1400);
+		layoutWithStyle(1400);
+		maxContentWidth.set(1200, undefined);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
+		maxContentWidth.set(Number.POSITIVE_INFINITY, undefined);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
+		maxContentWidth.set(950, undefined);
 		widget.setMaximumWidth(Number.POSITIVE_INFINITY);
-		widget.layout(600, 1400);
+		layoutWithStyle(1400);
+		widget.setMaximumWidth(undefined);
+		layoutWithStyle(1400);
 
-		assert.deepStrictEqual({ inputWidths, layoutWidths }, {
-			inputWidths: [950, 1400],
-			layoutWidths: [950, 1400],
+		assert.deepStrictEqual({ inputWidths, layoutWidths, cssMaxWidths }, {
+			inputWidths: [950, 1200, 1400, 1400, 950],
+			layoutWidths: [950, 1200, 1400, 1400, 950],
+			cssMaxWidths: ['', '1200px', 'none', 'none', '950px'],
 		});
 	});
 
