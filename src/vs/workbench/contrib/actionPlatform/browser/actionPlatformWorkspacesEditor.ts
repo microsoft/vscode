@@ -48,6 +48,7 @@ import {
 	visibleApps,
 	WorkspaceFilter,
 } from '../common/actionPlatformWorkspacesPage.js';
+import { ACTION_PLATFORM_OPEN_APP_COMMAND } from './actionPlatformAppEditor.js';
 import { IActionPlatformSession } from './actionPlatformAuthenticationProvider.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { IActionPlatformWorkspaces, IWorkspaceApp, IWorkspaceOrganization } from './actionPlatformWorkspaces.js';
@@ -131,7 +132,6 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
-		@IViewsService private readonly viewsService: IViewsService,
 	) {
 		super(ActionPlatformWorkspacesEditor.ID, group, telemetryService, themeService, storageService);
 	}
@@ -470,7 +470,7 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 		append(row, $('td.ap-ws-cell-when')).textContent = last ? fromNow(last, true) : localize('actionPlatform.ws.never', "Never");
 
 		const actions = append(append(row, $('td.ap-ws-cell-action')), $('.ap-ws-actions'));
-		const details = this.button(actions, '.ap-ws-icon-btn', `details:${app.key}`, store, () => this.viewsService.openView(ACTION_PLATFORM_WORKSPACES_VIEW_ID, true));
+		const details = this.button(actions, '.ap-ws-icon-btn', `details:${app.key}`, store, () => this.commandService.executeCommand(ACTION_PLATFORM_OPEN_APP_COMMAND, app.key));
 
 		details.setAttribute('aria-label', localize('actionPlatform.ws.details', "Details of {0}: pipelines, deployments, releases and context", app.app.name));
 		details.title = localize('actionPlatform.ws.detailsTitle', "Details");

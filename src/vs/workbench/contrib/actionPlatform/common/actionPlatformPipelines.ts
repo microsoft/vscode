@@ -11,6 +11,7 @@ export interface IActionPlatformPipelineRun {
 	readonly url?: string | null;
 	readonly branch?: string | null;
 	readonly sha?: string | null;
+	readonly trigger?: string | null;
 	readonly started_at?: string | null;
 	readonly duration_ms?: number | null;
 }
