@@ -123,6 +123,7 @@ export class UnwrappedView extends AbstractCustomView {
 	private toyLabel!: HTMLElement;
 	private below!: HTMLElement;
 	private middle!: HTMLElement;
+	private links!: HTMLElement;
 	private blobby!: HTMLButtonElement;
 	private field!: UnwrappedField;
 	private previousButton!: HTMLButtonElement;
@@ -222,6 +223,8 @@ export class UnwrappedView extends AbstractCustomView {
 		this.nextButton = this.navButton(stage, 'next', Codicon.chevronRight, localize('unwrapped.nextPage', "Next Page"), () => this.go(this.index + 1, 'button'));
 
 		this.below = DOM.append(root, DOM.$('.unwrapped-below'));
+		// Links and hints sit above the buttons, so the buttons stay in one place from page to page.
+		this.links = DOM.append(this.below, DOM.$('.unwrapped-links'));
 		const controls = DOM.append(this.below, DOM.$('.unwrapped-controls'));
 		this.playButton = this.button(controls, '', this._store, () => this.setPlaying(!this.playing, true), { secondary: true });
 		this.playButton.element.classList.add('unwrapped-play');
@@ -776,6 +779,7 @@ export class UnwrappedView extends AbstractCustomView {
 		this.nextButton.disabled = !this.pages.length || this.index >= this.pages.length - 1;
 		this.playButton.element.hidden = !this.pages.length || page.kind === 'gift' || page.kind === 'finale';
 		DOM.clearNode(this.middle);
+		DOM.clearNode(this.links);
 		this.middle.classList.toggle('share', page.kind === 'finale');
 		if (page.kind === 'finale') {
 			this.renderShare();
@@ -786,7 +790,7 @@ export class UnwrappedView extends AbstractCustomView {
 		}
 		const learnMore = page.chapter?.learnMore;
 		if (learnMore) {
-			const link = DOM.append(this.middle, DOM.$<HTMLAnchorElement>('a.unwrapped-learn-more'));
+			const link = DOM.append(this.links, DOM.$<HTMLAnchorElement>('a.unwrapped-learn-more'));
 			link.href = learnMore.link;
 			link.textContent = learnMore.label;
 			this.pageStore.add(DOM.addDisposableListener(link, DOM.EventType.CLICK, e => {
@@ -794,7 +798,7 @@ export class UnwrappedView extends AbstractCustomView {
 				this.openerService.open(URI.parse(learnMore.link), { openExternal: true }).catch(error => this.logService.error(error));
 			}));
 		} else if (first || page.kind === 'intro') {
-			DOM.append(this.middle, DOM.$('p.unwrapped-hint')).textContent = localize('unwrapped.hint', "Click the right side to go forward and the left side to go back. Arrow keys work too.");
+			DOM.append(this.links, DOM.$('p.unwrapped-hint')).textContent = localize('unwrapped.hint', "Click the right side to go forward and the left side to go back. Arrow keys work too.");
 		}
 	}
 

@@ -638,6 +638,16 @@
 	font-size: var(--vscode-fontSize-label1);
 }
 
+.unwrapped-view .unwrapped-links {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	text-align: center;
+}
+
+.unwrapped-view .unwrapped-links:empty {
+	display: none;
+}
+
 .unwrapped-view .unwrapped-hint {
 	margin: 0;
 }
