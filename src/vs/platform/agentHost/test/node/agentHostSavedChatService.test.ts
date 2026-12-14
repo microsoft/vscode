@@ -154,7 +154,7 @@ suite('AgentHostSavedChatService', () => {
 			historyMode: 'legacy', modelProvider: 'openai', model: null, reasoningEffort: null,
 			createdAt: 1, updatedAt: 2, recencyAt: null, status: { type: 'notLoaded' }, path: null,
 			cwd: '/workspace', cliVersion: '0.160.0', originator: 'vscode_agent_host', source: 'vscode',
-			canAcceptDirectInput: null, threadSource: null, agentNickname: null, agentRole: null, gitInfo: null, name: null, daybreakEnabled: null,
+			canAcceptDirectInput: null, threadSource: null, agentNickname: null, agentRole: null, gitInfo: null, name: null, daybreakEnabled: null, daybreakProgramPropagationEnrolled: null,
 			turns: [{
 				id: 'native-turn', rootTurnId: null, status: 'completed', itemsView: 'full', error: null, startedAt: null, completedAt: null, durationMs: null,
 				items: [
