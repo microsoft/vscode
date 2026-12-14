@@ -33,6 +33,7 @@ import { StateComponents, type ISessionGitState } from '../../../../../../platfo
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../../../platform/observable/common/platformObservableUtils.js';
 import { IDialogService, IFileDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../../platform/files/common/files.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
@@ -54,7 +55,7 @@ import { IChatSessionsService } from '../../../../chat/common/chatSessionsServic
 import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
 import { IAgentHostAutoConnect, IAgentHostConnectProgress, IAgentHostConnectionLabels, IAgentHostGroup, IAgentHostPredecessor, IAgentHostSuccessor, LocalAgentHostRegistration } from '../../../common/agentHostSessionsProvider.js';
 import { buildAgentHostSessionWorkspace } from '../../../common/agentHostSessionWorkspace.js';
-import { DevContainerIdleTimeoutSettingId } from '../../../common/devContainerAgentHostService.js';
+import { DevContainerIdleTimeoutSettingId, DevContainerStopReason, getDevContainerConfigurationUris } from '../../../common/devContainerAgentHostService.js';
 import { IGitHubInfo, IChat, isActiveSessionStatus, ISession, ISessionEnvironment, SessionStatus, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, SESSION_WORKSPACE_GROUP_REMOTE } from '../../../../../services/sessions/common/session.js';
 import { IFocusedSessionHostService, ISessionHostService } from '../../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsRecentWorkspacesService } from '../../../browser/sessionsRecentWorkspacesService.js';
@@ -173,8 +174,8 @@ export interface IRemoteAgentHostSessionsProviderConfig {
 	/** Controls the stopped/removed container while this runtime provider remains registered. */
 	readonly devContainerLifecycle?: {
 		connect(): Promise<void>;
-		stop(): Promise<boolean>;
-		remove(): Promise<boolean>;
+		stop(reason: DevContainerStopReason): Promise<boolean>;
+		remove(reason: DevContainerStopReason): Promise<boolean>;
 	};
 	/** Resolves the source host that owns this container's detached worktree handles. Defaults to the local host. */
 	readonly resolveDevContainerWorktreeConnection?: () => Promise<IAgentConnection>;
@@ -365,6 +366,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		@IAgentHostActiveClientService activeClientService: IAgentHostActiveClientService,
 		@IAgentHostMcpAppToolsService mcpAppToolsService: IAgentHostMcpAppToolsService,
 		@IDialogService dialogService: IDialogService,
+		@IFileService private readonly _fileService: IFileService,
 		@IWorkspaceTrustManagementService workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@ISessionsRecentWorkspacesService recentWorkspacesService: ISessionsRecentWorkspacesService,
 		@IUriIdentityService uriIdentityService: IUriIdentityService,
@@ -541,6 +543,9 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		if (devContainerLifecycle) {
 			// Serialize through teardown so optimistic sibling flags cannot stop a host awaiting confirmation.
 			return this._devContainerArchiveLimiter.queue(async () => {
+				if (!this.connection && await this._trySetMissingDevContainerSessionArchived(sessionId, true)) {
+					return;
+				}
 				await this._ensureDevContainerConnection();
 				await this._setDevContainerSessionArchived(sessionId, true);
 				if (this._hasUnarchivedDevContainerSession(sessionId)) {
@@ -549,7 +554,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				}
 				this._devContainerIdleScheduler.cancel();
 				// Stop rather than remove: the container holds the archived session's Agent Host state.
-				if (await devContainerLifecycle.stop()) {
+				if (await devContainerLifecycle.stop('archive')) {
 					await this._setDetachedWorktreeArchived(sessionId, true);
 				} else {
 					this._devContainerIdleSince = undefined;
@@ -557,13 +562,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				}
 			});
 		}
-		if (!this.connection) {
-			return;
-		}
-		await this._setDetachedWorktreeArchived(sessionId, true);
-		if (!this._setSessionArchived(sessionId, true)) {
-			await this._setDetachedWorktreeArchived(sessionId, false);
-		}
+		await this._setRemoteSessionArchived(sessionId, true);
 	}
 
 	private async _unarchiveSession(sessionId: string): Promise<void> {
@@ -571,6 +570,9 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			return;
 		}
 		if (this._devContainerLifecycle) {
+			if (!this.connection && await this._trySetMissingDevContainerSessionArchived(sessionId, false)) {
+				return;
+			}
 			await this._setDetachedWorktreeArchived(sessionId, false);
 			try {
 				await this._ensureDevContainerConnection();
@@ -579,7 +581,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				// TODO: Reconcile experimental worktree rollback without removing a mount still used by another session.
 				if (!this._hasUnarchivedDevContainerSession(sessionId)) {
 					this._devContainerIdleScheduler.cancel();
-					if (await this._devContainerLifecycle.stop()) {
+					if (await this._devContainerLifecycle.stop('unarchiveFailed')) {
 						await this._setDetachedWorktreeArchived(sessionId, true);
 					}
 				}
@@ -590,12 +592,21 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			}
 			return;
 		}
-		if (!this.connection) {
+		await this._setRemoteSessionArchived(sessionId, false);
+	}
+
+	private async _setRemoteSessionArchived(sessionId: string, archived: boolean): Promise<void> {
+		// Keep the change in the cached summary until the next authoritative host listing.
+		if (!this.connection || this.connection.connectionAvailable?.get() === false) {
+			this._setSessionArchivedLocally(sessionId, archived);
 			return;
 		}
-		await this._setDetachedWorktreeArchived(sessionId, false);
-		if (!this._setSessionArchived(sessionId, false)) {
-			await this._setDetachedWorktreeArchived(sessionId, true);
+		await this._setDetachedWorktreeArchived(sessionId, archived);
+		if (!this._setSessionArchived(sessionId, archived)) {
+			await this._setDetachedWorktreeArchived(sessionId, !archived);
+			if (!this.connection) {
+				this._setSessionArchivedLocally(sessionId, archived);
+			}
 		}
 	}
 
@@ -644,6 +655,30 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			throw new Error(localize('devContainerAgentHost.reconnectFailed', "Dev Container Agent Host '{0}' did not reconnect.", this.label));
 		}
 		this._scheduleDevContainerStopIfIdle();
+	}
+
+	private async _trySetMissingDevContainerSessionArchived(sessionId: string, archived: boolean): Promise<boolean> {
+		const workspace = this._devContainerSourceWorkspaceUri;
+		// A detached worktree can be absent by design until Restore recreates it.
+		if (workspace?.scheme !== Schemas.file || this._getDetachedWorktreeHandle(sessionId)) {
+			return false;
+		}
+		for (const uri of getDevContainerConfigurationUris(workspace)) {
+			try {
+				await this._fileService.stat(uri);
+				return false;
+			} catch (error) {
+				if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+					throw error;
+				}
+			}
+		}
+		// A connection established during the file checks takes precedence over the cache.
+		if (this.connection) {
+			return false;
+		}
+		this._logService.info(`[${this.id}] Dev Container configuration missing; updating archive state locally for '${sessionId}'.`);
+		return this._setSessionArchivedLocally(sessionId, archived);
 	}
 
 	private async _setDevContainerSessionArchived(sessionId: string, archived: boolean): Promise<void> {
@@ -725,6 +760,9 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		} else {
 			this._devContainerIdleSince = undefined;
 		}
+		if (previousIdleSince === undefined && this._devContainerIdleSince !== undefined) {
+			this._logService.trace(`[${this.id}] Dev Container is idle; stopping it after ${idleTimeoutMs / 1000}s without an active session.`);
+		}
 		if (!this._devContainerIdleCheckRunning && (!this._devContainerIdleScheduler.isScheduled() || previousIdleSince !== this._devContainerIdleSince)) {
 			const delay = this._devContainerIdleSince === undefined
 				? DEV_CONTAINER_IDLE_POLL_INTERVAL_MS
@@ -759,8 +797,10 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			if (this._devContainerLifecycle && idleTimeoutMs > 0 && this._isDevContainerIdle()
 				&& this._devContainerIdleSince !== undefined
 				&& Date.now() - this._devContainerIdleSince >= idleTimeoutMs) {
+				const idleSeconds = Math.round((Date.now() - this._devContainerIdleSince) / 1000);
 				this._devContainerIdleSince = undefined;
-				stopped = await this._devContainerLifecycle.stop();
+				this._logService.info(`[${this.id}] Stopping the Dev Container after ${idleSeconds}s without an active session (idle timeout ${idleTimeoutMs / 1000}s).`);
+				stopped = await this._devContainerLifecycle.stop('idle');
 			}
 		} finally {
 			this._devContainerIdleCheckRunning = false;
@@ -805,10 +845,10 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			try {
 				this._devContainerIdleScheduler.cancel();
 				if (this.getKnownSessions().every(session => this._isEmptyDevContainerDraft(session))) {
-					canDeleteDetachedWorktrees = await this._devContainerLifecycle.remove();
+					canDeleteDetachedWorktrees = await this._devContainerLifecycle.remove('delete');
 				} else {
 					// Only archived sessions remain; keep their Agent Host state in the stopped container.
-					canDeleteDetachedWorktrees = await this._devContainerLifecycle.stop();
+					canDeleteDetachedWorktrees = await this._devContainerLifecycle.stop('delete');
 					if (!canDeleteDetachedWorktrees) {
 						this._devContainerIdleSince = undefined;
 						this._scheduleDevContainerStopIfIdle();

@@ -18,12 +18,30 @@ import { DevContainerEngine, getDevContainerEngines, IDevContainerAgentHostMainS
 import { RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 
+export function getDevContainerConfigurationUris(workspaceUri: URI): URI[] {
+	return [
+		URI.joinPath(workspaceUri, '.devcontainer', 'devcontainer.json'),
+		URI.joinPath(workspaceUri, '.devcontainer.json'),
+	];
+}
+
 /** Experimental setting that enables Dev Container Agent Host sessions. */
 export const DevContainerAgentHostEnabledSettingId = 'chat.agentHost.devContainer.enabled';
 
 export const DevContainerSamplesEnabledSettingId = 'chat.agentHost.devContainer.samples.enabled';
 
 export const DevContainerIdleTimeoutSettingId = 'chat.agentHost.devContainer.idleTimeout';
+
+/** Why the Agents window stops or removes a Dev Container. */
+export type DevContainerStopReason =
+	/** No session was active for the idle timeout ({@link DevContainerIdleTimeoutSettingId}). */
+	| 'idle'
+	/** The last unarchived session was archived. */
+	| 'archive'
+	/** Unarchiving the only session failed, so the container is stopped again. */
+	| 'unarchiveFailed'
+	/** All unarchived sessions were deleted. */
+	| 'delete';
 
 /** Hidden experimental setting that enables combining Dev Container execution with a new worktree. */
 export const DevContainerWorktreeEnabledSettingId = 'chat.agentHost.devContainer.worktree.enabled';
