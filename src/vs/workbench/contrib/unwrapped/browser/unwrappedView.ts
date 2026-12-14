@@ -823,7 +823,8 @@ export class UnwrappedView extends AbstractCustomView {
 			const image = DOM.append(avatar, DOM.$<HTMLImageElement>('img', { alt: '' }));
 			image.referrerPolicy = 'no-referrer';
 			this.pageStore.add(DOM.addDisposableListener(image, 'error', initials));
-			image.src = `https://avatars.githubusercontent.com/${encodeURIComponent(quote.handle)}?s=96`;
+			// GitHub redirects a profile's `.png` to that account's current avatar.
+			image.src = `https://github.com/${encodeURIComponent(quote.handle)}.png?size=96`;
 		}
 		const who = DOM.append(caption, DOM.$('.unwrapped-quote-who'));
 		DOM.append(who, DOM.$('strong', { 'aria-hidden': 'true' })).textContent = quote.name;
