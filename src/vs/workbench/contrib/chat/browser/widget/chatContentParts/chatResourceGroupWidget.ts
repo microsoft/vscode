@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../../../base/browser/dom.js';
+import { runWhenNearViewport } from '../../../../../../base/browser/nearViewport.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../../base/common/event.js';
@@ -25,7 +26,6 @@ import { ILabelService } from '../../../../../../platform/label/common/label.js'
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IProgressService, ProgressLocation } from '../../../../../../platform/progress/common/progress.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
-import { runWhenNearViewport } from '../../../../../browser/chatImageVisibility.js';
 import { REVEAL_IN_EXPLORER_COMMAND_ID } from '../../../../files/browser/fileConstants.js';
 import { CHAT_ATTACHABLE_IMAGE_MIME_TYPES, getAttachableImageExtension } from '../../../common/model/chatModel.js';
 import { IChatRequestVariableEntry, isImageVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
@@ -143,11 +143,26 @@ export class ChatResourceGroupWidget extends Disposable {
 		}));
 		toolbar.context = { parts } satisfies IChatToolOutputResourceToolbarContext;
 
-		// Second pass: load the deferred images and update in place. That waits until the group is near
-		// the visible area, so that a group that is collapsed away or far off does not load its images.
+		// Second pass: load the deferred images that are rendered and update in place. That waits until
+		// the group is near the visible area, so that a group that is collapsed away or far off does not
+		// load its images, and leaves out the images beyond the limit until they are shown.
 		if (deferredImageParts.length > 0) {
-			this._register(runWhenNearViewport(this.domNode, async () => {
-				for (const { index, part, mimeType } of deferredImageParts) {
+			const loaded = new Set<number>();
+			let nearViewport = false;
+			const loadRenderedImages = async () => {
+				if (!nearViewport) {
+					return;
+				}
+				const rendered = new Set(attachments.getRenderedAttachments());
+				const pending = deferredImageParts.filter(({ index }) => !loaded.has(index) && rendered.has(entries[index]));
+				if (!pending.length) {
+					return;
+				}
+				// Claimed before the first read, so that showing more meanwhile does not load them again
+				for (const { index } of pending) {
+					loaded.add(index);
+				}
+				for (const { index, part, mimeType } of pending) {
 					let value: Uint8Array | undefined;
 					try {
 						value = part.base64Value ? decodeBase64(part.base64Value).buffer : (await this._fileService.readFile(part.uri)).value.buffer;
@@ -165,7 +180,12 @@ export class ChatResourceGroupWidget extends Disposable {
 				// Update attachments in place
 				attachments.updateVariables(entries);
 				this._onDidChangeHeight.fire();
+			};
+			this._register(runWhenNearViewport(this.domNode, () => {
+				nearViewport = true;
+				void loadRenderedImages();
 			}));
+			this._register(attachments.onDidShowAll(loadRenderedImages));
 		}
 	}
 }

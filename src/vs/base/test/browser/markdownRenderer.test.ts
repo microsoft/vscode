@@ -142,6 +142,30 @@ suite('MarkdownRenderer', () => {
 			assert.deepStrictEqual({ source: image.getAttribute('src'), disposed }, { source: null, disposed: true });
 		});
 
+		for (const resolvingReads of [true, false]) {
+			test(`a lazily loaded image ${resolvingReads ? 'waits to be shown before a resolution that reads' : 'is resolved at once when that does not read'}`, async () => {
+				let resolutions = 0;
+				const shown = new DeferredPromise<void>();
+				store.add(FileAccess.registerBrowserUriProvider('test-filesystem', {
+					resolvingReads: () => resolvingReads,
+					resolve: async () => {
+						resolutions++;
+						shown.complete();
+						return { object: URI.parse('data:image/png;base64,AA=='), dispose: () => { } };
+					},
+				}));
+				const result = store.add(renderMarkdown({ value: '![Image](test-filesystem://connection/image.png)' }, {
+					lazyLoadImages: true,
+					sanitizerConfig: { allowedMediaSchemes: { augment: ['test-filesystem'] } },
+				}));
+				const resolutionsAtOnce = resolutions;
+				mainWindow.document.body.appendChild(result.element);
+				store.add(toDisposable(() => result.element.remove()));
+				await shown.p;
+				assert.deepStrictEqual({ resolutionsAtOnce, resolutions }, { resolutionsAtOnce: resolvingReads ? 0 : 1, resolutions: 1 });
+			});
+		}
+
 		test('custom media policy checks the URI metadata before activating a source', () => {
 			const href = 'test-filesystem://connection/image.png';
 			let resolutions = 0;

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, addDisposableListener, EventType } from '../../base/browser/dom.js';
+import { runWhenNearViewport } from '../../base/browser/nearViewport.js';
 import { raceTimeout } from '../../base/common/async.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../base/common/lifecycle.js';
 import { LinkedMap, Touch } from '../../base/common/map.js';
@@ -11,7 +12,6 @@ import { getMediaMime } from '../../base/common/mime.js';
 import { URI } from '../../base/common/uri.js';
 import { localize } from '../../nls.js';
 import { registerOpenEditorListeners } from '../../platform/editor/browser/editor.js';
-import { runWhenNearViewport } from './chatImageVisibility.js';
 import './media/chatImagePreview.css';
 
 const CHAT_IMAGE_HOVER_THUMBNAIL_MAX_SIZE = 768;
