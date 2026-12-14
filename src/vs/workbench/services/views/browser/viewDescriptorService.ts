@@ -80,6 +80,12 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 	private readonly logger: Lazy<ILogger>;
 	private readonly isSessionsWindow: boolean;
 
+	/**
+	 * Whether a view whose custom view container the window does not have, such as one of an extension that is not installed, is in its
+	 * default view container, as it is once extensions are registered. Before, it is in no view container, until its own is registered.
+	 */
+	private orphanViewsInDefaultContainers = false;
+
 	constructor(
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
@@ -222,6 +228,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		// May be the extension contributing this view container is no longer installed
 		// Or the parent view container is generated and no longer available.
 		this.moveOrphanViewsToDefaultLocation();
+		this.orphanViewsInDefaultContainers = true;
 
 		// Clean up empty generated view containers
 		for (const viewContainerId of [...this.viewContainersCustomLocations.keys()]) {
@@ -307,10 +314,11 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		}
 
 		const containerId = this.viewDescriptorsCustomLocations.get(viewId);
+		if (!containerId) {
+			return this.getDefaultContainerById(viewId);
+		}
 
-		return containerId ?
-			this.getViewContainerById(containerId) :
-			this.getDefaultContainerById(viewId);
+		return this.getViewContainerById(containerId) ?? (this.orphanViewsInDefaultContainers ? this.getDefaultContainerById(viewId) : null);
 	}
 
 	getViewContainerLocation(viewContainer: ViewContainer): ViewContainerLocation {
@@ -443,6 +451,10 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 
 	isViewContainerRemovedPermanently(viewContainerId: string): boolean {
 		return this.isGeneratedContainerId(viewContainerId) && !this.viewContainersCustomLocations.has(viewContainerId);
+	}
+
+	isGeneratedViewContainer(viewContainerId: string): boolean {
+		return this.isGeneratedContainerId(viewContainerId);
 	}
 
 	private onDidChangeDefaultContainer(views: IViewDescriptor[], from: ViewContainer, to: ViewContainer): void {
@@ -623,13 +635,19 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 			}
 		}
 
+		const viewsToRemove: { views: IViewDescriptor[]; from: ViewContainer }[] = [];
 		for (const [viewId, viewContainerId] of newViewDescriptorCustomizations.entries()) {
 			const viewDescriptor = this.getViewDescriptorById(viewId);
 			if (viewDescriptor) {
 				const prevViewContainer = this.getViewContainerByViewId(viewId);
-				const newViewContainer = this.getViewContainerById(viewContainerId);
+				// A view whose view container the window does not have, such as one of an extension that is not installed, goes where it is
+				// when the window starts: into its default view container once extensions are registered, and before, into none until its
+				// own is registered. Its location stays as it is
+				const newViewContainer = this.getViewContainerById(viewContainerId) ?? (this.orphanViewsInDefaultContainers ? this.getDefaultContainerById(viewId) : null);
 				if (prevViewContainer && newViewContainer && newViewContainer !== prevViewContainer) {
 					viewsToMove.push({ views: [viewDescriptor], from: prevViewContainer, to: newViewContainer });
+				} else if (prevViewContainer && !newViewContainer) {
+					viewsToRemove.push({ views: [viewDescriptor], from: prevViewContainer });
 				}
 			}
 		}
@@ -655,6 +673,9 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		// Execute View Movements
 		for (const { views, from, to } of viewsToMove) {
 			this.moveViewsWithoutSaving(views, from, to, ViewVisibilityState.Default);
+		}
+		for (const { views, from } of viewsToRemove) {
+			this.removeViews(from, views);
 		}
 
 		this.viewContainersCustomLocations = newViewContainerCustomizations;

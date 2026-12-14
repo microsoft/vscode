@@ -463,7 +463,8 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 * adds is not a change of the layout: a bar adds a view container, pinned, as it is registered in its part, which this service can
 	 * learn of before or after. A view container that the bar had before, also one that was not registered, is not one that it adds, so
 	 * that what the user changes of it, also the first time that the bar stores it, is a change. Nor is one that the user moved into the
-	 * part, where the user put it is a change.
+	 * part, where the user put it is a change. While this service gives the window view locations, the bars change as view containers move,
+	 * which is not a change either: the window takes its baseline from the bars afterwards.
 	 */
 	private onDidChangePinnedViewContainers(location: ViewContainerLocation): void {
 		const previous = this.lastBarViewContainers.get(location);
@@ -471,11 +472,11 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		const current = this.paneCompositePartService.getPinnedViewContainers(location);
 		const key = PINNED_VIEW_CONTAINERS.find(([, pinnedLocation]) => pinnedLocation === location)?.[0];
 		const pinned = key && this.baseline?.[key];
-		if (!key || !pinned || !previous || this.settingWindowPinnedViewContainers) {
+		if (!key || !pinned || !previous || this.settingWindowPinnedViewContainers || this.settingWindowViewLocations) {
 			return;
 		}
 
-		const added = new Set(current.filter(({ id }) => !previous.has(id) && this.isRegisteredIn(id, location) && (this.settingWindowViewLocations || !this.isMovedInto(id, location))).map(({ id }) => id));
+		const added = new Set(current.filter(({ id }) => !previous.has(id) && this.isRegisteredIn(id, location) && !this.isMovedInto(id, location)).map(({ id }) => id));
 		if (added.size) {
 			this.baseline = { ...this.baseline, [key]: withRegisteredViewContainers(pinned, current, added) };
 		}
@@ -534,7 +535,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		this.storeLayoutState(this.activeLayoutId, {
 			...withChanges(stored, changes, current),
 			...withPinnedViewContainerChanges(stored, registeredBaseline, changes),
-			...(changes.viewLocations ? { viewLocations: mergeViewLocations(stored.viewLocations, baseline.viewLocations, changes.viewLocations, id => !!this.viewDescriptorService.getViewContainerById(id)) } : {}),
+			...(changes.viewLocations ? { viewLocations: mergeViewLocations(stored.viewLocations, baseline.viewLocations, changes.viewLocations, id => this.viewDescriptorService.isGeneratedViewContainer(id)) } : {}),
 		});
 		const bars = this.captureBarPinnedViewContainers();
 		this.baseline = {
@@ -1253,13 +1254,15 @@ function mergePinnedViewContainers(stored: readonly IPinnedViewContainerState[] 
 /**
  * Returns stored view locations with the view containers and views that a window moved since its baseline, so that what another window
  * moved of the others stays, also the view containers and views that the window does not have, as for the values of a part. A view
- * container or a view that the window moved back to where it is by default is removed from them. A view container that the window no
- * longer has keeps its location while a view of the stored locations is still in it: the window removes a view container that it
- * created for views moved into a part of their own once the user moves the last of them out, while another window can have moved
- * another view into it, and without its location, no window could create it again.
- * @param hasViewContainer whether the window has a view container.
+ * container or a view that the window moved back to where it is by default is removed from them. A view container that a window created
+ * for views moved into a part of their own keeps its location while a view of the merged locations is in it, as without it, no window
+ * could create it again: one window removes it as the user moves the last of its views out, while another can move another view into it.
+ * Its location is the stored one, as another window can have moved it, else the one of the baseline: a view container that the window
+ * has with the location of its baseline, the merged locations have unless another window removed it, and one that the window moved
+ * or created since, they have anyway.
+ * @param isGeneratedViewContainer whether a view container is one that windows create for views moved into a part of their own.
  */
-function mergeViewLocations(stored: IViewLocationCustomizations | undefined, baseline: IViewLocationCustomizations | undefined, current: IViewLocationCustomizations, hasViewContainer: (id: string) => boolean): IViewLocationCustomizations {
+function mergeViewLocations(stored: IViewLocationCustomizations | undefined, baseline: IViewLocationCustomizations | undefined, current: IViewLocationCustomizations, isGeneratedViewContainer: (id: string) => boolean): IViewLocationCustomizations {
 	if (!stored || !baseline) {
 		return current;
 	}
@@ -1281,8 +1284,11 @@ function mergeViewLocations(stored: IViewLocationCustomizations | undefined, bas
 	const viewContainerLocations = merge(stored.viewContainerLocations, baseline.viewContainerLocations, current.viewContainerLocations);
 	const viewLocations = merge(stored.viewLocations, baseline.viewLocations, current.viewLocations);
 	for (const viewContainerId of new Set(Object.values(viewLocations))) {
-		if (!Object.hasOwn(viewContainerLocations, viewContainerId) && Object.hasOwn(stored.viewContainerLocations, viewContainerId) && !hasViewContainer(viewContainerId)) {
-			viewContainerLocations[viewContainerId] = stored.viewContainerLocations[viewContainerId];
+		if (!Object.hasOwn(viewContainerLocations, viewContainerId) && isGeneratedViewContainer(viewContainerId)) {
+			const locations = [stored, baseline].find(candidate => Object.hasOwn(candidate.viewContainerLocations, viewContainerId));
+			if (locations) {
+				viewContainerLocations[viewContainerId] = locations.viewContainerLocations[viewContainerId];
+			}
 		}
 	}
 	return { viewContainerLocations, viewLocations };

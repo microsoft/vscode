@@ -668,6 +668,12 @@ export interface IViewDescriptorService {
 	 * profile again. Whether the badges of a view container show stays shared with the profile.
 	 */
 	setWindowViewLocationCustomizations(customizations: IViewLocationCustomizations | undefined): void;
+
+	/**
+	 * Whether a view container is one that windows create for views that the user moves into a part of their own. Such a view container
+	 * exists only while the view locations have its location; for other view containers, no location means their default part.
+	 */
+	isGeneratedViewContainer(id: string): boolean;
 }
 
 /**

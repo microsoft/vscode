@@ -5,7 +5,7 @@
 
 import * as nls from '../../../../../nls.js';
 import assert from 'assert';
-import { IViewsRegistry, IViewDescriptor, IViewContainersRegistry, Extensions as ViewContainerExtensions, ViewContainerLocation, ViewContainer, ViewContainerLocationToString } from '../../../../common/views.js';
+import { IViewsRegistry, IViewDescriptor, IViewContainersRegistry, Extensions as ViewContainerExtensions, ViewContainerLocation, ViewContainer, ViewContainerLocationToString, IViewLocationCustomizations } from '../../../../common/views.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -764,6 +764,38 @@ suite('ViewDescriptorService', () => {
 				changes: 1,
 			},
 			shared: { view1: sidebarContainer.id, view2: panelContainer.id, panelContainer: ViewContainerLocation.Panel, generated: null, generatedViewsState: true, window: null, locations: { viewContainerLocations: {}, viewLocations: { view2: panelContainer.id } }, changes: 1 },
+		});
+	});
+
+	test('a view whose view container the window does not have, as locations that apply put it into one of an extension that is not installed, is where it is when the window starts, in no view container before extensions are registered and in its default one after, and moves where the next locations put it', function () {
+		ViewsRegistry.registerViews([{ id: 'view1', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true }], sidebarContainer);
+		const testObject = aViewDescriptorService();
+		const missing = `${viewContainerIdPrefix}-missing-${generateUuid()}`;
+		const generated = `workbench.views.service.${ViewContainerLocationToString(ViewContainerLocation.Panel)}.${generateUuid()}`;
+		const inMissing: IViewLocationCustomizations = { viewContainerLocations: {}, viewLocations: { view1: missing } };
+		const inGenerated: IViewLocationCustomizations = { viewContainerLocations: { [generated]: ViewContainerLocation.Panel }, viewLocations: { view1: generated } };
+		const state = () => ({
+			container: testObject.getViewContainerByViewId('view1')?.id ?? null,
+			sideBarContainerViews: testObject.getViewContainerModel(sidebarContainer).allViewDescriptors.map(view => view.id),
+			generatedViews: testObject.getViewContainerById(generated) ? testObject.getViewContainerModel(testObject.getViewContainerById(generated)!).allViewDescriptors.map(view => view.id) : null,
+		});
+
+		testObject.setWindowViewLocationCustomizations(inMissing);
+		const beforeExtensions = state();
+		testObject.whenExtensionsRegistered();
+		const afterExtensions = state();
+		testObject.setWindowViewLocationCustomizations(inGenerated);
+		const intoGenerated = state();
+		testObject.setWindowViewLocationCustomizations(inMissing);
+		const outOfGenerated = { ...state(), locations: testObject.getViewLocationCustomizations() };
+		testObject.setWindowViewLocationCustomizations(undefined);
+
+		assert.deepStrictEqual({ beforeExtensions, afterExtensions, intoGenerated, outOfGenerated, shared: state() }, {
+			beforeExtensions: { container: null, sideBarContainerViews: [], generatedViews: null },
+			afterExtensions: { container: sidebarContainer.id, sideBarContainerViews: ['view1'], generatedViews: null },
+			intoGenerated: { container: generated, sideBarContainerViews: [], generatedViews: ['view1'] },
+			outOfGenerated: { container: sidebarContainer.id, sideBarContainerViews: ['view1'], generatedViews: null, locations: inMissing },
+			shared: { container: sidebarContainer.id, sideBarContainerViews: ['view1'], generatedViews: null },
 		});
 	});
 
