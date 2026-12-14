@@ -110,6 +110,11 @@ export class MobileAutomationDialogService extends AutomationDialogService {
 		return { save, cancel };
 	}
 
+	/** The sheet scrolls like the rest of the phone UI, natively and with the platform's scroll indicator. */
+	protected override renderScrollable(container: HTMLElement, content: HTMLElement): void {
+		DOM.append(container, $('.automation-dialog-scrollable', undefined, content));
+	}
+
 	protected override getFocusOrder(elements: IAutomationDialogFocusElements): HTMLElement[] {
 		return [elements.cancel, elements.save, ...elements.fields, elements.notificationAction].filter(isDefined);
 	}

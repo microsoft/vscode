@@ -162,33 +162,23 @@
 }
 
 /*
- * Theme the native overflow scrollbar on the dialog body so it matches
- * the rest of VS Code. Without this the dialog
- * shows the platform's default scrollbar which clashes visually with
- * the chat input embedded above.
+ * The form shows the VS Code scrollbar, in the dialog and inline in the
+ * Automations modal. Its wrapper takes the scrolling region's place in the body;
+ * the region still scrolls natively, for touch, without its native scrollbar.
  */
-.monaco-dialog-box.automation-dialog .automation-dialog-scrollable::-webkit-scrollbar {
-	width: 10px;
+.automation-dialog-scrollbar {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
 }
 
-.monaco-dialog-box.automation-dialog .automation-dialog-scrollable::-webkit-scrollbar-track {
-	background-color: transparent;
+.automation-dialog-scrollbar > .automation-dialog-scrollable {
+	scrollbar-width: none;
 }
 
-.monaco-dialog-box.automation-dialog .automation-dialog-scrollable::-webkit-scrollbar-thumb {
-	min-height: 20px;
-	background-color: var(--vscode-scrollbarSlider-background);
-}
-
-.monaco-dialog-box.automation-dialog .automation-dialog-scrollable::-webkit-scrollbar-thumb:hover {
-	background-color: var(--vscode-scrollbarSlider-hoverBackground);
-}
-
-.monaco-dialog-box.automation-dialog .automation-dialog-scrollable::-webkit-scrollbar-thumb:active {
-	background-color: var(--vscode-scrollbarSlider-activeBackground);
-}
-
-.monaco-dialog-box.automation-dialog .automation-dialog-scrollable::-webkit-scrollbar-corner {
+.automation-dialog-scrollbar > .automation-dialog-scrollable::-webkit-scrollbar {
 	display: none;
 }
 

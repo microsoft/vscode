@@ -7,8 +7,10 @@ import './media/defaultAutomationDialog.css';
 import * as DOM from '../../../../base/browser/dom.js';
 import { ButtonBar, IButton } from '../../../../base/browser/ui/button/button.js';
 import { Dialog } from '../../../../base/browser/ui/dialog/dialog.js';
+import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { isWindows } from '../../../../base/common/platform.js';
+import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { assertReturnsDefined, isDefined } from '../../../../base/common/types.js';
 import { localize } from '../../../../nls.js';
 import { defaultButtonStyles, defaultDialogStyles } from '../../../../platform/theme/browser/defaultStyles.js';
@@ -113,6 +115,28 @@ export class DefaultAutomationDialogService extends AutomationDialogService {
 	protected override renderHeader(container: HTMLElement, controls: IAutomationDialogControls): undefined {
 		DOM.append(container, $('.automation-titlebar', { 'aria-hidden': 'true' }, controls.title));
 		return undefined;
+	}
+
+	protected override renderScrollable(container: HTMLElement, content: HTMLElement, store: DisposableStore): void {
+		const scrollable = $('.automation-dialog-scrollable', undefined, content);
+		const scrollbar = store.add(new DomScrollableElement(scrollable, {
+			className: 'automation-dialog-scrollbar',
+			horizontal: ScrollbarVisibility.Hidden,
+			vertical: ScrollbarVisibility.Auto,
+		}));
+		container.appendChild(scrollbar.getDomNode());
+		// The form still scrolls natively, by touch, by the paging keys and to reveal the focus; the stylesheet hides its native scrollbar.
+		scrollable.style.overflowY = 'auto';
+		store.add(DOM.addDisposableListener(scrollable, DOM.EventType.SCROLL, () => scrollbar.setScrollPosition({ scrollTop: scrollable.scrollTop })));
+		// The form changes height, such as when Advanced Settings expands, and the surface resizes with the window.
+		// The scrollbar keeps the position the browser scrolled to, which a shorter form may have reduced.
+		const resizeObserver = store.add(new DOM.DisposableResizeObserver('AutomationDialogScrollable', () => {
+			const scrollTop = scrollable.scrollTop;
+			scrollbar.scanDomNode();
+			scrollbar.setScrollPosition({ scrollTop });
+		}, DOM.getWindow(container)));
+		store.add(resizeObserver.observe(scrollable));
+		store.add(resizeObserver.observe(content));
 	}
 
 	protected override getFocusOrder(elements: IAutomationDialogFocusElements): HTMLElement[] {
