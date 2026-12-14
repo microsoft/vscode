@@ -40,6 +40,7 @@ import './codexCustomizationSettings.contribution.js';
 import './agentSessions/computerUseHelperApp.contribution.js';
 import './agentSessions/agentsMode.contribution.js';
 import './actions/chatAppWindowScreenshotActions.js';
+import './gitHubEnvironmentActions.js';
 import { AgentHostModelRouterRegistrar } from '../browser/agentSessions/agentHost/agentHostModelRouterRegistrar.js';
 import { AgentSessionProviders, getAgentSessionProviderName } from '../browser/agentSessions/agentSessions.js';
 import { IAgentSessionsService } from '../browser/agentSessions/agentSessionsService.js';
