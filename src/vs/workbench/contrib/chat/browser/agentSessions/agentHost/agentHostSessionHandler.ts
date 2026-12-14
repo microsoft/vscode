@@ -1678,8 +1678,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			this._canvases = { provider, available: config.supportsCanvasPresentation };
 		}
 		this._localModels = this._register(this._instantiationService.createInstance(AgentHostLocalModelSupport, config.connection, config.sessionType));
-		// Only the Copilot runtime predicts, on the host's custom channels.
-		this._nextActionPrediction = isCopilotAgentHostProvider(config.provider) && config.connection.subscribeCustomChannel && shipsAgentHostNextActionPrediction()
+		// Only the Copilot runtime predicts, on the host's connection channels.
+		this._nextActionPrediction = isCopilotAgentHostProvider(config.provider) && config.connection.subscribeConnectionChannel && shipsAgentHostNextActionPrediction()
 			? this._register(this._instantiationService.createInstance(AgentHostNextActionPrediction, config.connection))
 			: undefined;
 

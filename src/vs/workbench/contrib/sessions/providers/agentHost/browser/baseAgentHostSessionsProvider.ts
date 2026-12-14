@@ -34,6 +34,8 @@ import { AgentMergeSessionOverrides, AgentMergeSessionState, readAgentMergeFolde
 import { readAgentSdkSetupInfos } from '../../../../../../platform/agentHost/common/agentSdkSetup.js';
 import { AgentHostPrewarmSessionsSettingId, type IAgentCanvasInfo, IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { readSessionArtifacts } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
+import { AgentHostSessionSearch, supportsAgentHostSessionSearch } from '../../../../../../platform/agentHost/common/agentHostSessionSearch.js';
+import { focusSessionSearchExcerpt } from '../../../common/sessionSearch.js';
 import { fromAgentHostUri, identityAgentHostResourceUriMapper, type AgentHostUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import type { IAgentHostManagedWorktree } from '../../../../../../platform/agentHost/common/agentHostWorktreeCleanup.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -53,6 +55,8 @@ import { parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../../.
 import { agentHostAgentPickerStorageKey, getEffectiveAgents, resolveAgentHostAgent } from '../../../../../../platform/agentHost/common/customAgents.js';
 import { getAgentHostAgentPickerState } from './agentHostAgentSelection.js';
 import { KNOWN_MODE_VALUES, omitAutomationSessionTemplateConfigValues, SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
+import { parseUpstreamBranchName } from '../../../../../../platform/agentHost/common/agentHostGitService.js';
+import { isGitObjectId } from '../../../../../../platform/git/common/gitObjectId.js';
 import { filterSessionConfigValues, getChatConfigChain, getChatConfigWriteTarget, getEffectiveSessionApprovalValue, hasChatConfigProperties, isChatConfigProperty, mergeChatConfigChain, getSessionApprovalProperty, getSessionWorkspaceProperties, isSessionConfigWritable, readSessionApprovalLevel, readSessionIsolation, validateChatConfigWrite, validateSessionConfigWrite, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId, getChatSensitiveEditLocations, mergeChatSensitiveEditLocations, readChatSensitiveEditLocations, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
 import { applyLegacyAutomationSessionConfig } from '../../../../../../platform/agentHost/common/automationConfig.js';
@@ -72,7 +76,7 @@ import { readSessionSandboxPolicy, type ISessionSandboxPolicy } from '../../../.
 import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ResolveSessionConfigResult, type SessionConfigPropertySchema, type SessionConfigSchema, type SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, type ProtectedResourceMetadata, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, type ProtectedResourceMetadata, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, SearchLifecycleStatus, SearchResultKind, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { SessionOriginKind, type SessionOrigin } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, isChatAction, isSessionAction, NotificationType, type SessionSummaryChanges } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -117,14 +121,14 @@ import { linkKey } from '../../../common/sessionLinks.js';
 import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus, SessionTypeAuthRequirement, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
 import { dedupeLinks, partitionSessionArtifacts, type IRecordedGitHubReference } from './agentHostSessionArtifacts.js';
 import { AgentHostArtifactIntegrations, mapArtifactModelChats } from './agentHostArtifactIntegrations.js';
-import { AgentHostOperationSignIn } from './agentHostOperationSignIn.js';
+import { AgentHostOperationSignIn } from '../../../../chat/browser/agentSessions/agentHost/agentHostOperationSignIn.js';
 import { GitHubPullRequestArtifactWorkspaceConfiguration } from './githubPullRequestArtifactWorkspaceConfiguration.js';
 import { gitHubPullRequestMarkReadyIgnoredChecksSetting } from '../../../../../../platform/agentHost/common/githubPullRequestArtifact.js';
 import { IArtifactModel } from '../../../../../../platform/artifactIntegrations/common/artifactIntegration.js';
 import { IFocusedSessionHostService, ISessionHostService, SessionHostKind } from '../../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsRecentWorkspacesService } from '../../../browser/sessionsRecentWorkspacesService.js';
 import { SessionsListingScopeFilter } from '../../../browser/sessionScope.js';
-import { IAutomationSessionConfiguration, IChatMovedEvent, ISessionChatMoveDestination, SessionMoveRefusedError, IDeleteChatOptions, type INestedChatFolderInfo, type INestedChatWorkspace, type INestedChatWorkspaceSupport, NestedChatWorkspaceError, type IForkChatOptions, ISendRequestOptions, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionsListingScope, ISessionConfigurationSnapshot, ISessionDraftConfiguration, ISessionModelPickerOptions, ISessionModelsSnapshot, ISessionPermissionOption, type ISessionReplacedEvent, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, ICreateNewChatOptions, IHarnessPresentation, type SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
+import { IAutomationSessionConfiguration, IChatMovedEvent, ISessionChatMoveDestination, SessionMoveRefusedError, IDeleteChatOptions, type IFolderBranchInfo, type INestedChatFolderInfo, type INestedChatWorkspace, type INestedChatWorkspaceSupport, NestedChatWorkspaceError, type IForkChatOptions, ISendRequestOptions, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionsListingScope, ISessionConfigurationSnapshot, ISessionDraftConfiguration, ISessionModelPickerOptions, ISessionModelsSnapshot, ISessionPermissionOption, type ISessionReplacedEvent, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, type ISessionSearchResult, type ISessionsProviderSearch, ISessionWorktreeConfiguration, ICreateNewChatOptions, IHarnessPresentation, type SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
 import type { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { LEGACY_MIGRATION_OPEN_TIMEOUT_MS, LEGACY_MIGRATION_RESTORE_TIMEOUT_MS, reportLegacyMigrationOpen } from '../../../../chat/browser/agentSessions/agentHost/agentHostLegacyMigration.js';
 import { AgentHostChatMoveTracker } from '../../../../chat/browser/agentSessions/agentHost/agentHostChatMoveTracker.js';
@@ -6182,6 +6186,39 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return cached;
 	}
 
+	createSessionSearch(): ISessionsProviderSearch | undefined {
+		const connection = this.connection;
+		if (!supportsAgentHostSessionSearch(connection)) {
+			return undefined;
+		}
+		const search = new AgentHostSessionSearch(connection);
+		const results = derived(reader => {
+			// Results can arrive before the sessions they name are listed.
+			this._backendSessionsChanged.read(reader);
+			const matches: ISessionSearchResult[] = [];
+			for (const result of search.state.read(reader)?.results ?? []) {
+				if (result.kind !== SearchResultKind.Session) {
+					continue;
+				}
+				const resource = this._mapBackendSessionResource(URI.parse(result.resource));
+				const session = resource && this.getSession(resource);
+				if (session) {
+					const highlights = result.match.highlights.map(highlight => ({ start: highlight.rangeStart, end: highlight.rangeEnd }));
+					// The host matched its own title; highlight the row's title only when it shows that same text.
+					const matchInTitle = result.match.text === result.title && result.title === session.title.read(reader);
+					const excerpt = matchInTitle ? { text: result.match.text, highlights } : focusSessionSearchExcerpt(result.match.text, highlights);
+					matches.push({ session, score: result.score ?? 0, match: excerpt.text, highlights: excerpt.highlights, matchInTitle });
+				}
+			}
+			return matches;
+		});
+		const complete = derived(reader => {
+			const status = search.state.read(reader)?.lifecycle.status;
+			return status === SearchLifecycleStatus.Completed || status === SearchLifecycleStatus.Failed;
+		});
+		return { results, complete, setQuery: text => search.setQuery(text), dispose: () => search.dispose() };
+	}
+
 	protected getResourceLabelHomes(): { readonly uri: URI; readonly label: string }[] {
 		const homes: { readonly uri: URI; readonly label: string }[] = [];
 		for (const session of this.getKnownSessions()) {
@@ -9762,6 +9799,48 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			supportsWorktree: !!isolation?.schema.enum?.some(value => readSessionIsolation(isolation, value) === 'worktree'),
 			defaultBranch: typeof defaultBranch === 'string' && defaultBranch ? defaultBranch : undefined,
 		};
+	}
+
+	async resolveFolderBranches(folder: URI, sessionTypeId: string, token: CancellationToken): Promise<IFolderBranchInfo> {
+		const { schema, values } = await this.resolveSessionConfigForCreation(folder, sessionTypeId, token);
+		const { isolation, baseBranch } = getSessionWorkspaceProperties(schema);
+		const supportsWorktree = !!isolation?.schema.enum?.some(value => readSessionIsolation(isolation, value) === 'worktree');
+		if (!supportsWorktree) {
+			return { isRepository: false, headBranch: undefined, branches: [] };
+		}
+		let branches: readonly string[];
+		if (!baseBranch) {
+			branches = [];
+		} else if (baseBranch.schema.enumDynamic) {
+			const connection = this.connection;
+			if (!connection) {
+				throw new Error(localize('agentHost.sessionConfigUnavailable', "Could not resolve the Agent Host session configuration. Please try again."));
+			}
+			const result = await raceCancellationError(connection.sessionConfigCompletions({
+				provider: sessionTypeId,
+				workingDirectory: folder,
+				config: filterSessionConfigValues(schema, values),
+				property: baseBranch.key,
+				query: undefined,
+			}), token);
+			branches = result.items.map(item => item.value);
+		} else {
+			branches = (baseBranch.schema.enum ?? []).filter((value): value is string => typeof value === 'string');
+		}
+		const rawDefaultBranch = baseBranch ? values[baseBranch.key] ?? baseBranch.schema.default : undefined;
+		let headBranch: string | undefined;
+		let detachedCommit: string | undefined;
+		if (typeof rawDefaultBranch === 'string' && rawDefaultBranch) {
+			if (branches.includes(rawDefaultBranch)) {
+				headBranch = rawDefaultBranch;
+			} else if (isGitObjectId(rawDefaultBranch)) {
+				detachedCommit = rawDefaultBranch;
+			} else if (branches.length > 0) {
+				const upstream = parseUpstreamBranchName(rawDefaultBranch);
+				headBranch = upstream && branches.includes(upstream.branch) ? upstream.branch : rawDefaultBranch;
+			}
+		}
+		return { isRepository: true, headBranch, detachedCommit, branches };
 	}
 
 	async getNestedChatBranches(sessionId: string, chat: URI, folder: URI, query: string, token: CancellationToken): Promise<readonly string[]> {

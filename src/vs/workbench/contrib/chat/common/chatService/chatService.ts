@@ -26,6 +26,7 @@ import { IAutostartResult } from '../../../mcp/common/mcpTypes.js';
 import { ICellEditOperation } from '../../../notebook/common/notebookCommon.js';
 import { IWorkspaceSymbol } from '../../../search/common/search.js';
 import { IChatRequestVariableEntry } from '../attachments/chatVariableEntries.js';
+import type { IChatSession, IChatSessionDraftState } from '../chatSessionsService.js';
 import { ChatAgentLocation, SessionTypeSelectionReason, ChatModeKind } from '../constants.js';
 import { IChatEditingSession } from '../editing/chatEditingService.js';
 import type { getAutoModelTier } from '../languageModels.js';
@@ -2321,6 +2322,9 @@ export interface IChatService {
 	 * @returns A reference to the session's model or undefined if there is no active session for the given resource.
 	 */
 	acquireExistingSession(sessionResource: URI, debugOwner?: string): IChatModelReference | undefined;
+
+	/** Hands an untitled draft to the workbench model that will open the committed session. */
+	setSessionCommitState(session: IChatSession, draft: IChatSessionDraftState): void;
 
 	/**
 	 * Tries to acquire an existing a chat session for the resource. If no session exists, tries to load one for the given

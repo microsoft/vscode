@@ -4917,7 +4917,7 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
-	test('a custom channel takes the actions after each snapshot, apart from every other action, and subscribes again after a reconnect or relay re-authentication', async () => {
+	test('a connection channel takes the actions after each snapshot, apart from every other action, and subscribes again after a reconnect or relay re-authentication', async () => {
 		const connections: TestProtocolTransport[] = [];
 		const trust = createWorkspaceTrustServices();
 		const client = disposables.add(new AgentHostProtocolClient('test.example:1234', () => {
@@ -4940,7 +4940,7 @@ suite('AgentHostProtocolClient', () => {
 			workspaceTrustEnablementService, trust.management, trust.request, nullAssignmentService));
 		await client.connect();
 		const received: unknown[] = [];
-		const subscription = client.subscribeCustomChannel('x-test:/c');
+		const subscription = client.subscribeConnectionChannel('x-test:/c');
 		disposables.add(subscription.onDidSnapshot(state => received.push(state)));
 		disposables.add(subscription.onDidAction(action => received.push(action.type)));
 		const others: string[] = [];
@@ -4956,7 +4956,7 @@ suite('AgentHostProtocolClient', () => {
 		const reconnected = Event.toPromise(client.onDidReconnect);
 		connections[0].fireClose();
 		// A subscription made while the client reconnects subscribes once.
-		disposables.add(client.subscribeCustomChannel('x-test:/d'));
+		disposables.add(client.subscribeConnectionChannel('x-test:/d'));
 		await reconnected;
 		await timeout(0);
 		// A relay client re-authenticates on the same connection, after the host closed its channels.

@@ -15,8 +15,8 @@ import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
 import { NextActionPredictionActionType, NextActionPredictionChannelScheme, nextActionPredictionChannel, parseNextActionPredictionChannel, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
-import type { IAgentHostCustomChannelAction, IAgentHostCustomChannelSubscription } from '../../../../../../../platform/agentHost/common/agentHostCustomChannel.js';
-import { AgentHostCustomChannelsMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentHostCustomChannelsMeta.js';
+import type { IAgentHostConnectionChannelAction, IAgentHostConnectionChannelSubscription } from '../../../../../../../platform/agentHost/common/agentHostConnectionChannel.js';
+import { AgentHostConnectionChannelsMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentHostConnectionChannelsMeta.js';
 import type { IAgentSessionMetadata } from '../../../../../../../platform/agentHost/common/agent.js';
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
@@ -139,10 +139,10 @@ suite('AgentHostNextActionPrediction', () => {
 			const notificationsEmitter = store.add(new Emitter<INotification>());
 			// What the host holds: the last snapshot it published for each chat, which a subscription starts from.
 			const last = new Map<string, IAgentHostNextActionPredictionSnapshot>();
-			const channels = new Map<string, Emitter<IAgentHostCustomChannelAction>>();
+			const channels = new Map<string, Emitter<IAgentHostConnectionChannelAction>>();
 			const snapshots = new Map<string, () => void>();
 			const subscribed: string[] = [];
-			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostCustomChannelsMetaKey]: [NextActionPredictionChannelScheme] } }) as never;
+			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostConnectionChannelsMetaKey]: [NextActionPredictionChannelScheme] } }) as never;
 			const initializeResult = observableValue('init', initialized());
 			const state = ({ chat: _chat, ...snapshot }: IAgentHostNextActionPredictionSnapshot) => snapshot;
 			const connection = upcastPartial<IAgentConnection>({
@@ -154,14 +154,14 @@ suite('AgentHostNextActionPrediction', () => {
 					session: URI.parse('ahp-session:/s'), status: SessionStatus.InProgress,
 					chats: (options.running === true ? [chat] : options.running).map(running => ({ chat: URI.parse(running), kind: 'default' as const, status: SessionStatus.InProgress })),
 				})] : [],
-				subscribeCustomChannel: channel => {
+				subscribeConnectionChannel: channel => {
 					const subscribedChat = parseNextActionPredictionChannel(channel)!;
 					const snapshot = new Emitter<unknown>();
-					const action = new Emitter<IAgentHostCustomChannelAction>();
+					const action = new Emitter<IAgentHostConnectionChannelAction>();
 					channels.set(channel, action);
 					subscribed.push(subscribedChat);
 					// A host that answers at once: the snapshot comes as the window listens for it.
-					const subscription: IAgentHostCustomChannelSubscription = {
+					const subscription: IAgentHostConnectionChannelSubscription = {
 						onDidSnapshot: (listener, thisArgs, disposables) => {
 							const listening = snapshot.event(listener, thisArgs, disposables);
 							const fire = () => {

@@ -60,7 +60,6 @@ import { MobileSessionTypePicker } from '../../../../workbench/contrib/sessions/
 import { isMobilePickerSheetTarget } from '../../../../workbench/contrib/sessions/browser/mobile/mobilePickerSheet.js';
 import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspaceBrowseAction, SESSION_WORKSPACE_GROUP_LOCAL } from '../../../../workbench/services/sessions/common/session.js';
 import { DEFAULT_SESSION_WORKSPACE_ICON } from '../../../../workbench/services/sessions/common/sessionWorkspaceAppearance.js';
-import { IGitRepository, IGitService } from '../../../../workbench/contrib/git/common/gitService.js';
 import { AutomationInterval, AutomationTarget, IAutomationDescriptor } from '../../../../workbench/contrib/chat/common/automations/automation.js';
 import { AutomationToolCatalog, IAutomationCustomizationChoice, IAutomationProviderConfiguration, IAutomationService, IAutomationTool } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { automationScheduleToUTC, DAYS_OF_WEEK, getAutomationCronValidationError } from '../../../../workbench/contrib/chat/common/automations/schedule.js';
@@ -77,8 +76,8 @@ import { ChatInputPickerResponsiveLayout, IChatInputPickerResponsiveLayoutItem }
 import { settingsTextInputBackground, settingsTextInputBorder, settingsTextInputForeground } from '../../../../workbench/contrib/preferences/common/settingsEditorColorRegistry.js';
 import { IWorkbenchLayoutService } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { AutomationIsolationModel, normalizeAutomationBranchNames } from '../common/isolationGroupModel.js';
-import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { IAutomationSessionConfiguration } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { IProviderSessionType, ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { IAutomationSessionConfiguration, IFolderBranchInfo } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { showMobileWorkspacePickerSheet, shouldUseMobileWorkspacePickerSheet } from '../../../../workbench/contrib/sessions/browser/chat/mobile/mobileWorkspacePickerSheet.js';
 import { AutomationInputCompletions } from './automationInputCompletions.js';
 import { AutomationTriggerEditor, IAutomationTriggerFormState } from './automationTriggerEditor.js';
@@ -632,7 +631,7 @@ const AUTOMATIONS_HARNESS_CHIP_ACTION_ID = 'workbench.action.chat.renderAutomati
 const AUTOMATIONS_WORKSPACE_PICKER_ACTION_ID = 'workbench.action.chat.renderAutomationsWorkspacePicker';
 const AUTOMATIONS_ISOLATION_GROUP_ACTION_ID = 'workbench.action.chat.renderAutomationsIsolationGroup';
 
-type BranchLoadState = 'noFolder' | 'loadingRepository' | 'noRepository' | 'loadingBranches' | 'ready' | 'empty' | 'error';
+type BranchLoadState = 'noFolder' | 'loading' | 'noRepository' | 'ready' | 'empty' | 'error';
 
 function setAutomationControlVisible(container: HTMLElement, visible: boolean): void {
 	container.style.display = visible ? '' : 'none';
@@ -665,12 +664,11 @@ function getAutomationToolbarResponsiveItems(toolbar: MenuWorkbenchToolBar, opti
 
 export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 	private readonly renderDisposables = this._register(new DisposableStore());
-	private readonly branchRepoDisposable = this._register(new MutableDisposable<IDisposable>());
 	private readonly branchRequest = this._register(new MutableDisposable<CancellationTokenSource>());
 	private branchRequestId = 0;
+	private lastBranchResolutionKey: string | undefined;
 	private readonly branchPicker: BranchPicker;
 	private branchLoadState: BranchLoadState = 'noFolder';
-	private repository: IGitRepository | undefined;
 	private branches: readonly string[] = [];
 	private detachedCommit: string | undefined;
 	private worktreeCapabilityResolved = false;
@@ -686,7 +684,6 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		private readonly revalidate: () => void,
 		options: IBaseActionViewItemOptions | undefined,
 		private readonly visible: IObservable<boolean> | undefined,
-		@IGitService private readonly gitService: IGitService,
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@ILogService private readonly pickerLogService: ILogService,
 		@IInstantiationService instantiationService: IInstantiationService,
@@ -722,7 +719,6 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 
 	override render(container: HTMLElement): void {
 		this.renderDisposables.clear();
-		this.branchRepoDisposable.clear();
 		this.cancelBranchRequest();
 		DOM.clearNode(container);
 		container.style.marginLeft = 'auto';
@@ -742,13 +738,20 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		this.renderBranchControl();
 		this.renderDisposables.add(autorun(reader => {
 			const folderUri = this.workspaceFolder.read(reader);
-			this.refreshTargetAndRender();
+			this.refreshTargetCapability();
 			void this.reloadRepository(folderUri);
 		}));
-		this.renderDisposables.add(this.onDidChangeTarget(() => {
-			this.refreshTargetAndRender();
-		}));
-		this.renderDisposables.add(this.sessionsManagementService.onDidChangeSessionTypes(() => this.refreshTargetAndRender()));
+		const handleTargetChange = () => {
+			this.refreshTargetCapability();
+			const folderUri = this.isolationModel.folderUri;
+			if (this.getBranchResolutionKey(folderUri) !== this.lastBranchResolutionKey) {
+				void this.reloadRepository(folderUri);
+				return;
+			}
+			this.renderBranchControl();
+		};
+		this.renderDisposables.add(this.onDidChangeTarget(handleTargetChange));
+		this.renderDisposables.add(this.sessionsManagementService.onDidChangeSessionTypes(handleTargetChange));
 		this.renderDisposables.add({
 			dispose: () => {
 				this.cancelBranchRequest();
@@ -767,18 +770,44 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		}
 	}
 
-	private refreshTargetCapability(): void {
-		const folderUri = this.isolationModel.folderUri;
+	private getResolvedTarget(folderUri: URI | undefined): IProviderSessionType | undefined {
 		const sessionTypeId = this.state.sessionTypeId;
 		if (!folderUri || !sessionTypeId) {
-			this.worktreeCapabilityResolved = false;
-			this.isolationModel.setSupportsWorktreeConfiguration(false);
-			return;
+			return undefined;
 		}
-		const sessionType = this.sessionsManagementService.getSessionTypesForFolder(folderUri).find(candidate =>
+		return this.sessionsManagementService.getSessionTypesForFolder(folderUri).find(candidate =>
 			candidate.sessionType.id === sessionTypeId
 			&& (this.state.providerId === undefined || candidate.providerId === this.state.providerId)
-		)?.sessionType;
+		);
+	}
+
+	private getBranchResolutionOptions(folderUri: URI): { readonly providerId?: string; readonly sessionTypeId?: string } {
+		const target = this.getResolvedTarget(folderUri);
+		return {
+			providerId: target?.providerId ?? this.state.providerId,
+			sessionTypeId: target?.sessionType.id ?? this.state.sessionTypeId,
+		};
+	}
+
+	private getBranchResolutionKey(folderUri: URI | undefined): string | undefined {
+		if (!folderUri) {
+			return undefined;
+		}
+		const folderKey = folderUri.toString();
+		if (!this.worktreeCapabilityResolved) {
+			return `pending:${folderKey}`;
+		}
+		const options = this.getBranchResolutionOptions(folderUri);
+		const canUseProvider = this.sessionsManagementService.canResolveFolderBranches?.(folderUri, options)
+			?? (this.sessionsManagementService.resolveFolderBranches !== undefined);
+		if (canUseProvider) {
+			return `provider:${options.providerId ?? ''}:${options.sessionTypeId ?? ''}:${folderKey}`;
+		}
+		return `unsupported:${folderKey}`;
+	}
+
+	private refreshTargetCapability(): void {
+		const sessionType = this.getResolvedTarget(this.isolationModel.folderUri)?.sessionType;
 		if (!sessionType) {
 			this.worktreeCapabilityResolved = false;
 			this.isolationModel.setSupportsWorktreeConfiguration(false);
@@ -790,11 +819,6 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		if (!supportsWorktreeConfiguration && this.isolationModel.isolationMode === 'worktree') {
 			this.isolationModel.selectIsolationMode('workspace');
 		}
-	}
-
-	private refreshTargetAndRender(): void {
-		this.refreshTargetCapability();
-		this.renderBranchControl();
 	}
 
 	private renderBranchControl(): void {
@@ -819,7 +843,7 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		this.branchPicker.update({
 			label: presentation.label,
 			branches,
-			status: this.branchLoadState === 'loadingRepository' || this.branchLoadState === 'loadingBranches'
+			status: this.branchLoadState === 'loading'
 				? 'loading'
 				: this.branchLoadState === 'error'
 					? 'error'
@@ -878,8 +902,7 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 			};
 		}
 		switch (this.branchLoadState) {
-			case 'loadingRepository':
-			case 'loadingBranches':
+			case 'loading':
 				return {
 					label: displayBranch ?? localize('automation.form.branch.loading', "Loading branches…"),
 					reason: localize('automation.form.branch.loadingReason', "Local branches are loading."),
@@ -919,8 +942,7 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		return this.isolationModel.branchPickerAvailable
 			&& this.branchLoadState !== 'noFolder'
 			&& this.branchLoadState !== 'noRepository'
-			&& this.branchLoadState !== 'loadingRepository'
-			&& this.branchLoadState !== 'loadingBranches';
+			&& this.branchLoadState !== 'loading';
 	}
 
 	private getWorktreeUnavailableReason(): string | undefined {
@@ -937,8 +959,7 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 			return undefined;
 		}
 		switch (this.branchLoadState) {
-			case 'loadingRepository':
-			case 'loadingBranches':
+			case 'loading':
 				return localize('automation.form.branch.loadingReason', "Local branches are loading.");
 			case 'noRepository':
 				return localize('automation.form.branch.noRepoReason', "No Git repository was found for the selected folder.");
@@ -960,80 +981,79 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		this.branchRequest.clear();
 	}
 
+	private applyHead(headBranch: string | undefined, detachedCommit: string | undefined): void {
+		if (headBranch) {
+			this.detachedCommit = undefined;
+			this.isolationModel.setHeadBranch(headBranch);
+		} else if (detachedCommit) {
+			this.detachedCommit = localize('automation.form.branch.detached', "({0})", detachedCommit.slice(0, 7));
+			this.isolationModel.setHeadBranch(undefined);
+		} else {
+			this.detachedCommit = undefined;
+			this.isolationModel.setHeadBranch(undefined);
+		}
+	}
+
+	private setNoRepository(): void {
+		this.branchLoadState = 'noRepository';
+		this.isolationModel.setHeadBranch(undefined);
+		if (this.isolationModel.isolationMode === 'worktree') {
+			this.isolationModel.selectIsolationMode('workspace');
+		}
+		this.renderBranchControl();
+	}
+
 	private async reloadRepository(folder: URI | undefined): Promise<void> {
 		const requestId = ++this.branchRequestId;
 		this.cancelBranchRequest();
-		this.branchRepoDisposable.clear();
-		this.repository = undefined;
+		this.lastBranchResolutionKey = this.getBranchResolutionKey(folder);
 		this.branches = [];
 		this.detachedCommit = undefined;
+		this.isolationModel.setHeadBranch(undefined);
 		if (!folder) {
 			this.branchLoadState = 'noFolder';
-			this.isolationModel.setHeadBranch(undefined);
 			this.renderBranchControl();
 			return;
 		}
-		this.branchLoadState = 'loadingRepository';
+		this.branchLoadState = 'loading';
 		this.renderBranchControl();
+		if (!this.worktreeCapabilityResolved) {
+			return;
+		}
 		const cts = new CancellationTokenSource();
 		this.branchRequest.value = cts;
-		let repo: IGitRepository | undefined;
 		try {
-			repo = await this.gitService.openRepository(folder);
-		} catch (error) {
-			if (requestId !== this.branchRequestId || cts.token.isCancellationRequested) {
+			const targetOptions = this.getBranchResolutionOptions(folder);
+			let providerResult: IFolderBranchInfo | undefined;
+			if (this.sessionsManagementService.resolveFolderBranches) {
+				try {
+					providerResult = await this.sessionsManagementService.resolveFolderBranches(folder, targetOptions, cts.token);
+				} catch (error) {
+					if (requestId !== this.branchRequestId || cts.token.isCancellationRequested || isCancellationError(error)) {
+						return;
+					}
+					this.pickerLogService.error('[AutomationDialog] Failed to load Git branches from sessions provider.', error);
+					this.branchLoadState = 'error';
+					this.renderBranchControl();
+					return;
+				}
+				if (requestId !== this.branchRequestId || cts.token.isCancellationRequested) {
+					return;
+				}
+			}
+			if (!providerResult || !providerResult.isRepository) {
+				this.setNoRepository();
 				return;
 			}
-			this.pickerLogService.error('[AutomationDialog] Failed to open Git repository for branch selection.', error);
-			this.branchLoadState = 'error';
-			this.renderBranchControl();
-			return;
-		}
-		if (requestId !== this.branchRequestId || cts.token.isCancellationRequested) {
-			return;
-		}
-		if (!repo) {
-			this.branchLoadState = 'noRepository';
-			if (this.isolationModel.isolationMode === 'worktree') {
-				this.isolationModel.selectIsolationMode('workspace');
-			}
-			this.renderBranchControl();
-			return;
-		}
-		this.repository = repo;
-		const watcher = new DisposableStore();
-		watcher.add(autorun(reader => {
-			const head = repo.state.read(reader).HEAD;
-			if (head?.commit && head.name) {
-				this.detachedCommit = undefined;
-				this.isolationModel.setHeadBranch(head.name);
-			} else if (head?.commit) {
-				this.detachedCommit = localize('automation.form.branch.detached', "({0})", head.commit.slice(0, 7));
-				this.isolationModel.setHeadBranch(undefined);
-			} else {
-				this.detachedCommit = undefined;
-				this.isolationModel.setHeadBranch(undefined);
-			}
-			this.renderBranchControl();
-		}));
-		this.branchRepoDisposable.value = watcher;
-		this.branchLoadState = 'loadingBranches';
-		this.renderBranchControl();
-		try {
-			const refs = await repo.getRefs({ pattern: 'refs/heads' }, cts.token);
-			if (requestId !== this.branchRequestId || cts.token.isCancellationRequested || this.repository !== repo) {
-				return;
-			}
-			this.branches = normalizeAutomationBranchNames(refs.map(ref => ref.name));
+			this.applyHead(providerResult.headBranch, providerResult.detachedCommit);
+			this.branches = normalizeAutomationBranchNames(providerResult.branches);
 			this.branchLoadState = this.branches.length > 0 ? 'ready' : 'empty';
-		} catch (error) {
-			if (requestId !== this.branchRequestId || cts.token.isCancellationRequested) {
-				return;
+			this.renderBranchControl();
+		} finally {
+			if (this.branchRequest.value === cts) {
+				this.branchRequest.clear();
 			}
-			this.pickerLogService.error('[AutomationDialog] Failed to load local branches.', error);
-			this.branchLoadState = 'error';
 		}
-		this.renderBranchControl();
 	}
 }
 

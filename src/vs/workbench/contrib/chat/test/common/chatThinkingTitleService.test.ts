@@ -15,9 +15,8 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ChatThinkingTitleService, IChatThinkingTitleRequest } from '../../common/chatThinkingTitleService.js';
-import { IChatUtilityModelRequest, IChatUtilityModelService } from '../../common/chatUtilityModelService.js';
+import { ChatUtilityModel, IChatUtilityModelRequest, IChatUtilityModelService } from '../../common/chatUtilityModelService.js';
 import { ChatConfiguration } from '../../common/constants.js';
-import { ILanguageModelsService } from '../../common/languageModels.js';
 import { chatSessionResourceToId } from '../../common/model/chatUri.js';
 
 suite('ChatThinkingTitleService', () => {
@@ -28,7 +27,7 @@ suite('ChatThinkingTitleService', () => {
 	let storage: InMemoryStorageService;
 	let selected: number;
 	let requests: IChatUtilityModelRequest[];
-	let models: ILanguageModelsService;
+	let selectSmallModel: () => Promise<ChatUtilityModel | undefined>;
 	let utility: IChatUtilityModelService;
 
 	setup(() => {
@@ -37,10 +36,9 @@ suite('ChatThinkingTitleService', () => {
 		configuration = new TestConfigurationService();
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		storage = store.add(new InMemoryStorageService());
-		models = new class extends mock<ILanguageModelsService>() {
-			override async selectLanguageModels() { selected++; return ['utility']; }
-		}();
+		selectSmallModel = async () => { selected++; return 'utility'; };
 		utility = new class extends mock<IChatUtilityModelService>() {
+			override selectSmallModel() { return selectSmallModel(); }
 			override async sendRequest(request: IChatUtilityModelRequest) {
 				requests.push(request);
 				return 'Reviewed the implementation';
@@ -51,7 +49,7 @@ suite('ChatThinkingTitleService', () => {
 	teardown(() => sinon.restore());
 
 	function createService(storageService = storage): ChatThinkingTitleService {
-		return store.add(new ChatThinkingTitleService(configuration, models, utility, storageService, new NullLogService()));
+		return store.add(new ChatThinkingTitleService(configuration, utility, storageService, new NullLogService()));
 	}
 
 	function createPeerStorage(): InMemoryStorageService {
@@ -79,10 +77,8 @@ suite('ChatThinkingTitleService', () => {
 	});
 
 	test('rechecks visibility and cancellation after model selection', async () => {
-		const selectedModels = new DeferredPromise<string[]>();
-		models = new class extends mock<ILanguageModelsService>() {
-			override selectLanguageModels() { return selectedModels.p; }
-		}();
+		const selectedModel = new DeferredPromise<ChatUtilityModel | undefined>();
+		selectSmallModel = () => selectedModel.p;
 		const service = createService();
 		const cancellation = store.add(new CancellationTokenSource());
 		let visible = true;
@@ -90,7 +86,7 @@ suite('ChatThinkingTitleService', () => {
 		const cancelled = service.generateTitle(request('Other reasoning'), () => true, cancellation.token);
 		visible = false;
 		cancellation.cancel();
-		selectedModels.complete(['utility']);
+		selectedModel.complete('utility');
 		assert.deepStrictEqual({ results: await Promise.all([hidden, cancelled]), sent: requests.length }, { results: [undefined, undefined], sent: 0 });
 	});
 

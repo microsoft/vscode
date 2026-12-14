@@ -117,6 +117,53 @@ export const codeBlockEditorInsertAction = z.object({
 });
 export const codeBlockEditorInsertActions = z.readonly(z.array(codeBlockEditorInsertAction));
 
+export interface ContributedBlockInsertAction {
+	readonly id: 'drawio' | 'contributed';
+	readonly label: string;
+	readonly text: string;
+	readonly cursorOffset: number;
+}
+
+export function collectExtraBlockInsertActions(
+	providers: readonly CodeBlockEditorProviderDefinition[],
+): readonly ContributedBlockInsertAction[] {
+	const seen = new Set<string>(['mermaid', 'widget:task-progress']);
+	const actions: ContributedBlockInsertAction[] = [];
+	for (const provider of providers) {
+		const language = provider.selector.language;
+		if (!language || seen.has(language) || !provider.insertActions?.length) {
+			continue;
+		}
+		seen.add(language);
+		for (const entry of provider.insertActions) {
+			const label = entry.label ?? formatCodeBlockEditorLabel(language);
+			// Place the caret on a new line after the closing fence so the embedded editor renders immediately.
+			const text = entry.content !== undefined
+				? `\`\`\`${language}\n${entry.content}\n\`\`\`\n`
+				: `\`\`\`${language}\n\n\`\`\`\n`;
+			actions.push({
+				id: language === 'drawio' ? 'drawio' : 'contributed',
+				label,
+				text,
+				cursorOffset: text.length,
+			});
+		}
+	}
+	return actions;
+}
+
+function formatCodeBlockEditorLabel(language: string): string {
+	const normalized = language.toLowerCase();
+	if (normalized === 'drawio') {
+		return 'Draw.io';
+	}
+	return language
+		.split(/[-_:/]+/)
+		.filter(Boolean)
+		.map(part => part.charAt(0).toUpperCase() + part.slice(1))
+		.join(' ');
+}
+
 const codeBlockEditorProvider = z.object({
 	id: z.string(),
 	selector: z.union([
