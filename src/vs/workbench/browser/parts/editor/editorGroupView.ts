@@ -1509,9 +1509,12 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		let moveFailed = false;
 
 		const movedEditors = new Set<EditorInput>();
+		let previousEditor: EditorInput | undefined;
 		for (const { editor, options } of editors) {
-			if (this.moveEditor(editor, target, options, internalOptions)) {
+			const moveOptions = this !== target ? target.withIndexAfter(previousEditor, editor, options) : options;
+			if (this.moveEditor(editor, target, moveOptions, internalOptions)) {
 				movedEditors.add(editor);
+				previousEditor = editor;
 			} else {
 				moveFailed = true;
 			}
@@ -1527,6 +1530,27 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		return !moveFailed;
 	}
 
+	/**
+	 * Places `editor` right after `previousEditor` in this group, so that editors
+	 * that are moved or copied into this group together keep their order. Does
+	 * nothing if an index is given or this group already shows the editor.
+	 */
+	private withIndexAfter(previousEditor: EditorInput | undefined, editor: EditorInput, options: IEditorOptions | undefined): IEditorOptions | undefined {
+		if (!previousEditor || typeof options?.index === 'number' || this.contains(editor)) {
+			return options;
+		}
+
+		const previousIndex = this.getIndexOfEditor(previousEditor);
+		if (previousIndex === -1) {
+			return options;
+		}
+
+		// An index within the sticky editors would make the editor sticky
+		const index = options?.sticky ? previousIndex + 1 : Math.max(previousIndex + 1, this.stickyCount);
+
+		return { ...options, index };
+	}
+
 	moveEditor(editor: EditorInput, target: EditorGroupView, options?: IEditorOptions, internalOptions?: IInternalMoveCopyOptions): boolean {
 
 		// Move within same group
@@ -1537,7 +1561,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 		// Move across groups
 		else {
-			return this.doMoveOrCopyEditorAcrossGroups(editor, target, options, { ...internalOptions, keepCopy: false });
+			return !!this.doMoveOrCopyEditorAcrossGroups(editor, target, options, { ...internalOptions, keepCopy: false });
 		}
 	}
 
@@ -1578,7 +1602,11 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		}
 	}
 
-	private doMoveOrCopyEditorAcrossGroups(editor: EditorInput, target: EditorGroupView, openOptions?: IEditorOpenOptions, internalOptions?: IInternalMoveCopyOptions): boolean {
+	/**
+	 * @returns the editor that opened in the target group, which is a copy of
+	 * the editor when copying, or `undefined` when the move was vetoed.
+	 */
+	private doMoveOrCopyEditorAcrossGroups(editor: EditorInput, target: EditorGroupView, openOptions?: IEditorOpenOptions, internalOptions?: IInternalMoveCopyOptions): EditorInput | undefined {
 		const keepCopy = internalOptions?.keepCopy;
 
 		// Validate that we can move
@@ -1587,7 +1615,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 			if (typeof canMoveVeto === 'string') {
 				this.dialogService.error(canMoveVeto, getEditorTransferVetoDetail({ dirty: editor.isDirty() }));
 
-				return false;
+				return undefined;
 			}
 		}
 
@@ -1610,14 +1638,15 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		}
 
 		// A move to another group is an open first...
-		target.doOpenEditor(keepCopy ? editor.copy() : editor, options, internalOptions);
+		const targetEditor = keepCopy ? editor.copy() : editor;
+		target.doOpenEditor(targetEditor, options, internalOptions);
 
 		// ...and a close afterwards (unless we copy)
 		if (!keepCopy) {
 			this.doCloseEditor(editor, true /* do not focus next one behind if any */, { ...internalOptions, context: EditorCloseContext.MOVE });
 		}
 
-		return true;
+		return targetEditor;
 	}
 
 	//#endregion
@@ -1635,8 +1664,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 			skipTitleUpdate: this !== target
 		};
 
+		let previousEditor: EditorInput | undefined;
 		for (const { editor, options } of editors) {
-			this.copyEditor(editor, target, options, internalOptions);
+			if (this === target) {
+				this.copyEditor(editor, target, options, internalOptions);
+			} else {
+				previousEditor = this.doMoveOrCopyEditorAcrossGroups(editor, target, target.withIndexAfter(previousEditor, editor, options), { ...internalOptions, keepCopy: true }) ?? previousEditor;
+			}
 		}
 
 		// Update the title control all at once with all editors
