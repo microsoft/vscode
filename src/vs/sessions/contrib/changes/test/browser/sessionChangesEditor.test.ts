@@ -384,7 +384,7 @@ suite('SessionChangesEditor changed files list', () => {
 		}();
 		instantiationService.stubInstance(MultiDiffEditorWidget, {
 			viewModel: observableValue<MultiDiffEditorViewModel | undefined>('viewModel', model),
-			visibleDiffItems: constObservable<readonly DocumentDiffItemViewModel[]>([]),
+			currentDiffItem: constObservable<DocumentDiffItemViewModel | undefined>(undefined),
 			onDidChangeActiveControl: Event.None,
 			setPaddingBottom() { },
 			setVariant() { },
