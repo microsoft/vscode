@@ -608,7 +608,7 @@ export enum ViewVisibilityState {
 	Default = 0,
 	Expand = 1,
 	/**
-	 * Keep the visibility the active views had in their previous container and expand them.
+	 * Keep the visibility the views had in their previous container (ignoring `when` clauses) and expand them.
 	 */
 	Preserve = 2
 }

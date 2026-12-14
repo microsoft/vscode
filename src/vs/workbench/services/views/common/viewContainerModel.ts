@@ -389,6 +389,13 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 		return this.isViewDescriptorVisible(viewDescriptorItem);
 	}
 
+	/**
+	 * Whether the view is visible once its `when` clause is satisfied, i.e. whether the user has not hidden it.
+	 */
+	isVisibleWhenActive(id: string): boolean {
+		return this.isViewDescriptorVisibleWhenActive(this.find(id).viewDescriptorItem);
+	}
+
 	setVisible(id: string, visible: boolean): void {
 		this.updateVisibility([{ id, visible }]);
 	}

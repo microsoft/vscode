@@ -413,7 +413,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 				const defaultContainer = this.getDefaultContainerById(viewDescriptor.id);
 				const currentContainer = this.getViewContainerByViewId(viewDescriptor.id);
 				if (currentContainer && defaultContainer && currentContainer !== defaultContainer) {
-					this.moveViewsWithoutSaving([viewDescriptor], currentContainer, defaultContainer);
+					this.moveViewsWithoutSaving([viewDescriptor], currentContainer, defaultContainer, ViewVisibilityState.Preserve);
 				}
 			}
 
@@ -924,10 +924,9 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 	}
 
 	private getViewsVisibility(container: ViewContainer, views: IViewDescriptor[]): Map<string, boolean> {
-		// Only active views report their real visibility; inactive views (`when` is false) keep the default
+		// Ignore `when` clauses so that hidden views stay hidden even if they are currently inactive
 		const viewContainerModel = this.getViewContainerModel(container);
-		const activeViews = new Set(viewContainerModel.activeViewDescriptors);
-		return new Map(views.filter(view => activeViews.has(view)).map(view => [view.id, viewContainerModel.isVisible(view.id)]));
+		return new Map(views.map(view => [view.id, viewContainerModel.isVisibleWhenActive(view.id)]));
 	}
 
 	private addViews(container: ViewContainer, views: IViewDescriptor[], visibilityState: ViewVisibilityState = ViewVisibilityState.Default, previousVisibility?: Map<string, boolean>): void {

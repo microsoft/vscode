@@ -142,35 +142,46 @@ suite('ViewDescriptorService', () => {
 	test('move views preserving visibility keeps hidden views hidden', async function () {
 		const testObject = aViewDescriptorService();
 		const contextKeyService = instantiationService.get(IContextKeyService);
-		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2', 'view3', 'view4'].map(id => ({
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2', 'view3', 'view4', 'view5'].map(id => ({
 			id,
 			ctorDescriptor: null!,
 			name: { value: id, original: id },
 			canMoveView: true,
 			canToggleVisibility: true,
-			when: id === 'view4' ? ContextKeyExpr.has('view4Active') : undefined
+			when: id === 'view4' || id === 'view5' ? ContextKeyExpr.has('inactiveViewsActive') : undefined
 		}));
 
 		ViewsRegistry.registerViews(viewDescriptors, sidebarContainer);
 		const sidebarViews = testObject.getViewContainerModel(sidebarContainer);
 		sidebarViews.setVisible('view2', false);
 		sidebarViews.setVisible('view3', false);
+		const activeKey = contextKeyService.createKey<boolean>('inactiveViewsActive', true);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		sidebarViews.setVisible('view5', false);
+		activeKey.set(false);
+		await new Promise(resolve => setTimeout(resolve, 0));
 
 		testObject.moveViewsToContainer(viewDescriptors, panelContainer, ViewVisibilityState.Preserve);
 
 		const panelViews = testObject.getViewContainerModel(panelContainer);
 		const visibleBeforeActivation = panelViews.visibleViewDescriptors.map(v => v.id);
-		contextKeyService.createKey('view4Active', true);
+		activeKey.set(true);
 		await new Promise(resolve => setTimeout(resolve, 0));
+		const visibleAfterActivation = panelViews.visibleViewDescriptors.map(v => v.id);
+		const all = panelViews.allViewDescriptors.map(v => v.id);
+
+		testObject.reset();
 
 		assert.deepStrictEqual({
-			all: panelViews.allViewDescriptors.map(v => v.id),
+			all,
 			visibleBeforeActivation,
-			visibleAfterActivation: panelViews.visibleViewDescriptors.map(v => v.id)
+			visibleAfterActivation,
+			visibleAfterReset: sidebarViews.visibleViewDescriptors.map(v => v.id)
 		}, {
-			all: ['view1', 'view2', 'view3', 'view4'],
+			all: ['view1', 'view2', 'view3', 'view4', 'view5'],
 			visibleBeforeActivation: ['view1'],
-			visibleAfterActivation: ['view1', 'view4']
+			visibleAfterActivation: ['view1', 'view4'],
+			visibleAfterReset: ['view1', 'view4']
 		});
 	});
 
