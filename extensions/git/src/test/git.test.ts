@@ -175,6 +175,27 @@ suite('git', () => {
 				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 			}
 		});
+
+		test('cleans only the selected untracked file when its name contains glob characters', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-clean-'));
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				const folder = path.join(directory, 'folder with spaces');
+				await fs.promises.mkdir(folder);
+				// Windows disallows `*` in file names, but `[target].md` also matches `t.md`.
+				const globFile = path.join(folder, process.platform === 'win32' ? '[target].md' : '*');
+				await fs.promises.writeFile(globFile, 'discard\n');
+				await fs.promises.writeFile(path.join(folder, 't.md'), 'keep\n');
+
+				const dotGit = await git.getRepositoryDotGit(directory);
+				const repository = git.open(directory, undefined, dotGit, logger);
+				await repository.clean([globFile]);
+
+				assert.deepStrictEqual(await fs.promises.readdir(folder), ['t.md']);
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
 	});
 
 	suite('GitStatusParser', () => {
