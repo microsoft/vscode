@@ -5,13 +5,6 @@ isDraft: true
 aliases:
   - "illustrations"
   - "artwork"
-references:
-  - title: "Atlassian illustrations"
-    url: "https://atlassian.design/foundations/illustrations"
-    description: "Choosing illustration by purpose and keeping it subordinate to the task."
-  - title: "Embracing vibrant universality in Fluent illustrations"
-    url: "https://microsoft.design/articles/embracing-vibrant-universality-in-fluent-illustrations/"
-    description: "Pairing art with content, reusing recognizable forms, and choosing metaphors that travel across audiences."
 ---
 
 # Illustration
@@ -26,8 +19,8 @@ Use a simplified picture of VS Code when it explains a concept faster than text 
 
 | Moment | Use | Why |
 | --- | --- | --- |
-| Onboarding and walkthroughs | When the location isn't obvious | Shows where a new action happens. |
-| Feature introductions | When the result is hard to picture | Shows what changes when someone uses the feature. |
+| Onboarding and walkthroughs | Yes | Shows a new concept faster than text. |
+| Feature introductions | Yes | Explains what the feature helps people do. |
 | Empty view where the user can act | Optional | Points to the next step. Drop it in narrow or busy views. |
 | Errors, warnings, offline, blocked by policy | No. Use a Codicon. | Problems need clarity, not personality. |
 | Lists, trees, toolbars, menus, hovers, notifications | No. Use Codicons. | Dense, repeated UI. |
@@ -36,7 +29,7 @@ Use a simplified picture of VS Code when it explains a concept faster than text 
 
 Use [Codicons](iconography.design.md) for small control glyphs, not larger explanatory pictures.
 
-Give the picture one job, such as showing where to act or what changes. If it only repeats the text, leave it out. In an empty state, the title, sentence, and action carry the meaning even without art.
+In an empty state, the title, sentence, and action carry the meaning. The screen must still work if the art is removed.
 
 ### Product context
 
@@ -73,8 +66,6 @@ Reuse shared UI parts to apply [Sameness signals sameness](principles.design.md#
 | **Not allowed** | Gradients, drop shadows, textures, 3D, and visual filter effects such as blur, glow, or noise. |
 
 These simplified shapes describe illustration artwork, not geometry for real controls or windows. Keep real labels short, localized, and limited to meaning the picture depends on.
-
-The gradient and texture restrictions apply to explanatory illustration. **Shared style with [expressive brand artwork](brand-expression.design.md#stay-recognizable):** [TBD]
 
 ### Color and theming
 
@@ -113,7 +104,7 @@ Keep illustrations static unless movement explains the idea. Follow [Motion](mot
 
 - Never make an illustration the only way to understand a state or an error.
 - Meaningful shapes need 3:1 contrast against the background.
-- Choose metaphors the intended audience can understand without relying on a local idiom, gesture, or cultural reference.
+- Use culturally neutral metaphors. Avoid gestures, hand signs, and region-specific symbols.
 
 ## Build and review
 

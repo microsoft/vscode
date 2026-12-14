@@ -6,18 +6,6 @@ references:
   - title: "WCAG 2.2: Animation from Interactions"
     url: "https://www.w3.org/WAI/WCAG22/Understanding/animation-from-interactions.html"
     description: "Clarifies the AAA essential-motion exception and distinguishes interaction-triggered animation from automatic animation when evaluating reduced-motion behavior."
-  - title: "Fluent 2 motion"
-    url: "https://fluent2.microsoft.design/motion"
-    description: "Functional movement, physical continuity, and transitions in productivity interfaces."
-  - title: "Atlassian motion"
-    url: "https://atlassian.design/foundations/motion"
-    description: "How motion carries brand while respecting the task, the surrounding interface, and how often people see it."
-  - title: "Atlassian: applying motion"
-    url: "https://atlassian.design/foundations/motion/applying-motion"
-    description: "Context-specific timing and asymmetric entrances and exits, moving from fundamentals to decisions."
-  - title: "Carbon motion"
-    url: "https://carbondesignsystem.com/elements/motion/overview/"
-    description: "Productive and expressive styles, usage-led timing, and evaluation against the task. These references inform the decision structure, not VS Code values or a mandate to animate."
 ---
 
 # Motion
@@ -289,7 +277,7 @@ Reuse complete choreography with its existing drawing, timing, and scope. Keep o
 
 Within a transition, let one form change state. For example, resolve a pixel pattern directly into the image.
 
-Make ambient loops calm and seamless, and stop them when their surface leaves view. For [unknown progress](#unknown-progress), show activity without implying how close the task is to finishing.
+Make expressive background animations calm and seamless, and stop them when their surface leaves view.
 
 Check the movement in the full workflow and on repeat visits. If it competes with reading, the next action, or nearby motion, simplify it or use stillness.
 

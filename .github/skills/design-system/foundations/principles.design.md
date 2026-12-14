@@ -1,6 +1,7 @@
 ---
 title: "Design principles"
 kind: "foundation"
+isDraft: true
 ---
 
 # Design principles

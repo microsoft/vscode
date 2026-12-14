@@ -12,9 +12,6 @@ references:
   - title: "Visual Studio Code brand guidelines"
     url: "https://code.visualstudio.com/brand"
     description: "Official product name, icon, and usage rules that expressive work starts from."
-  - title: "Fluent 2 onboarding"
-    url: "https://fluent2.microsoft.design/onboarding"
-    description: "Relevance, timing, and optionality for introductions that serve the person's goal."
 ---
 
 # Brand expression
@@ -25,11 +22,10 @@ The product UI is itself an expression of the VS Code brand. Keep its identity c
 
 ## Match intensity to the context
 
-Start with what the person is trying to do. Be quiet by default and loud on purpose: choose the quietest treatment that helps, or leave the surface plain.
+Start with what the person is trying to do. A treatment that works on a marketing page can compete with active work in the client. Choose the quietest treatment that helps, or leave the surface plain.
 
 | Context | Intensity | Examples |
 | --- | --- | --- |
-| **Outside the product** | Up to bold | Marketing and editorial visuals can lead with the artwork. Scale it back in docs and tutorials where someone is following steps. |
 | **Between tasks in the product** | Measured | Walkthroughs, welcome, milestones, recaps, personalized backgrounds, empty and idle surfaces, and easter eggs. |
 | **Working surfaces** | Quiet by default | Keep standard treatments unless expression supports the task, such as an image reveal that connects the loading state to the result. |
 
