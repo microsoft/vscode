@@ -13,6 +13,7 @@ Every commit on the `action-studio` branch that changes VS Code files must be li
 | `platform: Action Platform workspaces view` | Activity Bar container with Organization > Project > App tree, clone/pull/sync through `git` run by the main process (`actionPlatformRequest` channel), workspace root and sync settings | None | None |
 | `platform: pipeline and pull request status` | Status bar item and tree icon with the CI and pull request state of the current app branch, run log as a read-only document, open/rerun pipeline and open pull request commands, polling with backoff | None | None |
 | `platform: deployments and releases per app` | Read-only Deployments (per scope: version, status) and Releases (latest five, notes as read-only Markdown) nodes under each app, with Open in Platform links; no deploy or release actions | None | None |
+| `platform: app context and platform.toml support` | Read-only Context entries under each app (opened as Markdown documents) and, for files named `platform.toml`, key and section completion plus warnings for unknown sections and keys | None | None |
 
 ## Git for workspaces
 
@@ -20,6 +21,12 @@ Every commit on the `action-studio` branch that changes VS Code files must be li
 - Credentials are the user's own git setup (SSH keys, credential helper). The Action Platform token is never passed to git and is not a git credential. `GIT_TERMINAL_PROMPT=0` makes a missing credential fail instead of hanging.
 - Pull is `git fetch` plus `git merge --ff-only @{u}`; a dirty or diverged tree is skipped with a warning. Local folders are never deleted.
 - Only https, ssh and scp-like clone URLs are accepted, and the target folder must not exist.
+
+## platform.toml limitations
+
+- The core has no TOML parser or JSON-schema validation for TOML, so `src/vs/workbench/contrib/actionPlatform/common/actionPlatformToml.ts` is a line scanner: it knows the sections and keys of the platform manifest, skips multi-line strings and arrays, and reports unknown sections, unknown keys and `[x]`/`[[x]]` mix-ups as warnings. It does not check value types or TOML syntax.
+- `[services]` and `[services.*]` accept any key. Keep the known keys in sync with the manifest in the action-platform repository.
+- Completion and validation apply to files named `platform.toml` whatever language mode they use; syntax highlighting needs a TOML extension.
 
 ## Maintenance
 

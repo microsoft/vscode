@@ -28,7 +28,7 @@ The tag must be stable (`X.Y.Z`). The script fetches the upstream tags, runs `gi
 
 ## Develop the Action Platform integration
 
-Action Platform integration (sign-in, settings, walkthrough, default look) lives natively in `src/vs/workbench/contrib/actionPlatform/`.
+Action Platform integration lives natively in `src/vs/workbench/contrib/actionPlatform/`: sign-in, settings, walkthrough, default look, the Action Platform view (workspaces with clone and sync, pipeline and pull request status, deployments, releases and context per app) and `platform.toml` completion and validation. HTTP and git run in the main process through `src/vs/platform/actionPlatformRequest/`.
 
 ```bash
 ./action-studio/scripts/dev.sh
