@@ -7,7 +7,7 @@ import { localize } from '../../../../nls.js';
 import { formatElapsedTime } from './chatProgressFormatting.js';
 
 /**
- * Copilot Fusion passes shown inline (`chat.experimental.fusionInlinePasses.enabled`): the wording, outcomes,
+ * Copilot Fusion passes shown inline: the wording, outcomes,
  * collapse rule and per-step AI credits, matching how the GitHub Copilot app presents a Fusion run.
  */
 

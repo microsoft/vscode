@@ -118,7 +118,7 @@ export const enum CopilotCliConfigKey {
 	IncludeCoAuthoredBy = 'includeCoAuthoredBy',
 	/** Ask in chat for the answers that `sudo -A`, `ssh`, and `git` prompts in agent shell commands need. Off by default. */
 	ShellAuthentication = 'shellAuthentication',
-	/** Show each Copilot Fusion pass as a row with its output inline in the transcript, instead of phase pills with child chats. Off by default. */
+	/** Show each Copilot Fusion pass as a row with its output inline in the transcript, instead of phase pills with child chats. Set by clients that show passes, such as VS Code; off for clients that don't. */
 	FusionInlinePasses = 'fusionInlinePasses',
 }
 
@@ -167,8 +167,6 @@ export function normalizeCopilotPolicyHelperConfig(value: unknown): ICopilotPoli
 export const CopilotClaudeAdvisorEnabledSettingId = 'chat.copilot.claudeAdvisor.enabled';
 
 export const CopilotIndexedSearchEnabledSettingId = 'chat.copilot.indexedSearch.enabled';
-/** Shows each Copilot Fusion pass inline, like any chat response, instead of as phase pills that open child chats. */
-export const FusionInlinePassesEnabledSettingId = 'chat.experimental.fusionInlinePasses.enabled';
 
 export const CopilotSearchSubagentEnabledSettingId = 'chat.copilot.searchSubagent.enabled';
 export const CopilotSearchSubagentGrepNudgeSettingId = 'chat.copilot.searchSubagent.grepNudge.enabled';
@@ -396,7 +394,7 @@ export const copilotCliConfigSchema = createSchema({
 	[CopilotCliConfigKey.FusionInlinePasses]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.fusionInlinePasses.title', "Copilot Fusion Passes Inline"),
-		description: localize('agentHost.config.fusionInlinePasses.description', "When enabled, each Copilot Fusion pass shows as a row with its output inline in the response, instead of a phase pill that opens a child chat. Applies to Copilot Fusion runs that start after it changes."),
+		description: localize('agentHost.config.fusionInlinePasses.description', "Set by clients that show each Copilot Fusion pass as a row with its output inline in the response. Clients that don't get phase pills that open child chats. Applies to Copilot Fusion runs that start after it changes."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.SearchSubagent]: schemaProperty<boolean>({

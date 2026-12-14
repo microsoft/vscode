@@ -15864,7 +15864,7 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	/**
-	 * A pass shown inline (`chat.experimental.fusionInlinePasses.enabled`) still gets a chat of its own once it ends,
+	 * A pass shown inline still gets a chat of its own once it ends,
 	 * holding its final output, so the reader can open it as a read-only chat beside the response.
 	 */
 	private _emitFusionPassChat(event: CopilotFusionPhaseEvent, toolCall: NonNullable<ICopilotFusionProgressUpdate['phase']>['toolCall']): void {
@@ -15907,6 +15907,7 @@ export class CopilotAgentSession extends Disposable {
 		reportCopilotFusionPhase(this._telemetryService, event, {
 			syntheticModel,
 			pattern: this._fusionProgress.getPattern(event.data.fusionId),
+			inlinePasses: this._fusionProgress.inlinePasses,
 		}, createCopilotFailureCorrelation(this.resourceUri, this._chatChannelUri, turnId, this.sessionId, clientContext));
 	}
 

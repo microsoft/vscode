@@ -619,7 +619,7 @@ function updateFusionPhaseToolSpecificData(invocation: ChatToolInvocation, tc: T
 	invocation.notifyToolSpecificDataChanged();
 }
 
-/** The inline pass row's data, from a phase the host showed as a pass (`chat.experimental.fusionInlinePasses.enabled`). */
+/** The inline pass row's data, from a phase the host showed as a pass. */
 function toFusionPassData(phase: IFusionPhaseMeta): IChatFusionPassData {
 	return {
 		fusionId: phase.fusionId,

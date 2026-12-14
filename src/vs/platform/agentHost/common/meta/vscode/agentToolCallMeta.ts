@@ -133,8 +133,8 @@ export interface IFusionPhaseMeta {
 	readonly startedAt: number;
 	readonly duration?: number;
 	/**
-	 * Set when the host shows Copilot Fusion passes inline (`chat.experimental.fusionInlinePasses.enabled`):
-	 * the pass is a row in the transcript and its output follows it, instead of a phase pill with a child chat.
+	 * Set when the host shows Copilot Fusion passes inline, for a client that shows passes: the pass is a row in the
+	 * transcript and its output follows it, instead of a phase pill with a child chat.
 	 */
 	readonly presentation?: 'pass';
 	/** The runtime's kind of pass, such as `primary`, `judge`, `repair`, `draft`, `critic`, `revision` or `follow_up`. */

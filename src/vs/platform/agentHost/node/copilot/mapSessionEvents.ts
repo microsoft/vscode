@@ -362,7 +362,7 @@ export interface IMapSessionEventsOptions {
 	readonly interruptedTurnError?: ErrorInfo;
 	readonly resolveSkill?: SkillToolCallResolver;
 	readonly resolveSubagentChatUri?: (toolCallId: string) => string;
-	/** Shows Copilot Fusion passes inline (`chat.experimental.fusionInlinePasses.enabled`), each with its saved final output, instead of as child chats. */
+	/** Shows Copilot Fusion passes inline, for a client that shows passes, each with its saved final output, instead of as child chats. */
 	readonly fusionInlinePasses?: boolean;
 }
 
@@ -1420,7 +1420,7 @@ function sdkAttachmentToProtocol(
 }
 
 /**
- * A pass shown inline (`chat.experimental.fusionInlinePasses.enabled`) kept a chat of its own with its final output
+ * A pass shown inline kept a chat of its own with its final output
  * while it ran, so a run rebuilt from history gives each pass that has saved output the same chat, which opens read-only.
  */
 function addFusionPassChats(turns: readonly Turn[], subagentTurns: Map<string, Turn[]>, logService: ILogService | undefined): Map<string, Turn[]> {

@@ -44,7 +44,7 @@ export const COPILOT_FUSION_PHASE_AGENT_NAME = 'hydrafusion-phase';
 
 /**
  * Where a phase's output shows: `inline` phases stream into the response with no row of their own, `childChat` phases
- * show a pill that opens their own chat, and a `pass` (`chat.experimental.fusionInlinePasses.enabled`) is a row in the
+ * show a pill that opens their own chat, and a `pass` (for clients that show passes) is a row in the
  * response with all of its output streaming under it, like any chat response.
  */
 export type FusionPhasePresentation = 'inline' | 'childChat' | 'pass';
@@ -312,7 +312,7 @@ export class CopilotFusionProgress {
 		return this._syntheticModel;
 	}
 
-	/** Whether the current run shows its passes inline, as `chat.experimental.fusionInlinePasses.enabled` was when it started. */
+	/** Whether the current run shows its passes inline, as the client asked when it started. */
 	get inlinePasses(): boolean {
 		return this._inlinePasses;
 	}

@@ -80,7 +80,7 @@ function readPass(toolInvocation: IChatToolInvocation | IChatToolInvocationSeria
 }
 
 /**
- * A Copilot Fusion pass shown inline (`chat.experimental.fusionInlinePasses.enabled`), like the routing line:
+ * A Copilot Fusion pass shown inline, like the routing line:
  * the provider's logo, a sentence naming the model, the outcome as text and the duration. A review's verdict is the
  * row's own output; a pass in the main conversation owns the transcript that follows it until the next pass, which
  * hangs on a line under its row, and closing the row hides that output. The pass whose output became the answer has

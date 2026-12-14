@@ -1389,7 +1389,7 @@ export interface IChatSubagentToolInvocationData {
 	/** Reuse the compact pill for a phase summary without a child-chat navigation target. */
 	presentation?: 'phase';
 	phaseStatus?: AgentFusionPhaseStatus;
-	/** Set when a Copilot Fusion phase shows as an inline pass row (`chat.experimental.fusionInlinePasses.enabled`), not a pill. */
+	/** Set when a Copilot Fusion phase shows as an inline pass row, not a pill. */
 	fusionPass?: IChatFusionPassData;
 	/** Content-free phase activity, not a tool name or a model-authored summary. */
 	activityDescription?: string;
