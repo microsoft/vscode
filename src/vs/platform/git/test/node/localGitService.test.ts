@@ -844,8 +844,8 @@ suite('LocalGitService', () => {
 			}();
 			const service = store.add(new LocalGitService(logService));
 
-			const canonicalRepo = await fs.realpath(repoPath);
-			const canonicalWorktree = await fs.realpath(worktreePath);
+			const expectedRepo = normalize(repoPath);
+			const expectedWorktree = normalize(worktreePath);
 			assert.deepStrictEqual({
 				fromRoot: await service.getRepositoryRoot('op-root', repoPath),
 				fromSubfolder: await service.getRepositoryRoot('op-sub', subPath),
@@ -854,12 +854,49 @@ suite('LocalGitService', () => {
 				fromMissing: await service.getRepositoryRoot('op-missing', join(parent, 'does-not-exist')),
 				loggedErrors,
 			}, {
-				fromRoot: canonicalRepo,
-				fromSubfolder: canonicalRepo,
-				fromWorktree: canonicalWorktree,
+				fromRoot: expectedRepo,
+				fromSubfolder: expectedRepo,
+				fromWorktree: expectedWorktree,
 				fromNonRepo: undefined,
 				fromMissing: undefined,
 				loggedErrors: [],
+			});
+		}).timeout(20_000);
+
+		test('preserves logical repository root for symlinked workspaces and subfolders', async () => {
+			const parent = await fs.mkdtemp(join(tmpdir(), 'vscode-local-git-symlink-root-'));
+			temporaryDirectories.push(parent);
+			const canonicalParent = await fs.realpath(parent);
+			const realRepo = join(canonicalParent, 'real', 'repo');
+			const realSub = join(realRepo, 'src');
+			const linkContainer = join(canonicalParent, 'link');
+			const linkedRepo = join(linkContainer, 'repo');
+			const outsideContainer = join(canonicalParent, 'outside');
+			const linkedSub = join(outsideContainer, 'sublink');
+			await fs.mkdir(realSub, { recursive: true });
+			await fs.mkdir(linkContainer, { recursive: true });
+			await fs.mkdir(outsideContainer, { recursive: true });
+			try {
+				await fs.symlink(realRepo, linkedRepo, 'junction');
+				await fs.symlink(realSub, linkedSub, 'junction');
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+					return; // Symlink creation requires elevated privileges on some Windows setups
+				}
+				throw error;
+			}
+
+			await execFile('git', ['-C', realRepo, 'init', '--initial-branch=main'], { encoding: 'utf8' });
+			const service = store.add(new LocalGitService(new NullLogService()));
+
+			assert.deepStrictEqual({
+				fromLinkedRoot: await service.getRepositoryRoot('op-link-root', linkedRepo),
+				fromLinkedSubfolder: await service.getRepositoryRoot('op-link-sub', join(linkedRepo, 'src')),
+				fromOutsideSublink: await service.getRepositoryRoot('op-outside-sub', linkedSub),
+			}, {
+				fromLinkedRoot: normalize(linkedRepo),
+				fromLinkedSubfolder: normalize(linkedRepo),
+				fromOutsideSublink: normalize(realRepo),
 			});
 		}).timeout(20_000);
 
@@ -979,6 +1016,38 @@ suite('LocalGitService', () => {
 
 			assert.strictEqual(await service.getRepositoryRoot('win-discover', 'C:\\repo'), normalize('C:/repo'));
 			assert.strictEqual(expectations.length, 0);
+		});
+
+		test('resolves Git to an absolute path from PATH on Windows without falling back to bare git', async () => {
+			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) as cp.ExecFileException;
+			const winEnv: NodeJS.ProcessEnv = {
+				ProgramFiles: 'C:\\Program Files',
+				Path: '.;.\\bin;c:\\program files\\git\\cmd\\;"C:\\Custom Tools\\Git\\cmd"',
+			};
+			const expectations: IExecFileExpectation[] = [
+				{ command: 'C:\\Program Files\\Git\\cmd\\git.exe', args: ['--version'], error: enoent },
+				{ command: 'C:\\Custom Tools\\Git\\cmd\\git.exe', args: ['--version'], stdout: 'git version 2.45.0.windows.1\n' },
+				{ command: 'C:\\Custom Tools\\Git\\cmd\\git.exe', args: ['rev-parse', '--show-toplevel'], stdout: 'C:/repo\n' },
+			];
+			const service = store.add(createMockService(expectations, {
+				platform: 'win32',
+				env: winEnv,
+			}));
+
+			assert.strictEqual(await service.getRepositoryRoot('win-path', 'C:\\repo'), normalize('C:/repo'));
+			assert.strictEqual(expectations.length, 0);
+
+			// When Git is absent from standard directories and PATH, reject without invoking bare 'git'
+			const missingExpectations: IExecFileExpectation[] = [
+				{ command: 'C:\\Program Files\\Git\\cmd\\git.exe', args: ['--version'], error: enoent },
+				{ command: 'C:\\Custom Tools\\Git\\cmd\\git.exe', args: ['--version'], error: enoent },
+			];
+			const missingService = store.add(createMockService(missingExpectations, {
+				platform: 'win32',
+				env: winEnv,
+			}));
+			await assert.rejects(() => missingService.getFetchRemotes('win-missing', 'C:\\repo'), /ENOENT/);
+			assert.strictEqual(missingExpectations.length, 0);
 		});
 
 		test('executes commitFiles with real Git configured via git.path when PATH is empty', async () => {

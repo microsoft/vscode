@@ -35,7 +35,7 @@ import { IConfigurationService } from '../../../platform/configuration/common/co
 import { Extensions } from '../../../workbench/browser/panecomposite.js';
 import { isPhoneLayout } from '../../../workbench/browser/parts/sessions/mobileLayout.js';
 import { mainWindow } from '../../../base/browser/window.js';
-import { getSessionsPartFrameInset } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
+import { getSessionsPartFrameInset, getSidePaneFrameInset } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
 import { EditorHeaderControl } from '../../../workbench/browser/parts/editor/editorHeaderControl.js';
 
 function getPanelTabBarHeight(showLabels: boolean, compact: boolean): number | undefined {
@@ -248,9 +248,12 @@ export class PanelPart extends AbstractPaneCompositePart {
 			? AGENTS_FLOATING_PANEL_GAP
 			: 0;
 		const editorPaneVisible = this.layoutService.isVisible(Parts.EDITOR_PART, mainWindow) || this.layoutService.isVisible(Parts.AUXILIARYBAR_PART);
-		const marginRight = !compact && this.layoutService.getPanelAlignment() === 'center' && editorPaneVisible
-			? spacing
-			: 0;
+		let marginRight = 0;
+		if (!compact && this.layoutService.getPanelAlignment() === 'center' && editorPaneVisible) {
+			marginRight = spacing;
+		} else if (this.layoutService.mainContainer.classList.contains('session-activity-bar-column-visible')) {
+			marginRight = editorPaneVisible ? getSidePaneFrameInset(this.layoutService.mainContainer, spacing) : sessionFrameInset;
+		}
 		super.layout(
 			width - marginLeft - marginRight - borderTotal,
 			height - marginTop - borderTotal,

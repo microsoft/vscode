@@ -309,6 +309,12 @@ export interface IAgentHostProtocolClientOptions {
 	readonly clientCertificates?: IAgentHostClientCertificatesProvider;
 	/** Serves proxy resolution and proxy Kerberos tickets only for remotes sharing the client's network. */
 	readonly clientProxy?: IAgentHostClientProxyProvider;
+	/**
+	 * Whether a remote extension host's server uses the client's proxy configuration by default
+	 * (`--use-host-proxy`). Otherwise, like its extension host, the remote's agent host only gets
+	 * the client's proxy settings when the remote's `http.useLocalProxyConfiguration` is enabled.
+	 */
+	readonly useHostProxy?: () => boolean;
 	/** Forwards the client's Git configuration and identity, Git credentials and agents, e.g., to a Dev Container's agent host. */
 	readonly clientForwarding?: IAgentHostClientForwardingProvider;
 	/**
@@ -598,6 +604,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private readonly _resolveAdvertisedAuthentication: IAgentHostProtocolClientOptions['resolveAdvertisedAuthentication'];
 	private readonly _clientCertificates: IAgentHostProtocolClientOptions['clientCertificates'];
 	private readonly _clientProxy: IAgentHostProtocolClientOptions['clientProxy'];
+	private readonly _useHostProxy: IAgentHostProtocolClientOptions['useHostProxy'];
 	private readonly _clientForwarding: IAgentHostProtocolClientOptions['clientForwarding'];
 	/** Connections the host opened to the client's agents, which end with the transport they were opened on. */
 	private readonly _forwardedConnections = new Map<number, { readonly connection: IClientForwardingConnection; readonly store: DisposableStore }>();
@@ -710,6 +717,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._resolveAdvertisedAuthentication = options?.resolveAdvertisedAuthentication;
 		this._clientCertificates = options?.clientCertificates;
 		this._clientProxy = options?.clientProxy;
+		this._useHostProxy = options?.useHostProxy;
 		if (this._clientProxy) {
 			this._register(this._clientProxy.onDidChange(() => this._notifyClientProxyChanged()));
 		}
@@ -757,11 +765,13 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			const mirrored: string[] = [];
 			// Mirrored values exclude workspace, folder, and memory layers, so changes from those layers cannot affect them.
 			if (e.source !== ConfigurationTarget.WORKSPACE && e.source !== ConfigurationTarget.WORKSPACE_FOLDER && e.source !== ConfigurationTarget.MEMORY) {
-				for (const entry of getAgentHostConfigurationSyncEntries(getAgentHostConfigurationSyncTarget(this._resourceIdentity))) {
+				const target = getAgentHostConfigurationSyncTarget(this._resourceIdentity);
+				const useHostProxy = this._useHostProxy?.() === true;
+				for (const entry of getAgentHostConfigurationSyncEntries(target)) {
 					if (!affectsAgentHostConfigurationSyncValue(e, entry)) {
 						continue;
 					}
-					const value = resolveAgentHostConfigurationSyncValue(this._configurationService, entry);
+					const value = resolveAgentHostConfigurationSyncValue(this._configurationService, entry, target, useHostProxy);
 					if (value !== undefined) {
 						for (const key of addAgentHostConfigurationSyncValue(this._configurationService, patch, entry, value)) {
 							mirrored.push(`${key}=${formatAgentHostConfigurationSyncValueForLog(entry.settingId, patch[key])} (${entry.settingId})`);
@@ -1895,7 +1905,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		if (this._isWebPubSubRelay()) {
 			return undefined;
 		}
-		this._dispatchRootConfig(resolveAgentHostConfigurationSyncPatch(this._configurationService, getAgentHostConfigurationSyncTarget(this._resourceIdentity)));
+		this._dispatchRootConfig(resolveAgentHostConfigurationSyncPatch(this._configurationService, getAgentHostConfigurationSyncTarget(this._resourceIdentity), this._useHostProxy?.() === true));
 		this._dispatchRootConfig({ [LegacyDynamicAutoTiersConfigKey]: true });
 		this._updateTelemetryLevel();
 		this._updateTerminalAutoApproveEnabled();

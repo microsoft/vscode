@@ -5789,7 +5789,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 }
 
 /* The editor's own placeholder yields to ghost text in the empty input, as the placeholder decoration does. */
-.monaco-editor.chat-input-ghost-text .editorPlaceholder {
+.chat-input-ghost-text .editorPlaceholder {
 	visibility: hidden;
 }
 
