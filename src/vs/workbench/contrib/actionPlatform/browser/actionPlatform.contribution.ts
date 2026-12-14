@@ -43,6 +43,7 @@ import './actionPlatformTasksEditor.js';
 import './actionPlatformAgentRuntime.js';
 import './actionPlatformContextUpdates.js';
 import './actionPlatformTaskEngineService.js';
+import './actionPlatformMissionControlEditor.js';
 import './actionPlatformWorktrees.js';
 import './actionPlatformWorktreesWorkbench.js';
 import { ActionPlatformWelcome } from './actionPlatformWelcome.js';

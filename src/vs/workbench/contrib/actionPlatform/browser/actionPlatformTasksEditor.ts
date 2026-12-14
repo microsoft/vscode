@@ -62,7 +62,6 @@ import {
 	TaskSort,
 	TaskState,
 } from '../common/actionPlatformTasks.js';
-import { IActionPlatformDocuments } from './actionPlatformDocuments.js';
 import { ACTION_PLATFORM_QUICK_SETUP_COMMAND, IActionPlatformAgentDetection, isQuickSetupDone } from './actionPlatformQuickSetup.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { IActionPlatformTasksService } from './actionPlatformTasksService.js';
@@ -824,59 +823,3 @@ registerAction2(class extends Action2 {
 		pane?.showNewTask();
 	}
 });
-
-registerAction2(class extends Action2 {
-	constructor() {
-		super({ id: ActionPlatformTaskCommands.Open, title: localize2('actionPlatform.openTask', "Open Task"), category, f1: false });
-	}
-
-	async run(accessor: ServicesAccessor, id: string): Promise<void> {
-		const tasks = accessor.get(IActionPlatformTasksService);
-		const documents = accessor.get(IActionPlatformDocuments);
-		const task = tasks.get(id);
-
-		if (!task) {
-			return;
-		}
-
-		const events = await tasks.readEvents(id);
-
-		await documents.open(`tasks/${task.id}.md`, taskDocument(task, events.slice(-200).map(event => `${new Date(event.at).toISOString()} ${event.appId ?? ''} ${event.kind}: ${event.text}`)), 'markdown');
-	}
-});
-
-function taskDocument(task: ITask, events: readonly string[]): string {
-	const lines = [`# ${task.title}`, '', `${task.id} · ${stateLabel(task.state)}${task.issue ? ` · [#${task.issue.number}](${task.issue.url})` : ''}`, '', task.description, ''];
-
-	for (const app of task.apps) {
-		lines.push(`## ${app.appName}`, '', `- Agent: ${app.provider}${app.model ? ` (${app.model})` : ''}`, `- Stage: ${app.stage} (${app.status}), attempt ${app.attempt}`);
-
-		if (app.branch) {
-			lines.push(`- Branch: \`${app.branch}\``);
-		}
-
-		if (app.worktreePath) {
-			lines.push(`- Worktree: \`${app.worktreePath}\``);
-		}
-
-		if (app.pullRequest) {
-			lines.push(`- Pull request: [#${app.pullRequest.number}](${app.pullRequest.url})${app.pullRequest.draft ? ' (draft)' : ''}`);
-		}
-
-		if (app.blockedReason) {
-			lines.push(`- ${app.blockedReason}`);
-		}
-
-		for (const stage of app.stages ?? []) {
-			lines.push(`- ${stage.stage}: ${stage.status}${stage.error ? ` (${stage.error.kind}: ${stage.error.message})` : ''}`);
-		}
-
-		lines.push('');
-	}
-
-	if (events.length) {
-		lines.push('## Events', '', '```', ...events, '```');
-	}
-
-	return lines.join('\n');
-}
