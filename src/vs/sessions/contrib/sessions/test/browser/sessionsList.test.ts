@@ -592,8 +592,11 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
-		test('archived rows preserve the done glyph and title-only quick chats preserve the leading glyph', () => {
-			const archived = buildTestSession({ id: 'archived-glyph', title: 'Archived', workspace: 'project', isArchived: true });
+		test('top-level done rows omit the checkmark while archived nested chats keep it', () => {
+			const archived = buildTestSession({
+				id: 'archived-glyph', title: 'Archived', workspace: 'project', isArchived: true, mainChatIsRead: true,
+				chats: [{ id: 'active-child', title: 'Active child' }, { id: 'done-child', title: 'Done child', isArchived: true }],
+			});
 			const quick = buildTestSession({ id: 'title-only-glyph', title: 'Quick', isQuickChat: true, mainChatStatus: SessionStatus.InProgress });
 			const idleQuick = buildTestSession({ id: 'title-only-idle', title: 'Idle quick', isQuickChat: true, mainChatIsRead: true });
 			const harness = createNestedStatusHarness([archived.session, quick.session, idleQuick.session]);
@@ -604,19 +607,58 @@ suite('Sessions - SessionsList', () => {
 			}));
 			list.setExcludeArchived(false);
 			list.setHeaderCollapsed('archived', false);
+			list.setItemCollapsed({ session: archived.session.resource }, false);
 			list.layout(700, 400);
 			const archivedRow = list.getItemRow({ session: archived.session.resource });
 			assert.ok(archivedRow);
 			const quickRow = list.getItemRow({ session: quick.session.resource });
+			const doneChildRow = list.getItemRow({ session: archived.session.resource, chat: archived.chats.get('done-child')!.chat.resource });
 			assert.deepStrictEqual({
-				archived: !!archivedRow?.querySelector('.session-details-row .session-inline-status.visible .codicon-pass-filled-compact'),
+				archivedDoneGlyph: !!archivedRow.querySelector('.session-icon .codicon-pass-filled, .session-details-row .codicon-pass-filled-compact'),
+				activeChild: !!list.getItemRow({ session: archived.session.resource, chat: archived.chats.get('active-child')!.chat.resource }),
+				doneChildGlyph: !!doneChildRow?.querySelector('.session-chat-icon .codicon-pass-filled'),
 				titleOnlyInline: quickRow?.querySelector('.session-item')?.classList.contains('nested-status-inline'),
 				titleOnlyGlyph: !!quickRow?.querySelector('.session-icon'),
 				titleOnlySummary: !!quickRow?.querySelector('.session-nested-summary'),
 				titleOnlyQuiet: quickRow?.querySelector('.session-item')?.classList.contains('nested-status-quiet'),
 				idleTitleOnlyQuiet: list.getItemRow({ session: idleQuick.session.resource })?.querySelector('.session-item')?.classList.contains('nested-status-quiet'),
-			}, { archived: true, titleOnlyInline: false, titleOnlyGlyph: true, titleOnlySummary: false, titleOnlyQuiet: false, idleTitleOnlyQuiet: true });
+			}, { archivedDoneGlyph: false, activeChild: true, doneChildGlyph: true, titleOnlyInline: false, titleOnlyGlyph: true, titleOnlySummary: false, titleOnlyQuiet: false, idleTitleOnlyQuiet: true });
 		});
+
+		for (const enabled of [false, true]) {
+			test(`compact quick chats use the same status side as other sessions (nested status: ${enabled})`, () => {
+				const regular = buildTestSession({ id: 'compact-regular', title: 'Regular', workspace: 'project', mainChatStatus: SessionStatus.NeedsInput });
+				const workingQuick = buildTestSession({ id: 'compact-working-quick', title: 'Working quick', isQuickChat: true, mainChatStatus: SessionStatus.InProgress });
+				const sessions = [regular.session, workingQuick.session];
+				const harness = enabled ? createNestedStatusHarness(sessions) : createListHarness(disposables, sessions);
+				harness.instantiationService.stub(ISessionsListModelService, 'getStatusIcon', SessionsListModelService.prototype.getStatusIcon);
+				const container = harness.createContainer(400, 700);
+				container.style.setProperty('--vscode-spacing-size60', '6px');
+				container.style.setProperty('--vscode-spacing-size120', '12px');
+				container.style.setProperty('--vscode-spacing-size160', '16px');
+				container.style.setProperty('--vscode-codiconFontSize', '16px');
+				const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+					enableNestedStatus: enabled, grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created, compact: () => true, onSessionOpen: () => { },
+				}));
+				list.layout(700, 400);
+
+				const placement = (session: ISession, glyph: string) => {
+					const row = list.getItemRow({ session: session.resource });
+					assert.ok(row);
+					const edge = row.querySelector('.session-title-row .session-status-edge.visible');
+					if (edge?.querySelector(glyph) && edge.getBoundingClientRect().width > 0) {
+						return edge.getBoundingClientRect().right === row.querySelector('.session-title-row')?.getBoundingClientRect().right ? 'trailing' : 'not aligned';
+					}
+					const leading = row.querySelector('.session-item > .session-icon');
+					return leading?.querySelector(glyph) && mainWindow.getComputedStyle(leading).display !== 'none' ? 'leading' : 'missing';
+				};
+				const side = enabled ? 'trailing' : 'leading';
+				assert.deepStrictEqual({
+					regular: placement(regular.session, '.codicon-report-question'),
+					workingQuick: placement(workingQuick.session, '.monaco-pixel-spinner, .codicon-session-in-progress'),
+				}, { regular: side, workingQuick: side });
+			});
+		}
 
 		test('session accessibility reports pull request attention instead of a duplicate unread status', () => {
 			const { list } = render(false, true);

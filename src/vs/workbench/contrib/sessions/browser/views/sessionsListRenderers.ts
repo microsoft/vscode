@@ -1979,7 +1979,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		// CSS spin animation.
 		let agentMergeConfiguration: IObservable<ISessionAgentMergeConfiguration | undefined> | undefined;
 		const usesInlineStatus = derived(reader => !!this.rowConfig.nestedStatus?.enabled.read(reader) && (
-			!isTitleOnlySession(element, reader, this.rowConfig) || (this.rowConfig.compact() && (collapsible || comparisonAttemptLabel !== undefined))
+			!isTitleOnlySession(element, reader, this.rowConfig) || this.rowConfig.compact()
 		));
 		const rankedStatus = derived(reader => getSessionRowRankedStatus(element, reader, this.rowConfig));
 		// Failing PR checks promote the session's own status above Working and Unread.
@@ -1997,7 +1997,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			const status = getConfiguredSessionRowStatus(element, reader, this.rowConfig, collapsed && comparisonAttemptLabel === undefined);
 			return status === SessionStatus.InProgress || status === SessionStatus.NeedsInput || status === SessionStatus.Error
 				|| !getSessionRowIsRead(element, reader, this.rowConfig.deriveStatusFromMainChat)
-				|| element.isArchived.read(reader)
 				|| !!this.rowConfig.isDecidedNeedsYou?.(element, reader)
 				|| (status === SessionStatus.Completed && !!getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element)));
 		});
@@ -2017,11 +2016,17 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.supportsMultipleChatsContext.set(capabilities.supportsMultipleChats);
 			template.supportsDeleteContext.set(capabilities.supportsDelete === true);
 			const completedStateIcon = getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element));
+			const hideArchivedDoneIcon = isArchived && !statusNeedsAttention.read(reader);
 
 			// The status icon widget snaps on row recycling and cross-fades real state changes. A session that likely needs the
 			// user shows the input icon, though it waits for no input request.
 			const iconStatus = sessionStatus === SessionStatus.Completed && this.rowConfig.isDecidedNeedsYou?.(element, reader) ? SessionStatus.NeedsInput : sessionStatus;
-			template.statusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
+			if (hideArchivedDoneIcon) {
+				template.statusIcon.reset();
+				template.inlineStatusIcon.reset();
+			} else {
+				template.statusIcon.setStatus(iconStatus, isRead, false, completedStateIcon, element.resource);
+			}
 			const inline = usesInlineStatus.read(reader);
 			template.container.classList.toggle('nested-status-inline', inline);
 			template.container.classList.toggle('nested-status-quiet', !inline && !!this.rowConfig.nestedStatus?.enabled.read(reader) && !statusNeedsAttention.read(reader));
@@ -2034,8 +2039,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 					renderNestedCategoryIcon(template.inlineStatusIcon, aggregate, element.resource);
 				} else if (ownPullRequestAttention.read(reader)) {
 					renderNestedCategoryIcon(template.inlineStatusIcon, NestedStatusCategory.PullRequestAttention, element.resource);
+				} else if (hideArchivedDoneIcon) {
+					template.inlineStatusIcon.reset();
 				} else {
-					template.inlineStatusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
+					template.inlineStatusIcon.setStatus(iconStatus, isRead, false, completedStateIcon, element.resource);
 				}
 				// `toggle` and the check leave the row as it is when nothing changed, as this can run again when nothing it shows changed
 				const compact = this.rowConfig.compact();
