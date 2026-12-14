@@ -1050,6 +1050,72 @@ export function unwrappedLockScene(layout: IUnwrappedSceneLayout): IUnwrappedSce
 	};
 }
 
+/** An opening quote mark, three cells wide and four rows tall before scaling. */
+const quoteMark = ['.##', '##.', '###', '###'];
+
+/**
+ * A speech bubble of bits with two gold quote marks, for a note from the team. Cheering sends a burst of bits up out
+ * of the bubble.
+ */
+export function unwrappedQuoteScene(layout: IUnwrappedSceneLayout): IUnwrappedScene {
+	const center = unwrappedCols / 2;
+	const height = Math.max(10, Math.min(16, layout.bottom - layout.top - 7));
+	const top = layout.top + Math.max(1, Math.floor((layout.bottom - layout.top - height - 4) / 2));
+	const halfWidth = 15;
+	const halfHeight = height / 2;
+	const middle = top + halfHeight;
+	const tailColumn = Math.floor(center - 8);
+	const scale = 2;
+	const marksWidth = 3 * scale * 2 + 2;
+	const marksLeft = Math.round(center - marksWidth / 2);
+	const marksTop = Math.round(middle - 2 * scale);
+	const inBubble = (c: number, r: number) => Math.pow(Math.abs((c + 0.5 - center) / halfWidth), 4) + Math.pow(Math.abs((r + 0.5 - middle) / halfHeight), 4) <= 1;
+	const inTail = (c: number, r: number) => {
+		const y = r - (top + height);
+		return y >= 0 && y < 4 && c >= tailColumn - (3 - y) && c <= tailColumn;
+	};
+	const inMark = (c: number, r: number) => {
+		const y = Math.floor((r - marksTop) / scale);
+		if (y < 0 || y >= quoteMark.length) {
+			return false;
+		}
+		const x = c - marksLeft;
+		const mark = Math.floor(x / (3 * scale + 2));
+		const within = Math.floor((x - mark * (3 * scale + 2)) / scale);
+		return x >= 0 && mark < 2 && within < 3 && quoteMark[y][within] === '#';
+	};
+	return {
+		settle: 500,
+		ambient: true,
+		glyph(c, r, t, out, context) {
+			if (r < layout.top || r >= layout.bottom) {
+				return false;
+			}
+			if (inMark(c, r)) {
+				return set(out, full, 0.95, 'gold');
+			}
+			if (inBubble(c, r) || inTail(c, r)) {
+				return set(out, livelyBit(c, r, t, context.reduced), 0.55, 'accent');
+			}
+			return false;
+		},
+		toy: {
+			label: localize('unwrapped.toy.cheer', "Send a cheer"),
+			icon: Codicon.heart,
+			hit: (c, r) => inBubble(c, r) || inTail(c, r),
+			play(field, effects) {
+				const x = cellX(Math.floor(center));
+				const y = cellY(Math.floor(middle));
+				field.burst(x, y, 40, ['gold', 'accent', 'fg'], { speed: 0.3, up: 0.3 });
+				field.firework(x, Math.max(70, y - 170), { fromY: y, tones: ['gold', 'accent'], size: 64 });
+				effects.shake(0.4);
+				field.animateFor(2400);
+				return localize('unwrapped.toy.cheered', "Cheer sent.");
+			},
+		},
+	};
+}
+
 type UnwrappedTrophyPart = 'rim' | 'cup' | 'handle' | 'stem' | 'base';
 
 /** The trophy's shape, with x from its center in cells and y in rows from its rim. */

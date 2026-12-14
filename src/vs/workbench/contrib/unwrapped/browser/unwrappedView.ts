@@ -47,7 +47,7 @@ import { UnwrappedImageExport, unwrappedExportFileName } from './unwrappedImageE
 import { IUnwrappedImageText, renderUnwrappedPageImage, renderUnwrappedStoryImage } from './unwrappedStoryImage.js';
 import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapterDetails, unwrappedChapters, unwrappedShareCaption, unwrappedShareHashtag } from './unwrappedPresentation.js';
 import { IUnwrappedSceneLayout, isUnwrappedRibbon, unwrappedFireworkTones, unwrappedGiftScene, UnwrappedGiftState, unwrappedTrophyTop, unwrappedVortexScene } from './unwrappedScenes.js';
-import { IUnwrappedPage, UnwrappedAccent, unwrappedStoryPages } from './unwrappedStory.js';
+import { IUnwrappedPage, UnwrappedAccent, unwrappedQuoteAttribution, unwrappedStoryPages } from './unwrappedStory.js';
 
 export const UNWRAPPED_VIEW_ID = 'sessions.unwrapped';
 export const UnwrappedFocused = new RawContextKey<boolean>('sessionsUnwrappedFocused', false);
@@ -146,6 +146,8 @@ export class UnwrappedView extends AbstractCustomView {
 	private toyReadyAt = 0;
 	private toyEntrance: Animation | undefined;
 	private helpHintAnnounced = false;
+	/** Picks the notes from the team for each recap. Fixtures and stills fix it so the story is the same every time. */
+	quoteRandom: () => number = Math.random;
 	private readonly viewportObserver = this._register(new MutableDisposable<DisposableStore>());
 	/** What toys can do to the card and the page: shake it, or do something later unless the page changes first. */
 	private readonly effects: IUnwrappedEffects = {
@@ -294,7 +296,7 @@ export class UnwrappedView extends AbstractCustomView {
 				return;
 			}
 			const chapters = unwrappedChapters(state.history.snapshot, state.history.github, state.history.blobby, { suggestChat: this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled) });
-			this.pages = unwrappedStoryPages(state.history, chapters);
+			this.pages = unwrappedStoryPages(state.history, chapters, { random: this.quoteRandom });
 			this.setPlaying(!this.isReduced() && !this.accessibilityService.isScreenReaderOptimized(), false);
 			this.show(0, 'init');
 		}));
@@ -535,7 +537,7 @@ export class UnwrappedView extends AbstractCustomView {
 			this.later(drumroll + 650, () => this.field.burst(unwrappedCardWidth / 2, (unwrappedTrophyTop(layout) + 1) * unwrappedCellHeight, 36, ['gold', 'accent'], { speed: 0.3, up: 0.24 }));
 			return;
 		}
-		if ((page.kind === 'next' || page.kind === 'finale') && (from.kind === 'verdict' || from.kind === 'next')) {
+		if ((page.kind === 'next' || page.kind === 'finale') && (from.kind === 'verdict' || from.kind === 'next' || from.kind === 'quote')) {
 			this.field.morph(scene, { arc: 60, duration: 1000 });
 			return;
 		}
@@ -666,6 +668,13 @@ export class UnwrappedView extends AbstractCustomView {
 		}
 		if (page.note) {
 			DOM.append(text, DOM.$('p.unwrapped-note')).textContent = page.note;
+		}
+		if (page.quote) {
+			const attribution = DOM.append(text, DOM.$('p.unwrapped-attribution'));
+			attribution.setAttribute('aria-label', unwrappedQuoteAttribution(page.quote));
+			DOM.append(attribution, DOM.$('strong', { 'aria-hidden': 'true' })).textContent = page.quote.name;
+			DOM.append(attribution, DOM.$('span', { 'aria-hidden': 'true' })).textContent = page.quote.role;
+			DOM.append(attribution, DOM.$('span.unwrapped-handle', { 'aria-hidden': 'true' })).textContent = `@${page.quote.handle}`;
 		}
 		// The artwork draws these figures, but it is hidden from screen readers.
 		const details = page.chapter ? unwrappedChapterDetails(page.chapter) : [];

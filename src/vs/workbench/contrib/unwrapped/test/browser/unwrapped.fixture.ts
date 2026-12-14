@@ -85,6 +85,7 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: IRende
 	ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
 	services.stub(IContextKeyService, contextKeyService);
 	const view = disposableStore.add(services.createInstance(UnwrappedView));
+	view.quoteRandom = () => 0;
 	view.render(container);
 	view.layout(width, height);
 	if (options.loading) {
@@ -152,6 +153,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, {
 	GitHub: page('github'),
 	Blobby: page('blobby'),
 	Verdict: page('verdict'),
+	Quote: page('quote-year'),
 	Finale: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { page: 'finale' }) }),
 	EditorOnlyYear: page('editor', { history: createUnwrappedFixtureHistory({ withoutChat: true }) }),
 	Empty: defineComponentFixture({ render: context => renderUnwrapped(context, { history: emptyHistory() }) }),

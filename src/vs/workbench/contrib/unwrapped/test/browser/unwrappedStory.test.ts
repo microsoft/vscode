@@ -9,6 +9,7 @@ import { IUnwrappedEffects, IUnwrappedGlyph, UnwrappedField, unwrappedChars, unw
 import { unwrappedChapters } from '../../browser/unwrappedPresentation.js';
 import { unwrappedDailyScene, unwrappedLongestRun, unwrappedRankingScene } from '../../browser/unwrappedScenes.js';
 import { unwrappedFinaleStats, unwrappedStoryPages } from '../../browser/unwrappedStory.js';
+import { IUnwrappedQuote } from '../../browser/unwrappedQuotes.js';
 import { createUnwrappedFixtureHistory } from './unwrappedFixtureData.js';
 
 /** A field that ignores every effect, for checking what a toy says it did. */
@@ -21,9 +22,25 @@ suite('VS Code Unwrapped story', () => {
 	test('opens with the gift and the year, tells each chapter once, then reveals the verdict and closes', () => {
 		const history = createUnwrappedFixtureHistory();
 		const chapters = unwrappedChapters(history.snapshot, history.github, history.blobby);
-		const ids = unwrappedStoryPages(history, chapters).map(page => page.id);
+		const ids = unwrappedStoryPages(history, chapters, { quotes: [] }).map(page => page.id);
 		const expected = chapters.map(chapter => chapter.id).filter(id => id !== 'summary' && id !== 'editorRhythm');
 		assert.deepStrictEqual(ids, ['gift', 'intro', ...expected, 'verdict', 'next', 'finale']);
+	});
+
+	test('picks a note from the team after a chapter it fits and a different one to close, at random', () => {
+		const history = createUnwrappedFixtureHistory();
+		const chapters = unwrappedChapters(history.snapshot, history.github, history.blobby);
+		const quote = (id: string, topics: string[]): IUnwrappedQuote => ({ id, topics, text: id, name: 'Name', role: 'Role', handle: 'handle' });
+		const quotes = [quote('both', ['models', 'thanks']), quote('models', ['models']), quote('thanks', ['thanks']), quote('unused', ['notAChapter'])];
+		const story = (random: number) => unwrappedStoryPages(history, chapters, { quotes, random: () => random })
+			.filter(page => page.kind === 'quote' || page.kind === 'verdict')
+			.map(page => `${page.id}: ${page.quote?.id ?? ''}`);
+		assert.deepStrictEqual([story(0), story(0.99)], [
+			['quote-models: both', 'verdict: ', 'quote-thanks: thanks'],
+			['quote-models: models', 'verdict: ', 'quote-thanks: thanks'],
+		]);
+		const page = unwrappedStoryPages(history, chapters, { quotes, random: () => 0 }).find(page => page.id === 'quote-models');
+		assert.strictEqual(page?.text, 'From the VS Code team\nboth\nName, Role (@handle)');
 	});
 
 	test('keeps the editor rhythm for people without chat history', () => {
