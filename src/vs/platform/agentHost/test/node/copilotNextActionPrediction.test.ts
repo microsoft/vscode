@@ -85,9 +85,9 @@ class FakeSession {
 suite('CopilotNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createBridge(session: FakeSession, options: { shareClientData?: boolean; chat?: URI } = {}) {
+	function createBridge(session: FakeSession, options: { shareClientData?: boolean; chat?: URI; optionsApplied?: () => Promise<unknown> } = {}) {
 		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
-		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, session.rpc, changed.event, options.shareClientData ?? true, new NullLogService()));
+		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, session.rpc, changed.event, options.shareClientData ?? true, new NullLogService(), options.optionsApplied));
 		const published: IAgentNextActionPredictionChange[] = [];
 		disposables.add(bridge.onDidChange(c => published.push(c)));
 		return { bridge, changed, published };
@@ -225,9 +225,11 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual({ reports: session.reports.length, sessions: session.sessions }, { reports: 1, sessions: [{ sessions: listed('allowed') }, { sessions: [] }] });
 	});
 
-	test('a request for a suggestion reaches the runtime once it has every input sent before it', async () => {
+	test('a request for a suggestion reaches the runtime once it has every input sent before it, and its options', async () => {
 		const session = new FakeSession();
-		const { bridge } = createBridge(session);
+		// The options update that turns Next Action Prediction on, still on its way.
+		const enabled = new DeferredPromise<void>();
+		const { bridge } = createBridge(session, { optionsApplied: () => enabled.p });
 		bridge.start();
 		bridge.updatePresence('w', sharingPresence);
 		const applied = new DeferredPromise<void>();
@@ -240,7 +242,10 @@ suite('CopilotNextActionPrediction', () => {
 		await timeout(0);
 		const before = session.suggests;
 		await applied.complete();
-		assert.deepStrictEqual({ before, outcome: await outcome, after: session.suggests }, { before: 0, outcome: { outcome: 'produced', suggestionId: 'p' }, after: 1 });
+		await timeout(0);
+		const inputsApplied = session.suggests;
+		await enabled.complete();
+		assert.deepStrictEqual({ before, inputsApplied, outcome: await outcome, after: session.suggests }, { before: 0, inputsApplied: 0, outcome: { outcome: 'produced', suggestionId: 'p' }, after: 1 });
 	});
 
 	test('revoking sharing clears existing text without waiting for the SDK option write to succeed', async () => {

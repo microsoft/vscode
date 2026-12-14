@@ -9091,6 +9091,7 @@ export class CopilotAgentSession extends Disposable {
 			wrapper.onNextActionPredictionChanged,
 			this._nextActionPredictionOptionsNow().enabled === true,
 			this._logService,
+			() => this._nextActionPredictionSync,
 		));
 		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
 		this._wrapperDisposables.add(wrapper.onUserMessage(e => !e.agentId && bridge.messageRecorded(e.data.messageId)));

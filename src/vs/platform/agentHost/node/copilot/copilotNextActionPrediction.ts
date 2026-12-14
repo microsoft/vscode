@@ -200,6 +200,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		onChanged: Event<NextActionPredictionChangedData>,
 		private _shareClientData: boolean,
 		private readonly _logService: ILogService,
+		/** The session's pending options updates, such as the one that turns Next Action Prediction on. */
+		private readonly _optionsApplied: () => Promise<unknown> = () => Promise.resolve(),
 	) {
 		super();
 		this._register(onChanged(data => {
@@ -353,7 +355,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	async suggest(): Promise<IAgentHostNextActionPredictionSuggestOutcome> {
 		try {
-			await this._inputSent;
+			await Promise.all([this._inputSent, this._optionsApplied()]);
 			return await this._rpc.nextActionPrediction.suggest();
 		} catch (error) {
 			this._logService.warn('[NAP] suggest failed', error);
