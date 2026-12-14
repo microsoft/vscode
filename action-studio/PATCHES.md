@@ -11,6 +11,7 @@ Every commit on the `action-studio` branch that changes VS Code files must be li
 | `platform: Action Platform default look` | Default colors, fonts and CSS matching the Action Platform web UI, from `src/vs/workbench/contrib/actionPlatform/browser/` | None | None |
 | `platform: route Action Platform requests through the main process` | Action Platform HTTP calls and read-only CLI credential lookup run in the Electron main process (no CORS) through the new `actionPlatformRequest` channel in `src/vs/platform/actionPlatformRequest/` | `src/vs/code/electron-main/app.ts` (two import lines and one `registerChannel` line in `initChannels`) | Low-medium |
 | `platform: Action Platform workspaces view` | Activity Bar container with Organization > Project > App tree, clone/pull/sync through `git` run by the main process (`actionPlatformRequest` channel), workspace root and sync settings | None | None |
+| `platform: pipeline and pull request status` | Status bar item and tree icon with the CI and pull request state of the current app branch, run log as a read-only document, open/rerun pipeline and open pull request commands, polling with backoff | None | None |
 
 ## Git for workspaces
 

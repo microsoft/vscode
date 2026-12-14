@@ -5,7 +5,8 @@
 
 import { Codicon } from '../../../../base/common/codicons.js';
 import { createCommandUri, MarkdownString } from '../../../../base/common/htmlContent.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
@@ -104,16 +105,51 @@ export function appFromHandle(workspaces: IActionPlatformWorkspaces, arg: TreeVi
 	return workspaces.apps().find(app => rest === app.key || rest.startsWith(`${app.key}#`));
 }
 
-export interface IAppChildrenProvider {
-	children(app: IWorkspaceApp, handle: string): Promise<ITreeItem[]>;
+export interface IAppTreeContributor {
+	readonly onDidChange?: Event<void>;
+	children?(app: IWorkspaceApp, handle: string): Promise<ITreeItem[]>;
 	decorate?(app: IWorkspaceApp, item: ITreeItem): void;
 }
 
-const childProviders: IAppChildrenProvider[] = [];
+class AppTreeContributors {
 
-export function registerAppChildrenProvider(provider: IAppChildrenProvider): void {
-	childProviders.push(provider);
+	private readonly contributors: IAppTreeContributor[] = [];
+	private readonly _onDidChange = new Emitter<void>();
+	readonly onDidChange = this._onDidChange.event;
+
+	get all(): readonly IAppTreeContributor[] {
+		return this.contributors;
+	}
+
+	get hasChildren(): boolean {
+		return this.contributors.some(contributor => !!contributor.children);
+	}
+
+	register(contributor: IAppTreeContributor): IDisposable {
+		const store = new DisposableStore();
+
+		this.contributors.push(contributor);
+
+		if (contributor.onDidChange) {
+			store.add(contributor.onDidChange(() => this._onDidChange.fire()));
+		}
+
+		store.add(toDisposable(() => {
+			const index = this.contributors.indexOf(contributor);
+
+			if (index >= 0) {
+				this.contributors.splice(index, 1);
+			}
+
+			this._onDidChange.fire();
+		}));
+		this._onDidChange.fire();
+
+		return store;
+	}
 }
+
+export const appTreeContributors = new AppTreeContributors();
 
 const statusIcons: Record<AppSyncStatus, ThemeIcon> = {
 	[AppSyncStatus.NotCloned]: { id: Codicon.cloud.id, color: { id: 'descriptionForeground' } },
@@ -180,7 +216,7 @@ class WorkspacesDataProvider implements ITreeViewDataProvider {
 			return [];
 		}
 
-		const groups = await Promise.all(childProviders.map(provider => provider.children(app, element.handle).catch(() => [])));
+		const groups = await Promise.all(appTreeContributors.all.map(contributor => contributor.children?.(app, element.handle).catch(() => []) ?? []));
 
 		return groups.flat();
 	}
@@ -211,13 +247,13 @@ class WorkspacesDataProvider implements ITreeViewDataProvider {
 			description: [git?.branch, statusLabel(status)].filter(Boolean).join(' · '),
 			themeIcon: statusIcons[status],
 			tooltip,
-			collapsibleState: childProviders.length ? TreeItemCollapsibleState.Collapsed : TreeItemCollapsibleState.None,
+			collapsibleState: appTreeContributors.hasChildren ? TreeItemCollapsibleState.Collapsed : TreeItemCollapsibleState.None,
 			contextValue: status === AppSyncStatus.NotCloned ? 'app-notCloned' : 'app-cloned',
 			checkbox: { isChecked: this.workspaces.isSelected(app.key), tooltip: localize('actionPlatform.selectApp', "Select for Sync Selected") }
 		};
 
-		for (const provider of childProviders) {
-			provider.decorate?.(app, item);
+		for (const contributor of appTreeContributors.all) {
+			contributor.decorate?.(app, item);
 		}
 
 		return item;
@@ -247,7 +283,7 @@ class ActionPlatformWorkspacesViewContribution extends Disposable implements IWo
 		treeView.manuallyManageCheckboxes = true;
 		treeView.dataProvider = new WorkspacesDataProvider(workspaces);
 
-		this._register(workspaces.onDidChange(() => {
+		this._register(Event.any(workspaces.onDidChange, appTreeContributors.onDidChange)(() => {
 			treeView.message = workspaces.error;
 			treeView.refresh();
 		}));
@@ -290,8 +326,7 @@ registerWorkbenchContribution2(ActionPlatformWorkspacesViewContribution.ID, Acti
 
 const category = localize2('actionPlatform.category', "Action Platform");
 const inView = ContextKeyExpr.equals('view', ACTION_PLATFORM_WORKSPACES_VIEW_ID);
-export const ACTION_PLATFORM_APP_ITEM = ContextKeyExpr.and(inView, ContextKeyExpr.regex('viewItem', /^app-/));
-const onClonedApp = ContextKeyExpr.and(inView, ContextKeyExpr.equals('viewItem', 'app-cloned'));
+export const ACTION_PLATFORM_CLONED_APP_ITEM = ContextKeyExpr.and(inView, ContextKeyExpr.equals('viewItem', 'app-cloned'));
 const onRemoteApp = ContextKeyExpr.and(inView, ContextKeyExpr.equals('viewItem', 'app-notCloned'));
 
 registerAction2(class extends Action2 {
@@ -360,8 +395,8 @@ registerAction2(class extends Action2 {
 			title: localize2('actionPlatform.pull', "Pull"),
 			icon: Codicon.repoPull,
 			menu: [
-				{ id: MenuId.ViewItemContext, when: onClonedApp, group: 'inline', order: 1 },
-				{ id: MenuId.ViewItemContext, when: onClonedApp, group: '1_sync', order: 1 }
+				{ id: MenuId.ViewItemContext, when: ACTION_PLATFORM_CLONED_APP_ITEM, group: 'inline', order: 1 },
+				{ id: MenuId.ViewItemContext, when: ACTION_PLATFORM_CLONED_APP_ITEM, group: '1_sync', order: 1 }
 			]
 		});
 	}
@@ -383,8 +418,8 @@ registerAction2(class extends Action2 {
 			title: localize2('actionPlatform.open', "Open"),
 			icon: Codicon.folderOpened,
 			menu: [
-				{ id: MenuId.ViewItemContext, when: onClonedApp, group: 'inline', order: 2 },
-				{ id: MenuId.ViewItemContext, when: onClonedApp, group: '2_open', order: 1 }
+				{ id: MenuId.ViewItemContext, when: ACTION_PLATFORM_CLONED_APP_ITEM, group: 'inline', order: 2 },
+				{ id: MenuId.ViewItemContext, when: ACTION_PLATFORM_CLONED_APP_ITEM, group: '2_open', order: 1 }
 			]
 		});
 	}
@@ -403,7 +438,7 @@ registerAction2(class extends Action2 {
 		super({
 			id: ActionPlatformWorkspaceCommands.AddToWorkspace,
 			title: localize2('actionPlatform.addToWorkspace', "Add to Workspace"),
-			menu: { id: MenuId.ViewItemContext, when: onClonedApp, group: '2_open', order: 2 }
+			menu: { id: MenuId.ViewItemContext, when: ACTION_PLATFORM_CLONED_APP_ITEM, group: '2_open', order: 2 }
 		});
 	}
 
@@ -421,7 +456,7 @@ registerAction2(class extends Action2 {
 		super({
 			id: ActionPlatformWorkspaceCommands.OpenInNewWindow,
 			title: localize2('actionPlatform.openInNewWindow', "Open in New Window"),
-			menu: { id: MenuId.ViewItemContext, when: onClonedApp, group: '2_open', order: 3 }
+			menu: { id: MenuId.ViewItemContext, when: ACTION_PLATFORM_CLONED_APP_ITEM, group: '2_open', order: 3 }
 		});
 	}
 

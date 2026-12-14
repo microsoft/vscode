@@ -32,6 +32,7 @@ import {
 import { ActionPlatformAuthenticationProvider, IActionPlatformSession } from './actionPlatformAuthenticationProvider.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import './actionPlatformWorkspacesView.js';
+import './actionPlatformPipelines.js';
 import './actionPlatformLook.js';
 import { ActionPlatformWelcome } from './actionPlatformWelcome.js';
 import { shouldShowWelcome } from '../common/actionPlatformSignIn.js';
