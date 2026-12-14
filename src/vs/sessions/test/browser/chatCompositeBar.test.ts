@@ -21,7 +21,7 @@ import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { IAccessibilityService } from '../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../platform/accessibility/test/common/testAccessibilityService.js';
-import { ICommandService } from '../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../platform/commands/common/commands.js';
 import { IContextMenuService } from '../../../platform/contextview/browser/contextView.js';
 import { extractChatReferenceDropData } from '../../../platform/dnd/browser/dnd.js';
 import { TestInstantiationService } from '../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -1715,6 +1715,30 @@ suite('Sessions - ChatCompositeBar', () => {
 			middleMouseDown: true,
 			leftMouseDown: false,
 			middleMouseUp: isLinux,
+		});
+	});
+
+	test('double-clicking the empty space of the tab row adds a chat to the session, but not on tabs or actions', () => {
+		const addChatCommandId = 'sessions.chatCompositeBar.addChat';
+		disposables.add(CommandsRegistry.registerCommand(addChatCommandId, () => { }));
+		const { bar, commandService, session, tabs } = createHarness(disposables);
+		const dblclick = (selector: string) => bar.element.querySelector<HTMLElement>(selector)!.dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
+
+		dblclick('.chat-composite-bar-tabs-row');
+		dblclick('.chat-composite-bar-tabs');
+		dblclick('.session-chat-tabs-actions');
+		tabs[0].dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
+		tabs[1].dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
+
+		assert.deepStrictEqual({
+			calls: commandService.calls,
+			renaming: tabs.map(tab => tab.classList.contains('editing')),
+		}, {
+			calls: [
+				{ commandId: addChatCommandId, args: [session] },
+				{ commandId: addChatCommandId, args: [session] },
+			],
+			renaming: [false, true],
 		});
 	});
 
