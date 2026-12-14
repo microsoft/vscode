@@ -1147,6 +1147,7 @@
 		"--insert-border-color",
 		"--last-tab-add-tab-width",
 		"--last-tab-margin-right",
+		"--list-scroll-left-offset",
 		"--list-scroll-right-offset",
 		"--monaco-custom-toggle-border-color",
 		"--monaco-icon-label-icon-color",
