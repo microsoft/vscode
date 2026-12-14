@@ -218,7 +218,9 @@
       }
     ],
     "configurationDefaults": {
-      "workbench.colorTheme": "Action Platform Dark"
+      "workbench.colorTheme": "Action Platform Dark",
+      "workbench.welcomePage.experimentalOnboarding": false,
+      "chat.disableAIFeatures": true
     }
   },
   "scripts": {
