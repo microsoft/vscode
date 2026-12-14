@@ -349,6 +349,7 @@ export interface IChatResponseModel {
 	readonly isComplete: boolean;
 	readonly isCanceled: boolean;
 	readonly isPendingConfirmation: IObservable<{ startedWaitingAt: number; detail?: string } | undefined>;
+	readonly pendingConfirmations: IObservable<readonly ChatResponseConfirmationPart[]>;
 	/** Tool invocations awaiting user input in the visible response, in response order. */
 	readonly pendingToolInvocations: IObservable<readonly IChatToolInvocation[]>;
 	readonly isInProgress: IObservable<boolean>;
@@ -938,7 +939,7 @@ class ResponseView extends AbstractResponse {
 	}
 }
 
-type ChatResponseConfirmationPart = IChatToolInvocation | IChatConfirmation | IChatQuestionCarousel | IChatPlanReview | IChatElicitationRequest;
+export type ChatResponseConfirmationPart = IChatToolInvocation | IChatConfirmation | IChatQuestionCarousel | IChatPlanReview | IChatElicitationRequest;
 
 /**
  * Whether a part is drawn in place of the text of its response, which its content is. A model router's
@@ -1631,6 +1632,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 
 
 	readonly isPendingConfirmation: IObservable<{ startedWaitingAt: number; detail?: string } | undefined>;
+	readonly pendingConfirmations: IObservable<readonly ChatResponseConfirmationPart[]>;
 
 	readonly pendingToolInvocations: IObservable<readonly IChatToolInvocation[]>;
 
@@ -1693,14 +1695,14 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 
 		const signal = observableSignalFromEvent(this, this.onDidChange);
 
-		const pendingConfirmations = derivedOpts({ owner: this, equalsFn: arraysEqual<ChatResponseConfirmationPart> }, reader => {
+		this.pendingConfirmations = derivedOpts({ owner: this, equalsFn: arraysEqual<ChatResponseConfirmationPart> }, reader => {
 			signal.read(reader);
 			return this._response.getPendingConfirmations(reader);
 		});
 		const visibleParts = new WeakMap<IResponse, ReadonlySet<IChatProgressResponseContent>>();
 		this.pendingToolInvocations = derivedOpts({ owner: this, equalsFn: arraysEqual<IChatToolInvocation> }, reader => {
 			signal.read(reader);
-			const pending = pendingConfirmations.read(reader);
+			const pending = this.pendingConfirmations.read(reader);
 			const response = this.response;
 			let includedParts: ReadonlySet<IChatProgressResponseContent> | undefined;
 			if (response !== this._response && pending.length) {
@@ -1714,7 +1716,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 		});
 
 		const _pendingInfo = signal.map((_value, r): string | undefined => {
-			const part = pendingConfirmations.read(r).at(0);
+			const part = this.pendingConfirmations.read(r).at(0);
 			switch (part?.kind) {
 				case 'toolInvocation': {
 					const state = part.state.read(r);

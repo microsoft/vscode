@@ -9,7 +9,7 @@ import { RunOnceScheduler, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableResourceMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorunDelta, autorunIterableDelta, IObservable } from '../../../../base/common/observable.js';
+import { autorun, autorunDelta, autorunIterableDelta, IObservable, IReader } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -17,9 +17,9 @@ import { FocusMode } from '../../../../platform/native/common/native.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IHostService } from '../../../services/host/browser/host.js';
-import { IChatModel, IChatRequestNeedsInputInfo } from '../common/model/chatModel.js';
+import { ChatResponseConfirmationPart, IChatModel, IChatRequestNeedsInputInfo } from '../common/model/chatModel.js';
 import { observeChatModelIsIdle } from '../common/model/chatModelIdle.js';
-import { IChatQuestionCarousel, IChatService, IChatToolInvocation, ToolConfirmKind } from '../common/chatService/chatService.js';
+import { IChatService, IChatToolInvocation, ToolConfirmKind } from '../common/chatService/chatService.js';
 import { migrateLegacyTerminalToolSpecificData } from '../common/chat.js';
 import { ChatNotificationKind, getChatNotificationDedupeKey, getChatNotificationKeys, getChatNotificationResource, getToolInputEventId } from '../common/chatNotification.js';
 import { ChatConfiguration, ChatNotificationMode } from '../common/constants.js';
@@ -45,14 +45,41 @@ interface IPendingInputAttention {
 	readonly eventId: string | undefined;
 }
 
+function getInputEventId(prompt: ChatResponseConfirmationPart | undefined, reader: IReader): string | undefined {
+	if (prompt?.kind === 'toolInvocation') {
+		const state = prompt.state.read(reader);
+		const generation = state.type === IChatToolInvocation.StateKind.WaitingForConfirmation
+			? state.confirmationGeneration ?? state.confirmationMessages?.confirmationGeneration : undefined;
+		return getToolInputEventId(prompt.toolCallId, state.type, generation);
+	}
+	return prompt?.kind === 'confirmation' ? undefined : prompt?.resolveId;
+}
+
+interface IChatSessionToast {
+	readonly title: string | undefined;
+	readonly body: string;
+	readonly action: string;
+	readonly dedupeKey: string;
+	readonly timestamp?: number;
+	readonly eventId?: string;
+	readonly since?: number;
+	readonly handleAction?: () => boolean;
+}
+
 /**
  * Shows a chat session's OS notification: calls for attention when its window isn't focused, and on a click focuses
  * the window and opens the session with `open`.
  */
-export async function showChatSessionToast(hostService: IHostService, targetWindow: Window, isFocused: boolean, toast: { readonly title: string | undefined; readonly body: string; readonly action: string; readonly dedupeKey: string; readonly timestamp?: number; readonly eventId?: string }, open: () => Promise<void>, token: CancellationToken): Promise<void> {
+export async function showChatSessionToast(hostService: IHostService, targetWindow: Window, isFocused: boolean, toast: IChatSessionToast, open: () => Promise<void>, token: CancellationToken): Promise<void> {
+	if (token.isCancellationRequested) {
+		return;
+	}
 	const notifyTimestamp = toast.timestamp ?? Date.now();
 	if (!isFocused) {
-		await hostService.focus(targetWindow, { mode: FocusMode.Notify, notifyKey: toast.dedupeKey, notifyTimestamp, notifyEventId: toast.eventId });
+		await hostService.focus(targetWindow, { mode: FocusMode.Notify, notifyKey: toast.dedupeKey, notifyTimestamp, notifyEventId: toast.eventId, notifySince: toast.since });
+		if (token.isCancellationRequested) {
+			return;
+		}
 	}
 	const title = toast.title ? localize('chatTitle', "Session: {0}", toast.title) : localize('chat.untitledChat', "Untitled Session");
 	const result = await hostService.showToast({
@@ -60,11 +87,16 @@ export async function showChatSessionToast(hostService: IHostService, targetWind
 		body: sanitizeOSToastText(toast.body),
 		actions: [toast.action],
 		dedupeKey: toast.dedupeKey,
-		notifyTimestamp,
-		notifyEventId: toast.eventId,
 	}, token);
-	if (result.clicked || typeof result.actionIndex === 'number') {
-		await hostService.focus(targetWindow, { mode: FocusMode.Force });
+	if (token.isCancellationRequested || (!result.clicked && typeof result.actionIndex !== 'number')) {
+		return;
+	}
+	await hostService.clearWindowAttention([toast.dedupeKey], notifyTimestamp, toast.eventId);
+	if (token.isCancellationRequested || (result.actionIndex === 0 && toast.handleAction?.())) {
+		return;
+	}
+	await hostService.focus(targetWindow, { mode: FocusMode.Force });
+	if (!token.isCancellationRequested) {
 		await open();
 	}
 }
@@ -164,34 +196,12 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 
 	private _trackModel(model: IChatModel) {
 		const store = new DisposableStore();
+		store.add(toDisposable(() => this._clearNotification(model.sessionResource)));
 		const isIdle = observeChatModelIsIdle(model);
 		const watchingSince = Date.now();
 		let idleSince: number;
-		let input: IPendingInputAttention | undefined;
 		const idleScheduler = store.add(new RunOnceScheduler(() => void this._notifyIdleIfNeeded(model, isIdle, idleSince), this._getIdleNotificationDelay()));
-		store.add(autorunDelta(model.requestNeedsInput, ({ lastValue, newValue }) => {
-			const currentNeedsInput = !!newValue;
-			const previousNeedsInput = !!lastValue;
-
-			// Only notify on transition from false -> true
-			if (!previousNeedsInput && currentNeedsInput && newValue) {
-				const response = model.lastRequest?.response;
-				const tool = response?.pendingToolInvocations.get()[0];
-				const prompt = response?.response.value.find(part => part === tool || ((part.kind === 'questionCarousel' || part.kind === 'planReview') && !part.isUsed));
-				input = {
-					keys: new Set([getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput)]),
-					timestamp: response?.isPendingConfirmation.get()?.startedWaitingAt ?? Date.now(),
-					eventId: prompt?.kind === 'questionCarousel' || prompt?.kind === 'planReview' ? prompt.resolveId : tool && getToolInputEventId(tool.toolCallId, tool.state.get().type),
-				};
-				void this._notifyIfNeeded(model, newValue, input);
-			} else if (previousNeedsInput && !currentNeedsInput && input) {
-				// Clear any active notification for this session when input is no longer needed
-				this._clearNotification(model.sessionResource);
-				input.keys.add(getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput));
-				void this._hostService.clearWindowAttention([...input.keys], input.timestamp, input.eventId);
-				input = undefined;
-			}
-		}));
+		this._trackInput(model, store);
 		store.add(autorunDelta(isIdle, ({ lastValue, newValue }) => {
 			// Only notify on a genuine busy -> idle transition of a response that finished
 			// here, never for a model that was created idle or one replaying its history.
@@ -206,7 +216,44 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		return store;
 	}
 
-	private async _notifyIfNeeded(model: IChatModel, info: IChatRequestNeedsInputInfo, input: IPendingInputAttention): Promise<void> {
+	private _trackInput(model: IChatModel, store: DisposableStore): void {
+		const notified = new Map<ChatResponseConfirmationPart | undefined, IPendingInputAttention>();
+		let active: IPendingInputAttention | undefined;
+		store.add(autorun(reader => {
+			const info = model.requestNeedsInput.read(reader);
+			if (!info && !active) {
+				return;
+			}
+			const response = info && model.lastRequestObs.read(reader)?.response;
+			const pending = response?.pendingConfirmations.read(reader) ?? [];
+			const prompt = pending[0];
+			const eventId = getInputEventId(prompt, reader);
+			const key = getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput);
+			// A tool earlier in the response can start waiting without resolving the current prompt.
+			for (const [part, input] of notified) {
+				const stillPending = part === prompt ? input.eventId === eventId : part && pending.includes(part);
+				if (info && stillPending) {
+					continue;
+				}
+				notified.delete(part);
+				input.keys.add(key);
+				void this._hostService.clearWindowAttention([...input.keys], input.timestamp, input.eventId);
+			}
+			const previous = active;
+			active = notified.get(prompt);
+			if (previous && previous !== active) {
+				this._clearNotification(model.sessionResource);
+			}
+			if (info && !active) {
+				const started = !previous ? response?.isPendingConfirmation.read(reader)?.startedWaitingAt : undefined;
+				active = { keys: new Set([key]), timestamp: started ?? Date.now(), eventId };
+				notified.set(prompt, active);
+				void this._notifyIfNeeded(model, info, active, prompt);
+			}
+		}));
+	}
+
+	private async _notifyIfNeeded(model: IChatModel, info: IChatRequestNeedsInputInfo, input: IPendingInputAttention, prompt: ChatResponseConfirmationPart | undefined): Promise<void> {
 		const sessionResource = model.sessionResource;
 		// Check configuration
 		const mode = this._configurationService.getValue<ChatNotificationMode>(ChatConfiguration.NotifyWindowOnConfirmation);
@@ -229,45 +276,21 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 
 			const dedupeKey = getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput);
 			input.keys.add(dedupeKey);
-			const response = model.lastRequest?.response;
-			const question = response?.response.value.find((part): part is IChatQuestionCarousel => part.kind === 'questionCarousel' && !part.isUsed);
-			if (!isFocused) {
-				await this._hostService.focus(targetWindow, {
-					mode: FocusMode.Notify, notifyKey: dedupeKey, notifyTimestamp: input.timestamp, notifyEventId: input.eventId,
-				});
-				if (cts.token.isCancellationRequested) {
-					return;
-				}
-			}
-
-			const notificationTitle = info.title ? localize('chatTitle', "Session: {0}", info.title) : localize('chat.untitledChat', "Untitled Session");
-			const isQuestionCarousel = !!question;
-			const actionLabel = isQuestionCarousel
-				? localize('openChatAction', "Open Session")
-				: localize('allowAction', "Allow");
-
-			const result = await this._hostService.showToast({
-				title: sanitizeOSToastText(notificationTitle),
-				body: this._getNotificationBody(sessionResource, info, isQuestionCarousel),
-				actions: [actionLabel],
+			const tool = prompt?.kind === 'toolInvocation' ? prompt : undefined;
+			const state = tool?.state.get();
+			const canConfirm = state?.type === IChatToolInvocation.StateKind.WaitingForConfirmation || state?.type === IChatToolInvocation.StateKind.WaitingForPostApproval;
+			await showChatSessionToast(this._hostService, targetWindow, isFocused, {
+				title: info.title,
+				body: this._getNotificationBody(info, prompt),
+				action: canConfirm ? localize('allowAction', "Allow") : localize('openChatAction', "Open Session"),
+				handleAction: canConfirm ? () => tool?.state.get() === state && IChatToolInvocation.confirmWith(tool, { type: ToolConfirmKind.UserAction }) : undefined,
 				dedupeKey,
-				notifyTimestamp: input.timestamp,
-				notifyEventId: input.eventId,
-			}, cts.token);
-
-			if (cts.token.isCancellationRequested) {
-				return;
-			}
-			if (result.actionIndex === 0 && !isQuestionCarousel && this._confirmAllow(sessionResource)) {
-				return; // skip focusing/opening chat if we successfully confirmed the tool invocation from the toast action
-			}
-
-			if (result.clicked || typeof result.actionIndex === 'number') {
-				await this._hostService.focus(targetWindow, { mode: FocusMode.Force });
-
+				timestamp: input.timestamp,
+				eventId: input.eventId,
+			}, async () => {
 				const widget = await this._chatWidgetService.openSession(getChatNotificationResource(model));
 				widget?.focusInput();
-			}
+			}, cts.token);
 		} finally {
 			if (!cts.token.isCancellationRequested) {
 				this._clearNotification(sessionResource);
@@ -322,53 +345,18 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		await timeout(this._getBackgroundNotificationDelay());
 	}
 
-	private _confirmAllow(sessionResource: URI): boolean {
-		const model = this._chatService.getSession(sessionResource);
-		const lastResponse = model?.lastRequest?.response;
-		if (!lastResponse) {
-			return false;
-		}
-		for (const part of lastResponse.response.value) {
-			const state = part.kind === 'toolInvocation' ? part.state.get() : undefined;
-			if (state?.type === IChatToolInvocation.StateKind.WaitingForConfirmation || state?.type === IChatToolInvocation.StateKind.WaitingForPostApproval) {
-				state.confirm({ type: ToolConfirmKind.UserAction });
-				return true;
-			}
-		}
-		return false;
-	}
-
-	private _getNotificationBody(sessionResource: URI, info: IChatRequestNeedsInputInfo, isQuestionCarousel: boolean): string {
-		if (isQuestionCarousel) {
+	private _getNotificationBody(info: IChatRequestNeedsInputInfo, prompt: ChatResponseConfirmationPart | undefined): string {
+		if (prompt?.kind === 'questionCarousel') {
 			return localize('questionCarouselDetail', "Questions need your input.");
 		}
-		const terminalCommand = this._getPendingTerminalCommand(sessionResource);
-		if (terminalCommand) {
-			return sanitizeOSToastText(terminalCommand);
-		}
-		if (info.detail) {
-			return sanitizeOSToastText(info.detail);
-		}
-		return localize('notificationDetail', "Approval needed to continue.");
-	}
-
-	private _getPendingTerminalCommand(sessionResource: URI): string | undefined {
-		const model = this._chatService.getSession(sessionResource);
-		const lastResponse = model?.lastRequest?.response;
-		if (!lastResponse?.response?.value) {
-			return undefined;
-		}
-		for (const part of lastResponse.response.value) {
-			if (part.kind === 'toolInvocation' && part.toolSpecificData?.kind === 'terminal') {
-				const state = part.state.get();
-				if (state?.type !== IChatToolInvocation.StateKind.WaitingForConfirmation && state?.type !== IChatToolInvocation.StateKind.WaitingForPostApproval) {
-					continue;
-				}
-				const terminalData = migrateLegacyTerminalToolSpecificData(part.toolSpecificData);
-				return terminalData.commandLine.forDisplay ?? terminalData.commandLine.userEdited ?? terminalData.commandLine.toolEdited ?? terminalData.commandLine.original;
+		if (prompt?.kind === 'toolInvocation' && prompt.toolSpecificData?.kind === 'terminal') {
+			const { commandLine } = migrateLegacyTerminalToolSpecificData(prompt.toolSpecificData);
+			const command = commandLine.forDisplay ?? commandLine.userEdited ?? commandLine.toolEdited ?? commandLine.original;
+			if (command) {
+				return command;
 			}
 		}
-		return undefined;
+		return info.detail || localize('notificationDetail', "Approval needed to continue.");
 	}
 
 	private _clearNotification(sessionResource: URI): void {

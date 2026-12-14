@@ -198,6 +198,8 @@ export interface IWindowFocusOptions {
 	readonly notifyTimestamp?: number;
 	/** Identifies the same event across windows even when a provider has no shared clock. */
 	readonly notifyEventId?: string;
+	/** Start of the locally observed operation, for matching a completion without a shared event ID. */
+	readonly notifySince?: number;
 }
 
 export const enum FocusMode {

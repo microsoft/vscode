@@ -15,6 +15,7 @@ import { InlineCompletionEndOfLifeReasonKind, InlineCompletionTriggerKind } from
 import { LanguageFeaturesService } from '../../../../../../editor/common/services/languageFeaturesService.js';
 import { createTextModel } from '../../../../../../editor/test/common/testTextModel.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { FocusMode } from '../../../../../../platform/native/common/native.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { ChatInputSuggestionService } from '../../../browser/sessionObserver/chatInputSuggestionService.js';
 import { toInputSuggestion } from '../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
@@ -663,10 +664,11 @@ suite('chatSessionObserver', () => {
 	test('attention: an OS notification goes the needs-input way (window attention, then a toast that opens the session), unless notifications are off', async () => {
 		const session = URI.parse('agent-host-copilotcli:/s11');
 		const calls: string[] = [];
-		const host = {
-			focus: async (_w: unknown, o?: { mode: number }) => { calls.push(`focus:${o?.mode}`); },
-			showToast: async (o: { title: string; body: string; dedupeKey?: string }) => { calls.push(`toast:${o.title}|${o.body}|${o.dedupeKey}`); return { clicked: true, supported: true }; },
-		} as unknown as IHostService;
+		const host = upcastPartial<IHostService>({
+			focus: async (_w, o) => { calls.push(`focus:${o?.mode}`); },
+			showToast: async o => { calls.push(`toast:${o.title}|${o.body}|${o.dedupeKey}`); return { clicked: true, supported: true }; },
+			clearWindowAttention: async (keys, through) => { calls.push(`clear:${keys[0]}:${typeof through}`); },
+		});
 		const widgets = { getWidgetBySessionResource: () => undefined, openSession: async () => { calls.push('open'); return undefined; } } as unknown as IChatWidgetService;
 		const chatService = { getSession: () => ({ title: 'Ambient names' }) } as unknown as IChatService;
 		const config = new TestConfigurationService({ [ChatConfiguration.NotifyWindowOnConfirmation]: 'off' });
@@ -677,8 +679,8 @@ suite('chatSessionObserver', () => {
 
 		await config.setUserConfiguration(ChatConfiguration.NotifyWindowOnConfirmation, 'always');
 		await service.notify(session, { body: 'NAP drafted a steer' });
-		assert.ok(calls.includes(`toast:Session: Ambient names|NAP drafted a steer|${getChatNotificationDedupeKey(session, ChatNotificationKind.Attention)}`));
-		assert.strictEqual(calls.at(-1), 'open');
+		const key = getChatNotificationDedupeKey(session, ChatNotificationKind.Attention);
+		assert.deepStrictEqual(calls.slice(-4), [`toast:Session: Ambient names|NAP drafted a steer|${key}`, `clear:${key}:number`, `focus:${FocusMode.Force}`, 'open']);
 
 		const opener = store.add(service.registerSessionOpener(async resource => { calls.push(`agents:${resource.toString()}`); }));
 		await service.notify(session, { body: 'NAP drafted a steer' });

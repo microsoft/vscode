@@ -6233,6 +6233,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				return ElicitationState.Rejected;
 			},
 		);
+		card.resolveId = requestId;
 		card.keepActionsWhilePending = true;
 		opts.sink([card]);
 
@@ -6303,6 +6304,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				return ElicitationState.Rejected;
 			},
 		);
+		card.resolveId = requestId;
 		opts.sink([card]);
 
 		store.add(autorun(reader => {
@@ -6388,6 +6390,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			},
 		);
 
+		part.resolveId = inputReq.id;
 		opts.sink([part]);
 
 		store.add(autorun(reader => {

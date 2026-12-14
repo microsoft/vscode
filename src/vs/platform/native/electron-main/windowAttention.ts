@@ -7,44 +7,69 @@ import { LRUCache } from '../../../base/common/map.js';
 import type { IBaseWindow } from '../../window/electron-main/window.js';
 import { FocusMode, IWindowFocusOptions } from '../common/native.js';
 
+interface IAttentionEvent {
+	readonly key: string;
+	readonly id: string;
+	readonly timestamp: number;
+	readonly acknowledged?: boolean;
+}
+
 export class WindowAttention {
 	private readonly acknowledged = new LRUCache<string, number>(100);
-	private readonly events = new LRUCache<string, number | 'acknowledged'>(100);
+	private readonly events = new LRUCache<string, IAttentionEvent>(100);
+
+	constructor(private readonly getWindows: () => readonly IBaseWindow[]) { }
 
 	focus(window: IBaseWindow, options?: IWindowFocusOptions): void {
 		if (options?.mode === FocusMode.Notify && options.notifyKey && options.notifyTimestamp !== undefined) {
-			let timestamp = options.notifyTimestamp;
-			// Live renderers can receive the same turn at different times. Reuse the first
-			// timestamp even if the second renderer saw it only after acknowledgment.
-			if (options.notifyEventId !== undefined) {
-				const event = JSON.stringify([options.notifyKey, options.notifyEventId]);
-				const firstSeen = this.events.get(event);
-				if (firstSeen === 'acknowledged') {
+			const { notifyKey: key, notifyTimestamp: timestamp, notifySince } = options;
+			let id = options.notifyEventId;
+			if (id === undefined && notifySince !== undefined) {
+				// A catalog without shared IDs can still match a live completion during this operation.
+				id = [...this.events.values()].findLast(event => event.key === key && event.timestamp >= notifySince && event.timestamp <= timestamp)?.id;
+			}
+			const through = this.acknowledged.get(key);
+			if (id !== undefined) {
+				const event = JSON.stringify([key, id]);
+				const previous = this.events.get(event);
+				if (previous?.acknowledged) {
 					return;
 				}
-				timestamp = Math.min(firstSeen ?? timestamp, timestamp);
-				this.events.set(event, timestamp);
-			}
-			const acknowledged = this.acknowledged.get(options.notifyKey);
-			if (acknowledged !== undefined && timestamp <= acknowledged) {
+				const earliest = Math.min(previous?.timestamp ?? timestamp, timestamp);
+				this.events.set(event, { key, id, timestamp: earliest });
+				if (through !== undefined && earliest <= through) {
+					// A delayed copy can reveal that an already flashing event predates the visit.
+					if (previous && previous.timestamp > through) {
+						this.clear([key], through, id);
+					}
+					return;
+				}
+				options = { ...options, notifyEventId: id, notifyTimestamp: earliest };
+			} else if (through !== undefined && timestamp <= through) {
 				return;
 			}
-			options = { ...options, notifyTimestamp: timestamp };
 		}
 		window.focus(options);
 	}
 
-	clear(windows: readonly IBaseWindow[], keys: readonly string[], through: number, eventId?: string): void {
+	clear(keys: readonly string[], through: number, eventId?: string): void {
+		const windows = this.getWindows();
 		for (const key of keys) {
 			if (eventId !== undefined) {
-				// Resolving a particular request says nothing about other requests seen before this renderer received it.
-				this.events.set(JSON.stringify([key, eventId]), 'acknowledged');
+				const event = JSON.stringify([key, eventId]);
+				this.events.set(event, { key, id: eventId, timestamp: this.events.peek(event)?.timestamp ?? through, acknowledged: true });
 			} else {
 				this.acknowledged.set(key, Math.max(this.acknowledged.get(key) ?? through, through));
 			}
-		}
-		for (const window of windows) {
-			window.clearWindowAttention(keys, through, eventId);
+			for (const window of windows) {
+				window.clearWindowAttention(key, (id, timestamp) => {
+					if (eventId !== undefined) {
+						return id === eventId;
+					}
+					const event = id === undefined ? undefined : this.events.peek(JSON.stringify([key, id]));
+					return event?.acknowledged || (event?.timestamp ?? timestamp) <= through;
+				});
+			}
 		}
 	}
 }

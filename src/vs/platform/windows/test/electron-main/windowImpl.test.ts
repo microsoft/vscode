@@ -337,17 +337,24 @@ suite('BaseWindow - window visibility and focus', () => {
 		});
 	}
 
-	test('acknowledging a shared notification preserves other attention and allows repeat notifications', () => {
-		const attention = new WindowAttention();
+	function createAttention() {
 		const editor = createWindow(false).window;
 		const agents = createWindow(false).window;
+		const attention = new WindowAttention(() => [editor, agents]);
+		const notify = (window: TestWindow, notifyEventId: string, notifyTimestamp: number) =>
+			attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyEventId, notifyTimestamp });
+		return { editor, agents, attention, notify };
+	}
+
+	test('acknowledging a shared notification preserves other attention and allows repeat notifications', () => {
+		const { editor, agents, attention } = createAttention();
 		for (const window of [editor, agents]) {
 			attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared' });
 		}
 		attention.focus(agents, { mode: FocusMode.Notify, notifyKey: 'other' });
-		attention.clear([editor, agents], ['shared'], 100);
+		attention.clear(['shared'], 100);
 		const afterShared = [editor.notifying, agents.notifying];
-		attention.clear([editor, agents], ['other'], 100);
+		attention.clear(['other'], 100);
 		const afterOther = agents.notifying;
 		attention.focus(agents, { mode: FocusMode.Notify, notifyKey: 'shared', notifyTimestamp: 101 });
 		assert.deepStrictEqual({ afterShared, afterOther, repeated: agents.notifying }, {
@@ -356,35 +363,56 @@ suite('BaseWindow - window visibility and focus', () => {
 	});
 
 	test('ignores delayed attention only for the acknowledged event', () => {
-		const attention = new WindowAttention();
 		const { window } = createWindow(false);
-		attention.clear([window], ['shared'], 100);
+		const attention = new WindowAttention(() => [window]);
+		attention.clear(['shared'], 100);
 		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyTimestamp: 99 });
 		const delayed = window.notifying;
 		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyTimestamp: 100 });
 		const simultaneous = window.notifying;
 		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'other', notifyTimestamp: 99 });
 		const unrelated = window.notifying;
-		attention.clear([window], ['other'], 100);
+		attention.clear(['other'], 100);
 		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyTimestamp: 101 });
 		assert.deepStrictEqual({ delayed, simultaneous, unrelated, repeated: window.notifying }, { delayed: false, simultaneous: false, unrelated: true, repeated: true });
 	});
 
+	test('uses the earliest copy in both windows even if it arrives after the visit', () => {
+		const { editor, agents, attention, notify } = createAttention();
+		notify(editor, 'first', 110);
+		notify(agents, 'first', 90);
+		attention.clear(['shared'], 100);
+		const before = [editor.notifying, agents.notifying];
+		notify(editor, 'second', 210);
+		attention.clear(['shared'], 200);
+		const pending = editor.notifying;
+		notify(agents, 'second', 190);
+		assert.deepStrictEqual({ before, pending, after: [editor.notifying, agents.notifying] }, {
+			before: [false, false], pending: true, after: [false, false],
+		});
+	});
+
+	test('a delayed catalog completion without a shared ID matches only the current operation', () => {
+		const { editor, agents, attention, notify } = createAttention();
+		notify(editor, 'request', 90);
+		attention.clear(['shared'], 100, 'request');
+		attention.focus(agents, { mode: FocusMode.Notify, notifyKey: 'shared', notifySince: 80, notifyTimestamp: 110 });
+		const duplicate = agents.notifying;
+		attention.focus(agents, { mode: FocusMode.Notify, notifyKey: 'shared', notifySince: 120, notifyTimestamp: 140 });
+		assert.deepStrictEqual([duplicate, agents.notifying], [false, true]);
+	});
+
 	test('a late copy of the same turn and a late acknowledgment cannot supersede a newer turn', () => {
-		const attention = new WindowAttention();
-		const editor = createWindow(false).window;
-		const agents = createWindow(false).window;
-		const notify = (window: TestWindow, notifyEventId: string, notifyTimestamp: number) =>
-			attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyEventId, notifyTimestamp });
+		const { editor, agents, attention, notify } = createAttention();
 		notify(editor, 'first', 90);
-		attention.clear([editor, agents], ['shared'], 100);
+		attention.clear(['shared'], 100);
 		notify(agents, 'first', 110);
 		const duplicate = agents.notifying;
 		notify(agents, 'second', 120);
-		attention.clear([editor, agents], ['shared'], 90);
+		attention.clear(['shared'], 90);
 		const newer = agents.notifying;
-		attention.clear([editor, agents], ['shared'], 120);
-		attention.clear([editor, agents], ['shared'], 100);
+		attention.clear(['shared'], 120);
+		attention.clear(['shared'], 100);
 		notify(editor, 'second', 130);
 		assert.deepStrictEqual({ duplicate, newer, final: [editor.notifying, agents.notifying] }, {
 			duplicate: false, newer: true, final: [false, false],
@@ -392,20 +420,16 @@ suite('BaseWindow - window visibility and focus', () => {
 	});
 
 	test('resolving an input matches its identity in either arrival order, not a renderer cutoff', () => {
-		const attention = new WindowAttention();
-		const editor = createWindow(false).window;
-		const agents = createWindow(false).window;
-		const notify = (window: TestWindow, notifyEventId: string, notifyTimestamp: number) =>
-			attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'input', notifyEventId, notifyTimestamp });
+		const { editor, agents, attention, notify } = createAttention();
 		notify(editor, 'A', 90);
 		notify(agents, 'B', 100);
 		notify(agents, 'A', 110);
-		attention.clear([editor, agents], ['input'], 110, 'A');
+		attention.clear(['shared'], 110, 'A');
 		const resolved = [editor.notifying, agents.notifying];
 		notify(editor, 'A', 120);
-		attention.clear([editor, agents], ['input'], 80, 'B');
+		attention.clear(['shared'], 80, 'B');
 		const earlier = [editor.notifying, agents.notifying];
-		attention.clear([editor, agents], ['input'], 130, 'C');
+		attention.clear(['shared'], 130, 'C');
 		notify(editor, 'C', 140);
 		notify(agents, 'D', 125);
 		assert.deepStrictEqual({ resolved, earlier, late: [editor.notifying, agents.notifying] }, {
@@ -417,7 +441,7 @@ suite('BaseWindow - window visibility and focus', () => {
 		const { window } = createWindow(false);
 		window.focus({ mode: FocusMode.Notify });
 		window.focus({ mode: FocusMode.Notify, notifyKey: 'chat' });
-		window.clearWindowAttention(['chat'], 100);
+		new WindowAttention(() => [window]).clear(['chat'], 100);
 		assert.strictEqual(window.notifying, true);
 	});
 

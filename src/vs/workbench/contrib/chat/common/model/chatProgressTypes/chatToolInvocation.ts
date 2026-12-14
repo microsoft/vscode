@@ -27,6 +27,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 	public originMessage: string | IMarkdownString | undefined;
 	public pastTenseMessage: string | IMarkdownString | undefined;
 	public confirmationMessages: IToolConfirmationMessages | undefined;
+	private _confirmationGeneration = 0;
 	public presentation: IPreparedToolInvocation['presentation'];
 	public readonly toolId: string;
 	public icon?: ThemeIcon;
@@ -175,6 +176,9 @@ export class ChatToolInvocation implements IChatToolInvocation {
 				confirmationMessages: this.confirmationMessages,
 			}, undefined);
 		} else {
+			if (this._state.get().type === IChatToolInvocation.StateKind.WaitingForConfirmation) {
+				this._confirmationGeneration++;
+			}
 			this._executionStartedAt ??= Date.now();
 			this._state.set({
 				type: IChatToolInvocation.StateKind.Executing,
@@ -366,6 +370,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		this._stopExecutionTimer();
 		this._state.set({
 			type: IChatToolInvocation.StateKind.WaitingForConfirmation,
+			confirmationGeneration: this.confirmationMessages.confirmationGeneration ?? this._confirmationGeneration,
 			parameters: this.parameters,
 			confirmationMessages: this.confirmationMessages,
 			confirm: reason => this._confirm(reason),

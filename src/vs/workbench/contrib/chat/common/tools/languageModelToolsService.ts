@@ -387,6 +387,8 @@ export type IToolApprovalReason =
 	};
 
 export interface IToolConfirmationMessages {
+	/** Shared by observers of a tool that can ask for confirmation more than once. */
+	confirmationGeneration?: number;
 	/** Title for the confirmation. If set, the user will be asked to confirm execution of the tool */
 	title?: string | IMarkdownString;
 	/** MUST be set if `title` is also set */

@@ -13629,7 +13629,21 @@ suite('LocalAgentHostSessionsProvider', () => {
 			const active = () => (agentHost.sessionSubscribeCounts.get(sessionUri) ?? 0) - (agentHost.sessionUnsubscribeCounts.get(sessionUri) ?? 0);
 			const before = active();
 			const ids = await Promise.all(session.chats.get().map(chat => session.resolvePendingInputId!(chat.resource, CancellationToken.None)));
-			assert.deepStrictEqual({ ids, additionalSubscriptions: active() - before }, { ids: ['main-plan', 'peer-question'], additionalSubscriptions: 0 });
+			const approval = async (generation?: number) => {
+				agentHost.setSessionState(rawId, 'copilotcli', {
+					...makeState([makeChatSummary(defaultChat, 'Main'), makeChatSummary(peerChat, 'Peer')], { defaultChat }),
+					inputNeeded: [{
+						kind: SessionInputRequestKind.ToolConfirmation, id: 'opaque', chat: defaultChat, turnId: 'turn',
+						toolCall: { status: ToolCallStatus.PendingConfirmation, toolName: 'shell', toolCallId: 'call', displayName: 'Shell', invocationMessage: 'Run', _meta: { 'vscode.confirmationGeneration': generation } },
+					}],
+				});
+				return session.resolvePendingInputId!(session.resource, CancellationToken.None);
+			};
+			const first = await approval();
+			const reask = await approval(12);
+			assert.deepStrictEqual({ ids, distinct: !!first && !!reask && first !== reask, additionalSubscriptions: active() - before }, {
+				ids: ['main-plan', 'peer-question'], distinct: true, additionalSubscriptions: 0,
+			});
 		});
 
 		test('opaque primary chat status updates do not trigger automatic chat fallback', async () => {

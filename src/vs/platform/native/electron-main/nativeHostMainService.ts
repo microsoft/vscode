@@ -606,7 +606,7 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 		}
 	}
 
-	private readonly windowAttention = new WindowAttention();
+	private readonly windowAttention = new WindowAttention(() => [...this.windowsMainService.getWindows(), ...this.auxiliaryWindowsMainService.getWindows()]);
 
 	async focusWindow(windowId: number | undefined, options?: INativeHostOptions & IWindowFocusOptions): Promise<void> {
 		const window = this.windowById(options?.targetWindowId, windowId);
@@ -616,7 +616,7 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 	}
 
 	async clearWindowAttention(_windowId: number | undefined, keys: readonly string[], through: number, eventId?: string): Promise<void> {
-		this.windowAttention.clear([...this.windowsMainService.getWindows(), ...this.auxiliaryWindowsMainService.getWindows()], keys, through, eventId);
+		this.windowAttention.clear(keys, through, eventId);
 	}
 
 	async setMinimumSize(windowId: number | undefined, width: number | undefined, height: number | undefined): Promise<void> {

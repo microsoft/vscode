@@ -10,10 +10,10 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { ActionType, NotificationType, type ActionEnvelope, type INotification } from '../../common/state/sessionActions.js';
-import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
+import { chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { ChangesetStatus, ChatInputQuestionKind, ChatInputResponseKind, ChatInteractivity, ChatOriginKind, MessageKind, SessionSummary, ResponsePartKind, ROOT_STATE_URI, SessionLifecycle, SessionStatus, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentSessionUri, buildSubagentSessionUriPrefix, createErrorResponsePart, isSessionStatusRead, isSubagentSession, mergeSessionWithDefaultChat, parseSubagentSessionUri, readHostBuildInfo, readSessionEhcliAdoptable, withSessionEhcliAdoptable, withSessionGitHubState, withSessionGitState, type ChatState, type MarkdownResponsePart, type SessionState, type Turn } from '../../common/state/sessionState.js';
 import { type SessionSummaryChangedParams } from '../../common/state/protocol/notifications.js';
-import { SessionOriginKind } from '../../common/state/protocol/state.js';
+import { SessionOriginKind, ToolCallConfirmationReason } from '../../common/state/protocol/state.js';
 import { BackgroundWorkKind, type BackgroundShellWork } from '../../common/state/protocol/channels-chat/state.js';
 import { AgentHostStateManager, ChatRemovalReason, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { deriveLegacyDefaultChat } from '../../common/agentHostLegacyDefaultChat.js';
@@ -25,6 +25,7 @@ import { ChatInputRequestPurpose, withChatInputRequestPurpose } from '../../comm
 import { toAgentMergeMessageMeta } from '../../common/meta/agentMergeMessageMeta.js';
 import { buildAgentMergePrompt } from '../../common/agentMergePrompt.js';
 import { readAgentHostResources } from '../../common/meta/agentHostResources.js';
+import { readToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
 import { supportsRemoteSessions } from '../../common/meta/agentRemoteSessionMeta.js';
 import { collectAgentHostResources } from '../../node/agentHostResources.js';
 import { buildCanvasUri } from '../../common/canvasUri.js';
@@ -52,6 +53,22 @@ suite('AgentHostStateManager', () => {
 
 	setup(() => {
 		manager = disposables.add(new AgentHostStateManager(new NullLogService()));
+	});
+
+	test('a re-ask advances the shared tool confirmation generation but refreshing it does not', () => {
+		manager.createSession(makeSessionSummary());
+		manager.dispatchServerAction(sessionChatUri, chatTurnStarted('turn', 'hello', new Date(0).toISOString()));
+		manager.dispatchServerAction(sessionChatUri, chatToolCallStart('turn', 'call', 'shell', 'Shell'));
+		const ask = (label: string) => {
+			manager.dispatchServerAction(sessionChatUri, chatToolCallReady('turn', 'call', 'Run', { confirmationTitle: 'Run?', _meta: { progressMessage: label } }));
+			const tool = manager.getChatState(sessionChatUri)?.activeTurn?.responseParts[0];
+			assert.ok(tool?.kind === ResponsePartKind.ToolCall);
+			const meta = readToolCallMeta(tool.toolCall);
+			return [meta['vscode.confirmationGeneration'], meta.progressMessage];
+		};
+		const first = ask('first');
+		manager.dispatchServerAction(sessionChatUri, { type: ActionType.ChatToolCallConfirmed, turnId: 'turn', toolCallId: 'call', approved: true, confirmed: ToolCallConfirmationReason.UserAction });
+		assert.deepStrictEqual([first, ask('second'), ask('updated')], [[undefined, 'first'], [1, 'second'], [1, 'updated']]);
 	});
 
 	test('createSession creates initial state with lifecycle Creating', () => {

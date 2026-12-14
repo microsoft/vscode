@@ -2747,6 +2747,7 @@ suite('AgentHostChatContribution', () => {
 			const { startRequest, fire, peer, echo } = await openWireSession();
 			const { turnId, progress, finish } = await startRequest();
 			const terminal = { toolKind: 'terminal' };
+			const reask = { ...terminal, 'vscode.confirmationGeneration': 12 };
 			const observed = [];
 			for (const [toolCallId, workingDirectory, approved] of [['web', '/work/web', true], ['api', '/work/api', false]] as const) {
 				// The same relative command, started and then asked for approval as Codex does.
@@ -2754,19 +2755,20 @@ suite('AgentHostChatContribution', () => {
 				fire(chatToolCallReady(turnId, toolCallId, './test.sh', { toolInput: './test.sh', confirmed: ToolCallConfirmationReason.NotNeeded, _meta: terminal }));
 				fire(chatToolCallReady(turnId, toolCallId, './test.sh', {
 					toolInput: './test.sh', confirmationTitle: 'Run the tests',
-					_meta: { ...terminal, 'vscode.terminalWorkingDirectory': workingDirectory },
+					_meta: { ...reask, 'vscode.terminalWorkingDirectory': workingDirectory },
 				}));
 				const invocation = progress.find((part): part is IChatToolInvocation => part.kind === 'toolInvocation' && part.toolCallId === toolCallId);
 				assert.ok(invocation);
 				const data = invocation.toolSpecificData;
-				const state = invocation.state.get().type;
+				const state = invocation.state.get();
 				const confirmation = peer.nextDispatch(ActionType.ChatToolCallConfirmed);
 				IChatToolInvocation.confirmWith(invocation, approved ? { type: ToolConfirmKind.UserAction } : { type: ToolConfirmKind.Denied, source: 'user' });
 				const sent = await confirmation;
 				echo(sent);
 				fire(chatToolCallComplete(turnId, toolCallId, { success: approved, pastTenseMessage: 'Ran ./test.sh', content: [] }));
 				observed.push({
-					state,
+					state: state.type,
+					generation: state.type === IChatToolInvocation.StateKind.WaitingForConfirmation ? state.confirmationGeneration : undefined,
 					executionTarget: data?.kind === 'terminal' && hasKey(data, { commandLine: true }) ? data.executionTarget : undefined,
 					sent: sent.action,
 				});
@@ -2775,18 +2777,20 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual(observed, [
 				{
 					state: IChatToolInvocation.StateKind.WaitingForConfirmation,
+					generation: 12,
 					executionTarget: { workingDirectory: '/work/web' },
 					sent: {
 						type: ActionType.ChatToolCallConfirmed, turnId, toolCallId: 'web', approved: true, confirmed: ToolCallConfirmationReason.UserAction,
-						_meta: { ...terminal, 'vscode.terminalWorkingDirectory': '/work/web', 'agentHost.permissionDecisionSource': 'human_response' },
+						_meta: { ...reask, 'vscode.terminalWorkingDirectory': '/work/web', 'agentHost.permissionDecisionSource': 'human_response' },
 					},
 				},
 				{
 					state: IChatToolInvocation.StateKind.WaitingForConfirmation,
+					generation: 12,
 					executionTarget: { workingDirectory: '/work/api' },
 					sent: {
 						type: ActionType.ChatToolCallConfirmed, turnId, toolCallId: 'api', approved: false, reason: ToolCallCancellationReason.Denied,
-						_meta: { ...terminal, 'vscode.terminalWorkingDirectory': '/work/api', 'agentHost.permissionDecisionSource': 'human_response' },
+						_meta: { ...reask, 'vscode.terminalWorkingDirectory': '/work/api', 'agentHost.permissionDecisionSource': 'human_response' },
 					},
 				},
 			]);
@@ -13472,6 +13476,7 @@ suite('AgentHostChatContribution', () => {
 
 				assert.deepStrictEqual({
 					parts: collected.flat().map(part => part.kind),
+					resolveId: card.resolveId,
 					title: textOf(card.title),
 					message: textOf(card.message),
 					buttons: [card.acceptButtonLabel, card.rejectButtonLabel],
@@ -13481,6 +13486,7 @@ suite('AgentHostChatContribution', () => {
 					openedUrls: openerService.openedUrls,
 				}, {
 					parts: ['elicitation2'],
+					resolveId: 'empty-form',
 					title: 'Confirmation Required',
 					message: '**Proceed** with this operation?',
 					buttons: ['Accept', 'Decline'],
@@ -13890,7 +13896,7 @@ suite('AgentHostChatContribution', () => {
 			const part = collected.flat().find(p => (p as { kind?: string }).kind === 'elicitation2') as ChatElicitationRequestPart | undefined;
 			assert.ok(part, 'url input request should render an elicitation part');
 			assert.ok(part instanceof ChatElicitationRequestPart);
-			assert.strictEqual(textOf(part.title), 'Authorization Required');
+			assert.deepStrictEqual([part.resolveId, textOf(part.title)], ['url-1', 'Authorization Required']);
 			const messageText = textOf(part.message) ?? '';
 			// `appendText` converts spaces to `&nbsp;`, so check for individual words.
 			assert.ok(messageText.includes('authorize'), 'message should include the request message');

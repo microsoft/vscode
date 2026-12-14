@@ -29,6 +29,8 @@ export interface IToolCallMeta {
 	readonly [imageGenerationToolMetaKey]?: IImageGenerationToolMetadata;
 	/** Provider-measured execution duration for display, in milliseconds. */
 	readonly 'vscode.toolCallDurationMs'?: number;
+	/** Distinguishes repeated requests for confirmation on the same running call. */
+	readonly 'vscode.confirmationGeneration'?: number;
 	/** Declares the input schema of a native tool, never a client- or MCP-contributed implementation. */
 	readonly 'vscode.toolInputContract'?: typeof copilotCliToolInputContract;
 	/** What the path of a completed native `view` call named, which its input does not say. Absent when the runtime did not report it. */
@@ -107,6 +109,7 @@ const maxMcpServerDisplayNameLength = 256;
 const toolCallMetaKeys = [
 	imageGenerationToolMetaKey,
 	'vscode.toolCallDurationMs',
+	'vscode.confirmationGeneration',
 	'vscode.toolInputContract',
 	'vscode.viewedResourceType',
 	'vscode.copilotSandboxNetworkRestrictions',
@@ -244,6 +247,10 @@ export function readToolCallMeta(source: IHasToolCallMeta): IToolCallMeta {
 		return {};
 	}
 	const result: Mutable<IToolCallMeta> = {};
+	const generation = meta['vscode.confirmationGeneration'];
+	if (typeof generation === 'number' && Number.isSafeInteger(generation) && generation > 0) {
+		result['vscode.confirmationGeneration'] = generation;
+	}
 	const durationMs = meta['vscode.toolCallDurationMs'];
 	if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) {
 		result['vscode.toolCallDurationMs'] = durationMs;

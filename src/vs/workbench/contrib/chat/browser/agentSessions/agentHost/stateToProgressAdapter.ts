@@ -3545,6 +3545,7 @@ export function toolCallConfirmationMessages(tc: ToolCallPendingConfirmationStat
 	const meta = readToolCallMeta(tc);
 	const assistedApprovalNotice = meta['vscode.assistedApprovalNotice'];
 	return {
+		...(meta['vscode.confirmationGeneration'] && { confirmationGeneration: meta['vscode.confirmationGeneration'] }),
 		title: isViewUnreviewedCommentsTool(tc.toolName)
 			? localize('agentFeedback.reviewTitle', "Reveal unreviewed comments?")
 			: stringOrMarkdownToString(presentation.confirmationTitle ?? tc.confirmationTitle, connectionAuthority) ?? tc.displayName,

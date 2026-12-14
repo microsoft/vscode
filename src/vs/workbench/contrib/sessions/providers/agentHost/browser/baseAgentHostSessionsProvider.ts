@@ -65,6 +65,7 @@ import { ChatProvidersConfigKey, ChatProvidersSettingId, toAgentHostChatHarness 
 import { observableConfigValue } from '../../../../../../platform/observable/common/platformObservableUtils.js';
 import { readAgentDevContainerWorktreeMetadata, withAgentDevContainerWorktreeMetadata, type IAgentDevContainerWorktreeMetadata } from '../../../../../../platform/agentHost/common/meta/agentDevContainerWorktreeMeta.js';
 import { readAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
+import { readToolCallMeta } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { readAgentCustomizationMeta } from '../../../../../../platform/agentHost/common/meta/agentCustomizationMeta.js';
 import { getAgentModelPolicyError, IAgentModelPreferences, resolveAgentModelPreference, resolveAgentModelPreferences, resolveAgentReasoningEffort } from '../../../../chat/common/promptSyntax/languageProviders/promptModelResolver.js';
 import { readAgentHeadBranchPullRequest, toAgentHeadBranchPullRequestMeta } from '../../../../../../platform/agentHost/common/meta/agentSessionGitHubReferences.js';
@@ -102,7 +103,7 @@ import { AgentHostCanvas } from '../../../../canvases/common/agentHostCanvas.js'
 import { openCanvasWithExtensionConsent } from '../../../../canvases/common/agentHostCanvasConsent.js';
 import type { ICanvasOpenOptions } from '../../../../../common/canvasReference.js';
 import { ChatMode } from '../../../../chat/common/chatModes.js';
-import { getToolInputEventId } from '../../../../chat/common/chatNotification.js';
+import { getChatCompletionEventId, getToolInputEventId } from '../../../../chat/common/chatNotification.js';
 import { IChatSendRequestOptions, IChatService, IChatToolInvocation, type IChatModelReference } from '../../../../chat/common/chatService/chatService.js';
 import type { IChatResponseModel } from '../../../../chat/common/model/chatModel.js';
 import { IChatSessionsService } from '../../../../chat/common/chatSessionsService.js';
@@ -636,6 +637,15 @@ function isGitHubInfoEqual(a: IGitHubInfo | undefined, b: IGitHubInfo | undefine
 			isEqual(x.uri, y.uri) &&
 			x.title === y.title &&
 			x.recordedReferenceId === y.recordedReferenceId);
+}
+
+function readSubscriptionState<T>(subscription: IAgentSubscription<T>, token: CancellationToken): Promise<T> {
+	return waitForState(
+		observableFromEvent(Event.any(subscription.onDidChange, subscription.onDidError ?? Event.None), () => subscription.value),
+		(state): state is T => state !== undefined && !(state instanceof Error),
+		state => state instanceof Error ? state : undefined,
+		token,
+	);
 }
 
 function dateEquals(a: Date | undefined, b: Date | undefined): boolean {
@@ -2583,21 +2593,28 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		return chatResource.fragment ? this._additionalChats.get(chatResource.fragment)?.backendUri : undefined;
 	}
 
+	readonly getCompletionEventId = getChatCompletionEventId;
+
 	async resolvePendingInputId(chat: URI, token: CancellationToken): Promise<string | undefined> {
-		// Only the session's input queue is needed, never the chat transcript. Release the subscription after the snapshot.
-		const subscription = createActiveSessionSubscriptionObs<SessionState>(this._options, constObservable(true), StateComponents.Session, constObservable(this.backendUri));
-		const state = await waitForState(derived(reader => subscription.read(reader).read(reader)), value => value !== undefined, undefined, token);
-		if (state instanceof Error) {
-			throw state;
+		const reference = this._options.getConnection()?.getSubscription(StateComponents.Session, this.backendUri, 'AgentHostSessionAdapter.resolvePendingInputId');
+		if (!reference) {
+			return undefined;
 		}
-		const resource = isEqual(chat, this.resource) ? state?.defaultChat : this.getBackendChatResource(chat)?.toString();
-		const input = state?.inputNeeded?.find(entry => entry.chat === resource && entry.kind !== SessionInputRequestKind.ToolClientExecution);
+		let state: SessionState;
+		try {
+			state = await readSubscriptionState(reference.object, token);
+		} finally {
+			reference.dispose();
+		}
+		const resource = isEqual(chat, this.resource) ? state.defaultChat : this.getBackendChatResource(chat)?.toString();
+		const input = state.inputNeeded?.find(entry => entry.chat === resource && entry.kind !== SessionInputRequestKind.ToolClientExecution);
 		switch (input?.kind) {
 			case SessionInputRequestKind.ChatInput:
 				return input.request.id;
 			case SessionInputRequestKind.ToolConfirmation:
-				return getToolInputEventId(input.toolCall.toolCallId, input.toolCall.status === ToolCallStatus.PendingResultConfirmation
-					? IChatToolInvocation.StateKind.WaitingForPostApproval : IChatToolInvocation.StateKind.WaitingForConfirmation);
+				return input.toolCall.status === ToolCallStatus.PendingResultConfirmation
+					? getToolInputEventId(input.toolCall.toolCallId, IChatToolInvocation.StateKind.WaitingForPostApproval)
+					: getToolInputEventId(input.toolCall.toolCallId, IChatToolInvocation.StateKind.WaitingForConfirmation, readToolCallMeta(input.toolCall)['vscode.confirmationGeneration']);
 			case SessionInputRequestKind.ToolAuthentication:
 				return getToolInputEventId(input.toolCall.toolCallId, IChatToolInvocation.StateKind.WaitingForAuthentication);
 			default:
@@ -7359,15 +7376,6 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const lease = this._sessionConfigLeases.add(new DisposableStore());
 		const cancellation = new CancellationTokenSource(token);
 		lease.add(toDisposable(() => cancellation.dispose(true)));
-		const readState = <T>(subscription: IAgentSubscription<T>) => waitForState(
-			observableFromEvent(this, Event.any(
-				Event.map(subscription.onDidChange, () => undefined),
-				Event.map(subscription.onDidError ?? Event.None, () => undefined),
-			), () => subscription.value),
-			(state): state is T => state !== undefined && !(state instanceof Error),
-			state => state instanceof Error ? state : undefined,
-			cancellation.token,
-		);
 		// The lease ends with the provider: a state that arrives as the provider is disposed, also in a microtask queued
 		// with it, takes no further config. Checked right where each wait resumes, before anything is added to the lease.
 		const throwIfCancelled = () => {
@@ -7378,7 +7386,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		try {
 			lease.add(this._sessionChatDetailsReferences.acquire(sessionId));
 			const reference = lease.add(connection.getSubscription(StateComponents.Session, cached.backendUri, 'BaseAgentHostSessionsProvider.configLease'));
-			const state = await readState(reference.object);
+			const state = await readSubscriptionState(reference.object, cancellation.token);
 			throwIfCancelled();
 			const backendChat = this.getBackendChatResource(chat)?.toString();
 			if (!state.config || !state.chats.some(summary => summary.resource === backendChat)) {
@@ -7398,7 +7406,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 					if (!entry) {
 						throw new Error(localize('agentHost.chatConfigUnavailable', "Could not resolve the originating chat's configuration. Please try again."));
 					}
-					await readState(entry.subscription);
+					await readSubscriptionState(entry.subscription, cancellation.token);
 					throwIfCancelled();
 				}
 			}

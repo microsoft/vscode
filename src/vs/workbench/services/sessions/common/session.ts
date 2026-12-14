@@ -1176,6 +1176,8 @@ export interface ISession {
 	readonly status: IObservable<SessionStatus>;
 	/** Identity of the pending prompt as seen by the live chat, resolved on demand for a catalog notification. */
 	resolvePendingInputId?(chat: URI, token: CancellationToken): Promise<string | undefined>;
+	/** Map a changed catalog revision to a completion ID only when the live chat uses the same identity. */
+	getCompletionEventId?(revision: number): string;
 	/**
 	 * Provider-owned icon for the latest completed source-control workflow
 	 * outcome of the session's main chat. When present, consumers show it

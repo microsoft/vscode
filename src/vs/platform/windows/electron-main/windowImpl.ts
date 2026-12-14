@@ -470,7 +470,8 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 					this.notifyFocusKeys.set(key, events);
 				}
 				const eventId = options?.notifyEventId;
-				events.set(eventId, Math.max(events.get(eventId) ?? 0, options?.notifyTimestamp ?? 0));
+				const timestamp = options?.notifyTimestamp ?? 0;
+				events.set(eventId, eventId === undefined ? Math.max(events.peek(eventId) ?? 0, timestamp) : timestamp);
 				const disposables = this.notifyFocusDisposable.value = new DisposableStore();
 				this.showNotifyFocus(disposables);
 				break;
@@ -510,24 +511,18 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 		}
 	}
 
-	clearWindowAttention(keys: readonly string[], through: number, eventId?: string): void {
-		for (const key of keys) {
-			const events = this.notifyFocusKeys.get(key);
-			if (!events) {
-				continue;
+	clearWindowAttention(key: string, matches: (id: string | undefined, timestamp: number) => boolean): void {
+		const events = this.notifyFocusKeys.get(key);
+		if (!events) {
+			return;
+		}
+		for (const [id, timestamp] of [...events]) {
+			if (matches(id, timestamp)) {
+				events.delete(id);
 			}
-			if (eventId !== undefined) {
-				events.delete(eventId);
-			} else {
-				for (const [id, timestamp] of [...events]) {
-					if (timestamp <= through) {
-						events.delete(id);
-					}
-				}
-			}
-			if (!events.size) {
-				this.notifyFocusKeys.delete(key);
-			}
+		}
+		if (!events.size) {
+			this.notifyFocusKeys.delete(key);
 		}
 		if (!this.notifyFocusKeys.size) {
 			this.notifyFocusDisposable.clear();

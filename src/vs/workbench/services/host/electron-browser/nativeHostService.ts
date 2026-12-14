@@ -258,19 +258,16 @@ class WorkbenchHostService extends Disposable implements IHostService {
 
 		try {
 			// Try native OS notifications first
-			let result = await this.nativeHostService.showToast({ ...options, id });
-			if (!result.supported) {
-				result = await showBrowserToast({
-					onDidCreateToast: (toast: IDisposable) => this.activeBrowserToasts.add(toast),
-					onDidDisposeToast: (toast: IDisposable) => this.activeBrowserToasts.deleteAndDispose(toast)
-				}, options, token);
+			const nativeToast = await this.nativeHostService.showToast({ ...options, id });
+			if (nativeToast.supported) {
+				return nativeToast;
 			}
 
-			// A toast action can handle the notification without focusing a window.
-			if (options.dedupeKey && (result.clicked || typeof result.actionIndex === 'number')) {
-				await this.clearWindowAttention([options.dedupeKey], options.notifyTimestamp, options.notifyEventId);
-			}
-			return result;
+			// Then fallback to browser notifications
+			return await showBrowserToast({
+				onDidCreateToast: (toast: IDisposable) => this.activeBrowserToasts.add(toast),
+				onDidDisposeToast: (toast: IDisposable) => this.activeBrowserToasts.deleteAndDispose(toast)
+			}, options, token);
 		} finally {
 			listener.dispose();
 		}

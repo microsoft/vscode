@@ -17,9 +17,6 @@ export interface IToastOptions {
 	 * Prevents another live native toast with the same key from being shown.
 	 */
 	readonly dedupeKey?: string;
-	/** The event whose window attention this toast acknowledges when activated. */
-	readonly notifyTimestamp?: number;
-	readonly notifyEventId?: string;
 
 	readonly title: string;
 	readonly body?: string;
