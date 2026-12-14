@@ -42,7 +42,7 @@ Use campaign artwork and marketing material as optional references when explorin
 
 ## Stay recognizable
 
-- **Use the official identity.** Follow the [brand guidelines](https://code.visualstudio.com/brand) for the name and mark; keep the mark intact and preserve its clear space. Start with [Codicons](iconography.design.md) and [product typography](typography.design.md). Flag proposed new names for review.
+- **Use the official identity.** Start with [Codicons](iconography.design.md) and [product typography](typography.design.md). If you include the VS Code name or logo, follow the [brand guidelines](https://code.visualstudio.com/brand). Keep any logo intact and preserve its clear space. Flag proposed new names for review.
 - **Use visual cues with purpose.** A matrix-like grid or the koi formed from glyphs in chat backgrounds are examples of recognizable treatments, not treatments that every feature should repeat. Use a cue when it helps explain a subject, show something taking shape, or highlight a meaningful detail.
 - **Repeat cues selectively.** A chosen visual cue can build recognition at key moments, such as an opening or reveal. Let product typography, color, layout, and interaction carry the identity elsewhere, and choose the form that best explains each point: a sentence, a chart, real product UI, or an illustration.
 - **Bring characters in for a moment.** Use a character when it adds to the moment, such as a small reaction in a companion experience. Reuse the [chat pet's](../../../../src/vs/workbench/contrib/chat/browser/widget/chatPetWidget.ts) existing design and colors.
@@ -96,7 +96,7 @@ Supply the real assets and tokens. Judge the result in its intended surface with
 
 ## Review checklist
 
-- **Identity:** Cover the logo and check small or cropped versions. Rework anything that could move unchanged to an unrelated product.
+- **Identity:** Check that the design feels like VS Code through its typography, colors, layout, or interactions, without relying on a logo. Review small or cropped versions where applicable.
 - **Restraint:** Compare with the plain treatment in context. Keep expression where it adds something and the task stays in focus. Use a recurring visual treatment selectively, and choose the form that explains each point best.
 - **Themes:** Tune density and contrast for light, dark, high-contrast, and custom themes.
 - **Motion:** Follow [Motion](motion.design.md#expression-and-delight). For reduced motion, design a composed still.
