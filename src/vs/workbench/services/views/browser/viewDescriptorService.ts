@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ViewContainerLocation, IViewDescriptorService, ViewContainer, IViewsRegistry, IViewContainersRegistry, IViewDescriptor, Extensions as ViewExtensions, ViewVisibilityState, defaultViewIcon, ViewContainerLocationToString, VIEWS_LOG_ID, VIEWS_LOG_NAME, WindowEnablement } from '../../../common/views.js';
+import { ViewContainerLocation, IViewDescriptorService, ViewContainer, IViewsRegistry, IViewContainersRegistry, IViewDescriptor, Extensions as ViewExtensions, ViewVisibilityState, defaultViewIcon, ViewContainerLocationToString, VIEWS_LOG_ID, VIEWS_LOG_NAME, WindowEnablement, IViewLocationCustomizations } from '../../../common/views.js';
 import { IContextKey, RawContextKey, IContextKeyService, ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IExtensionService } from '../../extensions/common/extensions.js';
@@ -25,6 +25,7 @@ import { Lazy } from '../../../../base/common/lazy.js';
 import { IViewsService } from '../common/viewsService.js';
 import { windowLogGroup } from '../../log/common/logConstants.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
+import { equals } from '../../../../base/common/objects.js';
 
 interface IViewsCustomizations {
 	viewContainerLocations: IStringDictionary<ViewContainerLocation>;
@@ -33,6 +34,10 @@ interface IViewsCustomizations {
 }
 
 function getViewContainerStorageId(viewContainerId: string): string { return `${viewContainerId}.state`; }
+
+function toViewLocationCustomizations({ viewContainerLocations, viewLocations }: IViewLocationCustomizations): IViewLocationCustomizations {
+	return { viewContainerLocations, viewLocations };
+}
 
 export class ViewDescriptorService extends Disposable implements IViewDescriptorService {
 
@@ -49,6 +54,9 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 
 	private readonly _onDidChangeContainerLocation: Emitter<{ viewContainer: ViewContainer; from: ViewContainerLocation; to: ViewContainerLocation }> = this._register(new Emitter<{ viewContainer: ViewContainer; from: ViewContainerLocation; to: ViewContainerLocation }>());
 	readonly onDidChangeContainerLocation: Event<{ viewContainer: ViewContainer; from: ViewContainerLocation; to: ViewContainerLocation }> = this._onDidChangeContainerLocation.event;
+
+	private readonly _onDidChangeViewLocationCustomizations = this._register(new Emitter<void>());
+	readonly onDidChangeViewLocationCustomizations = this._onDidChangeViewLocationCustomizations.event;
 
 	private readonly viewContainerModels = this._register(new DisposableMap<ViewContainer, { viewContainerModel: ViewContainerModel; disposables: DisposableStore } & IDisposable>());
 	private readonly viewsVisibilityActionDisposables = this._register(new DisposableMap<ViewContainer, IDisposable>());
@@ -123,7 +131,9 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 			this._onDidChangeViewContainers.fire({ removed: [{ container: viewContainer, location: viewContainerLocation }], added: [] });
 		}));
 
+		// Locations changed by another window of the profile, or the window got or gave up its own (see setWindowViewLocationCustomizations)
 		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, ViewDescriptorService.VIEWS_CUSTOMIZATIONS, this._store)(() => this.onDidStorageChange()));
+		this._register(this.storageService.onDidChangeValue(StorageScope.WORKSPACE, ViewDescriptorService.VIEWS_CUSTOMIZATIONS, this._store)(() => this.onDidStorageChange()));
 
 		this.extensionService.whenInstalledExtensionsRegistered().then(() => this.whenExtensionsRegistered());
 
@@ -522,7 +532,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		}
 	}
 
-	private cleanUpGeneratedViewContainer(viewContainerId: string): void {
+	private cleanUpGeneratedViewContainer(viewContainerId: string, keepState = false): void {
 		// Skip if container is not generated
 		if (!this.isGeneratedContainerId(viewContainerId)) {
 			return;
@@ -542,6 +552,10 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		// Deregister the container
 		if (viewContainer) {
 			this.viewContainersRegistry.deregisterViewContainer(viewContainer);
+		}
+
+		if (keepState) {
+			return;
 		}
 
 		this.viewContainersCustomLocations.delete(viewContainerId);
@@ -645,6 +659,14 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 
 		this.viewContainersCustomLocations = newViewContainerCustomizations;
 		this.viewDescriptorsCustomLocations = newViewDescriptorCustomizations;
+
+		// A generated view container that the locations no longer have has no views left, as another window or the window's own locations
+		// moved them out of it. It keeps the state of its views, which it has again when locations that have it apply again
+		for (const viewContainer of this.viewContainers) {
+			if (this.isGeneratedContainerId(viewContainer.id) && !newViewContainerCustomizations.has(viewContainer.id)) {
+				this.cleanUpGeneratedViewContainer(viewContainer.id, true);
+			}
+		}
 	}
 
 	// Generated Container Id Format
@@ -686,7 +708,11 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 				viewCustomizations.viewContainerBadgeEnablementStates[viewContainerId] = badgeEnablementState;
 			}
 		}
+		const locationsChanged = !equals(toViewLocationCustomizations(this.viewCustomizations), toViewLocationCustomizations(viewCustomizations));
 		this.viewCustomizations = viewCustomizations;
+		if (locationsChanged) {
+			this._onDidChangeViewLocationCustomizations.fire();
+		}
 	}
 
 	private _viewCustomizations: IViewsCustomizations | undefined;
@@ -708,18 +734,64 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		}
 	}
 
+	/**
+	 * Returns the customizations of the window: its own locations while it has them, which it keeps for its workspace, with the badge
+	 * enablement of the profile, and else those of the profile, which the windows of the profile share.
+	 */
 	private getStoredViewCustomizationsValue(): string {
 		if (this.isSessionsWindow) {
 			return '{}';
 		}
-		return this.storageService.get(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, StorageScope.PROFILE, '{}');
+		const profileValue = this.storageService.get(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, StorageScope.PROFILE, '{}');
+		const windowValue = this.storageService.get(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, StorageScope.WORKSPACE);
+		if (windowValue === undefined) {
+			return profileValue;
+		}
+		const { viewContainerLocations, viewLocations } = JSON.parse(windowValue) as Partial<IViewsCustomizations>;
+		const { viewContainerBadgeEnablementStates } = JSON.parse(profileValue) as Partial<IViewsCustomizations>;
+		const viewCustomizations: IViewsCustomizations = { viewContainerLocations: viewContainerLocations ?? {}, viewLocations: viewLocations ?? {}, viewContainerBadgeEnablementStates: viewContainerBadgeEnablementStates ?? {} };
+		return JSON.stringify(viewCustomizations);
 	}
 
 	private setStoredViewCustomizationsValue(value: string): void {
 		if (this.isSessionsWindow) {
 			return;
 		}
-		this.storageService.store(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, value, StorageScope.PROFILE, StorageTarget.USER);
+		if (this.storageService.get(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, StorageScope.WORKSPACE) === undefined) {
+			this.storageService.store(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, value, StorageScope.PROFILE, StorageTarget.USER);
+			return;
+		}
+
+		// The window has its own locations, which it does not share with the other windows of the profile, while the badge enablement
+		// stays the profile's. The profile is stored first, so that each value read in between has the locations of the window
+		const viewCustomizations = JSON.parse(value) as IViewsCustomizations;
+		const profileViewCustomizations = JSON.parse(this.storageService.get(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, StorageScope.PROFILE, '{}')) as Partial<IViewsCustomizations>;
+		if (!equals(profileViewCustomizations.viewContainerBadgeEnablementStates ?? {}, viewCustomizations.viewContainerBadgeEnablementStates)) {
+			const updatedProfileViewCustomizations: IViewsCustomizations = {
+				viewContainerLocations: profileViewCustomizations.viewContainerLocations ?? {},
+				viewLocations: profileViewCustomizations.viewLocations ?? {},
+				viewContainerBadgeEnablementStates: viewCustomizations.viewContainerBadgeEnablementStates
+			};
+			this.storageService.store(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, JSON.stringify(updatedProfileViewCustomizations), StorageScope.PROFILE, StorageTarget.USER);
+		}
+		this.storageService.store(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, JSON.stringify(toViewLocationCustomizations(viewCustomizations)), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+	}
+
+	getViewLocationCustomizations(): IViewLocationCustomizations {
+		const { viewContainerLocations, viewLocations } = toViewLocationCustomizations(this.viewCustomizations);
+		return { viewContainerLocations: { ...viewContainerLocations }, viewLocations: { ...viewLocations } };
+	}
+
+	setWindowViewLocationCustomizations(customizations: IViewLocationCustomizations | undefined): void {
+		if (this.isSessionsWindow) {
+			return;
+		}
+		// The window follows the change of the stored value, as it follows another window of the profile
+		if (customizations) {
+			this.storageService.store(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, JSON.stringify(toViewLocationCustomizations(customizations)), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		} else {
+			this.storageService.remove(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, StorageScope.WORKSPACE);
+		}
 	}
 
 	private getViewsByContainer(viewContainer: ViewContainer): IViewDescriptor[] {

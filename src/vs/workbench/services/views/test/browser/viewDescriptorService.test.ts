@@ -11,6 +11,7 @@ import { workbenchInstantiationService } from '../../../../test/browser/workbenc
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { ViewDescriptorService } from '../../browser/viewDescriptorService.js';
+import { getViewsStateStorageId } from '../../common/viewContainerModel.js';
 import { assertReturnsDefined } from '../../../../../base/common/types.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -722,6 +723,48 @@ suite('ViewDescriptorService', () => {
 		assert.deepStrictEqual(viewContainer1Views.allViewDescriptors.map(v => v.id).sort((a, b) => compare(a, b)), ['view1', 'view2']);
 		assert.deepStrictEqual(viewContainer1Views.visibleViewDescriptors.map(v => v.id), ['view2']);
 		assert.deepStrictEqual(generatedViewContainerModel.allViewDescriptors.map(v => v.id), []);
+	});
+
+	test('a window with its own view locations keeps them for its workspace, so that moving a view changes neither the profile nor follows another window of the profile, while badges stay shared with the profile, and giving them up moves views and view containers where the profile has them, deregistering a view container of its own that no view is in any more but keeping the state of its views', function () {
+		const storageService = instantiationService.get(IStorageService);
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2'].map(id => ({ id, ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true }));
+		ViewsRegistry.registerViews(viewDescriptors, sidebarContainer);
+
+		// The window starts with its own locations, while the profile disabled the badges of the panel container
+		storageService.store('views.customizations', JSON.stringify({ viewContainerLocations: {}, viewLocations: {}, viewContainerBadgeEnablementStates: { [panelContainer.id]: false } }), StorageScope.PROFILE, StorageTarget.USER);
+		storageService.store('views.customizations', JSON.stringify({ viewContainerLocations: { [panelContainer.id]: ViewContainerLocation.AuxiliaryBar }, viewLocations: {} }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const testObject = aViewDescriptorService();
+		let changes = 0;
+		disposables.add(testObject.onDidChangeViewLocationCustomizations(() => changes++));
+		const stored = (scope: StorageScope) => JSON.parse(storageService.get('views.customizations', scope) ?? 'null');
+		const views = () => ({ view1: testObject.getViewContainerByViewId('view1')?.id, view2: testObject.getViewContainerByViewId('view2')?.id, panelContainer: testObject.getViewContainerLocation(panelContainer) });
+		const own = { ...views(), panelContainerBadges: testObject.getViewContainerBadgeEnablementState(panelContainer.id), changes };
+
+		// The user moves view 1 into a view container of its own and disables the badges of the side bar container, and another window of the profile moves view 2
+		testObject.moveViewToLocation(viewDescriptors[0], ViewContainerLocation.AuxiliaryBar);
+		const generated = testObject.getViewContainerByViewId('view1')!;
+		testObject.setViewContainerBadgeEnablementState(sidebarContainer.id, false);
+		const profileBadges = stored(StorageScope.PROFILE).viewContainerBadgeEnablementStates;
+		const otherWindow = { viewContainerLocations: {}, viewLocations: { view2: panelContainer.id }, viewContainerBadgeEnablementStates: { [panelContainer.id]: false, [sidebarContainer.id]: false } };
+		storageService.store('views.customizations', JSON.stringify(otherWindow), StorageScope.PROFILE, StorageTarget.USER);
+		const whileOwn = { ...views(), window: stored(StorageScope.WORKSPACE), profileBadges, profile: stored(StorageScope.PROFILE), changes };
+
+		testObject.setWindowViewLocationCustomizations(undefined);
+
+		assert.deepStrictEqual({
+			own, whileOwn,
+			shared: { ...views(), generated: testObject.getViewContainerById(generated.id), generatedViewsState: !!storageService.get(getViewsStateStorageId(generated.storageId!), StorageScope.PROFILE), window: stored(StorageScope.WORKSPACE), locations: testObject.getViewLocationCustomizations(), changes },
+		}, {
+			own: { view1: sidebarContainer.id, view2: sidebarContainer.id, panelContainer: ViewContainerLocation.AuxiliaryBar, panelContainerBadges: false, changes: 0 },
+			whileOwn: {
+				view1: generated.id, view2: sidebarContainer.id, panelContainer: ViewContainerLocation.AuxiliaryBar,
+				window: { viewContainerLocations: { [panelContainer.id]: ViewContainerLocation.AuxiliaryBar, [generated.id]: ViewContainerLocation.AuxiliaryBar }, viewLocations: { view1: generated.id } },
+				profileBadges: { [panelContainer.id]: false, [sidebarContainer.id]: false },
+				profile: otherWindow,
+				changes: 1,
+			},
+			shared: { view1: sidebarContainer.id, view2: panelContainer.id, panelContainer: ViewContainerLocation.Panel, generated: null, generatedViewsState: true, window: null, locations: { viewContainerLocations: {}, viewLocations: { view2: panelContainer.id } }, changes: 1 },
+		});
 	});
 
 });
