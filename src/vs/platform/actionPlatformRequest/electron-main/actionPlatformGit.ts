@@ -5,8 +5,14 @@
 
 import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
-import { dirname } from '../../../base/common/path.js';
+import { tmpdir } from 'os';
+import { dirname, join } from '../../../base/common/path.js';
+import { generateUuid } from '../../../base/common/uuid.js';
 import {
+	buildTaskGitCommand,
+	BUNDLE_LIMIT,
+	ITaskGitResult,
+	TaskGitRequest,
 	IActionPlatformGitCloneRequest,
 	IActionPlatformGitPullResult,
 	IActionPlatformGitStatus,
@@ -95,4 +101,54 @@ export async function gitPull(request: IActionPlatformGitStatusRequest): Promise
 	await git(['merge', '--ff-only', '@{u}'], request.dir);
 
 	return { outcome: 'updated', status: await gitStatus({ dir: request.dir }) };
+}
+
+function gitResult(args: readonly string[], cwd: string): Promise<ITaskGitResult> {
+	return new Promise(resolve => {
+		execFile('git', [...args], {
+			cwd,
+			timeout: GIT_TIMEOUT,
+			maxBuffer: 8 * 1024 * 1024,
+			env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
+		}, (error, stdout, stderr) => resolve({ ok: !error, stdout: String(stdout), stderr: String(stderr || error?.message || '').trim() }));
+	});
+}
+
+export async function gitVersion(): Promise<string | undefined> {
+	const result = await gitResult(['--version'], tmpdir());
+
+	return result.ok ? result.stdout.trim() : undefined;
+}
+
+export async function taskGit(request: TaskGitRequest): Promise<ITaskGitResult> {
+	if (request?.op === 'bundle') {
+		const file = join(tmpdir(), `action-studio-${generateUuid()}.bundle`);
+		const command = buildTaskGitCommand({ ...request, file });
+
+		try {
+			const result = await gitResult(command.args, command.cwd);
+
+			if (!result.ok) {
+				return result;
+			}
+
+			const data = await fs.readFile(file);
+
+			if (data.byteLength > BUNDLE_LIMIT) {
+				return { ...result, bundleSize: data.byteLength };
+			}
+
+			return { ...result, bundle: data.toString('base64'), bundleSize: data.byteLength };
+		} finally {
+			await fs.rm(file, { force: true });
+		}
+	}
+
+	const command = buildTaskGitCommand(request);
+
+	if (request.op === 'worktreeAdd') {
+		await fs.mkdir(dirname(request.path), { recursive: true });
+	}
+
+	return gitResult(command.args, command.cwd);
 }

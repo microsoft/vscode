@@ -5,12 +5,24 @@
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
+import {
+	AGENT_PROCESS_EVENT,
+	AgentProcessEvent,
+	IAgentSignalRequest,
+	IAgentSpawnRequest,
+	IAgentWriteRequest,
+	ICommandRunRequest,
+	ICommandRunResult,
+	IToolDetection,
+} from '../../../../platform/actionPlatformRequest/common/actionPlatformAgentProcess.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { localize } from '../../../../nls.js';
 import {
 	IActionPlatformGitPullResult,
 	IActionPlatformGitStatus,
+	ITaskGitResult,
+	TaskGitRequest,
 } from '../../../../platform/actionPlatformRequest/common/actionPlatformGit.js';
 import { ActionPlatformRequestCommand } from '../../../../platform/actionPlatformRequest/common/actionPlatformRequest.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
@@ -38,6 +50,13 @@ export interface IActionPlatformService {
 	gitStatus(dir: string, fetch: boolean): Promise<IActionPlatformGitStatus>;
 	gitClone(url: string, dir: string): Promise<IActionPlatformGitStatus>;
 	gitPull(dir: string): Promise<IActionPlatformGitPullResult>;
+	readonly onAgentProcessEvent: Event<AgentProcessEvent>;
+	detectTools(): Promise<IToolDetection>;
+	taskGit(request: TaskGitRequest): Promise<ITaskGitResult>;
+	runCommand(request: ICommandRunRequest): Promise<ICommandRunResult>;
+	agentSpawn(request: IAgentSpawnRequest): Promise<number | undefined>;
+	agentWrite(request: IAgentWriteRequest): Promise<boolean>;
+	agentSignal(request: IAgentSignalRequest): Promise<boolean>;
 }
 
 export class ActionPlatformService extends Disposable implements IActionPlatformService {
@@ -47,6 +66,7 @@ export class ActionPlatformService extends Disposable implements IActionPlatform
 	readonly authProvider: ActionPlatformAuthenticationProvider;
 	readonly onDidChangeSessions: Event<AuthenticationSessionsChangeEvent>;
 	readonly supportsGit: boolean;
+	readonly onAgentProcessEvent: Event<AgentProcessEvent>;
 
 	private readonly channel: IChannel | undefined;
 
@@ -59,6 +79,7 @@ export class ActionPlatformService extends Disposable implements IActionPlatform
 		this.onDidChangeSessions = this.authProvider.onDidChangeSessions;
 		this.channel = channel.channel;
 		this.supportsGit = !!this.channel;
+		this.onAgentProcessEvent = this.channel ? this.channel.listen<AgentProcessEvent>(AGENT_PROCESS_EVENT) : Event.None;
 	}
 
 	async session(): Promise<IActionPlatformSession | undefined> {
@@ -93,6 +114,30 @@ export class ActionPlatformService extends Disposable implements IActionPlatform
 
 	gitPull(dir: string): Promise<IActionPlatformGitPullResult> {
 		return this.git<IActionPlatformGitPullResult>(ActionPlatformRequestCommand.GitPull, { dir });
+	}
+
+	detectTools(): Promise<IToolDetection> {
+		return this.git<IToolDetection>(ActionPlatformRequestCommand.DetectTools, {});
+	}
+
+	taskGit(request: TaskGitRequest): Promise<ITaskGitResult> {
+		return this.git<ITaskGitResult>(ActionPlatformRequestCommand.TaskGit, request);
+	}
+
+	runCommand(request: ICommandRunRequest): Promise<ICommandRunResult> {
+		return this.git<ICommandRunResult>(ActionPlatformRequestCommand.RunCommand, request);
+	}
+
+	agentSpawn(request: IAgentSpawnRequest): Promise<number | undefined> {
+		return this.git<number | undefined>(ActionPlatformRequestCommand.AgentSpawn, request);
+	}
+
+	agentWrite(request: IAgentWriteRequest): Promise<boolean> {
+		return this.git<boolean>(ActionPlatformRequestCommand.AgentWrite, request);
+	}
+
+	agentSignal(request: IAgentSignalRequest): Promise<boolean> {
+		return this.git<boolean>(ActionPlatformRequestCommand.AgentSignal, request);
 	}
 
 	private git<T>(command: ActionPlatformRequestCommand, arg: object): Promise<T> {
