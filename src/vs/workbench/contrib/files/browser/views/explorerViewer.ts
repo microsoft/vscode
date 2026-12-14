@@ -24,7 +24,8 @@ import { localize } from '../../../../../nls.js';
 import { IKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { equals, deepClone } from '../../../../../base/common/objects.js';
 import { posix, relative, sep } from '../../../../../base/common/path.js';
-import { ExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
+import { ExplorerItem, LargeFolderExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { compareFileExtensionsDefault, compareFileNamesDefault, compareFileNamesUpper, compareFileExtensionsUpper, compareFileNamesLower, compareFileExtensionsLower, compareFileNamesUnicode, compareFileExtensionsUnicode } from '../../../../../base/common/comparers.js';
 import { CodeDataTransfers, containsDragType } from '../../../../../platform/dnd/browser/dnd.js';
 import { fillEditorsDragData } from '../../../../browser/dnd.js';
@@ -42,7 +43,7 @@ import { findValidPasteFileTarget } from '../fileActions.js';
 import { FuzzyScore, createMatches } from '../../../../../base/common/filters.js';
 import { Emitter, Event, EventMultiplexer } from '../../../../../base/common/event.js';
 import { WeakCachedFunction } from '../../../../../base/common/cache.js';
-import { IObservable, observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { IAsyncDataTreeViewState, IAsyncFindProvider, IAsyncFindResult, IAsyncFindToggles, ITreeCompressionDelegate } from '../../../../../base/browser/ui/tree/asyncDataTree.js';
 import { ICompressibleTreeRenderer } from '../../../../../base/browser/ui/tree/objectTree.js';
 import { ICompressedTreeNode } from '../../../../../base/browser/ui/tree/compressedObjectTreeModel.js';
@@ -901,7 +902,7 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		templateDisposables.add(explorerFileContribRegistry.onDidRegisterDescriptor(d => {
 			const contr = d.create(this.instantiationService, container);
 			contribs.push(templateDisposables.add(contr));
-			contr.setResource(templateData.currentContext?.resource);
+			contr.setResource(templateData.currentContext instanceof LargeFolderExplorerItem ? undefined : templateData.currentContext?.resource);
 		}));
 
 		const templateData: IFileTemplateData = { templateDisposables, elementDisposables: templateDisposables.add(new DisposableStore()), label, container, contribs };
@@ -1008,6 +1009,13 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const twistieContainer = templateData.container.parentElement?.parentElement?.querySelector('.monaco-tl-twistie');
 		twistieContainer?.classList.toggle('force-twistie', stat.hasNests && theme.hidesExplorerArrows);
+
+		if (stat instanceof LargeFolderExplorerItem) {
+			templateData.contribs.forEach(c => c.setResource(undefined));
+			templateData.label.element.classList.remove('highlight-badge');
+			templateData.label.setResource({ name: stat.name }, { icon: Codicon.warning, extraClasses, title: stat.warning });
+			return;
+		}
 
 		// when explorer arrows are hidden or there are no folder icons, nests get misaligned as they are forced to have arrows and files typically have icons
 		// Apply some CSS magic to get things looking as reasonable as possible.
@@ -1125,6 +1133,10 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 	// IAccessibilityProvider
 
 	getAriaLabel(element: ExplorerItem): IObservable<string> {
+		if (element instanceof LargeFolderExplorerItem) {
+			return constObservable(localize('largeFolderAriaLabel', "{0}. {1}", element.name, element.warning));
+		}
+
 		const name = element.isRoot ? this.getRootLabel(element) : element.name;
 		return this.decorationAriaLabels.get(element).map(decoration => getDecoratedAriaLabel(name, decoration));
 	}
@@ -1379,6 +1391,10 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 	}
 
 	filter(stat: ExplorerItem, parentVisibility: TreeVisibility): boolean {
+		if (stat instanceof LargeFolderExplorerItem) {
+			return true;
+		}
+
 		// Add newly visited .gitignore files to the ignore tree
 		if (stat.name === '.gitignore' && this.ignoreTreesPerRoot.has(stat.root.resource.toString())) {
 			this.processIgnoreFile(stat.root.resource.toString(), stat.resource).catch(onUnexpectedError);
@@ -1618,7 +1634,7 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 	}
 
 	onDragOver(data: IDragAndDropData, target: ExplorerItem | undefined, targetIndex: number | undefined, targetSector: ListViewTargetSector | undefined, originalEvent: DragEvent): boolean | ITreeDragOverReaction {
-		if (!this.dropEnabled) {
+		if (!this.dropEnabled || target instanceof LargeFolderExplorerItem) {
 			return false;
 		}
 
@@ -1768,7 +1784,7 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 	}
 
 	getDragURI(element: ExplorerItem): string | null {
-		if (this.explorerService.isEditable(element)) {
+		if (element instanceof LargeFolderExplorerItem || this.explorerService.isEditable(element)) {
 			return null;
 		}
 
@@ -2062,12 +2078,13 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 		}
 
 		// Detect compressed folder dragging
-		if (dragStartEvent && data.elements.length === 1) {
-			data.context = [FileDragAndDrop.getCompressedStatFromDragEvent(data.elements[0], dragStartEvent)];
-			return data.context;
+		if (dragStartEvent) {
+			data.context = data.elements.length === 1
+				? [FileDragAndDrop.getCompressedStatFromDragEvent(data.elements[0], dragStartEvent)]
+				: data.elements.filter(item => !(item instanceof LargeFolderExplorerItem));
 		}
 
-		return data.elements;
+		return data.context ?? data.elements;
 	}
 
 	private static getCompressedStatFromDragEvent(stat: ExplorerItem, dragEvent: DragEvent): ExplorerItem {

@@ -9,7 +9,7 @@ import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
-import { ExplorerItem } from '../../common/explorerModel.js';
+import { ExplorerItem, LargeFolderExplorerItem } from '../../common/explorerModel.js';
 import { ExplorerView, getContext, shouldPreserveWorkspaceNameCase } from '../../browser/views/explorerView.js';
 import { listInvalidItemForeground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { CompressedNavigationController, ExplorerCompressionDelegate, ExplorerDataSource, ExplorerDelegate, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
@@ -150,6 +150,17 @@ suite('Files - ExplorerView', () => {
 		const roots = folders.map((uri, index) => new ExplorerItem(uri, fileService, configService, NullFilesConfigurationService, undefined, true, false, false, false, `name${index}`, 0, false));
 
 		assert.deepStrictEqual(roots.map(root => renderer.getAriaLabel(root).get()), ['name0', 'name1']);
+	});
+
+	test('large folder row announces both the expansion action and its warning', () => {
+		const instantiationService = workbenchInstantiationService(undefined, ds);
+		instantiationService.stub(IExplorerService, {});
+		const labels = ds.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const renderer = ds.add(instantiationService.createInstance(FilesRenderer, $('div'), labels, { get: () => 0, isMatch: () => false }, () => { }));
+		const folder = new ExplorerItem(URI.file('/project'), fileService, configService, NullFilesConfigurationService, undefined, true);
+		const warning = new LargeFolderExplorerItem(fileService, configService, NullFilesConfigurationService, folder);
+
+		assert.strictEqual(renderer.getAriaLabel(warning).get(), `${warning.name}. ${warning.warning}`);
 	});
 
 	test('decoration changes update existing file rows and compact folder active descendants', async () => {
