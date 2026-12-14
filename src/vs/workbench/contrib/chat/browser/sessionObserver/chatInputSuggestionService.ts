@@ -51,7 +51,8 @@ interface IEntry {
 	readonly suggestion: IChatInputSuggestion;
 	shown: boolean;
 	accepted?: true;
-	took?: ITakenWords;
+	/** By question of the carousel, or `undefined` for a single answer, the suggestion's words the user took into it. */
+	readonly takes: Map<number | undefined, string>;
 	dismissed?: boolean;
 }
 
@@ -100,10 +101,10 @@ function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: str
 	const uses = (q: IChatInputSuggestionQuestionAnswer | undefined, picked: readonly string[], typed: string, options = picked) =>
 		suggestedOptionLabels(q?.selectedOptions, options).some(l => picked.includes(l)) || (!!q?.freeform?.trim() && typed.includes(q.freeform.trim()));
 	const suggested = e.suggestion.answer;
-	// Taken words count only while the answer starts from them, as a send does from a reply taken in the composer, and a
+	// Taken words count only while an answer starts from them, as a send does from a reply taken in the composer, and a
 	// rejection taken as suggested only without feedback of the user's own.
-	const answered = e.took?.question !== undefined && questions ? questions[e.took.question]?.words ?? '' : words;
-	const kept = !!e.accepted && (e.took ? startsFrom(answered, e.took.words) : !(suggested?.decision === 'reject' && answered.trim()));
+	const answered = (question: number | undefined) => question !== undefined && questions ? questions[question]?.words ?? '' : words;
+	const kept = !!e.accepted && (e.takes.size ? [...e.takes].some(([question, taken]) => startsFrom(answered(question), taken)) : !(suggested?.decision === 'reject' && words.trim()));
 	// Several questions are compared one by one: a pick or words one suggestion gives another question aren't its.
 	return kept || (suggested?.questions && questions
 		? suggested.questions.some((q, i) => !!questions[i] && uses(q, questions[i].selected, questions[i].words, questions[i].options))
@@ -285,7 +286,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 
 	setSuggestion(session: URI, suggestion: IChatInputSuggestion | undefined): void {
 		if (suggestion) {
-			this.entries.set(session, { suggestion, shown: false, ...(suggestion.taken ? { accepted: true } : {}) });
+			this.entries.set(session, { suggestion, shown: false, takes: new Map(), ...(suggestion.taken ? { accepted: true } : {}) });
 		} else {
 			this.entries.delete(session);
 		}
@@ -407,7 +408,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				if (entry) {
 					target.shown = entry;
 					if (words !== undefined) {
-						entry.took = { words };
+						entry.takes.set(undefined, words);
 					}
 					this.reportInteraction(session, entry, state);
 				}
@@ -536,8 +537,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		if (e) {
 			if (!item.answerRequestId) {
 				this.taken.set(item.session, { id: e.suggestion.id, text: suggestionText(e.suggestion) });
-			} else {
-				e.took = item.answerWords;
+			} else if (item.answerWords) {
+				e.takes.set(item.answerWords.question, item.answerWords.words);
 			}
 			this.reportInteraction(item.session, e, 'accepted');
 		}
