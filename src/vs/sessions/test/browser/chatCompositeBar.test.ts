@@ -35,7 +35,7 @@ import { ChatCompositeBar, IChatCompositeBarDelegate } from '../../../workbench/
 import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
 import { getSessionChatDragData, isSessionChatDrag, registerSessionChatDragEndHandler } from '../../../workbench/contrib/sessions/browser/dnd.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
-import { ARCHIVE_CHAT_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { ADD_CHAT_TO_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { SESSIONS_LIST_MARK_UNREAD_COMMAND_ID } from '../../../workbench/common/chatSessionCommands.js';
 import { ISessionsProvidersService } from '../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsListModelService } from '../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
@@ -1719,8 +1719,7 @@ suite('Sessions - ChatCompositeBar', () => {
 	});
 
 	test('double-clicking the empty space of the tab row adds a chat to the session, but not on tabs or actions', () => {
-		const addChatCommandId = 'sessions.chatCompositeBar.addChat';
-		disposables.add(CommandsRegistry.registerCommand(addChatCommandId, () => { }));
+		disposables.add(CommandsRegistry.registerCommand(ADD_CHAT_TO_SESSION_COMMAND_ID, () => { }));
 		const { bar, commandService, session, tabs } = createHarness(disposables);
 		const dblclick = (selector: string) => bar.element.querySelector<HTMLElement>(selector)!.dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
 
@@ -1735,8 +1734,8 @@ suite('Sessions - ChatCompositeBar', () => {
 			renaming: tabs.map(tab => tab.classList.contains('editing')),
 		}, {
 			calls: [
-				{ commandId: addChatCommandId, args: [session] },
-				{ commandId: addChatCommandId, args: [session] },
+				{ commandId: ADD_CHAT_TO_SESSION_COMMAND_ID, args: [session] },
+				{ commandId: ADD_CHAT_TO_SESSION_COMMAND_ID, args: [session] },
 			],
 			renaming: [false, true],
 		});
