@@ -1635,11 +1635,12 @@ function registerModalEditorCommands(): void {
 		}
 	});
 
+	const closeModalEditorTitle = localize2('closeModalEditor', 'Close Modal Editor');
 	registerAction2(class extends Action2 {
 		constructor() {
 			super({
 				id: CLOSE_MODAL_EDITOR_COMMAND_ID,
-				title: localize2('closeModalEditor', 'Close Modal Editor'),
+				title: closeModalEditorTitle,
 				category: Categories.View,
 				f1: true,
 				icon: Codicon.close,
@@ -1687,7 +1688,7 @@ function registerModalEditorCommands(): void {
 	MenuRegistry.appendMenuItem(MenuId.ModalEditorTitle, {
 		command: {
 			id: CLOSE_MODAL_EDITOR_COMMAND_ID,
-			title: localize('closeModalEditorDirty', "Close Modal Editor"),
+			title: closeModalEditorTitle,
 			icon: Codicon.closeDirty,
 			precondition: EditorPartModalContext
 		},
