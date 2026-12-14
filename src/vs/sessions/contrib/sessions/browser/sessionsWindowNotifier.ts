@@ -129,7 +129,8 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 		let timestamp: number;
 		const completedNotificationScheduler = store.add(new RunOnceScheduler(() => void this._notify(session, SessionStatus.Completed, chat.get(), timestamp), this._getCompletedNotificationDelay()));
 		store.add(autorun(reader => {
-			const target = chat.read(reader) ?? session;
+			const currentChat = chat.read(reader);
+			const target = currentChat ?? session;
 			const next = target.status.read(reader);
 			if (next === SessionStatus.Error) {
 				// An unreachable host presents active requests as errors, but has not resolved them.
@@ -147,7 +148,7 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 				void this._hostService.clearWindowAttention([getChatNotificationDedupeKey(resource, ChatNotificationKind.NeedsInput)], timestamp);
 			}
 			// Prefer the provider's shared revision. Some providers don't advance it for every status change.
-			const updated = target.updatedAt.get()?.getTime();
+			const updated = target.updatedAt.read(undefined)?.getTime();
 			const now = Date.now();
 			timestamp = updated !== undefined && updated > (modified ?? 0) && updated <= now ? updated : now;
 			modified = updated;
@@ -162,7 +163,7 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 				completedNotificationScheduler.cancel();
 			}
 			if (next === SessionStatus.NeedsInput || next === SessionStatus.Error) {
-				void this._notify(session, next, chat.get(), timestamp);
+				void this._notify(session, next, currentChat, timestamp);
 			}
 		}));
 	}
