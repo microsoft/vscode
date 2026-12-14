@@ -1056,6 +1056,7 @@
 		"--session-indent-guides-indented",
 		"--editor-font-size",
 		"--getting-started-focus-outline-radius",
+		"--menu-entry-icon-mask",
 		"--background-dark",
 		"--background-light",
 		"--mobile-list-text-inset",
