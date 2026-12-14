@@ -2,7 +2,7 @@
   "name": "code-oss-dev",
   "version": "1.151.0",
   "packageManager": "pnpm@12.26.0",
-  "distro": "d5822bdcdbce1460f5a5b72c35933d722cbad67b",
+  "distro": "1fb53f712bdf49f79d6e05cca6f41e4379d77a42",
   "nativeBuild": {
     "runtime": "electron",
     "target": "43.8.13",
