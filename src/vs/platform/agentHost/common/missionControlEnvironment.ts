@@ -234,7 +234,7 @@ export type MissionControlConnectBlockedReason =
 	| 'policyDisabled'
 	/** The agent host's policy requires an account in an organization approved by the administrator. */
 	| 'requireSSOUnsatisfied'
-	/** No GitHub account is signed in. */
+	/** No GitHub account is signed in, or the account signed out while connecting. */
 	| 'signedOut'
 	/** The signed-in account has no user-shared environment with this id. */
 	| 'notFound';

@@ -17,13 +17,13 @@ import { registerTerminalDefaultProfileConfiguration } from '../../../../platfor
 import { terminalIconsEqual, terminalProfileArgsMatch } from '../../../../platform/terminal/common/terminalProfiles.js';
 import { ITerminalInstanceService } from './terminal.js';
 import { refreshTerminalActions } from './terminalActions.js';
-import { IRegisterContributedProfileArgs, ITerminalProfileProvider, ITerminalProfileService } from '../common/terminal.js';
+import { canUseContributedProfile, IRegisterContributedProfileArgs, ITerminalProfileProvider, ITerminalProfileService } from '../common/terminal.js';
 import { TerminalContextKeys } from '../common/terminalContextKey.js';
 import { ITerminalContributionService } from '../common/terminalExtensionPoints.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
-import { hasKey, isString } from '../../../../base/common/types.js';
+import { isString } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { AGENT_HOST_SCHEME } from '../../../../platform/agentHost/common/agentHostUri.js';
 
@@ -172,27 +172,13 @@ export class TerminalProfileService extends Disposable implements ITerminalProfi
 	}
 
 	private async _updateContributedProfiles(): Promise<boolean> {
-		const excludedContributedProfiles = await this._getExcludedContributedProfileTitles();
-		const filteredContributedProfiles = [
-			...Array.from(this._terminalContributionService.terminalProfiles.filter(p => !excludedContributedProfiles.includes(p.title))),
-			...this._internalContributedProfiles.filter(p => !excludedContributedProfiles.includes(p.title)),
-		];
+		const platformKey = await this.getPlatformKey();
+		const configProfiles = this._configurationService.getValue<Record<string, ITerminalProfileObject>>(TerminalSettingPrefix.Profiles + platformKey);
+		const filteredContributedProfiles = [...this._terminalContributionService.terminalProfiles, ...this._internalContributedProfiles]
+			.filter(p => configProfiles?.[p.title] !== null);
 		const contributedProfilesChanged = !arrays.equals(filteredContributedProfiles, this._contributedProfiles, contributedProfilesEqual);
 		this._contributedProfiles = filteredContributedProfiles;
 		return contributedProfilesChanged;
-	}
-
-	/** The titles of contributed profiles that the user's profiles setting sets to `null`. */
-	private async _getExcludedContributedProfileTitles(): Promise<string[]> {
-		const platformKey = await this.getPlatformKey();
-		const excludedContributedProfiles: string[] = [];
-		const configProfiles: { [key: string]: ITerminalExecutable | null | undefined } = this._configurationService.getValue(TerminalSettingPrefix.Profiles + platformKey);
-		for (const [profileName, value] of Object.entries(configProfiles)) {
-			if (value === null) {
-				excludedContributedProfiles.push(profileName);
-			}
-		}
-		return excludedContributedProfiles;
 	}
 
 	getContributedProfileProvider(extensionIdentifier: string, id: string): ITerminalProfileProvider | undefined {
@@ -296,64 +282,39 @@ export class TerminalProfileService extends Disposable implements ITerminalProfi
 		return toDisposable(() => this._defaultProfileOverrideResolvers.delete(resolver));
 	}
 
-	async getDefaultProfileOverride(cwd?: URI, includeGlobalOverride = true): Promise<IExtensionTerminalProfile | undefined> {
-		if (cwd) {
+	async getContributedDefaultProfile(shellLaunchConfig: IShellLaunchConfig, includeGlobalOverride = true): Promise<IExtensionTerminalProfile | undefined> {
+		if (!canUseContributedProfile(shellLaunchConfig)) {
+			return undefined;
+		}
+		let cwd = shellLaunchConfig.cwd;
+		if (typeof cwd === 'string' && cwd.startsWith(`${AGENT_HOST_SCHEME}:`)) {
+			cwd = URI.parse(cwd);
+		}
+		if (URI.isUri(cwd)) {
 			for (const resolver of this._defaultProfileOverrideResolvers) {
 				const profile = resolver(cwd);
 				if (profile) {
 					return profile;
 				}
 			}
-		}
-		if (!includeGlobalOverride) {
-			return undefined;
-		}
-		const override = this._defaultProfileOverride;
-		if (!override) {
-			return undefined;
-		}
-		return this.contributedProfiles.find(p => p.extensionIdentifier === override.extensionIdentifier && p.id === override.id)
-			?? await this._getUnlistedInternalContributedProfile(override.extensionIdentifier, override.id);
-	}
-
-	async getContributedDefaultProfile(shellLaunchConfig: IShellLaunchConfig, includeGlobalOverride = true): Promise<IExtensionTerminalProfile | undefined> {
-		// prevents recursion with the MainThreadTerminalService call to create terminal
-		// and defers to the provided launch config when an executable is provided
-		if (shellLaunchConfig
-			&& !shellLaunchConfig.extHostTerminalId
-			&& !shellLaunchConfig.attachPersistentProcess
-			&& !shellLaunchConfig.customPtyImplementation
-			&& !hasKey(shellLaunchConfig, { executable: true })) {
-			// Programmatic override takes priority over configuration
-			const cwd = URI.isUri(shellLaunchConfig.cwd)
-				? shellLaunchConfig.cwd
-				: typeof shellLaunchConfig.cwd === 'string' && shellLaunchConfig.cwd.startsWith(`${AGENT_HOST_SCHEME}:`)
-					? URI.parse(shellLaunchConfig.cwd)
-					: undefined;
-			const overridden = await this.getDefaultProfileOverride(cwd, includeGlobalOverride);
-			if (overridden) {
-				return overridden;
+			if (cwd.scheme === AGENT_HOST_SCHEME) {
+				return undefined;
 			}
-			const key = await this.getPlatformKey();
-			const defaultProfileName = this._configurationService.getValue(`${TerminalSettingPrefix.DefaultProfile}${key}`);
-			const contributedDefaultProfile = this.contributedProfiles.find(p => p.title === defaultProfileName);
-			return contributedDefaultProfile;
 		}
-		return undefined;
-	}
 
-	/**
-	 * An internal profile that {@link contributedProfiles} will list but does not yet,
-	 * because the throttled refresh has not run since it was registered: for example,
-	 * when the first terminal of a window opens right after the profile was registered.
-	 */
-	private async _getUnlistedInternalContributedProfile(extensionIdentifier: string, id: string): Promise<IExtensionTerminalProfile | undefined> {
-		const profile = this._internalContributedProfiles.find(p => p.extensionIdentifier === extensionIdentifier && p.id === id);
-		if (!profile || this._availableProfiles?.some(p => p.profileName === profile.title)) {
-			return undefined;
+		const key = await this.getPlatformKey();
+		const override = includeGlobalOverride && this._defaultProfileOverride;
+		if (override) {
+			const matches = (p: IExtensionTerminalProfile) => p.extensionIdentifier === override.extensionIdentifier && p.id === override.id;
+			// An internal profile may be registered before the throttled profile refresh.
+			const profile = this._internalContributedProfiles.find(matches) ?? this.contributedProfiles.find(matches);
+			if (profile && !this._availableProfiles?.some(p => p.profileName === profile.title)
+				&& this._configurationService.getValue<Record<string, ITerminalProfileObject>>(TerminalSettingPrefix.Profiles + key)?.[profile.title] !== null) {
+				return profile;
+			}
 		}
-		const excludedContributedProfiles = await this._getExcludedContributedProfileTitles();
-		return excludedContributedProfiles.includes(profile.title) ? undefined : profile;
+		const defaultProfileName = this._configurationService.getValue(`${TerminalSettingPrefix.DefaultProfile}${key}`);
+		return this.contributedProfiles.find(p => p.title === defaultProfileName);
 	}
 }
 

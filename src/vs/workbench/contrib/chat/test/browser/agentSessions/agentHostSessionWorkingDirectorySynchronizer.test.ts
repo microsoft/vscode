@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { timeout } from '../../../../../../base/common/async.js';
-import { identityAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { createAgentHostResourceUriMapper, identityAgentHostResourceUriMapper, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
@@ -175,13 +175,14 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 		trusted: boolean | ((uri: URI) => boolean | Promise<boolean>) = true,
 		folders = [retained, added],
 		onDidChangeTrustedFolders: Event<void> = Event.None,
+		configuration = workspaceFile,
 	) {
 		const workspaceContextService = new class extends mock<IWorkspaceContextService>() {
 			override readonly onDidChangeWorkspaceFolders = workspaceFolderChanges.event;
 			override getWorkspace(): IWorkspace {
 				return testIWorkspace({
 					id: 'workspace',
-					configuration: workspaceFile,
+					configuration,
 					folders: folders.map(toWorkspaceFolder),
 				});
 			}
@@ -244,6 +245,19 @@ suite('AgentHostSessionWorkingDirectorySynchronizer', () => {
 			});
 		});
 	}
+
+	test('a saved Agent Host workspace follows only edits on its own host', async () => {
+		const remote = (uri: URI) => toAgentHostUri(uri, 'cloudsandbox__test');
+		const other = toAgentHostUri(URI.file('/elsewhere'), 'cloudsandbox__other');
+		const synchronizer = createSynchronizer(true, [remote(retained), remote(added), other, added], Event.None, remote(workspaceFile));
+		const subscription = createSubscription();
+		const connection = new TestConnection(subscription);
+		connection.resourceUris = createAgentHostResourceUriMapper('cloudsandbox__test');
+		disposables.add(synchronizer.register({ session, provider: 'claude', connection, subscription }));
+		editWorkspace([other, added, remote(added)], [remote(stale)]);
+		await synchronizer.reconcile(session, CancellationToken.None);
+		assert.deepStrictEqual(connection.dispatched, [setAdded, removeStale]);
+	});
 
 	test('uses ordinary optimistic dispatch and pending state suppresses duplicate deltas', async () => {
 		const synchronizer = createSynchronizer();

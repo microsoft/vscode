@@ -48,9 +48,7 @@ function isGitHubResource(resource: string): boolean {
  *    the current connection challenge.
  *  - **Scheme**: the host advertises provider `copilot` but addresses sessions as `ahp-session`.
  *  - **Directory**: prepare an advertised repository checkout before creating a session.
- *  - **Trust**: managed sandboxes skip the chat's workspace-trust gate, as their authority is trusted. A
- *    user-local host runs agents in folders of the user's own machine, so it keeps the gate, as SSH and
- *    tunnel hosts do; an editor window opened on one of its folders asks for trust before a turn runs.
+ *  - **Trust**: only managed sandboxes bypass workspace trust; user-local hosts run on the user's own computer.
  *
  * Returns `undefined` for non-sandbox addresses.
  */
@@ -121,10 +119,7 @@ export function isCloudSandboxConnectionAddress(address: string): boolean {
 	return address.startsWith(CLOUD_SANDBOX_ADDRESS_PREFIX);
 }
 
-/**
- * Whether a connection address identifies a user-local GitHub Environment, a machine of the user's
- * that Mission Control relays to, rather than a managed sandbox.
- */
+/** Whether Mission Control relays to a user's computer rather than a managed sandbox. */
 export function isUserLocalCloudSandboxConnectionAddress(entries: readonly IRemoteAgentHostEntry[], address: string): boolean {
 	const connection = isCloudSandboxConnectionAddress(address) ? entries.find(entry => getEntryAddress(entry) === address)?.connection : undefined;
 	return connection?.type === RemoteAgentHostEntryType.CloudSandbox && connection.environmentKind === 'user-local';

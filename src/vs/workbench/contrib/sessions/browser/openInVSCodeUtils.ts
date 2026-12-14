@@ -75,10 +75,7 @@ function getRemoteAgentHostEntry(
 	return remoteAgentHostService.getEntryByAddress(provider.remoteAddress);
 }
 
-/**
- * Returns the Agent Host authority of the provider's GitHub Environment, or undefined when the provider is not on one.
- * A desktop editor window whose folders have this authority connects to the environment itself.
- */
+/** The authority a desktop editor can open directly for a user-local GitHub Environment. */
 export function getGitHubEnvironmentAuthority(
 	providerId: string,
 	sessionsProvidersService: ISessionsProvidersService,
@@ -207,7 +204,7 @@ export async function resolveGitHubEnvironmentTunnelAuthority(providerId: string
 	if (availability !== 'available') {
 		services.notificationService.error(availability === 'disconnected'
 			? localize('openInVSCode.gitHubEnvironmentDisconnected', "Can't open folders on '{0}' in an editor window while the Agents window isn't connected to '{0}'. Connect to '{0}', then try again.", name)
-			: localize('openInVSCode.devTunnelUnsupported', "Can't open folders on '{0}' in an editor window. Editor windows can't connect through GitHub environments, and the agent host on '{0}' doesn't support sharing '{0}' through a Dev Tunnel.", name));
+			: localize('openInVSCode.devTunnelUnsupported', "Can't open these folders directly in an editor window. The agent host on '{0}' doesn't support sharing through a Dev Tunnel.", name));
 		return 'canceled';
 	}
 	const existing = services.devTunnelService.getTunnel(address);
@@ -216,7 +213,7 @@ export async function resolveGitHubEnvironmentTunnelAuthority(providerId: string
 	}
 	const { confirmed } = await services.dialogService.confirm({
 		message: localize('openInVSCode.shareDevTunnel', "Share '{0}' through a Dev Tunnel?", name),
-		detail: localize('openInVSCode.shareDevTunnelDetail', "Editor windows can't connect through GitHub environments, but they can connect through Dev Tunnels. '{0}' stays shared as a GitHub environment and is also shared through a Dev Tunnel, using its own Dev Tunnels sign-in.", name),
+		detail: localize('openInVSCode.shareDevTunnelDetail', "Opening these folders in an editor window requires a Dev Tunnel. '{0}' stays shared as a GitHub environment and is also shared through a Dev Tunnel, using its own Dev Tunnels sign-in.", name),
 		primaryButton: localize({ key: 'openInVSCode.shareDevTunnelButton', comment: ['&& denotes a mnemonic'] }, "&&Share and Open"),
 	});
 	if (!confirmed) {

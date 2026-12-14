@@ -28,10 +28,8 @@ import { IAuthenticationService } from '../../../../services/authentication/comm
 const INVENTORY_PREFIX = 'missionControl.userLocalHosts.v1.';
 const OWN_ENVIRONMENT_PREFIX = 'missionControl.ownEnvironment.v1.';
 const CONNECT_TIMEOUT_MS = 60_000;
-/** How often a connection lists environments again when a newer list supersedes its own. */
-const MAX_SUPERSEDED_CONNECT_DISCOVERIES = 2;
-/** How often a connection waits for initialization again when a newer one, such as the one started when the account becomes known, supersedes its own. */
-const MAX_SUPERSEDED_CONNECT_INITIALIZATIONS = 2;
+/** How often a connection waits for initialization, or lists environments, again when a newer one supersedes its own. */
+const MAX_SUPERSEDED_CONNECT_STEPS = 2;
 
 type MissionControlConnectionAttemptEvent = IConnectionTelemetryError & {
 	outcome: 'success' | 'failure' | 'cancelled' | 'timeout';
@@ -67,6 +65,8 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 	private _initializing: Promise<void> | undefined;
 	private _connectList: { readonly source: CancellationTokenSource; promise: Promise<void>; waiters: number } | undefined;
 	private readonly _connects = this._register(new DisposableMap<string, CancellationTokenSource>());
+	/** Why the service withdrew a pending connection, such as its account signing out. */
+	private readonly _withdrawnConnects = new WeakMap<CancellationTokenSource, MissionControlConnectBlockedReason>();
 	private readonly _pendingConnects = new Map<string, Promise<void>>();
 	private readonly _discoveryCancellation = this._register(new MutableDisposable<CancellationTokenSource>());
 	private readonly _lifetimeToken = cancelOnDispose(this._store);
@@ -89,14 +89,14 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 		this._register(toDisposable(() => this._withdraw()));
 		this._register(_api.onDidChangeAccount(account => {
 			if (account !== this._accountKey) {
-				this._withdraw();
+				this._withdraw(account ? undefined : 'signedOut');
 				void this.refresh(CancellationToken.None).catch(error => this._reportBackgroundError(error));
 			}
 		}));
 		this._register(authentication.onDidChangeSessions(e => {
 			if (e.event.removed?.some(session => JSON.stringify([e.providerId, session.account.id]) === this._accountKey)
 				&& ![...(e.event.added ?? []), ...(e.event.changed ?? [])].some(session => JSON.stringify([e.providerId, session.account.id]) === this._accountKey)) {
-				this._withdraw();
+				this._withdraw('signedOut');
 			}
 		}));
 		const updateEnabled = () => {
@@ -193,7 +193,7 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 		const own = account ? await this._local.getMissionControlEnvironmentId?.() : undefined;
 		this._checkGeneration(generation);
 		if (account !== this._accountKey) {
-			this._withdraw();
+			this._withdraw(account ? undefined : 'signedOut');
 			this._accountKey = account;
 			if (account) {
 				this._setOwnEnvironmentId(account, own ?? this._storage.get(this._ownEnvironmentStorageKey(account), StorageScope.PROFILE), !!own);
@@ -362,8 +362,8 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 				}
 				throw new Error(localize('missionControl.connectTimedOut', "Connecting to the environment timed out. Ensure its owning application is running, then reconnect."));
 			}
-			// A connection withdrawn because GitHub Environments became unavailable names the reason.
-			const blocked = isCancellationError(error) && !(error instanceof MissionControlConnectBlockedError) && !token.isCancellationRequested ? this._connectBlockedReason() : undefined;
+			// A connection withdrawn because GitHub Environments became unavailable or its account signed out names the reason.
+			const blocked = isCancellationError(error) && !(error instanceof MissionControlConnectBlockedError) && !token.isCancellationRequested ? this._connectBlockedReason() ?? this._withdrawnConnects.get(source) : undefined;
 			throw blocked ? new MissionControlConnectBlockedError(blocked) : error;
 		} finally {
 			if (this._connects.get(id) === source) {
@@ -462,7 +462,7 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 				await raceCancellationError(this.initialize(), token);
 				return;
 			} catch (error) {
-				if (!isCancellationError(error) || token.isCancellationRequested || this._store.isDisposed || superseded >= MAX_SUPERSEDED_CONNECT_INITIALIZATIONS) {
+				if (!isCancellationError(error) || token.isCancellationRequested || this._store.isDisposed || superseded >= MAX_SUPERSEDED_CONNECT_STEPS) {
 					throw error;
 				}
 				const blocked = this._connectBlockedReason();
@@ -487,7 +487,7 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 				await this._listForConnect(token);
 			} catch (error) {
 				// A newer list of the same account, such as the one started when a setting or the host policy changed, supersedes this one.
-				if (isCancellationError(error) && generation === this._generation && !token.isCancellationRequested && superseded < MAX_SUPERSEDED_CONNECT_DISCOVERIES) {
+				if (isCancellationError(error) && generation === this._generation && !token.isCancellationRequested && superseded < MAX_SUPERSEDED_CONNECT_STEPS) {
 					continue;
 				}
 				throw error;
@@ -584,13 +584,18 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 		}
 	}
 
-	private _cancelConnect(id: string): void {
-		this._connects.get(id)?.cancel();
+	private _cancelConnect(id: string, reason?: MissionControlConnectBlockedReason): void {
+		const source = this._connects.get(id);
+		if (source && reason) {
+			this._withdrawnConnects.set(source, reason);
+		}
+		source?.cancel();
 		this._connects.deleteAndDispose(id);
 		this._pendingConnects.delete(id);
 	}
 
-	private _withdraw(): void {
+	/** @param reason Why pending connections fail; without one, they are cancelled silently. */
+	private _withdraw(reason?: MissionControlConnectBlockedReason): void {
 		// A window learning its first account is not an invalidation: connections started before it continue.
 		const invalidated = this._store.isDisposed || this._accountKey !== undefined || !this.enabled;
 		this._generation++;
@@ -601,13 +606,13 @@ export class MissionControlEnvironmentService extends Disposable implements IMis
 		this._connectList?.source.cancel();
 		this._connectList = undefined;
 		for (const host of this.hosts.get()) {
-			this._cancelConnect(host.id);
+			this._cancelConnect(host.id, reason);
 			void this._connections.disconnect(host.id).catch(error => this._log.error('Failed to withdraw Mission Control host', error));
 		}
 		if (invalidated) {
 			// Connections that are still resolving the account or listing environments have no listed host yet.
 			for (const id of [...this._connects.keys()]) {
-				this._cancelConnect(id);
+				this._cancelConnect(id, reason);
 			}
 		}
 		this._accountKey = undefined;

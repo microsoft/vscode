@@ -411,23 +411,18 @@ suite('VS Code Actions', () => {
 		});
 	}
 
-	function stubGitHubEnvironment(): { authority: string; calls: { toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[]; options?: IOpenWindowOptions }[] } {
+	function stubGitHubEnvironment(managed = false) {
 		const address = 'cloudsandbox:environment';
 		const calls: { toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[]; options?: IOpenWindowOptions }[] = [];
 		const provider: ISessionsProvider = upcastPartial<IAgentHostSessionsProvider>({ id: 'agenthost-test', remoteAddress: address });
-		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
-			override async getWindows(): Promise<IOpenedMainWindow[]> {
-				return [];
-			}
-			override async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions): Promise<void> {
-				calls.push({ toOpen, options });
-			}
-		}());
+		instantiationService.stub(INativeHostService, {
+			async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions) { calls.push({ toOpen, options }); },
+		});
 		instantiationService.stub(ISessionsProvidersService, { getProvider: <T extends ISessionsProvider>() => provider as T });
 		instantiationService.stub(IRemoteAgentHostService, {
 			getEntryByAddress: () => ({
 				name: 'Windows dev box',
-				connection: { type: RemoteAgentHostEntryType.CloudSandbox, address, environmentId: 'environment', environmentKind: 'user-local' },
+				connection: { type: RemoteAgentHostEntryType.CloudSandbox, address, environmentId: 'environment', environmentKind: managed ? undefined : 'user-local' },
 			}),
 		});
 		return { authority: agentHostAuthority(address), calls };
@@ -463,35 +458,27 @@ suite('VS Code Actions', () => {
 
 		await openThroughAction(session, upcastPartial<IChat>({ resource, workspace: session.mainChat.get().workspace }));
 
-		assert.deepStrictEqual({
-			calls: calls.map(call => ({
-				folders: Array.isArray(call.toOpen) ? call.toOpen.filter(isFolderToOpen).map(openable => ({ uri: openable.folderUri.toString(), label: openable.label })) : call.toOpen,
-				forceNewWindow: call.options?.forceNewWindow,
-				chatSessionToOpen: call.options?.chatSessionToOpen?.toString(),
-			})),
-			notifications,
-			handoffEvents,
-		}, {
+		assert.deepStrictEqual({ calls, notifications, handoffEvents }, {
 			calls: [{
-				folders: [{ uri: folder.toString(), label: 'C:\\Users\\test\\project [Windows dev box]' }],
-				forceNewWindow: true,
-				chatSessionToOpen: resource.toString(),
+				toOpen: [{ folderUri: folder, label: 'C:\\Users\\test\\project [Windows dev box]' }],
+				options: { forceNewWindow: true, chatSessionToOpen: resource },
 			}],
 			notifications: [],
 			handoffEvents: [{ outcome: 'opened', folderCount: 1, openedWorkspaceFile: false, sessionIncluded: true }],
 		});
 	});
 
-	for (const folders of [
-		[toAgentHostUri(URI.file('/remote/project'), agentHostAuthority('cloudsandbox:environment')), URI.file('/local/project')],
-		[toAgentHostUri(URI.file('/remote/project'), agentHostAuthority('cloudsandbox:other'))],
+	const environmentFolder = toAgentHostUri(URI.file('/remote/project'), agentHostAuthority('cloudsandbox:environment'));
+	for (const { name, folders, managed } of [
+		{ name: 'mixed folders', folders: [environmentFolder, URI.file('/local/project')] },
+		{ name: 'another environment', folders: [toAgentHostUri(URI.file('/remote/project'), agentHostAuthority('cloudsandbox:other'))] },
+		{ name: 'managed sandbox', folders: [environmentFolder], managed: true },
 	]) {
-		test(`does not open a GitHub Environment chat's folders as they are when one is not on the environment (${folders.length} folders)`, async () => {
-			const { calls } = stubGitHubEnvironment();
+		test(`does not open GitHub Environment folders directly: ${name}`, async () => {
+			const { calls } = stubGitHubEnvironment(managed);
 
 			await openThroughAction(createSession('elsewhere', true, folders));
 
-			// The Dev Tunnel flow instead, which opens an empty editor window as the computer can't be shared through one
 			assert.deepStrictEqual({ calls, notifications, handoffEvents }, {
 				calls: [{ toOpen: { remoteAuthority: null }, options: undefined }],
 				notifications: [],
@@ -539,7 +526,7 @@ suite('VS Code Actions', () => {
 			`error: Couldn't share 'Laptop' through a Dev Tunnel: VS Code on 'Laptop' has no Dev Tunnels sign-in for the GitHub account that 'Laptop' is shared with. On 'Laptop', run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account, then try again.`,
 		]],
 		['explains that its agent host does not support it', 'unsupported', undefined, [true], undefined, undefined, [
-			`error: Can't open folders on 'Laptop' in an editor window. Editor windows can't connect through GitHub environments, and the agent host on 'Laptop' doesn't support sharing 'Laptop' through a Dev Tunnel.`,
+			`error: Can't open these folders directly in an editor window. The agent host on 'Laptop' doesn't support sharing through a Dev Tunnel.`,
 		]],
 		['explains that it needs a connection', 'disconnected', undefined, [true], undefined, undefined, [
 			`error: Can't open folders on 'Laptop' in an editor window while the Agents window isn't connected to 'Laptop'. Connect to 'Laptop', then try again.`,

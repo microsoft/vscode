@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../../nls.js';
+import { isWeb } from '../../../../../base/common/platform.js';
 import { PolicyCategory } from '../../../../../base/common/policy.js';
 import { AgentHostOpenOnWebAndMobileSettingId } from '../../../../../platform/agentHost/common/agentService.js';
 import { CloudSandboxAutoConnectOnOpenSettingId, CloudSandboxPortForwardingEnabledSettingId, CloudSandboxSessionFeedEnabledSettingId, ICloudSandboxAgentHostService, ICloudSandboxApiService, ICloudSandboxDraftPreparationService } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { RemoteAgentHostsEnabledSettingId, WorkspaceRemoteAgentHostsSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
 import { COPILOT_REMOTE_CONTROL_MODE_KEY } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
@@ -52,11 +54,9 @@ registerSingleton(IGitHubEnvironmentDevTunnelService, GitHubEnvironmentDevTunnel
 registerSingleton(IMissionControlAvailabilityService, MissionControlAvailabilityService, InstantiationType.Delayed);
 registerSingleton(IRemoteAgentHostConnectionCustomizationService, RemoteAgentHostConnectionCustomizationService, InstantiationType.Delayed);
 registerSingleton(IAgentHostAdvertisedAuthenticationResolver, RemoteAgentHostAuthenticationResolver, InstantiationType.Delayed);
-// The workspace connector admits user-local GitHub Environment connections before their sessions are listed.
-registerSingleton(IGitHubEnvironmentWorkspaceService, GitHubEnvironmentWorkspaceService, InstantiationType.Eager);
+registerSingleton(IGitHubEnvironmentWorkspaceService, new SyncDescriptor(GitHubEnvironmentWorkspaceService, [isWeb]));
 
-// Before RemoteAgentHostContribution: an editor window can already be connected to the GitHub Environment of its folders,
-// and that connection must be set up with the cloud sandbox customization this contribution registers.
+// Register cloud customizations before discovering agents on already-connected workspace hosts.
 registerWorkbenchContribution2(EditorCloudSandboxContribution.ID, EditorCloudSandboxContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(RemoteAgentHostContribution.ID, RemoteAgentHostContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(EditorExtensionRemoteAgentHostsContribution.ID, EditorExtensionRemoteAgentHostsContribution, WorkbenchPhase.AfterRestored);

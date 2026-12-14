@@ -153,7 +153,7 @@ class TestAgentConnection extends mock<IAgentConnection>() {
 		this._onDidApplyAction.fire({ channel: '', action, serverSeq: 1, origin: undefined });
 	}
 
-	disposeEmitters(): void {
+	dispose(): void {
 		this._onDidApplyAction.dispose();
 	}
 }
@@ -171,8 +171,7 @@ suite('AgentHostTerminalService', () => {
 
 	setup(() => {
 		terminalService = new TestTerminalService(store);
-		connection = new TestAgentConnection();
-		store.add({ dispose: () => connection.disposeEmitters() });
+		connection = store.add(new TestAgentConnection());
 		profileProviders = new Map();
 		contributedProfiles = [];
 		remoteHosts = [];
@@ -196,11 +195,7 @@ suite('AgentHostTerminalService', () => {
 				}
 				override registerDefaultProfileOverrideResolver(resolver: (cwd: URI) => IExtensionTerminalProfile | undefined): IDisposable {
 					resolveDefaultProfileOverride = resolver;
-					return toDisposable(() => {
-						if (resolveDefaultProfileOverride === resolver) {
-							resolveDefaultProfileOverride = undefined;
-						}
-					});
+					return toDisposable(() => resolveDefaultProfileOverride = undefined);
 				}
 			},
 			new class extends mock<IQuickInputService>() {
@@ -242,7 +237,7 @@ suite('AgentHostTerminalService', () => {
 		await service.reviveTerminal(connection, URI.parse('agenthost-terminal:/tool-terminal'), 'tool-session');
 
 		// Like a chat session in a regular window, which has no entry for the remote host it runs on.
-		const remote = new TestAgentConnection('remote-client', AgentHostClientConnectionKind.SSH);
+		const remote = store.add(new TestAgentConnection('remote-client', AgentHostClientConnectionKind.SSH));
 		remoteHosts.push({ address: 'ssh://devbox', name: 'devbox', clientId: remote.clientId, status: RemoteAgentHostConnectionStatus.connected });
 		await service.createTerminal(remote);
 		// The host is renamed while it stays connected.
@@ -261,8 +256,7 @@ suite('AgentHostTerminalService', () => {
 	});
 
 	test('reports the exit code of the command that starts after subscribing, not of commands in the history the terminal attaches with', async () => {
-		const otherConnection = new TestAgentConnection('other-client');
-		store.add({ dispose: () => otherConnection.disposeEmitters() });
+		const otherConnection = store.add(new TestAgentConnection('other-client'));
 		connection.terminalContent = [{ type: 'command', commandId: 'earlier', commandLine: 'ls', output: '', timestamp: 0, isComplete: true, exitCode: 1 }];
 		const instance = await service.createTerminal(connection);
 		const other = await service.createTerminal(otherConnection);
@@ -295,8 +289,7 @@ suite('AgentHostTerminalService', () => {
 		store.add(service.onDidFinishCommand(instance)!(exitCode => finished.push(exitCode)));
 		connection.fireTerminalAction({ type: ActionType.TerminalCommandExecuted, commandId: 'modprobe', commandLine: 'sudo modprobe nf_conntrack', timestamp: 2 });
 
-		const reconnected = new TestAgentConnection('reconnected-client');
-		store.add({ dispose: () => reconnected.disposeEmitters() });
+		const reconnected = store.add(new TestAgentConnection('reconnected-client'));
 		reconnected.terminalContent = [
 			{ type: 'command', commandId: 'install', commandLine: 'sudo apt-get install -y slirp4netns', output: '', timestamp: 1, isComplete: true, exitCode: 0, durationMs: 5 },
 			{ type: 'command', commandId: 'modprobe', commandLine: 'sudo modprobe nf_conntrack', output: '', timestamp: 2, isComplete: true, exitCode: 1, durationMs: 3 },
@@ -326,8 +319,7 @@ suite('AgentHostTerminalService', () => {
 	test('reconnects only terminals for the host address and keeps the newest client during overlapping recovery', async () => {
 		const address = 'ssh://host-a';
 		const otherAddress = 'ssh://host-b';
-		const otherConnection = new TestAgentConnection('host-b-client');
-		store.add({ dispose: () => otherConnection.disposeEmitters() });
+		const otherConnection = store.add(new TestAgentConnection('host-b-client'));
 		remoteHosts.push(
 			{ address, name: 'Host A', clientId: connection.clientId, status: RemoteAgentHostConnectionStatus.connected },
 			{ address: otherAddress, name: 'Host B', clientId: otherConnection.clientId, status: RemoteAgentHostConnectionStatus.connected },
@@ -352,10 +344,8 @@ suite('AgentHostTerminalService', () => {
 			return true;
 		};
 
-		const connection2 = new TestAgentConnection('client-2');
-		const connection3 = new TestAgentConnection('client-3');
-		store.add({ dispose: () => connection2.disposeEmitters() });
-		store.add({ dispose: () => connection3.disposeEmitters() });
+		const connection2 = store.add(new TestAgentConnection('client-2'));
+		const connection3 = store.add(new TestAgentConnection('client-3'));
 		const reconnect2 = service.reconnectTerminals(connection2, address);
 		const reconnect3 = service.reconnectTerminals(connection3, address);
 		const result3 = await reconnect3;
@@ -387,8 +377,7 @@ suite('AgentHostTerminalService', () => {
 
 		let attempts = 0;
 		pty.reconnect = async () => ++attempts > 1;
-		const replacement = new TestAgentConnection('replacement-client');
-		store.add({ dispose: () => replacement.disposeEmitters() });
+		const replacement = store.add(new TestAgentConnection('replacement-client'));
 
 		const failedAttempt = await service.reconnectTerminals(replacement, address);
 		const retry = await service.reconnectTerminals(replacement, address);
@@ -400,7 +389,14 @@ suite('AgentHostTerminalService', () => {
 		});
 	});
 
+	function prepareReconnect() {
+		const address = 'ssh://host-a';
+		remoteHosts.push({ address, name: 'Host A', clientId: connection.clientId, status: RemoteAgentHostConnectionStatus.connected });
+		return () => service.reconnectTerminals(store.add(new TestAgentConnection('replacement')), address);
+	}
+
 	test('instance disposal locally disposes a created PTY without deleting the host terminal', async () => {
+		const reconnect = prepareReconnect();
 		const instance = await service.createTerminal(connection);
 		const pty = terminalService.createPty();
 		await pty.start();
@@ -410,7 +406,7 @@ suite('AgentHostTerminalService', () => {
 		instance.dispose();
 		pty.input('ignored');
 		await Promise.resolve();
-		const reconnectResult = await service.reconnectTerminals(connection, connection.clientId);
+		const reconnectResult = await reconnect();
 
 		assert.deepStrictEqual({
 			createTerminalCallCount: connection.createTerminalCallCount,
@@ -428,12 +424,13 @@ suite('AgentHostTerminalService', () => {
 	});
 
 	test('a PTY created after its terminal instance was disposed is immediately disposed', async () => {
+		const reconnect = prepareReconnect();
 		const instance = await service.createTerminal(connection);
 
 		instance.dispose();
 		const pty = terminalService.createPty();
 		const startResult = await pty.start();
-		const reconnectResult = await service.reconnectTerminals(connection, connection.clientId);
+		const reconnectResult = await reconnect();
 
 		assert.deepStrictEqual({
 			startResult,
@@ -449,6 +446,7 @@ suite('AgentHostTerminalService', () => {
 	});
 
 	test('instance disposal locally disposes a revived attach-only PTY and allows revival again', async () => {
+		const reconnect = prepareReconnect();
 		const terminalUri = URI.parse('agenthost-terminal:/tool-terminal');
 		const instance = await service.reviveTerminal(connection, terminalUri, 'tool-session');
 		const pty = terminalService.createPty();
@@ -458,7 +456,7 @@ suite('AgentHostTerminalService', () => {
 		instance.dispose();
 		instance.dispose();
 		const replacement = await service.reviveTerminal(connection, terminalUri, 'tool-session');
-		const reconnectResult = await service.reconnectTerminals(connection, connection.clientId);
+		const reconnectResult = await reconnect();
 
 		assert.deepStrictEqual({
 			createTerminalCallCount: connection.createTerminalCallCount,
@@ -476,6 +474,7 @@ suite('AgentHostTerminalService', () => {
 	});
 
 	test('a late revived PTY cannot replace the current PTY registration', async () => {
+		const reconnect = prepareReconnect();
 		const terminalUri = URI.parse('agenthost-terminal:/tool-terminal');
 		const oldInstance = await service.reviveTerminal(connection, terminalUri, 'tool-session');
 		oldInstance.dispose();
@@ -484,7 +483,7 @@ suite('AgentHostTerminalService', () => {
 		terminalService.createPty(0);
 
 		replacement.dispose();
-		const reconnectResult = await service.reconnectTerminals(connection, connection.clientId);
+		const reconnectResult = await reconnect();
 
 		assert.deepStrictEqual({
 			hostDisposeCallCount: connection.disposeTerminalCallCount,
@@ -511,7 +510,7 @@ suite('AgentHostTerminalService', () => {
 	});
 
 	test('preserves the requested cwd in the launch config for split terminals', async () => {
-		const cwd = URI.from({ scheme: 'vscode-agent-host', authority: 'devbox', path: '/workspace' });
+		const cwd = URI.from({ scheme: AGENT_HOST_SCHEME, authority: 'devbox', path: '/workspace' });
 
 		const instance = await service.createTerminal(connection, { cwd });
 
@@ -521,15 +520,10 @@ suite('AgentHostTerminalService', () => {
 	test('preserves the remote host in the launch config without changing the PTY cwd', async () => {
 		const address = 'cloudsandbox:env';
 		const authority = agentHostAuthority(address);
-		connection = new TestAgentConnection('remote-client', AgentHostClientConnectionKind.MissionControl, createAgentHostResourceUriMapper(authority));
-		store.add({ dispose: () => connection.disposeEmitters() });
-		remoteHosts.push(new class extends mock<IRemoteAgentHostConnectionInfo>() {
-			override readonly address = address;
-			override readonly clientId = connection.clientId;
-			override readonly status = RemoteAgentHostConnectionStatus.connected;
-		}());
+		const remote = store.add(new TestAgentConnection('remote-client', AgentHostClientConnectionKind.MissionControl, createAgentHostResourceUriMapper(authority)));
+		remoteHosts.push({ address, name: 'Environment', clientId: remote.clientId, status: RemoteAgentHostConnectionStatus.connected });
 		const cwd = URI.file('/workspace');
-		const instance = await service.createTerminal(connection, { cwd });
+		const instance = await service.createTerminal(remote, { cwd });
 		const pty = terminalService.createPty();
 		await pty.start();
 
@@ -537,7 +531,7 @@ suite('AgentHostTerminalService', () => {
 		assert.deepStrictEqual({
 			launchCwd: URI.isUri(launchCwd) ? { scheme: launchCwd.scheme, authority: launchCwd.authority, path: launchCwd.path } : launchCwd,
 			requestedCwd: service.getRequestedCwd(instance),
-			protocolCwd: connection.createdTerminalParams[0].cwd,
+			protocolCwd: remote.createdTerminalParams[0].cwd,
 		}, {
 			launchCwd: { scheme: AGENT_HOST_SCHEME, authority, path: cwd.path },
 			requestedCwd: cwd,
@@ -546,8 +540,7 @@ suite('AgentHostTerminalService', () => {
 	});
 
 	test('a profile terminal opens in its host\'s own default folder, else in the shared default, unless a folder is given', async () => {
-		const devbox = new TestAgentConnection('devbox-client');
-		store.add({ dispose: () => devbox.disposeEmitters() });
+		const devbox = store.add(new TestAgentConnection('devbox-client'));
 		// Removed before the service, which reconciles its profiles when an entry is removed.
 		const entries = new DisposableStore();
 		entries.add(service.registerEntry({ name: 'This Computer', address: '__local__', getConnection: () => connection }));
@@ -567,8 +560,7 @@ suite('AgentHostTerminalService', () => {
 	});
 
 	test('a terminal in a folder on a host opens on that host, whichever profile creates it', async () => {
-		const devbox = new TestAgentConnection('devbox-client');
-		store.add({ dispose: () => devbox.disposeEmitters() });
+		const devbox = store.add(new TestAgentConnection('devbox-client'));
 		// Removed before the service, which reconciles its profiles when an entry is removed.
 		const entries = new DisposableStore();
 		entries.add(service.registerEntry({ name: 'This Computer', address: '__local__', getConnection: () => connection }));
@@ -617,8 +609,7 @@ suite('AgentHostTerminalService', () => {
 	});
 
 	test('a terminal on a host that is still connecting opens once the host connects, and none opens if it does not', async () => {
-		const devbox = new TestAgentConnection('devbox-client');
-		store.add({ dispose: () => devbox.disposeEmitters() });
+		const devbox = store.add(new TestAgentConnection('devbox-client'));
 		let current: IAgentConnection | undefined;
 		let connect: (connection: IAgentConnection | undefined) => void = () => { };
 		store.add(service.registerEntry({
@@ -660,12 +651,13 @@ suite('AgentHostTerminalService', () => {
 	});
 
 	test('a failed terminal creation disposes the PTY registration', async () => {
+		const reconnect = prepareReconnect();
 		terminalService.failNextCreation = true;
 		await assert.rejects(() => service.createTerminal(connection));
 
 		const pty = terminalService.createPty();
 		const startResult = await pty.start();
-		const reconnectResult = await service.reconnectTerminals(connection, connection.clientId);
+		const reconnectResult = await reconnect();
 
 		assert.deepStrictEqual({
 			startResult,
@@ -689,12 +681,13 @@ suite('AgentHostTerminalService', () => {
 	});
 
 	test('cleanup runs immediately for an instance already disposed when creation resolves', async () => {
+		const reconnect = prepareReconnect();
 		terminalService.disposeInstanceOnCreation = true;
 		await service.createTerminal(connection);
 
 		const pty = terminalService.createPty();
 		const startResult = await pty.start();
-		const reconnectResult = await service.reconnectTerminals(connection, connection.clientId);
+		const reconnectResult = await reconnect();
 
 		assert.deepStrictEqual({
 			startResult,

@@ -38,6 +38,10 @@ import { PathStyle } from './state/protocol/common/commands.js';
  */
 export const AGENT_HOST_SCHEME = 'vscode-agent-host';
 
+export function isAgentHostUriOnAuthority(resource: URI, authority: string): boolean {
+	return resource.scheme === AGENT_HOST_SCHEME && isEqualAuthority(resource.authority, authority);
+}
+
 /**
  * Maps resource URIs between the Agent Host and its client.
  */

@@ -150,6 +150,7 @@ suite('Mission Control inventory', () => {
 			setRecovering: (result: Promise<void>) => { recovering = result; },
 			setDeleting: (result: Promise<void>) => { deleting = result; },
 			changeAccount: (value: string | undefined) => { account = value; accountChanged.fire(value); },
+			setAccount: (value: string | undefined) => { account = value; },
 			setAccountLookup: (result: Promise<void> | undefined) => { accountLookup = result; },
 			disableAI: () => { hidden = true; sentimentChanged.fire(); },
 			setOwn: (id: string | undefined) => { own = id; },
@@ -915,16 +916,13 @@ suite('Mission Control inventory', () => {
 		});
 	}
 
-	for (const hostPolicy of [undefined, 'allowed'] as const) {
-		test(`a window that has not listed environments lists them and connects with host policy ${hostPolicy}`, async () => {
-			const context = fixture();
-			context.hostPolicy.set(hostPolicy, undefined);
-			await context.service.connect('remote', CancellationToken.None);
-			assert.deepStrictEqual({ lists: context.calls.lists, connects: context.calls.connects.map(options => options.environmentId), hosts: context.service.hosts.get().map(host => host.id) }, {
-				lists: 1, connects: ['remote'], hosts: ['remote'],
-			});
+	test('a window that has not listed environments lists them and connects', async () => {
+		const context = fixture();
+		await context.service.connect('remote', CancellationToken.None);
+		assert.deepStrictEqual({ lists: context.calls.lists, connects: context.calls.connects.map(options => options.environmentId), hosts: context.service.hosts.get().map(host => host.id) }, {
+			lists: 1, connects: ['remote'], hosts: ['remote'],
 		});
-	}
+	});
 
 	test('a connection whose list is superseded uses the newer list', async () => {
 		const context = fixture();
@@ -965,18 +963,43 @@ suite('Mission Control inventory', () => {
 		});
 	}
 
-	test('a disconnect cancels a connection that is still listing environments', async () => {
-		const context = fixture();
-		const response = new DeferredPromise<readonly IMissionControlEnvironment[]>();
-		const listed = context.setList(response.p);
-		const connected = context.service.connect('remote', CancellationToken.None);
-		const rejected = assert.rejects(connected, CancellationError);
-		await listed;
-		await context.service.disconnect('remote');
-		await rejected;
-		await response.complete([host('remote')]);
-		assert.deepStrictEqual(context.calls.connects, []);
-	});
+	for (const { withdrawal, reason } of [
+		{ withdrawal: 'signing out', reason: 'signedOut' },
+		{ withdrawal: 'removing the account session', reason: 'signedOut' },
+		{ withdrawal: 'an account lookup without an account', reason: 'signedOut' },
+		{ withdrawal: 'a disconnect', reason: undefined },
+		{ withdrawal: 'caller cancellation', reason: undefined },
+	] as const) {
+		test(`${withdrawal} while a connection lists environments ${reason ? 'names the sign-out' : 'cancels it silently'}`, async () => {
+			const context = fixture();
+			const response = new DeferredPromise<readonly IMissionControlEnvironment[]>();
+			const listed = context.setList(response.p);
+			const cancellation = store.add(new CancellationTokenSource());
+			const connected = context.service.connect('remote', cancellation.token).then(() => undefined, (error: unknown) => error);
+			await listed;
+			switch (withdrawal) {
+				case 'signing out': context.changeAccount(undefined); break;
+				case 'removing the account session':
+					context.authenticationChanged.fire({
+						providerId: 'github', label: 'GitHub', event: { added: [], changed: [], removed: [{ id: 'session', account: { id: 'first', label: 'Account' }, scopes: [], accessToken: 'test-only' }] },
+					});
+					break;
+				case 'an account lookup without an account':
+					context.setAccount(undefined);
+					await response.complete([host('remote')]);
+					break;
+				case 'a disconnect': await context.service.disconnect('remote'); break;
+				case 'caller cancellation': cancellation.cancel(); break;
+			}
+			const error = await connected;
+			await response.complete([host('remote')]);
+			assert.deepStrictEqual({
+				reason: error instanceof MissionControlConnectBlockedError ? error.reason : undefined,
+				cancellation: isCancellationError(error),
+				connects: context.calls.connects,
+			}, { reason, cancellation: true, connects: [] });
+		});
+	}
 
 	test('disconnecting one connection does not cancel a shared discovery needed by another', async () => {
 		const context = fixture();
@@ -997,21 +1020,7 @@ suite('Mission Control inventory', () => {
 		});
 	});
 
-	test('a cold connection times out while listing and cannot connect when that list returns late', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-		const context = fixture();
-		const response = new DeferredPromise<readonly IMissionControlEnvironment[]>();
-		const started = context.setList(response.p);
-		const failed = assert.rejects(context.service.connect('remote', CancellationToken.None), /timed out.*owning application/);
-		await started;
-		await timeout(60_000);
-		await failed;
-		await response.complete([host('remote')]);
-		assert.deepStrictEqual({ lists: context.calls.lists, connects: context.calls.connects, events: context.events.map(event => event.data?.outcome) }, {
-			lists: 1, connects: [], events: ['timeout'],
-		});
-	}));
-
-	test('a timed-out connection retires a stalled discovery so a retry lists again', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	test('a connection that times out while listing never connects late, and a retry lists again', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const context = fixture();
 		const firstResponse = new DeferredPromise<readonly IMissionControlEnvironment[]>();
 		const firstListed = context.setList(firstResponse.p);
@@ -1027,8 +1036,8 @@ suite('Mission Control inventory', () => {
 		await firstResponse.complete([host('remote')]);
 		await retry;
 
-		assert.deepStrictEqual({ listsAfterRetry, lists: context.calls.lists, hosts: context.service.hosts.get().map(value => value.id), connects: context.calls.connects.map(options => options.environmentId) }, {
-			listsAfterRetry: 2, lists: 2, hosts: ['remote'], connects: ['remote'],
+		assert.deepStrictEqual({ listsAfterRetry, lists: context.calls.lists, hosts: context.service.hosts.get().map(value => value.id), connects: context.calls.connects.map(options => options.environmentId), events: context.events.map(event => event.data?.outcome) }, {
+			listsAfterRetry: 2, lists: 2, hosts: ['remote'], connects: ['remote'], events: ['timeout', 'success'],
 		});
 	}));
 

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../../../base/common/async.js';
+import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
@@ -28,7 +28,7 @@ import { IGitHubEnvironmentWorkspaceService } from '../../../browser/remoteAgent
 const devbox = cloudSandboxAddress('devbox-id');
 const other = cloudSandboxAddress('other-id');
 const offline = cloudSandboxAddress('offline-id');
-type EnvironmentConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
+const workspace = folderOn(devbox, '/C:/Users/me/repo');
 
 function folderOn(address: string, path: string): URI {
 	return URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path });
@@ -37,9 +37,10 @@ function folderOn(address: string, path: string): URI {
 suite('GitHubEnvironmentTerminalContribution', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('instantiates the workspace connector before a GitHub Environment folder is added', () => {
+	test('instantiates the workspace connector but not terminal services in a local editor window', () => {
 		let created = false;
 		class TrackingWorkspaceService extends mock<IGitHubEnvironmentWorkspaceService>() {
+			override readonly enabled = true;
 			constructor() {
 				super();
 				created = true;
@@ -52,7 +53,7 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 		instantiation.stub(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() {
 			override readonly onDidChangeWorkspaceFolders = Event.None;
 			override getWorkspace(): IWorkspace {
-				return { id: 'test', uri: undefined, folders: [] };
+				return { id: 'test', uri: undefined, folders: [toWorkspaceFolder(URI.file('/local/repo'))] };
 			}
 		});
 
@@ -61,30 +62,33 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 		assert.strictEqual(created, true);
 	});
 
-	test('a normal editor window does not initialize terminal services', () => {
+	test('does not claim environment folders in the Agents window', () => {
 		const instantiation = store.add(new TestInstantiationService());
-		instantiation.stub(IGitHubEnvironmentWorkspaceService, new class extends mock<IGitHubEnvironmentWorkspaceService>() { });
+		instantiation.stub(IGitHubEnvironmentWorkspaceService, new class extends mock<IGitHubEnvironmentWorkspaceService>() {
+			override readonly enabled = false;
+		});
 		instantiation.stub(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() {
 			override readonly onDidChangeWorkspaceFolders = Event.None;
 			override getWorkspace(): IWorkspace {
-				return { id: 'test', uri: undefined, folders: [toWorkspaceFolder(URI.file('/local/repo'))] };
+				return { id: 'test', uri: undefined, folders: [toWorkspaceFolder(workspace)] };
 			}
 		});
 		store.add(instantiation.createInstance(GitHubEnvironmentTerminalContribution));
 	});
 
-	function fixture(options: { folders: URI[]; connections: IRemoteAgentHostConnectionInfo[]; statuses?: Record<string, EnvironmentConnectionState>; hostLabels?: Record<string, string> }) {
+	function fixture(options: { folders?: URI[]; connections?: IRemoteAgentHostConnectionInfo[]; hostLabels?: Record<string, string> } = {}) {
 		const log: string[] = [];
 		const entries = new Map<string, IAgentHostEntry>();
 		const profiles = observableValue<readonly IAgentHostTerminalProfileInfo[]>('profiles', []);
 		const connectionsChanged = store.add(new Emitter<void>());
 		const displayNameChanged = store.add(new Emitter<string>());
 		const foldersChanged = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
-		const statuses = new Map(Object.entries(options.statuses ?? {}));
-		let finishConnecting: ((connected: boolean) => void) | undefined;
-		let finishReconnecting: ((connected: boolean) => void) | undefined;
-		let folders = options.folders.map(toWorkspaceFolder);
-		let connections = options.connections;
+		const admitted = new Set<string>();
+		const connection = new class extends mock<IAgentConnection>() { };
+		let admission: DeferredPromise<boolean>;
+		let transport: DeferredPromise<IRemoteAgentHostConnectionInfo>;
+		let folders = (options.folders ?? [workspace]).map(toWorkspaceFolder);
+		let connections = options.connections ?? [];
 		const instantiation = store.add(new TestInstantiationService());
 
 		instantiation.stub(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() {
@@ -100,11 +104,12 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 			override get configuredEntries() { return []; }
 			override get connections() { return connections; }
 			override getConnection(address: string) {
-				return connections.some(connection => connection.address === address && RemoteAgentHostConnectionStatus.isConnected(connection.status)) ? new class extends mock<IAgentConnection>() { } : undefined;
+				return connections.some(info => info.address === address && RemoteAgentHostConnectionStatus.isConnected(info.status)) ? connection : undefined;
 			}
 			override waitForConnection(address: string) {
-				log.push(`wait for the connection to ${address === devbox ? 'the GitHub Environment' : address}`);
-				return new Promise<IRemoteAgentHostConnectionInfo>((resolve, reject) => finishReconnecting = connected => connected ? resolve(connections[0]) : reject(new Error('Connection closed')));
+				log.push(`wait ${address}`);
+				transport = new DeferredPromise<IRemoteAgentHostConnectionInfo>();
+				return transport.p;
 			}
 		});
 		instantiation.stub(IAgentHostTerminalService, new class extends mock<IAgentHostTerminalService>() {
@@ -140,14 +145,14 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 		});
 
 		instantiation.stub(IGitHubEnvironmentWorkspaceService, new class extends mock<IGitHubEnvironmentWorkspaceService>() {
+			override readonly enabled = true;
 			override connect(authority: string) {
 				log.push(`connect ${authority}`);
-				return new Promise<boolean>(resolve => finishConnecting = resolve);
+				admission = new DeferredPromise<boolean>();
+				return admission.p;
 			}
-			// Like the connector, whose state the status shows.
 			override isConnected(authority: string) {
-				const state = statuses.get(authority);
-				return state === 'connected' || state === 'reconnecting';
+				return admitted.has(authority);
 			}
 		});
 		instantiation.stub(ILabelService, new class extends mock<ILabelService>() {
@@ -159,17 +164,11 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 		store.add(instantiation.createInstance(GitHubEnvironmentTerminalContribution));
 		return {
 			log,
-			entries,
-			setStatus(address: string, state: EnvironmentConnectionState): void {
-				const authority = agentHostAuthority(address);
-				statuses.set(authority, state);
-			},
-			finishConnecting(connected: boolean): void {
-				finishConnecting?.(connected);
-			},
-			finishReconnecting(connected: boolean): void {
-				finishReconnecting?.(connected);
-			},
+			entry: entries.get(devbox)!,
+			admitted,
+			connection,
+			get admission() { return admission; },
+			get transport() { return transport; },
 			setConnections(value: IRemoteAgentHostConnectionInfo[]): void {
 				connections = value;
 				connectionsChanged.fire();
@@ -191,7 +190,7 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 
 	test('an editor window opens terminals on the GitHub Environments of its folders, in their folder, and by default on the first folder', () => {
 		const context = fixture({
-			folders: [folderOn(offline, '/home/me/offline'), folderOn(devbox, '/C:/Users/me/repo')],
+			folders: [folderOn(offline, '/home/me/offline'), workspace],
 			connections: [
 				connected(devbox, 'Harbor environment'),
 				connected(other, 'Not in this window'),
@@ -200,31 +199,18 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 			],
 			hostLabels: { [agentHostAuthority(offline)]: 'Offline', [agentHostAuthority(devbox)]: 'Harbor environment' },
 		});
-		context.log.push('-- the first folder\'s environment connects');
 		context.setConnections([connected(devbox, 'Harbor environment'), connected(offline, 'Offline')]);
-		context.setStatus(offline, 'connected');
-		context.log.push('-- it disconnects');
 		context.setConnections([connected(devbox, 'Harbor environment')]);
-		context.setStatus(offline, 'disconnected');
-		context.log.push('-- the GitHub Environment is renamed');
 		context.rename(devbox, 'Other environment');
-		context.log.push('-- the GitHub Environment disconnects too');
 		context.setConnections([]);
-		context.setStatus(devbox, 'disconnected');
-		context.log.push('-- the GitHub Environment folders leave the window');
 		context.setFolders([]);
 
 		assert.deepStrictEqual(context.log, [
 			'register Offline in /home/me/offline',
 			'register Harbor environment in /C:/Users/me/repo',
 			'default profile Offline',
-			'-- the first folder\'s environment connects',
-			'-- it disconnects',
-			'-- the GitHub Environment is renamed',
 			'rename Harbor environment to Other environment',
-			'-- the GitHub Environment disconnects too',
 			'rename Other environment to Harbor environment',
-			'-- the GitHub Environment folders leave the window',
 			'unregister Offline',
 			'unregister Harbor environment',
 			'default profile no longer Offline',
@@ -232,10 +218,7 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 	});
 
 	test('keeps the configured terminal default in a workspace with local folders', () => {
-		const context = fixture({
-			folders: [folderOn(devbox, '/C:/Users/me/repo'), URI.file('/local/repo')],
-			connections: [],
-		});
+		const context = fixture({ folders: [workspace, URI.file('/local/repo')] });
 
 		assert.deepStrictEqual(context.log, ['register GitHub Environment in /C:/Users/me/repo']);
 	});
@@ -243,8 +226,7 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 	test('uses the environment as the default terminal profile when its workspace authority differs in case', () => {
 		const authority = agentHostAuthority(devbox);
 		const context = fixture({
-			folders: [folderOn(devbox, '/C:/Users/me/repo').with({ authority: authority.toUpperCase() })],
-			connections: [],
+			folders: [workspace.with({ authority: authority.toUpperCase() })],
 			hostLabels: { [authority]: 'Harbor environment' },
 		});
 
@@ -254,120 +236,56 @@ suite('GitHubEnvironmentTerminalContribution', () => {
 		]);
 	});
 
-	test('an editor window opens terminals on the GitHub Environment of its folder while it connects, waiting for the connection, and connects again for a terminal once it disconnects', async () => {
-		const context = fixture({
-			folders: [folderOn(devbox, '/C:/Users/me/repo')],
-			connections: [],
-			statuses: { [agentHostAuthority(devbox)]: 'connecting' },
-			hostLabels: { [agentHostAuthority(devbox)]: 'Harbor environment' },
-		});
-		const waitForTerminal = async () => context.log.push(`terminal ${await context.entries.get(devbox)?.waitForConnection?.() ? 'opens' : 'does not open'}`);
-
-		context.log.push('-- a terminal is requested and the environment connects');
-		const terminal = waitForTerminal();
-		context.setConnections([connected(devbox, 'Harbor environment')]);
-		context.setStatus(devbox, 'connected');
-		context.finishConnecting(true);
-		await terminal;
-		context.log.push('-- it reconnects');
-		context.setConnections([{ address: devbox, name: 'Harbor environment', status: RemoteAgentHostConnectionStatus.connecting }]);
-		context.setStatus(devbox, 'reconnecting');
-		context.log.push('-- a terminal is requested and the environment does not connect');
-		const failedTerminal = waitForTerminal();
-		context.finishConnecting(false);
-		await failedTerminal;
-		context.log.push('-- it disconnects');
-		context.setConnections([{ address: devbox, name: 'Harbor environment', status: RemoteAgentHostConnectionStatus.disconnected }]);
-		context.setStatus(devbox, 'disconnected');
-		context.log.push('-- a terminal is requested and the environment connects again');
-		const reconnectedTerminal = waitForTerminal();
-		context.setConnections([connected(devbox, 'Harbor environment')]);
-		context.setStatus(devbox, 'connected');
-		context.finishConnecting(true);
-		await reconnectedTerminal;
-
-		assert.deepStrictEqual(context.log, [
-			'register Harbor environment in /C:/Users/me/repo',
-			'default profile Harbor environment',
-			'-- a terminal is requested and the environment connects',
-			`connect ${agentHostAuthority(devbox)}`,
-			'terminal opens',
-			'-- it reconnects',
-			'-- a terminal is requested and the environment does not connect',
-			`connect ${agentHostAuthority(devbox)}`,
-			'terminal does not open',
-			'-- it disconnects',
-			'-- a terminal is requested and the environment connects again',
-			`connect ${agentHostAuthority(devbox)}`,
-			'terminal opens',
-		]);
+	test('waits for admission and retries after a failed connection', async () => {
+		const context = fixture();
+		const info = connected(devbox, 'Harbor environment');
+		const open = async (succeeds: boolean) => {
+			const pending = context.entry.waitForConnection!();
+			if (succeeds) {
+				context.setConnections([info]);
+				context.admitted.add(workspace.authority);
+			}
+			await context.admission.complete(succeeds);
+			return pending;
+		};
+		assert.strictEqual(await open(true), context.connection);
+		context.setConnections([{ ...info, status: RemoteAgentHostConnectionStatus.connecting }]);
+		assert.strictEqual(await open(false), undefined);
+		context.setConnections([{ ...info, status: RemoteAgentHostConnectionStatus.disconnected }]);
+		context.admitted.clear();
+		assert.strictEqual(await open(true), context.connection);
 	});
 
-	test('an editor window opens no terminal on the GitHub Environment of its folder through a connection that another part of the window made, until Mission Control admits the window', async () => {
-		const context = fixture({
-			folders: [folderOn(devbox, '/C:/Users/me/repo')],
-			connections: [connected(devbox, 'Harbor environment')],
-			statuses: { [agentHostAuthority(devbox)]: 'disconnected' },
-		});
-		const entry = context.entries.get(devbox)!;
-		const openTerminal = () => context.log.push(`terminal ${entry.getConnection() ? 'opens' : 'does not open'} at once`);
-
-		context.log.push('-- Mission Control turned the window down');
-		openTerminal();
-		const terminal = entry.waitForConnection!();
-		context.finishConnecting(false);
-		context.log.push(`terminal ${await terminal ? 'opens' : 'does not open'} after connecting again`);
-		context.log.push('-- Mission Control admits the window');
-		context.setStatus(devbox, 'connected');
-		openTerminal();
-
-		assert.deepStrictEqual(context.log, [
-			'register Harbor environment in /C:/Users/me/repo',
-			'default profile Harbor environment',
-			'-- Mission Control turned the window down',
-			'terminal does not open at once',
-			`connect ${agentHostAuthority(devbox)}`,
-			'terminal does not open after connecting again',
-			'-- Mission Control admits the window',
-			'terminal opens at once',
-		]);
+	test('does not use another connection until Mission Control admits the window', async () => {
+		const context = fixture({ connections: [connected(devbox, 'Harbor environment')] });
+		assert.strictEqual(context.entry.getConnection(), undefined);
+		const pending = context.entry.waitForConnection!();
+		await context.admission.complete(false);
+		assert.strictEqual(await pending, undefined);
+		context.admitted.add(workspace.authority);
+		assert.strictEqual(context.entry.getConnection(), context.connection);
 	});
 
-	test('a terminal requested while the connection to the GitHub Environment of its folder comes back opens once it is back', async () => {
-		const reconnecting = { address: devbox, name: 'Harbor environment', status: RemoteAgentHostConnectionStatus.reconnecting };
-		const context = fixture({
-			folders: [folderOn(devbox, '/C:/Users/me/repo')],
-			connections: [reconnecting],
-			statuses: { [agentHostAuthority(devbox)]: 'reconnecting' },
-		});
-		const waitForTerminal = async () => context.log.push(`terminal ${await context.entries.get(devbox)?.waitForConnection?.() ? 'opens' : 'does not open'}`);
+	test('waits for the transport to recover and abandons the terminal if recovery fails', async () => {
+		const info = connected(devbox, 'Harbor environment');
+		const reconnecting = { ...info, status: RemoteAgentHostConnectionStatus.reconnecting };
+		const context = fixture({ connections: [reconnecting] });
+		context.admitted.add(workspace.authority);
 
-		context.log.push('-- the connection comes back');
-		const terminal = waitForTerminal();
-		context.finishConnecting(true);
-		await timeout(0);
-		context.setConnections([connected(devbox, 'Harbor environment')]);
-		context.finishReconnecting(true);
-		await terminal;
-		context.log.push('-- the connection drops again and does not come back');
+		const pending = context.entry.waitForConnection!();
+		await context.admission.complete(true);
+		context.setConnections([info]);
+		await context.transport.complete(info);
+		assert.strictEqual(await pending, context.connection);
+
 		context.setConnections([reconnecting]);
-		const failedTerminal = waitForTerminal();
-		context.finishConnecting(true);
-		await timeout(0);
-		context.finishReconnecting(false);
-		await failedTerminal;
-
-		assert.deepStrictEqual(context.log, [
-			'register Harbor environment in /C:/Users/me/repo',
-			'default profile Harbor environment',
-			'-- the connection comes back',
-			`connect ${agentHostAuthority(devbox)}`,
-			'wait for the connection to the GitHub Environment',
-			'terminal opens',
-			'-- the connection drops again and does not come back',
-			`connect ${agentHostAuthority(devbox)}`,
-			'wait for the connection to the GitHub Environment',
-			'terminal does not open',
+		const failed = context.entry.waitForConnection!();
+		await context.admission.complete(true);
+		await context.transport.error(new Error('Connection closed'));
+		assert.strictEqual(await failed, undefined);
+		assert.deepStrictEqual(context.log.slice(-4), [
+			`connect ${workspace.authority}`, `wait ${devbox}`,
+			`connect ${workspace.authority}`, `wait ${devbox}`,
 		]);
 	});
 

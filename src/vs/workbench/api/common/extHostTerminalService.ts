@@ -13,9 +13,9 @@ import { IDisposable, DisposableStore, Disposable, MutableDisposable } from '../
 import { Disposable as VSCodeDisposable, EnvironmentVariableMutatorType, TerminalExitReason, TerminalCompletionItem } from './extHostTypes.js';
 import { IExtensionDescription } from '../../../platform/extensions/common/extensions.js';
 import { localize } from '../../../nls.js';
-import { CancellationError, NotSupportedError } from '../../../base/common/errors.js';
+import { NotSupportedError } from '../../../base/common/errors.js';
 import { serializeEnvironmentDescriptionMap, serializeEnvironmentVariableCollection } from '../../../platform/terminal/common/environmentVariableShared.js';
-import { CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { IEnvironmentVariableCollectionDescription, IEnvironmentVariableMutator, ISerializableEnvironmentVariableCollection } from '../../../platform/terminal/common/environmentVariable.js';
 import { ICreateContributedTerminalProfileOptions, IProcessReadyEvent, IShellLaunchConfigDto, ITerminalChildProcess, ITerminalLaunchError, ITerminalProfile, TerminalIcon, TerminalLocation, IProcessProperty, ProcessPropertyType, IProcessPropertyMap, TerminalShellType, WindowsShellType } from '../../../platform/terminal/common/terminal.js';
@@ -85,7 +85,8 @@ export const IExtHostTerminalService = createDecorator<IExtHostTerminalService>(
 
 export class ExtHostTerminal extends Disposable {
 	private _disposed: boolean = false;
-	private _creationPromise: Promise<void> | undefined;
+	/** Resolves after the main thread has assigned a numeric id via $acceptTerminalOpened. */
+	public creationPromise: Promise<void> | undefined;
 	private _pidPromise: Promise<number | undefined>;
 	private _cols: number | undefined;
 	private _pidPromiseComplete: ((value: number | undefined) => unknown) | undefined;
@@ -172,14 +173,14 @@ export class ExtHostTerminal extends Disposable {
 		super.dispose();
 	}
 
-	public async create(
+	public create(
 		options: vscode.TerminalOptions,
 		internalOptions?: ITerminalInternalOptions,
-	): Promise<void> {
+	): void {
 		if (typeof this._id !== 'string') {
 			throw new Error('Terminal has already been created');
 		}
-		this._creationPromise = this._proxy.$createTerminal(this._id, {
+		this.creationPromise = this._proxy.$createTerminal(this._id, {
 			name: options.name,
 			shellPath: options.shellPath ?? undefined,
 			shellArgs: options.shellArgs ?? undefined,
@@ -200,25 +201,13 @@ export class ExtHostTerminal extends Disposable {
 			shellIntegrationNonce: options.shellIntegrationNonce ?? undefined,
 			titleTemplate: options.titleTemplate ?? undefined,
 		});
-		await this._creationPromise;
-	}
-
-	public async waitForId(): Promise<number> {
-		if (!this._creationPromise) {
-			throw new Error('Terminal creation has not started');
-		}
-		await this._creationPromise;
-		if (typeof this._id !== 'number') {
-			throw new Error('Terminal creation failed');
-		}
-		return this._id;
 	}
 
 	public async createExtensionTerminal(location?: TerminalLocation | vscode.TerminalEditorLocationOptions | vscode.TerminalSplitLocationOptions, internalOptions?: ITerminalInternalOptions, parentTerminal?: ExtHostTerminalIdentifier, iconPath?: TerminalIcon, color?: ThemeColor, shellIntegrationNonce?: string, titleTemplate?: string): Promise<number> {
 		if (typeof this._id !== 'string') {
 			throw new Error('Terminal has already been created');
 		}
-		this._creationPromise = this._proxy.$createTerminal(this._id, {
+		await this._proxy.$createTerminal(this._id, {
 			name: this._name,
 			isExtensionCustomPtyTerminal: true,
 			icon: iconPath,
@@ -228,7 +217,6 @@ export class ExtHostTerminal extends Disposable {
 			shellIntegrationNonce: shellIntegrationNonce ?? undefined,
 			titleTemplate: titleTemplate ?? undefined,
 		});
-		await this._creationPromise;
 		// At this point, the id has been set via `$acceptTerminalOpened`
 		if (typeof this._id === 'string') {
 			throw new Error('Terminal creation failed');
@@ -534,7 +522,7 @@ export abstract class BaseExtHostTerminalService extends Disposable implements I
 	public createExtensionTerminal(options: vscode.ExtensionTerminalOptions, internalOptions?: ITerminalInternalOptions): vscode.Terminal {
 		const terminal = new ExtHostTerminal(this._proxy, generateUuid(), options, options.name);
 		const p = new ExtHostPseudoterminal(options.pty);
-		terminal.createExtensionTerminal(options.location, internalOptions, this._serializeParentTerminal(options, internalOptions).resolvedExtHostIdentifier, asTerminalIcon(options.iconPath), asTerminalColor(options.color), options.shellIntegrationNonce, options.titleTemplate).then(id => {
+		terminal.creationPromise = terminal.createExtensionTerminal(options.location, internalOptions, this._serializeParentTerminal(options, internalOptions).resolvedExtHostIdentifier, asTerminalIcon(options.iconPath), asTerminalColor(options.color), options.shellIntegrationNonce, options.titleTemplate).then(id => {
 			if (!this.getTerminalById(id)) {
 				return;
 			}
@@ -877,15 +865,11 @@ export abstract class BaseExtHostTerminalService extends Disposable implements I
 	}
 
 	public async $createContributedProfileTerminal(id: string, options: ICreateContributedTerminalProfileOptions): Promise<number> {
-		const token = new CancellationTokenSource().token;
 		const profileProviderData = this._profileProviders.get(id);
 		if (!profileProviderData) {
 			throw new Error(`No terminal profile provider registered for id "${id}"`);
 		}
-		let profile = await profileProviderData.provider.provideTerminalProfile(token);
-		if (token.isCancellationRequested) {
-			throw new CancellationError();
-		}
+		let profile = await profileProviderData.provider.provideTerminalProfile(CancellationToken.None);
 		if (profile && !hasKey(profile, { options: true })) {
 			profile = { options: profile };
 		}
@@ -913,10 +897,11 @@ export abstract class BaseExtHostTerminalService extends Disposable implements I
 			? this.createExtensionTerminal(profileOptions, options)
 			: this.createTerminalFromOptions(profileOptions, options);
 		const terminal = this._terminals.find(candidate => candidate.value === apiTerminal);
-		if (!terminal) {
+		await terminal?.creationPromise;
+		if (typeof terminal?._id !== 'number') {
 			throw new Error(`Terminal profile provider "${id}" did not create a terminal`);
 		}
-		return terminal.waitForId();
+		return terminal._id;
 	}
 
 	public registerLinkProvider(provider: vscode.TerminalLinkProvider): vscode.Disposable {

@@ -9,7 +9,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IExtensionGalleryService, IExtensionManagementService } from '../../../../../platform/extensionManagement/common/extensionManagement.js';
-import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent, toWorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IStatusbarEntry, IStatusbarService } from '../../../../services/statusbar/browser/statusbar.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
@@ -24,13 +24,12 @@ suite('RemoteStatusIndicator', () => {
 		const folderB = URI.from({ scheme, authority: 'env-b', path: '/repo' });
 		const workspace = testWorkspace(folderA, folderB);
 		const onDidChangeWorkspaceFolders = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
-		const onDidChangeWorkbenchState = store.add(new Emitter<WorkbenchState>());
 		let text: string | undefined;
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(IWorkspaceContextService, {
 			getWorkspace: () => workspace,
 			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
-			onDidChangeWorkbenchState: onDidChangeWorkbenchState.event,
+			onDidChangeWorkbenchState: Event.None,
 		});
 		instantiationService.stub(IStatusbarService, {
 			addEntry: (entry: IStatusbarEntry) => {

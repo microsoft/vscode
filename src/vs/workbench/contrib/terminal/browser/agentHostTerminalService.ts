@@ -48,17 +48,9 @@ export interface IAgentHostEntry {
 	readonly address: string;
 	/** Getter for the connection (may be lazily resolved). */
 	readonly getConnection: () => IAgentConnection | undefined;
-	/**
-	 * Waits for the connection of a host that is still connecting, for a
-	 * terminal requested while {@link getConnection} has none. Resolves
-	 * `undefined` if the host does not connect; no terminal opens then.
-	 */
+	/** Waits for a pending connection, or returns `undefined` if the host does not connect. */
 	readonly waitForConnection?: () => Promise<IAgentConnection | undefined>;
-	/**
-	 * The working directory of this host's profile terminals when none is
-	 * given. Takes precedence over {@link IAgentHostTerminalService.setDefaultCwd},
-	 * which applies to every host.
-	 */
+	/** Host-specific profile cwd, taking precedence over the shared default. */
 	readonly getDefaultCwd?: () => URI | undefined;
 }
 
@@ -258,13 +250,9 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 			if (cwd.scheme !== AGENT_HOST_SCHEME) {
 				return undefined;
 			}
-			const entry = this._entries.find(candidate => isEqualAuthority(agentHostAuthority(candidate.address), cwd.authority));
+			const entry = this._getEntryByAuthority(cwd.authority);
 			const profile = entry && this.getProfileForConnection(entry.address);
-			return profile && {
-				extensionIdentifier: profile.extensionIdentifier,
-				id: profile.profileId,
-				title: profile.title,
-			};
+			return profile && { extensionIdentifier: profile.extensionIdentifier, id: profile.profileId, title: profile.title };
 		}));
 	}
 
@@ -354,7 +342,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 		}
 		for (const [key, entry] of desiredProfiles) {
 			if (!this._profileRegistrations.has(key)) {
-				this._profileRegistrations.set(key, this._registerProfile(key, entry, entries));
+				this._profileRegistrations.set(key, this._registerProfile(key, entry));
 			}
 		}
 
@@ -377,27 +365,25 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 			: localize('agentHostTerminal.profileName', "Agent Host ({0})", entry.name);
 	}
 
-	private _registerProfile(key: string, entry: IAgentHostEntry, allEntries: IAgentHostEntry[]): IAgentHostProfileRegistration {
-		const provider: ITerminalProfileProvider = {
-			createContributedTerminalProfile: async (options) => {
-				let cwd: URI | undefined;
-				if (options.cwd) {
-					if (typeof options.cwd === 'string') {
-						cwd = options.cwd.startsWith(`${AGENT_HOST_SCHEME}:`) ? URI.parse(options.cwd) : URI.file(options.cwd);
-					} else {
-						cwd = options.cwd;
-					}
-				}
-				// A folder on a host, such as the workspace folder picked for a new
-				// terminal, opens the terminal on that host, whichever profile it uses.
-				const requestedEntry = cwd?.scheme === AGENT_HOST_SCHEME ? this._entries.find(e => isEqualAuthority(agentHostAuthority(e.address), cwd.authority)) : undefined;
-				if (cwd?.scheme === AGENT_HOST_SCHEME && !requestedEntry) {
-					throw new Error(localize('agentHostTerminal.hostNotRegistered', "No Agent Host is registered for the selected folder."));
-				}
-				let target: IAgentHostEntry | undefined = requestedEntry ?? entry;
+	private _getEntryByAuthority(authority: string): IAgentHostEntry | undefined {
+		return this._entries.find(entry => isEqualAuthority(agentHostAuthority(entry.address), authority));
+	}
 
-				if (!requestedEntry && key === '__quickpick__') {
-					const picks: (IQuickPickItem & { address: string })[] = allEntries.map(e => ({
+	private _registerProfile(key: string, entry: IAgentHostEntry): IAgentHostProfileRegistration {
+		const provider: ITerminalProfileProvider = {
+			createContributedTerminalProfile: async options => {
+				let cwd = options.cwd || undefined;
+				if (typeof cwd === 'string') {
+					cwd = cwd.startsWith(`${AGENT_HOST_SCHEME}:`) ? URI.parse(cwd) : URI.file(cwd);
+				}
+				let target: IAgentHostEntry | undefined = entry;
+				if (cwd?.scheme === AGENT_HOST_SCHEME) {
+					target = this._getEntryByAuthority(cwd.authority);
+					if (!target) {
+						throw new Error(localize('agentHostTerminal.hostNotRegistered', "No Agent Host is registered for the selected folder."));
+					}
+				} else if (key === '__quickpick__') {
+					const picks: (IQuickPickItem & { address: string })[] = this._entries.map(e => ({
 						label: localize('agentHostTerminal.profileName', "Agent Host ({0})", e.name),
 						address: e.address,
 					}));
@@ -409,12 +395,12 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 					}
 					this._usedHosts.add(pick.address);
 					this._reconcile();
-					target = allEntries.find(e => e.address === pick.address);
+					target = this._entries.find(e => e.address === pick.address);
+					if (!target) {
+						throw new Error(localize('agentHostTerminal.hostNoLongerAvailable', "The selected Agent Host is no longer available."));
+					}
 				}
 
-				if (!target) {
-					throw new Error(localize('agentHostTerminal.hostNoLongerAvailable', "The selected Agent Host is no longer available."));
-				}
 				const connection = await this._resolveConnection(target);
 				if (!connection) {
 					// The host connection flow owns the error shown to the user.
@@ -588,7 +574,7 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 
 		this._revivedInstances.set(key, instance);
 		instance.store.add(store);
-		this._registerInstancePtyCleanup(instance, { key, clientId: connection.clientId, address, cwd: undefined }, ptyRegistration);
+		this._registerInstancePtyCleanup(instance, { key, clientId: connection.clientId, address }, ptyRegistration);
 
 		return instance;
 	}
@@ -660,12 +646,11 @@ export class AgentHostTerminalService extends Disposable implements IAgentHostTe
 			return undefined;
 		}
 		// Reconnection moves the terminal's PTY to the new connection.
-		const activePty = this._activePtys.get(registration.key);
-		const address = activePty?.address ?? registration.address;
+		const { address } = registration;
 		if (address && this._remoteAgentHostService.connections.some(connection => connection.address === address)) {
 			return address;
 		}
-		const clientId = activePty?.clientId ?? registration.clientId;
+		const clientId = this._activePtys.get(registration.key)?.clientId ?? registration.clientId;
 		return this._entries.find(entry => entry.getConnection()?.clientId === clientId)?.address;
 	}
 

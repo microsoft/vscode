@@ -54,9 +54,7 @@ suite('AgentHostSessionListStore - project root', () => {
 		const connection: IAgentHostSessionListConnection = {
 			onDidNotification: onDidNotification.event,
 			resourceUris: identityAgentHostResourceUriMapper,
-			...(options?.pathStyle === undefined ? {} : {
-				initializeResult: observableValue('initializeResult', upcastPartial<InitializeResult>({ environment: { pathStyle: options.pathStyle } })),
-			}),
+			initializeResult: observableValue('initializeResult', options?.pathStyle === undefined ? undefined : upcastPartial<InitializeResult>({ environment: { pathStyle: options.pathStyle } })),
 			listSessions: async () => { calls++; return [...sessions]; },
 			disposeChat: async () => { },
 			disposeSession: async () => { },
@@ -77,7 +75,7 @@ suite('AgentHostSessionListStore - project root', () => {
 	}
 
 	test('matches a window\'s workspace by the workspace file its sessions record, not by shared folders: a folder window lists none of a workspace file, a workspace window only those of its own file', async () => {
-		const run = async (sessions: readonly IAgentSessionMetadata[], options: { readonly folders?: readonly (string | URI)[]; readonly configuration?: string }) => {
+		const run = async (sessions: readonly IAgentSessionMetadata[], options: { readonly folders?: readonly string[]; readonly configuration?: string }) => {
 			const { matchProjectRoot, shown, settle } = createList(sessions, options);
 			await settle();
 			const byFolder = shown();
@@ -104,25 +102,50 @@ suite('AgentHostSessionListStore - project root', () => {
 		});
 	});
 
-	test('matches remote workspace folders with the host path casing rules', async () => {
-		const authority = 'cloudsandbox__test';
-		const folder = toAgentHostUri(URI.file('/workspace/Repo'), authority);
-		const sessions = [
-			{ ...session('case-different', '/workspace/repo/src', '/workspace/other'), workingDirectories: [toAgentHostUri(URI.file('/workspace/repo/src'), authority)] },
-			{ ...session('same-case', '/workspace/Repo/src', '/workspace/other'), workingDirectories: [toAgentHostUri(URI.file('/workspace/Repo/src'), authority)] },
+	test('an untitled workspace also lists folder sessions but never sessions from another workspace file', async () => {
+		const configuration = '/untitled-workspaces/open-in-editor/workspace.json';
+		const sessions: IAgentSessionMetadata[] = [
+			{ ...session('own', '/work/a', '/work/a', configuration), workingDirectories: undefined },
+			session('different', '/work/a', '/work/a', '/untitled-workspaces/other/workspace.json'),
+			session('saved', '/work/a', '/work/a', '/work/team.code-workspace'),
+			{ ...session('folders', '/work/a', '/work/a'), workingDirectories: [URI.file('/work/a'), URI.file('/work/b')] },
+			{ ...session('no-folder', '/other', '/other'), workingDirectories: undefined },
+			session('outside', '/other', '/other'),
+			session('worktree', '/work/a.worktrees/x', '/work/a'),
 		];
-		const run = async (pathStyle: PathStyle) => {
-			const list = createList(sessions, { folders: [folder], pathStyle });
+		const run = async (folders: string[], byProject = false) => {
+			const list = createList(sessions, { folders, configuration });
+			list.matchProjectRoot.set(byProject, undefined);
 			await list.settle();
 			return list.shown();
 		};
 
+		const roots = ['/work/a', '/work/b'];
+		assert.deepStrictEqual([await run([]), await run(roots), await run(roots, true)], [
+			['own'], ['folders', 'own'], ['folders', 'own', 'worktree'],
+		]);
+	});
+
+	test('matches remote workspace folders with the host path casing rules', async () => {
+		const remote = (path: string) => toAgentHostUri(URI.file(path), 'cloudsandbox__test');
+		const run = async (pathStyle?: PathStyle, root = '/workspace') => {
+			const sessions = ['repo', 'Repo'].map(name => ({
+				...session(name, root, root), workingDirectories: [remote(`${root}/${name}/src`)],
+			}));
+			const list = createList(sessions, { folders: [remote(`${root}/Repo`)], pathStyle });
+			await list.settle();
+			return list.shown();
+		};
 		assert.deepStrictEqual({
 			posix: await run(PathStyle.Posix),
 			windows: await run(PathStyle.Windows),
+			unknown: await run(),
+			drive: await run(undefined, '/C:/workspace'),
 		}, {
-			posix: ['same-case'],
-			windows: ['case-different', 'same-case'],
+			posix: ['Repo'],
+			windows: ['Repo', 'repo'],
+			unknown: ['Repo'],
+			drive: ['Repo', 'repo'],
 		});
 	});
 

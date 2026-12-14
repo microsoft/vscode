@@ -4,32 +4,33 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { deepStrictEqual, fail, rejects, strictEqual } from 'assert';
+import sinon from 'sinon';
 import { timeout } from '../../../../../base/common/async.js';
 import { CancellationError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
-import { TerminalLocation, TitleEventSource, type ICreateContributedTerminalProfileOptions, type IExtensionTerminalProfile, type IShellLaunchConfig, type ITerminalBackend, type ITerminalProfile, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
-import { URI } from '../../../../../base/common/uri.js';
-import { hasKey } from '../../../../../base/common/types.js';
-import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
-import { ITerminalConfigurationService, ITerminalEditorService, ITerminalGroupService, ITerminalInstance, ITerminalInstanceService, ITerminalService, IQuickPickTerminalObject } from '../../browser/terminal.js';
-import { TerminalService } from '../../browser/terminalService.js';
-import { TerminalProfileQuickpick } from '../../browser/terminalProfileQuickpick.js';
-import { ITerminalProfileService, TERMINAL_CONFIG_SECTION } from '../../common/terminal.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { TerminalLocation, TitleEventSource, type ICreateContributedTerminalProfileOptions, type IExtensionTerminalProfile, type IShellLaunchConfig, type ITerminalBackend, type ITerminalProfile, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
+import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { ITerminalEditorService, ITerminalGroupService, ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
+import { TerminalInstanceService } from '../../browser/terminalInstanceService.js';
+import { TerminalProfileQuickpick } from '../../browser/terminalProfileQuickpick.js';
+import { TerminalService } from '../../browser/terminalService.js';
+import { ITerminalProfileService, TERMINAL_CONFIG_SECTION } from '../../common/terminal.js';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ConfigurationTarget, type IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
-import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { AGENT_HOST_SCHEME, fromAgentHostUri, toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
-import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
-import { testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
-import sinon from 'sinon';
 
 suite('Workbench - TerminalService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -58,6 +59,7 @@ suite('Workbench - TerminalService', () => {
 		instantiationService.stub(ITerminalInstanceService, 'getBackend', undefined);
 		instantiationService.stub(ITerminalInstanceService, 'getRegisteredBackends', []);
 		instantiationService.stub(IRemoteAgentService, 'getConnection', null);
+		instantiationService.stub(ICommandService, { executeCommand: async () => undefined });
 
 		terminalService = store.add(instantiationService.createInstance(TerminalService));
 		instantiationService.stub(ITerminalService, terminalService);
@@ -147,702 +149,249 @@ suite('Workbench - TerminalService', () => {
 		strictEqual(local.cwd, undefined);
 	});
 
-	test('preserves the host URI when resolving a split terminal cwd for a contributed profile', async () => {
-		await configurationService.setUserConfiguration(TERMINAL_CONFIG_SECTION, { splitCwd: 'inherited' });
-		configurationService.onDidChangeConfigurationEmitter.fire({
-			source: ConfigurationTarget.USER,
-			affectedKeys: new Set([`${TERMINAL_CONFIG_SECTION}.splitCwd`]),
-			change: { keys: [`${TERMINAL_CONFIG_SECTION}.splitCwd`], overrides: [] },
-			affectsConfiguration: () => true,
-		});
-		const parentCwd = URI.from({ scheme: 'vscode-agent-host', authority: 'environment', path: '/workspace' });
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: parentCwd };
-			override async getSpeculativeCwd() { return '/workspace/src'; }
-		}();
-		const resolveCwd = Reflect.get(terminalService, '_resolveCwd') as (shellLaunchConfig: IShellLaunchConfig, split: boolean, options: { location: { parentTerminal: Promise<ITerminalInstance> } }, useDefaultCwd: boolean) => Promise<void>;
-		const shellLaunchConfig: IShellLaunchConfig = {};
-
-		await resolveCwd.call(terminalService, shellLaunchConfig, true, { location: { parentTerminal: Promise.resolve(parent) } }, false);
-
-		if (!URI.isUri(shellLaunchConfig.cwd)) {
-			fail('Expected an Agent Host URI for the split terminal cwd');
-		}
-		deepStrictEqual(fromAgentHostUri(shellLaunchConfig.cwd), URI.file('/workspace/src'));
-		deepStrictEqual(shellLaunchConfig.cwd.authority, parentCwd.authority);
-	});
-
-	test('preserves the parent host when a split terminal command supplies a cwd', async () => {
-		const parentCwd = URI.from({ scheme: 'vscode-agent-host', authority: 'environment', path: '/workspace' });
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: parentCwd };
-		}();
-		const resolveCwd = Reflect.get(terminalService, '_resolveCwd') as (shellLaunchConfig: IShellLaunchConfig, split: boolean, options: { location: { parentTerminal: Promise<ITerminalInstance> }; cwd: string }, useDefaultCwd: boolean) => Promise<void>;
-		const shellLaunchConfig: IShellLaunchConfig = {};
-
-		await resolveCwd.call(terminalService, shellLaunchConfig, true, { location: { parentTerminal: Promise.resolve(parent) }, cwd: '/workspace/src' }, false);
-
-		if (!URI.isUri(shellLaunchConfig.cwd)) {
-			fail('Expected an Agent Host URI for the split terminal cwd');
-		}
-		deepStrictEqual(fromAgentHostUri(shellLaunchConfig.cwd), URI.file('/workspace/src'));
-		deepStrictEqual(shellLaunchConfig.cwd.authority, parentCwd.authority);
-	});
-
-	test('preserves backslashes in a POSIX split cwd on an Agent Host URI', async () => {
-		const parentCwd = URI.from({ scheme: 'vscode-agent-host', authority: 'environment', path: '/workspace' });
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: parentCwd };
-		}();
-		const resolveCwd = Reflect.get(terminalService, '_resolveCwd') as (shellLaunchConfig: IShellLaunchConfig, split: boolean, options: { location: { parentTerminal: Promise<ITerminalInstance> }; cwd: string }, useDefaultCwd: boolean) => Promise<void>;
-		const shellLaunchConfig: IShellLaunchConfig = {};
-
-		await resolveCwd.call(terminalService, shellLaunchConfig, true, { location: { parentTerminal: Promise.resolve(parent) }, cwd: '/workspace/file\\name' }, false);
-
-		if (!URI.isUri(shellLaunchConfig.cwd)) {
-			fail('Expected an Agent Host URI for the split terminal cwd');
-		}
-		deepStrictEqual(fromAgentHostUri(shellLaunchConfig.cwd), URI.from({ scheme: 'file', path: '/workspace/file\\name' }));
-	});
-
-	test('normalizes Windows split cwd paths for a host URI', async () => {
-		const parentCwd = URI.from({ scheme: 'vscode-agent-host', authority: 'environment', path: '/C:/Users/me/repo' });
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: parentCwd };
-		}();
-		const resolveCwd = Reflect.get(terminalService, '_resolveCwd') as (shellLaunchConfig: IShellLaunchConfig, split: boolean, options: { location: { parentTerminal: Promise<ITerminalInstance> }; cwd: string }, useDefaultCwd: boolean) => Promise<void>;
-		const shellLaunchConfig: IShellLaunchConfig = {};
-
-		await resolveCwd.call(terminalService, shellLaunchConfig, true, { location: { parentTerminal: Promise.resolve(parent) }, cwd: 'C:\\Users\\me\\repo\\src' }, false);
-
-		if (!URI.isUri(shellLaunchConfig.cwd)) {
-			fail('Expected an Agent Host URI for the split terminal cwd');
-		}
-		deepStrictEqual(fromAgentHostUri(shellLaunchConfig.cwd), URI.file('/C:/Users/me/repo/src'));
-		deepStrictEqual(shellLaunchConfig.cwd.authority, parentCwd.authority);
-	});
-
-	test('preserves UNC split paths for local and Agent Host terminals on every client platform', async () => {
-		const uncPath = '\\\\server\\share\\repo';
-		const resolveCwd = Reflect.get(terminalService, '_resolveCwd') as (shellLaunchConfig: IShellLaunchConfig, split: boolean, options: { location: { parentTerminal: Promise<ITerminalInstance> }; cwd: string }, useDefaultCwd: boolean) => Promise<void>;
-		const localParent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: URI.file('C:\\work') };
-		}();
-		const hostParent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: URI.from({ scheme: 'vscode-agent-host', authority: 'environment', path: '/C:/work' }) };
-		}();
-		const localConfig: IShellLaunchConfig = {};
-		const hostConfig: IShellLaunchConfig = {};
-
-		await resolveCwd.call(terminalService, localConfig, true, { location: { parentTerminal: Promise.resolve(localParent) }, cwd: uncPath }, false);
-		await resolveCwd.call(terminalService, hostConfig, true, { location: { parentTerminal: Promise.resolve(hostParent) }, cwd: uncPath }, false);
-
-		const expectedUncUri = URI.from({ scheme: 'file', authority: 'server', path: '/share/repo' });
-		deepStrictEqual(localConfig.cwd, expectedUncUri);
-		if (!URI.isUri(hostConfig.cwd)) {
-			fail('Expected an Agent Host URI for the split terminal cwd');
-		}
-		deepStrictEqual(fromAgentHostUri(hostConfig.cwd), expectedUncUri);
-		deepStrictEqual(hostConfig.cwd.authority, 'environment');
-	});
-
-	test('preserves the UNC server when splitting a remote terminal', async () => {
-		const parentCwd = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/C:/work' });
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: parentCwd };
-		}();
-		const resolveCwd = Reflect.get(terminalService, '_resolveCwd') as (shellLaunchConfig: IShellLaunchConfig, split: boolean, options: { location: { parentTerminal: Promise<ITerminalInstance> }; cwd: string }, useDefaultCwd: boolean) => Promise<void>;
-		const shellLaunchConfig: IShellLaunchConfig = {};
-
-		await resolveCwd.call(terminalService, shellLaunchConfig, true, { location: { parentTerminal: Promise.resolve(parent) }, cwd: '\\\\server\\share\\repo' }, false);
-
-		deepStrictEqual(shellLaunchConfig.cwd, parentCwd.with({ path: '//server/share/repo' }));
-	});
-
-	test('clears stale UNC metadata when an Agent Host split cwd moves to a drive path', async () => {
-		const parentCwd = toAgentHostUri(URI.from({ scheme: 'file', authority: 'server', path: '/share/repo' }), 'environment');
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: parentCwd };
-		}();
-		const resolveCwd = Reflect.get(terminalService, '_resolveCwd') as (shellLaunchConfig: IShellLaunchConfig, split: boolean, options: { location: { parentTerminal: Promise<ITerminalInstance> }; cwd: string }, useDefaultCwd: boolean) => Promise<void>;
-		const shellLaunchConfig: IShellLaunchConfig = {};
-
-		await resolveCwd.call(terminalService, shellLaunchConfig, true, { location: { parentTerminal: Promise.resolve(parent) }, cwd: 'C:\\Users\\me' }, false);
-
-		if (!URI.isUri(shellLaunchConfig.cwd)) {
-			fail('Expected an Agent Host URI for the split terminal cwd');
-		}
-		deepStrictEqual(fromAgentHostUri(shellLaunchConfig.cwd), URI.from({ scheme: 'file', path: '/C:/Users/me' }));
-	});
-
-	test('clears stale UNC authority when a local split cwd moves to a drive path', async () => {
-		const parentCwd = URI.from({ scheme: 'file', authority: 'server', path: '/share/repo' });
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: parentCwd };
-		}();
-		const resolveCwd = Reflect.get(terminalService, '_resolveCwd') as (shellLaunchConfig: IShellLaunchConfig, split: boolean, options: { location: { parentTerminal: Promise<ITerminalInstance> }; cwd: string }, useDefaultCwd: boolean) => Promise<void>;
-		const shellLaunchConfig: IShellLaunchConfig = {};
-
-		await resolveCwd.call(terminalService, shellLaunchConfig, true, { location: { parentTerminal: Promise.resolve(parent) }, cwd: 'C:\\Users\\me' }, false);
-
-		deepStrictEqual(shellLaunchConfig.cwd, URI.from({ scheme: 'file', path: '/C:/Users/me' }));
-	});
-
-	test('preserves UNC metadata when an Agent Host split cwd is empty', async () => {
-		await configurationService.setUserConfiguration(TERMINAL_CONFIG_SECTION, { splitCwd: 'inherited' });
-		configurationService.onDidChangeConfigurationEmitter.fire({
-			source: ConfigurationTarget.USER,
-			affectedKeys: new Set([`${TERMINAL_CONFIG_SECTION}.splitCwd`]),
-			change: { keys: [`${TERMINAL_CONFIG_SECTION}.splitCwd`], overrides: [] },
-			affectsConfiguration: () => true,
-		});
-		const parentCwd = toAgentHostUri(URI.from({ scheme: 'file', authority: 'server', path: '/share/repo' }), 'environment');
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: parentCwd };
-			override async getSpeculativeCwd() { return ''; }
-		}();
-		const resolveCwd = Reflect.get(terminalService, '_resolveCwd') as (shellLaunchConfig: IShellLaunchConfig, split: boolean, options: { location: { parentTerminal: Promise<ITerminalInstance> } }, useDefaultCwd: boolean) => Promise<void>;
-		const shellLaunchConfig: IShellLaunchConfig = {};
-
-		await resolveCwd.call(terminalService, shellLaunchConfig, true, { location: { parentTerminal: Promise.resolve(parent) } }, false);
-
-		deepStrictEqual(shellLaunchConfig.cwd, parentCwd);
-	});
-
-	test('selects the host profile for new and split terminals in a mixed workspace', async () => {
-		await configurationService.setUserConfiguration(TERMINAL_CONFIG_SECTION, { splitCwd: 'inherited' });
-		configurationService.onDidChangeConfigurationEmitter.fire({
-			source: ConfigurationTarget.USER,
-			affectedKeys: new Set([`${TERMINAL_CONFIG_SECTION}.splitCwd`]),
-			change: { keys: [`${TERMINAL_CONFIG_SECTION}.splitCwd`], overrides: [] },
-			affectsConfiguration: () => true,
-		});
-		const zsh: ITerminalProfile = { profileName: 'zsh', path: '/bin/zsh', isDefault: true, isAutoDetected: false };
-		const environment: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'GitHub Environment', icon: 'remote' };
-		const hostCwd = URI.from({ scheme: 'vscode-agent-host', authority: 'environment', path: '/workspace' });
-		const opened: string[] = [];
-		const profileCwds: Array<string | URI | undefined> = [];
-		const requestedCwds: (URI | undefined)[] = [];
-		const terminalInstances: ITerminalInstance[] = [];
-		const terminalGroupService = Reflect.get(terminalService, '_terminalGroupService') as ITerminalGroupService;
-		Object.assign(terminalGroupService, { instances: terminalInstances, setActiveInstanceByIndex: () => { } });
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfile', () => zsh);
-		instantiationService.stub(ITerminalInstanceService, 'convertProfileToShellLaunchConfig', (profile: ITerminalProfile) => ({ executable: profile.path }));
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfileOverride', async (cwd: URI | undefined) => {
-			requestedCwds.push(cwd);
-			return cwd?.scheme === 'vscode-agent-host' ? environment : undefined;
-		});
-		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async (shellLaunchConfig: IShellLaunchConfig, includeGlobalOverride?: boolean) => includeGlobalOverride === false || hasKey(shellLaunchConfig, { executable: true }) ? undefined : environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedProfileProvider', (extensionIdentifier: string, id: string) => ({
-			createContributedTerminalProfile: async (options: ICreateContributedTerminalProfileOptions) => {
-				opened.push(`${extensionIdentifier}/${id}`);
-				profileCwds.push(options.cwd);
-				const instance = new class extends mock<ITerminalInstance>() {
-					override readonly instanceId = terminalInstances.length + 1;
-					override readonly onIconChanged = Event.None;
-					override async focusWhenReady() { }
-				}();
-				terminalInstances.push(instance);
-				return instance.instanceId;
-			}
-		}));
-		instantiationService.stub(ITerminalGroupService, 'createGroup', (shellLaunchConfig: IShellLaunchConfig) => {
-			opened.push(`local ${shellLaunchConfig.executable}`);
-			return { terminalInstances: [{} satisfies Partial<ITerminalInstance> as unknown as ITerminalInstance], instances: [] };
-		});
-		instantiationService.stub(ITerminalGroupService, 'getGroupForInstance', () => ({
-			split: (shellLaunchConfig: IShellLaunchConfig) => {
-				opened.push(`local split ${shellLaunchConfig.executable}`);
-				return {} satisfies Partial<ITerminalInstance> as unknown as ITerminalInstance;
-			}
-		}));
-
-		await terminalService.createTerminal({ cwd: hostCwd });
-
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: hostCwd };
-			override async getSpeculativeCwd() { return '/workspace/src'; }
-		}();
-		await terminalService.createTerminal({ location: { parentTerminal: Promise.resolve(parent) } });
-
-		deepStrictEqual(opened, ['agent-host/environment', 'agent-host/environment']);
-		deepStrictEqual(requestedCwds, [hostCwd, toAgentHostUri(URI.file('/workspace/src'), hostCwd.authority)]);
-		deepStrictEqual(profileCwds, [hostCwd, toAgentHostUri(URI.file('/workspace/src'), hostCwd.authority)]);
-	});
-
-	test('selects the profile for a split from the folder chosen by workspaceRoot', async () => {
-		await configurationService.setUserConfiguration(TERMINAL_CONFIG_SECTION, { splitCwd: 'workspaceRoot' });
-		configurationService.onDidChangeConfigurationEmitter.fire({
-			source: ConfigurationTarget.USER,
-			affectedKeys: new Set([`${TERMINAL_CONFIG_SECTION}.splitCwd`]),
-			change: { keys: [`${TERMINAL_CONFIG_SECTION}.splitCwd`], overrides: [] },
-			affectsConfiguration: () => true,
-		});
-		strictEqual(instantiationService.get(ITerminalConfigurationService).config.splitCwd, 'workspaceRoot');
-		const zsh: ITerminalProfile = { profileName: 'zsh', path: '/bin/zsh', isDefault: true, isAutoDetected: false };
-		const environment: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'GitHub Environment', icon: 'remote' };
-		const hostCwd = URI.from({ scheme: 'vscode-agent-host', authority: 'environment', path: '/workspace' });
-		const folders = testWorkspace(URI.file('/Users/me/local'), hostCwd);
-		const requestedCwds: (URI | undefined)[] = [];
-		const splitCwds: (string | URI | undefined)[] = [];
-		const workspaceContextService = Reflect.get(terminalService, '_workspaceContextService') as IWorkspaceContextService;
-		workspaceContextService.getWorkspace = () => folders;
-		strictEqual(workspaceContextService.getWorkspace(), folders);
-		const terminalConfigurationService = Reflect.get(terminalService, '_terminalConfigurationService') as ITerminalConfigurationService;
-		strictEqual(terminalConfigurationService.config.splitCwd, 'workspaceRoot');
-		let splitPickerCalls = 0;
-		Reflect.set(terminalService, '_commandService', new class extends mock<ICommandService>() {
-			override async executeCommand<R>(_commandId: string, ..._args: unknown[]): Promise<R | undefined> {
-				splitPickerCalls++;
-				return folders.folders[0] as R;
-			}
-		}());
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfile', () => zsh);
-		instantiationService.stub(ITerminalInstanceService, 'convertProfileToShellLaunchConfig', (profile: ITerminalProfile) => ({ executable: profile.path }));
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfileOverride', async (cwd: URI | undefined) => {
-			requestedCwds.push(cwd);
-			strictEqual(cwd, folders.folders[0].uri);
-			return cwd?.scheme === 'vscode-agent-host' ? environment : undefined;
-		});
-		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async (shellLaunchConfig: IShellLaunchConfig, includeGlobalOverride?: boolean) => includeGlobalOverride === false || hasKey(shellLaunchConfig, { executable: true }) ? undefined : environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedProfileProvider', () => ({
-			createContributedTerminalProfile: async () => { fail('The local folder should not use the Agent Host profile'); },
-		}));
-		terminalService.registerProcessSupport(true);
-		const terminalGroupService = Reflect.get(terminalService, '_terminalGroupService') as ITerminalGroupService;
-		Object.assign(terminalGroupService, {
-			getGroupForInstance: () => ({
-				split: (shellLaunchConfig: IShellLaunchConfig) => {
-					splitCwds.push(shellLaunchConfig.cwd);
-					return new class extends mock<ITerminalInstance>() { }();
-				},
-			}),
-		});
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: hostCwd };
-		}();
-
-		await terminalService.createTerminal({ location: { parentTerminal: Promise.resolve(parent) } });
-
-		deepStrictEqual({ requestedCwds, splitCwds, splitPickerCalls }, {
-			requestedCwds: [folders.folders[0].uri],
-			splitCwds: [folders.folders[0].uri],
-			splitPickerCalls: 1,
-		});
-	});
-
-	test('keeps the parent cwd when the workspace-root picker is dismissed by a programmatic split', async () => {
-		await configurationService.setUserConfiguration(TERMINAL_CONFIG_SECTION, { splitCwd: 'workspaceRoot' });
-		configurationService.onDidChangeConfigurationEmitter.fire({
-			source: ConfigurationTarget.USER,
-			affectedKeys: new Set([`${TERMINAL_CONFIG_SECTION}.splitCwd`]),
-			change: { keys: [`${TERMINAL_CONFIG_SECTION}.splitCwd`], overrides: [] },
-			affectsConfiguration: () => true,
-		});
-		const folders = testWorkspace(URI.file('/workspace/a'), URI.file('/workspace/b'));
-		const workspaceContextService = Reflect.get(terminalService, '_workspaceContextService') as IWorkspaceContextService;
-		workspaceContextService.getWorkspace = () => folders;
-		Reflect.set(terminalService, '_commandService', new class extends mock<ICommandService>() {
-			override async executeCommand<R>(_commandId: string, ..._args: unknown[]): Promise<R | undefined> {
-				return undefined;
-			}
-		}());
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: folders.folders[0].uri };
-		}();
-		const resolveSplitCwd = Reflect.get(terminalService, '_resolveSplitCwd') as (options: { location: { parentTerminal: Promise<ITerminalInstance> } }) => Promise<{ parent: ITerminalInstance; cwd: string | URI | undefined }>;
-
-		const split = await resolveSplitCwd.call(terminalService, { location: { parentTerminal: Promise.resolve(parent) } });
-		deepStrictEqual(split, { parent, cwd: folders.folders[0].uri });
-	});
-
-	test('preserves an Agent Host URI string as a URI when splitting', () => {
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: URI.from({ scheme: AGENT_HOST_SCHEME, authority: 'environment', path: '/workspace' }) };
-		}();
-		const cwd = URI.from({ scheme: AGENT_HOST_SCHEME, authority: 'environment', path: '/workspace/subfolder' }).toString();
-		const preserveSplitCwd = Reflect.get(terminalService, '_preserveSplitCwd') as (parent: ITerminalInstance, cwd: string) => string | URI | undefined;
-
-		deepStrictEqual(preserveSplitCwd.call(terminalService, parent, cwd), URI.parse(cwd));
-	});
-
-	test('opens the default profile override even when a local default profile is configured', async () => {
-		const zsh: ITerminalProfile = { profileName: 'zsh', path: '/bin/zsh', isDefault: true, isAutoDetected: false };
-		const environment: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'GitHub Environment', icon: 'remote' };
-		const opened: string[] = [];
-		const terminalInstances: ITerminalInstance[] = [];
-		const terminalGroupService = Reflect.get(terminalService, '_terminalGroupService') as ITerminalGroupService;
-		Object.assign(terminalGroupService, { instances: terminalInstances, setActiveInstanceByIndex: () => { } });
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfile', () => zsh);
-		instantiationService.stub(ITerminalInstanceService, 'convertProfileToShellLaunchConfig', (profile: ITerminalProfile) => ({ executable: profile.path }));
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfileOverride', async () => environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async (shellLaunchConfig: IShellLaunchConfig, includeGlobalOverride?: boolean) => includeGlobalOverride === false || hasKey(shellLaunchConfig, { executable: true }) ? undefined : environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedProfileProvider', (extensionIdentifier: string, id: string) => ({
-			createContributedTerminalProfile: async () => {
-				opened.push(`${extensionIdentifier}/${id}`);
-				const instance = new class extends mock<ITerminalInstance>() {
-					override readonly instanceId = terminalInstances.length + 1;
-					override readonly onIconChanged = Event.None;
-					override async focusWhenReady() { }
-				}();
-				terminalInstances.push(instance);
-				return instance.instanceId;
-			}
-		}));
-		instantiationService.stub(ITerminalGroupService, 'createGroup', (shellLaunchConfig: IShellLaunchConfig) => {
-			opened.push(`local ${shellLaunchConfig.executable}`);
-			return { terminalInstances: [{} satisfies Partial<ITerminalInstance> as unknown as ITerminalInstance] };
-		});
-
-		await terminalService.createTerminal({ location: TerminalLocation.Panel });
-
-		deepStrictEqual(opened, ['agent-host/environment']);
-	});
-
-	test('keeps local terminals local when a global default profile override is active', async () => {
-		const zsh: ITerminalProfile = { profileName: 'zsh', path: '/bin/zsh', isDefault: true, isAutoDetected: false };
-		const environment: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'GitHub Environment', icon: 'remote' };
-		const opened: string[] = [];
-		const overrideFlags: (boolean | undefined)[] = [];
-		const contributedOverrideFlags: (boolean | undefined)[] = [];
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfile', () => zsh);
-		instantiationService.stub(ITerminalInstanceService, 'convertProfileToShellLaunchConfig', (profile: ITerminalProfile) => ({ executable: profile.path }));
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfileOverride', async (_cwd: URI | undefined, includeGlobalOverride?: boolean) => {
-			overrideFlags.push(includeGlobalOverride);
-			return includeGlobalOverride === false ? undefined : environment;
-		});
-		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async (shellLaunchConfig: IShellLaunchConfig, includeGlobalOverride?: boolean) => {
-			contributedOverrideFlags.push(includeGlobalOverride);
-			return includeGlobalOverride === false || hasKey(shellLaunchConfig, { executable: true }) ? undefined : environment;
-		});
-		instantiationService.stub(ITerminalGroupService, 'createGroup', (shellLaunchConfig: IShellLaunchConfig) => {
-			opened.push(`local ${shellLaunchConfig.executable}`);
-			return { terminalInstances: [{} satisfies Partial<ITerminalInstance> as unknown as ITerminalInstance], instances: [] };
-		});
-		instantiationService.stub(ITerminalGroupService, 'getGroupForInstance', () => ({
-			split: (shellLaunchConfig: IShellLaunchConfig) => {
-				opened.push(`local split ${shellLaunchConfig.executable}`);
-				return {} satisfies Partial<ITerminalInstance> as unknown as ITerminalInstance;
-			}
-		}));
-		terminalService.registerProcessSupport(true);
-
-		await terminalService.createTerminal({ cwd: URI.file('/Users/me/repo') });
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: '/Users/me/repo', executable: '/bin/zsh' };
-			override async getSpeculativeCwd() { return '/Users/me/repo/src'; }
-		}();
-		await terminalService.createTerminal({ location: { parentTerminal: Promise.resolve(parent) } });
-		await terminalService.createTerminal({ config: { cwd: '/Users/me/repo', args: ['--local'] } });
-
-		deepStrictEqual({ opened, overrideFlags, contributedOverrideFlags }, {
-			opened: ['local /bin/zsh', 'local split /bin/zsh', 'local undefined'],
-			overrideFlags: [false, false],
-			contributedOverrideFlags: [false, false, false],
-		});
-	});
-
-	test('does not fall back to a local profile for an implicit Agent Host cwd', async () => {
-		const cwd = URI.from({ scheme: AGENT_HOST_SCHEME, authority: 'environment', path: '/workspace' });
-		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async () => undefined);
-		instantiationService.stub(ITerminalInstanceService, 'convertProfileToShellLaunchConfig', (profile: ITerminalProfile | IShellLaunchConfig) => hasKey(profile, { executable: true }) ? { cwd, executable: '/bin/zsh' } : { cwd });
-		const instance = new class extends mock<ITerminalInstance>() {
-			override readonly instanceId = 1;
-		}();
-		let openedLocalTerminal = false;
-		instantiationService.stub(ITerminalGroupService, 'createGroup', () => {
-			openedLocalTerminal = true;
-			return { terminalInstances: [instance], instances: [] };
-		});
-		terminalService.registerProcessSupport(true);
-
-		await rejects(
-			terminalService.createTerminal({ config: { cwd } }),
-			/The Agent Host for the selected folder is not available\./,
-		);
-		await terminalService.createTerminal({ config: { cwd, executable: '/bin/zsh' } });
-		strictEqual(openedLocalTerminal, true);
-	});
-
-	test('does not label a remote pty with a file cwd as a local terminal', () => {
-		const shellLaunchConfig: IShellLaunchConfig = { cwd: URI.file('/workspace'), isRemotePty: true };
-		const evaluateLocalCwd = Reflect.get(terminalService, '_evaluateLocalCwd') as (config: IShellLaunchConfig) => void;
-
-		evaluateLocalCwd.call(terminalService, shellLaunchConfig);
-
-		deepStrictEqual({ initialText: shellLaunchConfig.initialText, type: shellLaunchConfig.type }, {
-			initialText: undefined,
-			type: undefined,
-		});
-	});
-
-	test('does not reapply a global profile override for a local terminal without a local default profile', async () => {
-		const environment: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'GitHub Environment', icon: 'remote' };
-		let createdContributedProfile = false;
-		let localConfig: IShellLaunchConfig | undefined;
-		const instance = new class extends mock<ITerminalInstance>() {
-			override readonly instanceId = 1;
-		}();
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfile', () => undefined);
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfileOverride', async (_cwd: URI | undefined, includeGlobalOverride?: boolean) => includeGlobalOverride === false ? undefined : environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async (_shellLaunchConfig: IShellLaunchConfig, includeGlobalOverride?: boolean) => includeGlobalOverride === false ? undefined : environment);
-		instantiationService.stub(ITerminalInstanceService, 'convertProfileToShellLaunchConfig', () => ({}));
-		instantiationService.stub(ITerminalGroupService, 'createGroup', (shellLaunchConfig: IShellLaunchConfig) => {
-			localConfig = shellLaunchConfig;
-			return { terminalInstances: [instance], instances: [] };
-		});
-		const createProfileStub = sinon.stub(terminalService, 'createContributedTerminalProfile').callsFake(async () => {
-			createdContributedProfile = true;
-			return { instance, failed: false };
-		});
-		terminalService.registerProcessSupport(true);
-
-		try {
-			await terminalService.createTerminal({ cwd: URI.file('/Users/me/repo') });
-		} finally {
-			createProfileStub.restore();
-		}
-
-		deepStrictEqual({ createdContributedProfile, executable: localConfig?.executable }, { createdContributedProfile: false, executable: undefined });
-	});
-
-	test('honors an explicit cwd when creating a split terminal', async () => {
-		const zsh: ITerminalProfile = { profileName: 'zsh', path: '/bin/zsh', isDefault: true, isAutoDetected: false };
-		const requestedCwd = URI.file('/Users/me/selected');
-		const splitCwds: (string | URI | undefined)[] = [];
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly shellLaunchConfig = { cwd: '/Users/me/repo' };
-		}();
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfile', () => zsh);
-		instantiationService.stub(ITerminalInstanceService, 'convertProfileToShellLaunchConfig', (profile: ITerminalProfile) => ({ executable: profile.path }));
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfileOverride', async () => undefined);
-		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async () => undefined);
-		terminalService.registerProcessSupport(true);
-		instantiationService.stub(ITerminalGroupService, 'getGroupForInstance', () => ({
-			split: (shellLaunchConfig: IShellLaunchConfig) => {
-				splitCwds.push(shellLaunchConfig.cwd);
-				return {} satisfies Partial<ITerminalInstance> as unknown as ITerminalInstance;
-			}
-		}));
-
-		await terminalService.createTerminal({ location: { parentTerminal: Promise.resolve(parent) }, cwd: requestedCwd });
-
-		deepStrictEqual(splitCwds, [requestedCwd]);
-	});
-
-	test('does not use a local default profile for an unavailable Agent Host cwd', async () => {
-		const zsh: ITerminalProfile = { profileName: 'zsh', path: '/bin/zsh', isDefault: true, isAutoDetected: false };
-		const cwd = URI.from({ scheme: 'vscode-agent-host', authority: 'environment', path: '/workspace' });
-		let openedLocalTerminal = false;
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfile', () => zsh);
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfileOverride', async () => undefined);
-		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async () => undefined);
-		instantiationService.stub(ITerminalInstanceService, 'convertProfileToShellLaunchConfig', () => ({ executable: zsh.path }));
-		instantiationService.stub(ITerminalGroupService, 'createGroup', () => {
-			openedLocalTerminal = true;
-			return { terminalInstances: [{} satisfies Partial<ITerminalInstance> as unknown as ITerminalInstance], instances: [] };
-		});
-		terminalService.registerProcessSupport(true);
-
-		await rejects(terminalService.createTerminal({ cwd }), error => error instanceof Error && error.message === 'The Agent Host for the selected folder is not available.');
-
-		strictEqual(openedLocalTerminal, false);
-	});
-
-	test('does not return an existing terminal when an extension profile has not created its terminal yet', async () => {
-		const environment: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'GitHub Environment', icon: 'remote' };
-		let existingTerminalFocused = false;
-		let activeInstanceChanged = false;
-		let errorNotifications = 0;
-		const existing = new class extends mock<ITerminalInstance>() {
-			override readonly instanceId = 1;
-			override readonly onIconChanged = Event.None;
-			override async focusWhenReady() { existingTerminalFocused = true; }
-		}();
-		const terminalGroupService = Reflect.get(terminalService, '_terminalGroupService') as ITerminalGroupService;
-		Object.assign(terminalGroupService, {
-			instances: [existing],
-			activeInstance: existing,
-			setActiveInstanceByIndex: () => { activeInstanceChanged = true; },
-		});
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfileOverride', async () => environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async () => environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedProfileProvider', () => ({
-			createContributedTerminalProfile: async () => { },
-		}));
-		const notificationService = Reflect.get(terminalService, '_notificationService') as INotificationService;
-		notificationService.error = () => errorNotifications++;
-
-		await rejects(terminalService.createTerminal(), error => error instanceof CancellationError);
-
-		deepStrictEqual({ existingTerminalFocused, activeInstanceChanged, errorNotifications }, { existingTerminalFocused: false, activeInstanceChanged: false, errorNotifications: 1 });
-	});
-
-	test('uses the configured editor location for a contributed terminal without an explicit location', async () => {
-		await configurationService.setUserConfiguration(TERMINAL_CONFIG_SECTION, { defaultLocation: 'editor' });
-		configurationService.onDidChangeConfigurationEmitter.fire({
-			source: ConfigurationTarget.USER,
-			affectedKeys: new Set([`${TERMINAL_CONFIG_SECTION}.defaultLocation`]),
-			change: { keys: [`${TERMINAL_CONFIG_SECTION}.defaultLocation`], overrides: [] },
-			affectsConfiguration: () => true,
-		});
-		strictEqual(instantiationService.get(ITerminalConfigurationService).defaultLocation, TerminalLocation.Editor);
-		const environment: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'GitHub Environment', icon: 'remote' };
-		const terminalEditorService = Reflect.get(terminalService, '_terminalEditorService') as ITerminalEditorService;
-		const instances: ITerminalInstance[] = [];
-		Object.assign(terminalEditorService, { instances });
-		let createdInstanceFocused = false;
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfileOverride', async () => environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async () => environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedProfileProvider', () => ({
-			createContributedTerminalProfile: async (options: ICreateContributedTerminalProfileOptions) => {
-				strictEqual(options.location, TerminalLocation.Editor);
-				instances.push(new class extends mock<ITerminalInstance>() {
-					override readonly instanceId = 4;
-					override readonly target = TerminalLocation.Editor;
-					override readonly onIconChanged = Event.None;
-					override async focusWhenReady() { createdInstanceFocused = true; }
-				}());
-				return instances[0].instanceId;
-			}
-		}));
-
-		const instance = await terminalService.createTerminal();
-
-		strictEqual(instance, instances[0]);
-		strictEqual(createdInstanceFocused, true);
-	});
-
-	test('returns the contributed split inserted after its parent, not the later terminal', async () => {
-		const environment: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'GitHub Environment', icon: 'remote' };
-		let splitFocused = false;
-		let laterTerminalFocused = false;
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly instanceId = 1;
-			override readonly target = TerminalLocation.Panel;
-			override readonly shellLaunchConfig = { cwd: URI.file('/workspace') };
-			override readonly onIconChanged = Event.None;
-			override async getSpeculativeCwd() { return '/workspace'; }
-		}();
-		const split = new class extends mock<ITerminalInstance>() {
-			override readonly instanceId = 3;
-			override readonly target = TerminalLocation.Panel;
-			override readonly onIconChanged = Event.None;
-			override async focusWhenReady() { splitFocused = true; }
-		}();
-		const laterTerminal = new class extends mock<ITerminalInstance>() {
-			override readonly instanceId = 2;
-			override readonly target = TerminalLocation.Panel;
-			override readonly onIconChanged = Event.None;
-			override async focusWhenReady() { laterTerminalFocused = true; }
-		}();
-		const instances: ITerminalInstance[] = [parent];
-		const terminalGroupService = Reflect.get(terminalService, '_terminalGroupService') as ITerminalGroupService;
-		let activeInstance: ITerminalInstance | undefined;
-		let parentTerminalId: number | undefined;
-		Object.assign(terminalGroupService, {
-			instances,
-			setActiveInstance: (instance: ITerminalInstance) => { activeInstance = instance; },
-		});
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfileOverride', async () => environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async () => environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedProfileProvider', () => ({
-			createContributedTerminalProfile: async (options: ICreateContributedTerminalProfileOptions) => {
-				parentTerminalId = options.location && typeof options.location === 'object' && hasKey(options.location, { parentTerminal: true })
-					? options.location.parentTerminal
-					: undefined;
-				instances.push(laterTerminal, split);
-				return split.instanceId;
-			}
-		}));
-
-		const instance = await terminalService.createTerminal({ location: { parentTerminal: Promise.resolve(parent) } });
-
-		strictEqual(instance, split);
-		strictEqual(activeInstance, split);
-		strictEqual(parentTerminalId, parent.instanceId);
-		deepStrictEqual({ splitFocused, laterTerminalFocused }, { splitFocused: true, laterTerminalFocused: false });
-	});
-
-	test('preserves the parent of an editor split with an explicit contributed profile', async () => {
+	suite('contributed profiles', () => {
 		const profile: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'Environment', icon: 'remote' };
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly instanceId = 1;
-			override readonly target = TerminalLocation.Editor;
-			override readonly shellLaunchConfig = { cwd: URI.file('/workspace') };
-			override readonly onIconChanged = Event.None;
-			override async getSpeculativeCwd() { return '/workspace'; }
-		}();
-		const split = new class extends mock<ITerminalInstance>() {
-			override readonly instanceId = 2;
-			override readonly target = TerminalLocation.Editor;
-			override readonly onIconChanged = Event.None;
-		}();
-		let receivedOptions: ICreateContributedTerminalProfileOptions | undefined;
-		const createProfileStub = sinon.stub(terminalService, 'createContributedTerminalProfile').callsFake(async (_extensionIdentifier, _id, options) => {
-			receivedOptions = options;
-			return { instance: split, failed: false };
-		});
+		const hostCwd = URI.from({ scheme: AGENT_HOST_SCHEME, authority: profile.id, path: '/workspace' });
+		const localCwd = URI.file('/Users/me/repo');
+		const zsh: ITerminalProfile = { profileName: 'zsh', path: '/bin/zsh', isDefault: true };
+		const unc = URI.from({ scheme: Schemas.file, authority: 'server', path: '/share/repo' });
+		const drive = URI.file('/C:/Users/me');
+		const onHost = (cwd: URI) => toAgentHostUri(cwd, hostCwd.authority);
+		let focused: number[];
 
-		try {
-			await terminalService.createTerminal({ location: { parentTerminal: Promise.resolve(parent) }, config: profile });
-		} finally {
-			createProfileStub.restore();
+		function terminal(instanceId: number, cwd?: string | URI, target = TerminalLocation.Panel): ITerminalInstance {
+			return upcastPartial<ITerminalInstance>({
+				instanceId, target, shellLaunchConfig: { cwd }, onIconChanged: Event.None,
+				getSpeculativeCwd: async () => '/workspace/src',
+				focusWhenReady: async () => { focused.push(instanceId); },
+			});
 		}
 
-		deepStrictEqual(receivedOptions?.location, { parentTerminal: parent.instanceId });
-	});
-
-	test('forwards the cwd and active parent to a contributed profile selected in the quick pick', async () => {
-		const parent = new class extends mock<ITerminalInstance>() {
-			override readonly instanceId = 1;
-			override readonly target = TerminalLocation.Panel;
-			override readonly onIconChanged = Event.None;
-		}();
-		const cwd = URI.file('/environment/workspace');
-		const quickPickResult: IQuickPickTerminalObject = {
-			config: { extensionIdentifier: 'agent-host', id: 'environment', title: 'Environment', options: { icon: 'remote' } },
-			keyMods: { ctrlCmd: false, alt: true, shift: false },
-		};
-		let receivedOptions: ICreateContributedTerminalProfileOptions | undefined;
-		const hostStub = sinon.stub(terminalService, 'getDefaultInstanceHost').returns(upcastPartial<ReturnType<TerminalService['getDefaultInstanceHost']>>({ activeInstance: parent }));
-		const quickPickStub = sinon.stub(TerminalProfileQuickpick.prototype, 'showAndGetResult').resolves(quickPickResult);
-		const createProfileStub = sinon.stub(terminalService, 'createContributedTerminalProfile').callsFake(async (_extensionIdentifier, _id, options) => {
-			receivedOptions = options;
-			return { failed: true };
-		});
-
-		try {
-			await terminalService.showProfileQuickPick('createInstance', cwd);
-		} finally {
-			hostStub.restore();
-			quickPickStub.restore();
-			createProfileStub.restore();
+		function split(parent: ITerminalInstance, cwd?: string | URI) {
+			return { location: { parentTerminal: Promise.resolve(parent) }, cwd };
 		}
 
-		deepStrictEqual(receivedOptions, {
-			icon: 'remote',
-			color: undefined,
-			location: { parentTerminal: parent.instanceId },
-			cwd,
-			titleTemplate: undefined,
+		async function configure(settings: { splitCwd?: string; defaultLocation?: string }) {
+			const keys = Object.keys(settings).map(key => `${TERMINAL_CONFIG_SECTION}.${key}`);
+			await configurationService.setUserConfiguration(TERMINAL_CONFIG_SECTION, settings);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER, affectedKeys: new Set(keys),
+				change: { keys, overrides: [] }, affectsConfiguration: () => true,
+			});
+		}
+
+		function fixture() {
+			focused = [];
+			const panel: ITerminalInstance[] = [];
+			const editors: ITerminalInstance[] = [];
+			const launches: IShellLaunchConfig[] = [];
+			const active = sinon.spy();
+			const errors = sinon.spy();
+			const provide = sinon.stub<[ICreateContributedTerminalProfileOptions], Promise<number | void>>().callsFake(async options => {
+				const instance = terminal(panel.length + editors.length + 1, options.cwd, options.location === TerminalLocation.Editor ? TerminalLocation.Editor : TerminalLocation.Panel);
+				(instance.target === TerminalLocation.Editor ? editors : panel).push(instance);
+				return instance.instanceId;
+			});
+			const launch = (config: IShellLaunchConfig) => {
+				launches.push(config);
+				return upcastPartial<ITerminalInstance>({ shellLaunchConfig: config });
+			};
+			terminalService.registerProcessSupport(true);
+			Object.assign(instantiationService.get(ITerminalGroupService), {
+				instances: panel, setActiveInstance: active,
+				createGroup: (config: IShellLaunchConfig) => ({ terminalInstances: [launch(config)] }),
+				getGroupForInstance: () => ({ split: launch }),
+			});
+			Object.assign(instantiationService.get(ITerminalEditorService), { instances: editors });
+			instantiationService.stub(INotificationService, 'error', errors);
+			instantiationService.stub(ITerminalInstanceService, 'convertProfileToShellLaunchConfig', TerminalInstanceService.prototype.convertProfileToShellLaunchConfig);
+			instantiationService.stub(ITerminalProfileService, 'getDefaultProfile', () => zsh);
+			instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async (config: IShellLaunchConfig, global: boolean) =>
+				global || (URI.isUri(config.cwd) && config.cwd.scheme === AGENT_HOST_SCHEME) ? profile : undefined);
+			instantiationService.stub(ITerminalProfileService, 'getContributedProfileProvider', (extension: string, id: string) =>
+				extension === profile.extensionIdentifier && id === profile.id ? { createContributedTerminalProfile: provide } : undefined);
+			return { panel, editors, provide, launches, active, errors };
+		}
+
+		teardown(() => sinon.restore());
+
+		for (const [name, parent, cwd, expected] of [
+			['host path', hostCwd, '/workspace/src', onHost(URI.file('/workspace/src'))],
+			['host URI string', hostCwd, hostCwd.toString(), hostCwd],
+			['POSIX backslash', hostCwd, '/workspace/file\\name', onHost(URI.from({ scheme: Schemas.file, path: '/workspace/file\\name' }))],
+			['Windows path', onHost(drive), 'C:\\Users\\me\\repo\\src', onHost(URI.file('/C:/Users/me/repo/src'))],
+			['local UNC', drive, '\\\\server\\share\\repo', unc],
+			['host UNC', onHost(drive), '\\\\server\\share\\repo', onHost(unc)],
+			['remote UNC', drive.with({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+devbox' }), '\\\\server\\share\\repo', URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+devbox', path: '//server/share/repo' })],
+			['host UNC to drive', onHost(unc), 'C:\\Users\\me', onHost(drive)],
+			['local UNC to drive', unc, 'C:\\Users\\me', drive],
+		] as const) {
+			test(`resolves split cwd: ${name}`, async () => {
+				fixture();
+				const instance = await terminalService.createTerminal(split(terminal(99, parent), cwd));
+				const actual = instance.shellLaunchConfig.cwd;
+				strictEqual(URI.isUri(actual) && actual.toString(), expected.toString());
+			});
+		}
+
+		test('keeps UNC metadata when the inherited cwd is empty', async () => {
+			fixture();
+			await configure({ splitCwd: 'inherited' });
+			const parent = terminal(99, onHost(unc));
+			parent.getSpeculativeCwd = async () => '';
+			const instance = await terminalService.createTerminal(split(parent));
+			deepStrictEqual(instance.shellLaunchConfig.cwd, parent.shellLaunchConfig.cwd);
 		});
-	});
 
-	test('propagates contributed profile cancellation without notifying an error', async () => {
-		const environment: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'GitHub Environment', icon: 'remote' };
-		let errorNotifications = 0;
-		const notificationService = Reflect.get(terminalService, '_notificationService') as INotificationService;
-		notificationService.error = () => errorNotifications++;
-		instantiationService.stub(ITerminalProfileService, 'getDefaultProfileOverride', async () => environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async () => environment);
-		instantiationService.stub(ITerminalProfileService, 'getContributedProfileProvider', () => ({
-			createContributedTerminalProfile: async () => { throw new CancellationError(); },
-		}));
+		test('routes new and inherited split terminals by their folder in a mixed workspace', async () => {
+			const { provide } = fixture();
+			await configure({ splitCwd: 'inherited' });
+			const parent = await terminalService.createTerminal({ cwd: hostCwd });
+			await terminalService.createTerminal(split(parent));
+			await terminalService.createTerminal({ config: { args: ['--login'] }, cwd: hostCwd });
+			deepStrictEqual(provide.args.map(([options]) => options.cwd), [hostCwd, onHost(URI.file('/workspace/src')), hostCwd]);
+		});
 
-		await rejects(terminalService.createTerminal(), error => error instanceof CancellationError);
+		for (const dismissed of [false, true]) {
+			test(`uses the ${dismissed ? 'parent when dismissed' : 'selected local folder'} for a workspace-root split`, async () => {
+				const { launches, provide } = fixture();
+				await configure({ splitCwd: 'workspaceRoot' });
+				const workspace = testWorkspace(localCwd, hostCwd);
+				instantiationService.stub(IWorkspaceContextService, 'getWorkspace', () => workspace);
+				const picker = instantiationService.stub(ICommandService, 'executeCommand', async () => dismissed ? undefined : workspace.folders[0]);
+				const instance = await terminalService.createTerminal(split(terminal(99, hostCwd)));
+				deepStrictEqual({
+					cwd: instance.shellLaunchConfig.cwd, picks: picker.callCount,
+					local: launches.length, contributed: provide.callCount,
+				}, { cwd: dismissed ? hostCwd : localCwd, picks: 1, local: dismissed ? 0 : 1, contributed: dismissed ? 1 : 0 });
+			});
+		}
 
-		strictEqual(errorNotifications, 0);
+		test('uses the global override even with a configured local default', async () => {
+			const { panel } = fixture();
+			strictEqual(await terminalService.createTerminal({ location: TerminalLocation.Panel }), panel[0]);
+		});
+
+		test('local folders, local splits and explicit configs stay local despite a global override', async () => {
+			const { launches } = fixture();
+			await configure({ splitCwd: 'inherited' });
+			await terminalService.createTerminal({ cwd: localCwd });
+			await terminalService.createTerminal(split(terminal(99, localCwd.path)));
+			await terminalService.createTerminal({ config: { cwd: localCwd.path, args: ['--local'] } });
+			deepStrictEqual(launches.map(c => [c.executable, c.cwd]), [
+				[zsh.path, localCwd], [zsh.path, '/workspace/src'], [undefined, localCwd.path],
+			]);
+		});
+
+		test('local folders stay local even without a configured local default', async () => {
+			const { launches } = fixture();
+			instantiationService.stub(ITerminalProfileService, 'getDefaultProfile', () => undefined);
+			await terminalService.createTerminal({ cwd: localCwd });
+			deepStrictEqual(launches, [{ cwd: localCwd }]);
+		});
+
+		test('honors an explicit cwd when splitting', async () => {
+			const { launches } = fixture();
+			await terminalService.createTerminal(split(terminal(99, '/other'), localCwd));
+			deepStrictEqual(launches.map(c => c.cwd), [localCwd]);
+		});
+
+		test('does not label a remote pty with a file cwd as local in a remote window', async () => {
+			const { launches } = fixture();
+			instantiationService.stub(IRemoteAgentService, 'getConnection', {});
+			await terminalService.createTerminal({ config: { cwd: localCwd, isRemotePty: true } });
+			deepStrictEqual(launches, [{ cwd: localCwd, isRemotePty: true }]);
+		});
+
+		test('does not open a local shell for an unavailable Agent Host folder with or without profile checks', async () => {
+			const { launches } = fixture();
+			instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async () => undefined);
+			await rejects(terminalService.createTerminal({ cwd: hostCwd }), /Agent Host/);
+			await rejects(terminalService.createTerminal({ cwd: hostCwd, skipContributedProfileCheck: true }), /Agent Host/);
+			deepStrictEqual(launches, []);
+		});
+
+		test('rejects an implicit launch config on an unavailable host but preserves explicit executables', async () => {
+			const { launches } = fixture();
+			instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async () => undefined);
+			await rejects(terminalService.createTerminal({ config: { cwd: hostCwd } }), /Agent Host/);
+			await terminalService.createTerminal({ config: { cwd: hostCwd, executable: zsh.path } });
+			deepStrictEqual(launches, [{ cwd: hostCwd, executable: zsh.path }]);
+		});
+
+		test('never focuses or returns an existing terminal when a provider creates none', async () => {
+			const { panel, provide, active, errors, launches } = fixture();
+			const existing = terminal(1);
+			panel.push(existing);
+			provide.resolves(undefined);
+			await rejects(terminalService.createTerminal(), CancellationError);
+			deepStrictEqual({ active: active.called, errors: errors.callCount, launches }, { active: false, errors: 1, launches: [] });
+			deepStrictEqual(focused, []);
+		});
+
+		test('provider cancellation propagates without showing an error or opening a fallback', async () => {
+			const { provide, errors, launches } = fixture();
+			provide.rejects(new CancellationError());
+			await rejects(terminalService.createTerminal(), CancellationError);
+			deepStrictEqual({ errors: errors.callCount, launches }, { errors: 0, launches: [] });
+		});
+
+		test('tries the next fallback only when no process support or default profile exists', async () => {
+			const { provide, panel, errors } = fixture();
+			(Reflect.get(terminalService, '_processSupportContextKey') as IContextKey<boolean>).set(false);
+			instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async () => undefined);
+			instantiationService.stub(ITerminalProfileService, 'getDefaultProfile', () => undefined);
+			Object.assign(instantiationService.get(ITerminalProfileService), { contributedProfiles: [{ ...profile, id: 'unavailable' }, profile] });
+			const instance = await terminalService.createTerminal();
+			strictEqual(instance, panel[0]);
+			deepStrictEqual([provide.callCount, errors.callCount], [1, 1]);
+		});
+
+		test('respects the configured editor location without an explicit location', async () => {
+			const { provide, editors } = fixture();
+			await configure({ defaultLocation: 'editor' });
+			const instance = await terminalService.createTerminal();
+			strictEqual(instance, editors[0]);
+			strictEqual(provide.firstCall.args[0].location, TerminalLocation.Editor);
+			deepStrictEqual(focused, [instance.instanceId]);
+		});
+
+		test('returns and focuses the contributed split, not a later terminal', async () => {
+			const { panel, provide, active } = fixture();
+			const parent = terminal(1, hostCwd);
+			const later = terminal(2);
+			const created = terminal(3);
+			panel.push(parent);
+			provide.callsFake(async () => {
+				panel.push(created, later);
+				return created.instanceId;
+			});
+			strictEqual(await terminalService.createTerminal(split(parent)), created);
+			deepStrictEqual(provide.firstCall.args[0].location, { parentTerminal: parent.instanceId });
+			strictEqual(active.firstCall.args[0], created);
+			deepStrictEqual(focused, [created.instanceId]);
+		});
+
+		test('preserves the requested parent of an explicit editor split', async () => {
+			const { provide } = fixture();
+			const parent = terminal(99, localCwd, TerminalLocation.Editor);
+			await terminalService.createTerminal({ ...split(parent), config: profile });
+			deepStrictEqual(provide.firstCall.args[0].location, { parentTerminal: parent.instanceId });
+		});
+
+		test('forwards the cwd and active parent from the profile quick pick', async () => {
+			const { provide } = fixture();
+			const parent = terminal(99);
+			Object.assign(instantiationService.get(ITerminalGroupService), { activeInstance: parent });
+			sinon.stub(TerminalProfileQuickpick.prototype, 'showAndGetResult').resolves({
+				config: { extensionIdentifier: profile.extensionIdentifier, id: profile.id, title: profile.title, options: { icon: 'remote' } },
+				keyMods: { ctrlCmd: false, alt: true, shift: false },
+			});
+			await terminalService.showProfileQuickPick('createInstance', localCwd);
+			deepStrictEqual(provide.firstCall.args[0], {
+				icon: 'remote', color: undefined, location: { parentTerminal: parent.instanceId }, cwd: localCwd, titleTemplate: undefined,
+			});
+		});
 	});
 
 	suite('safeDisposeTerminal', () => {

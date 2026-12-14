@@ -77,20 +77,22 @@ export interface IRemoteWatchHandle extends IDisposable {
 const RELAY_WRITE_SIZE_LIMIT = DEFAULT_MAX_REASSEMBLY_BYTES;
 const textEncoder = new TextEncoder();
 
+/** Bytes of the JSON a relay sends for `params`, with room for the request envelope, without serializing the contents again. */
 function getSerializedWriteSize(params: ResourceWriteParams, contentByteLength: number): number {
-	const dataByteLength = params.encoding === ContentEncoding.Utf8 ? contentByteLength : params.data.length;
-	let escapedDataByteLength = dataByteLength;
+	let dataByteLength = params.data.length;
 	if (params.encoding === ContentEncoding.Utf8) {
+		// JSON escapes `"`, `\`, \b, \t, \n, \f and \r with two characters, and other control characters with six.
+		dataByteLength = contentByteLength;
 		for (let i = 0; i < params.data.length; i++) {
 			const charCode = params.data.charCodeAt(i);
 			if (charCode === 0x22 || charCode === 0x5C || charCode === 0x08 || charCode === 0x09 || charCode === 0x0A || charCode === 0x0C || charCode === 0x0D) {
-				escapedDataByteLength++;
+				dataByteLength++;
 			} else if (charCode < 0x20) {
-				escapedDataByteLength += 5;
+				dataByteLength += 5;
 			}
 		}
 	}
-	return textEncoder.encode(JSON.stringify({ ...params, data: '' })).byteLength - 2 + escapedDataByteLength + 1024;
+	return textEncoder.encode(JSON.stringify({ ...params, data: '' })).byteLength + dataByteLength + 1024;
 }
 
 /**
