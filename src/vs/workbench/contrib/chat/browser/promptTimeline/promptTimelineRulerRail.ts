@@ -26,6 +26,8 @@ const FAN_SIGMA = 40;
 const FAN_SPREAD = 14;
 /** The fan lingers this long (ms) after the last scroll — while the pointer is away — before collapsing. */
 const FAN_LINGER = 2000;
+/** Brief grace period for moving from the lane into its hover card. */
+const POINTER_LEAVE_LINGER = 200;
 /** A hard wheel flick only reveals the fan if the transcript actually scrolls within this window (ms) — so flicking against the top/bottom limit, which moves nothing, never blooms it. */
 const HARD_WHEEL_REVEAL_WINDOW = 200;
 /**
@@ -137,7 +139,25 @@ export class PromptTimelineRulerRail extends Disposable implements IPromptTimeli
 		}));
 		this._register(addDisposableListener(this._marksContainer, EventType.MOUSE_LEAVE, () => {
 			this._hovering = false;
-			this._scheduleFanHide();
+			this._scheduleFanHide(POINTER_LEAVE_LINGER);
+		}));
+		this._register(addDisposableListener(this._domNode, EventType.MOUSE_ENTER, e => {
+			if (!this._marksContainer.contains(e.target as Node | null)) {
+				this._laneTop = this._laneTopNow();
+				this._hovering = true;
+				this._fanHide.clear();
+				this._engage(e.clientY - this._laneTop);
+			}
+		}));
+		this._register(addDisposableListener(this._domNode, EventType.MOUSE_MOVE, e => {
+			if (!this._marksContainer.contains(e.target as Node | null)) {
+				this._hovering = true;
+				this._engage(e.clientY - this._laneTop);
+			}
+		}));
+		this._register(addDisposableListener(this._domNode, EventType.MOUSE_LEAVE, () => {
+			this._hovering = false;
+			this._scheduleFanHide(POINTER_LEAVE_LINGER);
 		}));
 
 		// The fan is a pointer-only flourish, so it must respect reduced-motion. Read it now and
@@ -522,7 +542,7 @@ export class PromptTimelineRulerRail extends Disposable implements IPromptTimeli
 			const m = Math.exp(-(d * d) / (2 * FAN_SIGMA * FAN_SIGMA));
 			// Spread neighbours away from the focus (dock feel) and grow the focused bar the most.
 			entry.button.style.transform = `translateY(${FAN_SPREAD * Math.tanh(d / FAN_SIGMA)}px)`;
-			entry.bar.style.transform = `scale(${1 + m * 0.9}, ${1 + m * 0.6})`;
+			entry.bar.style.transform = `scale(${1 + m * 0.6}, ${1 + m * 0.6})`;
 		}
 	}
 
@@ -552,11 +572,9 @@ export class PromptTimelineRulerRail extends Disposable implements IPromptTimeli
 	 * leaves, so it avoids churning the timer: it just stamps the activity time and, when the single
 	 * running timer fires, it re-arms for the remaining time if more scrolling happened since.
 	 */
-	private _scheduleFanHide(): void {
+	private _scheduleFanHide(delay = FAN_LINGER): void {
 		this._lastFanActivityAt = Date.now();
-		if (!this._fanHide.value) {
-			this._armFanHide(FAN_LINGER);
-		}
+		this._armFanHide(delay);
 	}
 
 	private _armFanHide(delay: number): void {
@@ -565,7 +583,7 @@ export class PromptTimelineRulerRail extends Disposable implements IPromptTimeli
 			if (this._hovering) {
 				return; // hovering keeps it up; leaving re-arms the countdown
 			}
-			const remaining = FAN_LINGER - (Date.now() - this._lastFanActivityAt);
+			const remaining = delay - (Date.now() - this._lastFanActivityAt);
 			if (remaining > 0) {
 				this._armFanHide(remaining); // more scrolling happened since — keep waiting
 			} else {
