@@ -44,7 +44,7 @@ export const enum ActionPlatformWorkspaceCommands {
 	SyncSelected = 'actionPlatform.workspaces.syncSelected',
 	Clone = 'actionPlatform.workspaces.clone',
 	Pull = 'actionPlatform.workspaces.pull',
-	Open = 'actionPlatform.workspaces.open',
+	Open = 'actionPlatform.workspaces.openApp',
 	OpenInNewWindow = 'actionPlatform.workspaces.openInNewWindow',
 	OpenAllProjects = 'actionPlatform.openAllProjects',
 }
