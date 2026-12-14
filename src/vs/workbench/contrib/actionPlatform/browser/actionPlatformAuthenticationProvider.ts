@@ -83,7 +83,7 @@ export class ActionPlatformAuthenticationProvider extends Disposable implements 
 		@IProductService private readonly productService: IProductService,
 	) {
 		super();
-		this.transport = createTransport(instantiationService, requestService);
+		this.transport = createActionPlatformTransport(instantiationService, requestService);
 		this.sessionsPromise = this.readSessions();
 		this._register(this.secretStorageService.onDidChangeSecret(key => {
 			if (key === SESSIONS_SECRET_KEY) {
@@ -232,6 +232,18 @@ export class ActionPlatformAuthenticationProvider extends Disposable implements 
 		}
 	}
 
+	async api<T>(session: IActionPlatformSession, path: string, init: Omit<IActionPlatformRequestInit, 'accessToken'>, token: CancellationToken): Promise<T> {
+		try {
+			return await this.request<T>(session.server, path, { ...init, accessToken: session.accessToken, organization: init.organization ?? this.organization }, token);
+		} catch (err) {
+			if (err instanceof ActionPlatformApiError && err.status === 401) {
+				await this.unauthorized(session.id);
+			}
+
+			throw err;
+		}
+	}
+
 	private get organization(): string | undefined {
 		return this.configurationService.getValue<string>(ActionPlatformSettings.Organization)?.trim() || undefined;
 	}
@@ -311,7 +323,7 @@ export class ActionPlatformAuthenticationProvider extends Disposable implements 
 	}
 }
 
-function createTransport(instantiationService: IInstantiationService, requestService: IRequestService): IActionPlatformTransport {
+export function createActionPlatformTransport(instantiationService: IInstantiationService, requestService: IRequestService): IActionPlatformTransport {
 	if (!isWeb) {
 		try {
 			const channel = instantiationService.invokeFunction(accessor => accessor.get(IMainProcessService)).getChannel(ACTION_PLATFORM_REQUEST_CHANNEL);

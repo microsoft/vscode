@@ -10,6 +10,9 @@ export const enum ActionPlatformRequestCommand {
 	DeviceName = 'deviceName',
 	CliCredentials = 'cliCredentials',
 	CliKeyringToken = 'cliKeyringToken',
+	GitStatus = 'gitStatus',
+	GitClone = 'gitClone',
+	GitPull = 'gitPull',
 }
 
 export type ActionPlatformKeyringResult =

@@ -29,6 +29,8 @@ import {
 	IActionPlatformResponse,
 	isAllowedActionPlatformUrl,
 } from '../common/actionPlatformRequest.js';
+import { IActionPlatformGitCloneRequest, IActionPlatformGitStatusRequest } from '../common/actionPlatformGit.js';
+import { gitClone, gitPull, gitStatus } from './actionPlatformGit.js';
 
 export class ActionPlatformRequestChannel implements IServerChannel {
 
@@ -46,6 +48,12 @@ export class ActionPlatformRequestChannel implements IServerChannel {
 				return await readCliCredentials() as T;
 			case ActionPlatformRequestCommand.CliKeyringToken:
 				return await readKeyringToken() as T;
+			case ActionPlatformRequestCommand.GitStatus:
+				return await gitStatus(arg as IActionPlatformGitStatusRequest) as T;
+			case ActionPlatformRequestCommand.GitClone:
+				return await gitClone(arg as IActionPlatformGitCloneRequest) as T;
+			case ActionPlatformRequestCommand.GitPull:
+				return await gitPull(arg as IActionPlatformGitStatusRequest) as T;
 			default:
 				throw new Error(`Unknown command: ${command}`);
 		}

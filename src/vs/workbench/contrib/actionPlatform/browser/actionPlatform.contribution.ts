@@ -30,6 +30,8 @@ import {
 	ActionPlatformSettings,
 } from '../common/actionPlatform.js';
 import { ActionPlatformAuthenticationProvider, IActionPlatformSession } from './actionPlatformAuthenticationProvider.js';
+import { IActionPlatformService } from './actionPlatformService.js';
+import './actionPlatformWorkspacesView.js';
 import './actionPlatformLook.js';
 import { ActionPlatformWelcome } from './actionPlatformWelcome.js';
 import { shouldShowWelcome } from '../common/actionPlatformSignIn.js';
@@ -101,6 +103,7 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 
 	constructor(
 		@IInstantiationService instantiationService: IInstantiationService,
+		@IActionPlatformService actionPlatformService: IActionPlatformService,
 		@IAuthenticationService authenticationService: IAuthenticationService,
 		@IStatusbarService private readonly statusbarService: IStatusbarService,
 		@IContextKeyService contextKeyService: IContextKeyService,
@@ -109,7 +112,7 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 	) {
 		super();
 
-		this.authProvider = instantiationService.createInstance(ActionPlatformAuthenticationProvider);
+		this.authProvider = actionPlatformService.authProvider;
 		provider = this.authProvider;
 		this.welcome = this._register(instantiationService.createInstance(ActionPlatformWelcome, this.authProvider));
 		welcome = this.welcome;
