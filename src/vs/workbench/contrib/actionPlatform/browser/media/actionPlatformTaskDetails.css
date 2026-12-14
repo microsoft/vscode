@@ -1,0 +1,1143 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.action-platform-tasks.ap-td {
+	--ap-bg: var(--vscode-editor-background);
+	--ap-nav: var(--vscode-sideBar-background, var(--vscode-editor-background));
+	--ap-card: var(--vscode-editor-background);
+	--ap-picked: var(--vscode-list-hoverBackground);
+	--ap-selected: var(--vscode-list-inactiveSelectionBackground, var(--vscode-list-hoverBackground));
+	--ap-border: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.25)));
+	--ap-strong-border: var(--vscode-focusBorder);
+	--ap-text: var(--vscode-foreground);
+	--ap-muted: var(--vscode-descriptionForeground);
+	--ap-faint: var(--vscode-descriptionForeground);
+	--ap-ok: var(--vscode-testing-iconPassed, var(--vscode-charts-green));
+	--ap-warn: var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground));
+	--ap-info: var(--vscode-charts-blue, var(--vscode-textLink-foreground));
+	--ap-error: var(--vscode-errorForeground);
+	--ap-ok-border: color-mix(in srgb, var(--ap-ok) 40%, transparent);
+	--ap-warn-border: color-mix(in srgb, var(--ap-warn) 40%, transparent);
+	--ap-info-border: color-mix(in srgb, var(--ap-info) 40%, transparent);
+	--ap-error-border: color-mix(in srgb, var(--ap-error) 45%, transparent);
+	--ap-mono: var(--vscode-editor-font-family, monospace);
+	--ap-td-speed: 150ms;
+	container-type: inline-size;
+	container-name: ap-td;
+	font-family: var(--vscode-font-family);
+	overflow-x: hidden;
+}
+
+.action-platform-tasks.ap-td .ap-td-page {
+	max-width: none;
+	width: 100%;
+	min-height: 100%;
+	padding: 16px 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-main {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	min-width: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-faint {
+	color: var(--ap-muted);
+	font-size: 11px;
+	white-space: nowrap;
+}
+
+.action-platform-tasks.ap-td .ap-t-status.neutral {
+	color: var(--ap-muted);
+}
+
+.action-platform-tasks.ap-td .ap-td-link {
+	color: var(--vscode-textLink-foreground);
+	text-decoration: none;
+}
+
+.action-platform-tasks.ap-td .ap-td-link:hover {
+	color: var(--vscode-textLink-activeForeground);
+	text-decoration: underline;
+}
+
+.action-platform-tasks.ap-td .ap-td-link-button {
+	background: none;
+	border: none;
+	padding: 0;
+	color: var(--vscode-textLink-foreground);
+	font-size: 12px;
+	align-self: flex-start;
+}
+
+.action-platform-tasks.ap-td .ap-td-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 32px;
+	padding: 0 12px;
+	border: 1px solid var(--vscode-button-border, var(--ap-border));
+	border-radius: 6px;
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	font-size: 12px;
+	white-space: nowrap;
+	transition: background-color var(--ap-td-speed) ease, border-color var(--ap-td-speed) ease;
+}
+
+.action-platform-tasks.ap-td .ap-td-btn:hover:not(:disabled) {
+	filter: none;
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.action-platform-tasks.ap-td .ap-td-btn.primary {
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	border-color: var(--vscode-button-border, transparent);
+}
+
+.action-platform-tasks.ap-td .ap-td-btn.primary:hover:not(:disabled) {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.action-platform-tasks.ap-td .ap-td-btn.compact {
+	height: 28px;
+	padding: 0 10px;
+}
+
+.action-platform-tasks.ap-td .ap-td-btn.icon {
+	width: 32px;
+	padding: 0;
+	justify-content: center;
+}
+
+.action-platform-tasks.ap-td .ap-td-btn.icon.compact {
+	width: 28px;
+}
+
+.action-platform-tasks.ap-td .ap-td-icon-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	border: none;
+	border-radius: 4px;
+	background: transparent;
+	color: inherit;
+	flex-shrink: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-icon-button:hover {
+	filter: none;
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.action-platform-tasks.ap-td .ap-td-header {
+	display: flex;
+	align-items: flex-start;
+	gap: 16px;
+}
+
+.action-platform-tasks.ap-td .ap-td-titles {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+	flex: 1;
+}
+
+.action-platform-tasks.ap-td .ap-td-title-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-title-row h1 {
+	font-size: 18px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.action-platform-tasks.ap-td .ap-td-sub {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--ap-muted);
+	font-size: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-desc {
+	color: var(--ap-muted);
+	font-size: 12px;
+	line-height: 18px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	max-width: 900px;
+}
+
+.action-platform-tasks.ap-td .ap-td-desc.expanded {
+	display: block;
+	-webkit-line-clamp: unset;
+}
+
+.action-platform-tasks.ap-td .ap-td-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-note {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px;
+	border: 1px solid var(--ap-border);
+	border-radius: 6px;
+	color: var(--ap-muted);
+	font-size: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-note.warn {
+	border-color: var(--ap-warn-border);
+	background: color-mix(in srgb, var(--ap-warn) 8%, transparent);
+	color: var(--ap-text);
+}
+
+.action-platform-tasks.ap-td .ap-td-note.warn .codicon {
+	color: var(--ap-warn);
+}
+
+.action-platform-tasks.ap-td .ap-td-note.review {
+	border-color: var(--ap-info-border);
+	background: color-mix(in srgb, var(--ap-info) 8%, transparent);
+	color: var(--ap-text);
+}
+
+.action-platform-tasks.ap-td .ap-td-note.review .codicon {
+	color: var(--ap-info);
+}
+
+.action-platform-tasks.ap-td .ap-td-alert {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 10px 8px 10px 12px;
+	border: 1px solid var(--ap-error-border);
+	border-radius: 6px;
+	background: color-mix(in srgb, var(--ap-error) 8%, transparent);
+	min-width: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-alert-icon {
+	color: var(--ap-error);
+	padding-top: 1px;
+}
+
+.action-platform-tasks.ap-td .ap-td-alert-body {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	flex: 1;
+	min-width: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-alert-title {
+	font-weight: 600;
+}
+
+.action-platform-tasks.ap-td .ap-td-alert-hint {
+	color: var(--ap-text);
+	font-size: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-alert-message {
+	margin: 0;
+	font-family: var(--ap-mono);
+	font-size: 12px;
+	color: var(--ap-muted);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	user-select: text;
+	max-height: 320px;
+	overflow: auto;
+}
+
+.action-platform-tasks.ap-td .ap-td-alert-message.collapsed {
+	max-height: calc(4 * 1.5em);
+	overflow: hidden;
+}
+
+.action-platform-tasks.ap-td .ap-td-request {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 10px 12px;
+	border: 1px solid var(--ap-info-border);
+	border-left: 3px solid var(--ap-info);
+	border-radius: 6px;
+	background: color-mix(in srgb, var(--ap-info) 8%, transparent);
+}
+
+.action-platform-tasks.ap-td .ap-td-request-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.action-platform-tasks.ap-td .ap-td-request-head .codicon {
+	color: var(--ap-info);
+}
+
+.action-platform-tasks.ap-td .ap-td-request-tool {
+	overflow-wrap: anywhere;
+}
+
+.action-platform-tasks.ap-td .ap-td-card {
+	border: 1px solid var(--ap-border);
+	border-radius: 8px;
+	padding: 12px 14px;
+	background: var(--ap-card);
+}
+
+.action-platform-tasks.ap-td .ap-mc-review-row {
+	flex-wrap: wrap;
+}
+
+.action-platform-tasks.ap-td .ap-td-metrics {
+	display: grid;
+	grid-template-columns: repeat(6, minmax(0, 1fr));
+	border: 1px solid var(--ap-border);
+	border-radius: 8px;
+	overflow: hidden;
+}
+
+.action-platform-tasks.ap-td .ap-td-metric {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
+	padding: 10px 16px;
+	border: none;
+	border-left: 1px solid var(--ap-border);
+	background: transparent;
+	color: var(--ap-text);
+	text-align: left;
+	min-width: 0;
+	transition: background-color var(--ap-td-speed) ease;
+}
+
+.action-platform-tasks.ap-td .ap-td-metric:first-child {
+	border-left: none;
+}
+
+.action-platform-tasks.ap-td button.ap-td-metric:hover {
+	filter: none;
+	background: var(--ap-picked);
+}
+
+.action-platform-tasks.ap-td .ap-td-metric.active {
+	background: var(--ap-selected);
+	box-shadow: inset 0 -2px 0 var(--vscode-focusBorder);
+}
+
+.action-platform-tasks.ap-td .ap-td-metric-value {
+	font-size: 22px;
+	font-weight: 600;
+	line-height: 28px;
+	font-variant-numeric: tabular-nums;
+}
+
+.action-platform-tasks.ap-td .ap-td-metric-label {
+	color: var(--ap-muted);
+	font-size: 11px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 100%;
+}
+
+.action-platform-tasks.ap-td .ap-td-metric.running .ap-td-metric-value {
+	color: var(--ap-warn);
+}
+
+.action-platform-tasks.ap-td .ap-td-metric.waiting .ap-td-metric-value {
+	color: var(--ap-info);
+}
+
+.action-platform-tasks.ap-td .ap-td-metric.review .ap-td-metric-value {
+	color: var(--ap-ok);
+}
+
+.action-platform-tasks.ap-td .ap-td-metric.blocked .ap-td-metric-value,
+.action-platform-tasks.ap-td .ap-td-metric.failed .ap-td-metric-value {
+	color: var(--ap-error);
+}
+
+.action-platform-tasks.ap-td .ap-td-metric.zero .ap-td-metric-value {
+	color: var(--ap-muted);
+}
+
+.action-platform-tasks.ap-td .ap-td-stepper {
+	display: grid;
+	grid-template-columns: repeat(8, minmax(0, 1fr));
+	padding: 12px 4px 8px;
+	border: 1px solid var(--ap-border);
+	border-radius: 8px;
+}
+
+.action-platform-tasks.ap-td .ap-td-step {
+	position: relative;
+	display: flex;
+	justify-content: center;
+	min-width: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-step-button {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	padding: 0 4px 4px;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--ap-text);
+	min-width: 0;
+	max-width: 100%;
+}
+
+.action-platform-tasks.ap-td .ap-td-step-button:hover {
+	filter: none;
+}
+
+.action-platform-tasks.ap-td .ap-td-step-button:hover .ap-td-step-name {
+	color: var(--ap-text);
+}
+
+.action-platform-tasks.ap-td .ap-td-step-dot {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	border-radius: 50%;
+	border: 2px solid var(--ap-border);
+	background: var(--ap-bg);
+	color: var(--ap-muted);
+	transition: border-color var(--ap-td-speed) ease, background-color var(--ap-td-speed) ease;
+}
+
+.action-platform-tasks.ap-td .ap-td-step-dot .codicon {
+	font-size: 14px;
+}
+
+.action-platform-tasks.ap-td .ap-td-step-name {
+	font-size: 12px;
+	color: var(--ap-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 100%;
+}
+
+.action-platform-tasks.ap-td .ap-td-step-count {
+	font-size: 10px;
+	color: var(--ap-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.action-platform-tasks.ap-td .ap-td-step.active .ap-td-step-name {
+	color: var(--ap-text);
+	font-weight: 600;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
+.action-platform-tasks.ap-td .ap-td-step-line {
+	position: absolute;
+	top: 11px;
+	left: calc(50% + 16px);
+	right: calc(-50% + 16px);
+	height: 2px;
+	background: var(--ap-border);
+	transition: background-color var(--ap-td-speed) ease;
+}
+
+.action-platform-tasks.ap-td .ap-td-step:last-child .ap-td-step-line {
+	display: none;
+}
+
+.action-platform-tasks.ap-td .ap-td-step.done .ap-td-step-line {
+	background: var(--ap-ok);
+}
+
+.action-platform-tasks.ap-td .ap-td-step.done .ap-td-step-dot {
+	border-color: var(--ap-ok);
+	background: var(--ap-ok);
+	color: var(--vscode-editor-background);
+}
+
+.action-platform-tasks.ap-td .ap-td-step.running .ap-td-step-dot {
+	border-color: var(--ap-warn);
+	color: var(--ap-warn);
+}
+
+.action-platform-tasks.ap-td .ap-td-step.failed .ap-td-step-dot {
+	border-color: var(--ap-error);
+	background: var(--ap-error);
+	color: var(--vscode-editor-background);
+}
+
+.action-platform-tasks.ap-td .ap-td-step.blocked .ap-td-step-dot {
+	border-color: var(--ap-error);
+	color: var(--ap-error);
+}
+
+.action-platform-tasks.ap-td .ap-td-step.waiting .ap-td-step-dot {
+	border-color: var(--ap-warn);
+	background: color-mix(in srgb, var(--ap-warn) 15%, transparent);
+	color: var(--ap-warn);
+}
+
+.action-platform-tasks.ap-td .ap-td-step.partial .ap-td-step-dot {
+	border-color: var(--ap-ok);
+	color: var(--ap-ok);
+}
+
+.action-platform-tasks.ap-td .ap-td-step.skipped .ap-td-step-dot {
+	border-style: dashed;
+}
+
+.action-platform-tasks.ap-td .ap-td-filter {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--ap-muted);
+	font-size: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-lanes {
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--ap-border);
+	border-radius: 8px;
+	overflow: hidden;
+}
+
+.action-platform-tasks.ap-td .ap-td-empty {
+	padding: 12px 14px;
+	color: var(--ap-muted);
+}
+
+.action-platform-tasks.ap-td .ap-td-lane {
+	border-top: 1px solid var(--ap-border);
+	border-left: 3px solid transparent;
+}
+
+.action-platform-tasks.ap-td .ap-td-lane:first-child {
+	border-top: none;
+}
+
+.action-platform-tasks.ap-td .ap-td-lane.selected {
+	background: color-mix(in srgb, var(--ap-selected) 50%, transparent);
+}
+
+.action-platform-tasks.ap-td .ap-td-lane.fail {
+	border-left-color: var(--ap-error);
+}
+
+.action-platform-tasks.ap-td .ap-td-lane.review {
+	border-left-color: var(--ap-info);
+}
+
+.action-platform-tasks.ap-td .ap-td-lane.warn {
+	border-left-color: var(--ap-warn);
+}
+
+.action-platform-tasks.ap-td .ap-td-lane-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 44px;
+	padding: 6px 10px 6px 6px;
+	cursor: pointer;
+	transition: background-color var(--ap-td-speed) ease;
+}
+
+.action-platform-tasks.ap-td .ap-td-lane-head:hover {
+	background: var(--ap-picked);
+}
+
+.action-platform-tasks.ap-td .ap-td-lane-toggle {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: 1;
+	min-width: 0;
+	height: 32px;
+	padding: 0 4px;
+	border: none;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--ap-text);
+	text-align: left;
+}
+
+.action-platform-tasks.ap-td .ap-td-lane-toggle:hover {
+	filter: none;
+}
+
+.action-platform-tasks.ap-td .ap-td-lane-icon {
+	display: inline-flex;
+}
+
+.action-platform-tasks.ap-td .ap-td-lane.pass .ap-td-lane-icon {
+	color: var(--ap-ok);
+}
+
+.action-platform-tasks.ap-td .ap-td-lane.warn .ap-td-lane-icon {
+	color: var(--ap-warn);
+}
+
+.action-platform-tasks.ap-td .ap-td-lane.review .ap-td-lane-icon {
+	color: var(--ap-info);
+}
+
+.action-platform-tasks.ap-td .ap-td-lane.fail .ap-td-lane-icon {
+	color: var(--ap-error);
+}
+
+.action-platform-tasks.ap-td .ap-td-lane-name {
+	white-space: nowrap;
+}
+
+.action-platform-tasks.ap-td .ap-td-lane-facts {
+	color: var(--ap-muted);
+	font-size: 12px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-lane-body {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 0 14px 12px 38px;
+	min-width: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-facts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 16px;
+	color: var(--ap-muted);
+	font-size: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-fact {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	max-width: 100%;
+}
+
+.action-platform-tasks.ap-td .ap-td-fact > span:last-child,
+.action-platform-tasks.ap-td .ap-td-fact > a {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.action-platform-tasks.ap-td .ap-td-last {
+	margin: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-mini {
+	display: inline-flex;
+	gap: 3px;
+	flex-shrink: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-mini-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	border: 1px solid var(--ap-strong-border, var(--ap-border));
+	border-color: var(--ap-muted);
+	opacity: 0.8;
+	flex-shrink: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-mini-dot.done {
+	background: var(--ap-ok);
+	border-color: var(--ap-ok);
+}
+
+.action-platform-tasks.ap-td .ap-td-mini-dot.running,
+.action-platform-tasks.ap-td .ap-td-mini-dot.waiting {
+	background: var(--ap-warn);
+	border-color: var(--ap-warn);
+}
+
+.action-platform-tasks.ap-td .ap-td-mini-dot.failed,
+.action-platform-tasks.ap-td .ap-td-mini-dot.blocked {
+	background: var(--ap-error);
+	border-color: var(--ap-error);
+}
+
+.action-platform-tasks.ap-td .ap-td-mini-dot.skipped {
+	border-style: dashed;
+}
+
+.action-platform-tasks.ap-td .ap-td-lane-steps {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.action-platform-tasks.ap-td .ap-td-lane-step {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 24px;
+	padding: 0 8px;
+	border: 1px solid var(--ap-border);
+	border-radius: 4px;
+	background: transparent;
+	color: var(--ap-muted);
+	font-size: 11px;
+}
+
+.action-platform-tasks.ap-td .ap-td-lane-step[aria-pressed="true"] {
+	color: var(--ap-text);
+	border-color: var(--vscode-focusBorder);
+	background: var(--ap-selected);
+}
+
+.action-platform-tasks.ap-td .ap-td-detail {
+	flex: 1 1 0;
+	min-height: 360px;
+	display: flex;
+	flex-direction: column;
+}
+
+.action-platform-tasks.ap-td .ap-td-detail:empty {
+	display: none;
+}
+
+.action-platform-tasks.ap-td .ap-td-panel {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--ap-border);
+	border-radius: 8px;
+	overflow: hidden;
+}
+
+.action-platform-tasks.ap-td .ap-td-tabbar {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 0 12px;
+	border-bottom: 1px solid var(--ap-border);
+	min-width: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-tabs {
+	display: flex;
+	gap: 4px;
+	flex: 1;
+	min-width: 0;
+	overflow-x: auto;
+}
+
+.action-platform-tasks.ap-td .ap-td-tab {
+	position: relative;
+	height: 36px;
+	padding: 0 10px;
+	border: none;
+	background: transparent;
+	color: var(--ap-muted);
+	font-size: 12px;
+	white-space: nowrap;
+	box-shadow: inset 0 -2px 0 transparent;
+	transition: color var(--ap-td-speed) ease, box-shadow var(--ap-td-speed) ease;
+}
+
+.action-platform-tasks.ap-td .ap-td-tab:hover {
+	filter: none;
+	color: var(--ap-text);
+}
+
+.action-platform-tasks.ap-td .ap-td-tab.active {
+	color: var(--ap-text);
+	box-shadow: inset 0 -2px 0 var(--vscode-panelTitle-activeBorder, var(--vscode-focusBorder));
+}
+
+.action-platform-tasks.ap-td .ap-td-tab-dot {
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	margin-left: 6px;
+	border-radius: 50%;
+	background: var(--ap-info);
+	vertical-align: middle;
+}
+
+.action-platform-tasks.ap-td .ap-td-app-picker {
+	height: 28px;
+	padding: 0 8px;
+	max-width: 240px;
+	font-size: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-tabbar-app {
+	font-size: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-body {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	padding: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-body.live {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	overflow: hidden;
+	padding: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-livebar {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 8px 12px 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-segmented {
+	display: inline-flex;
+	border: 1px solid var(--ap-border);
+	border-radius: 6px;
+	overflow: hidden;
+}
+
+.action-platform-tasks.ap-td .ap-td-segment {
+	height: 28px;
+	padding: 0 10px;
+	border: none;
+	border-left: 1px solid var(--ap-border);
+	background: transparent;
+	color: var(--ap-muted);
+	font-size: 12px;
+	transition: background-color var(--ap-td-speed) ease, color var(--ap-td-speed) ease;
+}
+
+.action-platform-tasks.ap-td .ap-td-segment:first-child {
+	border-left: none;
+}
+
+.action-platform-tasks.ap-td .ap-td-segment.active {
+	background: var(--ap-selected);
+	color: var(--ap-text);
+}
+
+.action-platform-tasks.ap-td .ap-td-search {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 8px;
+	border: 1px solid var(--vscode-input-border, var(--ap-border));
+	border-radius: 6px;
+	background: var(--vscode-input-background);
+	color: var(--ap-muted);
+	min-width: 140px;
+	flex: 0 1 220px;
+}
+
+.action-platform-tasks.ap-td .ap-td-search input {
+	border: none;
+	background: transparent;
+	color: var(--vscode-input-foreground);
+	padding: 0;
+	width: 100%;
+	min-width: 0;
+	font-size: 12px;
+	outline: none;
+}
+
+.action-platform-tasks.ap-td .ap-td-search:focus-within {
+	border-color: var(--vscode-focusBorder);
+}
+
+.action-platform-tasks.ap-td .ap-td-live-actions {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin-left: auto;
+}
+
+.action-platform-tasks.ap-td .ap-td-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 8px;
+	border: 1px solid transparent;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--ap-muted);
+	font-size: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-toggle:hover {
+	filter: none;
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.action-platform-tasks.ap-td .ap-td-toggle.active {
+	color: var(--ap-text);
+	border-color: var(--ap-border);
+	background: var(--ap-selected);
+}
+
+.action-platform-tasks.ap-td .ap-td-logwrap {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	margin: 0 12px 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-log {
+	position: absolute;
+	inset: 0;
+	overflow: auto;
+	padding: 8px 10px;
+	border: 1px solid var(--ap-border);
+	border-radius: 6px;
+	background: var(--vscode-terminal-background, var(--vscode-panel-background, var(--ap-bg)));
+	color: var(--vscode-terminal-foreground, var(--ap-text));
+	font-family: var(--ap-mono);
+	font-size: var(--vscode-editor-font-size, 12px);
+	line-height: 1.5;
+	user-select: text;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-empty {
+	color: var(--ap-muted);
+	font-family: var(--vscode-font-family);
+	font-size: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line {
+	display: flex;
+	gap: 10px;
+	padding: 1px 0;
+	white-space: pre;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-time,
+.action-platform-tasks.ap-td .ap-td-log-kind {
+	color: var(--ap-muted);
+	flex-shrink: 0;
+	opacity: 0.8;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-kind {
+	min-width: 72px;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line.message .ap-td-log-text,
+.action-platform-tasks.ap-td .ap-td-log-line.result .ap-td-log-text {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line.command .ap-td-log-text {
+	color: var(--vscode-terminal-ansiCyan, var(--ap-info));
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line.toolCall .ap-td-log-text,
+.action-platform-tasks.ap-td .ap-td-log-line.toolResult .ap-td-log-text,
+.action-platform-tasks.ap-td .ap-td-log-line.fileEdit .ap-td-log-text {
+	color: var(--ap-muted);
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line.error,
+.action-platform-tasks.ap-td .ap-td-log-line.permission {
+	background: color-mix(in srgb, var(--ap-error) 8%, transparent);
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line.error .ap-td-log-text,
+.action-platform-tasks.ap-td .ap-td-log-line.error .ap-td-log-kind,
+.action-platform-tasks.ap-td .ap-td-log-line.permission .ap-td-log-kind {
+	color: var(--ap-error);
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line.input .ap-td-log-text {
+	color: var(--ap-info);
+}
+
+.action-platform-tasks.ap-td .ap-td-jump {
+	position: absolute;
+	right: 16px;
+	bottom: 12px;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 10px;
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 14px;
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	font-size: 12px;
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+}
+
+.action-platform-tasks.ap-td .ap-td-jump[hidden] {
+	display: none;
+}
+
+.action-platform-tasks.ap-td .ap-td-table th {
+	text-align: left;
+	color: var(--ap-muted);
+	font-weight: normal;
+	padding: 4px 16px 4px 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-body .ap-mc-pre {
+	max-height: none;
+}
+
+@container ap-td (max-width: 1200px) {
+	.action-platform-tasks.ap-td .ap-td-btn:not(.icon) span {
+		display: none;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-btn:not(.icon) {
+		width: 32px;
+		padding: 0;
+		justify-content: center;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-lane-head .ap-td-btn:not(.icon) span {
+		display: inline;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-lane-head .ap-td-btn:not(.icon) {
+		width: auto;
+		padding: 0 10px;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-live-actions .ap-td-toggle span {
+		display: none;
+	}
+}
+
+@container ap-td (max-width: 800px) {
+	.action-platform-tasks.ap-td .ap-td-page {
+		padding: 12px;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-header {
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-metrics {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+
+	.action-platform-tasks.ap-td .ap-td-metric:nth-child(3n + 1) {
+		border-left: none;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-metric:nth-child(n + 4) {
+		border-top: 1px solid var(--ap-border);
+	}
+
+	.action-platform-tasks.ap-td .ap-td-stepper {
+		grid-template-columns: 1fr;
+		padding: 8px;
+		gap: 0;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-step {
+		justify-content: flex-start;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-step-button {
+		flex-direction: row;
+		padding: 4px;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-step-line {
+		top: 32px;
+		bottom: -4px;
+		left: 15px;
+		right: auto;
+		width: 2px;
+		height: auto;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-lane-facts,
+	.action-platform-tasks.ap-td .ap-td-mini,
+	.action-platform-tasks.ap-td .ap-td-lane-head .ap-td-faint {
+		display: none;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-lane-body {
+		padding-left: 14px;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-search {
+		flex-basis: 100%;
+		order: 3;
+	}
+
+	.action-platform-tasks.ap-td .ap-mc-io {
+		grid-template-columns: 1fr;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.action-platform-tasks.ap-td * {
+		transition: none !important;
+	}
+
+	.action-platform-tasks.ap-td .codicon-modifier-spin {
+		animation: none;
+	}
+}
+
+.hc-black .action-platform-tasks.ap-td .ap-td-step-dot,
+.hc-light .action-platform-tasks.ap-td .ap-td-step-dot,
+.hc-black .action-platform-tasks.ap-td .ap-td-metric.active,
+.hc-light .action-platform-tasks.ap-td .ap-td-metric.active {
+	outline: 1px solid var(--vscode-contrastBorder);
+}

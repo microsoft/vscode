@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { canRunLaneAction, inspectStage, LaneAction, laneStageState, matchesLiveFilter, missionCounters, parseDiffStat, retryInfo, taskStageState } from '../../common/actionPlatformMissionControl.js';
+import { aggregateStep, canRunLaneAction, classifyError, filterLanes, inspectStage, isNearBottom, LaneAction, laneError, laneStageState, laneStepState, matchesLiveFilter, missionCounters, parseDiffStat, redactSecrets, retryInfo, taskStageState } from '../../common/actionPlatformMissionControl.js';
 import { deriveTaskState, draftLane, ITask, ITaskApp, LANE_STAGES, LaneStage, LaneStatus, TASK_SCHEMA_VERSION, TaskState } from '../../common/actionPlatformTasks.js';
 
 function lane(appId: string, stage: LaneStage, status: LaneStatus, extra: Partial<ITaskApp> = {}): ITaskApp {
@@ -98,6 +98,85 @@ suite('ActionPlatform mission control', () => {
 		assert.deepStrictEqual(parseDiffStat(' src/a.ts | 4 +++-\n src/{old => new}/b.ts | 2 --\n img.png | Bin 0 -> 10 bytes\n 3 files changed'), [
 			{ path: 'src/a.ts', added: 3, removed: 1 },
 			{ path: 'src/new/b.ts', added: 0, removed: 2 },
+		]);
+	});
+
+	test('pipeline steps come from stage records and aggregate across lanes', () => {
+		const failed = lane('api', LaneStage.Push, 'failed', {
+			stages: [
+				{ stage: LaneStage.Issue, status: 'done', startedAt: 1, finishedAt: 2 },
+				{ stage: LaneStage.Agent, status: 'done', startedAt: 3, finishedAt: 9 },
+				{ stage: LaneStage.Push, status: 'failed', startedAt: 10, finishedAt: 11, error: { kind: 'git', message: `fatal: couldn't find remote ref develop` } },
+			],
+		});
+		const running = lane('web', LaneStage.Tests, 'running', {
+			stages: [
+				{ stage: LaneStage.Issue, status: 'done', startedAt: 1, finishedAt: 2 },
+				{ stage: LaneStage.Worktree, status: 'done', startedAt: 2, finishedAt: 3 },
+				{ stage: LaneStage.Agent, status: 'done', startedAt: 3, finishedAt: 5 },
+				{ stage: LaneStage.Tests, status: 'running', startedAt: 5 },
+			],
+		});
+		const waiting = lane('db', LaneStage.Review, 'done');
+		const step = (lanes: ITaskApp[], stage: LaneStage) => {
+			const view = aggregateStep(lanes, stage);
+
+			return `${view.state} ${view.done}/${view.total}${view.mixed ? ' mixed' : ''}`;
+		};
+
+		assert.deepStrictEqual({
+			failed: LANE_STAGES.map(stage => laneStepState(failed, stage).state),
+			duration: laneStepState(failed, LaneStage.Agent).duration,
+			waiting: laneStepState(waiting, LaneStage.Review).state,
+			both: LANE_STAGES.map(stage => step([failed, running], stage)),
+			single: step([running], LaneStage.Worktree),
+			none: aggregateStep([], LaneStage.Issue).state,
+			filtered: [filterLanes([failed, running, waiting], 'failed', undefined), filterLanes([failed, running, waiting], undefined, LaneStage.Tests)].map(lanes => lanes.map(entry => entry.appId)),
+			error: laneError(failed),
+		}, {
+			failed: ['done', 'skipped', 'done', 'skipped', 'skipped', 'failed', 'pending', 'pending'],
+			duration: 6,
+			waiting: 'waiting',
+			both: ['done 2/2', 'done 1/2 mixed', 'done 2/2', 'running 0/2 mixed', 'pending 0/2 mixed', 'failed 0/2 mixed', 'pending 0/2', 'pending 0/2'],
+			single: 'done 1/1',
+			none: 'pending',
+			filtered: [['api'], ['web']],
+			error: { stage: LaneStage.Push, kind: 'git', message: `fatal: couldn't find remote ref develop` },
+		});
+	});
+
+	test('error classification, secret redaction and log following', () => {
+		assert.deepStrictEqual([
+			classifyError(`fatal: couldn't find remote ref develop`, 'git'),
+			classifyError(`fatal: repository 'https://github.com/o/r.git/' not found`),
+			classifyError('images-base is not cloned in the workspace root', 'git'),
+			classifyError('remote: Invalid username or password.'),
+			classifyError('Needs write scope'),
+			classifyError('3 tests failed', 'tests'),
+			classifyError('Stopped', 'user'),
+			classifyError('something odd', 'agent'),
+		], [
+			{ code: 'branchNotFound', ref: 'develop' },
+			{ code: 'repositoryNotFound' },
+			{ code: 'appNotCloned' },
+			{ code: 'authentication' },
+			{ code: 'permission' },
+			{ code: 'testsFailed' },
+			{ code: 'stopped' },
+			{ code: 'unknown' },
+		]);
+		assert.deepStrictEqual([
+			redactSecrets('push https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r.git failed'),
+			redactSecrets('Authorization: Bearer abcdefghijklmnop123 token=supersecretvalue'),
+			redactSecrets('key ghp_abcdefghijklmnopqrstuvwxyz0123456789 in log'),
+			redactSecrets(`fatal: couldn't find remote ref develop`),
+			[isNearBottom(980, 20, 1000), isNearBottom(500, 20, 1000)],
+		], [
+			'push https://***@github.com/o/r.git failed',
+			'Authorization: Bearer *** token=***',
+			'key *** in log',
+			`fatal: couldn't find remote ref develop`,
+			[true, false],
 		]);
 	});
 });
