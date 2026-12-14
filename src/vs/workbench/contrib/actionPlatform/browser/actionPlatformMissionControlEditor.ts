@@ -81,6 +81,7 @@ import { IActionPlatformAgentDetection } from './actionPlatformQuickSetup.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { describeEvent, IActionPlatformTaskEngine } from './actionPlatformTaskEngineService.js';
 import { ActionPlatformTaskCommands, stateLabel } from './actionPlatformTasksEditor.js';
+import { IActionPlatformTaskDetailHost } from './actionPlatformTaskDetailView.js';
 import { IActionPlatformTasksService, ITaskEventRecord } from './actionPlatformTasksService.js';
 
 export const enum ActionPlatformMissionControlCommands {
@@ -335,6 +336,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 	private liveStop: HTMLButtonElement | undefined;
 	private readonly lastLineElements = new Map<string, HTMLElement>();
 	private readonly mainStore = this._register(new MutableDisposable<DisposableStore>());
+	private readonly docked = this._register(new MutableDisposable<IDisposable>());
 	private readonly detailStore = this._register(new MutableDisposable<DisposableStore>());
 	private readonly bodyStore = this._register(new MutableDisposable<DisposableStore>());
 	private readonly tabBarStore = this._register(new MutableDisposable<DisposableStore>());
@@ -390,6 +392,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 		@IMarkdownRendererService private readonly markdownRenderer: IMarkdownRendererService,
+		@IActionPlatformTaskDetailHost private readonly detailHost: IActionPlatformTaskDetailHost,
 	) {
 		super(ActionPlatformMissionControlEditor.ID, group, telemetryService, themeService, storage);
 		this._register(toDisposable(() => this.disposeLogMarkdown()));
@@ -456,7 +459,32 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		this.render();
 	}
 
+	protected override setEditorVisible(visible: boolean): void {
+		super.setEditorVisible(visible);
+
+		if (visible) {
+			this.dock();
+		} else {
+			this.undock();
+		}
+	}
+
+	private dock(): void {
+		if (!this.detail || !this.taskId || this.detailHost.element === this.detail) {
+			return;
+		}
+
+		this.root?.classList.add('ap-td-detail-docked');
+		this.docked.value = this.detailHost.attach(this.detail);
+	}
+
+	private undock(): void {
+		this.docked.clear();
+		this.root?.classList.remove('ap-td-detail-docked');
+	}
+
 	override clearInput(): void {
+		this.undock();
 		this.taskId = undefined;
 		super.clearInput();
 	}
@@ -629,6 +657,10 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		focusByKey(this.main, focusKey);
 
 		this.syncDetail();
+
+		if (this.isVisible()) {
+			this.dock();
+		}
 	}
 
 	private laneContext(task: ITask, lane: ITaskApp): ILaneContext {
@@ -1283,7 +1315,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		const title = append(card, $('.ap-td-action-title'));
 
 		title.appendChild(renderIcon(Codicon.passFilled));
-		append(title, $('h2')).textContent = localize('actionPlatform.mc.readyForReview', "Ready for review");
+		append(title, $('h2')).textContent = lanes.every(lane => lane.stage === LaneStage.Merged) ? localize('actionPlatform.mc.allMerged', "Merged") : localize('actionPlatform.mc.readyForReview', "Ready for review");
 
 		for (const lane of lanes) {
 			const row = append(card, $('.ap-mc-review-row'));
@@ -1303,7 +1335,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 			const actions = append(row, $('.ap-t-actions.ap-t-end'));
 
 			if (lane.stage === LaneStage.Merged) {
-				append(actions, $('span.ap-t-muted')).textContent = localize('actionPlatform.mc.mergedByYou', "Merged by you. The agents never merge on their own.");
+				append(actions, $('span.ap-t-muted')).textContent = localize('actionPlatform.mc.mergedDone', "Pull request merged. Nothing left to do.");
 				continue;
 			}
 

@@ -42,7 +42,7 @@ suite('ActionPlatform defaults', () => {
 			pick(resolveDefaults(read({ [ActionPlatformTaskSettings.AutoReview]: false, [ActionPlatformTaskSettings.QualityChecks]: false }), [])),
 			pick(resolveDefaults(read({ [ActionPlatformTaskSettings.Autonomous]: true, [ActionPlatformTaskSettings.AutoReview]: false, [ActionPlatformTaskSettings.QualityChecks]: false }), [])),
 		], [
-			['recommended', false, false, false],
+			['recommended', false, false, true],
 			['allowAll', true, true, true],
 		]);
 	});

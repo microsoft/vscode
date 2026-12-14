@@ -402,9 +402,7 @@ export class TaskEngine {
 	}
 
 	private deploys(): boolean {
-		const defaults = this.ports.defaults();
-
-		return defaults.autoDeploy && !!defaults.deployScope;
+		return this.ports.defaults().autoDeploy;
 	}
 
 	private task(taskId: string): ITask {
@@ -873,11 +871,7 @@ export class TaskEngine {
 		const defaults = this.ports.defaults();
 		const lane = this.lane(taskId, appId);
 
-		if (!defaults.deployScope) {
-			return LaneStage.Review;
-		}
-
-		const prompt = buildDeployPrompt({ branch: lane.branch!, pullRequest: lane.pullRequest?.number, scope: defaults.deployScope, app: lane.appName });
+		const prompt = buildDeployPrompt({ branch: lane.branch!, pullRequest: lane.pullRequest?.number, scope: defaults.deployScope || undefined, app: lane.appName });
 
 		await this.record(taskId, appId, LaneStage.Deploy, { input: prompt });
 		await this.record(taskId, appId, LaneStage.Agent, { status: 'running' });

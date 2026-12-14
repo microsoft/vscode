@@ -117,7 +117,7 @@ export interface IDeployResult {
 /**
  * Prompt of the automatic delivery: create a test release from the task branch, deploy it to the test scope, then merge the pull request, all through the platform tools.
  */
-export function buildDeployPrompt(request: { readonly branch: string; readonly pullRequest?: number; readonly scope: string; readonly app: string }): string {
+export function buildDeployPrompt(request: { readonly branch: string; readonly pullRequest?: number; readonly scope?: string; readonly app: string }): string {
 	const target = request.pullRequest ? `pull request #${request.pullRequest}` : `the pull request of ${request.branch}`;
 
 	return [
@@ -128,12 +128,13 @@ export function buildDeployPrompt(request: { readonly branch: string; readonly p
 		`1. Git-flow: \`branches_audit\` for ${request.branch} and \`gitflow_audit\`. Fix what fails (rename, reword commits, rebase on the base branch) and push with \`branches_push\`.`,
 		`2. \`apps_sync\` for ${request.app}.`,
 		`3. Test release: create a test version from the current branch ${request.branch}, never from main. \`releases_create\` with \`branch=${request.branch}\` as a dry run, then with \`dry_run=false\`, then \`releases_notes\`. Merging comes later; the branch must still exist.`,
-		`4. Deploy the test release to the test scope \`${request.scope}\` only: \`releases_readiness\` for that scope, then \`deployments_create\` as a dry run, then with \`dry_run=false\` and \`background=true\`, and follow it with \`deployments_wait\` until it finishes. On a failed deployment use \`deployments_logs\`, fix the cause, push, create a new test release and retry; \`deployments_rollback\` only when the scope is broken. Never deploy to any other scope.`,
+		`4. Deploy the test release to ${request.scope ? `the test scope \`${request.scope}\`` : 'the platform\'s test scope (the non-production scope from `scopes_list`)'} only: \`releases_readiness\` for that scope, then \`deployments_create\` as a dry run, then with \`dry_run=false\` and \`background=true\`, and follow it with \`deployments_wait\` until it finishes. On a failed deployment use \`deployments_logs\`, fix the cause, push, create a new test release and retry; \`deployments_rollback\` only when the scope is broken. Do not touch production yet.`,
 		`5. After the test deployment succeeded, merge ${target}: \`pull_requests_status\`, then \`pull_requests_merge\` as a dry run, then with \`dry_run=false\`. Fix a refusal yourself (conflicts, failing checks, draft) and try again.`,
-		'6. If a step is refused and you cannot fix the cause, report the exact reason and stop. Never look for another way around a refusal.',
+		`6. Production: with the pull request merged, run \`apps_sync\` for ${request.app}, then create the stable release from main or master with \`releases_create\` (dry run, then dry_run=false) and \`releases_notes\`. Then \`releases_readiness\` for the production scope, \`deployments_create\` as a dry run and with dry_run=false and background=true, and follow it with \`deployments_wait\`. If production needs an approval or sits behind a freeze, report it; do not bypass it. On a failed deployment use \`deployments_logs\`, fix the cause through a new branch and pull request, and retry; \`deployments_rollback\` when production is broken.`,
+		'7. If a step is refused and you cannot fix the cause, report the exact reason and stop. Never look for another way around a refusal.',
 		'',
 		'Finish with exactly one line:',
-		'- `DEPLOY_RESULT: DONE <one sentence>` when the test release exists, the test deployment succeeded and the pull request is merged.',
+		'- `DEPLOY_RESULT: DONE <one sentence>` when the test deployment succeeded, the pull request is merged and the production release is deployed.',
 		'- `DEPLOY_RESULT: BLOCKED <one sentence>` otherwise.',
 	].join('\n');
 }

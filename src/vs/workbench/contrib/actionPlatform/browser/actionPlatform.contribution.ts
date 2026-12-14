@@ -55,6 +55,7 @@ import './actionPlatformAppIssues.js';
 import './actionPlatformWorktrees.js';
 import './actionPlatformWorktreesWorkbench.js';
 import './actionPlatformAgentChanges.js';
+import './actionPlatformTaskDetailView.js';
 import './actionPlatformDirtyGuard.js';
 import './actionPlatformUsageDashboard.js';
 import { ActionPlatformWelcome } from './actionPlatformWelcome.js';

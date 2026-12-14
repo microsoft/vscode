@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Limiter, timeout } from '../../../../base/common/async.js';
+import { IntervalTimer, Limiter, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -119,6 +119,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		this.limiter = new Limiter(detection.defaults().maxParallel);
 		this._register(detection.onDidChange(() => this.limiter = new Limiter(detection.defaults().maxParallel)));
 		this._register(runtime.onDidEvent(({ runId, event }) => this.onAgentEvent(runId, event)));
+		this._register(new IntervalTimer()).cancelAndSet(() => this.syncMergedPullRequests(), 60_000);
 		this._register(runtime.onDidRequestPermission(({ runId, call, reason }) => this.onPermission(runId, call, reason)));
 	}
 
@@ -508,6 +509,8 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 				this.running.deleteAndDispose(key);
 			}
 
+			await this.syncMergedPullRequests();
+
 			if (this.mergeAfterFix.has(key) && this.tasks.get(taskId)?.apps.find(lane => lane.appId === appId)?.stage === LaneStage.Review) {
 				await this.mergePullRequest(taskId, appId);
 			}
@@ -612,7 +615,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 
 		const defaults = this.detection.defaults();
 
-		if (defaults.deployScope) {
+		if (defaults.autoDeploy) {
 			await this.engine.setLane(taskId, appId, lane => ({ ...lane, stage: LaneStage.Deploy, status: 'queued', attempt: 0 }));
 			this.startLane(taskId, appId);
 
@@ -659,7 +662,29 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		this.notificationService.info(localize('actionPlatform.engine.merged', "Pull request #{0} merged.", pullRequest.number));
 	}
 
+	private async syncMergedPullRequests(): Promise<void> {
+		for (const task of this.tasks.tasks) {
+			const entries = this.workspaces.apps();
+
+			for (const lane of task.apps) {
+				const entry = entries.find(candidate => candidate.app.id === lane.appId && candidate.project.id === task.projectId);
+
+				if (lane.stage !== LaneStage.Review || !lane.pullRequest || !entry || !this.workspaces.isCloned(entry) || this.running.has(laneKey(task.id, lane.appId))) {
+					continue;
+				}
+
+				const state = await this.platform.runCommand({ cwd: entry.folder.fsPath, argv: ['gh', 'pr', 'view', String(lane.pullRequest.number), '--json', 'state', '--jq', '.state'], timeoutMs: 30_000 }).catch(() => undefined);
+
+				if (state?.code === 0 && state.output.trim() === 'MERGED') {
+					await this.engine.setLane(task.id, lane.appId, current => ({ ...current, stage: LaneStage.Merged, status: 'done' }));
+				}
+			}
+		}
+	}
+
 	resumeInterrupted(): void {
+		this.syncMergedPullRequests();
+
 		for (const task of this.tasks.tasks) {
 			for (const lane of task.apps) {
 				if (lane.status === 'running' || lane.status === 'queued' || lane.status === 'waiting') {

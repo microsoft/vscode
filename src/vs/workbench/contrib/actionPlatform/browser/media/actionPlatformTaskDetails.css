@@ -1508,3 +1508,33 @@
 		animation: none !important;
 	}
 }
+
+.action-platform-tasks.ap-td.ap-td-detail-docked .ap-td-resizer {
+	display: none;
+}
+
+.action-platform-tasks.ap-td.ap-td-docked {
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+	padding: 8px;
+	box-sizing: border-box;
+}
+
+.action-platform-tasks.ap-td.ap-td-docked > .ap-td-detail,
+.action-platform-tasks.ap-td.ap-td-docked > .ap-td-detail.ap-td-sized {
+	flex: 1 1 0;
+	min-height: 0;
+	min-width: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-docked-empty {
+	margin: auto;
+	padding: 16px;
+	text-align: center;
+	color: var(--vscode-descriptionForeground);
+}
+
+.action-platform-tasks.ap-td .ap-td-docked-empty.hidden {
+	display: none;
+}
