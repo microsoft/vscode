@@ -108,6 +108,11 @@ export function parseGitConfigRemotes(content: string): readonly ILocalGitRemote
 	return remotes;
 }
 
+export interface IResolveGitRepositoryRemotesOptions {
+	/** Whether to also resolve the current branch's upstream tracking remote name. Defaults to `true`. */
+	readonly includeUpstreamRemote?: boolean;
+}
+
 /**
  * Resolves the Git repository root and fetch remotes for `folderUri`, preferring `ILocalGitService` for local files and falling back to `.git/config` for non-file URIs or when local Git is unavailable (`NullLocalGitService`).
  */
@@ -116,10 +121,13 @@ export async function resolveGitRepositoryRemotes(
 	localGitService: ILocalGitService,
 	fileService: IFileService,
 	token?: CancellationToken,
+	options?: IResolveGitRepositoryRemotesOptions,
 ): Promise<IResolvedGitRepositoryRemotes | undefined> {
 	if (token?.isCancellationRequested) {
 		return undefined;
 	}
+
+	const includeUpstreamRemote = options?.includeUpstreamRemote ?? true;
 
 	if (folderUri.scheme === Schemas.file && !(localGitService instanceof NullLocalGitService)) {
 		const operationId = generateUuid();
@@ -136,7 +144,7 @@ export async function resolveGitRepositoryRemotes(
 			if (token?.isCancellationRequested) {
 				return undefined;
 			}
-			const upstreamRemote = remotes.length > 0 && localGitService.getUpstreamRemote
+			const upstreamRemote = includeUpstreamRemote && remotes.length > 0 && localGitService.getUpstreamRemote
 				? await localGitService.getUpstreamRemote(operationId, root)
 				: undefined;
 			if (token?.isCancellationRequested) {
@@ -164,7 +172,7 @@ export async function resolveGitRepositoryRemotes(
 
 	const remotes = content !== undefined ? parseGitConfigRemotes(content) : [];
 	let upstreamRemote: string | undefined;
-	if (content !== undefined && remotes.length > 0 && configLocation.headUri) {
+	if (includeUpstreamRemote && content !== undefined && remotes.length > 0 && configLocation.headUri) {
 		const headContent = await readFileIfExists(fileService, configLocation.headUri);
 		if (token?.isCancellationRequested) {
 			return undefined;

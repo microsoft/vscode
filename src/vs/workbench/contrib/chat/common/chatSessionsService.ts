@@ -714,6 +714,9 @@ export interface IChatSessionContentProvider {
 	 */
 	provideChatInputCompletions?(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined>;
 
+	/** Optional. Asks for a suggestion for the session's input now: whether one is on offer once the request settled. */
+	requestInputSuggestion?(sessionResource: URI): Promise<boolean | undefined>;
+
 	/**
 	 * Optional. Trigger characters that, when typed in the chat input,
 	 * SHOULD cause the workbench to issue a `provideChatInputCompletions`
@@ -1157,6 +1160,9 @@ export interface IChatSessionsService {
 	 * workbench's default in-process providers should be used.
 	 */
 	provideChatInputCompletions(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined>;
+
+	/** Asks the session's content provider for a suggestion for its input now. `undefined` when it offers none on request. */
+	requestInputSuggestion(sessionResource: URI): Promise<boolean | undefined>;
 
 	/**
 	 * Trigger characters announced by the content provider for the given

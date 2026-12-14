@@ -32,6 +32,9 @@ import { IConfigurationChangeEvent } from '../../../../../../platform/configurat
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
+import { ResolvedKeybinding } from '../../../../../../base/common/keybindings.js';
+import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { createDecorator, IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -326,6 +329,33 @@ suite('ChatWidget', () => {
 			widget.setRespondent({ label: 'Copilot', icon: Codicon.copilot, modelSessionType: undefined });
 		}
 		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', 'Chat with Copilot (sandbox enabled)', 'Chat with Copilot', 'Chat with Copilot (sandbox enabled)']);
+	});
+
+	test('in a Copilot chat with a session and Next Action Prediction on, the empty input names the key that asks for a suggestion, as it is bound now', () => {
+		const { widget, editorPlaceholders } = createRespondentWidget(true);
+		let key = 'Ctrl+\'';
+		let empty = true;
+		const configurationService = new TestConfigurationService({ [NextActionPredictionEnabledSettingId]: true });
+		Object.assign(widget, {
+			_lockedAgent: { id: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', prefix: '@copilot ', agentHostProviderId: 'copilotcli' },
+			configurationService,
+			keybindingService: upcastPartial<IKeybindingService>({ lookupKeybinding: () => upcastPartial<ResolvedKeybinding>({ getLabel: () => key }) }),
+			_sessionIsEmptyContextKey: { get: () => empty },
+		});
+		// A new chat has no session to ask until its first send.
+		widget.setRespondent({ label: 'Copilot', icon: Codicon.copilot, modelSessionType: undefined });
+		// What the first send, a rebinding or a settings change triggers.
+		const reapply = () => (widget as unknown as { _applyInputPlaceholder(): void })._applyInputPlaceholder();
+		empty = false;
+		reapply();
+		key = 'Ctrl+Alt+\'';
+		reapply();
+		configurationService.setUserConfiguration(NextActionPredictionSuggestOnRequestSettingId, false);
+		reapply();
+		configurationService.setUserConfiguration(NextActionPredictionSuggestOnRequestSettingId, true);
+		configurationService.setUserConfiguration(NextActionPredictionEnabledSettingId, false);
+		reapply();
+		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', 'Chat with Copilot (Ctrl+\' to suggest)', 'Chat with Copilot (Ctrl+Alt+\' to suggest)', 'Chat with Copilot', 'Chat with Copilot']);
 	});
 
 	test('unbinding clears running-request controls before refreshing the toolbars', () => {
@@ -1307,6 +1337,7 @@ suite('ChatWidget', () => {
 			selectedLanguageModel: observableValue(`${name}.model`, undefined),
 			height: observableValue(`${name}.height`, 0),
 			currentModeObs: observableValue(`${name}.mode`, upcastPartial<ReturnType<ChatInputPart['currentModeObs']['get']>>({ id: 'agent', name: constObservable('Agent'), isBuiltin: true })),
+			sandboxToggleChecked: observableValue(`${name}.sandbox`, false),
 			currentModeInfo: upcastPartial<ChatInputPart['currentModeInfo']>({}),
 			dnd: upcastPartial<ChatInputPart['dnd']>({ setDisabledOverlay: () => { } }),
 			onDidLoadInputState: Event.None,

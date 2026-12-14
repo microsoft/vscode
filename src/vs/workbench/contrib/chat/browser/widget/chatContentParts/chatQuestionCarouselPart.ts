@@ -24,7 +24,7 @@ import { InputBox } from '../../../../../../base/browser/ui/inputbox/inputBox.js
 import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Checkbox } from '../../../../../../base/browser/ui/toggle/toggle.js';
 import { IChatQuestion, IChatQuestionCarousel, IChatQuestionAnswerValue, IChatQuestionValidation, IChatSingleSelectAnswer, IChatMultiSelectAnswer } from '../../../common/chatService/chatService.js';
-import { IChatInputAnswerSurface, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, suggestedAnswerForQuestion } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatInputAnswerSurface, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { findQuestionValidationFailure, getDisplayedQuestionText, getOptionsWithDefaultsFirst, isBooleanQuestion } from '../../../common/chatService/chatQuestionCarouselHelpers.js';
 import { CHAT_QUESTION_PASSWORD_MASK, ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
@@ -1445,7 +1445,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	}
 
 	private isSuggestedOption(question: IChatQuestion, label: string): boolean {
-		return !!this.suggestionFor(question)?.selectedOptions?.some(o => o === label || label.startsWith(`${o} - `));
+		return suggestedOptionLabels(this.suggestionFor(question)?.selectedOptions, question.options?.map(o => o.label) ?? []).includes(label);
 	}
 
 	private markSuggestedOption(listItem: HTMLElement, label: string, question: IChatQuestion): void {
@@ -1469,11 +1469,12 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const byQuestion = this.carousel.questions.map(question => {
 			// A password never leaves the carousel: the suggestion's owner learns only the other answers.
 			const value = question.password ? undefined : answers.get(question.id);
+			const options = question.options?.map(o => o.label);
 			if (typeof value !== 'object') {
-				return { selected: [], words: value ?? '' };
+				return { selected: [], words: value ?? '', options };
 			}
-			const picked = hasKey(value, { selectedValues: true }) ? value.selectedValues : value.selectedValue ? [value.selectedValue] : [];
-			return { selected: picked.map(v => question.options?.find(o => o.value === v || o.id === v)?.label ?? v), words: value.freeformValue ?? '' };
+			const picked = hasKey(value, { selectedValues: true }) ? value.selectedValues : value.selectedValue !== undefined ? [value.selectedValue] : [];
+			return { selected: picked.map(v => question.options?.find(o => o.value === v || o.id === v)?.label ?? v), words: value.freeformValue ?? '', options };
 		});
 		this._answerClaim.value.submit(byQuestion.flatMap(q => q.selected), byQuestion.map(q => q.words).filter(Boolean).join('\n'), byQuestion);
 		this._answerClaim.clear();
@@ -1624,6 +1625,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const updateSelection = (newIndex: number, byUser = true) => {
 			if (byUser) {
 				this._touched.add(question.id);
+				if (newIndex >= 0) {
+					// A pick replaces the custom answer: the words saved for the question are none.
+					this._answerClaim.value?.noteWords('', this.carousel.questions.indexOf(question));
+				}
 			}
 			paintSelection(newIndex);
 			// Update tracked state
