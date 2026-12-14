@@ -564,6 +564,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		// Group changes
 		this._register(this.editorGroupService.mainPart.onDidAddGroup(() => this.centerMainEditorLayout(this.stateModel.getRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED))));
 		this._register(this.editorGroupService.mainPart.onDidRemoveGroup(() => this.centerMainEditorLayout(this.stateModel.getRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED))));
+		this._register(this.editorGroupService.mainPart.onWillChangeGroupMaximized(maximized => {
+			if (!maximized) {
+				// Update the centered layout before the hidden groups are restored, so
+				// that they get their previous sizes back at the final editor width
+				this.doCenterMainEditorLayout(this.stateModel.getRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED), false, false);
+			}
+		}));
 		this._register(this.editorGroupService.mainPart.onDidChangeGroupMaximized(() => this.centerMainEditorLayout(this.stateModel.getRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED))));
 
 		// Prevent workbench from scrolling #55456
@@ -2251,6 +2258,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 	}
 
 	centerMainEditorLayout(active: boolean, skipLayout?: boolean): void {
+		this.doCenterMainEditorLayout(active, skipLayout, this.editorGroupService.mainPart.hasMaximizedGroup());
+	}
+
+	private doCenterMainEditorLayout(active: boolean, skipLayout: boolean | undefined, hasMaximizedGroup: boolean): void {
 		this.stateModel.setRuntimeValue(LayoutStateKeys.MAIN_EDITOR_CENTERED, active);
 
 		const mainVisibleEditors = coalesce(this.editorGroupService.mainPart.groups.map(group => group.activeEditor));
@@ -2277,7 +2288,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		const isCenteredLayoutAutoResizing = this.configurationService.getValue('workbench.editor.centeredLayoutAutoResize');
 		if (
 			isCenteredLayoutAutoResizing &&
-			((hasMoreThanOneColumn && !this.editorGroupService.mainPart.hasMaximizedGroup()) || isEditorComplex)
+			((hasMoreThanOneColumn && !hasMaximizedGroup) || isEditorComplex)
 		) {
 			active = false; // disable centered layout for complex editors or when there is more than one group
 		}
