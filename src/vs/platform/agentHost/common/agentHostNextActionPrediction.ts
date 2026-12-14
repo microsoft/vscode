@@ -112,6 +112,13 @@ export function supportsAgentHostNextActionPrediction(result: { readonly _meta?:
 	return servesAgentHostConnectionChannel(result, NextActionPredictionChannelScheme);
 }
 
+/** `InitializeResult._meta` key of a host whose `x-vscode-nap:` channels settle a `SuggestionRequested`. */
+export const NextActionPredictionSuggestCapability = 'vscode.nextActionPrediction.suggest';
+
+export function supportsRequestedNextActionSuggestions(result: { readonly _meta?: Readonly<Record<string, unknown>> } | undefined): boolean {
+	return supportsAgentHostNextActionPrediction(result) && result?._meta?.[NextActionPredictionSuggestCapability] === true;
+}
+
 export function nextActionPredictionChannel(chat: string): string {
 	return `${NextActionPredictionChannelScheme}:/${encodeURIComponent(chat)}`;
 }

@@ -14,7 +14,7 @@ import { URI } from '../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
-import { NextActionPredictionActionType, NextActionPredictionChannelScheme, nextActionPredictionChannel, parseNextActionPredictionChannel, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { NextActionPredictionActionType, NextActionPredictionChannelScheme, NextActionPredictionSuggestCapability, nextActionPredictionChannel, parseNextActionPredictionChannel, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentHostConnectionChannelAction, IAgentHostConnectionChannelSubscription } from '../../../../../../../platform/agentHost/common/agentHostConnectionChannel.js';
 import { AgentHostConnectionChannelsMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentHostConnectionChannelsMeta.js';
 import type { IAgentSessionMetadata } from '../../../../../../../platform/agentHost/common/agent.js';
@@ -132,6 +132,8 @@ suite('AgentHostNextActionPrediction', () => {
 			readonly storage?: IStorageService;
 			/** The chat session resource, as a reloaded window shows it again. */
 			readonly resource?: URI;
+			/** A host from before requested suggestions: it serves the channel but never settles a request. */
+			readonly ignoresRequests?: boolean;
 		}
 
 		function createHost(store: DisposableStore, chat: string, options: ISetupOptions) {
@@ -145,7 +147,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const snapshots = new Map<string, () => void>();
 			const subscribed: string[] = [];
 			const requested: string[] = [];
-			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostConnectionChannelsMetaKey]: [NextActionPredictionChannelScheme] } }) as never;
+			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostConnectionChannelsMetaKey]: [NextActionPredictionChannelScheme], ...(options.ignoresRequests ? {} : { [NextActionPredictionSuggestCapability]: true }) } }) as never;
 			const initializeResult = observableValue('init', initialized());
 			const state = ({ chat: _chat, ...snapshot }: IAgentHostNextActionPredictionSnapshot) => snapshot;
 			const connection = upcastPartial<IAgentConnection>({
@@ -509,6 +511,12 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual({ requested: requested.length, produced: await produced, lost: await lost, elsewhere: feeder.suggest(URI.parse('agent-host-copilot:/other')) }, {
 				requested: 2, produced: { suggestionId: 'r' }, lost: { reason: 'cancelled' }, elsewhere: undefined,
 			});
+		});
+
+		test('a host that never settles a requested suggestion is never asked for one', () => {
+			const { feeder, resource, push, requested } = setup({ ignoresRequests: true });
+			push([]);
+			assert.deepStrictEqual({ suggested: feeder.suggest(resource), requested }, { suggested: undefined, requested: [] });
 		});
 
 		test('a reply the user asks for shows in the composer, also one they took, and a steer or an answer shows where it goes', () => {

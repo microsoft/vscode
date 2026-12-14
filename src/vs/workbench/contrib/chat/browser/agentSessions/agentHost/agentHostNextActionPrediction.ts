@@ -14,7 +14,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { agentHostNextActionPredictionStateValidator, isNextActionInteractionReason, nextActionPredictionChannel, NextActionPredictionActionType, nextActionPredictionSuggestionRequestSettledValidator, supportsAgentHostNextActionPrediction, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionSuggestOutcome, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { agentHostNextActionPredictionStateValidator, isNextActionInteractionReason, nextActionPredictionChannel, NextActionPredictionActionType, nextActionPredictionSuggestionRequestSettledValidator, supportsAgentHostNextActionPrediction, supportsRequestedNextActionSuggestions, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionSuggestOutcome, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentHostConnectionChannelSubscription } from '../../../../../../platform/agentHost/common/agentHostConnectionChannel.js';
 import { NotificationType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { SessionStatus, type SessionSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
@@ -510,7 +510,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 	suggest(resource: URI): Promise<IAgentHostNextActionPredictionSuggestOutcome> | undefined {
 		const chat = this._shown.get(resource)?.chat;
 		const channel = chat !== undefined && this._entries.has(chat) ? this._channels.get(chat) : undefined;
-		if (!channel || !this._aiFeaturesEnabled()) {
+		if (!channel || !this._aiFeaturesEnabled() || !supportsRequestedNextActionSuggestions(this._connection.initializeResult.get())) {
 			return undefined;
 		}
 		const id = generateUuid();
