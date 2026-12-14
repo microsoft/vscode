@@ -1092,6 +1092,38 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 	}
 
 	/**
+	 * Scrolls the {@link SplitView} so that a {@link IView view} is visible.
+	 * If the view is larger than the {@link SplitView}, its start is revealed.
+	 *
+	 * @param index The {@link IView view} index.
+	 */
+	revealView(index: number): void {
+		if (index < 0 || index >= this.viewItems.length || this.size <= 0) {
+			return;
+		}
+
+		let start = 0;
+		for (let i = 0; i < index; i++) {
+			start += this.viewItems[i].size;
+		}
+
+		const end = start + this.viewItems[index].size;
+		const position = this.scrollableElement.getScrollPosition();
+		const scrollPosition = this.orientation === Orientation.VERTICAL ? position.scrollTop : position.scrollLeft;
+		let newScrollPosition = scrollPosition;
+
+		if (start < scrollPosition || end - start > this.size) {
+			newScrollPosition = start;
+		} else if (end > scrollPosition + this.size) {
+			newScrollPosition = end - this.size;
+		}
+
+		if (newScrollPosition !== scrollPosition) {
+			this.scrollableElement.setScrollPosition(this.orientation === Orientation.VERTICAL ? { scrollTop: newScrollPosition } : { scrollLeft: newScrollPosition });
+		}
+	}
+
+	/**
 	 * Distribute the entire {@link SplitView} size among all {@link IView views}.
 	 */
 	distributeViewSizes(): void {

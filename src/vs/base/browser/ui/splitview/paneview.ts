@@ -506,6 +506,7 @@ export class PaneView extends Disposable {
 	private size: number = 0;
 	private splitview: SplitView;
 	private animationTimer: number | undefined = undefined;
+	private paneToReveal: Pane | undefined = undefined;
 
 	private _onDidDrop = this._register(new Emitter<{ from: Pane; to: Pane }>());
 	readonly onDidDrop: Event<{ from: Pane; to: Pane }> = this._onDidDrop.event;
@@ -537,7 +538,7 @@ export class PaneView extends Disposable {
 
 	addPane(pane: Pane, size: number, index = this.splitview.length): void {
 		const disposables = new DisposableStore();
-		pane.onDidChangeExpansionState(this.setupAnimation, this, disposables);
+		pane.onDidChangeExpansionState(expanded => this.onDidChangePaneExpansionState(pane, expanded), null, disposables);
 
 		const paneItem = { pane: pane, disposable: disposables };
 		this.paneItems.splice(index, 0, paneItem);
@@ -586,6 +587,16 @@ export class PaneView extends Disposable {
 		}
 
 		this.splitview.resizeView(index, size);
+	}
+
+	private revealPane(pane: Pane): void {
+		const index = this.paneItems.findIndex(item => item.pane === pane);
+
+		if (index === -1) {
+			return;
+		}
+
+		this.splitview.revealView(index);
 	}
 
 	getPaneSize(pane: Pane): number {
@@ -650,6 +661,16 @@ export class PaneView extends Disposable {
 		this.splitview.layout(this.size);
 	}
 
+	private onDidChangePaneExpansionState(pane: Pane, expanded: boolean): void {
+		if (expanded) {
+			this.paneToReveal = pane;
+		} else if (this.paneToReveal === pane) {
+			this.paneToReveal = undefined;
+		}
+
+		this.setupAnimation();
+	}
+
 	private setupAnimation(): void {
 		if (typeof this.animationTimer === 'number') {
 			getWindow(this.element).clearTimeout(this.animationTimer);
@@ -660,6 +681,14 @@ export class PaneView extends Disposable {
 		this.animationTimer = getWindow(this.element).setTimeout(() => {
 			this.animationTimer = undefined;
 			this.element.classList.remove('animated');
+
+			// Reveal only once the size transition has ended, as the browser
+			// clamps the scroll position to the content's animated size
+			const pane = this.paneToReveal;
+			this.paneToReveal = undefined;
+			if (pane) {
+				this.revealPane(pane);
+			}
 		}, 200);
 	}
 
@@ -692,6 +721,10 @@ export class PaneView extends Disposable {
 
 	override dispose(): void {
 		super.dispose();
+
+		if (typeof this.animationTimer === 'number') {
+			getWindow(this.element).clearTimeout(this.animationTimer);
+		}
 
 		this.paneItems.forEach(i => i.disposable.dispose());
 	}
