@@ -1310,6 +1310,12 @@ export class ListView<T> implements IListView<T> {
 	}
 
 	private onPotentialSelectionStart(e: MouseEvent) {
+		if (e.button !== 0) {
+			// Non-primary buttons (e.g. right-click for a context menu) don't change the selection,
+			// so keep rendering the selected rows so actions like Copy can still read them (#268456)
+			return;
+		}
+
 		const doc = getDocument(this.domNode);
 		this.currentSelectionMovementDisposable.clear();
 

@@ -27,6 +27,19 @@ suite('git', () => {
 			logger?.dispose();
 		});
 
+		test('clone treats the repository and derived destination as positional arguments', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-clone-'));
+			try {
+				await git.exec(directory, ['init', '--bare', './--example.git']);
+				await git.clone('--example.git', { parentPath: directory, recursive: true, progress: { report: () => { } } });
+
+				const origin = await git.exec(path.join(directory, '--example'), ['config', '--get', 'remote.origin.url']);
+				assert.strictEqual(path.basename(origin.stdout.trim()), '--example.git');
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true });
+			}
+		});
+
 		test('does not raise an uncaught error when git exits before reading its input', async () => {
 			// The input exceeds the pipe buffer, so the write fails with EPIPE once git exits.
 			const result = await git.exec2(['--version'], { input: 'x'.repeat(8 * 1024 * 1024) });
