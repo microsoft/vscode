@@ -252,13 +252,10 @@ export class ChatGroupsView extends Themable {
 		const dropDelegate: IChatGroupDropTargetDelegate = {
 			canMerge: () => !this.showChatAsSessionView.get(),
 			isOnlyChatOfGroup: (groupId, event) => {
-				const resourceIds = this._groups.find(g => g.id === groupId)?.resourceIds.get();
-				if (resourceIds?.length !== 1) {
-					return false;
-				}
-				return isSessionChatDrag(event)
-					? isSessionChatDragOf(event, resourceIds[0])
-					: isMainChatDrag(event) && resourceIds[0] === session.mainChat.get().resource.toString();
+				const group = this._groups.find(g => g.id === groupId);
+				return !!group && this._isOnlyChatOfGroup(group, id => isSessionChatDrag(event)
+					? isSessionChatDragOf(event, id)
+					: isMainChatDrag(event) && id === session.mainChat.get().resource.toString());
 			},
 			isChatDrag: event => !content.state.isDetached
 				&& !(this.showChatAsSessionView.get() && event.dataTransfer?.types.includes(SessionsDataTransfers.DETACHED_CHAT))
@@ -695,13 +692,20 @@ export class ChatGroupsView extends Themable {
 			}
 			this._moveChatToGroup(resource, source, target);
 		} else {
-			// Splitting out the only tab of its group would just relocate the
-			// group, so treat it as a no-op.
-			if (source === target && source.resourceIds.get().length <= 1) {
+			if (this._isOnlyChatOfGroup(target, candidate => candidate === id)) {
 				return;
 			}
 			await this._splitChatIntoNewGroup(resource, source, target, zone);
 		}
+	}
+
+	/**
+	 * Whether the dragged chat is the only chat of `group`: splitting it out would just relocate the group, so its drop
+	 * overlay offers no drop and a drop onto it does nothing.
+	 */
+	private _isOnlyChatOfGroup(group: IGroupEntry, isDragged: (resourceId: string) => boolean): boolean {
+		const resourceIds = group.resourceIds.get();
+		return resourceIds.length === 1 && isDragged(resourceIds[0]);
 	}
 
 	private _moveChatToGroup(resource: URI, source: IGroupEntry, target: IGroupEntry): void {
