@@ -9219,6 +9219,31 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
+	for (const [name, options] of [
+		['an Automation with a template', { automationConfiguration: { sessionTemplate: { config: { mode: 'plan' } } } }],
+		['an Automation draft without a template', { isAutomationDraft: true }],
+	] as const) {
+		test(`starting ${name} does not change the workspace isolation preference`, async () => {
+			const provider = createProvider(disposables, agentHost, undefined, {
+				configurationService: new TestConfigurationService({ [USE_WORKTREE_SETTING]: true }),
+				openSession: true,
+				sendRequest: async resource => {
+					agentHost.addSession(createSession(AgentSession.id(resource)));
+					return { kind: 'sent', data: upcastPartial<IChatSendRequestData>({}) };
+				},
+			});
+			const workspace = URI.file('/project');
+			const automation = provider.createNewSession(workspace, provider.sessionTypes[0].id, options);
+			await provider.whenSessionConfigResolved(automation.sessionId, CancellationToken.None);
+			await provider.setSessionConfigValue(automation.sessionId, automation.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
+			const chat = await provider.createNewChat(automation.sessionId);
+			await provider.sendRequest(automation.sessionId, chat.resource, { query: 'automated' });
+
+			const next = provider.createNewSession(workspace, provider.sessionTypes[0].id);
+			assert.strictEqual((await provider.whenSessionConfigResolved(next.sessionId, CancellationToken.None)).values.isolation, 'worktree');
+		});
+	}
+
 	test('quick chats and automation drafts do not consult the initial worktree setting', () => {
 		const configurationService = new TestConfigurationService({ [USE_WORKTREE_SETTING]: false });
 		const reads = spy(configurationService, 'getValue');
@@ -20742,6 +20767,54 @@ suite('LocalAgentHostSessionsProvider', () => {
 		}
 
 		setup(() => setAgentWorkingDirectories(true));
+
+		test('remembers the isolation sent after adding and removing a folder from a draft', async () => {
+			agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { mode: 'interactive', isolation: 'folder' } };
+			const sent: (IChatSendRequestOptions | undefined)[] = [];
+			const provider = createProvider(disposables, agentHost, undefined, {
+				configurationService: new TestConfigurationService({ [USE_WORKTREE_SETTING]: false }),
+				openSession: true,
+				sendRequest: async (resource, _query, options) => {
+					sent.push(options);
+					agentHost.addSession(createSession(AgentSession.id(resource)));
+					return { kind: 'sent', data: upcastPartial<IChatSendRequestData>({}) };
+				},
+			});
+			const create = async (previous?: ISession, folders?: URI[]) => {
+				const draft = provider.createNewSession(api, provider.sessionTypes[0].id, {
+					folders, draftConfiguration: previous && provider.getDraftSessionConfiguration(previous.sessionId),
+				});
+				if (previous) {
+					provider.deleteNewSession(previous.sessionId);
+				}
+				await provider.whenSessionConfigResolved(draft.sessionId, CancellationToken.None);
+				return draft;
+			};
+			const send = async (draft: ISession) => {
+				const chat = await provider.createNewChat(draft.sessionId);
+				await provider.sendRequest(draft.sessionId, chat.resource, { query: 'hello' });
+			};
+
+			await send(await create());
+			const draft = await create();
+			await provider.setSessionConfigValue(draft.sessionId, draft.mainChat.get().resource, SessionConfigKey.Isolation, 'worktree');
+			const src = URI.joinPath(api, 'src');
+			const added = await create(draft, [api, src]);
+			const addedFolders = added.workspace.get()?.folders.map(folder => folder.root.path);
+			const removed = await create(added);
+			const remainingFolders = removed.workspace.get()?.folders.map(folder => folder.root.path);
+			await send(removed);
+
+			const next = await create();
+			assert.deepStrictEqual({
+				addedFolders, remainingFolders,
+				sent: sent.map(request => request?.agentHostSessionConfig?.isolation),
+				next: provider.getSessionConfig(next.sessionId, next.mainChat.get().resource)?.values.isolation,
+			}, {
+				addedFolders: [api.path, src.path], remainingFolders: [api.path],
+				sent: ['folder', 'worktree'], next: 'worktree',
+			});
+		});
 
 		test('creates a draft in all its folders, with its workspace configuration', async () => {
 			const provider = createProvider(disposables, agentHost);

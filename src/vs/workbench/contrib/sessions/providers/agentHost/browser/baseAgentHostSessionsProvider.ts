@@ -3646,7 +3646,8 @@ interface INewSessionConstructionContext {
 	readonly initialWorktreeConfiguration?: ISessionWorktreeConfiguration;
 	/** Pull request the backend session is created from; requires a host that supports pull request sessions. */
 	readonly initialPullRequestUrl?: string;
-	/** Provider-owned Automation values restored before the first configuration resolution. */
+	readonly isAutomation: boolean;
+	/** Provider-owned Automation or saved-draft values restored before the first configuration resolution. */
 	readonly initialSessionTemplate?: IAutomationSessionTemplate;
 	/** Model selected specifically for this draft. */
 	readonly initialModelId?: string;
@@ -3716,6 +3717,8 @@ class NewSession extends Disposable {
 	readonly requiresWorkspaceTrust: boolean;
 	/** `true` when this is a workspace-less quick chat. */
 	readonly isQuickChat: boolean;
+	/** Ordinary drafts can also have a session template when restored or replaced. */
+	readonly isAutomation: boolean;
 	/** Session-kind strategy chosen once at construction (quick chat vs. workspace). */
 	private readonly _kind: IAgentHostSessionKind;
 
@@ -3873,6 +3876,7 @@ class NewSession extends Disposable {
 		this.workspaceUri = workspaceUri && findDevContainerSample(workspaceUri) ? undefined : workspaceUri;
 		this.workingDirectories = this.workspaceUri ? [this.workspaceUri, ...ctx.workspace?.folders.slice(1).map(folder => folder.root) ?? []] : [];
 		this.isQuickChat = this._kind.isQuickChat;
+		this.isAutomation = ctx.isAutomation;
 		this.requiresWorkspaceTrust = !!ctx.workspace?.requiresWorkspaceTrust;
 		this.agentProvider = ctx.sessionType.id;
 		this._providerId = ctx.providerId;
@@ -6439,12 +6443,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			workspace,
 			false,
 			workspace.workspaceConfig ? withSessionWorkspaceConfig(metadata, workspace.workspaceConfig, this._workingDirectoryUris) : metadata,
-			options?.draftConfiguration ?? options?.automationConfiguration,
-			options?.modelId,
-			options?.modelConfiguration,
-			options?.permissionId,
-			options?.modeId,
-			options?.pullRequestUrl,
+			options,
 		);
 	}
 
@@ -6513,11 +6512,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 					turnId: options.createdBySession.turnId,
 				})
 				: options?.metadata,
-			options?.draftConfiguration ?? options?.automationConfiguration,
-			options?.modelId,
-			options?.modelConfiguration,
-			options?.permissionId,
-			options?.modeId,
+			options,
 		);
 	}
 
@@ -6531,12 +6526,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		workspace: ISessionWorkspace | undefined,
 		quickChat: boolean,
 		initialMetadata?: Record<string, unknown>,
-		initialAutomationConfiguration?: ISessionDraftConfiguration,
-		initialModelId?: string,
-		initialModelConfiguration?: Readonly<Record<string, string | number | boolean | null>>,
-		initialPermissionId?: string,
-		initialModeId?: string,
-		initialPullRequestUrl?: string,
+		options?: ISessionsProviderCreateSessionOptions,
 	): ISession {
 		// Tear-down of superseded drafts is handled by the management layer
 		// (it calls `deleteNewSession` on the previous pending session). Each
@@ -6545,8 +6535,12 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		// composer re-seeds a fresh draft).
 		const connection = this.connection;
 		const resourceScheme = this.resourceSchemeForProvider(sessionType.id);
-		const initialSessionTemplate = this._resolveAutomationSessionTemplate(sessionType.id, initialAutomationConfiguration);
-		const baseInitialConfigValues = initialAutomationConfiguration
+		const initialConfiguration: ISessionDraftConfiguration | undefined = options?.draftConfiguration ?? options?.automationConfiguration;
+		const initialSessionTemplate = this._resolveAutomationSessionTemplate(sessionType.id, initialConfiguration);
+		const initialPermissionId = options?.permissionId;
+		const initialModeId = options?.modeId;
+		const initialPullRequestUrl = quickChat ? undefined : options?.pullRequestUrl;
+		const baseInitialConfigValues = initialConfiguration
 			? {
 				...this._derivedNewSessionConfig(workspace),
 				...initialSessionTemplate?.config,
@@ -6579,11 +6573,12 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			newSession = this._instantiationService.createInstance(NewSession, {
 				workspace,
 				quickChat,
+				isAutomation: !!(options?.isAutomationDraft || options?.automationConfiguration),
 				sessionType,
 				providerId: this.id,
 				icon: sessionType.icon,
 				resourceScheme,
-				rememberedAgentUri: !initialAutomationConfiguration && !(sourceWorkspace && findDevContainerSample(sourceWorkspace))
+				rememberedAgentUri: !initialConfiguration && !(sourceWorkspace && findDevContainerSample(sourceWorkspace))
 					? this._storageService.get(agentHostAgentPickerStorageKey(resourceScheme), StorageScope.PROFILE)
 					: undefined,
 				// A quick chat has no workspace, and the host refuses its folders
@@ -6595,9 +6590,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				resolveSandboxSource: sessionType.id === CopilotCLISessionType.id ? targetConnection => this._resolveSandboxSource(targetConnection) : undefined,
 				initialModeId,
 				// A draft's isolation and base branch, which its template leaves to the definition
-				initialWorktreeConfiguration: quickChat || !initialAutomationConfiguration?.isolationMode && !initialAutomationConfiguration?.branch ? undefined : {
-					isolationMode: initialAutomationConfiguration.isolationMode,
-					branch: initialAutomationConfiguration.branch,
+				initialWorktreeConfiguration: quickChat || !initialConfiguration?.isolationMode && !initialConfiguration?.branch ? undefined : {
+					isolationMode: initialConfiguration.isolationMode,
+					branch: initialConfiguration.branch,
 				},
 				initialPullRequestUrl,
 				resolveInitialPermissionConfig: initialPermissionId ? config => {
@@ -6608,8 +6603,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 					return permissions;
 				} : undefined,
 				initialSessionTemplate,
-				initialModelId,
-				initialModelConfiguration,
+				initialModelId: options?.modelId,
+				initialModelConfiguration: options?.modelConfiguration,
 				initialConfigSchema: this._seededConfigSchema(sessionType.id, quickChat),
 				initialMetadata,
 				onSessionCreated: backendSession => this.registerBackendSession(backendSession, sessionType.id),
@@ -10484,7 +10479,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const responseComplete = response?.responseCompletePromise;
 		const requestEnded = responseCreated && responseComplete && Promise.all([responseCreated, responseComplete]).then(([created]) => created, () => undefined);
 
-		if (newSession.workspaceUri && !newSession.getInitialSessionTemplate()) {
+		if (newSession.workspaceUri && !newSession.isAutomation) {
 			const config = newSession.getConfig();
 			const isolation = config && getSessionWorkspaceProperties(config.schema).isolation;
 			this._rememberWorkspaceIsolation(newSession.workspaceUri, isolation && readSessionIsolation(isolation, config?.values[isolation.key]));
