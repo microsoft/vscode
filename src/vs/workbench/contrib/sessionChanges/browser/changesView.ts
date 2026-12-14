@@ -1435,13 +1435,12 @@ export class ChangesViewPane extends ViewPane {
 		});
 	}
 
-	/** Selects, focuses and reveals `row` without opening it, unless it is the only selected row already. */
+	/** Selects, focuses and reveals `row` without opening it, unless it is selected already, possibly with other rows. */
 	private selectFileRow(row: IChangesFileItem): void {
 		if (!this.tree) {
 			return;
 		}
-		const selection = this.tree.getSelection();
-		if (selection.length === 1 && selection[0] === row) {
+		if (this.tree.getSelection().includes(row)) {
 			return;
 		}
 		this.tree.setFocus([row]);

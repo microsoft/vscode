@@ -24,7 +24,7 @@ suite('ChangesViewPane', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('selects the file the user scrolls to in the active Changes editor of its session, also once its rows are rebuilt, without revealing it again', () => {
+	test('selects the file the user scrolls to in the active Changes editor of its session, also once its rows are rebuilt, without revealing it again or narrowing a selection that has it', () => {
 		const session = URI.parse('agent-session:/one');
 		const file = (path: string): IChangesFileItem => ({ type: 'file', uri: URI.file(path), state: ModifiedFileEntryState.Modified, isDeletion: false, changeType: 'modified', linesAdded: 1, linesRemoved: 0 });
 		const rowsByUri = (rows: readonly IChangesFileItem[]) => new ResourceMap(rows.map(row => [row.uri, row] as const));
@@ -66,12 +66,18 @@ suite('ChangesViewPane', () => {
 		selection = [rebuiltRows[0]];
 		renderedFileRows.set(rowsByUri(rebuiltRows), undefined);
 		const rebuilt = selected();
+		// Shift-clicking util.ts selects a range and reveals util.ts in the editor
+		selection = [rebuiltRows[1], rebuiltRows[2]];
+		ofSession.currentFile.set(URI.file('/repo/src/util.ts'), undefined);
+		renderedFileRows.set(rowsByUri(rebuiltRows), undefined);
+		const multiSelected = selected();
 
-		assert.deepStrictEqual({ opened, scrolled, otherSessionScrolled, rebuilt, revealed }, {
+		assert.deepStrictEqual({ opened, scrolled, otherSessionScrolled, rebuilt, multiSelected, revealed }, {
 			opened: ['app.ts'],
 			scrolled: ['app.test.ts'],
 			otherSessionScrolled: ['app.test.ts'],
 			rebuilt: ['app.test.ts'],
+			multiSelected: ['util.ts', 'app.test.ts'],
 			// Coming back to the editor, whose file is selected already, does not reveal it again
 			revealed: ['app.ts', 'app.test.ts', 'app.test.ts'],
 		});
