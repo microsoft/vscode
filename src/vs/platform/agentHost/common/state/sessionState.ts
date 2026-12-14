@@ -1406,6 +1406,11 @@ export interface ISessionGitState {
 	/** Upstream tracking branch (e.g. `origin/feature`). */
 	readonly upstreamBranchName?: string;
 	/**
+	 * Full ref of {@link upstreamBranchName}: `refs/remotes/...` for a remote-tracking branch, or `refs/heads/...` when
+	 * the branch tracks another local branch. Absent without an upstream, and in git state persisted before it existed.
+	 */
+	readonly upstreamBranchRef?: string;
+	/**
 	 * Default branch of the `origin` remote (e.g. `main`), read from
 	 * `refs/remotes/origin/HEAD`. Unlike {@link baseBranchName}, it is never
 	 * replaced by a configured base branch.
@@ -1611,6 +1616,7 @@ export function parseSessionGitState(value: unknown): ISessionGitState | undefin
 		baseBranchName?: string;
 		baseBranchRef?: string;
 		upstreamBranchName?: string;
+		upstreamBranchRef?: string;
 		defaultBranchName?: string;
 		defaultRemoteBranchName?: string;
 		incomingChanges?: number;
@@ -1628,6 +1634,7 @@ export function parseSessionGitState(value: unknown): ISessionGitState | undefin
 	if (typeof raw['baseBranchName'] === 'string') { result.baseBranchName = raw['baseBranchName']; }
 	if (typeof raw['baseBranchRef'] === 'string') { result.baseBranchRef = raw['baseBranchRef']; }
 	if (typeof raw['upstreamBranchName'] === 'string') { result.upstreamBranchName = raw['upstreamBranchName']; }
+	if (typeof raw['upstreamBranchRef'] === 'string') { result.upstreamBranchRef = raw['upstreamBranchRef']; }
 	if (typeof raw['defaultBranchName'] === 'string') { result.defaultBranchName = raw['defaultBranchName']; }
 	if (typeof raw['defaultRemoteBranchName'] === 'string') { result.defaultRemoteBranchName = raw['defaultRemoteBranchName']; }
 	if (typeof raw['incomingChanges'] === 'number') { result.incomingChanges = raw['incomingChanges']; }
