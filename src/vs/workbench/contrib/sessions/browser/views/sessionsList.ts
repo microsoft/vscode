@@ -1291,7 +1291,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this._register(runOnChange(this._inboxPrioritiesHint, () => this.scheduleListUpdate()));
 		const rowConfig: ISessionRowConfig = {
 			nestedStatus: this.nestedStatus,
-			hideArchivedStatusIconInDoneSection: true,
 			highPrioritySessionIds: this._inboxHighPriorityIds,
 			grouping: this.options.grouping,
 			isPinned: s => this.isSessionPinned(s),
