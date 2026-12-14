@@ -1205,25 +1205,32 @@ export function unwrappedFrameScene(layout: IUnwrappedSceneLayout): IUnwrappedSc
 	};
 }
 
-/** Bits gather into a spinning disk in the middle of the card: the drumroll before the reveal. */
+/**
+ * Bits gather into a ring in the middle of the card, and a gold arc chases around it faster and faster: the drumroll
+ * before the reveal.
+ */
 export function unwrappedVortexScene(): IUnwrappedScene {
 	const cx = unwrappedCols / 2;
 	const cy = unwrappedRows * 0.46;
-	const radius = 5.5;
+	const outer = 9;
+	const inner = 6.6;
+	const aspect = unwrappedCellHeight / unwrappedCellWidth;
 	return {
 		settle: 0,
 		ambient: true,
 		glyph(c, r, t, out, context) {
 			const dx = c + 0.5 - cx;
-			const dy = (r + 0.5 - cy) * 1.33;
+			const dy = (r + 0.5 - cy) * aspect;
 			const distance = Math.hypot(dx, dy);
-			if (distance > radius) {
+			if (distance > outer || distance < inner) {
 				return false;
 			}
-			// Inner bits spin faster, so the disk swirls.
-			const angle = Math.atan2(dy, dx) - (context.reduced ? 0 : t / 150) * (1.7 - distance / radius);
-			const arm = Math.sin(angle * 3 + distance * 0.9);
-			return arm > -0.25 ? set(out, livelyBit(c, r, t, context.reduced), 0.45 + 0.55 * (1 - distance / radius), arm > 0.6 ? 'gold' : 'accent') : false;
+			// The head of the arc speeds up as the drumroll goes on; bits behind it fade back to the ring's color.
+			const head = context.reduced ? 0 : (t / 260 + (t * t) / 260000);
+			const angle = (Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI);
+			const behind = (((head - angle) % 1) + 1) % 1;
+			const lit = Math.max(0, 1 - behind / 0.35);
+			return set(out, livelyBit(c, r, t, context.reduced), 0.4 + 0.6 * lit, lit > 0.25 ? 'gold' : 'accent');
 		},
 	};
 }

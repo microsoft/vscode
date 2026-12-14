@@ -521,7 +521,7 @@ export class UnwrappedView extends AbstractCustomView {
 			return;
 		}
 		if (page.kind === 'verdict' && forward) {
-			// A drumroll: every bit on the card gathers into a spinning disk, then bursts out as the trophy.
+			// A drumroll: every bit on the card gathers into a ring with a chasing gold arc, then bursts out as the trophy.
 			this.field.morph(unwrappedVortexScene(), { gather: true, duration: 700, arc: 0, stagger: 90 });
 			this.later(drumroll, () => {
 				this.field.morph(scene, { arc: 50, duration: 950, stagger: 120 });
