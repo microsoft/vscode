@@ -1392,6 +1392,20 @@ suite('HoverService', () => {
 			const hovers = fixture.querySelectorAll('.monaco-hover');
 			assert.strictEqual(hovers.length, 0, 'Hover should not re-show on window reactivation');
 		}));
+
+		test('should not show hover on focus restored by a closing quick input', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const target = createTarget();
+			const delegate = store.add(instantiationService.createInstance(WorkbenchHoverDelegate, 'element', undefined, {}));
+			store.add(hoverService.setupManagedHover(delegate, target, 'Test'));
+
+			const quickInput = document.createElement('div');
+			quickInput.classList.add('quick-input-widget');
+			const quickInputBox = quickInput.appendChild(document.createElement('input'));
+			target.dispatchEvent(new FocusEvent('focus', { bubbles: true, relatedTarget: quickInputBox }));
+			await timeout(500);
+
+			assert.strictEqual(fixture.querySelectorAll('.monaco-hover').length, 0);
+		}));
 	});
 
 	suite('showDelayedHover', () => {
