@@ -233,6 +233,13 @@ abstract class ViewItem<TLayoutContext, TView extends IView<TLayoutContext>> {
 	private _cachedVisibleSize: number | undefined = undefined;
 	get cachedVisibleSize(): number | undefined { return this._cachedVisibleSize; }
 
+	/**
+	 * For a {@link LayoutPriority.Low low priority} view: the size it had before {@link SplitView.layout}
+	 * squeezed it to fit a smaller {@link SplitView}, and the size it was squeezed to. Only valid while
+	 * the view still has the size it was squeezed to: any other change of its size is a new size to keep.
+	 */
+	squeezed: { readonly fromSize: number; readonly toSize: number } | undefined;
+
 	get visible(): boolean {
 		return typeof this._cachedVisibleSize === 'undefined';
 	}
@@ -855,12 +862,19 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		this.size = size;
 		this.layoutContext = layoutContext;
 
+		const previousSizes = this.proportions ? undefined : this.viewItems.map(i => i.size);
+
 		if (!this.proportions) {
 			const indexes = range(this.viewItems.length);
 			const lowPriorityIndexes = indexes.filter(i => this.viewItems[i].priority === LayoutPriority.Low);
 			const highPriorityIndexes = indexes.filter(i => this.viewItems[i].priority === LayoutPriority.High);
+			let delta = size - previousSize;
 
-			this.resize(this.viewItems.length - 1, size - previousSize, undefined, lowPriorityIndexes, highPriorityIndexes);
+			if (delta > 0) {
+				delta = this.restoreSqueezedViews(delta, lowPriorityIndexes);
+			}
+
+			this.resize(this.viewItems.length - 1, delta, undefined, lowPriorityIndexes, highPriorityIndexes);
 		} else {
 			let total = 0;
 
@@ -888,7 +902,51 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		}
 
 		this.distributeEmptySpace();
+
+		if (previousSizes) {
+			this.updateSqueezedViews(previousSizes);
+		}
+
 		this.layoutViews();
+	}
+
+	/**
+	 * Gives the space of a growing {@link SplitView} back to the {@link LayoutPriority.Low low priority}
+	 * views that an earlier {@link SplitView.layout layout} squeezed, in the reverse order of squeezing
+	 * them, so that shrinking and growing the {@link SplitView} again restores the size they keep.
+	 *
+	 * @returns The space that is left for the other views.
+	 */
+	private restoreSqueezedViews(delta: number, lowPriorityIndexes: number[]): number {
+		for (let i = lowPriorityIndexes.length - 1; i >= 0 && delta > 0; i--) {
+			const item = this.viewItems[lowPriorityIndexes[i]];
+
+			if (item.squeezed && item.squeezed.toSize === item.size) {
+				const size = Math.max(item.size, Math.min(item.size + delta, clamp(item.squeezed.fromSize, item.minimumSize, item.maximumSize)));
+				delta -= size - item.size;
+				item.size = size;
+			}
+		}
+
+		return delta;
+	}
+
+	/**
+	 * Remembers the size of the {@link LayoutPriority.Low low priority} views that {@link SplitView.layout}
+	 * squeezed, and forgets it once they are back to that size or anything but a layout changed their size.
+	 */
+	private updateSqueezedViews(previousSizes: number[]): void {
+		for (let i = 0; i < this.viewItems.length; i++) {
+			const item = this.viewItems[i];
+
+			if (item.priority !== LayoutPriority.Low) {
+				continue;
+			}
+
+			const squeezed = item.squeezed?.toSize === previousSizes[i] ? item.squeezed : undefined;
+			const fromSize = squeezed?.fromSize ?? previousSizes[i];
+			item.squeezed = item.size < fromSize ? { fromSize, toSize: item.size } : undefined;
+		}
 	}
 
 	private saveProportions(): void {

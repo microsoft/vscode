@@ -623,8 +623,37 @@ suite('Splitview', () => {
 		splitview.layout(60);
 		assert.deepStrictEqual([view1.size, view2.size, view3.size], [20, 20, 20]);
 
+		// The low priority view gets back the size the layout squeezed it from
 		splitview.layout(200);
-		assert.deepStrictEqual([view1.size, view2.size, view3.size], [20, 160, 20]);
+		assert.deepStrictEqual([view1.size, view2.size, view3.size], [20, 114, 66]);
+	});
+
+	test('low priority view gets back its size when a squeezing layout is undone (#224933)', () => {
+		const sideBar = store.add(new TestView(170, Number.POSITIVE_INFINITY, LayoutPriority.Low));
+		const editor = store.add(new TestView(220, Number.POSITIVE_INFINITY, LayoutPriority.High));
+		const splitview = store.add(new SplitView(container, { proportionalLayout: false }));
+		splitview.layout(1100);
+
+		splitview.addView(sideBar, 400);
+		splitview.addView(editor, 700);
+
+		const sizes = () => [sideBar.size, editor.size];
+		const layouts: { [size: number]: number[] } = {};
+		for (const size of [800, 520, 300, 700, 1100]) {
+			splitview.layout(size);
+			layouts[size] = sizes();
+		}
+
+		// A size set while squeezed is the new size to keep
+		splitview.layout(520);
+		splitview.resizeView(0, 280);
+		splitview.layout(1100);
+		const resizedWhileSqueezed = sizes();
+
+		assert.deepStrictEqual({ layouts, resizedWhileSqueezed }, {
+			layouts: { 800: [400, 400], 520: [300, 220], 300: [170, 220], 700: [400, 300], 1100: [400, 700] },
+			resizedWhileSqueezed: [280, 820]
+		});
 	});
 
 	test('view changing its size constraints while a sibling is toggled does not squeeze that sibling (#334167)', () => {
