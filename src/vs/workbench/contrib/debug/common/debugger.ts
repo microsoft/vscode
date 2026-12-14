@@ -259,9 +259,10 @@ export class Debugger implements IDebugger, IDebuggerMetadata {
 			properties['type'] = {
 				enum: [this.type],
 				enumDescriptions: [this.label],
-				description: nls.localize('debugType', "Type of configuration."),
+				// A debugger not supported in this environment (e.g. another OS) is not an error, so only explain it on hover
+				description: this.enabled ? nls.localize('debugType', "Type of configuration.") : debuggerDisabledMessage(this.type),
 				pattern: '^(?!node2)',
-				deprecationMessage: this.debuggerContribution.deprecated || (this.enabled ? undefined : debuggerDisabledMessage(this.type)),
+				deprecationMessage: this.debuggerContribution.deprecated,
 				doNotSuggest: !!this.debuggerContribution.deprecated,
 				errorMessage: nls.localize('debugTypeNotRecognised', "The debug type is not recognized. Make sure that you have a corresponding debug extension installed and that it is enabled."),
 				patternErrorMessage: nls.localize('node2NotSupported', "\"node2\" is no longer supported, use \"node\" instead and set the \"protocol\" attribute to \"inspector\".")

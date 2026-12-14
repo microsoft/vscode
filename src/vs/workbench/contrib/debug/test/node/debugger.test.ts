@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { join, normalize } from '../../../../../base/common/path.js';
 import * as platform from '../../../../../base/common/platform.js';
-import { IDebugAdapterExecutable, IConfig, IDebugSession, IAdapterManager, IDebuggerContribution } from '../../common/debug.js';
+import { IDebugAdapterExecutable, IConfig, IDebugSession, IAdapterManager, IDebuggerContribution, debuggerDisabledMessage } from '../../common/debug.js';
 import { Debugger } from '../../common/debugger.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -16,6 +16,7 @@ import { ExtensionIdentifier, IExtensionDescription, TargetPlatform } from '../.
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IJSONSchemaMap } from '../../../../../base/common/jsonSchema.js';
+import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 
 suite('Debug - Debugger', () => {
 	let _debugger: Debugger;
@@ -223,5 +224,14 @@ suite('Debug - Debugger', () => {
 		assert.strictEqual(attributes![0].properties?.['malformed'], 'integer');
 		assert.ok(warningMessage);
 		assert.match(warningMessage, /^Ignoring malformed debug configuration schema properties for type 'mock': malformed$/);
+	});
+
+	test('getSchemaAttributes does not warn about a debugger unsupported in this environment', () => {
+		const contextKeyService = new MockContextKeyService();
+		const disabledDebugger = new Debugger(adapterManager, { ...debuggerContribution, when: 'false' }, extensionDescriptor0, configurationService, testResourcePropertiesService, undefined!, undefined!, undefined!, contextKeyService, undefined!, new NullLogService());
+
+		const typeSchema = disabledDebugger.getSchemaAttributes({ common: { properties: {} } })![0].properties!['type'];
+
+		assert.deepStrictEqual({ description: typeSchema.description, deprecationMessage: typeSchema.deprecationMessage }, { description: debuggerDisabledMessage('mock'), deprecationMessage: undefined });
 	});
 });
