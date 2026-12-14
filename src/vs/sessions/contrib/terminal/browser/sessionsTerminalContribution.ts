@@ -1438,6 +1438,8 @@ export class SessionsTerminalContribution extends Disposable implements IWorkben
 	async dumpTracking(): Promise<void> {
 		console.log(`[SessionsTerminal] Active key: ${this._activeKey ?? '<none>'}`);
 		console.log(`[SessionsTerminal] Session terminals: ${JSON.stringify([...this._sessionTerminals.entries()].map(([sessionId, terminalIds]) => [sessionId, [...terminalIds]]))}`);
+		// Foreground terminals are attached to the terminal view, which is not necessarily visible.
+		console.log(`[SessionsTerminal] Terminal view visible: ${this._viewsService.isViewVisible(TERMINAL_VIEW_ID)}`);
 		console.log('[SessionsTerminal] === All Terminals ===');
 		for (const instance of this._terminalService.instances) {
 			let cwd = '<unknown>';
@@ -1516,7 +1518,24 @@ export class SessionsTerminalContribution extends Disposable implements IWorkben
 		this._trackTerminalsForSession(session.sessionId, [instance]);
 	}
 
+	/**
+	 * Shows every terminal in the terminal view, also those of other sessions. Foreground terminals are only attached to
+	 * the panel, which can be hidden, so this opens the terminal view too.
+	 */
 	async showAllTerminals(): Promise<void> {
+		// Shown first, so that the terminal view does not open empty and create a terminal.
+		await this._showBackgroundTerminals();
+		await this._viewsService.openView(TERMINAL_VIEW_ID, true);
+		// Opening the view reconciles the active session's terminals, which moves other sessions' terminals to the
+		// background: stop that reconciliation and show them again.
+		const session = this._mainWindowHost.session.get();
+		if (session) {
+			this._invalidateTerminalOperations(session.sessionId);
+		}
+		await this._showBackgroundTerminals();
+	}
+
+	private async _showBackgroundTerminals(): Promise<void> {
 		for (const instance of this._terminalService.instances) {
 			if (!this._terminalService.foregroundInstances.includes(instance)) {
 				await this._terminalService.showBackgroundTerminal(instance, true);

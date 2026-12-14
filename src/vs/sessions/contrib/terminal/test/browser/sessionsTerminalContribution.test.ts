@@ -518,6 +518,13 @@ suite('SessionsTerminalContribution', () => {
 		instantiationService.stub(IViewsService, new class extends mock<IViewsService>() {
 			override isViewVisible(id: string): boolean { return id === TERMINAL_VIEW_ID && terminalViewVisible; }
 			override onDidChangeViewVisibility = viewVisibilityEmitter.event;
+			override async openView(id: string): Promise<null> {
+				if (id === TERMINAL_VIEW_ID && !terminalViewVisible) {
+					terminalViewVisible = true;
+					viewVisibilityEmitter.fire({ id, visible: true });
+				}
+				return null;
+			}
 		});
 		partVisibilityEmitter = store.add(new Emitter<IPartVisibilityChangeEvent>());
 		panelVisible = true;
@@ -2887,6 +2894,19 @@ suite('SessionsTerminalContribution', () => {
 		// The first terminal (id=1) should have been moved to background
 		assert.ok(moveToBackgroundCalls.includes(1), 'terminal for cwd1 should be backgrounded');
 		assert.ok(backgroundedInstances.has(1), 'terminal for cwd1 should remain backgrounded');
+	});
+
+	test('Show All Terminals shows the terminals of every session in the terminal view, also when the panel is hidden', async () => {
+		activeSessionObs.set(makeAgentSession({ sessionId: 'test:session-1', worktree: URI.file('/cwd1'), providerType: AgentSessionProviders.Background }), undefined);
+		await tick();
+		activeSessionObs.set(makeAgentSession({ sessionId: 'test:session-2', worktree: URI.file('/cwd2'), providerType: AgentSessionProviders.Background }), undefined);
+		await tick();
+		terminalViewVisible = false;
+
+		await contribution.showAllTerminals();
+		await tick();
+
+		assert.deepStrictEqual({ terminalViewVisible, foreground: [...terminalInstances.keys()].filter(id => !backgroundedInstances.has(id)) }, { terminalViewVisible: true, foreground: [1, 2] });
 	});
 
 	test('shows previously hidden terminals when switching back to their session', async () => {
