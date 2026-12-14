@@ -7421,7 +7421,8 @@ export class CopilotAgentSession extends Disposable {
 		if (enabled === undefined) {
 			this._logService.trace(`[Copilot:${this.sessionId}] Allowing authentication request from MCP server '${request.serverName}' without resolved enablement`);
 		}
-		const githubToken = request.reason === 'initial' && this._scopesFromChallenge(request.wwwAuthenticateParams?.scope).length === 0
+		const challengeScopes = this._parseScopes(request.wwwAuthenticateParams?.scope);
+		const githubToken = request.reason === 'initial' && challengeScopes.length === 0
 			? await this._initialGitHubMcpToken(request)
 			: undefined;
 		if (githubToken) {
@@ -7429,7 +7430,8 @@ export class CopilotAgentSession extends Disposable {
 			return { kind: 'token', accessToken: githubToken };
 		}
 		const resource = this._protectedResourceFromMcpAuthRequest(request);
-		const requiredScopes = this._scopesFromChallenge(request.wwwAuthenticateParams?.scope);
+		// Like the Copilot CLI, a challenge without scopes asks for the server's configured `oauthScopes`, not every supported scope.
+		const requiredScopes = challengeScopes.length ? challengeScopes : this._parseScopes(request.configuredScope);
 		const oauthClient: McpAuthRequirement['oauthClient'] = request.staticClientConfig?.clientSecret
 			? { clientId: request.staticClientConfig.clientId, clientSecret: request.staticClientConfig.clientSecret }
 			: request.staticClientConfig && request.staticClientConfig.publicClient !== false
@@ -7549,7 +7551,7 @@ export class CopilotAgentSession extends Disposable {
 				this._logService.warn(`[Copilot:${this.sessionId}] Failed to parse MCP protected-resource metadata for '${request.serverName}'`, err);
 			}
 		}
-		const scopes = this._scopesFromChallenge(request.wwwAuthenticateParams?.scope);
+		const scopes = this._parseScopes(request.wwwAuthenticateParams?.scope);
 		return {
 			resource: request.serverUrl,
 			resource_name: request.serverName,
@@ -7557,7 +7559,7 @@ export class CopilotAgentSession extends Disposable {
 		};
 	}
 
-	private _scopesFromChallenge(scope: string | undefined): readonly string[] {
+	private _parseScopes(scope: string | undefined): readonly string[] {
 		return scope?.split(/\s+/).map(s => s.trim()).filter(s => s.length > 0) ?? [];
 	}
 
