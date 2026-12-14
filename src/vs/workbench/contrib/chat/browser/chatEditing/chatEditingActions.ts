@@ -428,11 +428,13 @@ async function restoreMessageToMainInput(widget: IChatWidget | undefined, messag
 	}
 }
 
-async function restoreSnapshotWithConfirmationByRequestId(accessor: ServicesAccessor, sessionResource: URI, requestId: string, options?: { readonly keepCheckpointOnCancel?: boolean }): Promise<boolean> {
+/**
+ * Rolls the chat back to before the given request, asking for confirmation first unless the user
+ * opted out. Does not change the checkpoint; callers own it, including when this returns `false`.
+ */
+async function restoreSnapshotWithConfirmationByRequestId(accessor: ServicesAccessor, sessionResource: URI, requestId: string): Promise<boolean> {
 	const configurationService = accessor.get(IConfigurationService);
 	const dialogService = accessor.get(IDialogService);
-	const chatWidgetService = accessor.get(IChatWidgetService);
-	const widget = chatWidgetService.getWidgetBySessionResource(sessionResource);
 	const chatService = accessor.get(IChatService);
 	const chatModel = chatService.getSession(sessionResource);
 	if (!chatModel) {
@@ -455,10 +457,25 @@ async function restoreSnapshotWithConfirmationByRequestId(accessor: ServicesAcce
 	const requestsToRemove = chatRequests.slice(itemIndex);
 	const requestIdsToRemove = new Set(requestsToRemove.map(request => request.id));
 	const entriesModifiedInRequestsToRemove = session.entries.get().filter((entry) => requestIdsToRemove.has(entry.lastModifyingRequestId)) ?? [];
-	const shouldPrompt = entriesModifiedInRequestsToRemove.length > 0 && configurationService.getValue('chat.editing.confirmEditRequestRemoval') === true;
+	// Requests that an earlier restore already rolled back are no longer in the transcript and their edits are already undone.
+	const visibleRequestsToRemove = requestsToRemove.filter(request => !isRequestRolledBack(request));
+	// Requests can have edits outside the working set, e.g. in agent host sessions, which confirm those in the transcript.
+	const isConversationOnly = entriesModifiedInRequestsToRemove.length === 0 && !hasEditsToDiscard(session, requestsToRemove);
+	const shouldPrompt = (entriesModifiedInRequestsToRemove.length > 0 || isConversationOnly) && configurationService.getValue('chat.editing.confirmEditRequestRemoval') === true;
 
+	let title = editsToUndo === 1
+		? localize('chat.removeLast.confirmation.title', "Do you want to undo your last edit?")
+		: localize('chat.remove.confirmation.title', "Do you want to undo {0} edits?", editsToUndo);
 	let message: string;
-	if (editsToUndo === 1) {
+	if (isConversationOnly) {
+		if (visibleRequestsToRemove.length <= 1) {
+			title = localize('chat.removeLast.confirmation.conversationOnly.title', "Do you want to remove your last request?");
+			message = localize('chat.removeLast.confirmation.conversationOnly.message', "This will remove your last request and its response from the conversation. Do you want to proceed?");
+		} else {
+			title = localize('chat.remove.confirmation.conversationOnly.title', "Do you want to remove this and all subsequent requests?");
+			message = localize('chat.remove.confirmation.conversationOnly.message', "This will remove this request, all subsequent requests, and their responses from the conversation. Do you want to proceed?");
+		}
+	} else if (editsToUndo === 1) {
 		if (entriesModifiedInRequestsToRemove.length === 1) {
 			message = localize('chat.removeLast.confirmation.message2', "This will remove your last request and undo the edits made to {0}. Do you want to proceed?", basename(entriesModifiedInRequestsToRemove[0].modifiedURI));
 		} else {
@@ -474,9 +491,7 @@ async function restoreSnapshotWithConfirmationByRequestId(accessor: ServicesAcce
 
 	const confirmation = shouldPrompt
 		? await dialogService.confirm({
-			title: editsToUndo === 1
-				? localize('chat.removeLast.confirmation.title', "Do you want to undo your last edit?")
-				: localize('chat.remove.confirmation.title', "Do you want to undo {0} edits?", editsToUndo),
+			title,
 			message: message,
 			primaryButton: localize('chat.remove.confirmation.primaryButton', "Yes"),
 			checkbox: { label: localize('chat.remove.confirmation.checkbox', "Don't ask again"), checked: false },
@@ -485,9 +500,6 @@ async function restoreSnapshotWithConfirmationByRequestId(accessor: ServicesAcce
 		: { confirmed: true };
 
 	if (!confirmation.confirmed) {
-		if (!options?.keepCheckpointOnCancel) {
-			widget?.viewModel?.model.setCheckpoint(undefined);
-		}
 		return false;
 	}
 
@@ -512,6 +524,21 @@ async function restoreSnapshotWithConfirmation(accessor: ServicesAccessor, item:
 	}
 
 	return restoreSnapshotWithConfirmationByRequestId(accessor, item.sessionResource, requestId);
+}
+
+/**
+ * Selects the item as the checkpoint and restores to it. When the user cancels the confirmation,
+ * the checkpoint that was active before is selected again.
+ */
+async function restoreCheckpointWithConfirmation(accessor: ServicesAccessor, widget: IChatWidget | undefined, item: ChatTreeItem): Promise<boolean> {
+	const model = widget?.viewModel?.model;
+	const previousCheckpoint = model?.checkpoint;
+	model?.setCheckpoint(item.id);
+	const confirmed = await restoreSnapshotWithConfirmation(accessor, item);
+	if (!confirmed) {
+		model?.setCheckpoint(previousCheckpoint?.id);
+	}
+	return confirmed;
 }
 
 registerAction2(class RemoveAction extends Action2 {
@@ -608,8 +635,7 @@ registerAction2(class RestoreCheckpointAction extends Action2 {
 			return;
 		}
 
-		widget?.viewModel?.model.setCheckpoint(item.id);
-		const confirmed = await restoreSnapshotWithConfirmation(accessor, item);
+		const confirmed = await restoreCheckpointWithConfirmation(accessor, widget, item);
 		if (!confirmed) {
 			return;
 		}
@@ -651,8 +677,7 @@ registerAction2(class StartOverAction extends Action2 {
 			return;
 		}
 
-		widget?.viewModel?.model.setCheckpoint(item.id);
-		const confirmed = await restoreSnapshotWithConfirmation(accessor, item);
+		const confirmed = await restoreCheckpointWithConfirmation(accessor, widget, item);
 		if (!confirmed) {
 			return;
 		}
@@ -741,7 +766,7 @@ registerAction2(class RestoreLastCheckpoint extends Action2 {
 		};
 		let confirmed: boolean;
 		try {
-			confirmed = await instantiationService.invokeFunction(accessor => restoreSnapshotWithConfirmationByRequestId(accessor, sessionResource, checkpointRequest.id, { keepCheckpointOnCancel: true }));
+			confirmed = await instantiationService.invokeFunction(accessor => restoreSnapshotWithConfirmationByRequestId(accessor, sessionResource, checkpointRequest.id));
 		} catch (error) {
 			rollBackCheckpoint();
 			throw error;
@@ -760,6 +785,14 @@ registerAction2(class RestoreLastCheckpoint extends Action2 {
 		});
 	}
 });
+
+/**
+ * Whether removing the requests discards file edits. The edits of requests that an earlier restore
+ * already rolled back are already undone.
+ */
+export function hasEditsToDiscard(session: IChatEditingSession, requestsToRemove: readonly IChatRequestModel[]): boolean {
+	return requestsToRemove.some(request => !isRequestRolledBack(request) && session.hasEditsInRequest(request.id));
+}
 
 /**
  * Whether the editing session has rolled back the request's edits, which hides it from the transcript.
