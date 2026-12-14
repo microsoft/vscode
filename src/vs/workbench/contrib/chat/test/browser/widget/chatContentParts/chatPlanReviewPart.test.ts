@@ -1349,6 +1349,7 @@ suite('ChatPlanReviewPart', () => {
 					submit() { },
 					reportInteraction: state => interactions.push(state),
 					bindAnswerBox: () => toDisposable(() => { }),
+					noteWords() { },
 					focusAnswer() { },
 				}),
 			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;

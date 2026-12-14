@@ -413,6 +413,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			if (this.review instanceof ChatPlanReviewData) {
 				this.review.draftFeedback = textarea.value;
 			}
+			this._answerClaim.value?.noteWords(textarea.value);
 			if (this.review.planUri) {
 				this._planReviewFeedbackService.notifyFeedbackChanged(URI.revive(this.review.planUri));
 			}

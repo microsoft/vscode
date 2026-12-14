@@ -2819,6 +2819,7 @@ suite('ChatQuestionCarouselPart', () => {
 							boxes.push(`bound ${index} of ${count}`);
 							return toDisposable(() => boxes.push(`unbound ${index}`));
 						},
+						noteWords: () => { },
 						focusAnswer: (index, focused = true) => boxes.push(`${focused ? 'focus' : 'blur'} ${index}`),
 					};
 				},

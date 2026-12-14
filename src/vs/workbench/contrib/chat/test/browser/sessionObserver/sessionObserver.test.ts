@@ -353,6 +353,26 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['m1']);
 	});
 
+	test('answer surfaces: a take is forgotten for good once its answer box no longer starts from the words taken', async () => {
+		const session = URI.parse('agent-host-copilotcli:/s13');
+		const { service, submissions, provide, provider, answerBox } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'q', answer: { questionId: 'q', freeform: 'I prefer staging' } });
+		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'q'));
+		const box = answerBox(claim);
+		const item = (await provide(box))!;
+		provider.handleEndOfLifetime?.({ items: [item] }, item, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
+		for (const text of ['I prefer staging', '', 'I need more time']) {
+			box.setValue(text);
+		}
+		claim.submit([], 'I need more time', [{ selected: [], words: 'I need more time' }]);
+		service.setSuggestion(session, { id: 'p', answer: { reviewId: 'p', freeform: 'I prefer staging' } });
+		const review = store.add(service.claimAnswerSurface(session, 'planDecision', 'p'));
+		review.reportInteraction('accepted', 'I prefer staging');
+		['I prefer staging', '', 'I need more time'].forEach(text => review.noteWords(text));
+		review.submit([], 'I need more time');
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, undefined]);
+	});
+
 	test('answer surfaces: an answer goes with the suggestion whose words were taken only while it starts from them', async () => {
 		const session = URI.parse('agent-host-codex:/s3');
 		const { service, submissions, provide, provider, answerBox } = suggestionHarness(session);
