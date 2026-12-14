@@ -12,6 +12,8 @@ export const enum ActionPlatformTaskSettings {
 	PipelinesLogMaxLines = 'actionPlatform.pipelines.logMaxLines',
 	BaseBranch = 'actionPlatform.tasks.baseBranch',
 	BranchPattern = 'actionPlatform.tasks.branchPattern',
+	BranchPatternNoIssue = 'actionPlatform.tasks.branchPatternNoIssue',
+	CreateIssue = 'actionPlatform.tasks.createIssue',
 	WorktreeFolder = 'actionPlatform.tasks.worktreeFolder',
 	MaxRetries = 'actionPlatform.tasks.maxRetries',
 	CiPollInterval = 'actionPlatform.tasks.ciPollInterval',
@@ -38,6 +40,8 @@ export interface ITaskDefaults {
 	readonly maxParallel: number;
 	readonly baseBranch: string;
 	readonly branchPattern: string;
+	readonly branchPatternNoIssue: string;
+	readonly createIssue: boolean;
 	readonly worktreeFolder: string;
 	readonly maxRetries: number;
 	readonly ciPollInterval: number;
@@ -54,6 +58,8 @@ export const RECOMMENDED_SETTINGS: Readonly<Record<ActionPlatformTaskSettings, u
 	[ActionPlatformTaskSettings.PipelinesLogMaxLines]: 20000,
 	[ActionPlatformTaskSettings.BaseBranch]: 'develop',
 	[ActionPlatformTaskSettings.BranchPattern]: 'feature/{issue}-{slug}',
+	[ActionPlatformTaskSettings.BranchPatternNoIssue]: 'feature/{slug}',
+	[ActionPlatformTaskSettings.CreateIssue]: true,
 	[ActionPlatformTaskSettings.WorktreeFolder]: '.worktrees',
 	[ActionPlatformTaskSettings.MaxRetries]: 2,
 	[ActionPlatformTaskSettings.CiPollInterval]: 20,
@@ -121,6 +127,8 @@ export function resolveDefaults(read: SettingsReader, clis: readonly ICliDetecti
 		maxParallel: asNumber(read(ActionPlatformTaskSettings.MaxParallel), 3, 1, 16),
 		baseBranch: asString(read(ActionPlatformTaskSettings.BaseBranch), 'develop'),
 		branchPattern: asString(read(ActionPlatformTaskSettings.BranchPattern), 'feature/{issue}-{slug}'),
+		branchPatternNoIssue: asString(read(ActionPlatformTaskSettings.BranchPatternNoIssue), 'feature/{slug}'),
+		createIssue: read(ActionPlatformTaskSettings.CreateIssue) !== false,
 		worktreeFolder: asString(read(ActionPlatformTaskSettings.WorktreeFolder), '.worktrees'),
 		maxRetries: asNumber(read(ActionPlatformTaskSettings.MaxRetries), 2, 0, 5),
 		ciPollInterval: asNumber(read(ActionPlatformTaskSettings.CiPollInterval), 20, 5, 600),

@@ -103,6 +103,7 @@ export interface ITask {
 	readonly updatedAt: number;
 	readonly createdBy: string;
 	readonly issue?: { readonly number: number; readonly url: string };
+	readonly createIssue?: boolean;
 	readonly defaultsSnapshot: Partial<ITaskDefaults>;
 	readonly archived: boolean;
 }
@@ -359,10 +360,10 @@ export interface IReadyToSend {
 	readonly agents: number;
 }
 
-export function readyToSend(task: Pick<ITask, 'apps' | 'issue'>): IReadyToSend {
+export function readyToSend(task: Pick<ITask, 'apps' | 'issue' | 'createIssue'>): IReadyToSend {
 	const count = task.apps.length;
 
-	return { issues: task.issue ? 0 : 1, worktrees: count, branches: count, agents: count };
+	return { issues: task.issue || task.createIssue === false ? 0 : 1, worktrees: count, branches: count, agents: count };
 }
 
 export function laneUsage(task: ITask): { inputTokens: number; outputTokens: number } {
@@ -375,3 +376,35 @@ export function laneUsage(task: ITask): { inputTokens: number; outputTokens: num
 export function draftLane(app: { appId: string; appName: string; appKey?: string }, provider: AgentCliId, model?: string): ITaskApp {
 	return { appId: app.appId, appName: app.appName, appKey: app.appKey, provider, model, stage: LaneStage.Draft, status: 'idle', attempt: 0 };
 }
+
+export const QUICK_FILTERS = ['all', 'running', 'needsYou', 'done'] as const;
+
+export type TaskQuickFilter = typeof QUICK_FILTERS[number];
+
+/**
+ * States shown by a quick filter chip of the Tasks list; `all` shows every unarchived task.
+ */
+export function quickFilterStates(filter: TaskQuickFilter): readonly TaskState[] | undefined {
+	switch (filter) {
+		case 'all':
+			return undefined;
+		case 'running':
+			return [TaskState.Running];
+		case 'needsYou':
+			return [TaskState.Waiting, TaskState.Blocked, TaskState.Failed, TaskState.Draft];
+		case 'done':
+			return [TaskState.ReadyForReview, TaskState.Done];
+	}
+}
+
+/**
+ * Slice of a list for a zero-based page, with the page clamped to the available pages.
+ */
+export function pageOf<T>(items: readonly T[], page: number, size: number): { readonly items: readonly T[]; readonly page: number; readonly pages: number } {
+	const pages = Math.max(1, Math.ceil(items.length / size));
+	const current = Math.min(Math.max(0, page), pages - 1);
+
+	return { items: items.slice(current * size, current * size + size), page: current, pages };
+}
+
+export const ACTION_PLATFORM_NEW_TASK_COMMAND = 'actionPlatform.newTask';

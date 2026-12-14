@@ -45,24 +45,24 @@ import {
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
+import { IActivityService, NumberBadge } from '../../../services/activity/common/activity.js';
+import { AGENT_CLIS, AgentCliId } from '../../../../platform/actionPlatformRequest/common/actionPlatformAgentProcess.js';
 import {
-	bulkTargets,
+	ACTION_PLATFORM_NEW_TASK_COMMAND,
 	canRunAction,
 	draftLane,
-	filterCounts,
-	groupTasks,
 	ITask,
 	laneUsage,
+	pageOf,
+	QUICK_FILTERS,
+	quickFilterStates,
 	readyToSend,
 	sortTasks,
 	TASK_FILTERS,
 	TaskAction,
-	TaskFilter,
-	TaskGroupBy,
-	TaskSort,
+	TaskQuickFilter,
 	TaskState,
 } from '../common/actionPlatformTasks.js';
-import { IActionPlatformDocuments } from './actionPlatformDocuments.js';
 import { ACTION_PLATFORM_QUICK_SETUP_COMMAND, IActionPlatformAgentDetection, isQuickSetupDone } from './actionPlatformQuickSetup.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import { IActionPlatformTasksService } from './actionPlatformTasksService.js';
@@ -70,7 +70,7 @@ import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorksp
 
 export const enum ActionPlatformTaskCommands {
 	OpenTasks = 'actionPlatform.openTasks',
-	NewTask = 'actionPlatform.newTask',
+	NewTask = ACTION_PLATFORM_NEW_TASK_COMMAND,
 	Send = 'actionPlatform.tasks.send',
 	Stop = 'actionPlatform.tasks.stop',
 	Retry = 'actionPlatform.tasks.retry',
@@ -135,11 +135,31 @@ export class ActionPlatformTasksInput extends EditorInput {
 	}
 }
 
+export interface INewTaskOptions {
+	readonly appKey?: string;
+	readonly description?: string;
+}
+
 interface IDraftForm {
 	editing?: string;
 	description: string;
 	title: string;
+	showTitle: boolean;
 	apps: Set<string>;
+	appSearch: string;
+	provider: AgentCliId;
+	createIssue: boolean;
+}
+
+const PAGE_SIZE = 25;
+
+function quickFilterLabel(filter: TaskQuickFilter): string {
+	switch (filter) {
+		case 'all': return localize('actionPlatform.tasks.quickAll', "All");
+		case 'running': return localize('actionPlatform.tasks.quickRunning', "Running");
+		case 'needsYou': return localize('actionPlatform.tasks.quickNeedsYou', "Needs You");
+		case 'done': return localize('actionPlatform.tasks.quickDone', "Done");
+	}
 }
 
 export class ActionPlatformTasksEditor extends EditorPane {
@@ -148,11 +168,11 @@ export class ActionPlatformTasksEditor extends EditorPane {
 
 	private root: HTMLElement | undefined;
 	private readonly renderStore = this._register(new MutableDisposable<DisposableStore>());
-	private filter: TaskFilter = 'all';
+	private quickFilter: TaskQuickFilter = 'all';
+	private stateFilter: TaskState | undefined;
 	private search = '';
-	private sort: TaskSort = 'updated';
-	private groupBy: TaskGroupBy = 'none';
-	private readonly selected = new Set<string>();
+	private page = 0;
+	private selectedTask: string | undefined;
 	private form: IDraftForm | undefined;
 	private signedIn = false;
 	private readonly focusTargets = new Map<string, HTMLElement>();
@@ -200,8 +220,21 @@ export class ActionPlatformTasksEditor extends EditorPane {
 		(this.focusTargets.get('description') ?? this.focusTargets.get('search'))?.focus();
 	}
 
-	showNewTask(): void {
-		this.form = { description: '', title: '', apps: new Set(this.currentApps().map(app => app.key)) };
+	showNewTask(options: INewTaskOptions = {}): void {
+		const cloned = this.workspaces.apps().filter(app => this.workspaces.isCloned(app));
+		const preselected = options.appKey && cloned.some(app => app.key === options.appKey)
+			? [options.appKey]
+			: cloned.length === 1 ? [cloned[0].key] : this.currentApps().map(app => app.key);
+
+		this.form = {
+			description: options.description ?? '',
+			title: '',
+			showTitle: false,
+			apps: new Set(preselected),
+			appSearch: '',
+			provider: this.detection.defaults().provider ?? 'claude',
+			createIssue: this.detection.defaults().createIssue,
+		};
 		this.render();
 		this.focusTargets.get('description')?.focus();
 	}
@@ -239,19 +272,30 @@ export class ActionPlatformTasksEditor extends EditorPane {
 		clearNode(this.root);
 
 		const page = append(this.root, $('.ap-t-page'));
-		const tasks = this.tasksService.tasks;
 
-		this.renderHeader(page, tasks, store);
+		this.renderHeader(page, store);
 
-		if (this.form) {
-			this.renderForm(page, store);
+		if (!this.tasksService.tasks.some(task => !task.archived) && !this.form) {
+			this.renderEmpty(page, store);
+		} else {
+			const split = append(page, $('.ap-t-split'));
+			const left = append(split, $('.ap-t-left'));
+			const right = append(split, $('.ap-t-right'));
+
+			if (this.form) {
+				this.renderComposer(left, store);
+			}
+
+			const tasks = this.visibleTasks();
+
+			if (!this.selectedTask || !this.tasksService.get(this.selectedTask)) {
+				this.selectedTask = tasks[0]?.id;
+			}
+
+			this.renderFilters(left, store);
+			this.renderList(left, tasks, store);
+			this.renderPreview(right, store);
 		}
-
-		this.renderReadyCards(page, tasks, store);
-		this.renderChips(page, tasks, store);
-		this.renderToolbar(page, store);
-		this.renderBulk(page, store);
-		this.renderTable(page, store);
 
 		if (focusId) {
 			this.focusTargets.get(focusId)?.focus();
@@ -261,6 +305,7 @@ export class ActionPlatformTasksEditor extends EditorPane {
 	private button(container: HTMLElement, classes: string, label: string, store: DisposableStore, run: () => unknown, focusId?: string): HTMLButtonElement {
 		const button = append(container, $(`button${classes}`)) as HTMLButtonElement;
 
+		button.type = 'button';
 		button.textContent = label;
 		store.add(addDisposableListener(button, EventType.CLICK, e => {
 			e.stopPropagation();
@@ -275,102 +320,172 @@ export class ActionPlatformTasksEditor extends EditorPane {
 		return button;
 	}
 
-	private renderHeader(page: HTMLElement, tasks: readonly ITask[], store: DisposableStore): void {
+	private renderHeader(page: HTMLElement, store: DisposableStore): void {
 		const header = append(page, $('.ap-t-header'));
-		const active = tasks.filter(task => task.state === TaskState.Running || task.state === TaskState.Waiting).length;
+		const tasks = this.tasksService.tasks;
+		const running = tasks.filter(task => task.state === TaskState.Running).length;
 		const waiting = tasks.filter(task => task.state === TaskState.Waiting).length;
 
 		append(header, $('h1')).textContent = localize('actionPlatform.tasks.title', "Tasks");
-		append(header, $('span.ap-t-muted')).textContent = localize('actionPlatform.tasks.summary', "{0} tasks · {1} running · {2} waiting for you", tasks.filter(task => !task.archived).length, active, waiting);
+		append(header, $('span.ap-t-muted')).textContent = localize('actionPlatform.tasks.summaryShort', "{0} running, {1} waiting for you", running, waiting);
 
-		const search = append(header, $('input.ap-t-input.ap-t-end')) as HTMLInputElement;
+		const actions = append(header, $('.ap-t-actions.ap-t-end'));
 
-		search.placeholder = localize('actionPlatform.tasks.search', "Search tasks");
-		search.setAttribute('aria-label', search.placeholder);
-		search.value = this.search;
-		search.dataset.focus = 'search';
-		this.focusTargets.set('search', search);
-		store.add(addDisposableListener(search, EventType.INPUT, () => {
-			this.search = search.value;
-			this.render();
-		}));
-		this.button(header, '.ap-t-btn.primary', localize('actionPlatform.tasks.new', "New Task"), store, () => this.showNewTask(), 'new');
+		if (!isQuickSetupDone(this.storage)) {
+			this.button(actions, '.ap-t-btn', localize('actionPlatform.tasks.quickSetup', "Quick Setup"), store, () => this.commandService.executeCommand(ACTION_PLATFORM_QUICK_SETUP_COMMAND));
+		}
+
+		this.button(actions, '.ap-t-btn.primary', localize('actionPlatform.tasks.new', "New Task"), store, () => this.showNewTask(), 'new');
 	}
 
-	private renderForm(page: HTMLElement, store: DisposableStore): void {
+	private renderEmpty(page: HTMLElement, store: DisposableStore): void {
+		const empty = append(page, $('.ap-t-empty'));
+
+		append(empty, $('div')).textContent = localize('actionPlatform.tasks.emptyLine', "Describe an outcome once; agents work in parallel worktrees and open one pull request per app.");
+		this.button(append(empty, $('div.ap-t-gap')), '.ap-t-btn.primary', localize('actionPlatform.tasks.new', "New Task"), store, () => this.showNewTask());
+	}
+
+	private renderComposer(container: HTMLElement, store: DisposableStore): void {
 		const form = this.form!;
-		const card = append(page, $('.ap-t-card'));
+		const card = append(container, $('.ap-t-card.ap-t-composer'));
+		const description = append(card, $('textarea')) as HTMLTextAreaElement;
 
-		append(card, $('h2')).textContent = form.editing ? localize('actionPlatform.tasks.editDraft', "Edit {0}", form.editing) : localize('actionPlatform.tasks.newTitle', "New task");
-		append(card, $('div.ap-t-muted')).textContent = localize('actionPlatform.tasks.formHint', "Describe the outcome. Nothing is created until you approve the draft.");
-
-		const descriptionRow = append(card, $('.ap-t-form-row'));
-		const descriptionLabel = append(descriptionRow, $('label')) as HTMLLabelElement;
-		const description = append(descriptionRow, $('textarea')) as HTMLTextAreaElement;
-
-		descriptionLabel.textContent = localize('actionPlatform.tasks.description', "Description");
-		description.id = 'ap-task-description';
-		descriptionLabel.htmlFor = description.id;
-		description.required = true;
+		card.setAttribute('role', 'form');
+		card.setAttribute('aria-label', form.editing ? localize('actionPlatform.tasks.editDraft', "Edit {0}", form.editing) : localize('actionPlatform.tasks.newTitle', "New task"));
+		description.placeholder = localize('actionPlatform.tasks.describe', "Describe the outcome. Ctrl+Enter creates the draft, Escape cancels.");
+		description.setAttribute('aria-label', localize('actionPlatform.tasks.description', "Description"));
 		description.value = form.description;
 		description.dataset.focus = 'description';
 		this.focusTargets.set('description', description);
 		store.add(addDisposableListener(description, EventType.INPUT, () => form.description = description.value));
+		store.add(addDisposableListener(card, EventType.KEY_DOWN, e => {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				this.form = undefined;
+				this.render();
+			} else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+				e.preventDefault();
+				this.saveForm(false);
+			}
+		}));
 
-		const titleRow = append(card, $('.ap-t-form-row'));
-		const titleLabel = append(titleRow, $('label')) as HTMLLabelElement;
-		const title = append(titleRow, $('input.ap-t-input')) as HTMLInputElement;
+		if (form.showTitle) {
+			const title = append(card, $('input.ap-t-input.ap-t-wide')) as HTMLInputElement;
 
-		titleLabel.textContent = localize('actionPlatform.tasks.titleOptional', "Title (optional, generated when empty)");
-		title.id = 'ap-task-title';
-		titleLabel.htmlFor = title.id;
-		title.style.width = '100%';
-		title.value = form.title;
-		store.add(addDisposableListener(title, EventType.INPUT, () => form.title = title.value));
-
-		const appsRow = append(card, $('.ap-t-form-row'));
-
-		append(appsRow, $('label')).textContent = localize('actionPlatform.tasks.apps', "Apps");
-
-		const cloned = this.workspaces.apps().filter(app => this.workspaces.isCloned(app));
-
-		if (!cloned.length) {
-			append(appsRow, $('div.ap-t-muted')).textContent = localize('actionPlatform.tasks.noApps', "Clone an app from the Workspaces page first.");
+			title.placeholder = localize('actionPlatform.tasks.titlePlaceholder', "Title (generated when empty)");
+			title.setAttribute('aria-label', title.placeholder);
+			title.value = form.title;
+			title.dataset.focus = 'title';
+			this.focusTargets.set('title', title);
+			store.add(addDisposableListener(title, EventType.INPUT, () => form.title = title.value));
+		} else {
+			this.button(card, '.ap-t-link', localize('actionPlatform.tasks.addTitle', "Add title"), store, () => {
+				form.showTitle = true;
+				this.render();
+				this.focusTargets.get('title')?.focus();
+			});
 		}
 
-		for (const app of cloned) {
-			const line = append(appsRow, $('div'));
-			const box = append(line, $('input')) as HTMLInputElement;
+		this.renderAppPicker(card, form, store);
 
-			box.type = 'checkbox';
-			box.id = `ap-task-app-${app.key}`;
-			box.checked = form.apps.has(app.key);
-			store.add(addDisposableListener(box, EventType.CHANGE, () => box.checked ? form.apps.add(app.key) : form.apps.delete(app.key)));
+		const row = append(card, $('.ap-t-actions.ap-t-gap'));
+		const agent = append(row, $('select')) as HTMLSelectElement;
+		const detected = this.detection.defaults().provider;
 
-			const label = append(line, $('label')) as HTMLLabelElement;
+		agent.setAttribute('aria-label', localize('actionPlatform.tasks.agent', "Agent"));
 
-			label.htmlFor = box.id;
-			label.style.display = 'inline';
-			label.textContent = ` ${app.project.name} / ${app.app.name}`;
+		for (const id of AGENT_CLIS) {
+			const option = append(agent, $('option')) as HTMLOptionElement;
+
+			option.value = id;
+			option.textContent = id === detected ? localize('actionPlatform.tasks.agentDetected', "{0} (default)", id) : id;
+			option.selected = id === form.provider;
 		}
 
-		const provider = this.detection.defaults().provider;
+		store.add(addDisposableListener(agent, EventType.CHANGE, () => form.provider = agent.value as AgentCliId));
 
-		append(card, $('div.ap-t-muted')).textContent = provider
-			? localize('actionPlatform.tasks.agentDefault', "Agent: {0}. Change it in Quick Setup defaults.", provider)
-			: localize('actionPlatform.tasks.noAgent', "No agent CLI detected yet. Run Quick Setup.");
+		const issue = this.button(row, '.ap-t-chip', localize('actionPlatform.tasks.createIssueToggle', "Create Platform Issue"), store, () => {
+			form.createIssue = !form.createIssue;
+			this.render();
+		}, 'createIssue');
 
-		const actions = append(card, $('.ap-t-actions'));
+		issue.setAttribute('aria-pressed', String(form.createIssue));
 
-		actions.style.marginTop = '10px';
-		this.button(actions, '.ap-t-btn.primary', form.editing ? localize('actionPlatform.tasks.save', "Save Draft") : localize('actionPlatform.tasks.createDraft', "Create as Draft"), store, () => this.saveForm());
-		this.button(actions, '.ap-t-btn', localize('actionPlatform.tasks.cancel', "Cancel"), store, () => {
+		const end = append(row, $('.ap-t-actions.ap-t-end'));
+
+		if (!form.createIssue) {
+			append(card, $('div.ap-t-muted.ap-t-gap')).textContent = localize('actionPlatform.tasks.noIssueWarning', "The platform git-flow check expects an issue number in the branch name.");
+		}
+
+		this.button(end, '.ap-t-btn', localize('actionPlatform.tasks.cancel', "Cancel"), store, () => {
 			this.form = undefined;
 			this.render();
 		});
+		this.button(end, '.ap-t-btn', form.editing ? localize('actionPlatform.tasks.save', "Save Draft") : localize('actionPlatform.tasks.createDraft', "Create as Draft"), store, () => this.saveForm(false));
+
+		const send = this.button(end, '.ap-t-btn.primary', localize('actionPlatform.tasks.send', "Approve and Send"), store, () => this.saveForm(true));
+
+		send.disabled = !this.signedIn;
+		send.title = this.signedIn ? '' : localize('actionPlatform.tasks.signInToSend', "Sign in to send tasks.");
 	}
 
-	private async saveForm(): Promise<void> {
+	private renderAppPicker(card: HTMLElement, form: IDraftForm, store: DisposableStore): void {
+		const cloned = this.workspaces.apps().filter(app => this.workspaces.isCloned(app));
+
+		if (!cloned.length) {
+			append(card, $('div.ap-t-muted')).textContent = localize('actionPlatform.tasks.noApps', "Clone an app from the Workspaces page first.");
+
+			return;
+		}
+
+		if (cloned.length > 6) {
+			const search = append(card, $('input.ap-t-input.ap-t-wide')) as HTMLInputElement;
+
+			search.placeholder = localize('actionPlatform.tasks.searchApps', "Filter apps");
+			search.setAttribute('aria-label', search.placeholder);
+			search.value = form.appSearch;
+			search.dataset.focus = 'appSearch';
+			this.focusTargets.set('appSearch', search);
+			store.add(addDisposableListener(search, EventType.INPUT, () => {
+				form.appSearch = search.value;
+				this.render();
+			}));
+		}
+
+		const needle = form.appSearch.trim().toLowerCase();
+		const projects = new Map<string, IWorkspaceApp[]>();
+
+		for (const app of cloned) {
+			if (!needle || form.apps.has(app.key) || `${app.project.name} ${app.app.name}`.toLowerCase().includes(needle)) {
+				projects.set(app.project.name, [...(projects.get(app.project.name) ?? []), app]);
+			}
+		}
+
+		for (const [project, apps] of projects) {
+			const group = append(card, $('.ap-t-app-group'));
+
+			group.setAttribute('role', 'group');
+			group.setAttribute('aria-label', project);
+			append(group, $('span.ap-t-muted')).textContent = project;
+
+			for (const app of apps) {
+				const chip = this.button(group, '.ap-t-chip', app.app.name, store, () => {
+					if (form.apps.has(app.key)) {
+						form.apps.delete(app.key);
+					} else {
+						form.apps.add(app.key);
+					}
+
+					this.render();
+				}, `app:${app.key}`);
+
+				chip.setAttribute('aria-pressed', String(form.apps.has(app.key)));
+				chip.setAttribute('aria-label', localize('actionPlatform.tasks.appChip', "{0} in {1}", app.app.name, project));
+			}
+		}
+	}
+
+	private async saveForm(send: boolean): Promise<void> {
 		const form = this.form;
 
 		if (!form || !form.description.trim()) {
@@ -381,165 +496,275 @@ export class ActionPlatformTasksEditor extends EditorPane {
 
 		const apps = this.workspaces.apps().filter(app => form.apps.has(app.key));
 		const defaults = this.detection.defaults();
-		const provider = defaults.provider ?? 'claude';
-		const lanes = apps.map(app => draftLane({ appId: app.app.id, appName: app.app.name, appKey: app.key }, provider, defaults.models[provider]));
+		const lanes = apps.map(app => draftLane({ appId: app.app.id, appName: app.app.name, appKey: app.key }, form.provider, defaults.models[form.provider]));
+
+		if (send && !lanes.length) {
+			this.notificationService.info(localize('actionPlatform.tasks.pickApp', "Pick at least one app."));
+
+			return;
+		}
 
 		try {
+			let id = form.editing;
+
 			if (form.editing) {
-				await this.tasksService.update(form.editing, task => ({ ...task, description: form.description.trim(), title: form.title.trim() || task.title, apps: lanes }));
+				await this.tasksService.update(form.editing, task => ({ ...task, description: form.description.trim(), title: form.title.trim() || task.title, apps: lanes, createIssue: task.issue ? task.createIssue : form.createIssue }));
 			} else {
 				const session = await this.platform.session();
-
-				await this.tasksService.create({
+				const task = await this.tasksService.create({
 					description: form.description,
 					title: form.title,
 					organizationId: apps[0]?.organization.id ?? '',
 					projectId: apps[0]?.project.id ?? '',
 					apps: lanes,
 					createdBy: session?.account.label ?? 'local',
-					defaults
+					defaults,
+					createIssue: form.createIssue,
 				});
+
+				id = task.id;
 			}
 
 			this.form = undefined;
+			this.selectedTask = id;
 			this.render();
+
+			if (send && id) {
+				await this.commandService.executeCommand(ActionPlatformTaskCommands.Send, [id]);
+			}
 		} catch (err) {
 			this.notificationService.error(toErrorMessage(err));
 		}
 	}
 
-	private renderReadyCards(page: HTMLElement, tasks: readonly ITask[], store: DisposableStore): void {
-		for (const task of tasks.filter(entry => entry.state === TaskState.Draft && !entry.archived && entry.apps.length).slice(0, 3)) {
-			const card = append(page, $('.ap-t-card.info'));
-			const summary = readyToSend(task);
+	private visibleTasks(): ITask[] {
+		const states = this.stateFilter ? [this.stateFilter] : quickFilterStates(this.quickFilter);
 
-			append(card, $('h2')).textContent = localize('actionPlatform.tasks.readyToSend', "Ready to send: {0}", task.title);
-			append(card, $('div')).textContent = localize('actionPlatform.tasks.creates', "Creates {0} issue, {1} worktrees, {2} branches, {3} agents. Nothing is pushed until the tests pass.", summary.issues, summary.worktrees, summary.branches, summary.agents);
-
-			const actions = append(card, $('.ap-t-actions'));
-
-			actions.style.marginTop = '8px';
-
-			const send = this.button(actions, '.ap-t-btn.primary', localize('actionPlatform.tasks.send', "Approve and Send"), store, () => this.commandService.executeCommand(ActionPlatformTaskCommands.Send, [task.id]));
-
-			send.disabled = !this.signedIn;
-			send.title = this.signedIn ? '' : localize('actionPlatform.tasks.signInToSend', "Sign in to send tasks.");
-			this.button(actions, '.ap-t-btn', localize('actionPlatform.tasks.edit', "Edit"), store, () => {
-				this.form = { editing: task.id, description: task.description, title: task.title, apps: new Set(task.apps.map(app => app.appKey ?? '')) };
-				this.render();
-			});
-		}
+		return sortTasks(this.tasksService.list({ filter: 'all', search: this.search }), 'updated').filter(task => !states || states.includes(task.state));
 	}
 
-	private renderChips(page: HTMLElement, tasks: readonly ITask[], store: DisposableStore): void {
-		const chips = append(page, $('.ap-t-chips'));
-		const counts = filterCounts(tasks, this.search);
+	private renderFilters(container: HTMLElement, store: DisposableStore): void {
+		const bar = append(container, $('.ap-t-chips'));
 
-		chips.setAttribute('role', 'toolbar');
-		chips.setAttribute('aria-label', localize('actionPlatform.tasks.filters', "Filters"));
+		bar.setAttribute('role', 'toolbar');
+		bar.setAttribute('aria-label', localize('actionPlatform.tasks.filters', "Filters"));
 
-		for (const filter of TASK_FILTERS) {
-			const chip = this.button(chips, '.ap-t-chip', `${stateLabel(filter)} ${counts[filter]}`, store, () => {
-				this.filter = filter;
+		for (const filter of QUICK_FILTERS) {
+			const chip = this.button(bar, '.ap-t-chip', quickFilterLabel(filter), store, () => {
+				this.quickFilter = filter;
+				this.stateFilter = undefined;
+				this.page = 0;
 				this.render();
 			}, `chip:${filter}`);
 
-			chip.setAttribute('aria-pressed', String(this.filter === filter));
+			chip.setAttribute('aria-pressed', String(!this.stateFilter && this.quickFilter === filter));
 		}
-	}
 
-	private renderToolbar(page: HTMLElement, store: DisposableStore): void {
-		const toolbar = append(page, $('.ap-t-toolbar'));
-		const select = <T extends string>(label: string, value: T, options: readonly [T, string][], change: (value: T) => void) => {
-			append(toolbar, $('span.ap-t-muted')).textContent = label;
+		const more = append(bar, $('select')) as HTMLSelectElement;
+		const none = append(more, $('option')) as HTMLOptionElement;
 
-			const element = append(toolbar, $('select')) as HTMLSelectElement;
+		more.setAttribute('aria-label', localize('actionPlatform.tasks.more', "More"));
+		more.dataset.focus = 'more';
+		this.focusTargets.set('more', more);
+		none.value = '';
+		none.textContent = localize('actionPlatform.tasks.more', "More");
 
-			element.setAttribute('aria-label', label);
-
-			for (const [key, text] of options) {
-				const option = append(element, $('option')) as HTMLOptionElement;
-
-				option.value = key;
-				option.textContent = text;
-				option.selected = key === value;
+		for (const state of TASK_FILTERS) {
+			if (state === 'all') {
+				continue;
 			}
 
-			store.add(addDisposableListener(element, EventType.CHANGE, () => change(element.value as T)));
-		};
+			const option = append(more, $('option')) as HTMLOptionElement;
 
-		select<TaskSort>(localize('actionPlatform.tasks.sort', "Sort"), this.sort, [
-			['updated', localize('actionPlatform.tasks.sortUpdated', "Recently updated")],
-			['created', localize('actionPlatform.tasks.sortCreated', "Created")],
-			['status', localize('actionPlatform.tasks.sortStatus', "Status")],
-		], value => {
-			this.sort = value;
-			this.render();
-		});
-		select<TaskGroupBy>(localize('actionPlatform.tasks.groupBy', "Group by"), this.groupBy, [
-			['none', localize('actionPlatform.tasks.groupNone', "None")],
-			['status', localize('actionPlatform.tasks.groupStatus', "Status")],
-			['app', localize('actionPlatform.tasks.groupApp', "App")],
-			['agent', localize('actionPlatform.tasks.groupAgent', "Agent")],
-		], value => {
-			this.groupBy = value;
-			this.render();
-		});
-
-		if (!isQuickSetupDone(this.storage)) {
-			this.button(toolbar, '.ap-t-btn.ap-t-end', localize('actionPlatform.tasks.quickSetup', "Quick Setup"), store, () => this.commandService.executeCommand(ACTION_PLATFORM_QUICK_SETUP_COMMAND));
+			option.value = state;
+			option.textContent = stateLabel(state);
+			option.selected = state === this.stateFilter;
 		}
+
+		store.add(addDisposableListener(more, EventType.CHANGE, () => {
+			this.stateFilter = (more.value || undefined) as TaskState | undefined;
+			this.page = 0;
+			this.render();
+		}));
+
+		const search = append(container, $('input.ap-t-input.ap-t-wide')) as HTMLInputElement;
+
+		search.placeholder = localize('actionPlatform.tasks.search', "Search tasks");
+		search.setAttribute('aria-label', search.placeholder);
+		search.value = this.search;
+		search.dataset.focus = 'search';
+		this.focusTargets.set('search', search);
+		store.add(addDisposableListener(search, EventType.INPUT, () => {
+			this.search = search.value;
+			this.page = 0;
+			this.render();
+		}));
 	}
 
-	private visibleTasks(): ITask[] {
-		return sortTasks(this.tasksService.list({ filter: this.filter, search: this.search }), this.sort);
-	}
+	private renderList(container: HTMLElement, tasks: readonly ITask[], store: DisposableStore): void {
+		if (!tasks.length) {
+			append(container, $('.ap-t-empty')).textContent = localize('actionPlatform.tasks.emptyFilter', "No tasks match these filters. Try another status or clear the search.");
 
-	private renderBulk(page: HTMLElement, store: DisposableStore): void {
-		const selected = this.tasksService.tasks.filter(task => this.selected.has(task.id));
-
-		if (!selected.length) {
 			return;
 		}
 
-		const bar = append(page, $('.ap-t-bulk'));
+		const view = pageOf(tasks, this.page, PAGE_SIZE);
+		const list = append(container, $('.ap-t-list'));
+		const items: HTMLElement[] = [];
 
-		bar.setAttribute('role', 'status');
-		bar.setAttribute('aria-live', 'polite');
-		append(bar, $('span')).textContent = localize('actionPlatform.tasks.selected', "{0} selected", selected.length);
+		this.page = view.page;
+		list.setAttribute('role', 'listbox');
+		list.setAttribute('aria-label', localize('actionPlatform.tasks.tableLabel', "Tasks"));
 
-		const send = this.button(bar, '.ap-t-btn.primary', localize('actionPlatform.tasks.bulkSend', "Approve and Send"), store, () => this.bulk(TaskAction.Send, selected));
+		for (const task of view.items) {
+			const selected = task.id === this.selectedTask;
+			const item = append(list, $(`.ap-t-item${selected ? '.selected' : ''}`));
+			const primary = canRunAction(TaskAction.Retry, task.state, this.tasksService.isReadOnly(task.id)) ? TaskAction.Retry : TaskAction.Open;
 
-		send.disabled = !this.signedIn || !bulkTargets(selected, TaskAction.Send).length;
-		this.button(bar, '.ap-t-btn', localize('actionPlatform.tasks.bulkStop', "Stop"), store, () => this.bulk(TaskAction.Stop, selected)).disabled = !bulkTargets(selected, TaskAction.Stop).length;
-		this.button(bar, '.ap-t-btn', localize('actionPlatform.tasks.bulkArchive', "Archive"), store, () => this.bulk(TaskAction.Archive, selected)).disabled = !bulkTargets(selected, TaskAction.Archive).length;
-		this.button(bar, '.ap-t-btn.ap-t-end', localize('actionPlatform.tasks.clearSelection', "Clear Selection"), store, () => {
-			this.selected.clear();
-			this.render();
-		});
+			items.push(item);
+			item.tabIndex = selected ? 0 : -1;
+			item.dataset.focus = `task:${task.id}`;
+			this.focusTargets.set(`task:${task.id}`, item);
+			item.setAttribute('role', 'option');
+			item.setAttribute('aria-selected', String(selected));
+			item.setAttribute('aria-label', `${task.title}, ${stateLabel(task.state)}`);
+			append(item, $(`span.ap-t-dot.${stateClass(task.state)}`)).title = stateLabel(task.state);
+
+			const text = append(item, $('.ap-t-item-text'));
+
+			append(text, $('.ap-t-title')).textContent = task.title;
+			append(text, $('.ap-t-muted')).textContent = task.apps.map(app => app.appName).join(', ') || localize('actionPlatform.tasks.noAppsYet', "No apps");
+			append(item, $('span.ap-t-muted.ap-t-age')).textContent = fromNow(task.updatedAt, true);
+			this.button(item, '.ap-t-btn.small.ap-t-hover', primary === TaskAction.Retry ? localize('actionPlatform.tasks.retry', "Retry") : localize('actionPlatform.tasks.open', "Open"), store, () => this.runAction(primary, [task.id]));
+			store.add(addDisposableListener(item, EventType.CLICK, () => this.select(task.id)));
+			store.add(addDisposableListener(item, EventType.DBLCLICK, () => this.runAction(TaskAction.Open, [task.id])));
+		}
+
+		store.add(addDisposableListener(list, EventType.KEY_DOWN, e => {
+			const index = items.findIndex(item => item === getActiveElement());
+
+			if (index < 0) {
+				return;
+			}
+
+			if (e.key === 'Enter') {
+				e.preventDefault();
+				this.runAction(TaskAction.Open, [view.items[index].id]);
+			} else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+				e.preventDefault();
+
+				const next = view.items[Math.min(view.items.length - 1, Math.max(0, index + (e.key === 'ArrowDown' ? 1 : -1)))];
+
+				this.select(next.id);
+				this.focusTargets.get(`task:${next.id}`)?.focus();
+			}
+		}));
+
+		if (view.pages > 1) {
+			const pager = append(container, $('.ap-t-actions.ap-t-gap'));
+
+			this.button(pager, '.ap-t-btn.small', localize('actionPlatform.tasks.previousPage', "Previous"), store, () => {
+				this.page--;
+				this.render();
+			}, 'prev').disabled = view.page <= 0;
+			append(pager, $('span.ap-t-muted')).textContent = localize('actionPlatform.tasks.pageOf', "Page {0} of {1}", view.page + 1, view.pages);
+			this.button(pager, '.ap-t-btn.small', localize('actionPlatform.tasks.nextPage', "Next"), store, () => {
+				this.page++;
+				this.render();
+			}, 'next').disabled = view.page >= view.pages - 1;
+		}
 	}
 
-	private async bulk(action: TaskAction, selected: readonly ITask[]): Promise<void> {
-		const targets = bulkTargets(selected, action);
+	private select(id: string): void {
+		if (this.selectedTask !== id) {
+			this.selectedTask = id;
+			this.render();
+		}
+	}
 
-		if (!targets.length) {
+	private renderPreview(container: HTMLElement, store: DisposableStore): void {
+		const task = this.selectedTask ? this.tasksService.get(this.selectedTask) : undefined;
+
+		if (!task) {
+			append(container, $('.ap-t-empty')).textContent = localize('actionPlatform.tasks.noSelection', "Select a task to see its apps, agents and pull requests.");
+
 			return;
 		}
 
-		const messages: Partial<Record<TaskAction, string>> = {
-			[TaskAction.Send]: localize('actionPlatform.tasks.confirmSend', "Approve and send {0} tasks? Each creates an issue, branches, worktrees and agents.", targets.length),
-			[TaskAction.Stop]: localize('actionPlatform.tasks.confirmStop', "Stop {0} tasks? Agents are stopped; worktrees and branches are kept.", targets.length),
-			[TaskAction.Archive]: localize('actionPlatform.tasks.confirmArchive', "Archive {0} tasks? Worktrees and branches are kept.", targets.length),
-		};
-		const { confirmed } = await this.dialogService.confirm({ message: messages[action] ?? '', primaryButton: localize('actionPlatform.tasks.confirm', "Continue") });
+		const readOnly = this.tasksService.isReadOnly(task.id);
+		const card = append(container, $('.ap-t-card'));
+		const head = append(card, $('.ap-t-header'));
 
-		if (!confirmed) {
-			return;
+		append(head, $('h2')).textContent = task.title;
+		append(head, $(`span.ap-t-status.${stateClass(task.state)}`)).textContent = stateLabel(task.state);
+		append(card, $('.ap-t-muted.ap-t-mono')).textContent = [task.id, task.issue ? `#${task.issue.number}` : task.createIssue === false ? localize('actionPlatform.tasks.noIssue', "No issue") : undefined, readOnly ? localize('actionPlatform.tasks.readOnlyNote', "read-only") : undefined, fromNow(task.createdAt, true)].filter(Boolean).join(' \u00b7 ');
+		append(card, $('p.ap-t-description')).textContent = task.description;
+
+		if (task.state === TaskState.Draft && task.apps.length) {
+			const summary = readyToSend(task);
+
+			append(card, $('.ap-t-muted')).textContent = localize('actionPlatform.tasks.creates', "Creates {0} issue, {1} worktrees, {2} branches, {3} agents. Nothing is pushed until the tests pass.", summary.issues, summary.worktrees, summary.branches, summary.agents);
 		}
 
-		await this.runAction(action, targets.map(task => task.id));
-		this.selected.clear();
-		this.render();
+		const lanes = append(card, $('.ap-t-lanes'));
+
+		for (const lane of task.apps) {
+			const row = append(lanes, $('.ap-t-lane'));
+
+			append(row, $('strong')).textContent = lane.appName;
+			append(row, $('span.ap-t-muted')).textContent = [
+				lane.model ? `${lane.provider} ${lane.model}` : lane.provider,
+				lane.stage,
+				lane.status,
+				lane.pullRequest ? `PR #${lane.pullRequest.number}` : undefined,
+				lane.ci ? `CI ${lane.ci.status}` : undefined,
+			].filter(Boolean).join(' \u00b7 ');
+
+			if (lane.blockedReason) {
+				append(row, $('.ap-t-muted')).textContent = lane.blockedReason;
+			}
+		}
+
+		const usage = laneUsage(task);
+
+		if (usage.inputTokens || usage.outputTokens) {
+			append(card, $('.ap-t-muted')).textContent = localize('actionPlatform.tasks.usageLine', "Usage: ~{0}k tokens", Math.round((usage.inputTokens + usage.outputTokens) / 1000));
+		}
+
+		const actions = append(card, $('.ap-t-actions.ap-t-gap'));
+
+		this.button(actions, '.ap-t-btn.primary', localize('actionPlatform.tasks.openPage', "Open Task Page"), store, () => this.runAction(TaskAction.Open, [task.id]), 'preview:open');
+
+		if (canRunAction(TaskAction.Send, task.state, readOnly)) {
+			const send = this.button(actions, '.ap-t-btn', localize('actionPlatform.tasks.rowSend', "Approve and Send"), store, () => this.runAction(TaskAction.Send, [task.id]));
+
+			send.disabled = !this.signedIn || !task.apps.length;
+			this.button(actions, '.ap-t-btn', localize('actionPlatform.tasks.edit', "Edit"), store, () => {
+				this.form = { editing: task.id, description: task.description, title: task.title, showTitle: true, apps: new Set(task.apps.map(app => app.appKey ?? '')), appSearch: '', provider: task.apps[0]?.provider ?? this.detection.defaults().provider ?? 'claude', createIssue: task.createIssue !== false };
+				this.render();
+				this.focusTargets.get('description')?.focus();
+			});
+		}
+
+		if (canRunAction(TaskAction.Retry, task.state, readOnly)) {
+			this.button(actions, '.ap-t-btn', localize('actionPlatform.tasks.retry', "Retry"), store, () => this.runAction(TaskAction.Retry, [task.id]));
+		}
+
+		if (canRunAction(TaskAction.Stop, task.state, readOnly)) {
+			this.button(actions, '.ap-t-btn', localize('actionPlatform.tasks.stop', "Stop"), store, () => this.confirmed(localize('actionPlatform.tasks.confirmStopOne', "Stop {0}? Worktrees and branches are kept.", task.id), TaskAction.Stop, task.id));
+		}
+
+		if (canRunAction(TaskAction.Archive, task.state, readOnly)) {
+			this.button(actions, '.ap-t-btn', localize('actionPlatform.tasks.archive', "Archive"), store, () => this.confirmed(localize('actionPlatform.tasks.confirmArchiveOne', "Archive {0}?", task.id), TaskAction.Archive, task.id));
+		}
+	}
+
+	private async confirmed(message: string, action: TaskAction, id: string): Promise<void> {
+		const { confirmed } = await this.dialogService.confirm({ message });
+
+		if (confirmed) {
+			await this.runAction(action, [id]);
+		}
 	}
 
 	private async runAction(action: TaskAction, ids: string[]): Promise<void> {
@@ -563,131 +788,6 @@ export class ActionPlatformTasksEditor extends EditorPane {
 			}
 		} catch (err) {
 			this.notificationService.error(toErrorMessage(err));
-		}
-	}
-
-	private renderTable(page: HTMLElement, store: DisposableStore): void {
-		const tasks = this.visibleTasks();
-
-		if (!tasks.length) {
-			const empty = append(page, $('.ap-t-empty'));
-
-			append(empty, $('div')).textContent = this.tasksService.tasks.length
-				? localize('actionPlatform.tasks.emptyFilter', "No tasks match these filters. Try another status or clear the search.")
-				: localize('actionPlatform.tasks.empty', "No tasks yet. Describe an outcome with New Task.");
-
-			if (this.tasksService.tasks.length) {
-				this.button(append(empty, $('div')), '.ap-t-btn', localize('actionPlatform.tasks.clearFilters', "Clear Filters"), store, () => {
-					this.filter = 'all';
-					this.search = '';
-					this.render();
-				});
-			}
-
-			return;
-		}
-
-		const table = append(page, $('table'));
-
-		table.setAttribute('role', 'grid');
-		table.setAttribute('aria-label', localize('actionPlatform.tasks.tableLabel', "Tasks"));
-
-		const head = append(append(table, $('thead')), $('tr'));
-		const headers = ['', localize('actionPlatform.tasks.colStatus', "Status"), localize('actionPlatform.tasks.colTask', "Task"), localize('actionPlatform.tasks.colApps', "Apps"), localize('actionPlatform.tasks.colAgent', "Agent"), localize('actionPlatform.tasks.colStage', "Stage"), localize('actionPlatform.tasks.colIssue', "Issue"), localize('actionPlatform.tasks.colPr', "Pull request"), localize('actionPlatform.tasks.colCi', "CI"), localize('actionPlatform.tasks.colUsage', "Usage"), localize('actionPlatform.tasks.colCreated', "Created"), localize('actionPlatform.tasks.colActions', "Actions")];
-
-		for (const text of headers) {
-			append(head, $('th')).textContent = text;
-		}
-
-		const body = append(table, $('tbody'));
-
-		for (const group of groupTasks(tasks, this.groupBy)) {
-			if (this.groupBy !== 'none') {
-				const row = append(body, $('tr.ap-t-group'));
-				const cell = append(row, $('td')) as HTMLTableCellElement;
-
-				cell.colSpan = headers.length;
-				cell.textContent = `${this.groupBy === 'status' ? stateLabel(group.key as TaskState) : group.key || localize('actionPlatform.tasks.noGroup', "None")} · ${group.tasks.length}`;
-			}
-
-			for (const task of group.tasks) {
-				this.renderRow(body, task, store);
-			}
-		}
-	}
-
-	private renderRow(body: HTMLElement, task: ITask, store: DisposableStore): void {
-		const row = append(body, $(`tr${this.selected.has(task.id) ? '.selected' : ''}`));
-		const readOnly = this.tasksService.isReadOnly(task.id);
-		const selectCell = append(row, $('td'));
-		const box = append(selectCell, $('input')) as HTMLInputElement;
-
-		box.type = 'checkbox';
-		box.checked = this.selected.has(task.id);
-		box.setAttribute('aria-label', localize('actionPlatform.tasks.select', "Select {0}", task.id));
-		store.add(addDisposableListener(box, EventType.CHANGE, () => {
-			if (box.checked) {
-				this.selected.add(task.id);
-			} else {
-				this.selected.delete(task.id);
-			}
-
-			this.render();
-		}));
-
-		append(append(row, $('td')), $(`span.ap-t-status.${stateClass(task.state)}`)).textContent = stateLabel(task.state);
-
-		const taskCell = append(row, $('td'));
-		const blocked = task.apps.find(app => app.blockedReason)?.blockedReason;
-
-		append(taskCell, $('div.ap-t-title')).textContent = task.title;
-		append(taskCell, $('div.ap-t-muted.ap-t-mono')).textContent = readOnly ? `${task.id} · ${localize('actionPlatform.tasks.readOnlyNote', "read-only")}` : task.id;
-
-		if (blocked) {
-			append(taskCell, $('div.ap-t-muted')).textContent = blocked;
-		}
-
-		append(row, $('td')).textContent = task.apps.map(app => app.appName).join(', ') || '—';
-		append(row, $('td')).textContent = [...new Set(task.apps.map(app => app.model ? `${app.provider} · ${app.model}` : app.provider))].join(', ') || '—';
-		append(row, $('td')).textContent = [...new Set(task.apps.map(app => app.stage))].join(', ');
-		append(row, $('td')).textContent = task.issue ? `#${task.issue.number}` : localize('actionPlatform.tasks.notCreated', "Not created");
-		append(row, $('td')).textContent = task.apps.filter(app => app.pullRequest).map(app => `#${app.pullRequest!.number}${app.pullRequest!.draft ? ' draft' : ''}`).join(', ') || localize('actionPlatform.tasks.noneYet', "None yet");
-		append(row, $('td')).textContent = task.apps.filter(app => app.ci).map(app => `${app.ci!.status} #${app.ci!.runNumber}`).join(', ') || '—';
-
-		const usage = laneUsage(task);
-
-		append(row, $('td.ap-t-mono')).textContent = usage.inputTokens || usage.outputTokens ? `~${Math.round((usage.inputTokens + usage.outputTokens) / 1000)}k` : '—';
-		append(row, $('td.ap-t-muted')).textContent = fromNow(task.createdAt, true);
-
-		const actions = append(append(row, $('td')), $('.ap-t-actions'));
-		const labels: Record<TaskAction, string> = {
-			[TaskAction.Open]: localize('actionPlatform.tasks.open', "Open"),
-			[TaskAction.Send]: localize('actionPlatform.tasks.rowSend', "Approve and Send"),
-			[TaskAction.Stop]: localize('actionPlatform.tasks.stop', "Stop"),
-			[TaskAction.Retry]: localize('actionPlatform.tasks.retry', "Retry"),
-			[TaskAction.Archive]: localize('actionPlatform.tasks.archive', "Archive"),
-		};
-
-		for (const action of [TaskAction.Open, TaskAction.Send, TaskAction.Stop, TaskAction.Retry, TaskAction.Archive]) {
-			if (!canRunAction(action, task.state, readOnly)) {
-				continue;
-			}
-
-			const button = this.button(actions, '.ap-t-btn.small', labels[action], store, async () => {
-				if (action === TaskAction.Stop || action === TaskAction.Archive) {
-					const { confirmed } = await this.dialogService.confirm({ message: action === TaskAction.Stop ? localize('actionPlatform.tasks.confirmStopOne', "Stop {0}? Worktrees and branches are kept.", task.id) : localize('actionPlatform.tasks.confirmArchiveOne', "Archive {0}?", task.id) });
-
-					if (!confirmed) {
-						return;
-					}
-				}
-
-				await this.runAction(action, [task.id]);
-			}, `${task.id}:${action}`);
-
-			if (action === TaskAction.Send && !this.signedIn) {
-				button.disabled = true;
-			}
 		}
 	}
 }
@@ -731,10 +831,10 @@ class TasksDataProvider implements ITreeViewDataProvider {
 
 		await this.tasks.ready;
 
-		return sortTasks(this.tasks.list({ filter: 'all', search: '' }), 'updated').map(task => ({
+		return sortTasks(this.tasks.list({ filter: 'all', search: '' }), 'updated').filter(task => task.state === TaskState.Running || task.state === TaskState.Waiting).map(task => ({
 			handle: task.id,
 			label: { label: task.title },
-			description: `${task.id} · ${stateLabel(task.state)}`,
+			description: `${task.id} \u00b7 ${stateLabel(task.state)}`,
 			themeIcon: task.state === TaskState.Running ? Codicon.loading : task.state === TaskState.Waiting ? Codicon.bell : task.state === TaskState.ReadyForReview ? Codicon.gitPullRequestDraft : Codicon.circleOutline,
 			collapsibleState: TreeItemCollapsibleState.None,
 			command: { id: ActionPlatformTaskCommands.Open, title: '', arguments: [task.id] }
@@ -751,6 +851,7 @@ class ActionPlatformTasksContribution extends Disposable implements IWorkbenchCo
 		@IActionPlatformTasksService tasks: IActionPlatformTasksService,
 		@IEditorService editorService: IEditorService,
 		@IViewsService viewsService: IViewsService,
+		@IActivityService activityService: IActivityService,
 	) {
 		super();
 
@@ -766,10 +867,20 @@ class ActionPlatformTasksContribution extends Disposable implements IWorkbenchCo
 		treeView.dataProvider = new TasksDataProvider(tasks);
 		this._register(tasks.onDidChangeTasks(() => treeView.refresh()));
 
+		const badge = this._register(new MutableDisposable());
+		const updateBadge = () => {
+			const waiting = tasks.tasks.filter(task => !task.archived).reduce((count, task) => count + task.apps.filter(lane => lane.status === 'waiting').length, 0);
+
+			badge.value = waiting ? activityService.showViewContainerActivity(TASKS_VIEW_CONTAINER_ID, { badge: new NumberBadge(waiting, count => localize('actionPlatform.tasks.waitingBadge', "{0} lanes waiting for you", count)) }) : undefined;
+		};
+
+		this._register(tasks.onDidChangeTasks(updateBadge));
+		tasks.ready.then(updateBadge);
+
 		// eslint-disable-next-line local/code-no-dangerous-type-assertions
 		Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry).registerViews([<ITreeViewDescriptor>{
 			id: TASKS_VIEW_ID,
-			name: localize2('actionPlatform.tasksView', "Tasks"),
+			name: localize2('actionPlatform.activeTasksView', "Running and Waiting"),
 			ctorDescriptor: new SyncDescriptor(TreeViewPane),
 			containerIcon: tasksIcon,
 			canToggleVisibility: false,
@@ -818,65 +929,10 @@ registerAction2(class extends Action2 {
 		super({ id: ActionPlatformTaskCommands.NewTask, title: localize2('actionPlatform.newTask', "New Task"), category, f1: true });
 	}
 
-	async run(accessor: ServicesAccessor): Promise<void> {
+	async run(accessor: ServicesAccessor, options?: INewTaskOptions): Promise<void> {
 		const pane = await openTasksEditor(accessor.get(IEditorService));
+		const value = options && typeof options === 'object' ? options : {};
 
-		pane?.showNewTask();
+		pane?.showNewTask({ appKey: typeof value.appKey === 'string' ? value.appKey : undefined, description: typeof value.description === 'string' ? value.description : undefined });
 	}
 });
-
-registerAction2(class extends Action2 {
-	constructor() {
-		super({ id: ActionPlatformTaskCommands.Open, title: localize2('actionPlatform.openTask', "Open Task"), category, f1: false });
-	}
-
-	async run(accessor: ServicesAccessor, id: string): Promise<void> {
-		const tasks = accessor.get(IActionPlatformTasksService);
-		const documents = accessor.get(IActionPlatformDocuments);
-		const task = tasks.get(id);
-
-		if (!task) {
-			return;
-		}
-
-		const events = await tasks.readEvents(id);
-
-		await documents.open(`tasks/${task.id}.md`, taskDocument(task, events.slice(-200).map(event => `${new Date(event.at).toISOString()} ${event.appId ?? ''} ${event.kind}: ${event.text}`)), 'markdown');
-	}
-});
-
-function taskDocument(task: ITask, events: readonly string[]): string {
-	const lines = [`# ${task.title}`, '', `${task.id} · ${stateLabel(task.state)}${task.issue ? ` · [#${task.issue.number}](${task.issue.url})` : ''}`, '', task.description, ''];
-
-	for (const app of task.apps) {
-		lines.push(`## ${app.appName}`, '', `- Agent: ${app.provider}${app.model ? ` (${app.model})` : ''}`, `- Stage: ${app.stage} (${app.status}), attempt ${app.attempt}`);
-
-		if (app.branch) {
-			lines.push(`- Branch: \`${app.branch}\``);
-		}
-
-		if (app.worktreePath) {
-			lines.push(`- Worktree: \`${app.worktreePath}\``);
-		}
-
-		if (app.pullRequest) {
-			lines.push(`- Pull request: [#${app.pullRequest.number}](${app.pullRequest.url})${app.pullRequest.draft ? ' (draft)' : ''}`);
-		}
-
-		if (app.blockedReason) {
-			lines.push(`- ${app.blockedReason}`);
-		}
-
-		for (const stage of app.stages ?? []) {
-			lines.push(`- ${stage.stage}: ${stage.status}${stage.error ? ` (${stage.error.kind}: ${stage.error.message})` : ''}`);
-		}
-
-		lines.push('');
-	}
-
-	if (events.length) {
-		lines.push('## Events', '', '```', ...events, '```');
-	}
-
-	return lines.join('\n');
-}

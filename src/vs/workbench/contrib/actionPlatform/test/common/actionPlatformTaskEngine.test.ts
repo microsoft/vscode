@@ -119,6 +119,26 @@ function laneSummary(task: ITask) {
 suite('ActionPlatform task engine', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('a task without issue skips the issue stage and uses the slug branch', async () => {
+		const h = harness({ ...makeTask(), createIssue: false });
+
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		h.engine.dispose();
+
+		assert.deepStrictEqual({ calls: h.calls, state: h.task.state, issue: h.task.issue }, {
+			calls: [
+				'exclude /.worktrees/',
+				'fetch develop',
+				'worktree /root/o/p/api/.worktrees/add-a-health-endpoint feature/add-a-health-endpoint develop false',
+				'agent api',
+				'tests 0',
+				'push api feature/add-a-health-endpoint draft=true',
+			],
+			state: TaskState.ReadyForReview,
+			issue: undefined,
+		});
+	});
+
 	test('success path reaches Ready for review with a draft pull request', async () => {
 		const h = harness(makeTask());
 
@@ -215,6 +235,7 @@ suite('ActionPlatform task engine', () => {
 			slugify('x'.repeat(80)).length,
 			slugify('!!!'),
 			branchName('feature/{issue}-{slug}', 12, 'Add health', ['feature/12-add-health']),
+			branchName('feature/{issue}-{slug}', undefined, 'Add health'),
 			['feat: add x', 'fix(api): y', 'feat!: drop z', 'wip', 'Feat: x', 'chore:no space'].map(isConventionalCommit),
 			detectTestCommand({ packageJson: '{"scripts":{"test":"vitest"}}', lockfiles: ['pnpm-lock.yaml'] }),
 			detectTestCommand({ packageJson: '{"scripts":{"test":"echo \\"Error: no test specified\\""}}', lockfiles: [], goMod: true }),
@@ -224,6 +245,7 @@ suite('ActionPlatform task engine', () => {
 			50,
 			'task',
 			'feature/12-add-health-2',
+			'feature/add-health',
 			[true, true, true, false, false, false],
 			['pnpm', 'test'],
 			['go', 'test', './...'],

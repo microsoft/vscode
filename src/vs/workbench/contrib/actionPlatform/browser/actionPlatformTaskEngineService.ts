@@ -57,6 +57,7 @@ export interface IActionPlatformTaskEngine {
 	readonly _serviceBrand: undefined;
 	readonly onDidChangeLane: Event<ILaneChange>;
 	readonly onDidAgentEvent: Event<IAgentLaneEvent>;
+	readonly onDidChangePause: Event<void>;
 	send(taskIds: readonly string[]): Promise<void>;
 	stop(taskIds: readonly string[], appId?: string): Promise<void>;
 	retry(taskIds: readonly string[], appId?: string): Promise<void>;
@@ -65,6 +66,11 @@ export interface IActionPlatformTaskEngine {
 	resolvePermission(taskId: string, appId: string, allow: boolean): Promise<void>;
 	openPullRequestForMerge(taskId: string, appId: string): Promise<void>;
 	isRunning(taskId: string, appId: string): boolean;
+	isAgentRunning(taskId: string, appId: string): boolean;
+	isPaused(taskId: string, appId: string): boolean;
+	pause(taskIds: readonly string[], appId?: string): Promise<void>;
+	resume(taskIds: readonly string[], appId?: string): Promise<void>;
+	laneRepository(taskId: string, appId: string): { readonly repo: string; readonly defaultBranch: string } | undefined;
 	resumeInterrupted(): void;
 }
 
@@ -77,14 +83,18 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 	declare readonly _serviceBrand: undefined;
 
 	private readonly engine: TaskEngine;
+	private readonly enginePorts: IEnginePorts;
 	private readonly _onDidAgentEvent = this._register(new Emitter<IAgentLaneEvent>());
 	readonly onDidAgentEvent = this._onDidAgentEvent.event;
+	private readonly _onDidChangePause = this._register(new Emitter<void>());
+	readonly onDidChangePause = this._onDidChangePause.event;
 	readonly onDidChangeLane: Event<ILaneChange>;
 
 	private readonly running = this._register(new DisposableMap<string, CancellationTokenSource>());
 	private readonly runIds = new Map<string, string>();
 	private readonly lanesByRun = new Map<string, { taskId: string; appId: string; transcript: string[] }>();
 	private readonly pendingEvents = new Map<string, ITaskEventRecord[]>();
+	private readonly paused = new Set<string>();
 	private limiter: Limiter<unknown>;
 
 	constructor(
@@ -97,7 +107,8 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		@IOpenerService private readonly openerService: IOpenerService,
 	) {
 		super();
-		this.engine = new TaskEngine(this.ports());
+		this.enginePorts = this.ports();
+		this.engine = new TaskEngine(this.enginePorts);
 		this._register(toDisposable(() => this.engine.dispose()));
 		this.onDidChangeLane = this.engine.onDidChangeLane;
 		this.limiter = new Limiter(detection.defaults().maxParallel);
@@ -247,6 +258,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		} finally {
 			listener.dispose();
 			this.runIds.delete(key);
+			this.paused.delete(key);
 			this.lanesByRun.delete(runId);
 			await this.flush(request.task.id);
 		}
@@ -317,6 +329,52 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 
 	isRunning(taskId: string, appId: string): boolean {
 		return this.running.has(laneKey(taskId, appId));
+	}
+
+	isAgentRunning(taskId: string, appId: string): boolean {
+		return this.runIds.has(laneKey(taskId, appId));
+	}
+
+	isPaused(taskId: string, appId: string): boolean {
+		return this.paused.has(laneKey(taskId, appId));
+	}
+
+	pause(taskIds: readonly string[], appId?: string): Promise<void> {
+		return this.setPaused(taskIds, appId, true);
+	}
+
+	resume(taskIds: readonly string[], appId?: string): Promise<void> {
+		return this.setPaused(taskIds, appId, false);
+	}
+
+	private async setPaused(taskIds: readonly string[], appId: string | undefined, pause: boolean): Promise<void> {
+		for (const id of taskIds) {
+			for (const lane of this.tasks.get(id)?.apps ?? []) {
+				const key = laneKey(id, lane.appId);
+				const runId = this.runIds.get(key);
+
+				if ((appId && lane.appId !== appId) || !runId || this.paused.has(key) === pause) {
+					continue;
+				}
+
+				const done = pause ? await this.runtime.pause(runId) : await this.runtime.resume(runId);
+
+				if (done && pause) {
+					this.paused.add(key);
+				} else if (done) {
+					this.paused.delete(key);
+				}
+
+				this._onDidChangePause.fire();
+			}
+		}
+	}
+
+	laneRepository(taskId: string, appId: string): { readonly repo: string; readonly defaultBranch: string } | undefined {
+		const task = this.tasks.get(taskId);
+		const lane = task?.apps.find(entry => entry.appId === appId);
+
+		return task && lane ? this.enginePorts.app(task, lane) : undefined;
 	}
 
 	private startLane(taskId: string, appId: string): void {
@@ -460,7 +518,7 @@ function asPullRequest(value: unknown): IEnginePullRequest | undefined {
 	return typeof record.number === 'number' && typeof record.url === 'string' ? { number: record.number, url: record.url, draft: record.draft !== false } : undefined;
 }
 
-function describeEvent(event: AgentEvent): string | undefined {
+export function describeEvent(event: AgentEvent): string | undefined {
 	switch (event.kind) {
 		case 'message':
 		case 'input':

@@ -1,0 +1,270 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.action-platform-tasks .ap-mc-subtitle {
+	margin: -8px 0 12px;
+}
+
+.action-platform-tasks .ap-mc-gap {
+	margin-top: 8px;
+}
+
+.action-platform-tasks .ap-mc-link {
+	color: var(--ap-info);
+	text-decoration: none;
+}
+
+.action-platform-tasks .ap-mc-counters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-bottom: 16px;
+}
+
+.action-platform-tasks .ap-mc-counter {
+	border: 1px solid var(--ap-border);
+	background: var(--ap-card);
+	border-radius: 8px;
+	padding: 8px 12px;
+	min-width: 110px;
+}
+
+.action-platform-tasks .ap-mc-counter-value {
+	font-size: 18px;
+	font-weight: 600;
+}
+
+.action-platform-tasks .ap-mc-counter.warn .ap-mc-counter-value {
+	color: var(--ap-warn);
+}
+
+.action-platform-tasks .ap-mc-counter.review .ap-mc-counter-value {
+	color: var(--ap-info);
+}
+
+.action-platform-tasks .ap-mc-counter.pass .ap-mc-counter-value {
+	color: var(--ap-ok);
+}
+
+.action-platform-tasks .ap-mc-counter.fail .ap-mc-counter-value {
+	color: var(--ap-error);
+}
+
+.action-platform-tasks .ap-mc-counter-label,
+.action-platform-tasks .ap-mc-label {
+	color: var(--ap-faint);
+	font-size: 11px;
+	margin: 8px 0 4px;
+}
+
+.action-platform-tasks .ap-mc-counter-label {
+	margin: 0;
+}
+
+.action-platform-tasks .ap-mc-pipeline {
+	display: grid;
+	grid-template-columns: repeat(8, minmax(90px, 1fr));
+	gap: 4px;
+	margin-bottom: 16px;
+	overflow-x: auto;
+}
+
+.action-platform-tasks .ap-mc-stage {
+	border: 1px solid var(--ap-border);
+	border-top-width: 3px;
+	background: var(--ap-card);
+	border-radius: 6px;
+	padding: 6px 8px;
+}
+
+.action-platform-tasks .ap-mc-stage-name {
+	font-weight: 600;
+	font-size: 12px;
+}
+
+.action-platform-tasks .ap-mc-stage-state {
+	color: var(--ap-faint);
+	font-size: 11px;
+}
+
+.action-platform-tasks .ap-mc-stage.done,
+.action-platform-tasks .ap-mc-chip.done {
+	border-color: var(--ap-ok-border);
+	border-top-color: var(--ap-ok);
+}
+
+.action-platform-tasks .ap-mc-stage.running,
+.action-platform-tasks .ap-mc-chip.running {
+	border-color: var(--ap-warn-border);
+	border-top-color: var(--ap-warn);
+}
+
+.action-platform-tasks .ap-mc-stage.failed,
+.action-platform-tasks .ap-mc-stage.blocked,
+.action-platform-tasks .ap-mc-chip.failed,
+.action-platform-tasks .ap-mc-chip.blocked {
+	border-color: var(--ap-error-border);
+	border-top-color: var(--ap-error);
+}
+
+.action-platform-tasks .ap-mc-lanes {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin-bottom: 16px;
+}
+
+.action-platform-tasks .ap-mc-lane {
+	cursor: pointer;
+	margin: 0;
+}
+
+.action-platform-tasks .ap-mc-lane.selected {
+	border-color: var(--ap-strong-border);
+	background: var(--ap-picked);
+}
+
+.action-platform-tasks .ap-mc-lane:focus-visible {
+	outline: 2px solid var(--ap-info);
+}
+
+.action-platform-tasks .ap-mc-lane-head {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	margin-bottom: 6px;
+}
+
+.action-platform-tasks .ap-mc-lane-head h2 {
+	margin: 0;
+}
+
+.action-platform-tasks .ap-mc-meta,
+.action-platform-tasks .ap-mc-last {
+	color: var(--ap-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.action-platform-tasks .ap-mc-last {
+	color: var(--ap-faint);
+	margin-top: 6px;
+}
+
+.action-platform-tasks .ap-mc-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin-top: 8px;
+}
+
+.action-platform-tasks .ap-mc-chip {
+	border: 1px solid var(--ap-border);
+	border-top-width: 2px;
+	background: var(--ap-bg);
+	color: var(--ap-muted);
+	border-radius: 4px;
+	padding: 2px 8px;
+	font-size: 11px;
+}
+
+.action-platform-tasks .ap-mc-chip[aria-pressed="true"] {
+	color: var(--ap-text);
+	background: var(--ap-selected);
+}
+
+.action-platform-tasks .ap-mc-banner {
+	border: 1px solid var(--ap-border);
+	border-radius: 6px;
+	padding: 8px 12px;
+	margin: 8px 0;
+}
+
+.action-platform-tasks .ap-mc-banner.warn {
+	border-color: var(--ap-warn-border);
+	color: var(--ap-warn);
+}
+
+.action-platform-tasks .ap-mc-banner.review {
+	border-color: var(--ap-info-border);
+	color: var(--ap-info);
+}
+
+.action-platform-tasks .ap-mc-banner.fail {
+	border-color: var(--ap-error-border);
+	color: var(--ap-error);
+}
+
+.action-platform-tasks .ap-mc-io {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 12px;
+}
+
+.action-platform-tasks .ap-mc-pre {
+	font-family: var(--ap-mono);
+	font-size: 12px;
+	white-space: pre-wrap;
+	word-break: break-word;
+	background: var(--ap-bg);
+	border: 1px solid var(--ap-border);
+	border-radius: 6px;
+	padding: 8px;
+	margin: 0;
+	max-height: 360px;
+	overflow: auto;
+}
+
+.action-platform-tasks .ap-mc-review-row,
+.action-platform-tasks .ap-mc-file {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 6px 0;
+	border-bottom: 1px solid var(--ap-border);
+}
+
+.action-platform-tasks .ap-mc-added {
+	color: var(--ap-ok);
+}
+
+.action-platform-tasks .ap-mc-removed {
+	color: var(--ap-error);
+}
+
+.action-platform-tasks .ap-mc-panel {
+	margin-top: 8px;
+}
+
+.action-platform-tasks .ap-mc-log {
+	height: 360px;
+	overflow: auto;
+	background: var(--ap-bg);
+	border: 1px solid var(--ap-border);
+	border-radius: 6px;
+	padding: 8px;
+}
+
+.action-platform-tasks .ap-mc-log-line {
+	white-space: pre-wrap;
+	word-break: break-word;
+	padding: 1px 0;
+}
+
+.action-platform-tasks .ap-mc-log-line.error,
+.action-platform-tasks .ap-mc-log-line.permission {
+	color: var(--ap-error);
+}
+
+.action-platform-tasks .ap-mc-log-line.input {
+	color: var(--ap-info);
+}
+
+.action-platform-tasks .ap-mc-composer {
+	margin-top: 8px;
+	min-height: 60px;
+}

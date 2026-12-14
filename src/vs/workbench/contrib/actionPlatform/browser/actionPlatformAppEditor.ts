@@ -16,6 +16,7 @@ import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { ACTION_PLATFORM_NEW_TASK_COMMAND } from '../common/actionPlatformTasks.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
@@ -238,6 +239,7 @@ export class ActionPlatformAppEditor extends EditorPane {
 			openWeb: page => this.openWeb(app, page),
 			copy: text => this.clipboardService.writeText(text),
 			openDocument: (path, content, languageId) => this.documents.open(path, content, languageId),
+			newTask: async description => { await this.commandService.executeCommand(ACTION_PLATFORM_NEW_TASK_COMMAND, { appKey: app.key, description }); },
 		};
 	}
 
@@ -467,6 +469,10 @@ export class ActionPlatformAppEditor extends EditorPane {
 
 		ui.block(open, cloned ? undefined : localize('actionPlatform.app.notCloned', "Clone this app from the Workspaces page first"));
 		ui.button(buttons, '.ap-app-btn', 'header:web', localize('actionPlatform.app.openOnWeb', "Open on Web"), () => this.openWeb(app, ''));
+
+		const task = ui.button(buttons, '.ap-app-btn', 'header:task', localize('actionPlatform.app.newTask', "New Task"), () => this.commandService.executeCommand(ACTION_PLATFORM_NEW_TASK_COMMAND, { appKey: app.key }));
+
+		ui.block(task, cloned ? undefined : localize('actionPlatform.app.notCloned', "Clone this app from the Workspaces page first"));
 	}
 }
 
