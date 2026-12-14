@@ -86,10 +86,17 @@ suite('Floating panel edge scrollbar', () => {
 	});
 
 	test('drags the scrollbar from the outer gutter with a fractional card border', () => {
-		const { root, part, scrollable } = createFixture();
+		const { root, part, scrollable, scrollableNode } = createFixture();
+		root.style.width = '250px';
+		root.style.zoom = '1.5';
 		root.style.transform = 'scale(1.5)';
 		root.style.transformOrigin = 'top left';
 		part.style.borderWidth = '0.666667px';
+		const track = scrollableNode.querySelector<HTMLElement>('.scrollbar.vertical');
+		assert.ok(track);
+		const partBounds = part.getBoundingClientRect();
+		const oldContentRight = partBounds.left + (part.clientLeft + part.clientWidth) * partBounds.width / part.offsetWidth;
+		assert.ok(Math.abs(oldContentRight - track.getBoundingClientRect().right) > 1);
 		const bounds = root.getBoundingClientRect();
 		const x = bounds.right - 0.5;
 		const y = bounds.top + 20;
