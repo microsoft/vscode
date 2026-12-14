@@ -17,6 +17,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IActionPlatformCliCredentials } from '../../../../platform/actionPlatformRequest/common/actionPlatformCli.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
@@ -32,11 +33,12 @@ import {
 	resolveSignInServer,
 } from '../common/actionPlatformSignIn.js';
 import { ActionPlatformAuthenticationProvider, IActionPlatformSignInResult } from './actionPlatformAuthenticationProvider.js';
+import { ACTION_PLATFORM_OPEN_WORKSPACES_COMMAND } from './actionPlatformWorkspacesEditor.js';
 import './media/actionPlatformWelcome.css';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const LOGO_PATH = 'M0 6270 m6603 3465 c46 -24 121 -96 393 -375 759 -778 1430 -1475 1969 -2045 203 -214 415 -437 470 -495 313 -324 375 -395 395 -448 30 -78 26 -154 -9 -227 -26 -54 -205 -236 -1662 -1692 -1353 -1352 -1643 -1636 -1684 -1655 l-50 -23 -1144 -3 -1143 -2 33 37 c18 21 341 353 719 738 377 385 771 790 875 900 104 110 306 324 450 475 385 404 515 544 515 552 0 5 -567 9 -1259 10 l-1259 3 237 246 c130 135 393 410 585 612 l349 367 906 2 905 3 -309 330 c-314 334 -730 780 -975 1045 -74 80 -355 382 -625 670 -269 289 -577 620 -684 735 -107 116 -208 225 -225 243 l-30 32 1099 -2 1100 -3 58 -30z m-2243 -589 c9 -6 148 -150 310 -321 162 -170 381 -400 487 -510 l192 -200 1 -602 0 -603 -1160 0 c-1121 0 -1162 1 -1198 19 -20 10 -87 70 -149 133 -96 99 -113 122 -127 168 -14 47 -16 156 -16 905 l0 851 28 55 c18 35 42 64 70 84 l44 30 701 5 c729 6 792 4 817 -14z m987 -4291 l3 -280 -413 -415 c-227 -228 -578 -583 -781 -788 -278 -282 -380 -379 -415 -395 -45 -21 -59 -22 -488 -25 -490 -3 -495 -3 -533 60 -19 32 -20 49 -20 538 0 330 4 519 11 545 9 34 80 109 472 503 254 255 482 475 507 490 83 50 100 51 905 49 l750 -2 2 -280z';
-const SUCCESS_CLOSE_DELAY = 1500;
+const SUCCESS_CLOSE_DELAY = 8000;
 
 type WelcomeView = 'choose' | 'token' | 'flow';
 
@@ -72,6 +74,7 @@ export class ActionPlatformWelcome extends Disposable {
 		@IOpenerService private readonly openerService: IOpenerService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@ICommandService private readonly commandService: ICommandService,
 	) {
 		super();
 
@@ -387,6 +390,13 @@ export class ActionPlatformWelcome extends Disposable {
 			append(done, $('span')).textContent = state.organization
 				? localize('actionPlatform.welcome.signedInOrg', "Signed in as {0} · {1}", state.account, state.organization)
 				: localize('actionPlatform.welcome.signedIn', "Signed in as {0}", state.account);
+
+			const actions = append(container, $('.action-platform-welcome-actions'));
+
+			this.button(actions, localize('actionPlatform.welcome.openWorkspaces', "Open Workspaces"), 'primary', store, () => {
+				this.hide();
+				this.commandService.executeCommand(ACTION_PLATFORM_OPEN_WORKSPACES_COMMAND);
+			});
 
 			return;
 		}

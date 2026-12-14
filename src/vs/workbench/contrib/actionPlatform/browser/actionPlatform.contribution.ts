@@ -32,6 +32,7 @@ import {
 import { ActionPlatformAuthenticationProvider, IActionPlatformSession } from './actionPlatformAuthenticationProvider.js';
 import { IActionPlatformService } from './actionPlatformService.js';
 import './actionPlatformWorkspacesView.js';
+import { ACTION_PLATFORM_OPEN_WORKSPACES_COMMAND } from './actionPlatformWorkspacesEditor.js';
 import './actionPlatformPipelines.js';
 import './actionPlatformDelivery.js';
 import './actionPlatformContext.js';
@@ -164,7 +165,7 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 			return;
 		}
 
-		this.setEntry(`$(account) ${this.describe(session, undefined)}`, this.signedInTooltip(session), undefined);
+		this.setEntry(`$(account) ${this.describe(session, undefined)}`, this.signedInTooltip(session), ACTION_PLATFORM_OPEN_WORKSPACES_COMMAND);
 
 		const me = await this.authProvider.fetchMe(session, cts.token);
 
@@ -172,7 +173,7 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 			return;
 		}
 
-		this.setEntry(`$(account) ${this.describe(session, me.organization?.name ?? me.organization?.slug)}`, this.signedInTooltip(session), undefined);
+		this.setEntry(`$(account) ${this.describe(session, me.organization?.name ?? me.organization?.slug)}`, this.signedInTooltip(session), ACTION_PLATFORM_OPEN_WORKSPACES_COMMAND);
 	}
 
 	private maybeShowWelcome(signedIn: boolean): void {
