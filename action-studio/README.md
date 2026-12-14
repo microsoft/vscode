@@ -1,6 +1,6 @@
 # Action Studio
 
-Custom VS Code fork maintained by Action Platform. Changes to upstream files are minimal; our own code lives in `action-studio/` and `extensions/action-platform/`.
+Custom VS Code fork maintained by Action Platform. Changes to upstream files are minimal; our own code lives in `action-studio/` and `src/vs/workbench/contrib/actionPlatform/`.
 
 ## Branch strategy
 
@@ -26,9 +26,9 @@ Targets: `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `win32-x64`, 
 
 The tag must be stable (`X.Y.Z`). The script fetches the upstream tags, runs `git rebase --onto <new-tag> <old-tag> action-studio` and updates `upstream.json`. On conflict it stops and shows the steps: resolve, `git rebase --continue` and run the script again to update the JSON. Then review `PATCHES.md`.
 
-## Develop the platform extension
+## Develop the Action Platform integration
 
-The bundled extension lives in `extensions/action-platform/`.
+Action Platform integration (sign-in, settings, walkthrough, default look) lives natively in `src/vs/workbench/contrib/actionPlatform/`.
 
 ```bash
 ./action-studio/scripts/dev.sh

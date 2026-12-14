@@ -20,7 +20,6 @@ export const workspaceMembers = [
 	'.vscode/extensions/vscode-selfhost-test-provider',
 	'.vscode/extensions/vscode-pr-pinger',
 	'extensions',
-	'extensions/action-platform',
 	'extensions/configuration-editing',
 	'extensions/copilot',
 	'extensions/copilot/chat-lib',
