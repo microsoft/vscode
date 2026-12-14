@@ -1742,7 +1742,7 @@ configurationRegistry.registerConfiguration({
 		[FusionInlinePassesEnabledSettingId]: {
 			type: 'boolean',
 			markdownDescription: nls.localize('chat.experimental.fusionInlinePasses.enabled', "When enabled, each Copilot Fusion pass shows as a row in the response with its output under it, its AI credits in the response details, and its outcome as text, instead of a phase pill that opens a child chat. Applies to Copilot Fusion runs that start after it changes."),
-			default: false,
+			default: true,
 			tags: ['experimental'],
 			scope: ConfigurationScope.APPLICATION,
 		},
