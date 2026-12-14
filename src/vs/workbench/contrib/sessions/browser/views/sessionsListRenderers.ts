@@ -394,6 +394,8 @@ export interface ISessionRowConfig {
 	readonly aggregateChatApprovals: boolean;
 	readonly ciFixModel?: ISessionCIFixModel;
 	readonly nestedStatus?: ISessionNestedStatusConfig;
+	/** Hide archived status icons in the sidebar's Done section. */
+	readonly hideArchivedStatusIconInDoneSection?: boolean;
 	/** Sessions whose collapsed child rows contribute active status to the parent row. */
 	readonly collapsedSessionIds?: IObservable<ReadonlySet<string>>;
 	readonly isWorkspaceScoped?: () => boolean;
@@ -2016,20 +2018,17 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.supportsMultipleChatsContext.set(capabilities.supportsMultipleChats);
 			template.supportsDeleteContext.set(capabilities.supportsDelete === true);
 			const completedStateIcon = getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element));
-			const hideArchivedDoneIcon = isArchived && !statusNeedsAttention.read(reader);
+			const hasArchivedStatusIcon = isArchived && !statusNeedsAttention.read(reader);
+			const hideArchivedStatusIcon = this.rowConfig.hideArchivedStatusIconInDoneSection === true && hasArchivedStatusIcon;
 
 			// The status icon widget snaps on row recycling and cross-fades real state changes. A session that likely needs the
 			// user shows the input icon, though it waits for no input request.
 			const iconStatus = sessionStatus === SessionStatus.Completed && this.rowConfig.isDecidedNeedsYou?.(element, reader) ? SessionStatus.NeedsInput : sessionStatus;
-			if (hideArchivedDoneIcon) {
-				template.statusIcon.reset();
-				template.inlineStatusIcon.reset();
-			} else {
-				template.statusIcon.setStatus(iconStatus, isRead, false, completedStateIcon, element.resource);
-			}
+			template.statusIcon.setStatus(iconStatus, isRead, hasArchivedStatusIcon, completedStateIcon, element.resource);
 			const inline = usesInlineStatus.read(reader);
 			template.container.classList.toggle('nested-status-inline', inline);
 			template.container.classList.toggle('nested-status-quiet', !inline && !!this.rowConfig.nestedStatus?.enabled.read(reader) && !statusNeedsAttention.read(reader));
+			template.container.classList.toggle('hide-archived-status-icon', hideArchivedStatusIcon);
 			template.inlineStatusContainer.classList.toggle('visible', inlineStatusVisible.read(reader));
 			if (inline) {
 				// The details row uses the 12px compact glyph; Compact's trailing edge keeps the 16px glyph.
@@ -2039,10 +2038,8 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 					renderNestedCategoryIcon(template.inlineStatusIcon, aggregate, element.resource);
 				} else if (ownPullRequestAttention.read(reader)) {
 					renderNestedCategoryIcon(template.inlineStatusIcon, NestedStatusCategory.PullRequestAttention, element.resource);
-				} else if (hideArchivedDoneIcon) {
-					template.inlineStatusIcon.reset();
 				} else {
-					template.inlineStatusIcon.setStatus(iconStatus, isRead, false, completedStateIcon, element.resource);
+					template.inlineStatusIcon.setStatus(iconStatus, isRead, hasArchivedStatusIcon, completedStateIcon, element.resource);
 				}
 				// `toggle` and the check leave the row as it is when nothing changed, as this can run again when nothing it shows changed
 				const compact = this.rowConfig.compact();

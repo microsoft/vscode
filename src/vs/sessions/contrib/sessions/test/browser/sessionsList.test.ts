@@ -592,13 +592,13 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
-		test('top-level done rows omit the checkmark while archived nested chats keep it', () => {
+		test('top-level done rows hide the checkmark without losing alignment while nested and flat rows keep it', () => {
 			const archived = buildTestSession({
 				id: 'archived-glyph', title: 'Archived', workspace: 'project', isArchived: true, mainChatIsRead: true,
 				chats: [{ id: 'active-child', title: 'Active child' }, { id: 'done-child', title: 'Done child', isArchived: true }],
 			});
 			const quick = buildTestSession({ id: 'title-only-glyph', title: 'Quick', isQuickChat: true, mainChatStatus: SessionStatus.InProgress });
-			const idleQuick = buildTestSession({ id: 'title-only-idle', title: 'Idle quick', isQuickChat: true, mainChatIsRead: true });
+			const idleQuick = buildTestSession({ id: 'title-only-idle', title: 'Idle quick', isQuickChat: true, isArchived: true, mainChatIsRead: true });
 			const harness = createNestedStatusHarness([archived.session, quick.session, idleQuick.session]);
 			harness.instantiationService.stub(ISessionsListModelService, 'getStatusIcon', SessionsListModelService.prototype.getStatusIcon);
 			const container = harness.createContainer(400, 700);
@@ -612,17 +612,76 @@ suite('Sessions - SessionsList', () => {
 			const archivedRow = list.getItemRow({ session: archived.session.resource });
 			assert.ok(archivedRow);
 			const quickRow = list.getItemRow({ session: quick.session.resource });
+			const idleQuickRow = list.getItemRow({ session: idleQuick.session.resource });
+			assert.ok(quickRow);
+			assert.ok(idleQuickRow);
 			const doneChildRow = list.getItemRow({ session: archived.session.resource, chat: archived.chats.get('done-child')!.chat.resource });
+			const archivedDoneIcon = archivedRow.querySelector<HTMLElement>('.session-icon .codicon-pass-filled');
+			const archivedStatusIcon = idleQuickRow.querySelector<HTMLElement>('.session-icon');
+			const titleOnlyDoneIcon = idleQuickRow.querySelector<HTMLElement>('.session-icon .codicon-pass-filled');
+			assert.ok(archivedDoneIcon);
+			assert.ok(archivedStatusIcon);
+			assert.ok(titleOnlyDoneIcon);
+			const flatContainer = harness.createContainer(400, 200);
+			const flatList = harness.store.add(harness.instantiationService.createInstance(SessionsFlatList, flatContainer, { onSessionOpen: () => { } }));
+			flatList.setSessions([archived.session]);
+			flatList.layout(200, 400);
+			const flatArchivedIcon = flatContainer.querySelector<HTMLElement>('.session-icon .codicon-pass-filled');
+			assert.ok(flatArchivedIcon);
 			assert.deepStrictEqual({
-				archivedDoneGlyph: !!archivedRow.querySelector('.session-icon .codicon-pass-filled, .session-details-row .codicon-pass-filled-compact'),
+				archivedDoneIconHidden: mainWindow.getComputedStyle(archivedDoneIcon).visibility === 'hidden',
+				titleOnlyDoneIconHidden: mainWindow.getComputedStyle(archivedStatusIcon).visibility === 'hidden',
+				titleOnlyDoneGlyphRetained: archivedStatusIcon.contains(titleOnlyDoneIcon),
+				titleOnlyDoneIconClass: idleQuickRow.querySelector('.session-item')?.classList.contains('hide-archived-status-icon'),
+				flatArchivedIconVisible: mainWindow.getComputedStyle(flatArchivedIcon).visibility === 'visible',
 				activeChild: !!list.getItemRow({ session: archived.session.resource, chat: archived.chats.get('active-child')!.chat.resource }),
 				doneChildGlyph: !!doneChildRow?.querySelector('.session-chat-icon .codicon-pass-filled'),
 				titleOnlyInline: quickRow?.querySelector('.session-item')?.classList.contains('nested-status-inline'),
 				titleOnlyGlyph: !!quickRow?.querySelector('.session-icon'),
 				titleOnlySummary: !!quickRow?.querySelector('.session-nested-summary'),
 				titleOnlyQuiet: quickRow?.querySelector('.session-item')?.classList.contains('nested-status-quiet'),
-				idleTitleOnlyQuiet: list.getItemRow({ session: idleQuick.session.resource })?.querySelector('.session-item')?.classList.contains('nested-status-quiet'),
-			}, { archivedDoneGlyph: false, activeChild: true, doneChildGlyph: true, titleOnlyInline: false, titleOnlyGlyph: true, titleOnlySummary: false, titleOnlyQuiet: false, idleTitleOnlyQuiet: true });
+				idleTitleOnlyQuiet: idleQuickRow.querySelector('.session-item')?.classList.contains('nested-status-quiet'),
+			}, {
+				archivedDoneIconHidden: true,
+				titleOnlyDoneIconHidden: true,
+				titleOnlyDoneGlyphRetained: true,
+				titleOnlyDoneIconClass: true,
+				flatArchivedIconVisible: true,
+				activeChild: true,
+				doneChildGlyph: true,
+				titleOnlyInline: false,
+				titleOnlyGlyph: true,
+				titleOnlySummary: false,
+				titleOnlyQuiet: false,
+				idleTitleOnlyQuiet: true,
+			});
+		});
+
+		test('sidebar Done rows hide archived icons without resetting their slots when nested status is disabled', () => {
+			const archived = buildTestSession({ id: 'archived-title-only', title: 'Archived quick', isQuickChat: true, isArchived: true, mainChatIsRead: true });
+			const harness = createListHarness(disposables, [archived.session]);
+			harness.instantiationService.stub(ISessionsListModelService, 'getStatusIcon', SessionsListModelService.prototype.getStatusIcon);
+			const container = harness.createContainer(400, 200);
+			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+				enableNestedStatus: false, grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created, compact: () => false, onSessionOpen: () => { },
+			}));
+			list.setExcludeArchived(false);
+			list.setHeaderCollapsed('archived', false);
+			list.layout(200, 400);
+			const row = list.getItemRow({ session: archived.session.resource });
+			assert.ok(row);
+			const sessionItem = row.querySelector<HTMLElement>('.session-item');
+			const iconSlot = sessionItem?.querySelector<HTMLElement>('.session-icon');
+			const icon = iconSlot?.querySelector<HTMLElement>('.codicon-pass-filled');
+			assert.ok(sessionItem);
+			assert.ok(iconSlot);
+			assert.ok(icon);
+
+			assert.deepStrictEqual({
+				iconHidden: mainWindow.getComputedStyle(icon).visibility === 'hidden',
+				iconRetainedInSlot: iconSlot.contains(icon),
+				suppressionScopedToDoneRow: sessionItem.classList.contains('hide-archived-status-icon'),
+			}, { iconHidden: true, iconRetainedInSlot: true, suppressionScopedToDoneRow: true });
 		});
 
 		for (const enabled of [false, true]) {
