@@ -514,7 +514,7 @@ export class TaskEngine {
 
 		await this.record(taskId, appId, LaneStage.Tests, { status: 'failed', error: { kind: 'tests', message: `${command.join(' ')} exited with ${result.code}` } });
 
-		return this.retryOrBlock(taskId, appId, 'tests', `The tests failed (\`${command.join(' ')}\`). Fix the code, run the tests again and commit.\n\n\`\`\`\n${output}\n\`\`\``, token);
+		return this.retryOrBlock(taskId, appId, 'tests', `The tests failed (\`${command.join(' ')}\`). Find the cause and fix it, do not stop at a report. Run the failing test alone first: if it passes alone and only times out in the full run, make it reliable (fix the slow or leaking code, or give that test a longer timeout) instead of skipping it. Never delete or skip a test to make it pass. Run the full tests again and commit.\n\n\`\`\`\n${output}\n\`\`\``, token);
 	}
 
 	private async qualityStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {

@@ -199,7 +199,7 @@ suite('ActionPlatform task engine', () => {
 			always.calls.includes('push api feature/12-add-a-health-endpoint draft=true'),
 		], [
 			['done', 1, 2],
-			['blocked', 2, 3, 'Tests still failing after 2 automatic retries', TaskState.Blocked],
+			['blocked', 6, 7, 'Tests still failing after 6 automatic retries', TaskState.Blocked],
 			false,
 		]);
 	});
