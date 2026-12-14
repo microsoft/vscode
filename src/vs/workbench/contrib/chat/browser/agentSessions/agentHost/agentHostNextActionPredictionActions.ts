@@ -19,7 +19,7 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { IProgressService, ProgressLocation } from '../../../../../../platform/progress/common/progress.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSessionsService } from '../../../common/chatSessionsService.js';
-import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatInputSuggestionService, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import type { IChatExecuteActionContext } from '../../actions/chatExecuteActions.js';
 import { IChatWidgetService } from '../../chat.js';
 
@@ -75,6 +75,10 @@ registerAction2(class SuggestNextMessageAction extends Action2 {
 		// Clicked in the input's toolbar: the user goes on in the input.
 		if (getActiveElement()?.closest('.monaco-toolbar')) {
 			widget.focusInput();
+		}
+		// Only for the input the user is in, or a question the chat shows: the runtime reads no other words, and shows its suggestion nowhere else.
+		if (!widget.visible || !(widget.inputEditor.hasTextFocus() || accessor.get(IChatInputSuggestionService).hasAnswerSurface(session))) {
+			return;
 		}
 		const suggested = await accessor.get(IProgressService).withProgress({ location: ProgressLocation.Window, title: localize('nextActionPrediction.suggesting', "Asking for a suggestion...") }, () => sessions.requestInputSuggestion(session));
 		if (!suggested) {

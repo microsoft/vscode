@@ -358,6 +358,10 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return this.answerEntry(session, surface.kind, surface.requestId) ?? (surface.shown?.dismissed ? undefined : surface.shown);
 	}
 
+	hasAnswerSurface(session: URI): boolean {
+		return this.answerSurfaces.has(session);
+	}
+
 	claimAnswerSurface(session: URI, kind: AnswerKind, requestId: string | undefined): IChatInputAnswerSurface {
 		const target: IAnswerSurface = { kind, requestId };
 		const wasInComposer = this.composerEntry(session)?.suggestion.answer;
