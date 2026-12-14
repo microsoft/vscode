@@ -30,7 +30,7 @@ import { workbenchInstantiationService } from '../../../../test/browser/workbenc
 import { createFileStat, NullFilesConfigurationService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { ExplorerService } from '../../browser/explorerService.js';
 import { IExplorerView } from '../../browser/files.js';
-import { ExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
+import { ExplorerItem, LargeFolderExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
 import { SESSIONS_FILES_VIEW_ID, VIEW_ID } from '../../common/files.js';
 import { BulkFileEdits } from '../../../bulkEdit/browser/bulkFileEdits.js';
 
@@ -752,8 +752,9 @@ suite('Files - ExplorerService', () => {
 		});
 	});
 
-	test('excludes new item placeholders from the context of commands', () => {
-		contextItems = [item, file];
+	test('excludes new item and large folder placeholders from the context of commands', () => {
+		const warning = new LargeFolderExplorerItem(fileService, new TestConfigurationService(), NullFilesConfigurationService, explorerService.roots[0]);
+		contextItems = [item, file, warning];
 		// A nesting pattern such as `"file.txt": "*"` also nests the placeholder, which has an empty name
 		file.nestedChildren = [item];
 

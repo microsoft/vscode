@@ -96,14 +96,20 @@ export interface IDirent {
 	isSymbolicLink(): boolean;
 }
 
+interface IReaddirOptions {
+	readonly withFileTypes: true;
+	/** Stop reading after this many entries, in filesystem order. */
+	readonly limit?: number;
+}
+
 /**
  * Drop-in replacement of `fs.readdir` with support
  * for converting from macOS NFD unicon form to NFC
  * (https://github.com/nodejs/node/issues/2165)
  */
 async function readdir(path: string): Promise<string[]>;
-async function readdir(path: string, options: { withFileTypes: true }): Promise<IDirent[]>;
-async function readdir(path: string, options?: { withFileTypes: true }): Promise<(string | IDirent)[]> {
+async function readdir(path: string, options: IReaddirOptions): Promise<IDirent[]>;
+async function readdir(path: string, options?: IReaddirOptions): Promise<(string | IDirent)[]> {
 	try {
 		return await doReaddir(path, options);
 	} catch (error) {
@@ -121,7 +127,21 @@ async function readdir(path: string, options?: { withFileTypes: true }): Promise
 	}
 }
 
-async function doReaddir(path: string, options?: { withFileTypes: true }): Promise<(string | IDirent)[]> {
+async function doReaddir(path: string, options?: IReaddirOptions): Promise<(string | IDirent)[]> {
+	if (options?.limit !== undefined) {
+		const children: IDirent[] = [];
+		if (options.limit === 0) {
+			return children;
+		}
+		for await (const child of await fs.promises.opendir(path, { bufferSize: 1024 })) {
+			children.push(child);
+			if (children.length >= options.limit) {
+				break;
+			}
+		}
+		return handleDirectoryChildren(children);
+	}
+
 	return handleDirectoryChildren(await (options ? safeReaddirWithFileTypes(path) : fs.promises.readdir(path)));
 }
 
