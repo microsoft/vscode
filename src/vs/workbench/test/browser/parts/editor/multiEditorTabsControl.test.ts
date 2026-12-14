@@ -44,6 +44,7 @@ import { IHostService } from '../../../../services/host/browser/host.js';
 import { INotebookDocumentService, NotebookDocumentWorkbenchService } from '../../../../services/notebook/common/notebookDocumentService.js';
 import { createEditorPart, TestFileEditorInput, TestHostService, TestMenuService, workbenchInstantiationService } from '../../workbenchTestServices.js';
 import { IEditorTransferVeto } from '../../../../browser/parts/editor/editorTransferVeto.js';
+import { SPLIT_EDITOR } from '../../../../browser/parts/editor/editorCommands.js';
 import { IEditorTabContextMenuAdapter, IEditorTabContextMenuContext, registerEditorTabContextMenuAdapter } from '../../../../browser/parts/editor/editorTabContextMenu.js';
 import { IAuxiliaryEditorPart, IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import '../../../../contrib/modernUI/browser/media/tabs.css';
@@ -68,6 +69,7 @@ suite('MultiEditorTabsControl', () => {
 	let editorPartsView: IEditorPartsView;
 	let addMenuVisible: boolean;
 	let addMenuChange: Emitter<void>;
+	let editorActions: Action[];
 	/** What drags of tabs out of the window did: the editors that moved, the windows created, the vetoes shown. */
 	let newWindowTransfers: string[];
 
@@ -75,6 +77,7 @@ suite('MultiEditorTabsControl', () => {
 		disposables = new DisposableStore();
 		partOptions = { ...DEFAULT_EDITOR_PART_OPTIONS };
 		newWindowTransfers = [];
+		editorActions = [];
 		addMenuVisible = true;
 		addMenuChange = disposables.add(new Emitter<void>());
 
@@ -113,7 +116,7 @@ suite('MultiEditorTabsControl', () => {
 			override isPinned(editorOrIndex: EditorInput | number) { return model.isPinned(editorOrIndex); }
 			override isSticky(editorOrIndex: EditorInput | number) { return model.isSticky(editorOrIndex); }
 			override isSelected(editorOrIndex: EditorInput | number) { return model.isSelected(editorOrIndex); }
-			override createEditorActions() { return { actions: { primary: [], secondary: [] }, onDidChange: Event.None }; }
+			override createEditorActions() { return { actions: { primary: editorActions, secondary: [] }, onDidChange: Event.None }; }
 			override relayout() { }
 			override readonly onDidActiveEditorChange = Event.None;
 			override get disposed() { return false; }
@@ -877,6 +880,31 @@ suite('MultiEditorTabsControl', () => {
 			}
 		}
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, wrapped: true, beforeToolbar: true, closeClickable: true, noAddTab: true })));
+	});
+
+	test('editor actions fill up to half the title width and overflow the rest, keeping core navigation actions', async () => {
+		editorActions = [
+			...Array.from({ length: 12 }, (_, i) => disposables.add(new Action(`test.editorAction${i + 1}`, `Action ${i + 1}`, 'codicon codicon-star'))),
+			disposables.add(new Action(SPLIT_EDITOR, 'Split Editor', 'codicon codicon-split-horizontal'))
+		];
+		control.dispose();
+		reset(container);
+		control = createControl();
+		control.updateEditorActions();
+
+		const results = [];
+		for (const width of [1500, 400, 1500]) {
+			control.layout({ container: new Dimension(width, 35), available: new Dimension(width, 300) });
+			await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+			results.push({ width, shown: Array.from(container.querySelectorAll<HTMLElement>('.editor-actions .action-label')).map(label => label.getAttribute('aria-label')) });
+		}
+
+		const all = [...Array.from({ length: 12 }, (_, i) => `Action ${i + 1}`), 'Split Editor'];
+		assert.deepStrictEqual(results, [
+			{ width: 1500, shown: all },
+			{ width: 400, shown: [...all.slice(0, 7), 'Split Editor', 'More Actions...'] },
+			{ width: 1500, shown: all },
+		]);
 	});
 
 	test('modern editor headers retain an opaque backing during narrow and wide layouts', async () => {

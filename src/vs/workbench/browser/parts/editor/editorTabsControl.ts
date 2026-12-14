@@ -126,8 +126,24 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 		return compact ? EditorTabsControl.EDITOR_TAB_HEIGHT.modernUICompact : EditorTabsControl.EDITOR_TAB_HEIGHT.modernUI;
 	}
 
+	/**
+	 * Editor actions show as many as fit into this share of the title width and move the
+	 * rest into the "..." menu, so that tabs keep room in the title.
+	 */
+	private static readonly EDITOR_ACTIONS_MAX_TITLE_SHARE = 0.5;
+
+	/**
+	 * Editor actions always have room for this many items, including the "..." menu,
+	 * which was the fixed limit before the limit depended on the title width.
+	 */
+	private static readonly EDITOR_ACTIONS_MIN_ITEMS = 9;
+
+	/** The width of an editor action without its 4px right margin. */
+	private static readonly EDITOR_ACTION_WIDTH = 22;
+
 	protected editorActionsToolbarContainer: HTMLElement | undefined;
 	private editorActionsToolbar: WorkbenchToolBar | undefined;
+	private editorActionsTitleWidth = 0;
 	private readonly editorActionsToolbarDisposables = this._register(new DisposableStore());
 	private readonly editorActionsDisposables = this._register(new DisposableStore());
 	/** Whether the editor-actions toolbar currently has any actions (drives the layout-actions separator). */
@@ -320,7 +336,14 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 			renderDropdownAsChildElement: this.renderDropdownAsChildElement,
 			telemetrySource: 'editorPart',
 			resetMenu: editorActionsMenuId,
-			overflowBehavior: { maxItems: 9, exempted: EDITOR_CORE_NAVIGATION_COMMANDS },
+			responsiveBehavior: {
+				enabled: true,
+				kind: 'all',
+				actionMinWidth: EditorTabsControl.EDITOR_ACTION_WIDTH,
+				overflowsLast: action => EDITOR_CORE_NAVIGATION_COMMANDS.includes(action.id),
+				getAvailableWidth: () => this.getEditorActionsMaxWidth(),
+				reserveMinWidth: false
+			},
 			highlightToggledItems: true
 		}));
 
@@ -335,6 +358,23 @@ export abstract class EditorTabsControl extends Themable implements IEditorTabsC
 				this.notificationService.error(e.error);
 			}
 		}));
+	}
+
+	private getEditorActionsMaxWidth(): number {
+		const minWidth = EditorTabsControl.EDITOR_ACTIONS_MIN_ITEMS * (EditorTabsControl.EDITOR_ACTION_WIDTH + 4 /* margin */);
+
+		return Math.max(minWidth, this.editorActionsTitleWidth * EditorTabsControl.EDITOR_ACTIONS_MAX_TITLE_SHARE);
+	}
+
+	/**
+	 * Updates which editor actions fit into the title. Call this before measuring the
+	 * editor actions during layout, since their width depends on the title width.
+	 */
+	protected layoutEditorActionsToolbar(titleWidth: number): void {
+		if (this.editorActionsTitleWidth !== titleWidth) {
+			this.editorActionsTitleWidth = titleWidth;
+			this.editorActionsToolbar?.relayout();
+		}
 	}
 
 	private doCreateEditorLayoutActionsToolBar(container: HTMLElement): void {
