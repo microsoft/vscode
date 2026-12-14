@@ -735,8 +735,12 @@ registerAction2(class RestoreLastCheckpoint extends Action2 {
 			return;
 		}
 		if (widget.viewModel?.editing) {
-			// Editing a request selects it as the checkpoint without restoring any files.
-			widget.finishedEditing();
+			// Editing a request selects it as the checkpoint without restoring any files. Ending the edit
+			// asks before discarding unsent changes, which canceling the restore could not bring back.
+			await widget.cancelEditing();
+			if (widget.viewModel?.editing || !widget.visible || !isEqual(widget.viewModel?.sessionResource, sessionResource)) {
+				return;
+			}
 		}
 
 		// Step back from the earliest request that is already rolled back. The checkpoint only lives in

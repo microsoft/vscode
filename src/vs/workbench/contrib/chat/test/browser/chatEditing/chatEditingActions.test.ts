@@ -350,6 +350,8 @@ suite('Chat editing actions', () => {
 		readonly textOnly?: boolean;
 		/** Whether the requests that are already rolled back made file edits. */
 		readonly rolledBackEdits?: boolean;
+		/** A request is being edited when the command runs: the user keeps its unsent changes, or the widget switches to another session meanwhile. */
+		readonly requestEdit?: 'kept' | 'sessionReplaced';
 		readonly readOnly?: boolean;
 		readonly hidden?: boolean;
 		readonly restoreError?: Error;
@@ -378,6 +380,7 @@ suite('Chat editing actions', () => {
 		let inputValue = options.initialInput ?? '';
 		let restoredAttachmentIds: string[] | undefined;
 		let revealed = false;
+		let sessionReplaced = false;
 
 		const editingSession = new class extends mock<IChatEditingSession>() {
 			override readonly entries = observableValue<readonly IModifiedFileEntry[]>('entries', options.confirmRestore === undefined || options.textOnly ? [] : [new class extends mock<IModifiedFileEntry>() {
@@ -433,9 +436,17 @@ suite('Chat editing actions', () => {
 		};
 		const widget = new class extends mock<IChatWidget>() {
 			override readonly viewModel = new class extends mock<IChatViewModel>() {
-				override readonly sessionResource = sessionResource;
+				override get sessionResource() {
+					return sessionReplaced ? URI.parse('test://other-session') : sessionResource;
+				}
 				override readonly model = chatModel;
+				override get editing() {
+					return options.requestEdit && !sessionReplaced ? new class extends mock<IChatRequestViewModel>() { } : undefined;
+				}
 			};
+			override async cancelEditing(): Promise<void> {
+				sessionReplaced = options.requestEdit === 'sessionReplaced';
+			}
 			override readonly inputPart = mainInput;
 			override readonly visible = !options.hidden;
 			override readonly isReadOnly = options.readOnly ?? false;
@@ -499,6 +510,8 @@ suite('Chat editing actions', () => {
 			failedWithoutCheckpoint: await runRestoreLastCheckpoint({ requestCount: 1, restoreError: new Error('unsaved changes') }),
 			failedAfterWritesKeepsNewCheckpoint: await runRestoreLastCheckpoint({ requestCount: 1, restoreError: new Error('write failed'), restoreErrorAfterWrites: true }),
 			hiddenWidgetIsRevealed: await runRestoreLastCheckpoint({ requestCount: 1, hidden: true }),
+			keepsRequestEdit: await runRestoreLastCheckpoint({ requestCount: 2, requestEdit: 'kept' }),
+			sessionReplacedDuringRequestEdit: await runRestoreLastCheckpoint({ requestCount: 2, requestEdit: 'sessionReplaced' }),
 			readOnly: await runRestoreLastCheckpoint({ requestCount: 2, readOnly: true }),
 		}, {
 			noRequests: { checkpoint: undefined, restoredSnapshot: undefined, inputValue: '', restoredAttachmentIds: undefined },
@@ -517,6 +530,8 @@ suite('Chat editing actions', () => {
 			failedWithoutCheckpoint: { checkpoint: undefined, restoredSnapshot: undefined, inputValue: '', restoredAttachmentIds: undefined, failed: true },
 			failedAfterWritesKeepsNewCheckpoint: { checkpoint: 'request-1', restoredSnapshot: undefined, inputValue: '', restoredAttachmentIds: undefined, failed: true },
 			hiddenWidgetIsRevealed: { checkpoint: 'request-1', restoredSnapshot: 'request-1', inputValue: 'prompt 1', restoredAttachmentIds: ['attachment-1'], revealed: true },
+			keepsRequestEdit: { checkpoint: undefined, restoredSnapshot: undefined, inputValue: '', restoredAttachmentIds: undefined },
+			sessionReplacedDuringRequestEdit: { checkpoint: undefined, restoredSnapshot: undefined, inputValue: '', restoredAttachmentIds: undefined },
 			readOnly: { checkpoint: undefined, restoredSnapshot: undefined, inputValue: '', restoredAttachmentIds: undefined },
 		});
 	});
