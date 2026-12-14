@@ -368,7 +368,7 @@ suite('Sessions - SessionsList', () => {
 				working: ['session-own-status: glyph Working...'],
 				workingAnnounced: true,
 				failed: ['session-own-status: glyph Failed', '·', 'session-time:', '·', 'session-workspace: glyph project'],
-				idle: ['session-nested-summary: glyph 1 inputs needed', '·', 'session-time:', '·', 'session-workspace: glyph project'],
+				idle: ['session-nested-summary: glyph 1 needs input', '·', 'session-time:', '·', 'session-workspace: glyph project'],
 				expanded: 'true',
 				opened: [],
 			});
@@ -499,7 +499,7 @@ suite('Sessions - SessionsList', () => {
 				const expanded = getGlyph()?.className;
 				clickRow(getRow().querySelector<HTMLElement>('.monaco-tl-twistie')!);
 				const recollapsed = getGlyph()?.className;
-				const announcesUnresolvedChild = getRow().getAttribute('aria-label')?.includes('1 inputs needed');
+				const announcesUnresolvedChild = getRow().getAttribute('aria-label')?.includes('1 needs input');
 				fixture.mainChat.status.set(SessionStatus.Completed, undefined);
 				peer.status.set(SessionStatus.InProgress, undefined);
 				const workingOnly = getGlyph()?.matches('.monaco-pixel-spinner, .codicon-session-in-progress');
@@ -535,7 +535,7 @@ suite('Sessions - SessionsList', () => {
 				fixture.mainChat.status.set(SessionStatus.InProgress, undefined);
 				assert.deepStrictEqual({ tied, working, needsInput, failed, idleCollapsed, idleExpanded, recollapsed, resumed: statusLabel() }, {
 					tied: ['Working'], working: ['Working'], needsInput: ['Needs input'], failed: ['Failed'],
-					idleCollapsed: ['1 inputs needed'], idleExpanded: [], recollapsed: ['1 inputs needed'], resumed: ['Working'],
+					idleCollapsed: ['1 needs input'], idleExpanded: [], recollapsed: ['1 needs input'], resumed: ['Working'],
 				});
 			});
 		}
@@ -708,7 +708,7 @@ suite('Sessions - SessionsList', () => {
 						leadingStatus: header.querySelector('.session-section-icon')?.childElementCount,
 						trailingStatus: header.querySelector('.session-status-edge'),
 					}, {
-						counts: ['1 inputs needed', '1 failed'], aria: `${grouped ? group.name : 'project'}, 7, Needs input`, closed: false,
+						counts: ['1 sessions need input', '1 failed'], aria: `${grouped ? group.name : 'project'}, 7, Needs input`, closed: false,
 						icon: `session-section-icon codicon codicon-${grouped ? 'rocket' : 'folder'}`, iconColor: grouped ? 'var(--session-group-label-foreground, var(--vscode-terminal-ansiCyan))' : '', leadingStatus: 0, trailingStatus: null,
 					});
 					hover.onDidHide?.();
@@ -5141,7 +5141,7 @@ suite('Sessions - SessionsList', () => {
 					states: ['none', 'needsInput', 'unread', 'needsInput', 'unread', 'needsInput', 'none', 'needsInput', 'unread', 'none'],
 					preservesReportQuestionIcon: true,
 					color: 'var(--vscode-agentSessionNeedsInput-foreground)',
-					needsInputAria: `${label}, 6, session needs attention`,
+					needsInputAria: `${label}, 6, contains sessions that need input`,
 					unreadAria: `${label}, 6, contains unread sessions`,
 					expandedPulse: false,
 					clearedPulse: false,
@@ -5289,7 +5289,7 @@ suite('Sessions - SessionsList', () => {
 				hasSpinner: false,
 				hasReportQuestionIcon: true,
 				color: 'var(--vscode-agentSessionNeedsInput-foreground)',
-				ariaLabel: 'Workspace, 1, session needs attention',
+				ariaLabel: 'Workspace, 1, contains sessions that need input',
 			});
 		});
 
@@ -5365,7 +5365,7 @@ suite('Sessions - SessionsList', () => {
 
 			assert.deepStrictEqual(states, [
 				{ needsInputSections: [], workspaceIcon: true, ariaLabel: 'Workspace, 1' },
-				{ needsInputSections: ['Workspace'], workspaceIcon: false, ariaLabel: 'Workspace, 1, session needs attention' },
+				{ needsInputSections: ['Workspace'], workspaceIcon: false, ariaLabel: 'Workspace, 1, contains sessions that need input' },
 			]);
 		});
 
@@ -13107,7 +13107,7 @@ suite('Sessions - SessionsList', () => {
 				{ originatingChatResource: source.session.mainChat.get().resource, findWidgetContainer });
 			list.layout(1000, 400);
 			const readState = () => ({
-				sourceNeedsInput: list.getItemRow({ session: source.session.resource })?.getAttribute('aria-label')?.includes('Attention Needed'),
+				sourceNeedsInput: list.getItemRow({ session: source.session.resource })?.getAttribute('aria-label')?.includes('Needs input'),
 				peerVisible: !!list.getItemRow({ session: source.session.resource, chat: source.chats.get('peer')!.chat.resource }),
 				comparisonVisible: !!list.getItemRow({ group: group.id }),
 			});
@@ -13415,7 +13415,7 @@ suite('Sessions - SessionsList', () => {
 			}, { sections: ['This Computer'], comparisonLevel: '2', sessionCount: 4 });
 		});
 
-		test('uses attention wording for blocked comparison participants', () => {
+		test('uses input wording and one count template for blocked comparison participants', () => {
 			const { attempt1, attempt2, judge, container } = renderComparison();
 			const readPresentation = () => ({
 				summary: container.querySelector('.session-comparison-group .session-group-description')?.textContent,
@@ -13434,15 +13434,15 @@ suite('Sessions - SessionsList', () => {
 
 			assert.deepStrictEqual({ oneAttempt, bothAttempts, judgeWaiting }, {
 				oneAttempt: {
-					summary: 'Comparison · 1 attempt needs attention',
-					attempts: ['Attention needed', undefined],
+					summary: 'Comparison · 1 attempts need input',
+					attempts: ['Needs input', undefined],
 				},
 				bothAttempts: {
-					summary: 'Comparison · 2 attempts need attention',
+					summary: 'Comparison · 2 attempts need input',
 					attempts: [undefined, undefined],
 				},
 				judgeWaiting: {
-					summary: 'Comparison · Judge needs attention',
+					summary: 'Comparison · Judge needs input',
 					attempts: [undefined, undefined],
 				},
 			});
@@ -13462,8 +13462,8 @@ suite('Sessions - SessionsList', () => {
 					label: attempt?.querySelector('.session-comparison-attempt-status.visible')?.textContent,
 					attentionRow: attempt?.querySelector('.session-input-needed-row.visible')?.textContent,
 				}, compact
-					? { titleOnly: true, inline: true, trailingStatus: true, details: undefined, label: undefined, attentionRow: 'Attention needed' }
-					: { titleOnly: false, inline: true, trailingStatus: false, details: 'Attention needed', label: undefined, attentionRow: undefined });
+					? { titleOnly: true, inline: true, trailingStatus: true, details: undefined, label: undefined, attentionRow: 'Needs input' }
+					: { titleOnly: false, inline: true, trailingStatus: false, details: 'Needs input', label: undefined, attentionRow: undefined });
 			});
 		}
 
@@ -13506,7 +13506,7 @@ suite('Sessions - SessionsList', () => {
 				titleOnly: attempt.classList.contains('title-only'),
 				status: details.querySelector('.session-own-status-label')?.textContent,
 				detailsVisible: detailsBounds.height > 0 && detailsBounds.bottom <= rowBounds.bottom,
-			}, { quickChat: false, titleOnly: false, status: 'Attention needed', detailsVisible: true });
+			}, { quickChat: false, titleOnly: false, status: 'Needs input', detailsVisible: true });
 		});
 
 		test('uses only the branch inset for leaf comparison attempts with inline status', () => {
@@ -13873,7 +13873,7 @@ suite('Sessions - SessionsList', () => {
 				needsInput, working, reviewing: summary(),
 				peerAria: container.querySelector('.session-chat-item')?.closest('.monaco-list-row')?.getAttribute('aria-label')?.includes('Second model'),
 			}, {
-				labels: ['First model', 'Second model'], needsInput: 'Comparison · 1 attempt needs attention',
+				labels: ['First model', 'Second model'], needsInput: 'Comparison · 1 attempts need input',
 				working: 'Comparison · 1 attempt working', reviewing: 'Comparison · Reviewing attempts', peerAria: true,
 			});
 		});
@@ -15556,7 +15556,7 @@ suite('Sessions - SessionsList', () => {
 					inProgress: false,
 					warningIcon: true,
 					color: 'var(--vscode-agentSessionNeedsInput-foreground)',
-					ariaLabel: 'Waiting, updated now, State: Attention Needed',
+					ariaLabel: 'Waiting, updated now, State: Needs input',
 				});
 			});
 		}
@@ -18124,7 +18124,7 @@ suite('Sessions - SessionsList', () => {
 					collapsed: {
 						inProgress: aggregateStatus === SessionStatus.InProgress,
 						needsInput: aggregateStatus === SessionStatus.NeedsInput,
-						ariaLabel: `Session, State: ${aggregateStatus === SessionStatus.InProgress ? 'In Progress' : aggregateStatus === SessionStatus.NeedsInput ? 'Attention Needed' : 'Failed, in Workspace'}`,
+						ariaLabel: `Session, State: ${aggregateStatus === SessionStatus.InProgress ? 'In Progress' : aggregateStatus === SessionStatus.NeedsInput ? 'Needs input' : 'Failed, in Workspace'}`,
 						hasProgress: aggregateStatus === SessionStatus.InProgress,
 					},
 					expanded: { inProgress: true, needsInput: false, ariaLabel: 'Session, State: In Progress', hasProgress: true },
@@ -18329,7 +18329,7 @@ suite('Sessions - SessionsList', () => {
 					inProgress: mainStatus === SessionStatus.InProgress,
 					needsInput: mainStatus === SessionStatus.NeedsInput,
 					ariaLabel: mainStatus === SessionStatus.InProgress ? 'Session, State: In Progress'
-						: mainStatus === SessionStatus.NeedsInput ? 'Session, updated now, State: Attention Needed'
+						: mainStatus === SessionStatus.NeedsInput ? 'Session, updated now, State: Needs input'
 							: 'Session, updated now, State: Completed, in Workspace',
 					parentHasProgress: mainStatus === SessionStatus.InProgress,
 					children: [{ needsInput: false, hasProgress: true }, { needsInput: true, hasProgress: false }],
@@ -18338,7 +18338,7 @@ suite('Sessions - SessionsList', () => {
 					expanded: ownStatus,
 					collapsed: {
 						inProgress: false, needsInput: true,
-						ariaLabel: mainStatus === SessionStatus.InProgress ? 'Session, State: Attention Needed' : 'Session, updated now, State: Attention Needed',
+						ariaLabel: mainStatus === SessionStatus.InProgress ? 'Session, State: Needs input' : 'Session, updated now, State: Needs input',
 						parentHasProgress: false, children: [],
 					},
 					reexpanded: ownStatus,
@@ -18388,7 +18388,7 @@ suite('Sessions - SessionsList', () => {
 					height: '62px',
 					visible: true,
 					label: 'Approve command?',
-					ariaLabel: 'Session, updated now, State: Attention Needed, Approve command?',
+					ariaLabel: 'Session, updated now, State: Needs input, Approve command?',
 				},
 				reexpanded: ownState,
 			});
@@ -18428,7 +18428,7 @@ suite('Sessions - SessionsList', () => {
 				aggregateStatus: session.status.get(),
 			}, {
 				session: { inProgress: false, needsInput: false, ariaLabel: 'Session, updated now, State: Completed, in Workspace' },
-				peerChatNeedsInput: 'Peer chat, chat, updated now, State: Attention Needed',
+				peerChatNeedsInput: 'Peer chat, chat, updated now, State: Needs input',
 				aggregateStatus: SessionStatus.NeedsInput,
 			});
 		});
@@ -18497,9 +18497,9 @@ suite('Sessions - SessionsList', () => {
 
 				const completed = { inProgress: false, needsInput: false, ariaLabel: 'Session, updated now, State: Completed, in Workspace' };
 				const working = { inProgress: true, needsInput: false, ariaLabel: 'Session, updated now, State: In Progress' };
-				const waiting = { inProgress: false, needsInput: true, ariaLabel: 'Session, updated now, State: Attention Needed' };
+				const waiting = { inProgress: false, needsInput: true, ariaLabel: 'Session, updated now, State: Needs input' };
 				const workingWithoutTime = { inProgress: true, needsInput: false, ariaLabel: 'Session, State: In Progress' };
-				const waitingWithoutTime = { inProgress: false, needsInput: true, ariaLabel: 'Session, State: Attention Needed' };
+				const waitingWithoutTime = { inProgress: false, needsInput: true, ariaLabel: 'Session, State: Needs input' };
 				assert.deepStrictEqual({ snapshots, chats: chatRowTitles(container) }, {
 					snapshots: !expanded
 						? [completed, working, waiting, waitingWithoutTime, workingWithoutTime, completed, working, working, working, working, waiting, waiting, waiting, completed]
@@ -18562,7 +18562,7 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual(sessionRowSnapshot(container), {
 				inProgress: false,
 				needsInput: true,
-				ariaLabel: 'Session, updated now, State: Attention Needed',
+				ariaLabel: 'Session, updated now, State: Needs input',
 			});
 		});
 
@@ -18598,7 +18598,7 @@ suite('Sessions - SessionsList', () => {
 
 			assert.deepStrictEqual({ before, after: sessionRowSnapshot(container) }, {
 				before: { inProgress: false, needsInput: false, ariaLabel: 'Session, updated now, State: Completed, in Workspace' },
-				after: { inProgress: false, needsInput: true, ariaLabel: 'Session, updated now, State: Attention Needed' },
+				after: { inProgress: false, needsInput: true, ariaLabel: 'Session, updated now, State: Needs input' },
 			});
 		});
 
@@ -18642,7 +18642,7 @@ suite('Sessions - SessionsList', () => {
 			const peerRow = [...container.querySelectorAll<HTMLElement>('.session-chat-item')]
 				.find(element => element.textContent?.includes('Needs input chat'));
 			assert.ok(peerRow);
-			assert.strictEqual(peerRow.closest('.monaco-list-row')?.getAttribute('aria-label'), 'Needs input chat, chat, updated now, State: Attention Needed');
+			assert.strictEqual(peerRow.closest('.monaco-list-row')?.getAttribute('aria-label'), 'Needs input chat, chat, updated now, State: Needs input');
 		});
 
 		test('updates rendered chat row heights across phone layout changes', () => {
@@ -20759,7 +20759,7 @@ suite('Sessions - SessionsList', () => {
 
 			assert.deepStrictEqual({ completed, needsInput, completedAgain }, {
 				completed: { height: '30px', visible: false, label: '', ariaHidden: 'true', ariaLabel: 'Answer required, updated now, State: Completed, in vscode' },
-				needsInput: { height: '62px', visible: true, label: 'Which strategy should I use?', ariaHidden: 'true', ariaLabel: 'Answer required, updated now, State: Attention Needed, Which strategy should I use?' },
+				needsInput: { height: '62px', visible: true, label: 'Which strategy should I use?', ariaHidden: 'true', ariaLabel: 'Answer required, updated now, State: Needs input, Which strategy should I use?' },
 				completedAgain: { height: '30px', visible: false, label: '', ariaHidden: 'true', ariaLabel: 'Answer required, updated now, State: Completed, in vscode' },
 			});
 		});
