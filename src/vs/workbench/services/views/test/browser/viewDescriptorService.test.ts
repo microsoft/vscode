@@ -807,4 +807,22 @@ suite('ViewDescriptorService', () => {
 		});
 	});
 
+	test('a view that is in its default view container as the window does not have its own is removed from it as it is deregistered, keeping its location', function () {
+		const viewDescriptor: IViewDescriptor = { id: 'view1', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true };
+		ViewsRegistry.registerViews([viewDescriptor], sidebarContainer);
+		const testObject = aViewDescriptorService();
+		testObject.whenExtensionsRegistered();
+		const inMissing: IViewLocationCustomizations = { viewContainerLocations: {}, viewLocations: { view1: `${viewContainerIdPrefix}-missing-${generateUuid()}` } };
+		testObject.setWindowViewLocationCustomizations(inMissing);
+		const placed = testObject.getViewContainerModel(sidebarContainer).allViewDescriptors.map(view => view.id);
+
+		ViewsRegistry.deregisterViews([viewDescriptor], sidebarContainer);
+
+		assert.deepStrictEqual({ placed, deregistered: testObject.getViewContainerModel(sidebarContainer).allViewDescriptors.map(view => view.id), locations: testObject.getViewLocationCustomizations() }, {
+			placed: ['view1'],
+			deregistered: [],
+			locations: inMissing,
+		});
+	});
+
 });

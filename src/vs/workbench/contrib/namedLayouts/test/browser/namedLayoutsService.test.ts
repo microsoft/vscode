@@ -230,32 +230,43 @@ suite('NamedLayoutsService', () => {
 		/**
 		 * Changes the view locations of the window, and moves each view container whose part changes from one bar to the other, as the
 		 * bars do: the bar of the part that it leaves drops it, and the bar of the part that it moves to adds it, pinned, last. A view
-		 * container that the window no longer has only leaves its bar, and one that it now has is added to its bar.
+		 * container that the window no longer has only leaves its bar, and one that it now has is added to its bar. A part that shows a view
+		 * container that leaves it closes it, and when the window no longer has the view container, the window learns of its removal last.
 		 */
 		const changeViewLocations = (change: () => void) => {
 			const ids = () => new Set([...window.viewContainerLocations.keys(), ...Object.keys(getViewLocations().viewContainerLocations), ...allLocations.flatMap(location => getPinned(location).map(({ id }) => id))]);
-			const before = new Map([...ids()].map(id => [id, getViewContainerLocation(id)]));
+			const before = new Map([...ids()].map(id => [id, { location: getViewContainerLocation(id), had: hasViewContainer(id) }]));
 			change();
+			const removed: { container: ViewContainer; location: ViewContainerLocation }[] = [];
 			for (const id of new Set([...before.keys(), ...ids()])) {
-				const from = before.get(id) ?? window.viewContainerLocations.get(id) ?? ViewContainerLocation.Sidebar;
+				const from = before.get(id)?.location ?? window.viewContainerLocations.get(id) ?? ViewContainerLocation.Sidebar;
 				const to = getViewContainerLocation(id);
 				const has = hasViewContainer(id);
 				if (window.missingViewContainers.has(id) || (from === to && has)) {
 					continue;
-				}
-				dropFromBar(id, from);
-				if (has && !getPinned(to).some(viewContainer => viewContainer.id === id)) {
-					setPinned(to, [...getPinned(to), { id, pinned: true }]);
 				}
 				// The part that shows it closes it
 				const close = <T extends { readonly viewContainerId?: string }>(part: T, location: ViewContainerLocation): T => {
 					if (location !== from || part.viewContainerId !== id) {
 						return part;
 					}
+					if (!has) {
+						onDidPaneCompositeClose.fire({ composite: upcastPartial<IPaneComposite>({ getId: () => id }), viewContainerLocation: from });
+					}
 					const { viewContainerId: _viewContainerId, ...rest } = part;
 					return rest as T;
 				};
 				window.parts = { sideBar: close(window.parts.sideBar, ViewContainerLocation.Sidebar), panel: close(window.parts.panel, ViewContainerLocation.Panel), auxiliaryBar: close(window.parts.auxiliaryBar, ViewContainerLocation.AuxiliaryBar) };
+				dropFromBar(id, from);
+				if (has && !getPinned(to).some(viewContainer => viewContainer.id === id)) {
+					setPinned(to, [...getPinned(to), { id, pinned: true }]);
+				}
+				if (!has && before.get(id)?.had) {
+					removed.push({ container: upcastPartial<ViewContainer>({ id }), location: from });
+				}
+			}
+			if (removed.length) {
+				onDidChangeViewContainers.fire({ added: [], removed });
 			}
 		};
 		const onDidChangeViewLocationCustomizations = store.add(new Emitter<void>());
@@ -1211,6 +1222,21 @@ suite('NamedLayoutsService', () => {
 			panelPinnedViewContainers: [terminal, search],
 			shown: [explorer],
 		});
+	});
+
+	test('a view container that the window gives up as named layouts are enabled again, as the view locations of the active layout do not have it, does not replace the view container that the layout stores for the part that showed it', async () => {
+		const generated = 'workbench.views.service.panel.outline';
+		const panel = { ...partsState(true, Position.BOTTOM).panel, viewContainerId: 'terminal' };
+		const { service, window, storedLayouts, setEnabled } = createWindow({ layout: { name: 'Debug', viewLocations: noViewLocations, panel }, parts: { ...partsState(true, Position.BOTTOM), panel }, windowViewLocations: noViewLocations });
+		await service.saveLayout();
+
+		// While named layouts are disabled, the window has the view locations of the profile, which have Outline in a panel entry of its own, and the panel shows it
+		window.profileViewLocations = { viewContainerLocations: { [generated]: ViewContainerLocation.Panel }, viewLocations: { outline: generated } };
+		await setEnabled(false);
+		window.parts = { ...window.parts, panel: { ...window.parts.panel, viewContainerId: generated } };
+		await setEnabled(true);
+
+		assert.deepStrictEqual({ panelShows: window.parts.panel.viewContainerId, stored: storedLayouts()[0].panel }, { panelShows: undefined, stored: panel });
 	});
 
 	test('the window saves the active layout periodically and as it closes, but not while named layouts are disabled, and not the parts that Zen mode hides', async () => {

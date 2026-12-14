@@ -388,6 +388,8 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 * the part visible, until the user opens another view container in that part. A part that showed another view container keeps it, which
 	 * the user opened, and which replaces the deregistered one in the layout. When the deregistered view container is one that the user
 	 * opened since the layout applied or was saved, it replaces the view container of the layout right away, as the part no longer shows it.
+	 * Not when this service deregisters it as it gives the window view locations that do not have it, such as when named layouts are enabled
+	 * again, which is no change that the user made: the layout keeps its view container.
 	 */
 	private onDidRemoveViewContainers(removed: readonly { readonly container: ViewContainer; readonly location: ViewContainerLocation }[]): void {
 		const shown = removed.filter(({ container }) => this.closedDeregisteredViewContainers.has(container.id));
@@ -413,7 +415,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			...(auxiliaryBarShown ? { auxiliaryBar: auxiliaryBarShown } : {}),
 		};
 		const opened = getChanges(shownParts, baseline);
-		if ((opened.sideBar || opened.panel || opened.auxiliaryBar) && this.isEnabled() && this.hasStoredLayout(this.activeLayoutId)) {
+		if ((opened.sideBar || opened.panel || opened.auxiliaryBar) && !this.settingWindowViewLocations && this.isEnabled() && this.hasStoredLayout(this.activeLayoutId)) {
 			this.storeLayoutState(this.activeLayoutId, withChanges(this.readLayoutState(this.activeLayoutId), opened, shownParts));
 		}
 

@@ -193,12 +193,20 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		}
 	}
 
-	private deregisterGroupedViews(groupedViews: Map<string, IViewDescriptor[]>): void {
+	/**
+	 * @param defaultViewContainer the view container that the views are registered in, which a view whose view container the window does
+	 * not have is in once extensions are registered.
+	 */
+	private deregisterGroupedViews(groupedViews: Map<string, IViewDescriptor[]>, defaultViewContainer: ViewContainer): void {
 		for (const [viewContainerId, views] of groupedViews.entries()) {
 			const viewContainer = this.getViewContainerById(viewContainerId);
 
 			// The container has not been registered yet
 			if (!viewContainer || !this.viewContainerModels.has(viewContainer)) {
+				if (this.orphanViewsInDefaultContainers && this.viewContainerModels.has(defaultViewContainer)) {
+					const defaultViewContainerViews = this.getViewContainerModel(defaultViewContainer).allViewDescriptors;
+					this.removeViews(defaultViewContainer, views.filter(view => defaultViewContainerViews.some(({ id }) => id === view.id)));
+				}
 				continue;
 			}
 
@@ -268,7 +276,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 	private onDidDeregisterViews(views: IViewDescriptor[], viewContainer: ViewContainer): void {
 		// When views are registered, we need to regroup them based on the customizations
 		const regroupedViews = this.regroupViews(viewContainer.id, views);
-		this.deregisterGroupedViews(regroupedViews);
+		this.deregisterGroupedViews(regroupedViews, viewContainer);
 		this.contextKeyService.bufferChangeEvents(() => {
 			views.forEach(viewDescriptor => this.getOrCreateMovableViewContextKey(viewDescriptor).set(false));
 		});
