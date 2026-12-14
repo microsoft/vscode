@@ -76,14 +76,11 @@ function suggestionText(s: IChatInputSuggestion): string {
 
 /** The suggestion completing what the user typed: their words, then the suggestion's from where those words end in it. */
 function completion(current: string, text: string): string {
-	if (current.trim()) {
+	// Typed exactly as the suggestion goes on, spaces and indents included, it goes on where the typing ends.
+	if (current.trim() && !text.startsWith(current)) {
 		const typed = norm(current);
 		for (let end = 0; end <= text.length; end++) {
 			if (norm(text.slice(0, end)) === typed) {
-				// Typing that ends in spaces or an indent has typed the suggestion's whole run of them.
-				while (/\s$/.test(typed) && /\s/.test(text[end] ?? '')) {
-					end++;
-				}
 				return current + text.slice(end);
 			}
 		}

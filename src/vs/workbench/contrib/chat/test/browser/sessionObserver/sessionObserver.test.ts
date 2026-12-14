@@ -522,12 +522,14 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual([spaced, (await provide())?.insertText], ['fix  the tests', 'I\u0307stanbul first']);
 	});
 
-	test('input suggestions: completing a reply after typed spaces or an indent doesn\'t repeat them', async () => {
+	test('input suggestions: completing a reply after a typed indent or line break neither repeats nor drops the reply\'s indent', async () => {
 		const session = URI.parse('agent-host-copilotcli:/s11');
 		const { service, provide, input } = suggestionHarness(session);
 		service.setSuggestion(session, { id: 'r1', text: 'if ready:\n    deploy()\n    notify()' });
 		input.setValue('if ready:\n    ');
-		assert.strictEqual((await provide())?.insertText, 'if ready:\n    deploy()\n    notify()');
+		const indented = (await provide())?.insertText;
+		input.setValue('if ready:\n');
+		assert.deepStrictEqual([indented, (await provide())?.insertText], ['if ready:\n    deploy()\n    notify()', 'if ready:\n    deploy()\n    notify()']);
 	});
 
 	test('input suggestions: a send after Tab took the suggestion names it while the composer starts from it, also once it is withdrawn; one without a take names none', async () => {
