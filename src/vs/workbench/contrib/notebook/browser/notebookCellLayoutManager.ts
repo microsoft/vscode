@@ -115,9 +115,17 @@ export class NotebookCellLayoutManager extends Disposable {
 		return deferred.p;
 	}
 
+	clearPendingLayouts(): void {
+		for (const d of this._layoutDisposables) {
+			d.dispose();
+		}
+		this._layoutDisposables.clear();
+		this._pendingLayouts = this._isDisposed ? null : new WeakMap<ICellViewModel, IDisposable>();
+	}
+
 	override dispose() {
 		super.dispose();
 		this._isDisposed = true;
-		this._layoutDisposables.forEach(d => d.dispose());
+		this.clearPendingLayouts();
 	}
 }

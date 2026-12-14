@@ -568,7 +568,13 @@ export class NotebookCellList extends WorkbenchList<CellViewModel> implements ID
 	}
 
 	getViewIndex(cell: ICellViewModel) {
-		const modelIndex = this._viewModel!.getCellIndex(cell);
+		if (!this._viewModel) {
+			return undefined;
+		}
+		const modelIndex = this._viewModel.getCellIndex(cell);
+		if (modelIndex < 0) {
+			return undefined;
+		}
 		return this.getViewIndex2(modelIndex);
 	}
 

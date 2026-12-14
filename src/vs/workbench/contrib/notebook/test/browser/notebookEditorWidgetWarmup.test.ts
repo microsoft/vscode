@@ -191,7 +191,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 	let widget: TestNotebookEditorWidget;
 
 	setup(() => {
-		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		services = createServices();
 		widget = disposables.add(services.createInstance(TestNotebookEditorWidget, {
 			...getDefaultNotebookCreationOptions(),

@@ -1391,6 +1391,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	private _detachModel() {
 		this._localStore.clear();
 		this._cellContextKeyManager = null;
+		this._cellLayoutManager?.clearPendingLayouts();
 		dispose(this._localCellStateListeners);
 		this._list.detachViewModel();
 		this.viewModel?.dispose();

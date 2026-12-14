@@ -607,7 +607,7 @@ export class NotebookViewModel extends Disposable implements EditorFoldingStateD
 	}
 
 	hasCell(cell: ICellViewModel) {
-		return this._handleToViewCellMapping.has(cell.handle);
+		return this._handleToViewCellMapping.get(cell.handle) === cell;
 	}
 
 	getVersionId() {
