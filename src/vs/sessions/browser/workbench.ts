@@ -468,6 +468,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	protected customViewGridPartView!: ISerializableView;
 	/** The column at the right of the side pane that the Session Activity Bar of the active chat shows in, in the desktop layout. */
 	private sessionActivityBarColumn: SessionActivityBarColumn | undefined;
+	private _scheduleSessionActivityBarColumnLayout: (() => void) | undefined;
 	/** The size of the Session Activity Bar in {@link sessionActivityBarColumn}, chosen from its context menu. */
 	private sessionActivityBarSize: IObservable<MenuActivityBarSize> | undefined;
 	private sessionActivityBarSizeKey: IContextKey<string> | undefined;
@@ -1865,20 +1866,27 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		const scheduler = this._register(new MutableDisposable());
 		const apply = () => {
 			scheduler.clear();
+			if (this.workbenchGrid.hasMaximizedView()) {
+				return;
+			}
+			this._updateSessionActivityBarColumnLayout(column);
 			const visible = column.occupied.get();
-			if (!this.workbenchGrid.hasMaximizedView() && this.workbenchGrid.isViewVisible(column) !== visible) {
-				this.workbenchGrid.setViewVisible(column, visible);
-				// It is then the card in the bottom-right corner of the window; see `media/workbench.css`.
+			if (this.workbenchGrid.isViewVisible(column) !== visible) {
+				// Publish the dock state before the grid lays out the adjacent panel.
 				this.mainContainer.classList.toggle(SESSION_ACTIVITY_BAR_COLUMN_VISIBLE_CLASS, visible);
+				this.workbenchGrid.setViewVisible(column, visible);
 				// It shows at the width it had when it hid, which the gap may have changed since.
 				if (visible) {
 					this.workbenchGrid.resizeView(column, { width: column.minimumWidth, height: this.workbenchGrid.getViewSize(column).height });
 				}
 			}
 		};
+		const schedule = this._scheduleSessionActivityBarColumnLayout = () => {
+			scheduler.value ??= scheduleAtNextAnimationFrame(getWindow(this.mainContainer), apply);
+		};
 		this._register(autorun(reader => {
 			column.occupied.read(reader);
-			scheduler.value ??= scheduleAtNextAnimationFrame(getWindow(this.mainContainer), apply);
+			schedule();
 		}));
 		this._register(this.workbenchGrid.onDidChangeViewMaximized(maximized => {
 			if (!maximized) {
@@ -2216,9 +2224,13 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	}
 
 	private _sessionActivityBarColumnGap(): number {
-		const gap = this.getPanelSpacing();
-		const frameInset = this.isEditorPaneVisible() ? getSidePaneFrameInset(this.mainContainer, gap) : getSessionsPartFrameInset(this.mainContainer, gap);
-		return Math.max(0, gap - frameInset);
+		const spacing = this.getPanelSpacing();
+		const frameInset = this.isEditorPaneVisible() ? getSidePaneFrameInset(this.mainContainer, spacing) : getSessionsPartFrameInset(this.mainContainer, spacing);
+		return Math.max(0, this._gridGutter() - frameInset);
+	}
+
+	private _updateSessionActivityBarColumnLayout(column: SessionActivityBarColumn): void {
+		column.setLayout(this._sessionActivityBarColumnGap(), this.isModernUICompact(), this.sessionActivityBarSize?.get() ?? MenuActivityBarSize.Compact);
 	}
 
 	protected _layoutGrid(): void {
@@ -2226,7 +2238,9 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		// Keep the desktop grid margin stable when sidebar visibility changes.
 		const gridGutterW = this._gridGutter();
 		const gridGutterH = gridGutterW;
-		this.sessionActivityBarColumn?.setLayout(this._sessionActivityBarColumnGap(), this.isModernUICompact(), this.sessionActivityBarSize?.get() ?? MenuActivityBarSize.Compact);
+		if (this.sessionActivityBarColumn) {
+			this._updateSessionActivityBarColumnLayout(this.sessionActivityBarColumn);
+		}
 		this.workbenchGrid.layout(
 			this._mainContainerDimension.width - gridGutterW,
 			this._mainContainerDimension.height - mobileTopBarHeight - gridGutterH
@@ -2356,7 +2370,13 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	}
 
 	private _updateEditorPaneVisibilityClass(): void {
-		this.mainContainer.classList.toggle(LayoutClasses.EDITOR_PANE_HIDDEN, !this.isEditorPaneVisible());
+		const hidden = !this.isEditorPaneVisible();
+		const classes = this.mainContainer.classList;
+		if (this._scheduleSessionActivityBarColumnLayout && classes.contains(LayoutClasses.EDITOR_PANE_HIDDEN) !== hidden) {
+			// A visibility callback may run inside Grid layout; resize the column after it settles.
+			this._scheduleSessionActivityBarColumnLayout();
+		}
+		classes.toggle(LayoutClasses.EDITOR_PANE_HIDDEN, hidden);
 	}
 
 	//#endregion
