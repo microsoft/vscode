@@ -1864,21 +1864,28 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			return;
 		}
 		const scheduler = this._register(new MutableDisposable());
-		const apply = () => {
+		const apply = (maximizationChanged = false) => {
 			scheduler.clear();
-			if (this.workbenchGrid.hasMaximizedView()) {
+			const occupied = column.occupied.get();
+			const maximized = this.workbenchGrid.hasMaximizedView();
+			const dockVisible = occupied && !maximized;
+			const dockVisibilityChanged = this.mainContainer.classList.contains(SESSION_ACTIVITY_BAR_COLUMN_VISIBLE_CLASS) !== dockVisible;
+			this.mainContainer.classList.toggle(SESSION_ACTIVITY_BAR_COLUMN_VISIBLE_CLASS, dockVisible);
+			if (maximized) {
+				if (maximizationChanged && dockVisibilityChanged) {
+					relayoutWorkbenchParts(this.workbenchGrid);
+				}
 				return;
 			}
 			this._updateSessionActivityBarColumnLayout(column);
-			const visible = column.occupied.get();
-			if (this.workbenchGrid.isViewVisible(column) !== visible) {
-				// Publish the dock state before the grid lays out the adjacent panel.
-				this.mainContainer.classList.toggle(SESSION_ACTIVITY_BAR_COLUMN_VISIBLE_CLASS, visible);
-				this.workbenchGrid.setViewVisible(column, visible);
+			if (this.workbenchGrid.isViewVisible(column) !== occupied) {
+				this.workbenchGrid.setViewVisible(column, occupied);
 				// It shows at the width it had when it hid, which the gap may have changed since.
-				if (visible) {
+				if (occupied) {
 					this.workbenchGrid.resizeView(column, { width: column.minimumWidth, height: this.workbenchGrid.getViewSize(column).height });
 				}
+			} else if (maximizationChanged && dockVisibilityChanged) {
+				relayoutWorkbenchParts(this.workbenchGrid);
 			}
 		};
 		const schedule = this._scheduleSessionActivityBarColumnLayout = () => {
@@ -1888,11 +1895,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			column.occupied.read(reader);
 			schedule();
 		}));
-		this._register(this.workbenchGrid.onDidChangeViewMaximized(maximized => {
-			if (!maximized) {
-				apply();
-			}
-		}));
+		this._register(this.workbenchGrid.onDidChangeViewMaximized(() => apply(true)));
 	}
 
 	private _updateSessionsSidePaneDivider(): void {

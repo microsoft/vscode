@@ -1547,11 +1547,12 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
-	test('shows the Session Activity Bar column on the next frame while a strip is in it, and not while a view is maximized', async () => {
+	test('hides the Session Activity Bar dock while a view is maximized and restores it afterward', async () => {
 		const column = store.add(new SessionActivityBarColumn(constObservable(true)));
 		const onDidChangeViewMaximized = store.add(new Emitter<boolean>());
 		const changes: boolean[] = [];
 		const widths: number[] = [];
+		const relayoutDockStates: boolean[] = [];
 		let visible = false;
 		let maximized = false;
 		const mainContainer = document.createElement('div');
@@ -1570,6 +1571,10 @@ suite('Sessions - Workbench', () => {
 				setViewVisible: (_view: object, value: boolean) => { visible = value; changes.push(value); },
 				getViewSize: () => ({ width: 34, height: 600 }),
 				resizeView: (_view: object, size: IViewSize) => widths.push(size.width),
+				getViews: () => ({
+					view: { layout: () => relayoutDockStates.push(mainContainer.classList.contains('session-activity-bar-column-visible')) },
+					box: { width: 1, height: 1, top: 0, left: 0 }
+				}),
 				onDidChangeViewMaximized: onDidChangeViewMaximized.event,
 			},
 		};
@@ -1587,15 +1592,21 @@ suite('Sessions - Workbench', () => {
 		const shown = [...changes];
 		const classWhileShown = mainContainer.classList.contains('session-activity-bar-column-visible');
 		maximized = true;
-		column.setOccupied(second, false);
-		await nextFrame();
+		onDidChangeViewMaximized.fire(true);
 		const whileMaximized = [...changes];
+		const classWhileMaximized = mainContainer.classList.contains('session-activity-bar-column-visible');
 		maximized = false;
 		onDidChangeViewMaximized.fire(false);
+		const classAfterRestore = mainContainer.classList.contains('session-activity-bar-column-visible');
+		column.setOccupied(second, false);
+		await nextFrame();
 
-		assert.deepStrictEqual({ beforeFrame, shown, whileMaximized, restored: changes, widths, classWhileShown, classWhenHidden: mainContainer.classList.contains('session-activity-bar-column-visible') }, {
+		assert.deepStrictEqual({ beforeFrame, shown, whileMaximized, restored: changes, widths, relayoutDockStates, classWhileShown, classWhileMaximized, classAfterRestore, classWhenHidden: mainContainer.classList.contains('session-activity-bar-column-visible') }, {
 			widths: [MenuActivityBar.getWidth(false, size) + 4],
+			relayoutDockStates: [false, true],
 			classWhileShown: true,
+			classWhileMaximized: false,
+			classAfterRestore: true,
 			classWhenHidden: false,
 			beforeFrame: [],
 			shown: [true],
