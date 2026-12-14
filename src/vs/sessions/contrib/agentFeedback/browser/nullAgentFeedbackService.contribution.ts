@@ -62,6 +62,7 @@ class NullAgentFeedbackService extends Disposable implements IAgentFeedbackServi
 	hasLoadedFeedback(_sessionResource: URI): boolean { return true; }
 	getSessionForFile(_resourceUri: URI): undefined { return undefined; }
 	getChatChanges(_sessionResource: URI): readonly [] { return []; }
+	isFeedbackFileDeleted(): boolean { return false; }
 	getFeedbackSessionResource(_resourceUri: URI): URI | undefined { return undefined; }
 	registerFeedbackResourceScope(_resourceUri: URI, _sessionResource: URI): IDisposable { return Disposable.None; }
 	getMostRecentSessionForResource(_resourceUri: URI): URI | undefined { return undefined; }
