@@ -23,6 +23,7 @@ import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostProtocolClient } from '../../../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
+import { AgentHostTransportFailureReason } from '../../../../../../../platform/agentHost/common/state/sessionTransport.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority, toAgentHostUri } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { agentHostUri } from '../../../../../../../platform/agentHost/common/agentHostFileSystemProvider.js';
 import { getEntryAddress, IRemoteAgentHostConnectionFactory, IRemoteAgentHostConnectionInfo, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../../../platform/agentHost/common/remoteAgentHostService.js';
@@ -39,7 +40,7 @@ import { IWorkbenchEnvironmentService } from '../../../../../../services/environ
 import { ISessionsProvidersService } from '../../../../browser/sessionsProvidersService.js';
 import { ISession } from '../../../../../../services/sessions/common/session.js';
 import { ISessionChangeEvent, ISessionsProvider } from '../../../../common/sessionsProvider.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerWslcEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnector, LocalDevContainerEnvironmentHost } from '../../../../common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerWslcEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnector, LocalDevContainerEnvironmentHost } from '../../../../common/devContainerAgentHostService.js';
 import { DevContainerAgentHostService } from '../../browser/devContainerAgentHostService.js';
 import { DevContainerFolderDiscovery } from '../../browser/devContainerFolderDiscovery.js';
 import { IRemoteAgentHostSessionsProviderConfig, RemoteAgentHostSessionsProvider } from '../../browser/remoteAgentHostSessionsProvider.js';
@@ -1207,11 +1208,98 @@ suite('Dev Container Agent Host Service', () => {
 			registeredProviders: sessionsProvidersService.getProviders().map(provider => provider.id),
 		}, {
 			operations: ['connect', 'stop', 'connect', 'remove'],
-			stoppedStatus: RemoteAgentHostConnectionStatus.disconnected,
+			stoppedStatus: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.HostNotRunning),
 			finalStatus: RemoteAgentHostConnectionStatus.disconnected,
 			reusedProvider: true,
 			providerDisposed: false,
 			registeredProviders: [`agenthost-${agentHostAuthority(address)}`],
+		});
+	});
+
+	test('remembers a container stopped after inactivity across reloads until it starts again', async () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const configurationService = new TestConfigurationService({ [DevContainerIdleTimeoutSettingId]: 900 });
+		const sourceWorkspace = URI.file('/source');
+		const address = devContainerAddress(sourceWorkspace);
+		storageService.store('devContainerAgentHost.connections', JSON.stringify([{
+			workspaceUri: sourceWorkspace.toString(),
+			name: 'Source Dev Container',
+		}]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stubInstance(AgentHostProtocolClient, new TestAgentConnection());
+		const startService = () => {
+			const service = store.add(new TestDevContainerAgentHostService(
+				instantiationService,
+				store.add(new TestRemoteAgentHostService()),
+				store.add(new TestSessionsProvidersService()),
+				storageService,
+				configurationService,
+			));
+			store.add(service.registerConnector({
+				isAvailable: async () => true,
+				showLog: async () => { },
+				createConnection: async (_workspaceUri, stagedAddress) => ({
+					address: stagedAddress,
+					name: 'Source Dev Container',
+					transportFactory: () => undefined as never,
+					engine: 'docker',
+					workspaceUri: URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(address), path: '/workspaces/source' }),
+				}),
+				stopContainer: async () => true,
+				removeContainer: async () => true,
+			}));
+			return service.provider!;
+		};
+		const describe = (provider: TestProvider) => {
+			const stoppedState = provider.config.stoppedState?.get();
+			return {
+				status: provider.status,
+				idleStopped: provider.config.devContainerLifecycle!.idleStopped?.get(),
+				stoppedState: stoppedState && { title: stoppedState.title, description: stoppedState.description, message: stoppedState.message },
+				lastStopReasons: JSON.parse(storageService.get('devContainerAgentHost.connections', StorageScope.APPLICATION)!).map((stored: { lastStopReason?: string }) => stored.lastStopReason),
+			};
+		};
+
+		const provider = startService();
+		await provider.config.devContainerLifecycle!.connect();
+		provider.publishSession();
+		await provider.config.devContainerLifecycle!.stop('idle');
+		const stopped = describe(provider);
+		await configurationService.setUserConfiguration(DevContainerIdleTimeoutSettingId, 60);
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === DevContainerIdleTimeoutSettingId }));
+		const shortTimeoutDescription = provider.config.stoppedState?.get()?.description;
+		const reloaded = startService();
+		const restored = describe(reloaded);
+		await reloaded.config.devContainerLifecycle!.connect();
+
+		assert.deepStrictEqual({ stopped, shortTimeoutDescription, restored, resumed: describe(reloaded) }, {
+			stopped: {
+				status: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.HostNotRunning),
+				idleStopped: true,
+				stoppedState: {
+					title: 'source [Dev Container] Stopped',
+					description: 'Stopped after 15 minutes of inactivity. Send a message to start it again.',
+					message: 'source [Dev Container] stopped after 15 minutes of inactivity. Send a message to start it again.',
+				},
+				lastStopReasons: ['idle'],
+			},
+			shortTimeoutDescription: 'Stopped after a period of inactivity. Send a message to start it again.',
+			restored: {
+				status: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.HostNotRunning),
+				idleStopped: true,
+				stoppedState: {
+					title: 'source [Dev Container] Stopped',
+					description: 'Stopped after a period of inactivity. Send a message to start it again.',
+					message: 'source [Dev Container] stopped after a period of inactivity. Send a message to start it again.',
+				},
+				lastStopReasons: ['idle'],
+			},
+			resumed: {
+				status: RemoteAgentHostConnectionStatus.connected,
+				idleStopped: false,
+				stoppedState: undefined,
+				lastStopReasons: [undefined],
+			},
 		});
 	});
 
@@ -1582,12 +1670,14 @@ suite('Dev Container Agent Host Service', () => {
 		};
 		failReconnect = true;
 		await assert.rejects(provider.config.devContainerLifecycle!.connect(), CancellationError);
+		const afterFailedResume = provider.status;
 		failReconnect = false;
 		await provider.config.devContainerLifecycle!.connect();
 		await provider.config.devContainerLifecycle!.remove('delete');
 
 		assert.deepStrictEqual({
 			afterStop,
+			afterFailedResume,
 			connectorCalls,
 			containerOperations,
 			providerDisposed: provider.disposed,
@@ -1597,10 +1687,11 @@ suite('Dev Container Agent Host Service', () => {
 		}, {
 			afterStop: {
 				providerDisposed: false,
-				status: RemoteAgentHostConnectionStatus.disconnected,
+				status: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.HostNotRunning),
 				registeredProviders: 1,
 				clearConnectionCalls: 1,
 			},
+			afterFailedResume: RemoteAgentHostConnectionStatus.disconnectedBecause(AgentHostTransportFailureReason.HostNotRunning),
 			connectorCalls: 3,
 			containerOperations: [
 				`stop:${sourceWorkspace.toString()}`,

@@ -72,6 +72,18 @@ export interface IAgentHostConnectionLabels {
 	readonly incompatible: string;
 }
 
+/**
+ * Explains why a host that is not running was stopped, such as after a period of inactivity.
+ * Replaces the generic not-running copy on connection banners and recovery screens.
+ */
+export interface IAgentHostStoppedState {
+	readonly title: string;
+	readonly description: string;
+	/** Banner message. */
+	readonly message: string;
+	readonly icon: ThemeIcon;
+}
+
 /** How the computer running this window is registered for remote access. */
 export type LocalAgentHostRegistration = 'devTunnel' | 'githubEnvironment';
 
@@ -322,6 +334,8 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 
 	/** Optional labels for providers whose display name does not name the host. */
 	readonly connectionLabels?: IAgentHostConnectionLabels;
+	/** Set while the host is not running for a known reason that is not a failure. */
+	readonly stoppedState?: IObservable<IAgentHostStoppedState | undefined>;
 	readonly hostDescription?: IObservable<string>;
 	/** Availability before applying a user's hidden preference. Defaults to available. */
 	readonly isAvailableInEnvironmentPicker?: IObservable<boolean>;

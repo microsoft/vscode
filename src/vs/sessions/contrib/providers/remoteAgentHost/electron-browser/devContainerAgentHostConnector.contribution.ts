@@ -1188,8 +1188,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		},
 		[DevContainerIdleTimeoutSettingId]: {
 			type: 'integer',
-			description: localize('chat.agentHost.devContainer.idleTimeout', "Number of seconds with no Agent Host sessions actively working, waiting for input, or holding unsent drafts before automatically stopping a Dev Container. Set to 0 to disable automatic shutdown. Archiving or deleting sessions can still remove the container."),
-			default: 300,
+			description: localize('chat.agentHost.devContainer.idleTimeout', "Number of seconds with no Agent Host sessions actively working, waiting for input, or holding unsent drafts before automatically stopping a Dev Container. Typing in or switching to one of its sessions restarts the countdown. Set to 0 to disable automatic shutdown. Archiving or deleting sessions can still remove the container."),
+			default: 900,
 			minimum: 0,
 			scope: ConfigurationScope.APPLICATION,
 			experiment: { mode: 'auto' },

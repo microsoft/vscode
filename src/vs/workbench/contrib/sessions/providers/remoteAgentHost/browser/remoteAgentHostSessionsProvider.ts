@@ -4,12 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Limiter, raceCancellationError, raceTimeout, RunOnceScheduler, SequencerByKey } from '../../../../../../base/common/async.js';
+import { addDisposableListener, onDidRegisterWindow } from '../../../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../../../base/browser/window.js';
 import { coalesce } from '../../../../../../base/common/arrays.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { isPassiveRelayConnection } from '../../../../../../platform/agentHost/common/meta/relayConnectionMeta.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { DisposableMap, DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { DisposableMap, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { autorun, constObservable, derived, IObservable, IReader, observableValue, runOnChange, transaction } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
@@ -48,11 +50,11 @@ import { IAgentHostSessionWorkingDirectoryResolver } from '../../../../chat/brow
 import { getAgentHostSessionResource } from '../../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { IRemoteAgentHostAuthenticationService } from '../../../../chat/browser/remoteAgentHost/remoteAgentHostAuthentication.js';
 import { createCloudSandboxSessionPreparation } from '../../../../chat/browser/remoteAgentHost/cloudSandboxLegacySessionPreparation.js';
-import { IChatWidgetService } from '../../../../chat/browser/chat.js';
+import { IChatWidget, IChatWidgetService } from '../../../../chat/browser/chat.js';
 import { IChatService } from '../../../../chat/common/chatService/chatService.js';
 import { IChatSessionsService } from '../../../../chat/common/chatSessionsService.js';
 import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
-import { IAgentHostAutoConnect, IAgentHostConnectProgress, IAgentHostConnectionLabels, IAgentHostGroup, IAgentHostPredecessor, IAgentHostSuccessor, LocalAgentHostRegistration } from '../../../common/agentHostSessionsProvider.js';
+import { IAgentHostAutoConnect, IAgentHostConnectProgress, IAgentHostConnectionLabels, IAgentHostGroup, IAgentHostPredecessor, IAgentHostStoppedState, IAgentHostSuccessor, LocalAgentHostRegistration } from '../../../common/agentHostSessionsProvider.js';
 import { buildAgentHostSessionWorkspace } from '../../../common/agentHostSessionWorkspace.js';
 import { DevContainerIdleTimeoutSettingId, DevContainerStopReason } from '../../../common/devContainerAgentHostService.js';
 import { IGitHubInfo, IChat, isActiveSessionStatus, ISession, ISessionEnvironment, SessionStatus, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, SESSION_WORKSPACE_GROUP_REMOTE } from '../../../../../services/sessions/common/session.js';
@@ -128,6 +130,8 @@ export interface IRemoteAgentHostSessionsProviderConfig {
 	/** Optional kind-scoped policy for automatically starting the host. */
 	readonly autoConnect?: IAgentHostAutoConnect;
 	readonly connectionLabels?: IAgentHostConnectionLabels;
+	/** Why the host is not running, when it was stopped deliberately rather than lost. */
+	readonly stoppedState?: IObservable<IAgentHostStoppedState | undefined>;
 	readonly hostDescription?: IObservable<string>;
 	readonly localRegistration?: IObservable<LocalAgentHostRegistration | undefined>;
 	readonly isVisibleInEnvironmentPicker?: IObservable<boolean>;
@@ -175,6 +179,8 @@ export interface IRemoteAgentHostSessionsProviderConfig {
 		connect(): Promise<void>;
 		stop(reason: DevContainerStopReason): Promise<boolean>;
 		remove(reason: DevContainerStopReason): Promise<boolean>;
+		/** Whether the container was stopped after inactivity. Opening its sessions then doesn't start it again; input does. */
+		readonly idleStopped?: IObservable<boolean>;
 	};
 	/** Resolves the source host that owns this container's detached worktree handles. Defaults to the local host. */
 	readonly resolveDevContainerWorktreeConnection?: () => Promise<IAgentConnection>;
@@ -238,6 +244,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	readonly showConnectionLog?: () => Promise<void>;
 	readonly autoConnect?: IAgentHostAutoConnect;
 	readonly connectionLabels?: IAgentHostConnectionLabels;
+	readonly stoppedState?: IObservable<IAgentHostStoppedState | undefined>;
 	readonly hostDescription?: IObservable<string>;
 	readonly isAvailableInEnvironmentPicker?: IObservable<boolean>;
 	readonly localRegistration?: IObservable<LocalAgentHostRegistration | undefined>;
@@ -318,6 +325,8 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	private readonly _devContainerLifecycle: IRemoteAgentHostSessionsProviderConfig['devContainerLifecycle'];
 	private _devContainerIdleSince: number | undefined;
 	private _devContainerIdleCheckRunning = false;
+	/** Whether input already started the container stopped after inactivity, so a failed start isn't retried on every keystroke. */
+	private _devContainerStartedOnInput = false;
 	private _devContainerArchiveOperations = 0;
 	private readonly _devContainerArchiveLimiter = this._register(new Limiter<void>(1));
 	private readonly _devContainerIdleScheduler = this._register(new RunOnceScheduler(() => {
@@ -416,6 +425,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		this.showConnectionLog = config.showConnectionLog;
 		this.autoConnect = config.autoConnect;
 		this.connectionLabels = config.connectionLabels;
+		this.stoppedState = config.stoppedState;
 		this.hostDescription = config.hostDescription;
 		this.localRegistration = config.localRegistration;
 		this.successor = config.successor;
@@ -518,6 +528,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				this._newSessionComposerService.inputVersion.read(reader);
 				this._scheduleDevContainerStopIfIdle();
 			}));
+			this._registerDevContainerActivity(this._devContainerLifecycle);
 		}
 	}
 
@@ -644,6 +655,58 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			throw new Error(localize('devContainerAgentHost.reconnectFailed', "Dev Container Agent Host '{0}' did not reconnect.", this.label));
 		}
 		this._scheduleDevContainerStopIfIdle();
+	}
+
+	/**
+	 * Treats the user's attention to this container's sessions as activity: it postpones the idle stop,
+	 * and typing starts a container stopped after inactivity, so it is ready when the message is sent.
+	 */
+	private _registerDevContainerActivity(lifecycle: NonNullable<IRemoteAgentHostSessionsProviderConfig['devContainerLifecycle']>): void {
+		if (lifecycle.idleStopped) {
+			this._register(runOnChange(lifecycle.idleStopped, idleStopped => {
+				if (idleStopped) {
+					this._devContainerStartedOnInput = false;
+				}
+			}));
+		}
+		this._register(runOnChange(this._newSessionComposerService.draftInputVersion, () =>
+			this._noteDevContainerActivity(this._newSessionComposerService.activeComposer.get()?.sessionResource?.get(), true)));
+		const chatInputListener = this._register(new MutableDisposable());
+		const watchChatInput = (widget: IChatWidget | undefined) => {
+			chatInputListener.value = widget?.inputEditor.onDidChangeModelContent(() => this._noteDevContainerActivity(widget.viewModel?.sessionResource, true));
+		};
+		watchChatInput(this._chatWidgetService.lastFocusedWidget);
+		this._register(this._chatWidgetService.onDidChangeFocusedWidget(watchChatInput));
+		const focusedSession = derived(this, reader => this._focusedSessionHostService.focusedHost.read(reader).session.read(reader)?.resource);
+		this._register(runOnChange(focusedSession, resource => this._noteDevContainerActivity(resource, false)));
+		this._register(Event.runAndSubscribe(onDidRegisterWindow, ({ window, disposables }) => {
+			disposables.add(addDisposableListener(window, 'focus', () => this._noteDevContainerActivity(focusedSession.get(), false)));
+		}, { window: mainWindow, disposables: this._store }));
+	}
+
+	private _noteDevContainerActivity(resource: URI | undefined, startIfIdleStopped: boolean): void {
+		const lifecycle = this._devContainerLifecycle;
+		if (!lifecycle || !resource || this._store.isDisposed) {
+			return;
+		}
+		const start = startIfIdleStopped && !this.connection && !this._devContainerStartedOnInput && !!lifecycle.idleStopped?.get();
+		// Only moves the idle start forward; the pending idle check reschedules itself, so typing doesn't reschedule it.
+		const postpone = !!this.connection && !this._devContainerIdleCheckRunning && this._devContainerIdleSince !== undefined;
+		if ((!start && !postpone) || !this._ownsSessionResource(resource)) {
+			return;
+		}
+		if (postpone) {
+			this._devContainerIdleSince = Date.now();
+			return;
+		}
+		this._devContainerStartedOnInput = true;
+		this._logService.info(`[${this.id}] Starting the Dev Container stopped after inactivity because input was typed.`);
+		void this._ensureDevContainerConnection().catch(error =>
+			this._logService.warn(`[${this.id}] Failed to start the Dev Container stopped after inactivity.`, error));
+	}
+
+	private _ownsSessionResource(resource: URI): boolean {
+		return this.getKnownSessions().some(session => isEqual(session.resource, resource) || session.chats.get().some(chat => isEqual(chat.resource, resource)));
 	}
 
 	private async _setDevContainerSessionArchived(sessionId: string, archived: boolean): Promise<void> {
@@ -1000,6 +1063,10 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	async prepareSessionForOpen(_session: ISession, reason: SessionResourceResolveReason): Promise<void> {
 		// Connecting on demand is a user connect that clears the disconnected mark, so restoring must not override the user's disconnect.
 		if (reason === 'restore' && this._isUserDisconnected?.()) {
+			return;
+		}
+		// A Dev Container stopped after inactivity starts again on input or a request, not when its session is shown.
+		if (this._devContainerLifecycle?.idleStopped?.get()) {
 			return;
 		}
 		if (!this._connection && this._connectOnDemand) {
