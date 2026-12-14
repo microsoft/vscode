@@ -1021,12 +1021,14 @@ export class TerminalService extends Disposable implements ITerminalService {
 		}
 
 		if (!config) {
-			config = this._terminalProfileService.getDefaultProfile();
+			// A programmatic default profile override also wins over a configured default profile
+			config = (options?.skipContributedProfileCheck ? undefined : await this._terminalProfileService.getDefaultProfileOverride())
+				?? this._terminalProfileService.getDefaultProfile();
 		}
 		const shellLaunchConfig = config && hasKey(config, { extensionIdentifier: true }) ? {} : this._terminalInstanceService.convertProfileToShellLaunchConfig(config || {});
 
 		// Get the contributed profile if it was provided
-		const contributedProfile = options?.skipContributedProfileCheck ? undefined : await this._getContributedProfile(shellLaunchConfig, options);
+		const contributedProfile = options?.skipContributedProfileCheck ? undefined : await this._getContributedProfile(shellLaunchConfig, config);
 
 		const splitActiveTerminal = typeof options?.location === 'object' && hasKey(options.location, { splitActiveTerminal: true })
 			? options.location.splitActiveTerminal
@@ -1124,9 +1126,9 @@ export class TerminalService extends Disposable implements ITerminalService {
 		return instance;
 	}
 
-	private async _getContributedProfile(shellLaunchConfig: IShellLaunchConfig, options?: ICreateTerminalOptions): Promise<IExtensionTerminalProfile | undefined> {
-		if (options?.config && hasKey(options.config, { extensionIdentifier: true })) {
-			return options.config;
+	private async _getContributedProfile(shellLaunchConfig: IShellLaunchConfig, config: ICreateTerminalOptions['config']): Promise<IExtensionTerminalProfile | undefined> {
+		if (config && hasKey(config, { extensionIdentifier: true })) {
+			return config;
 		}
 
 		return this._terminalProfileService.getContributedDefaultProfile(shellLaunchConfig);

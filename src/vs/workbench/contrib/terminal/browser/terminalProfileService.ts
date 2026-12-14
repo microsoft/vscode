@@ -288,18 +288,23 @@ export class TerminalProfileService extends Disposable implements ITerminalProfi
 		});
 	}
 
+	async getDefaultProfileOverride(): Promise<IExtensionTerminalProfile | undefined> {
+		const override = this._defaultProfileOverride;
+		if (!override) {
+			return undefined;
+		}
+		return this.contributedProfiles.find(p => p.extensionIdentifier === override.extensionIdentifier && p.id === override.id)
+			?? await this._getUnlistedInternalContributedProfile(override.extensionIdentifier, override.id);
+	}
+
 	async getContributedDefaultProfile(shellLaunchConfig: IShellLaunchConfig): Promise<IExtensionTerminalProfile | undefined> {
 		// prevents recursion with the MainThreadTerminalService call to create terminal
 		// and defers to the provided launch config when an executable is provided
 		if (shellLaunchConfig && !shellLaunchConfig.extHostTerminalId && !hasKey(shellLaunchConfig, { executable: true })) {
 			// Programmatic override takes priority over configuration
-			const override = this._defaultProfileOverride;
-			if (override) {
-				const overridden = this.contributedProfiles.find(p => p.extensionIdentifier === override.extensionIdentifier && p.id === override.id)
-					?? await this._getUnlistedInternalContributedProfile(override.extensionIdentifier, override.id);
-				if (overridden) {
-					return overridden;
-				}
+			const overridden = await this.getDefaultProfileOverride();
+			if (overridden) {
+				return overridden;
 			}
 			const key = await this.getPlatformKey();
 			const defaultProfileName = this._configurationService.getValue(`${TerminalSettingPrefix.DefaultProfile}${key}`);

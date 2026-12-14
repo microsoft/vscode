@@ -82,11 +82,16 @@ export interface ITerminalProfileService {
 	registerTerminalProfileProvider(extensionIdentifier: string, id: string, profileProvider: ITerminalProfileProvider): IDisposable;
 	/**
 	 * Overrides the default contributed terminal profile. When set,
-	 * {@link getContributedDefaultProfile} returns the matching profile
-	 * regardless of the user's configuration. Dispose the returned
-	 * disposable to remove the override.
+	 * {@link getContributedDefaultProfile} and {@link getDefaultProfileOverride}
+	 * return the matching profile regardless of the user's configuration.
+	 * Dispose the returned disposable to remove the override.
 	 */
 	overrideDefaultProfile(extensionIdentifier: string, id: string): IDisposable;
+	/**
+	 * The contributed profile that {@link overrideDefaultProfile} made the default,
+	 * if it is available.
+	 */
+	getDefaultProfileOverride(): Promise<IExtensionTerminalProfile | undefined>;
 }
 
 export interface ITerminalProfileProvider {

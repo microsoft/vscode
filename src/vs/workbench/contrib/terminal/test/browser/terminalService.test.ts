@@ -11,11 +11,12 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
-import { TerminalLocation, TitleEventSource, type IShellLaunchConfig, type ITerminalBackend, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
+import { TerminalLocation, TitleEventSource, type IExtensionTerminalProfile, type IShellLaunchConfig, type ITerminalBackend, type ITerminalProfile, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
+import { hasKey } from '../../../../../base/common/types.js';
+import { ITerminalGroupService, ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
 import { TerminalService } from '../../browser/terminalService.js';
-import { TERMINAL_CONFIG_SECTION } from '../../common/terminal.js';
+import { ITerminalProfileService, TERMINAL_CONFIG_SECTION } from '../../common/terminal.js';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import type { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
@@ -135,6 +136,27 @@ suite('Workbench - TerminalService', () => {
 		await resolveCwd.call(terminalService, local, false, { location: TerminalLocation.Panel }, true);
 
 		strictEqual(local.cwd, undefined);
+	});
+
+	test('opens the default profile override even when a local default profile is configured', async () => {
+		const zsh: ITerminalProfile = { profileName: 'zsh', path: '/bin/zsh', isDefault: true, isAutoDetected: false };
+		const environment: IExtensionTerminalProfile = { extensionIdentifier: 'agent-host', id: 'environment', title: 'GitHub Environment', icon: 'remote' };
+		const opened: string[] = [];
+		instantiationService.stub(ITerminalProfileService, 'getDefaultProfile', () => zsh);
+		instantiationService.stub(ITerminalInstanceService, 'convertProfileToShellLaunchConfig', (profile: ITerminalProfile) => ({ executable: profile.path }));
+		instantiationService.stub(ITerminalProfileService, 'getDefaultProfileOverride', async () => environment);
+		instantiationService.stub(ITerminalProfileService, 'getContributedDefaultProfile', async (shellLaunchConfig: IShellLaunchConfig) => hasKey(shellLaunchConfig, { executable: true }) ? undefined : environment);
+		instantiationService.stub(ITerminalProfileService, 'getContributedProfileProvider', (extensionIdentifier: string, id: string) => ({
+			createContributedTerminalProfile: async () => { opened.push(`${extensionIdentifier}/${id}`); }
+		}));
+		instantiationService.stub(ITerminalGroupService, 'createGroup', (shellLaunchConfig: IShellLaunchConfig) => {
+			opened.push(`local ${shellLaunchConfig.executable}`);
+			return { terminalInstances: [{} satisfies Partial<ITerminalInstance> as unknown as ITerminalInstance] };
+		});
+
+		await terminalService.createTerminal({ location: TerminalLocation.Panel });
+
+		deepStrictEqual(opened, ['agent-host/environment']);
 	});
 
 	suite('safeDisposeTerminal', () => {

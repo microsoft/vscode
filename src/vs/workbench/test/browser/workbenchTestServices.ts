@@ -2011,6 +2011,7 @@ export class TestTerminalProfileService implements ITerminalProfileService {
 	getContributedProfileProvider(extensionIdentifier: string, id: string): ITerminalProfileProvider | undefined { throw new Error('Method not implemented.'); }
 	registerTerminalProfileProvider(extensionIdentifier: string, id: string, profileProvider: ITerminalProfileProvider): IDisposable { throw new Error('Method not implemented.'); }
 	overrideDefaultProfile(extensionIdentifier: string, id: string): IDisposable { return Disposable.None; }
+	getDefaultProfileOverride(): Promise<IExtensionTerminalProfile | undefined> { return Promise.resolve(undefined); }
 }
 
 export class TestTerminalProfileResolverService implements ITerminalProfileResolverService {
