@@ -830,6 +830,48 @@
 	display: none;
 }
 
+.action-platform-tasks.ap-td .ap-td-detail.ap-td-sized {
+	flex: 0 0 var(--ap-td-logs-height);
+	min-height: 160px;
+}
+
+.action-platform-tasks.ap-td.ap-td-logs-max .ap-td-detail.ap-td-sized {
+	flex: 1 1 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-resizer {
+	flex: 0 0 8px;
+	height: 8px;
+	margin: -4px 0;
+	cursor: ns-resize;
+	position: relative;
+	touch-action: none;
+	outline: none;
+	z-index: 1;
+}
+
+.action-platform-tasks.ap-td .ap-td-resizer::after {
+	content: '';
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 3px;
+	height: 2px;
+	background: transparent;
+	transition: background var(--ap-td-speed);
+}
+
+.action-platform-tasks.ap-td .ap-td-resizer:hover::after,
+.action-platform-tasks.ap-td .ap-td-resizer:focus-visible::after,
+.action-platform-tasks.ap-td .ap-td-resizer.active::after {
+	background: var(--vscode-sash-hoverBorder, var(--ap-strong-border));
+}
+
+.action-platform-tasks.ap-td.ap-td-logs-max .ap-td-resizer,
+.action-platform-tasks.ap-td .ap-td-page:has(> .ap-td-detail:empty) > .ap-td-resizer {
+	display: none;
+}
+
 .action-platform-tasks.ap-td .ap-td-panel {
 	flex: 1;
 	min-height: 0;
@@ -1303,3 +1345,24 @@
 	font-family: var(--ap-mono);
 	white-space: pre-wrap;
 }
+
+.action-platform-tasks.ap-td .ap-ansi-bold {
+	font-weight: 700;
+}
+
+.action-platform-tasks.ap-td .ap-ansi-black { color: var(--vscode-terminal-ansiBlack); }
+.action-platform-tasks.ap-td .ap-ansi-red { color: var(--vscode-terminal-ansiRed, var(--ap-error)); }
+.action-platform-tasks.ap-td .ap-ansi-green { color: var(--vscode-terminal-ansiGreen, var(--ap-ok)); }
+.action-platform-tasks.ap-td .ap-ansi-yellow { color: var(--vscode-terminal-ansiYellow, var(--ap-warn)); }
+.action-platform-tasks.ap-td .ap-ansi-blue { color: var(--vscode-terminal-ansiBlue, var(--ap-info)); }
+.action-platform-tasks.ap-td .ap-ansi-magenta { color: var(--vscode-terminal-ansiMagenta); }
+.action-platform-tasks.ap-td .ap-ansi-cyan { color: var(--vscode-terminal-ansiCyan, var(--ap-info)); }
+.action-platform-tasks.ap-td .ap-ansi-white { color: var(--vscode-terminal-ansiWhite); }
+.action-platform-tasks.ap-td .ap-ansi-bright-black { color: var(--vscode-terminal-ansiBrightBlack, var(--ap-muted)); }
+.action-platform-tasks.ap-td .ap-ansi-bright-red { color: var(--vscode-terminal-ansiBrightRed, var(--ap-error)); }
+.action-platform-tasks.ap-td .ap-ansi-bright-green { color: var(--vscode-terminal-ansiBrightGreen, var(--ap-ok)); }
+.action-platform-tasks.ap-td .ap-ansi-bright-yellow { color: var(--vscode-terminal-ansiBrightYellow, var(--ap-warn)); }
+.action-platform-tasks.ap-td .ap-ansi-bright-blue { color: var(--vscode-terminal-ansiBrightBlue, var(--ap-info)); }
+.action-platform-tasks.ap-td .ap-ansi-bright-magenta { color: var(--vscode-terminal-ansiBrightMagenta); }
+.action-platform-tasks.ap-td .ap-ansi-bright-cyan { color: var(--vscode-terminal-ansiBrightCyan, var(--ap-info)); }
+.action-platform-tasks.ap-td .ap-ansi-bright-white { color: var(--vscode-terminal-ansiBrightWhite); }

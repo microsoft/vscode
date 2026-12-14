@@ -33,7 +33,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IMarkdownRendererService } from '../../../../platform/markdown/browser/markdownRenderer.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
@@ -44,6 +44,7 @@ import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IHostService } from '../../../services/host/browser/host.js';
+import { parseAnsi } from '../common/actionPlatformAnsi.js';
 import { ICommit, parseLog } from '../common/actionPlatformTaskEngine.js';
 import {
 	aggregateStep,
@@ -92,6 +93,14 @@ const taskIcon = registerIcon('action-platform-task-icon', Codicon.rocket, local
 const LIVE_LIMIT = 2000;
 
 const LOG_LINES = 500;
+
+const LOGS_HEIGHT_KEY = 'actionPlatform.taskDetails.logsHeight';
+
+const MIN_AREA_HEIGHT = 160;
+
+const RESIZE_STEP = 24;
+
+const PAGE_CHROME_HEIGHT = 56;
 
 type DetailTab = 'live' | 'input' | 'changes' | 'tests' | 'git' | 'context';
 
@@ -314,7 +323,10 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 	private root: HTMLElement | undefined;
 	private main: HTMLElement | undefined;
+	private page: HTMLElement | undefined;
 	private detail: HTMLElement | undefined;
+	private logsHeight: number | undefined;
+	private resizer: HTMLElement | undefined;
 	private tabBar: HTMLElement | undefined;
 	private body: HTMLElement | undefined;
 	private liveView: ILiveView | undefined;
@@ -357,7 +369,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		group: IEditorGroup,
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IThemeService themeService: IThemeService,
-		@IStorageService storage: IStorageService,
+		@IStorageService private readonly storage: IStorageService,
 		@IActionPlatformTasksService private readonly tasksService: IActionPlatformTasksService,
 		@IActionPlatformTaskEngine private readonly engine: IActionPlatformTaskEngine,
 		@IActionPlatformContextUpdates private readonly contextUpdates: IActionPlatformContextUpdates,
@@ -383,8 +395,13 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 		const page = append(this.root, $('.ap-t-page.ap-td-page'));
 
+		this.page = page;
 		this.main = append(page, $('.ap-mc-main.ap-td-main'));
+		this.resizer = append(page, $('.ap-td-resizer'));
 		this.detail = append(page, $('.ap-mc-detail.ap-td-detail'));
+		this.logsHeight = this.storage.getNumber(LOGS_HEIGHT_KEY, StorageScope.PROFILE);
+		this.createResizer(this.resizer);
+		this.applyLogsHeight();
 		this._register(this.tasksService.onDidChangeTasks(ids => {
 			if (this.taskId && ids.includes(this.taskId)) {
 				this.renderScheduler.schedule();
@@ -440,7 +457,91 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 	override layout(dimension: Dimension): void {
 		if (this.root) {
 			this.root.style.height = `${dimension.height}px`;
+			this.applyLogsHeight(dimension.height);
 		}
+	}
+
+	private maxLogsHeight(pageHeight: number): number {
+		return Math.max(MIN_AREA_HEIGHT, pageHeight - PAGE_CHROME_HEIGHT - MIN_AREA_HEIGHT);
+	}
+
+	private applyLogsHeight(pageHeight: number | undefined = this.page?.clientHeight): void {
+		const resizer = this.resizer;
+		const detail = this.detail;
+
+		if (!resizer || !detail) {
+			return;
+		}
+
+		if (this.logsHeight === undefined || !pageHeight) {
+			detail.classList.remove('ap-td-sized');
+			detail.style.removeProperty('--ap-td-logs-height');
+
+			return;
+		}
+
+		const height = Math.min(Math.max(this.logsHeight, MIN_AREA_HEIGHT), this.maxLogsHeight(pageHeight));
+
+		detail.classList.add('ap-td-sized');
+		detail.style.setProperty('--ap-td-logs-height', `${height}px`);
+		resizer.setAttribute('aria-valuemin', String(MIN_AREA_HEIGHT));
+		resizer.setAttribute('aria-valuemax', String(this.maxLogsHeight(pageHeight)));
+		resizer.setAttribute('aria-valuenow', String(height));
+	}
+
+	private setLogsHeight(height: number, persist: boolean): void {
+		const pageHeight = this.page?.clientHeight ?? 0;
+
+		this.logsHeight = Math.min(Math.max(height, MIN_AREA_HEIGHT), this.maxLogsHeight(pageHeight));
+		this.applyLogsHeight(pageHeight);
+
+		if (persist) {
+			this.storage.store(LOGS_HEIGHT_KEY, this.logsHeight, StorageScope.PROFILE, StorageTarget.USER);
+		}
+	}
+
+	private currentLogsHeight(): number {
+		return this.detail?.getBoundingClientRect().height ?? MIN_AREA_HEIGHT;
+	}
+
+	private createResizer(handle: HTMLElement): void {
+		handle.setAttribute('role', 'separator');
+		handle.setAttribute('aria-orientation', 'horizontal');
+		handle.setAttribute('aria-label', localize('actionPlatform.mc.resizeLogs', "Resize Logs"));
+		handle.tabIndex = 0;
+
+		this._register(addDisposableListener(handle, EventType.POINTER_DOWN, (event: PointerEvent) => {
+			const startY = event.clientY;
+			const startHeight = this.currentLogsHeight();
+
+			event.preventDefault();
+			handle.setPointerCapture(event.pointerId);
+			handle.classList.add('active');
+
+			const drag = new DisposableStore();
+
+			drag.add(addDisposableListener(handle, EventType.POINTER_MOVE, (move: PointerEvent) => {
+				this.setLogsHeight(startHeight + startY - move.clientY, false);
+			}));
+
+			const end = () => {
+				drag.dispose();
+				handle.classList.remove('active');
+				this.setLogsHeight(this.currentLogsHeight(), true);
+			};
+
+			drag.add(addDisposableListener(handle, EventType.POINTER_UP, end));
+			drag.add(addDisposableListener(handle, 'pointercancel', end));
+		}));
+
+		this._register(addDisposableListener(handle, EventType.KEY_DOWN, (event: KeyboardEvent) => {
+			if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') {
+				return;
+			}
+
+			event.preventDefault();
+			this.setLogsHeight(this.currentLogsHeight() + (event.key === 'ArrowUp' ? RESIZE_STEP : -RESIZE_STEP), true);
+		}));
 	}
 
 	private async loadSession(): Promise<void> {
@@ -1591,7 +1692,14 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 			return;
 		}
 
-		body.textContent = `${event.kind === 'command' ? '$ ' : ''}${text}`;
+		const prefix = event.kind === 'command' ? '$ ' : '';
+
+		for (const segment of parseAnsi(`${prefix}${text}`)) {
+			const span = append(body, $('span'));
+
+			span.textContent = segment.text;
+			span.classList.add(...segment.classes);
+		}
 	}
 
 	private removeFirstLogLine(log: HTMLElement): void {
