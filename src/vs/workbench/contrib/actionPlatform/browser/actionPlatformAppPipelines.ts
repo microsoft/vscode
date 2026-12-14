@@ -302,12 +302,18 @@ export class AppPipelinesTab extends AppTab {
 
 		pre.tabIndex = 0;
 		pre.setAttribute('aria-label', localize('actionPlatform.app.logLabel', "Run log output"));
-		pre.textContent = this.logError && !text ? this.logError : text || (this.log ? localize('actionPlatform.app.noLog', "No output yet.") : localize('actionPlatform.app.loading', "Loading…"));
+		pre.textContent = this.logError && !text ? this.logUnavailable(run) : text || (this.log ? localize('actionPlatform.app.noLog', "No output yet.") : localize('actionPlatform.app.loading', "Loading…"));
 		scroller.scrollTop = this.follow ? scroller.scrollHeight : this.logScroll;
 		ui.listen(scroller, 'scroll', () => {
 			this.logScroll = scroller.scrollTop;
 			this.follow = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
 		});
+	}
+
+	private logUnavailable(run: IActionPlatformPipelineRun): string {
+		return ciStateOf(run) === CiState.Running
+			? localize('actionPlatform.app.logPending', "The run is still starting: no log yet. It refreshes on its own.")
+			: localize('actionPlatform.app.logGone', "No log available. The platform may no longer have it.");
 	}
 
 	private renderActions(container: HTMLElement, run: IActionPlatformPipelineRun, failed: boolean, ui: AppUi): void {
