@@ -6,10 +6,13 @@
 /**
  * VS Code extension contract for GitHub's Computer Use plugin. The local macOS Agent Host publishes
  * {@link IComputerUseStatusV1} as the root transient value {@link COMPUTER_USE_STATUS_KEY} to set up the plugin's
- * macOS permissions; clients send {@link IComputerUseRequest}s through {@link COMPUTER_USE_REQUEST_KEY}. Both ride
+ * macOS permissions; clients send {@link IComputerUseRequest}s through {@link COMPUTER_USE_REQUEST_KEY}. On every
+ * platform, the local Agent Host publishes whether its Copilot chats offer Computer Use, and whether it is on, as
+ * {@link IComputerUseAvailabilityV1} in {@link COMPUTER_USE_AVAILABILITY_KEY}, and takes
+ * {@link IComputerUseTurnOnRequest}s through {@link COMPUTER_USE_TURN_ON_REQUEST_KEY}. All of these ride
  * namespaced root config values, not AHP proper, so hosts without the feature publish nothing and clients keep the
- * ordinary elicitation UI. A host that offers the agent a way to turn Computer Use on asks through a chat input request
- * marked with {@link COMPUTER_USE_ACTIVATION_META_KEY}.
+ * ordinary elicitation UI and offer nothing. A host that offers the agent a way to turn Computer Use on asks through a
+ * chat input request marked with {@link COMPUTER_USE_ACTIVATION_META_KEY}.
  *
  * The host stays authoritative: a permission is `granted` only after Copilot Computer Use's helper verified it, and
  * every operation runs through the plugin's own MCP connection, which the Copilot runtime owns. Values read off the
@@ -26,6 +29,21 @@ export const COMPUTER_USE_STATUS_KEY = 'vscode.computerUse.status';
  * key before acting, so a repeated identical gesture still lands.
  */
 export const COMPUTER_USE_REQUEST_KEY = 'vscode.computerUse.request';
+
+/**
+ * Root transient value carrying the host's {@link IComputerUseAvailabilityV1}: whether the Copilot chats on its shared
+ * runtime offer Computer Use, and whether it is on. Absent when the host doesn't offer it or couldn't tell, e.g. when
+ * it couldn't resolve the organization's policy; clients then promote nothing. The host withdraws it with `null`,
+ * because JSON drops `undefined`.
+ */
+export const COMPUTER_USE_AVAILABILITY_KEY = 'vscode.computerUse.availability';
+
+/**
+ * Root config key a client writes an {@link IComputerUseTurnOnRequest} to, to turn Computer Use on as `/computer on`
+ * does. The host claims the request's nonce and clears the key before acting, and answers through the availability it
+ * publishes. Clients write it only to a host that publishes {@link COMPUTER_USE_AVAILABILITY_KEY}.
+ */
+export const COMPUTER_USE_TURN_ON_REQUEST_KEY = 'vscode.computerUse.turnOnRequest';
 
 /**
  * Namespaced `_meta` key on the chat input request that stands for a setup in the chat. Clients that understand it
@@ -159,6 +177,24 @@ export interface IComputerUseHelperAppV1 {
 
 // #endregion
 
+// #region Availability
+
+/**
+ * - `off`: the runtime has the built-in plugin, and it is off. The only state in which turning it on can help.
+ * - `on`: turned on with `/computer on`, the agent's card, or a client's request. Saved for Copilot on that machine.
+ * - `blocked`: the user's organization turned it off through managed settings. Wins over every other state.
+ * - `notInstalled`: the runtime has no built-in plugin, e.g. while it downloads, or on a platform without a build.
+ */
+export const computerUseAvailabilityStates = ['off', 'on', 'blocked', 'notInstalled'] as const;
+export type ComputerUseAvailabilityState = typeof computerUseAvailabilityStates[number];
+
+export interface IComputerUseAvailabilityV1 {
+	readonly schemaVersion: 1;
+	readonly state: ComputerUseAvailabilityState;
+}
+
+// #endregion
+
 // #region Requests
 
 /** The value a client writes to {@link COMPUTER_USE_REQUEST_KEY}. */
@@ -195,6 +231,21 @@ export function isComputerUseRequest(value: unknown): value is IComputerUseReque
 		return false;
 	}
 	return computerUsePermissionActions.includes(action) === (request.permission !== undefined);
+}
+
+/** The value a client writes to {@link COMPUTER_USE_TURN_ON_REQUEST_KEY}. */
+export interface IComputerUseTurnOnRequest {
+	/** Fresh per gesture; the host ignores nonces it has already seen. */
+	readonly nonce: string;
+}
+
+/** Whether `value` is a well-formed {@link IComputerUseTurnOnRequest}. */
+export function isComputerUseTurnOnRequest(value: unknown): value is IComputerUseTurnOnRequest {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return false;
+	}
+	const request: Partial<Record<keyof IComputerUseTurnOnRequest, unknown>> = value;
+	return isBoundedId(request.nonce);
 }
 
 // #endregion

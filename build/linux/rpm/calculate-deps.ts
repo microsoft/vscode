@@ -5,11 +5,12 @@
 
 import { spawnSync } from 'child_process';
 import { constants, statSync } from 'fs';
-import { additionalDeps } from './dep-lists.ts';
+import { getAdditionalDeps } from './dep-lists.ts';
+import type { RpmArchString } from './types.ts';
 
-export function generatePackageDeps(files: string[]): Set<string>[] {
+export function generatePackageDeps(files: string[], arch: RpmArchString): Set<string>[] {
 	const dependencies: Set<string>[] = files.map(file => calculatePackageDeps(file));
-	const additionalDepsSet = new Set(additionalDeps);
+	const additionalDepsSet = new Set(getAdditionalDeps(arch));
 	dependencies.push(additionalDepsSet);
 	return dependencies;
 }

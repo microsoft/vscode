@@ -57,6 +57,7 @@ import './mainThreadQuickDiff.js';
 import './mainThreadDocumentDiff.js';
 import './mainThreadQuickOpen.js';
 import './mainThreadRemoteConnectionData.js';
+import './mainThreadRemoteAgentHosts.js';
 import './mainThreadSaveParticipant.js';
 import './mainThreadSpeech.js';
 import './mainThreadEditSessionIdentityParticipant.js';
@@ -106,7 +107,6 @@ import './mainThreadChatOutputRenderer.js';
 import './mainThreadChatSessions.js';
 import './mainThreadDataChannels.js';
 import './mainThreadMeteredConnection.js';
-import './mainThreadGitExtensionService.js';
 import './mainThreadBrowsers.js';
 
 export class ExtensionPoints implements IWorkbenchContribution {

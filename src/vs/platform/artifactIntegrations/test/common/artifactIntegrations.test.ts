@@ -13,7 +13,7 @@ import { constObservable, ISettableObservable, observableValue, waitForState } f
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { ArtifactAction, ArtifactActionRejectedError, ArtifactAuthenticationRequiredError, ArtifactAutomationOption, ArtifactContributionView, ArtifactDetails, ArtifactPromptReceipt, ArtifactRecord, IArtifactAutomationContext, IArtifactBindingContext, IArtifactDetailsModel, IArtifactIntegration, IArtifactIntegrationBinding, isArtifactRunSettled } from '../../common/artifactIntegration.js';
+import { ArtifactAction, ArtifactActionRejectedError, ArtifactActor, ArtifactAuthenticationRequiredError, ArtifactAutomationOption, ArtifactContributionView, ArtifactDetails, ArtifactPromptReceipt, ArtifactRecord, IArtifactAutomationContext, IArtifactBindingContext, IArtifactDetailsModel, IArtifactIntegration, IArtifactIntegrationBinding, isArtifactRunSettled } from '../../common/artifactIntegration.js';
 import { applyArtifactAutomationSelection, disableArtifactAutomation, reconcileArtifactAutomationOptions } from '../../common/artifactAutomationConfiguration.js';
 import { formatArtifactAutomationNotice, isArtifactAutomationEnabledRules, isArtifactAutomationNoticeChanges, mergeArtifactAutomationNotices } from '../../common/artifactIntegrationNotices.js';
 import { ArtifactIntegrationRegistry } from '../../common/artifactIntegrationRegistry.js';
@@ -36,6 +36,16 @@ class MemoryStorage implements IArtifactIntegrationStorage {
 			throw this.failure;
 		}
 		this.value = value;
+	}
+}
+
+/** Records the run state changes the execution service logs. */
+class RunLogService extends NullLogService {
+	readonly lines: string[] = [];
+	override info(message: string): void {
+		if (message.startsWith('[ArtifactIntegrations]')) {
+			this.lines.push(message);
+		}
 	}
 }
 
@@ -162,11 +172,19 @@ function fixture(store: DisposableStore, action: ArtifactAction = codeAction, st
 		return handle;
 	};
 	const deletedSessions = store.add(new Emitter<string>());
+	const archivedSessions = new Set<string>();
+	const archivedChanges = store.add(new Emitter<{ session: string; archived: boolean }>());
+	const sessionLeases: string[] = [];
 	const runtime: IArtifactRuntime = {
 		authority: { id: 'test-authority', targetHost: 'test-host', location: 'host' },
 		available, enabled,
 		isOwner: () => !store.isDisposed,
-		acquireSession: async () => ({ object: session, dispose() { } }),
+		acquireSession: async id => {
+			sessionLeases.push(id);
+			return { object: session, dispose: () => { sessionLeases.splice(sessionLeases.indexOf(id), 1); } };
+		},
+		isSessionArchived: async id => archivedSessions.has(id),
+		onDidChangeSessionArchived: archivedChanges.event,
 		onDidDeleteSession: deletedSessions.event,
 		authorize: async () => ({ kind: 'allowed' }),
 		postNotice: async notice => { notices.push(notice); },
@@ -183,14 +201,25 @@ function fixture(store: DisposableStore, action: ArtifactAction = codeAction, st
 			},
 		},
 	};
-	const service = store.add(new ArtifactIntegrationService(runtime, storage, registry, store.add(new NullLogService())));
+	const logService = store.add(new RunLogService());
+	const service = store.add(new ArtifactIntegrationService(runtime, storage, registry, logService));
 	return {
-		service, registry, registration, integration, bindings, available, enabled, session, progress, submitted, notices, recovered, handles, runtime, storage, authenticationRequests,
+		service, registry, registration, integration, bindings, available, enabled, session, progress, submitted, notices, recovered, handles, runtime, storage, authenticationRequests, logService,
 		counts: () => ({ resources, disposedResources }),
 		setCredentialScope: (scope: string) => { credentialScope = scope; },
 		setCanonicalKey: (key: string) => { canonicalKey = key; },
 		setAuthenticationRequired: (required: boolean) => { authenticationRequired = required; changed.fire(); },
 		deleteSession: (id: string) => deletedSessions.fire(id),
+		sessionLeases: () => [...sessionLeases].sort(),
+		markArchived: (id: string) => archivedSessions.add(id),
+		setArchived: (id: string, archived: boolean) => {
+			if (archived) {
+				archivedSessions.add(id);
+			} else {
+				archivedSessions.delete(id);
+			}
+			archivedChanges.fire({ session: id, archived });
+		},
 		onAuthentication: (hook: (token: CancellationToken) => Promise<void>) => { authenticationHook = hook; },
 	};
 }
@@ -259,6 +288,51 @@ suite('Artifact Integrations', () => {
 			initiallyDisabled: { resources: 0, disposedResources: 0 }, resumed: true, active: false,
 			counts: { resources: 1, disposedResources: 1 }, unchanged: true,
 		});
+	}));
+
+	test('restores automation only in sessions that are not archived, and archiving releases a session until it is unarchived', () => run(async store => {
+		const firstStore = store.add(new DisposableStore());
+		const first = fixture(firstStore);
+		for (const session of ['active', 'archived']) {
+			const reference = firstStore.add(await first.service.acquireArtifact(session, artifact.id));
+			await reference.object.configure('test', 0, { automatic: true });
+		}
+		await first.service.whenIdle();
+		firstStore.dispose();
+		await first.service.whenIdle();
+		const f = fixture(store, codeAction, first.storage);
+		f.markArchived('archived');
+		const observe = () => ({ leases: f.sessionLeases(), automating: f.bindings.filter(binding => binding.automation).map(binding => binding.context.session) });
+		await f.service.initialize();
+		const restored = observe();
+		f.setArchived('active', true);
+		await timeout(0);
+		const archived = observe();
+		f.setArchived('archived', false);
+		await timeout(0);
+		assert.deepStrictEqual({ restored, archived, unarchived: observe() }, {
+			restored: { leases: ['active'], automating: ['active'] },
+			archived: { leases: [], automating: [] },
+			unarchived: { leases: ['archived'], automating: ['archived'] },
+		});
+	}));
+
+	test('artifacts of a session share one acquisition of it, which loads once and is released with the last of them', () => run(async store => {
+		const f = fixture(store);
+		const second: ArtifactRecord = { ...artifact, id: 'second', resource: 'https://example.test/second' };
+		f.session.set({ availability: { kind: 'loading' }, archived: false, artifacts: [] }, undefined);
+		const acquisitions = Promise.all([f.service.acquireArtifact('session', artifact.id), f.service.acquireArtifact('session', second.id)]);
+		await timeout(0);
+		const loading = f.sessionLeases();
+		f.session.set({ availability: { kind: 'available' }, archived: false, artifacts: [artifact, second] }, undefined);
+		const [first, other] = await acquisitions;
+		const loaded = f.sessionLeases();
+		first.dispose();
+		await timeout(0);
+		const one = f.sessionLeases();
+		other.dispose();
+		await timeout(0);
+		assert.deepStrictEqual({ loading, loaded, one, none: f.sessionLeases() }, { loading: ['session'], loaded: ['session'], one: ['session'], none: [] });
 	}));
 
 	for (const busy of [false, true]) {
@@ -370,6 +444,24 @@ suite('Artifact Integrations', () => {
 			grants: { automatic: { kind: 'agent', chat: 'agent-chat', turnId: 'agent-turn' } },
 			run: { integrationId: 'test', requestedBy: { kind: 'agent', chat: 'chat', turnId: 'turn' } },
 			notices: ['Requested by the agent and confirmed by you.'],
+		});
+	}));
+
+	test('notices name the agent that turned a rule on without the person confirming it only in their title', () => run(async store => {
+		const f = fixture(store);
+		const reference = store.add(await f.service.acquireArtifact('session', artifact.id));
+		await reference.object.configure('test', 0, { automatic: true }, { kind: 'agent', chat: 'agent-chat', turnId: 'agent-turn', autoApproved: true });
+		await timeout(0);
+		assert.deepStrictEqual({
+			grants: reference.object.snapshot.get().contributions[0].configuration.grants,
+			notices: f.notices.map(notice => notice.content.split('\n\n')),
+		}, {
+			grants: { automatic: { kind: 'agent', chat: 'agent-chat', turnId: 'agent-turn', autoApproved: true } },
+			notices: [[
+				'The agent **enabled Automatically Act** for Example',
+				'Autopilot keeps working automatically, sending messages to the agent in this chat when there is work to do.',
+				'Run Act automatically.',
+			]],
 		});
 	}));
 
@@ -930,6 +1022,17 @@ suite('Artifact Integrations', () => {
 		assert.deepStrictEqual(f.service.ledger.state.get().runs.map(run => [run.chat, run.state]), [['invoking-chat', 'completed']]);
 	}));
 
+	test('a manual run records whether it was requested through a general action', () => run(async store => {
+		const f = fixture(store);
+		const reference = store.add(await f.service.acquireArtifact('session', artifact.id));
+		const binding = f.bindings[0];
+		const state = await reference.object.invoke('test', 'act', 'chat', 'state');
+		await f.service.whenIdle();
+		binding.view.set({ ...binding.view.get(), stateActions: [], generalActions: [{ id: 'act', enabled: true }] }, undefined);
+		const general = await reference.object.invoke('test', 'act', 'chat', 'general');
+		assert.deepStrictEqual([state.generalAction, general.generalAction], [undefined, true]);
+	}));
+
 	test('changing one automation control does not revoke another control in the same binding', () => run(async store => {
 		const started = new DeferredPromise<void>();
 		const finish = new DeferredPromise<void>();
@@ -982,6 +1085,27 @@ suite('Artifact Integrations', () => {
 		assert.deepStrictEqual(reference.object.snapshot.get().mainIntegrationId, 'preferred');
 	}));
 
+	test('automation can be turned on while the resource refreshes its last known state, but not while it first loads', () => run(async store => {
+		const f = fixture(store);
+		const reference = store.add(await f.service.acquireArtifact('session', artifact.id));
+		const binding = f.bindings[0];
+		const enable = async (availability: ArtifactContributionView['availability']) => {
+			binding.view.set({ ...binding.view.get(), availability }, undefined);
+			const revision = reference.object.snapshot.get().contributions[0].configuration.revision;
+			try {
+				await reference.object.configure('test', revision, { automatic: true });
+				await reference.object.configure('test', revision + 1, { automatic: false });
+				return 'enabled';
+			} catch (error) {
+				return error instanceof Error ? error.name : String(error);
+			}
+		};
+		assert.deepStrictEqual({
+			stale: await enable({ kind: 'stale', reason: 'Refreshing.' }),
+			loading: await enable({ kind: 'loading' }),
+		}, { stale: 'enabled', loading: 'ArtifactAutomationSelectionError' });
+	}));
+
 	test('automatic prompts target origin, manual prompts target the captured chat, and acceptance is not completion', () => run(async store => {
 		const action: ArtifactAction = { id: 'act', label: 'Analyse', iconId: 'search', kind: 'prompt', prepare: async () => ({ kind: 'ready', value: { text: 'Analyse this resource' } }) };
 		const f = fixture(store, action);
@@ -1015,17 +1139,27 @@ suite('Artifact Integrations', () => {
 			notices: [{
 				kind: 'enabled', session: 'session', chat: 'origin-chat', iconId: 'link',
 				lines: [
-					'Automatically Act enabled for Example',
+					'**Automatically Act enabled** for Example',
+					'Autopilot keeps working automatically, sending messages to the agent in this chat when there is work to do.',
 					'Run Act automatically.',
 				],
 			}, {
 				kind: 'disabled', session: 'session', chat: 'origin-chat', iconId: undefined,
-				lines: [
-					'Automatically Act disabled for Example',
-					'No new automatic runs will start for this rule. Pending runs will be cancelled; work already sent may still finish. Completed changes are not undone.',
-					'No automation rules remain enabled for this artifact integration.',
-				],
+				lines: ['**Automatically Act disabled** for Example'],
 			}],
+			prompts: [],
+		});
+	}));
+
+	test('lets an integration post a status notice about its resource only while the artifact is recorded', () => run(async store => {
+		const f = fixture(store);
+		store.add(await f.service.acquireArtifact('session', artifact.id));
+		const context = f.bindings[0].context;
+		await context.postNotice!('Checks failed: *Windows* / [Unit].');
+		f.session.set({ ...f.session.get(), artifacts: [] }, undefined);
+		await assert.rejects(() => context.postNotice!('The artifact was removed.'));
+		assert.deepStrictEqual({ notices: f.notices, prompts: f.submitted }, {
+			notices: [{ session: 'session', artifact, kind: 'status', content: 'Checks failed: \\*Windows\\* / \\[Unit\\].', iconId: 'link' }],
 			prompts: [],
 		});
 	}));
@@ -1051,9 +1185,58 @@ suite('Artifact Integrations', () => {
 			disabledReason: notice.content.includes('Attempt limit reached'),
 			remaining: notice.content.includes('Still enabled: Merge'),
 		})), [
-			{ kind: 'enabled', heading: 'Autopilot updated for Example \\(2 rules\\)', changedMode: false, modeExplanation: false, disabledReason: false, remaining: false },
-			{ kind: 'changed', heading: 'Merge updated for Example', changedMode: true, modeExplanation: true, disabledReason: false, remaining: false },
-			{ kind: 'disabled', heading: 'Repair disabled for Example', changedMode: false, modeExplanation: false, disabledReason: true, remaining: true },
+			{ kind: 'enabled', heading: '**Autopilot enabled** for Example (2 rules)', changedMode: false, modeExplanation: false, disabledReason: false, remaining: false },
+			{ kind: 'changed', heading: '**Merge updated** for Example', changedMode: true, modeExplanation: true, disabledReason: false, remaining: false },
+			{ kind: 'disabled', heading: '**Repair disabled** for Example', changedMode: false, modeExplanation: false, disabledReason: true, remaining: true },
+		]);
+	}));
+
+	test('notices name the agent that changed automation and the kind of artifact', () => run(async store => {
+		const options: readonly ArtifactAutomationOption[] = [
+			{ id: 'repair', kind: 'boolean', label: 'Repair', description: 'Repair failures.', defaultValue: false, actionIds: ['act'], maxAttempts: 2 },
+			{ id: 'review', kind: 'boolean', label: 'Review', description: 'Address reviews.', defaultValue: false, actionIds: ['act'], maxAttempts: 2 },
+		];
+		const f = fixture(store, codeAction, new MemoryStorage(), artifact, options);
+		f.registration.dispose();
+		store.add(f.registry.register({ ...f.integration, artifactKind: 'PR' }, 'test-runtime'));
+		f.runtime.getAgentName = chat => chat === 'copilot-chat' ? 'Copilot' : undefined;
+		const copilot: ArtifactActor = { kind: 'agent', chat: 'copilot-chat', autoApproved: true };
+		const reference = store.add(await f.service.acquireArtifact('session', artifact.id));
+		await reference.object.configure('test', 0, { repair: true, review: true }, copilot);
+		await reference.object.configure('test', 1, { repair: false });
+		await reference.object.configure('test', 2, { review: false }, { kind: 'agent', chat: 'unknown-chat' });
+		await reference.object.configure('test', 3, { repair: true, review: true });
+		await reference.object.configure('test', 4, { repair: false, review: false }, copilot);
+		await timeout(0);
+		assert.deepStrictEqual(f.notices.map(notice => ({ kind: notice.artifactKind, heading: notice.content.split('\n')[0] })), [
+			{ kind: 'PR', heading: 'Copilot **enabled Autopilot** for PR: Example (2 rules)' },
+			{ kind: 'PR', heading: '**Repair disabled** for PR: Example' },
+			{ kind: 'PR', heading: 'The agent **disabled Review** for PR: Example' },
+			{ kind: 'PR', heading: '**Autopilot enabled** for PR: Example (2 rules)' },
+			{ kind: 'PR', heading: 'Copilot **disabled Autopilot** for PR: Example (2 rules)' },
+		]);
+	}));
+
+	test('notices only say Autopilot is off when no integration of the artifact keeps a rule on', () => run(async store => {
+		const options: readonly ArtifactAutomationOption[] = [
+			{ id: 'repair', kind: 'boolean', label: 'Repair', description: 'Repair failures.', defaultValue: false, actionIds: ['act'], maxAttempts: 2 },
+			{ id: 'review', kind: 'boolean', label: 'Review', description: 'Address reviews.', defaultValue: false, actionIds: ['act'], maxAttempts: 2 },
+		];
+		const f = fixture(store, codeAction, new MemoryStorage(), artifact, options);
+		store.add(f.registry.register({ ...f.integration, id: 'other', automationOptions: [{ ...options[0], label: 'Deploy' }, { ...options[1], label: 'Publish' }] }, 'test-runtime'));
+		const reference = store.add(await f.service.acquireArtifact('session', artifact.id));
+		await reference.object.configure('test', 0, { repair: true, review: true });
+		await reference.object.configure('other', 0, { repair: true });
+		await reference.object.configure('test', 1, { repair: false, review: false });
+		await reference.object.configure('other', 1, { repair: false });
+		await reference.object.configure('test', 2, { repair: true, review: true });
+		await reference.object.configure('test', 3, { repair: false, review: false });
+		await timeout(0);
+		assert.deepStrictEqual(f.notices.slice(2).map(notice => notice.content.split('\n\n').filter(block => !block.startsWith('- '))), [
+			['**Autopilot updated** for Example (2 rules)', 'Still enabled: Deploy.'],
+			['**Deploy disabled** for Example'],
+			['**Autopilot enabled** for Example (2 rules)', 'Autopilot keeps working automatically, sending messages to the agent in this chat when there is work to do.'],
+			['**Autopilot disabled** for Example (2 rules)'],
 		]);
 	}));
 
@@ -1078,11 +1261,13 @@ suite('Artifact Integrations', () => {
 			merged: formatArtifactAutomationNotice('Example', merged.changes, merged.enabledRules),
 			toggled: formatArtifactAutomationNotice('Example', toggled.changes, toggled.enabledRules),
 			integrations: stillEnabled(integrations),
-			disabledAcrossIntegrations: stillEnabled(disabledAcrossIntegrations),
+			disabledAcrossIntegrations: formatArtifactAutomationNotice('Example', disabledAcrossIntegrations.changes, disabledAcrossIntegrations.enabledRules).content,
 		}, {
 			merged: {
 				kind: 'changed', content: [
-					'Autopilot updated for Example \\(3 rules\\)',
+					'**Autopilot updated** for Example (3 rules)',
+					'',
+					'Autopilot keeps working automatically, sending messages to the agent in this chat when there is work to do.',
 					'',
 					'- **Repair enabled**\\',
 					'  Repair failures.',
@@ -1092,20 +1277,17 @@ suite('Artifact Integrations', () => {
 					'- **Address \\*Reviews\\* disabled**\\',
 					'  Attempt limit reached',
 					'',
-					'No new automatic runs will start for the disabled rules. Pending runs will be cancelled; work already sent may still finish. Completed changes are not undone.',
-					'',
 					'Still enabled: Repair, Merge.',
 				].join('\n'),
 			},
-			toggled: {
-				kind: 'disabled', content: [
-					'Repair disabled for Example',
-					'No new automatic runs will start for this rule. Pending runs will be cancelled; work already sent may still finish. Completed changes are not undone.',
-					'No automation rules remain enabled for this artifact integration.',
-				].join('\n\n'),
-			},
+			toggled: { kind: 'disabled', content: '**Repair disabled** for Example' },
 			integrations: 'Still enabled: Repair.',
-			disabledAcrossIntegrations: 'No automation rules remain enabled for these artifact integrations.',
+			disabledAcrossIntegrations: [
+				'**Autopilot disabled** for Example (2 rules)',
+				'',
+				'- **Repair disabled**',
+				'- **Review disabled**',
+			].join('\n'),
 		});
 	});
 
@@ -1116,7 +1298,9 @@ suite('Artifact Integrations', () => {
 		], []), {
 			kind: 'changed',
 			content: [
-				'Autopilot updated for Example \\(2 rules\\)',
+				'**Autopilot updated** for Example (2 rules)',
+				'',
+				'Autopilot keeps working automatically, sending messages to the agent in this chat when there is work to do.',
 				'',
 				'- **\\*Repair\\* failures updated**\\',
 				'  Use \\[this\\]\\(command:run\\). Then push.',
@@ -1175,8 +1359,9 @@ suite('Artifact Integrations', () => {
 		const reference = store.add(await f.service.acquireArtifact('session', artifact.id));
 		await reference.object.configure('test', 0, { automatic: true });
 		await timeout(0);
-		assert.deepStrictEqual(f.notices[0].content.split('\n\n').slice(0, 2), [
-			'\\*Automatically Act\\* enabled for \\[Example\\]\\(command:run\\)',
+		const [title, , description] = f.notices[0].content.split('\n\n');
+		assert.deepStrictEqual([title, description], [
+			'**\\*Automatically Act\\* enabled** for \\[Example\\]\\(command:run\\)',
 			'Use \\[this\\]\\(command:run\\).',
 		]);
 	}));
@@ -1265,6 +1450,14 @@ suite('Artifact Integrations', () => {
 		});
 	}));
 
+	test('prompt presentation carries how the action describes itself while it runs', () => run(async store => {
+		const f = fixture(store, { id: 'act', label: 'Analyse', iconId: 'graph', activityLabel: 'Analysing', kind: 'prompt', prepare: async () => ({ kind: 'ready', value: { text: 'Analyse' } }) });
+		const model = store.add(await f.service.acquireArtifact('session', artifact.id)).object;
+		const requested = await model.invoke('test', 'act', 'invoking-chat', 'manual');
+		await waitForState(f.service.ledger.state, state => state.runs.some(run => run.id === requested.id && run.state === 'submitted'));
+		assert.deepStrictEqual(f.submitted[0].presentation?.action, { label: 'Analyse', iconId: 'graph', activityLabel: 'Analysing' });
+	}));
+
 	test('prompt-supplied details replace the linked details in the presentation and are not part of the prompt', () => run(async store => {
 		const promptDetails = {
 			title: 'Failing', availability: { kind: 'available' as const }, links: [{ kind: 'action' as const, actionId: 'act' }],
@@ -1289,6 +1482,36 @@ suite('Artifact Integrations', () => {
 			acquired: [],
 		});
 	}));
+
+	const presentedIssue = { id: '2', label: '#2', icon: { id: 'issues' }, resource: 'https://github.com/o/r/issues/2' };
+	for (const [itemId, expectedDetails] of [
+		['2', [{ title: 'Reported Issues', availability: { kind: 'available' }, links: [], items: [presentedIssue], completeness: 'complete' }]],
+		// The details no longer list the item, so the request names the item action without the details of every item.
+		['3', []],
+	] as const) {
+		test(`a prompt an item action starts for ${itemId === '2' ? 'a listed' : 'an unlisted'} item is presented as that action on its own item`, () => run(async store => {
+			const f = fixture(store, { id: 'fix', label: 'Fix Issues…', iconId: 'sparkle', activityLabel: 'Fixing Issues', kind: 'prompt', prepare: async () => ({ kind: 'ready', value: { text: `Fix #${itemId}` } }) });
+			const model = store.add(await f.service.acquireArtifact('session', artifact.id)).object;
+			const binding = f.bindings[0];
+			const issue = (id: string) => ({ id, label: `#${id}`, icon: { id: 'issues' }, resource: `https://github.com/o/r/issues/${id}`, actions: ['fixIssue'] });
+			const issues = {
+				title: 'Reported Issues', description: '2 open issues', availability: { kind: 'available' as const },
+				facts: [{ id: 'open', label: 'Open', value: '2' }],
+				links: [{ kind: 'action' as const, actionId: 'fix' }],
+				itemActions: [{ id: 'fixIssue', label: 'Fix Issue', iconId: 'wand', actionId: 'fix' }],
+				items: [issue('1'), issue('2')],
+				completeness: 'partial' as const,
+			};
+			binding.view.set({ ...binding.view.get(), lists: [{ id: 'issues', label: 'Reported Issues', detailsId: 'issues' }] }, undefined);
+			binding.acquireDetails = (detailsId = 'main') => ({ details: constObservable(detailsId === 'issues' ? issues : binding.details.get()), dispose: () => { } });
+			const requested = await model.invoke('test', 'fix', 'invoking-chat', 'manual', undefined, { detailsId: 'issues', itemId });
+			await waitForState(f.service.ledger.state, state => state.runs.some(run => run.id === requested.id && run.state === 'submitted'));
+			assert.deepStrictEqual({ action: f.submitted[0].presentation?.action, details: f.submitted[0].presentation?.details }, {
+				action: { label: 'Fix Issue', iconId: 'wand', activityLabel: 'Fixing Issues' },
+				details: expectedDetails,
+			});
+		}));
+	}
 
 	for (const source of ['manual', 'automation'] as const) {
 		test(`retains an asynchronously loaded chat while admitting ${source} prompts`, () => run(async store => {
@@ -1366,6 +1589,32 @@ suite('Artifact Integrations', () => {
 			assert.deepStrictEqual({ closed, submissions: f.submitted.length }, { closed: 1, submissions: 0 });
 		}));
 	}
+
+	test('logs the persisted run state changes when prompt progress and completion are queued behind the same write', () => run(async store => {
+		const action: ArtifactAction = { id: 'act', label: 'Analyse', iconId: 'search', kind: 'prompt', prepare: async () => ({ kind: 'ready', value: { text: 'Analyse' } }) };
+		const f = fixture(store, action);
+		const reference = store.add(await f.service.acquireArtifact('session', artifact.id));
+		const requested = await reference.object.invoke('test', 'act', 'invoking-chat', 'manual');
+		await waitForState(f.service.ledger.state, state => state.runs.some(run => run.id === requested.id && run.state === 'submitted'));
+		// The service observes the prompt's progress once it recorded the submission.
+		await f.service.whenIdle();
+		const write = new DeferredPromise<void>();
+		f.storage.barrier = write;
+		// The prompt starts and finishes while the first of these updates waits to be written.
+		f.progress.set({ kind: 'running', turnId: 'turn' }, undefined);
+		f.progress.set({ kind: 'completed', reason: 'Done', turnId: 'turn' }, undefined);
+		await timeout(1);
+		f.storage.barrier = undefined;
+		await write.complete();
+		await waitForState(f.service.ledger.state, state => state.runs.some(run => run.id === requested.id && run.state === 'completed'));
+		await f.service.whenIdle();
+		assert.deepStrictEqual(f.logService.lines.map(line => line.replace(requested.id, '<id>')), [
+			'[ArtifactIntegrations] test act run <id> (manual): queued -> preparing',
+			'[ArtifactIntegrations] test act run <id> (manual): preparing -> submitted, dispatched',
+			'[ArtifactIntegrations] test act run <id> (manual): submitted -> running, dispatched',
+			'[ArtifactIntegrations] test act run <id> (manual): running -> completed, dispatched: Done',
+		]);
+	}));
 
 	test('explicit cancellation uses the submitted request handle', () => run(async store => {
 		const action: ArtifactAction = { id: 'act', label: 'Analyse', iconId: 'search', kind: 'prompt', prepare: async () => ({ kind: 'ready', value: { text: 'Analyse' } }) };
@@ -1490,6 +1739,69 @@ suite('Artifact Integrations', () => {
 		}, { submissions: 1, recovered: [first.id], runs: [['failed', false], ['cancelled', false]] });
 	}));
 
+	async function restartWithUncertainPrompt(store: DisposableStore, archived: boolean, progress: ArtifactPromptState, beforeWrite?: (state: ArtifactIntegrationState) => Promise<void>) {
+		const action: ArtifactAction = { id: 'act', label: 'Analyse', iconId: 'search', kind: 'prompt', prepare: async () => ({ kind: 'ready', value: { text: 'Analyse' } }) };
+		const firstStore = store.add(new DisposableStore());
+		const first = fixture(firstStore, action);
+		const reference = firstStore.add(await first.service.acquireArtifact('session', artifact.id));
+		await reference.object.configure('test', 0, { automatic: true });
+		await first.bindings[0].automation!.runAutomation({ optionId: 'automatic', actionId: 'act', configurationRevision: 1, occurrenceKey: 'first', reason: 'Due' });
+		await waitForState(first.service.ledger.state, state => state.runs[0]?.state === 'submitted');
+		first.progress.set({ kind: 'indeterminate', reason: 'The turn is missing' }, undefined);
+		await waitForState(first.service.ledger.state, state => state.runs[0]?.indeterminate === true);
+		await first.service.whenIdle();
+		firstStore.dispose();
+		await first.service.whenIdle();
+
+		const writtenStates: string[] = [];
+		first.storage.beforeWrite = async value => {
+			const state: ArtifactIntegrationState = JSON.parse(value);
+			writtenStates.push(state.runs[0].state);
+			await beforeWrite?.(state);
+		};
+		const restarted = fixture(store, action, first.storage);
+		restarted.session.set({ ...restarted.session.get(), archived }, undefined);
+		restarted.progress.set(progress, undefined);
+		await restarted.service.initialize();
+		return { restarted, writtenStates };
+	}
+
+	for (const { name, archived, progress, expected } of [
+		{ name: 'keeps a prompt whose turn is gone uncertain without cancelling it', archived: true, progress: { kind: 'indeterminate', reason: 'The turn is missing' }, expected: { cancellations: [0], writtenStates: [], run: { state: 'interrupted', indeterminate: true } } },
+		{ name: 'revokes a prompt its chat confirms is still queued in an archived session', archived: true, progress: { kind: 'queued' }, expected: { cancellations: [1], writtenStates: ['submitted', 'cancelled'], run: { state: 'cancelled', indeterminate: false } } },
+		{ name: 'records a prompt its chat confirms is running as certain', archived: false, progress: { kind: 'running', turnId: 'recovered-turn' }, expected: { cancellations: [0], writtenStates: ['running'], run: { state: 'running', indeterminate: false } } },
+	] satisfies { name: string; archived: boolean; progress: ArtifactPromptState; expected: unknown }[]) {
+		test(`reconciling an uncertain automated prompt after restart ${name}`, () => run(async store => {
+			const { restarted, writtenStates } = await restartWithUncertainPrompt(store, archived, progress);
+			await timeout(0);
+			await restarted.service.whenIdle();
+			const { state, indeterminate } = restarted.service.ledger.state.get().runs[0];
+			assert.deepStrictEqual({
+				cancellations: restarted.handles.map(handle => handle.cancelCalls),
+				writtenStates, run: { state, indeterminate },
+			}, expected);
+		}));
+	}
+
+	test('tracking loss reported while a recovered running state is being saved still leaves the prompt uncertain', () => run(async store => {
+		const saving = new DeferredPromise<void>();
+		const saved = new DeferredPromise<void>();
+		const { restarted } = await restartWithUncertainPrompt(store, false, { kind: 'running', turnId: 'recovered-turn' }, async state => {
+			if (state.runs[0].state === 'running') {
+				void saving.complete();
+				await saved.p;
+			}
+		});
+		await saving.p;
+		restarted.progress.set({ kind: 'indeterminate', reason: 'The turn is missing' }, undefined);
+		await timeout(0);
+		await saved.complete();
+		await timeout(0);
+		await restarted.service.whenIdle();
+		const { state, indeterminate } = restarted.service.ledger.state.get().runs[0];
+		assert.deepStrictEqual({ state, indeterminate }, { state: 'interrupted', indeterminate: true });
+	}));
+
 	for (const kind of ['prompt', 'code'] as const) {
 		test(`restart preserves ${kind} recovery when the original action was removed`, () => run(async store => {
 			const firstStore = store.add(new DisposableStore());
@@ -1600,6 +1912,68 @@ suite('Artifact Integrations', () => {
 		f.session.set({ ...f.session.get(), artifacts: [{ ...artifact, origin: { chat: 'replacement-chat' } }] }, undefined);
 		const reopened = store.add(await f.service.acquireArtifact('session', artifact.id));
 		assert.deepStrictEqual(reopened.object.snapshot.get().artifact.origin, artifact.origin);
+	}));
+
+	test('a binding stored without an origin captures the first origin when reopened, unless its account changed', () => run(async store => {
+		const f = fixture(store, codeAction, new MemoryStorage(), { ...artifact, origin: undefined });
+		const first = store.add(await f.service.acquireArtifact('session', artifact.id));
+		await first.object.configure('test', 0, { automatic: false });
+		first.dispose();
+		await f.service.whenIdle();
+		const storedOrigin = () => f.service.ledger.state.get().bindings[0].artifact.origin;
+		f.session.set({ ...f.session.get(), artifacts: [artifact] }, undefined);
+		f.setCredentialScope('account-b');
+		const otherAccount = store.add(await f.service.acquireArtifact('session', artifact.id));
+		const afterOtherAccount = storedOrigin();
+		otherAccount.dispose();
+		await f.service.whenIdle();
+		f.setCredentialScope('account-a');
+		const reopened = store.add(await f.service.acquireArtifact('session', artifact.id));
+		await f.service.whenIdle();
+		const adopted = { snapshot: reopened.object.snapshot.get().artifact.origin, binding: f.bindings.at(-1)?.context.artifact.origin, stored: storedOrigin() };
+		reopened.dispose();
+		await f.service.whenIdle();
+		f.session.set({ ...f.session.get(), artifacts: [{ ...artifact, origin: { chat: 'replacement-chat' } }] }, undefined);
+		const replaced = store.add(await f.service.acquireArtifact('session', artifact.id));
+		assert.deepStrictEqual({ afterOtherAccount, adopted, kept: replaced.object.snapshot.get().artifact.origin }, {
+			afterOtherAccount: undefined,
+			adopted: { snapshot: artifact.origin, binding: artifact.origin, stored: artifact.origin },
+			kept: artifact.origin,
+		});
+	}));
+
+	test('an acquired artifact that gains its first origin is bound again once its runs settle, and keeps that origin', () => run(async store => {
+		const started = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		const action: ArtifactAction = {
+			...codeAction,
+			prepare: async () => ({ kind: 'ready', value: { run: async () => { void started.complete(); await release.p; return { kind: 'completed', summary: 'Done' }; } } }),
+		};
+		const f = fixture(store, action, new MemoryStorage(), { ...artifact, origin: undefined });
+		const reference = store.add(await f.service.acquireArtifact('session', artifact.id));
+		await reference.object.invoke('test', 'act', 'chat', 'request');
+		await started.p;
+		f.session.set({ ...f.session.get(), artifacts: [artifact] }, undefined);
+		await timeout(0);
+		const whileRunning = f.bindings.map(binding => binding.context.artifact.origin);
+		await release.complete();
+		await waitForState(reference.object.snapshot, snapshot => !!snapshot.artifact.origin && snapshot.contributions[0]?.view.availability.kind === 'available');
+		f.session.set({ ...f.session.get(), artifacts: [{ ...artifact, origin: { chat: 'replacement-chat' } }] }, undefined);
+		await timeout(0);
+		await f.service.whenIdle();
+		assert.deepStrictEqual({
+			whileRunning,
+			runs: reference.object.snapshot.get().runs.map(run => run.state),
+			bindings: f.bindings.map(binding => binding.context.artifact.origin),
+			snapshot: reference.object.snapshot.get().artifact.origin,
+			stored: f.service.ledger.state.get().bindings[0].artifact.origin,
+		}, {
+			whileRunning: [undefined],
+			runs: ['completed'],
+			bindings: [undefined, artifact.origin],
+			snapshot: artifact.origin,
+			stored: artifact.origin,
+		});
 	}));
 
 	test('history is paged independently of the bounded live snapshot', () => run(async store => {

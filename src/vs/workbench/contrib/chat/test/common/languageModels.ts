@@ -33,6 +33,10 @@ export class NullLanguageModelsService implements ILanguageModelsService {
 		return [];
 	}
 
+	getVendor(_vendor: string): ILanguageModelProviderDescriptor | undefined {
+		return undefined;
+	}
+
 	getLanguageModelIds(): string[] {
 		return [];
 	}
@@ -96,6 +100,10 @@ export class NullLanguageModelsService implements ILanguageModelsService {
 	}
 
 	async updateLanguageModelsProviderGroupApiKey(vendorId: string, providerGroupName: string): Promise<void> {
+	}
+
+	async resolveLanguageModelsProviderGroupApiKey(vendorId: string, providerGroupName: string): Promise<string | undefined> {
+		return undefined;
 	}
 
 	async addLanguageModelsProviderGroupModel(vendorId: string, providerGroupName: string): Promise<void> {

@@ -5,14 +5,21 @@
 
 import type WebSocket from 'ws';
 import * as cp from 'child_process';
+import type { IncomingMessage } from 'http';
+import { raceCancellationError } from '../../../base/common/async.js';
+import { streamToBuffer, type VSBuffer } from '../../../base/common/buffer.js';
+import { CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { autorun } from '../../../base/common/observable.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { removeAnsiEscapeCodes } from '../../../base/common/strings.js';
 import { generateUuid } from '../../../base/common/uuid.js';
+import type { IRequestContext } from '../../../base/parts/request/common/request.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
 import { IProductService } from '../../product/common/productService.js';
+import { IRequestService, isSuccess } from '../../request/common/request.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { telemetryLevelToAgentHostValue } from '../common/agentHostTelemetry.js';
 import { redactToken, RemoteAgentHostBootstrapProgressReporter } from '../common/remoteAgentHostBootstrapProgress.js';
@@ -23,14 +30,22 @@ import {
 	type IWSLConnectProgress,
 	type IWSLConnectResult,
 	type IWSLDistro,
+	WSL_INSTALL_SERVER_LIBRARIES_COMMAND,
 } from '../common/wslRemoteAgentHost.js';
-import { resolveRemotePlatform } from './sshRemoteAgentHostHelpers.js';
+import { buildCLIDownloadUrl, getRemoteCLIBin, resolveRemotePlatform } from './sshRemoteAgentHostHelpers.js';
 import {
 	composeAgentHostBootstrapScript,
+	composeCLIInstallScript,
+	composeDistroProbeScript,
 	decodeWslOutput,
 	extractAgentHostWebSocketURL,
+	getAgentHostResponseErrorMessage,
 	getWslExePath,
+	getWslLoginShellArgs,
 	isWSLSupported,
+	type IRunWslCommandResult,
+	type IWSLDistroProbe,
+	parseDistroProbe,
 	parseRunningDistros,
 	parseWslListVerbose,
 	runWslCommand,
@@ -39,9 +54,16 @@ import {
 
 const LOG_PREFIX = '[WSLRemoteAgentHost]';
 
+/** Max time to download the CLI archive on this computer. */
+const CLI_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
+
+/** Max time to extract the CLI archive inside the distro and verify it runs. */
+const CLI_INSTALL_TIMEOUT_MS = 2 * 60_000;
+
 /**
- * Max time a stopped WSL distro may take to boot and produce the bootstrap's
- * first output. This intentionally includes VM startup and login-shell profile
+ * Max time a stopped WSL distro may take to boot and produce first output, for
+ * both the platform probe (the first command in the distro, which starts it) and
+ * the bootstrap. This intentionally includes VM startup and login-shell profile
  * sourcing, which can legitimately exceed the post-output idle budget.
  */
 const AGENT_HOST_INITIAL_OUTPUT_TIMEOUT_MS = 3 * 60_000;
@@ -57,6 +79,9 @@ const WEBSOCKET_OPEN_TIMEOUT_MS = 30_000;
 
 /** Max stdout/stderr lines kept buffered for diagnostic context on failure. */
 const OUTPUT_BUFFER_LINES = 50;
+
+/** Max bytes read from the body of a response other than the WebSocket upgrade. */
+const MAX_RESPONSE_BODY_BYTES = 16 * 1024;
 
 interface IWSLSession {
 	readonly distro: string;
@@ -99,6 +124,8 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 	private readonly _connections = new Map<string, IWSLRelayLease>();
 	private readonly _pendingConnects = new Map<string, Promise<IWSLSession>>();
 	private readonly _pendingReconnects = new Map<string, Promise<IWSLConnectResult>>();
+	/** Distributions being stopped by {@link terminateDistro}, which connects wait for. */
+	private readonly _terminations = new Map<string, Promise<void>>();
 	private readonly _pendingRelayAcquisitions = new Map<IWSLSession, number>();
 	private readonly _replacements = new Map<string, string>();
 
@@ -108,6 +135,7 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 		@ILogService private readonly _logService: ILogService,
 		@IProductService private readonly _productService: IProductService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
+		@IRequestService private readonly _requestService: IRequestService,
 	) {
 		super();
 		this._register(toDisposable(() => {
@@ -143,6 +171,11 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 			this._nativeRequire = nodeModule.createRequire(import.meta.url);
 		}
 		return this._nativeRequire;
+	}
+
+	protected async _loadWebSocket(): Promise<typeof WebSocket> {
+		const nativeRequire = await this._getNativeRequire();
+		return nativeRequire('ws') as typeof WebSocket;
 	}
 
 	async isWSLAvailable(): Promise<boolean> {
@@ -188,15 +221,59 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 		}
 	}
 
+	async terminateDistro(distro: string): Promise<void> {
+		const name = validateDistroName(distro);
+		const pending = this._terminations.get(name);
+		if (pending) {
+			return pending;
+		}
+		const termination = this._terminate(name);
+		this._terminations.set(name, termination);
+		try {
+			await termination;
+		} finally {
+			if (this._terminations.get(name) === termination) {
+				this._terminations.delete(name);
+			}
+		}
+	}
+
+	/**
+	 * Lets a host that is starting and reconnects in flight settle, so they can't keep a session in the stopped distribution,
+	 * then closes its connections, failing relays still being acquired, and stops it. Connects that start meanwhile wait for {@link _terminations}.
+	 */
+	private async _terminate(distro: string): Promise<void> {
+		const reconnects = [...this._pendingReconnects].filter(([connectionId]) => this._connections.get(connectionId)?.session.distro === distro).map(([, reconnect]) => reconnect);
+		await Promise.allSettled([this._pendingConnects.get(distro), ...reconnects]);
+		await this.disconnect(distro);
+		const result = await this._runWslTerminate(distro);
+		if (result.exitCode !== 0) {
+			this._logService.warn(`${LOG_PREFIX} wsl --terminate exited ${result.exitCode}: ${result.stderr.trim()}`);
+			throw new Error(localize('wslTerminateFailed', "Couldn't stop the WSL distribution '{0}': {1}", distro, result.stderr.trim() || result.stdout.trim() || String(result.exitCode)));
+		}
+	}
+
+	protected _runWslTerminate(distro: string): Promise<IRunWslCommandResult> {
+		return runWslCommand(['--terminate', distro]);
+	}
+
+	/** Waits for a pending termination of the distribution; a failed one leaves the distribution as it was. */
+	private async _afterTermination(distro: string): Promise<void> {
+		await this._terminations.get(distro)?.catch(() => undefined);
+	}
+
 	connect(config: IWSLAgentHostConfig): Promise<IWSLConnectResult> {
 		const distro = validateDistroName(config.distro);
 		return this._getOrCreateSession(config, distro).then(session => this._createRelay(session));
 	}
 
-	private _getOrCreateSession(config: IWSLAgentHostConfig, distro: string): Promise<IWSLSession> {
+	private async _getOrCreateSession(config: IWSLAgentHostConfig, distro: string): Promise<IWSLSession> {
+		while (this._terminations.has(distro)) {
+			await this._afterTermination(distro);
+		}
 		const existing = this._sessions.get(distro);
 		if (existing) {
-			return Promise.resolve(existing);
+			return existing;
 		}
 		const pending = this._pendingConnects.get(distro);
 		if (pending) {
@@ -219,15 +296,26 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 		};
 
 		reportProgress(localize('wslProgressDetectingPlatform', "Detecting platform in {0}...", distro));
-		const { os: targetOs, arch: targetArch } = await this._resolvePlatform(distro);
+		if (!config.remoteAgentHostCommand) {
+			// Await the probe directly: when the CLI already runs, the host
+			// launches without another asynchronous step.
+			const probe = await this._probeDistro(distro, getRemoteCLIBin(this._serverDataFolderName, this._quality, this._commit));
+			if (probe.missingLibraries.length) {
+				// The command and library names are placeholders so they stay untranslated for the troubleshooting page to recognize.
+				throw new Error(probe.hasApk
+					? localize('wslMissingLibrariesApk', "The VS Code server can't run in '{0}' without {1}. Install the libstdc++ package in the distribution as root with '{2}', then connect again.", distro, probe.missingLibraries.join(', '), WSL_INSTALL_SERVER_LIBRARIES_COMMAND)
+					: localize('wslMissingLibraries', "The VS Code server can't run in '{0}' without {1}. Install the libstdc++ and libgcc packages in the distribution as root, then connect again.", distro, probe.missingLibraries.join(', ')));
+			}
+			if (!probe.cliRunnable) {
+				await this._downloadAndInstallCLI(distro, probe, reportProgress);
+			}
+		}
 
 		reportProgress(localize('wslProgressPreparingCLI', "Preparing CLI in {0}...", distro));
 		const script = composeAgentHostBootstrapScript({
 			serverDataFolderName: this._serverDataFolderName,
 			quality: this._quality,
 			commit: this._commit,
-			os: targetOs,
-			arch: targetArch,
 			telemetryLevel: telemetryLevelToAgentHostValue(this._telemetryService.telemetryLevel),
 			remoteAgentHostCommand: config.remoteAgentHostCommand,
 		});
@@ -235,12 +323,13 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 		this._logService.info(`${LOG_PREFIX} Spawning agent host in WSL distro '${distro}'`);
 		this._logService.trace(`${LOG_PREFIX} bootstrap script: ${script}`);
 
-		// `-e bash -lc <script>` runs a login shell so the user's PATH/profile
-		// is sourced before the CLI launches. We deliberately do NOT set
-		// `WSL_UTF8` for this spawn: it would force `wsl.exe` to recode the
-		// agent host's stdout/stderr, which is already valid UTF-8 from a
-		// Linux process. Keeping the bytes untouched also avoids surprising
-		// the URL/PID regex.
+		// The login shell sources the profile before the CLI launches, so its
+		// server download sees settings such as proxies; the agent host itself
+		// resolves the user's own login shell environment for the tools it runs.
+		// We deliberately do NOT set `WSL_UTF8` for this spawn: it would force
+		// `wsl.exe` to recode the agent host's stdout/stderr, which is already
+		// valid UTF-8 from a Linux process. Keeping the bytes untouched also
+		// avoids surprising the URL/PID regex.
 		const child = this._spawnAgentHost(distro, script);
 
 		let url: string | undefined;
@@ -447,7 +536,7 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 		let ws: WebSocket;
 		let connection: IWSLRelayLease | undefined;
 		try {
-			ws = await this._openWebSocket(session.url);
+			ws = await this._openWebSocket(session.url, session.distro);
 			if (this._sessions.get(session.distro) !== session) {
 				ws.close();
 				throw new Error(`${LOG_PREFIX} Agent host session for '${session.distro}' was closed while acquiring a relay.`);
@@ -507,7 +596,8 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 	}
 
 	async reconnect(distro: string, name: string, remoteAgentHostCommand?: string, userInitiated?: boolean, expectedConnectionId?: string): Promise<IWSLConnectResult> {
-		if (!expectedConnectionId) {
+		if (!expectedConnectionId || this._terminations.has(distro)) {
+			// A termination closes the expected connection, so it needs a new one.
 			return this.connect({ distro, name, remoteAgentHostCommand, userInitiated });
 		}
 		const pending = this._pendingReconnects.get(expectedConnectionId);
@@ -665,31 +755,70 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 	}
 
 	protected _spawnAgentHost(distro: string, script: string): cp.ChildProcess {
-		return cp.spawn(getWslExePath(), ['-d', distro, '-e', 'bash', '-lc', script], {
+		return cp.spawn(getWslExePath(), ['-d', distro, '-e', ...getWslLoginShellArgs(script)], {
 			windowsHide: true,
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
 	}
 
-	protected async _resolvePlatform(distro: string): Promise<{ os: string; arch: string }> {
-		const result = await runWslCommand(['-e', 'uname', '-s', '-m'], { distro, timeout: 10_000 });
+	protected async _probeDistro(distro: string, cliBin: string): Promise<IWSLDistroProbe> {
+		const result = await runWslCommand(['-e', 'sh', '-c', composeDistroProbeScript(cliBin)], { distro, timeout: AGENT_HOST_INITIAL_OUTPUT_TIMEOUT_MS });
 		if (result.exitCode !== 0) {
 			throw new Error(`${LOG_PREFIX} Failed to detect platform in '${distro}' (exit ${result.exitCode}): ${result.stderr.trim() || result.stdout.trim()}`);
 		}
-		const tokens = result.stdout.trim().split(/\s+/);
-		if (tokens.length < 2) {
-			throw new Error(`${LOG_PREFIX} Unexpected uname output from '${distro}': ${JSON.stringify(result.stdout)}`);
-		}
-		const resolved = resolveRemotePlatform(tokens[0], tokens.slice(1).join(' '));
-		if (!resolved) {
-			throw new Error(localize('wslUnsupportedPlatform', "Unsupported WSL distro platform: {0}", result.stdout.trim()));
-		}
-		return resolved;
+		return parseDistroProbe(result.stdout);
 	}
 
-	protected async _openWebSocket(url: string): Promise<WebSocket> {
-		const nativeRequire = await this._getNativeRequire();
-		const WS = nativeRequire('ws') as typeof WebSocket;
+	/** Downloads the CLI for the distro's platform on this computer and installs it in the distro. */
+	private async _downloadAndInstallCLI(distro: string, probe: IWSLDistroProbe, reportProgress: (message: string) => void): Promise<void> {
+		const platform = resolveRemotePlatform(probe.unameS, probe.unameM, probe.libc);
+		if (!platform) {
+			throw new Error(localize('wslUnsupportedPlatform', "Unsupported WSL distro platform: {0}", `${probe.unameS} ${probe.unameM}`.trim()));
+		}
+		const url = buildCLIDownloadUrl(platform.os, platform.arch, this._quality, this._commit);
+		reportProgress(localize('wslProgressDownloadingCLI', "Downloading CLI for {0}...", distro));
+		this._logService.info(`${LOG_PREFIX} Downloading the ${platform.os}-${platform.arch} CLI for '${distro}' from ${url}`);
+		const archive = await this._downloadCLI(url);
+		reportProgress(localize('wslProgressInstallingCLI', "Installing CLI in {0}...", distro));
+		await this._installCLI(distro, archive);
+		this._logService.info(`${LOG_PREFIX} Installed the CLI in '${distro}'`);
+	}
+
+	protected async _downloadCLI(url: string): Promise<VSBuffer> {
+		const cts = new CancellationTokenSource();
+		const timer = setTimeout(() => cts.cancel(), CLI_DOWNLOAD_TIMEOUT_MS);
+		try {
+			const context = await this._requestService.request({ type: 'GET', url, callSite: 'wslRemoteAgentHost.downloadCLI' }, cts.token);
+			if (!isSuccess(context)) {
+				abortResponse(context);
+				throw new Error(`HTTP ${context.res.statusCode}`);
+			}
+			// The request service stops cancelling once headers arrive, so a body that stalls must be aborted here.
+			const cancellation = cts.token.onCancellationRequested(() => abortResponse(context));
+			try {
+				return await raceCancellationError(streamToBuffer(context.stream), cts.token);
+			} finally {
+				cancellation.dispose();
+			}
+		} catch (error) {
+			const reason = cts.token.isCancellationRequested ? `timed out after ${CLI_DOWNLOAD_TIMEOUT_MS / 1000}s` : toErrorMessage(error);
+			throw new Error(localize('wslCliDownloadFailed', "Failed to download the VS Code CLI on this computer from {0}: {1}", url, reason));
+		} finally {
+			clearTimeout(timer);
+			cts.dispose();
+		}
+	}
+
+	protected async _installCLI(distro: string, archive: VSBuffer): Promise<void> {
+		const script = composeCLIInstallScript(this._serverDataFolderName, this._quality, this._commit);
+		const result = await runWslCommand(['-e', 'sh', '-c', script], { distro, input: archive.buffer, timeout: CLI_INSTALL_TIMEOUT_MS });
+		if (result.exitCode !== 0) {
+			throw new Error(`${LOG_PREFIX} Failed to install the VS Code CLI in '${distro}' (exit ${result.exitCode}): ${result.stderr.trim() || result.stdout.trim()}`);
+		}
+	}
+
+	protected async _openWebSocket(url: string, distro: string): Promise<WebSocket> {
+		const WS = await this._loadWebSocket();
 		const deadline = Date.now() + WEBSOCKET_OPEN_TIMEOUT_MS;
 		let lastError: unknown;
 		// On the first connect to a freshly-booted distro, the agent host
@@ -706,7 +835,7 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 				throw new Error(`${LOG_PREFIX} Timed out opening WebSocket to ${redactToken(url)} after ${WEBSOCKET_OPEN_TIMEOUT_MS}ms${lastError ? `: ${lastError instanceof Error ? lastError.message : String(lastError)}` : ''}`);
 			}
 			try {
-				return await this._tryOpenWebSocket(new WS(url), url, remaining);
+				return await this._tryOpenWebSocket(new WS(url), url, distro, remaining);
 			} catch (err) {
 				lastError = err;
 				if (!isConnectionRefused(err)) {
@@ -720,7 +849,7 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 		}
 	}
 
-	private _tryOpenWebSocket(ws: WebSocket, url: string, timeoutMs: number): Promise<WebSocket> {
+	private _tryOpenWebSocket(ws: WebSocket, url: string, distro: string, timeoutMs: number): Promise<WebSocket> {
 		return new Promise<WebSocket>((resolve, reject) => {
 			const timeoutHandle = setTimeout(() => {
 				try {
@@ -732,6 +861,20 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 				clearTimeout(timeoutHandle);
 				resolve(ws);
 			});
+			// Without this listener, `ws` fails with just the status code. The agent
+			// host's body explains it, such as the error output of a server that
+			// couldn't start. Closing the WebSocket afterwards aborts the request.
+			ws.once('unexpected-response', (_request, response) => {
+				void readResponseBody(response).then(rawBody => {
+					clearTimeout(timeoutHandle);
+					const body = redactToken(rawBody);
+					this._logService.warn(`${LOG_PREFIX} Agent host in '${distro}' responded with HTTP ${response.statusCode}: ${body}`);
+					reject(new Error(getAgentHostResponseErrorMessage(distro, response.statusCode, body)));
+					try {
+						ws.close();
+					} catch { /* ignore */ }
+				});
+			});
 			ws.once('error', err => {
 				clearTimeout(timeoutHandle);
 				try {
@@ -741,6 +884,35 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 			});
 		});
 	}
+}
+
+/**
+ * Stops reading a response and closes it. Destroying the body stream alone
+ * leaves Node's underlying response downloading, so it is destroyed too.
+ */
+function abortResponse(context: IRequestContext): void {
+	context.stream.destroy();
+	const response: IRequestContext['res'] & { readonly destroy?: () => void } = context.res;
+	response.destroy?.();
+}
+
+/** Reads up to {@link MAX_RESPONSE_BODY_BYTES} of a response's body, or what arrived before it failed. */
+function readResponseBody(response: IncomingMessage): Promise<string> {
+	return new Promise(resolve => {
+		const chunks: Buffer[] = [];
+		let length = 0;
+		const done = () => resolve(Buffer.concat(chunks).subarray(0, MAX_RESPONSE_BODY_BYTES).toString('utf8'));
+		response.on('data', (chunk: Buffer) => {
+			chunks.push(chunk);
+			length += chunk.length;
+			if (length >= MAX_RESPONSE_BODY_BYTES) {
+				response.destroy();
+			}
+		});
+		response.once('end', done);
+		response.once('error', done);
+		response.once('close', done);
+	});
 }
 
 /**

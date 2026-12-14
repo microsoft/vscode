@@ -3,34 +3,45 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { IOtlpLogRecord, OtlpLogLevelName } from '../../common/otlp/otlpLogEmitter.js';
 import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../../common/agentHostSessionStateStore.js';
-import { CopilotClient, RuntimeConnection, type CopilotClientOptions, type GitHubTelemetryNotification, type NetworkConfig, type SessionMetadata, type SessionMode as CopilotSdkMode } from '@github/copilot-sdk';
+import { CopilotClient, RuntimeConnection, type CopilotClientOptions, type CopilotSession, type ExtensionLaunchProviderResolveRequest, type NetworkAuthenticateBasicRequest, type NetworkAuthenticateBasicResult, type NetworkConfig, type SessionMetadata, type SessionMode as CopilotSdkMode } from '@microsoft/copilot-sdk';
 import { constants as fsConstants } from 'fs';
 import * as fs from 'fs/promises';
 import * as os from 'os';
-import { CancelablePromise, createCancelablePromise, DeferredPromise, Delayer, disposableTimeout, Limiter, Promises, raceCancellationError, raceTimeout, Sequencer, SequencerByKey, timeout } from '../../../../base/common/async.js';
+import { CancelablePromise, createCancelablePromise, DeferredPromise, Delayer, disposableTimeout, Limiter, Promises, raceCancellation, raceCancellationError, raceTimeout, Sequencer, SequencerByKey, Throttler, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { arrayEquals, structuralEquals } from '../../../../base/common/equals.js';
 import { CancellationError, getErrorCode, getErrorMessage, isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { Disposable, DisposableMap, DisposableResourceMap, DisposableSet, DisposableStore, type IDisposable, type IReference, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { combinedDisposable, Disposable, DisposableMap, DisposableResourceMap, DisposableSet, DisposableStore, type IDisposable, type IReference, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { LinkedMap, LRUCache, ResourceMap, ResourceSet, Touch } from '../../../../base/common/map.js';
-import { Schemas } from '../../../../base/common/network.js';
+import { FileAccess, Schemas } from '../../../../base/common/network.js';
 import { equals } from '../../../../base/common/objects.js';
-import { autorun, observableValue, observableValueOpts, type IObservable, type IReader, type ISettableObservable } from '../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, observableValue, observableValueOpts, runOnChange, transaction, type IObservable, type IReader, type ISettableObservable } from '../../../../base/common/observable.js';
 import { delimiter, dirname, isAbsolute, join } from '../../../../base/common/path.js';
 import { basename as resourceBasename, extUriBiasedIgnorePathCase, getComparisonKey, isEqual, isEqualOrParent, joinPath as resourceJoinPath, relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
-import { hasKey } from '../../../../base/common/types.js';
+import { hasKey, isDefined } from '../../../../base/common/types.js';
 import { generateUuid, isUUID } from '../../../../base/common/uuid.js';
 import { parseFrontMatter, parse as parseYaml, type YamlParseError } from '../../../../base/common/yaml.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
+import { isManagedGovernanceActiveInLayers, isThirdPartyHarnessDeniedByManagedSettings, normalizeManagedSettings } from '../../../policy/common/copilotManagedSettings.js';
 import { CopilotForkTiming } from './copilotForkTiming.js';
+import { isCopilotJournalCorruptionError, recoverCopilotSessionHistory } from './copilotSessionHistoryRecovery.js';
+import { readCopilotRepositoryPluginEnablement, setCopilotRepositoryPluginEnabled } from './copilotRepositoryPluginSettings.js';
+import { readRuntimePluginEnablement, withRuntimePluginEnablement } from '../../common/meta/pluginEnablementMeta.js';
+import { withCustomizationTeamProvided } from '../../common/meta/customizationTeamMeta.js';
+import { toCopilotAccountModelCatalog } from './copilotAccountModelCatalog.js';
+import { hasModelResponsesCapability, withModelHiddenMeta, withModelResponsesCapabilityMeta } from '../../common/meta/agentModelResponsesMeta.js';
+import { validateCopilotModelResponse } from './copilotModelResponses.js';
 import { rgDiskPath } from '../../../../base/node/ripgrep.js';
+import { Promises as FsPromises } from '../../../../base/node/pfs.js';
 import { detectLibcSync } from '../../../../base/node/libc.js';
 import { localize } from '../../../../nls.js';
 import { IParsedAgent, IParsedPlugin, IParsedRule, parsePlugin, PluginFormat, type IMcpServerDefinition } from '../../../agentPlugins/common/pluginParsers.js';
 import { IFileService } from '../../../files/common/files.js';
+import { isSamlEnforcementError } from '../../../github/common/githubTransport.js';
 import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
 import { ILogService, LogLevel } from '../../../log/common/log.js';
 import type { IMcpServerConfiguration } from '../../../mcp/common/mcpPlatformTypes.js';
@@ -44,30 +55,44 @@ import { IAgentHostCheckpointService } from '../../common/agentHostCheckpointSer
 import { isScopedCredentialUsable, type IAgentHostCredentialSource, type IAgentHostScopedCredential } from '../../common/agentHostCredentials.js';
 import type { AgentHostPrewarmSkipReason, IAgentHostClientTelemetryContext, IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { IAgentHostReviewService } from '../../common/agentHostReviewService.js';
-import { createPricingMetaFromBilling, hasLongContextSurcharge, collectAutoTierPromotions, normalizeCAPIBilling, withAgentModelAutoTierPromotionsMeta, withAgentModelAutoTiersMeta, withAgentModelFusionMeta, type IAgentModelAutoTierPromotion, type ICAPIModelBilling } from '../../common/meta/agentModelMeta.js';
+import { createPricingMetaFromBilling, hasLongContextSurcharge, collectAutoTierPromotions, normalizeCAPIBilling, withAgentModelRouterRoutesMeta, withAgentModelRouterSwitchingMeta, withAgentModelAutoTierPromotionsMeta, withAgentModelAutoTiersMeta, withAgentModelExperimentalMeta, withAgentModelFusionMeta, type IAgentModelAutoTierPromotion, type ICAPIModelBilling } from '../../common/meta/agentModelMeta.js';
 import { agentModelConfigurationReportKey, createContextSizeConfigSchemaProperty } from '../../common/agentModelConfiguration.js';
 import { createAgentModelNoticesMeta } from '../../common/agentModelNotices.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { AgentHostConfigKey, agentHostCustomizationConfigSchema, toContainerCustomization } from '../../common/agentHostCustomizationConfig.js';
-import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, COPILOT_HYDRA_FUSION_MODEL_IDS, DEFAULT_COPILOT_EXECUTION_SUBAGENT_MODEL, DEFAULT_COPILOT_RUBBER_DUCK_ENABLED, isCopilotHydraFusionModelId, normalizeCopilotPolicyHelperConfig, normalizeSkillCharBudget, type CopilotSdkLogLevelSetting } from '../../common/copilotCliConfig.js';
-import { agentModelCatalogStatusKey, type AgentModelCatalogStatus } from '../../common/agentModelCatalogStatus.js';
-import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpServersConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostSystemProxyEnabledConfigKey, AgentHostMigrateLegacyCopilotCliEnabledConfigKey, AgentHostProxyConfigKey, agentHostProxyConfigSchema, AutoApproveLevel, SessionMode, migrateLegacyAutopilotConfig, AgentHostWorkspaceTrustConfigKey, platformRootSchema, platformSessionSchema, type AgentHostMcpServers } from '../../common/agentHostSchema.js';
+import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, COPILOT_HYDRA_FUSION_MODEL_IDS, DEFAULT_COPILOT_EXECUTION_SUBAGENT_MODEL, DEFAULT_COPILOT_RUBBER_DUCK_ENABLED, isCopilotHydraFusionModelId, normalizeCopilotPolicyHelperConfig, normalizeCopilotPolicyHelperFailureMode, normalizeSkillCharBudget, type CopilotSdkLogLevelSetting } from '../../common/copilotCliConfig.js';
+import { agentModelCatalogErrorKey, agentModelCatalogStatusKey, type AgentModelCatalogStatus } from '../../common/agentModelCatalogStatus.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpServersConfigKey, AgentHostMcpGalleryServiceUrlConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostBrowserUseEnabledConfigKey, AgentHostSystemProxyEnabledConfigKey, AgentHostProxyConfigKey, agentHostProxyConfigSchema, AutoApproveLevel, SessionMode, migrateLegacyAutopilotConfig, AgentHostWorkspaceTrustConfigKey, platformRootSchema, platformSessionSchema, type AgentHostMcpServers } from '../../common/agentHostSchema.js';
 import { getCopilotApprovalConfig, getCopilotApprovalPolicy } from './copilotApprovalPolicy.js';
+import { CopilotEntraAuthentication, copilotEntraDiscoveryMetadata } from './copilotEntraAuthentication.js';
+import { ICopilotAccountService } from './copilotAccountService.js';
+import { IAgentHostAuthenticationService } from '../agentHostAuthenticationService.js';
+import { getRemainingTimeInSeconds } from '../../../../base/common/date.js';
+import { isMicrosoftCopilotAccountContext, type CopilotAccountContext } from '../../common/copilotAccountContext.js';
+import { copilotGitHubClientId } from '../../common/copilotEntraAuthentication.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME, CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
+import { toCopilotRuntimeOpenSslErrorInfo } from './copilotRuntimeOpenSsl.js';
+import { toCopilotMessageSource } from './copilotMessageSource.js';
+import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
 import { hasCopilotManagedAutoPreference, omitCopilotManagedModelDefaults, projectCopilotManagedModelConfiguration } from './copilotManagedModelConfiguration.js';
+import { CopilotProjectExtensionLaunchPolicy, ICopilotProjectExtensionTrustChange } from './copilotProjectExtensionLaunchPolicy.js';
 import { buildCopilotBuiltinAgentsContainer, COPILOT_BUILTIN_AGENT_NAMES_BY_URI, CopilotBuiltinAgentsStore, COPILOT_BUILTIN_AGENTS, getCopilotBuiltinAgentUri } from './copilotBuiltinAgents.js';
 import { buildCopilotBuiltinSkillsContainer } from './copilotBuiltinSkills.js';
-import { IAgentPluginManager, ISyncedCustomization } from '../../common/agentPluginManager.js';
-import { toAgentCustomizationMeta } from '../../common/meta/agentCustomizationMeta.js';
+import { AGENT_HOST_FILE_SCHEME, IAgentPluginManager, ISyncedCustomization } from '../../common/agentPluginManager.js';
+import { withCustomizationSourceUri } from '../../common/meta/agentCustomizationMeta.js';
+import type { IAgentChatInputResponseMeta } from '../../common/meta/agentChatInputResponseMeta.js';
 import { decodeProviderData, encodeProviderData, type IPersistedChat } from '../agentChatBackings.js';
-import { type AgentCanvasDefinitionSnapshot, AgentChatOperationContext, AgentSession, fixedChatOwnerRef, getChatSurfaceOptions, type IAgentChatOwnerRef, isAgentChatDefaultChat, resolveSessionBackedStorage, AgentSignal, AuthenticateParams, COPILOT_CLI_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatAdoptionResult, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type IAgentChatCanvasWatchHost, IAgentChatConfigCompletionsParams, IAgentChatContext, type IAgentChatDiscoveryOptions, type IAgentChatMetadataOptions, type IAgentChatReleaseOptions, IAgentChatSessionSettings, IAgentChatDataChange, IAgentChatMetadata, IAgentChats, IAgentLegacyChat, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDescriptor, IAgentDiscoveredChat, type IAgentExtensionInfo, type IAgentExtensionInventory, IAgentListedChat, IAgentHostManagedSettingsSnapshot, IAgentHostNetworkEndpoint, IAgentKnownSessionsFilter, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IMcpNotification, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage, type IAgentChatSessionEvent, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentTurnModelRequest, type IAgentTurnModelResolution } from '../../common/agent.js';
-import { createModelRouterModelMeta, DecisionsApiFeatureFlag, MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, modelRouterModelId } from '../../common/modelRouter.js';
-import { AgentDecisionsUnavailableError, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
+import { type IAgentPluginInstallation, type AgentCanvasDefinitionSnapshot, AgentChatOperationContext, type AgentProvider, AgentSession, fixedChatOwnerRef, getChatSurfaceOptions, type IAgentChatOwnerRef, isAgentChatDefaultChat, resolveSessionBackedStorage, AgentSignal, AuthenticateParams, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatAdoptionResult, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentExtensionConsentRequest, type IAgentChatCanvasWatchHost, IAgentChatConfigCompletionsParams, IAgentChatContext, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, type IAgentChatReleaseOptions, IAgentChatSessionSettings, IAgentChatDataChange, IAgentChatMetadata, IAgentChats, IAgentLegacyChat, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDescriptor, IAgentDiscoveredChat, type IAgentExtensionInfo, type IAgentExtensionInventory, IAgentListedChat, IAgentHostManagedSettingsSnapshot, IAgentHostNetworkEndpoint, IAgentKnownSessionsFilter, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPluginUpdateCheck, type IAgentPluginUpdateResult, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IMcpNotification, isAgentExtensionEnabledAndSettled, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage, type IAgentChatSessionEvent, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentTurnModelRequest, type IAgentTurnModelResolution, type IAgentChatHistoryChange, type IAgentPrewarmClaim, type IAgentWarmChatSelection, type IAgentModelSource, type IAgentModelSourceDescription, AgentModelSourceUnavailableError, type IAgentCompletionRequest, type IAgentCompletionResult, type IAgentUtilityModelCompletionResult, AgentModelResponseError, type AgentModelResponseOutputAction, type IAgentModelResponseRequest } from '../../common/agent.js';
+import { createModelRouterModelMeta, DecisionsApiFeatureFlag, MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, resolveModelRouter, summarizeModelRouterRoutes, userModelRouterFolder } from '../../common/modelRouter.js';
+import { UserModelRouterSource } from '../../common/modelRouterFiles.js';
+import { resolveModelRouterGuidance } from '../../common/modelRouterGuidance.js';
+import { AgentDecisionsUnavailableError, ClientDecisionsConfigKeys, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
 import { DecisionsGate } from '../../common/decisionsGate.js';
 import { DecisionsModelRouterPicker } from './copilotModelRouterPicker.js';
-import { ModelRouterEnabledConfigKey } from '../../common/modelRouterConfig.js';
+import { ModelRouterDecisionModelConfigKey, ModelRouterEnabledConfigKey } from '../../common/modelRouterConfig.js';
 import { CopilotModelRouter } from './copilotModelRouter.js';
-import { CopilotModelRouterCatalog, findModelRouter, firstModelRouterError, UserModelRouterSource } from './copilotModelRouterCatalog.js';
+import { CopilotModelRouterGuidance } from './copilotModelRouterGuidance.js';
+import { CopilotModelRouterCatalog, describeSkippedModelRoutes, findModelRouter, firstModelRouterError, isRegisteredModelRouterModelId, modelRouterFileModelId, RegisteredModelRouterSource } from './copilotModelRouterCatalog.js';
 import { createCopilotModelRouterTools } from './copilotModelRouterTools.js';
 import { getReasoningEffortDescription, getReasoningEffortLabel, resolveDefaultReasoningEffort } from '../../common/reasoningEffort.js';
 import { createAutoModeTierSupport, DynamicAutoTiersFeatureFlag, getAdvertisedAutoModeTierSupport, getAutoModeTierLabel, getFusionAutoModeTierLabel, setAdvertisedAutoModeTiers, type IAutoModeTierSupport } from '../../common/autoModeTiers.js';
@@ -75,12 +100,12 @@ import { AUTO_MODEL_ID, isAutoModel, isGpt56Model } from './modelIdentifiers.js'
 import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
 import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
-import { AhpErrorCodes, AHP_SESSION_NOT_FOUND, JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
+import { AhpErrorCodes, AHP_SESSION_NOT_FOUND, isMcpServerAuthenticateTarget, JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { ICopilotConfigSlashCommandState } from '../../common/copilotConfigSlashCommands.js';
 import { ICopilotHomeService } from '../../../environment/common/copilotHome.js';
 import { CopilotCustomizationInstallations } from './customizations/copilotCustomizationInstallations.js';
 import { ISessionDataService, SESSION_DB_FILENAME, type ISessionDatabase, type StoredAssistantResponsePart } from '../../common/sessionDataService.js';
-import { IAgentHostProxyResolver } from '../agentHostProxyResolver.js';
+import { getProxyUrlCredentials, IAgentHostProxyResolver } from '../agentHostProxyResolver.js';
 import { writeUserDataCertificatesFile } from '../../../request/node/certificates.js';
 import { MODEL_REFRESH_BASE_DELAY_MS, MODEL_REFRESH_MAX_ATTEMPTS, MODEL_REFRESH_MAX_DELAY_MS, modelRefreshBackoff } from '../shared/modelRefreshRetry.js';
 import type { ResolveSessionConfigResult, SessionConfigCompletionsResult } from '../../common/state/protocol/commands.js';
@@ -89,7 +114,7 @@ import { ProtectedResourceMetadata, type AgentCustomization, type AgentSelection
 import { ActionType, AuthRequiredReason, type AuthRequiredParams, type SessionAction } from '../../common/state/sessionActions.js';
 import { areAdditionalWorkingDirectoriesEqual } from '../../common/state/sessionWorkingDirectories.js';
 import { getRepositoryRootFromWorktree } from '../../common/worktreePaths.js';
-import { CustomizationLoadStatus, CustomizationType, ChatInputResponseKind, customizationId, buildChatUri, hasReportedUsage, AH_META_WORKSPACELESS_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_EHCLI_LAST_TURN_DB_KEY, AH_META_IS_READ_DB_KEY, ResponsePartKind, SessionStatus, withSessionEhcliAdoptable, withSessionStatusFlag, withSessionWorkspaceless, type ChildCustomization, type ClientPluginCustomization, type Customization, type DirectoryCustomization, type ISessionFolderPickerDecision, type MessageAttachment, type PendingMessage, type PluginCustomization, type PolicyState, type ChatInputAnswer, type ToolCallResult, type Turn, type UsageInfo } from '../../common/state/sessionState.js';
+import { CustomizationLoadStatus, CustomizationType, ChatInputResponseKind, customizationId, buildChatUri, hasReportedUsage, AH_META_WORKSPACELESS_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_EHCLI_LAST_TURN_DB_KEY, AH_META_IS_READ_DB_KEY, ResponsePartKind, SessionStatus, withSessionEhcliAdoptable, withSessionStatusFlag, withSessionWorkspaceless, type ChildCustomization, type ClientPluginCustomization, type Customization, type DirectoryCustomization, type ISessionFolderPickerDecision, type MessageAttachment, type ModelResponseCompletedLifecycleState, type PendingMessage, type PluginCustomization, type PolicyState, type ChatInputAnswer, type ToolCallResult, type Turn, type UsageInfo } from '../../common/state/sessionState.js';
 import { CopilotChatDiscovery, ICopilotChatDiscoveryScan } from './copilotChatDiscovery.js';
 import { EXTENSION_HOST_CLI_PER_INSTALL_BULK_FILE, EXTENSION_HOST_CLI_SHARED_BULK_FILE, restoreMissingLegacyMarkers } from './copilotLegacyMarkerFallback.js';
 import { getByokLmAgentModelId, resolveByokLmEnablement } from '../../common/agentHostByokLm.js';
@@ -102,59 +127,70 @@ import { IAgentHostGitHubEndpointService } from '../agentHostGitHubEndpointServi
 import { AGENT_HOST_TITLE_SOURCE_AUTO, SESSION_CUSTOM_TITLE_KEY, SESSION_CUSTOM_TITLE_SOURCE_KEY, SESSION_WORKING_DIRECTORIES_KEY } from '../shared/persistSessionMetadata.js';
 import { IAgentHostCompletions } from '../agentHostCompletions.js';
 import { IAgentHostGitService, META_DIFF_BASE_BRANCH } from '../../common/agentHostGitService.js';
-import { applyMcpServerEnablement, applyMcpServerRuntimeStates, buildMcpTopLevelCustomizationId, findDiscoveredPluginMcpServer, getMcpServerCustomizations, mergeMcpServerCustomizations, type IMcpServerRuntimeState } from '../shared/mcpCustomizationController.js';
-import { readMcpServerSource, readMcpServerSourcePlugin } from '../../common/meta/mcpCustomizationMeta.js';
-import { readCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
+import { withMcpServerLogsChannels, applyMcpServerEnablement, applyMcpServerRuntimeStates, buildMcpTopLevelCustomizationId, findDiscoveredPluginMcpServer, getMcpServerCustomizations, mergeMcpServerCustomizations, type IMcpServerRuntimeState } from '../shared/mcpCustomizationController.js';
+import { readMcpServerConnectorName, readMcpServerSource, readMcpServerSourcePlugin, withMcpServerControllingSettingMeta, withMcpServerSourceMeta } from '../../common/meta/mcpCustomizationMeta.js';
+import { AgentHostGitHubMcpServerEnabledSettingId } from '../../common/agentService.js';
+import { readCustomizationDiscoveryMeta, withCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
 import { IAgentHostCustomizationEnablementService } from '../agentHostCustomizationEnablementService.js';
 import { getSdkMcpServerEnablement, isCustomizationSdkEligible, resolveCustomizationEnablement, targetForMcpServer } from '../shared/customizationEnablementGate.js';
-import { McpServerStatus, type McpServerCustomization } from '../../common/state/protocol/channels-session/state.js';
+import { CustomizationEnablementKind, McpServerStatus, type McpServerCustomization } from '../../common/state/protocol/channels-session/state.js';
 import { IAgentHostSessionTitleSignal } from '../agentHostSessionTitleSignal.js';
+import { ISessionPathRoot } from '../../common/sessionPathDisplay.js';
 import { IByokLmBridgeRegistry } from '../byokLmBridgeRegistry.js';
+import { IAgentHostClientCommandsRegistry } from '../agentHostClientCommandsRegistry.js';
+import { AgentHostExtensionApiServer, IAgentHostExtensionApiCaller, IAgentHostExtensionApiResolvedCaller } from './extensionHost/agentHostExtensionApiServer.js';
 import { IByokLmProxyService } from './byokLmProxyService.js';
 import { detachedWorktreeRecordUri, IAgentHostWorktreeIsolation, type IAgentHostWorktreeResumeService, SessionWorkingDirectoryMissingError } from '../shared/worktreeIsolation.js';
 import { buildSessionEventLogFromTurns, IMPORTED_TOOL_CALLS_DB_KEY, IMPORTED_TURN_DURATIONS_DB_KEY, serializeImportedToolCalls, serializeImportedTurnDurations } from './buildSessionEvents.js';
-import { CopilotAgentSession, type ICopilotCanvasHandoff, type ICopilotWorkingDirectoryChangeTransaction } from './copilotAgentSession.js';
+import { CopilotNextActionPredictionHub, nextActionPredictionOptions } from './copilotNextActionPrediction.js';
+import { CopilotAgentSession, CopilotProjectExtensionRevocationError, createCanvasConsentExpiredError, type ICopilotCanvasHandoff, type ICopilotWorkingDirectoryChangeTransaction } from './copilotAgentSession.js';
 import { CopilotSandboxCertificate } from './copilotSandboxCertificate.js';
 import { readCopilotSessionMetadataEvents, toCopilotSessionMetadataEvent } from './copilotSessionMetadataEvents.js';
+import { readCopilotUserMessages } from './copilotUserMessages.js';
 import { deferCopilotSdkExecution, getDeferredCopilotSdkExecution } from './copilotSessionExecutionMarker.js';
 import { readCopilotSessionEvents, restoreStoredShellOutputs } from './copilotSessionHistory.js';
+import { CopilotSessionSync } from './copilotSessionSync.js';
 import { mapSessionEvents } from './mapSessionEvents.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { addCopilotSandboxPath, createCopilotCliEnvironment, setLocalModelRequestHandlerEnvironment } from './copilotCliEnvironment.js';
-import { COMPUTER_USE_PLUGIN_RELEASE, COMPUTER_USE_PLUGIN_TARGET, ComputerUsePluginInstallError, CopilotComputerUsePlugin, getComputerUseHelperAppPath, readMacAppIcon } from './copilotComputerUsePlugin.js';
+import { COMPUTER_USE_PLUGIN_NAME, COMPUTER_USE_PLUGIN_RELEASE, COMPUTER_USE_PLUGIN_TARGET, ComputerUsePluginInstallError, CopilotComputerUsePlugin, getComputerUseHelperAppPath, readMacAppIcon } from './copilotComputerUsePlugin.js';
+import { CopilotComputerUseAvailability } from './copilotComputerUseAvailability.js';
 import { CopilotComputerUsePermissionSetup } from './copilotComputerUsePermissionSetup.js';
 import { reportComputerUsePluginInstall, type ComputerUsePluginInstallResult } from './copilotComputerUseTelemetry.js';
 import { ILocalModelSetupService } from './localModelBridge/localModelSetupService.js';
-import { readLocalModelRootConfig, selectLocalModelProvider, type ILocalModelProvider } from './localModelBridge/localModelProvider.js';
+import { readLocalModelRootConfig, selectLocalModelProvider, type ILocalModelProvider, type ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
+import { COPILOT_MODEL_SOURCE_FORMATS, describeCopilotModelSource, getCopilotModelSourceModels, type ICopilotModelSourceModel } from './copilotModelSources.js';
+import { CopilotCompletionSessions, getPreferredUtilityModelId } from './copilotCompletionSessions.js';
 import { getLocalModelThinkingLevels, type LocalModelThinkingSupport } from './localModelBridge/localModelThinking.js';
 import { ICopilotSessionContext, projectFromCopilotContext } from './copilotGitProject.js';
 import { findRelocatedAgentName, parsedPluginsEqual, toChildCustomizations } from './copilotPluginConverters.js';
-import { CopilotGitHubTelemetryForwarder, isHydraFusionTelemetryKind, type ICopilotModelCallCorrelationTelemetry } from './copilotGitHubTelemetryForwarder.js';
-import { COMPACTION_REQUEST_KIND, isCompactionTelemetryKind, type IForwardedCompactionCorrelation } from './compactionTurnCorrelation.js';
+import { CopilotPluginMutationQueue } from './copilotPluginMutationQueue.js';
+import { CopilotSdkTelemetry } from './copilotSdkTelemetry.js';
 import { CopilotGitHubCredentials, CopilotGitHubSessionCredentials } from './copilotGitHubCredentials.js';
-import { CopilotSecondaryAssignmentContext } from './copilotSecondaryAssignmentContext.js';
 import { COPILOT_VIRTUAL_SESSION_STATE_PATH, createCopilotSessionPathMapper, toCopilotWorkspace, type CopilotWorkspace } from './copilotWorkspace.js';
 import { CopilotVirtualSessionFs, createCopilotVirtualSessionFsConfig } from './copilotVirtualSessionFs.js';
-import { CopilotSessionLauncher, type CopilotChatSurface, getInlineChatFusionAutoTier, AutoTierConfigKey, ContextSizeConfigKey, CopilotAutoTierConfigKey, CopilotReasoningEffortConfigKey, ThinkingLevelConfigKey, getCopilotContextTier, getCopilotCustomAgents, getCopilotAgentSelection, getCopilotAgentSelectionName, getLocalModelSelectionId, isCopilotReasoningEffort, isCopilotSessionTelemetryEnabled, resolveCopilotAutoTier, resolveCopilotReasoningEffort, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotAppliedCustomizations } from './copilotSessionLauncher.js';
+import { CopilotSessionLauncher, type CopilotChatSurface, areCopilotHooksEnabled, getInlineChatFusionAutoTier, AutoTierConfigKey, ContextSizeConfigKey, CopilotAutoTierConfigKey, CopilotReasoningEffortConfigKey, ThinkingLevelConfigKey, getCopilotContextTier, getCopilotCustomAgents, getCopilotAgentSelection, getCopilotAgentSelectionName, getLocalModelSelectionId, isCopilotCanvasRuntimeEnabled, isCopilotReasoningEffort, isCopilotSessionTelemetryEnabled, resolveCopilotAutoTier, resolveCopilotReasoningEffort, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotAppliedCustomizations } from './copilotSessionLauncher.js';
 import { createLocalModelRowMeta } from '../../common/meta/localModelStatus.js';
 import { errorCodeForLog, originsOnlyForLog } from '../../common/logRedaction.js';
 import { withSessionInitiator } from '../../common/meta/agentSessionInitiatorMeta.js';
 import { CopilotAgentStartupConfig } from './copilotAgentStartupConfig.js';
+import { collectIndexedSearchDiagnostics, resolveCopilotCacheHome } from './copilotIndexedSearchDiagnostics.js';
 import { ShellManager } from './copilotShellTools.js';
+import { toRestrictedTelemetryEndpoint } from '../agentHostRestrictedTelemetry.js';
 import { isAgentHostTelemetryService } from '../agentHostTelemetryService.js';
 import { ICopilotApiService, type IRestrictedTelemetryContext } from '../shared/copilotApiService.js';
 import { captureCopilotTelemetryContext } from '../shared/copilotSkuTelemetry.js';
 import { readAgentEntitlementHint } from '../../common/meta/agentEntitlementHintMeta.js';
-import { AgentHostGitHubTelemetryRouter } from '../agentHostGitHubTelemetryRouter.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { CopilotSlashCommandCompletionProvider, ICopilotRuntimeSlashCommandQueryOptions } from './copilotSlashCommandCompletionProvider.js';
 import { GITHUB_MCP_SERVER_NAME } from '../shared/githubMcpServer.js';
-import { SessionCustomizationDiscovery, workspaceDirectoryHasHooks, type SessionDiscoveredCustomization } from './sessionCustomizationDiscovery.js';
+import { SessionCustomizationDiscovery, workspaceDirectoryHasHooks, type SessionDiscoveredCustomization, type SessionPluginInventory } from './sessionCustomizationDiscovery.js';
 import { computeFolderPickerDecisionForRoots } from '../shared/folderPickerDecision.js';
 import { COPILOT_INTEGRATION_ID } from '../../../endpoint/common/licenseAgreement.js';
 import { getAppNodeModulesUri } from '../appNodeModules.js';
 import { CopilotSlashCommandProvider } from './copilotSlashCommandProvider.js';
-import { resolveCopilotRuntimePaths } from './copilotRuntimePaths.js';
+import { resolveCopilotRuntimePaths, type ICopilotRuntimePaths } from './copilotRuntimePaths.js';
+import { BROWSER_USE_PLUGIN_NAME } from './copilotBrowserUsePlugin.js';
 import { SessionMcpDiscovery } from '../shared/sessionMcpDiscovery.js';
 import { hasClientPluginMcpDefaultCwd, isClientPluginStandalone, readClientPluginMcpDefaultCwd } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { classifyCopilotClientOperationFailure, CopilotClientStartupConfigChangedError, createCopilotFailureCorrelation, isRecognizedCopilotClientStartupFailure, reportCopilotClientOperationFailure, reportCopilotClientRecovery, reportCopilotClientRecoveryTurn, reportCopilotClientStartup, type CopilotClientOperation, type CopilotClientOperationFailureKind, type ICopilotFailureCorrelation } from './copilotFailureTelemetry.js';
@@ -180,9 +216,18 @@ function setCopilotBuiltinGitHubMcpEnvironment(env: Record<string, string | unde
 	}
 }
 
-/** The runtime's `decisions.ask`, which the SDK in use may not have yet. */
-interface ICopilotSdkDecisionsRpc {
-	ask(params: IAgentDecisionsRequest & { readonly gitHubToken?: string }): Promise<IAgentDecisionsResult>;
+/**
+ * Leaves indexed search (tgrep) to the runtime's size-gated `TGREP` feature flag, or turns it off.
+ * When enabled, an explicit `USE_TGREP` inherited from the environment still applies.
+ */
+function setCopilotIndexedSearchEnvironment(env: Record<string, string | undefined>, enabled: boolean): void {
+	if (enabled) {
+		// Indexed search requires the runtime's bundled search, which `createCopilotCliEnvironment` turns off.
+		deleteEnvironmentVariable(env, 'USE_BUILTIN_RIPGREP');
+	} else {
+		deleteEnvironmentVariable(env, 'USE_TGREP');
+		env['USE_TGREP'] = 'false';
+	}
 }
 
 function addCopilotFeatureFlag(env: Record<string, string | undefined>, flag: string): void {
@@ -251,6 +296,99 @@ function getFusionTierModelName(id: string, metadata: CopilotAutoTierMetadata | 
 	return localize({ key: 'copilotAgent.fusionTierModelName', comment: ['{0} is an effort level of Copilot Fusion, e.g. High'] }, "Copilot Fusion {0}", tier ? getProviderAutoTierLabel(tier) : getFusionAutoModeTierLabel(id));
 }
 
+/** Marketplace display descriptions can omit revisions; use the runtime's user registration for exact identity. */
+function getUserMarketplaceSource(settings: Awaited<ReturnType<CopilotClient['rpc']['user']['settings']['get']>>['settings'], name: string): string | undefined {
+	return getMarketplaceEntrySource(getUserMarketplaceEntries(settings)?.[name]);
+}
+
+type CopilotUserSettingsJsonValue = NonNullable<Awaited<ReturnType<CopilotClient['rpc']['user']['settings']['get']>>['settings'][string]>['value'];
+type CopilotUserSettingsJsonObject = { [key: string]: CopilotUserSettingsJsonValue };
+
+function isJsonObject(value: CopilotUserSettingsJsonValue | undefined): value is CopilotUserSettingsJsonObject {
+	return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** The marketplaces registered in the user's own settings, keyed by name. */
+function getUserMarketplaceEntries(settings: Awaited<ReturnType<CopilotClient['rpc']['user']['settings']['get']>>['settings']): CopilotUserSettingsJsonObject | undefined {
+	const marketplaces = settings.extraKnownMarketplaces?.value;
+	return isJsonObject(marketplaces) ? marketplaces : undefined;
+}
+
+type CopilotManagedSettingsValue = Awaited<ReturnType<CopilotManagedSettingsResolver['resolve']>>['resolved']['settings'];
+
+/**
+ * Converts an `extraKnownMarketplaces` entry to the source string the marketplace was registered with,
+ * including its pinned revision.
+ */
+function getMarketplaceEntrySource(entry: CopilotManagedSettingsValue | undefined): string | undefined {
+	if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+		return undefined;
+	}
+	const source = entry.source;
+	if (!source || typeof source !== 'object' || Array.isArray(source)) {
+		return undefined;
+	}
+	const value = source.source === 'github' ? source.repo : source.source === 'git' ? source.url : undefined;
+	if (typeof value !== 'string' || (source.ref !== undefined && typeof source.ref !== 'string')) {
+		return undefined;
+	}
+	return source.ref ? `${value}#${source.ref}` : value;
+}
+
+function getManagedMarketplaceEntries(settings: CopilotManagedSettingsValue | undefined) {
+	const marketplaces = settings && typeof settings === 'object' && !Array.isArray(settings) ? settings.extraKnownMarketplaces : undefined;
+	return marketplaces && typeof marketplaces === 'object' && !Array.isArray(marketplaces) ? marketplaces : undefined;
+}
+
+/**
+ * Returns the marketplaces delivered by managed `extraKnownMarketplaces`, mapped to their registered source.
+ */
+function getManagedMarketplaceSources(settings: CopilotManagedSettingsValue | undefined): ReadonlyMap<string, string | undefined> {
+	return new Map(Object.entries(getManagedMarketplaceEntries(settings) ?? {}).map(([name, entry]) => [name, getMarketplaceEntrySource(entry)]));
+}
+
+/** Whether managed settings turn off plugin auto-update for every marketplace. */
+function isPluginAutoUpdateOffByPolicy(settings: CopilotManagedSettingsValue | undefined): boolean {
+	return !!settings && typeof settings === 'object' && !Array.isArray(settings) && settings.autoUpdate === false;
+}
+
+/** The runtime's first-party marketplace that auto-updates without an opt-in. */
+const COPILOT_AUTO_UPDATING_DEFAULT_MARKETPLACE = 'awesome-copilot';
+/** Session starts are frequent in the host, so the auto-update pass reruns at most this often. */
+const COPILOT_PLUGIN_AUTO_UPDATE_INTERVAL_MS = 60 * 60 * 1000;
+
+/**
+ * Returns the marketplaces whose installed plugins auto-update, mirroring the runtime's Copilot CLI rules: the built-in
+ * awesome-copilot, plus managed or user `extraKnownMarketplaces` entries with `autoUpdate: true`. Built-in marketplaces
+ * win same-name collisions, and a managed entry replaces a same-named user entry. Returns an empty set when auto-update
+ * is turned off in user or managed settings.
+ */
+export function getAutoUpdatingMarketplaces(
+	marketplaces: readonly { readonly name: string; readonly isDefault?: boolean }[],
+	userSettings: Awaited<ReturnType<CopilotClient['rpc']['user']['settings']['get']>>['settings'] | undefined,
+	managedSettings: CopilotManagedSettingsValue | undefined,
+): ReadonlySet<string> {
+	if (userSettings?.autoUpdate?.value === false || isPluginAutoUpdateOffByPolicy(managedSettings)) {
+		return new Set();
+	}
+	const managedEntries = getManagedMarketplaceEntries(managedSettings);
+	const userEntries = userSettings ? getUserMarketplaceEntries(userSettings) : undefined;
+	const result = new Set<string>();
+	for (const marketplace of marketplaces) {
+		if (marketplace.isDefault) {
+			if (marketplace.name === COPILOT_AUTO_UPDATING_DEFAULT_MARKETPLACE) {
+				result.add(marketplace.name);
+			}
+			continue;
+		}
+		const entry = managedEntries && Object.hasOwn(managedEntries, marketplace.name) ? managedEntries[marketplace.name] : userEntries?.[marketplace.name];
+		if (entry && typeof entry === 'object' && !Array.isArray(entry) && entry.autoUpdate === true) {
+			result.add(marketplace.name);
+		}
+	}
+	return result;
+}
+
 export async function getCopilotManagedSettingsDiagnostics(
 	managedSettings: Pick<CopilotClient['rpc']['managedSettings'], 'resolve'>,
 	token: string | undefined,
@@ -285,9 +423,6 @@ interface ICopilotClosedConnectionRecoveryResult {
 function isCopilotConnectionClosedError(error: unknown): boolean {
 	return classifyCopilotClientOperationFailure(error) === 'connectionClosed';
 }
-
-/** The proxy environment variables the Copilot runtime reads. */
-const COPILOT_PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'] as const;
 
 /** Whether a proxy URL carries credentials, which a PAC-style proxy list cannot. */
 function hasProxyCredentials(proxyUrl: string | undefined): boolean {
@@ -330,6 +465,12 @@ function getRuntimeProxyList(result: string): string {
 		.map(entry => entry.trim())
 		.filter(entry => RUNTIME_PAC_TYPES.has(entry.split(/\s+/, 1)[0].toUpperCase()));
 	return entries.length ? entries.join('; ') : 'DIRECT';
+}
+
+/** `client.rpc.sandbox` methods added after the SDK this build pins; absent until it is updated. */
+interface ICopilotSandboxRequirementsRpc {
+	readonly checkRequirements?: () => Promise<IAgentSandboxRequirementsReport>;
+	readonly verifyRequirements?: () => Promise<IAgentSandboxRequirementsVerification>;
 }
 
 async function validateCopilotRuntimePath(runtimePath: string): Promise<void> {
@@ -392,9 +533,13 @@ export function resolveCopilotMcpServerInfo(definition: IMcpServerDefinition, pl
 	};
 }
 
+/** A canvas operation that runs in a chat's queue. */
+type CopilotCanvasChatOperation = 'listSessionCanvases' | 'openSessionCanvas' | 'closeSessionCanvas' | 'restoreCanvases';
+
 /**
  * In-memory chat reservation created by {@link IAgentChats.createChat} and
- * consumed by {@link CopilotAgent._materializeProvisional} on first send.
+ * consumed by {@link CopilotAgent._materializeProvisional} on first send, or
+ * when a workspace-less chat opens its first canvas.
  * It retains pre-send model/agent updates without creating on-disk state.
  */
 interface IProvisionalSession {
@@ -438,6 +583,14 @@ interface IProvisionalSession {
 	warmSkipReason?: AgentHostPrewarmSkipReason;
 	/** Whether a torn-down early launch left runtime state under {@link sdkSessionId} that must be deleted before the id is launched again. */
 	hasStaleSdkState?: boolean;
+	/** How many warm launches the draft has started, reported as {@link IAgentPrewarmClaim.launchCount}. */
+	warmLaunchCount?: number;
+}
+
+/** The model and custom agent a provisional chat's SDK session launches with. */
+interface ICopilotLaunchSelection {
+	readonly model: ModelSelection | undefined;
+	readonly agent: AgentSelection | undefined;
 }
 
 /** A provisional chat's launched SDK session, before anything about it is persisted or announced. */
@@ -467,14 +620,28 @@ interface ICopilotEarlyLaunch extends IDisposable {
 	readonly model: ModelSelection | undefined;
 	/** The custom agent selection the launch used; any change before the first send starts that send cold. */
 	readonly agent: AgentSelection | undefined;
+	/** Counts {@link extend} calls; an expiry queued before the latest extension finds it changed and keeps the launch. */
+	readonly generation: number;
+	/** Restarts its unclaimed lifetime of {@link COPILOT_EARLY_LAUNCH_TTL_MS}, as when the user resumes composing. */
+	extend(): void;
+	/** Cancelled when the launch is claimed, discarded or torn down, which ends its background warm-up. */
+	readonly warmUpToken: CancellationToken;
+	/** Whether a background check of its draft-scoped customizations is running. */
+	customizationCheckRunning?: boolean;
+	/** How the launch is reported when a send uses it; {@link IAgentPrewarmClaim.warmUpComplete} is set once its warm-up finishes. */
+	readonly claim: { readonly readyAt: number; readonly launchCount: number; warmUpComplete: boolean };
 }
 
 /**
- * How long an early launch may stay unclaimed. A draft whose window closed is
- * already disposed by the host's session GC once it loses its last
- * subscriber; this bounds a draft that stays open but is never sent.
+ * How long an early launch may stay unclaimed while nobody composes in its
+ * draft. A draft whose window closed is already disposed by the host's session
+ * GC once it loses its last subscriber; this bounds a draft that stays open
+ * but is never sent. Composing extends it, and warms an expired draft again.
  */
 const COPILOT_EARLY_LAUNCH_TTL_MS = 5 * 60_000;
+
+/** How long listing a draft's canvases waits for the extensions its runtime starts to settle before listing the ones registered so far. */
+const COPILOT_DRAFT_CANVASES_SETTLE_TIMEOUT_MS = 3_000;
 const MAX_RELEASED_CANVAS_CONTINUITIES = 32;
 
 interface IReleasedCanvasContinuity {
@@ -483,6 +650,18 @@ interface IReleasedCanvasContinuity {
 	readonly sdkSessionId: string;
 	readonly generation: number;
 	readonly handoff: ICopilotCanvasHandoff;
+}
+
+/** The turn {@link CopilotAgent._claimSessionForTurn} claims a session for, as `sendMessage` received it. */
+interface ICopilotTurnClaim {
+	readonly turnId: string;
+	readonly senderClientId: string | undefined;
+	readonly clientType: AgentHostClientType;
+	readonly clientTelemetryContext: IAgentHostClientTelemetryContext | undefined;
+	readonly workingDirectories: readonly URI[] | undefined;
+	readonly stageRecorder: IAgentProviderSendStageRecorder | undefined;
+	readonly operationContext: URI | IAgentChatContext | undefined;
+	readonly enterUnboundedPhase: () => void;
 }
 
 interface IResolvedCopilotChatContext {
@@ -555,6 +734,7 @@ class ScopedCopilotClient extends Disposable {
 
 interface ICopilotModelCatalog {
 	readonly models: readonly IAgentModelInfo[];
+	readonly utilityModel: ModelSelection | undefined;
 	readonly autoTierMetadata: CopilotAutoTierMetadata | undefined;
 	readonly freeLongContextModels: ReadonlySet<string>;
 	readonly fallbackAuto: boolean;
@@ -569,17 +749,26 @@ interface IScopedCopilotModelCatalog {
 }
 
 interface ICopilotClientProxyState {
-	/** An `http.proxy` setting with credentials, which reaches the Copilot runtime through its environment. */
-	readonly proxy: string | undefined;
-	/** The `NO_PROXY` the Copilot runtime gets with {@link proxy}. */
-	readonly noProxy: string | undefined;
 	readonly kerberosSpn: string | undefined;
+	/** The client roots the runtime trusts, none when `http.systemCertificates` is off. */
 	readonly certificates: readonly string[];
+}
+
+/**
+ * The Basic proxy credentials one Copilot runtime was last answered, as proxy origin, user name and password. Each
+ * runtime keeps the credentials it was answered until its proxy rejects them, so each tracks its own: those of the
+ * `http.proxy` setting it was last answered and whether its proxy rejected them, and by proxy origin, those of a
+ * client it was last answered.
+ */
+interface IRuntimeProxyCredentials {
+	configured?: { readonly key: string; rejected: boolean };
+	readonly clientAnswered: Map<string, string>;
 }
 
 /** What a configuration check runs for, and how it may wait. */
 interface ICopilotSessionRefreshCheckOptions {
-	readonly operation: 'sendMessage' | 'resumeTurn' | 'startMcpServer';
+	/** `warmChat` checks in the background, outside the chat queue, against state already observed in memory, and reports nothing while the chat's customizations settle. */
+	readonly operation: 'sendMessage' | 'resumeTurn' | 'startMcpServer' | 'openCanvas' | 'warmChat';
 	readonly token?: CancellationToken;
 	readonly launchedForTurn?: boolean;
 }
@@ -587,6 +776,11 @@ interface ICopilotSessionRefreshCheckOptions {
 interface ICopilotSessionRefreshOptions extends ICopilotSessionRefreshCheckOptions {
 	readonly allowRestart: 'whenIdle' | 'always';
 	readonly turnId?: string;
+}
+
+/** Whether a refresh serves an operation outside a turn, which never sends the chat's draft. */
+function isIdleRefreshOperation(operation: ICopilotSessionRefreshCheckOptions['operation']): boolean {
+	return operation === 'startMcpServer' || operation === 'openCanvas';
 }
 
 interface ICopilotAgentSessionIdentity {
@@ -645,6 +839,8 @@ interface IWorkingDirectoryChangeTransactionOptions {
 	 */
 	readonly followCustomizationAnchor?: boolean;
 	readonly sharedCustomizationDirectories?: readonly URI[];
+	/** The chat's other folders, which it keeps after the new working directory. */
+	readonly additionalDirectories?: readonly URI[];
 }
 
 /** Stable empty host-customization snapshot used before the host publishes one. */
@@ -858,10 +1054,6 @@ class CopilotSessionLifetime {
 	}
 }
 
-function toRestrictedTelemetryEndpoint(endpoint: string | undefined): string | undefined {
-	return endpoint ? `${endpoint.replace(/\/+$/, '')}/telemetry` : undefined;
-}
-
 export { COPILOT_AGENT_HOST_SYSTEM_MESSAGE } from './prompts/systemMessage.js';
 
 type CopilotModelInfo = Awaited<ReturnType<CopilotClient['rpc']['models']['list']>>['models'][number];
@@ -889,12 +1081,14 @@ export function rebaseUnder(uri: URI, fromDir: URI, toDir: URI): URI | undefined
 class CopilotChatEntry extends Disposable {
 	constructor(
 		readonly chatSession: CopilotAgentSession,
-		activeClient: ActiveClient,
+		private readonly _activeClient: ActiveClient,
 		/** The chat's own customization anchor set, held so its discovery stays live as long as the chat is. */
 		anchor: IReference<CustomizationAnchor> | undefined,
 		onMcpNotification: Emitter<IMcpNotification>,
 		onDidRequireAuth: () => void,
 		private readonly _onDidChangeRuntimePlugins: () => void,
+		private readonly _onDidReloadRuntimeContributions: () => void,
+		onDidRejectModelSourceCredential: (rejection: { readonly model: string; readonly turnStartedAt: number }) => void,
 	) {
 		super();
 		if (anchor) {
@@ -903,13 +1097,28 @@ class CopilotChatEntry extends Disposable {
 		this._register(chatSession);
 		this._register(chatSession.onMcpNotification(notification => onMcpNotification.fire(notification)));
 		this._register(chatSession.onDidRequireAuth(onDidRequireAuth));
+		this._register(chatSession.onDidRejectModelSourceCredential(onDidRejectModelSourceCredential));
 		this._register(chatSession.onDidChangeRuntimePlugins(() => this._onDidChangeRuntimePlugins()));
-		this._register(autorun(reader => activeClient.pluginController.mcpServerStates.set(chatSession.mcpServerStates.read(reader), undefined)));
+		this._register(chatSession.onDidReloadRuntimeContributions(() => this._onDidReloadRuntimeContributions()));
+		this._register(autorun(reader => _activeClient.pluginController.mcpServerStates.set(chatSession.mcpServerStates.read(reader), undefined)));
+	}
+
+	override dispose(): void {
+		// Read before the session's MCP inventory is disposed, so the session keeps its Connectors after this chat.
+		if (!this._store.isDisposed && isAgentChatDefaultChat({ resource: this.chatSession.resourceUri, owner: this.chatSession.ownerRef })) {
+			this._activeClient.retainConnectorMcpServers(this.chatSession.topLevelMcpCustomizations());
+		}
+		super.dispose();
 	}
 
 	/** Applies a runtime plugin change the session reported before this entry subscribed. */
 	refreshRuntimePlugins(): void {
 		this._onDidChangeRuntimePlugins();
+	}
+
+	/** Applies a runtime contribution reload the session reported before this entry subscribed. */
+	reloadRuntimeContributions(): void {
+		this._onDidReloadRuntimeContributions();
 	}
 }
 
@@ -948,7 +1157,6 @@ type CopilotCliRecoveryEstimateEvent = {
 	recoverableByRequestFileSessionCount: number;
 	notRecoverableSessionCount: number;
 	failedSessionCount: number;
-	migrationEnabled: boolean;
 };
 
 type CopilotCliRecoveryEstimateClassification = {
@@ -961,7 +1169,6 @@ type CopilotCliRecoveryEstimateClassification = {
 	recoverableByRequestFileSessionCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Additional candidates with a VS Code request sidecar but without marker or client-name evidence.' };
 	notRecoverableSessionCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Candidates with no positive recovery evidence.' };
 	failedSessionCount: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Candidates whose estimate could not be established because of invalid metadata, unsafe identifiers or I/O errors.' };
-	migrationEnabled: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether legacy migration is enabled for this provider lifetime.' };
 };
 
 /** The step an imported conversation was at when importing it failed. */
@@ -1042,6 +1249,26 @@ type LegacyMarkerFallbackClassification = {
 function isInvalidWorkspaceMetadataError(error: unknown): boolean {
 	const message = getErrorMessage(error);
 	return message.includes('Failed to load workspace from') && message.includes('workspace.yaml');
+}
+
+function getReadOnlyHistoryError(error: unknown): ErrorInfo | undefined {
+	const message = getErrorMessage(error);
+	if (isInvalidWorkspaceMetadataError(error)) {
+		return { errorType: 'invalidWorkspaceMetadata', message };
+	}
+	if (/Failed to initialize standalone session (?:extensions|tools)\b/i.test(message)) {
+		return {
+			errorType: 'sessionExtensionsUnavailable',
+			message: localize('copilotAgent.sessionExtensionsUnavailable', "This chat is read-only because its extensions or tools could not be initialized. Repair the Copilot CLI plugin configuration and reopen the chat to try again. {0}", message),
+		};
+	}
+	if (isCopilotJournalCorruptionError(error)) {
+		return {
+			errorType: 'sessionHistoryCorrupted',
+			message: localize('copilotAgent.sessionHistoryCorrupted', "This chat is read-only because its session history is damaged or incompatible. Some history may be unavailable. {0}", message),
+		};
+	}
+	return undefined;
 }
 
 /** Whether a native or JSON-RPC-wrapped SDK error indicates a blocked Windows UNC host (`security.allowedUNCHosts`). */
@@ -1160,6 +1387,14 @@ function extensionHostCliRepositoryPath(marker: IExtensionHostCliMarker | undefi
 	return typeof path === 'string' && path.length > 0 ? path : undefined;
 }
 
+/** The catalog status while a Microsoft account has no service ready to list models from. */
+function getUnlistedAccountCatalogStatus(context: CopilotAccountContext): AgentModelCatalogStatus | undefined {
+	if (context.kind === 'legacy' || context.kind === 'ready') {
+		return undefined;
+	}
+	return context.kind === 'error' ? 'error' : 'pending';
+}
+
 /**
  * Shape of the extension-host Copilot CLI `vscode.requests.metadata.json`
  * sidecar written next to a session's SDK event log. Only the fields adoption
@@ -1193,19 +1428,31 @@ class BackgroundWorkWatch extends Disposable {
  * Agent provider backed by the Copilot SDK {@link CopilotClient}.
  */
 export class CopilotAgent extends Disposable implements IAgent {
+	private readonly _sessionSync: CopilotSessionSync;
 	readonly id = COPILOT_CLI_AGENT_PROVIDER_ID;
 	readonly agentHostCapabilities = { workspaceConversion: true } as const;
 	protected readonly _now = Date.now;
 
 	private readonly _onDidChatProgress = this._register(new Emitter<AgentSignal>());
 	readonly onDidChatProgress = this._onDidChatProgress.event;
+	private readonly _onDidChangeChatHistory = this._register(new Emitter<IAgentChatHistoryChange>());
+	/** Reports a chat reloaded from storage to take it over from another process, so the host replaces its turns. */
+	readonly onDidChangeChatHistory = this._onDidChangeChatHistory.event;
 
 	private readonly _managedSettingsResolver: CopilotManagedSettingsResolver;
+	/** Bumped by every credential, account, endpoint or client change so a harness policy result from before it is not published. */
+	private _managedSettingsGeneration = 0;
+	/** Whether harness policy has been resolved, so a new client keeps the advertised agents current. */
+	private _harnessPolicyRequested = false;
 	private readonly _authenticationRequired = observableValueOpts<Omit<AuthRequiredParams, 'channel'> | undefined>(
 		{ owner: this, equalsFn: structuralEquals },
 		undefined,
 	);
-	readonly authenticationRequired: IObservable<Omit<AuthRequiredParams, 'channel'> | undefined> = this._authenticationRequired;
+	private readonly _entraAuthentication: CopilotEntraAuthentication | undefined;
+	readonly authenticationRequired: IObservable<Omit<AuthRequiredParams, 'channel'> | undefined> = derived(this, reader =>
+		isMicrosoftCopilotAccountContext(this._accountService.state.read(reader))
+			? this._entraAuthentication?.authenticationRequired.read(reader)
+			: this._authenticationRequired.read(reader) ?? this._entraAuthentication?.authenticationRequired.read(reader));
 	private readonly _automationAuthenticationReady = observableValue(this, false);
 	/**
 	 * Membership channel for chats the agent spawns itself — sub-agents
@@ -1230,13 +1477,24 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 */
 	private readonly _onMcpNotification = this._register(new Emitter<IMcpNotification>());
 	readonly onMcpNotification = this._onMcpNotification.event;
+	readonly nextActionPrediction = this._register(new CopilotNextActionPredictionHub());
+	private readonly _mcpServerLogSubscriptions = this._register(new DisposableMap<symbol, DisposableStore>());
 	private readonly _models = observableValue<readonly IAgentModelInfo[]>(this, []);
 	readonly models = this._models;
+	private readonly _utilityModel = observableValue<ModelSelection | undefined>(this, undefined);
+	readonly utilityModel = this._utilityModel;
 	private readonly _scopedModelCatalogs = new WeakMap<IAgentHostCredentialSource, IScopedCopilotModelCatalog>();
 	/** The user's model routers, while the setting is on. */
 	private readonly _modelRouterCatalog = this._register(new MutableDisposable<CopilotModelRouterCatalog>());
+	private readonly _modelRouterCatalogListener = this._register(new MutableDisposable());
+	/** The model routers clients registered as model sources. Those registered before routers were turned off are listed again when routers turn on. */
+	private _registeredModelRouters: readonly IAgentModelSource[] = [];
+	/** The catalog's source of {@link _registeredModelRouters}, which the catalog owns. */
+	private _registeredModelRouterSource: RegisteredModelRouterSource | undefined;
 	private _modelRouter: CopilotModelRouter | undefined;
-	/** One decisions gate per client and account, so a restarted client or a new account starts fresh. */
+	/** Which model router agents each chat has. Routing never reads this; launches do. */
+	private readonly _modelRouterGuidance = new CopilotModelRouterGuidance();
+	/** One decisions gate per runtime client, account and origin, so background client failures never pause model routing. */
 	private readonly _decisionsGates = new WeakMap<CopilotClient, LRUCache<string, DecisionsGate>>();
 	private readonly _scopedModelClients = this._register(new DisposableMap<IAgentHostCredentialSource, ScopedCopilotClient>());
 	/**
@@ -1257,6 +1515,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private _autoTierMetadataPublished = false;
 	/** The last logged Auto presentation, so it is logged when it changes rather than on every publish. */
 	private _loggedAutoPresentation: string | undefined;
+	/** The models of the registered model sources this agent serves, with their runtime providers. */
+	private _modelSourceModels: readonly ICopilotModelSourceModel[] = [];
+	/** Waiters for draining model sources whose models running turns still use. */
+	private readonly _modelSourceIdleWaiters = new Set<{ readonly id: string; readonly resolve: () => void }>();
+	private readonly _onDidRejectModelSourceCredential = this._register(new Emitter<{ readonly id: string; readonly turnStartedAt: number }>());
+	readonly onDidRejectModelSourceCredential = this._onDidRejectModelSourceCredential.event;
+	/** Completions outside any chat, on model sources' models or Copilot utility models, such as the host's utility requests. */
+	private readonly _completionSessions: CopilotCompletionSessions;
 	private _byokModels: readonly IAgentModelInfo[] = [];
 	private _lastByokModelsEnabledConfig: unknown = Symbol('uninitialized');
 
@@ -1279,6 +1545,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * endpoint whose catalog is authoritative.
 	 */
 	private _modelCatalogGeneration = 0;
+	/** Whether the last catalog status carried an error, so the next status clears it. */
+	private _modelCatalogErrorPublished = false;
 	/**
 	 * Forced refreshes are deferred to the next task so related lifecycle
 	 * changes (for example an auth update arriving with a startup-config
@@ -1312,15 +1580,20 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private readonly _sandboxCertificate: CopilotSandboxCertificate;
 	private readonly _customizationInstallations: CopilotCustomizationInstallations;
 	private readonly _extensionSdkPathByClient = new WeakMap<CopilotClient, string>();
+	/** Built-in plugin directories registered with the shared client; sessions trust reads of their bundled resources. */
+	private _builtinPluginDirectories: readonly URI[] = [];
 	private _computerUsePlugin: CopilotComputerUsePlugin | undefined;
 	/** Cancels the background Computer Use plugin download; cleared when it settles. */
 	private readonly _computerUseDownload = this._register(new MutableDisposable<DisposableStore>());
 	/** Present while Computer Use is offered by this local macOS Agent Host; shared by all chats. */
 	private readonly _computerUsePermissionSetup = this._register(new MutableDisposable<CopilotComputerUsePermissionSetup>());
-	/** The platform whose desktop Computer Use operates: the Agent Host's own, since only the local host offers it. */
+	private readonly _computerUseAvailability: CopilotComputerUseAvailability;
+	/** The platform whose desktop Computer Use operates: the Agent Host's own. */
 	private readonly _hostPlatform: NodeJS.Platform = process.platform;
 	private _clientGeneration = 0;
-	private _clientStartupAuthentication: { readonly connectorsEnabled: boolean; readonly enterpriseHost: string | undefined; readonly token: string | undefined } | undefined;
+	/** Server names in the user's Copilot MCP configuration at its last read; `undefined` until it has been read. */
+	private _userMcpServerNames: ReadonlySet<string> | undefined;
+	private _clientStartupAuthentication: { readonly enterpriseHost: string | undefined; readonly token: string | undefined } | undefined;
 	private _clientStarting: Promise<CopilotClient> | undefined;
 	/**
 	 * Coalesces the whole acquire-and-self-heal sequence in `_ensureClient` so
@@ -1331,7 +1604,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private _clientStopping: Promise<void> | undefined;
 	private _clientStartupAttemptCount = 0;
 	private _proxyRefresh: Promise<void> | undefined;
-	private _appliedProxyState: ICopilotClientProxyState = { proxy: undefined, noProxy: undefined, kerberosSpn: undefined, certificates: [] };
+	private _appliedProxyState: ICopilotClientProxyState = { kerberosSpn: undefined, certificates: [] };
 	/**
 	 * Reasons for a client restart that is parked until every chat is idle. See
 	 * {@link _requestClientRestart}; drained by {@link _applyPendingClientRestart}.
@@ -1373,10 +1646,18 @@ export class CopilotAgent extends Disposable implements IAgent {
 	/** Sessions that may issue SDK callbacks before joining `_chatEntriesBySdkId`. */
 	private readonly _sessionsPendingRegistration = this._register(new DisposableSet<CopilotAgentSession>());
 	private readonly _connectorRefreshTasks = new WeakMap<CopilotAgentSession, Promise<void>>();
+	private readonly _pluginMutations: CopilotPluginMutationQueue;
+	private readonly _pluginUpdateSequencer = new Sequencer();
+	private _pendingBulkPluginUpdate: Promise<readonly IAgentPluginUpdateResult[]> | undefined;
+	/** The runtime auto-updates plugins only for Copilot CLI sessions, so the host applies the same pass to its own sessions. */
+	private _pluginAutoUpdate: Promise<void> | undefined;
+	private _lastPluginAutoUpdate: number | undefined;
 	/** Exact host chat URI -> persisted provider backing; live SDK sessions are tracked separately. */
 	private readonly _chatBackings = new Map<string, IPersistedChat>();
 	/** Selections awaiting replay survive a failed replacement or model update. */
 	private readonly _pendingModelSelections = new Map<string, ModelSelection>();
+	/** Extension consent approvals by chat key, which outlive the chat's runtime across configuration refreshes. */
+	private readonly _extensionSessionApprovals = new Map<string, Set<string>>();
 	/** Canvases a configuration refresh is handing from a chat's previous runtime to its replacement. */
 	private readonly _canvasHandoffs = new ResourceMap<ICopilotCanvasHandoff>();
 	private readonly _releasedCanvasContinuities = new LinkedMap<string, IReleasedCanvasContinuity>();
@@ -1385,12 +1666,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private readonly _forgetCanvasContinuityAfterSettlement = new Set<string>();
 	private readonly _canvasWatches = new ResourceMap<IAgentChatCanvasWatchHost>();
 	private readonly _canvasRestores = new ResourceMap<Promise<void>>();
-	/**
-	 * Canonical filesystem roots with active project-extension launch admission.
-	 * The value is the number of live admissions for the root, so disposing one
-	 * session cannot revoke a root that another session still admits.
-	 */
-	private readonly _extensionLaunchRoots = new Map<string, number>();
 	private readonly _workingDirectoryMutations = new ResourceMap<CopilotAgentSession>();
 
 	/** Exact chat -> its owner as the host context recorded it (read at use), for fork/restore paths that only know the chat URI. */
@@ -1473,16 +1748,21 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private _isShuttingDown = false;
 	private readonly _plugins: PluginController;
 	private readonly _sessionLauncher: CopilotSessionLauncher;
-	private readonly _gitHubTelemetryForwarder: CopilotGitHubTelemetryForwarder;
-	private readonly _secondaryAssignmentContext: CopilotSecondaryAssignmentContext;
-	private readonly _githubTelemetryRouter: AgentHostGitHubTelemetryRouter | undefined;
+	private readonly _projectExtensionLaunchPolicy: CopilotProjectExtensionLaunchPolicy;
+	/** Reconciles live sessions with workspace trust; changes arriving while it runs coalesce into one more pass. */
+	private readonly _projectExtensionTrustReconciler = this._register(new Throttler());
+	private _pendingProjectExtensionTrustChange: ICopilotProjectExtensionTrustChange | undefined;
+	private readonly _sdkTelemetry: CopilotSdkTelemetry;
 	readonly onDidCustomizationsChange: Event<void>;
 	/** Per-session active client state for tools + plugin snapshot tracking. */
 	private readonly _activeClients = new ResourceMap<ActiveClient>();
+	private _extensionApiServer: AgentHostExtensionApiServer | undefined;
 	/** Chats whose history was recovered read-only from persisted events after a resume failure. */
 	private readonly _readOnlyChatInputErrors = new Map<string, ErrorInfo>();
 	/** Live session -> the turn whose `prepareTurn` launched it; dropped with the session. */
 	private readonly _preparedTurnLaunches = new WeakMap<CopilotAgentSession, string>();
+	/** Chats an import is resuming, whose launch keeps the permission mode the runtime restored. */
+	private readonly _chatsKeepingRestoredPermissionMode = new Set<string>();
 	/**
 	 * Last host-published customization snapshot per configuration scope (AGENTS.md section 8b).
 	 * Updated only from host call boundaries; absence is distinct from an empty list.
@@ -1502,12 +1782,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private readonly _localModelAccountSequencer = new Sequencer();
 
 	constructor(
+		requireSessionSyncWorkspace: boolean,
 		@ILogService private readonly _logService: ILogService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ISessionDataService private readonly _sessionDataService: ISessionDataService,
 		@IAgentHostGitService private readonly _gitService: IAgentHostGitService,
 		@IAgentConfigurationService private readonly _configurationService: IAgentConfigurationService,
-		@IAgentHostSessionTitleSignal sessionTitleSignal: IAgentHostSessionTitleSignal,
+		@IAgentHostSessionTitleSignal private readonly sessionTitleSignal: IAgentHostSessionTitleSignal,
 		@IAgentHostManagedSettingsService private readonly _managedSettingsService: IAgentHostManagedSettingsService,
 		@IAgentHostGitHubEndpointService private readonly _gitHubEndpointService: IAgentHostGitHubEndpointService,
 		@IAgentHostOTelService private readonly _otelService: IAgentHostOTelService,
@@ -1529,11 +1810,36 @@ export class CopilotAgent extends Disposable implements IAgent {
 		@IAgentHostSessionStateStore private readonly _sessionStateStore: IAgentHostSessionStateStore,
 		@ICopilotHomeService private readonly _copilotHomeService: ICopilotHomeService,
 		@IRequestService requestService: IRequestService,
+		@ICopilotAccountService private readonly _accountService: ICopilotAccountService,
+		@IAgentHostAuthenticationService private readonly _authenticationService: IAgentHostAuthenticationService,
+		@IAgentHostClientCommandsRegistry private readonly _clientCommandsRegistry: IAgentHostClientCommandsRegistry,
 	) {
 		super();
+		this._sessionSync = new CopilotSessionSync(this._configurationService, this._sessionDataService, this._gitService, this._logService, this._fileService, requireSessionSyncWorkspace);
 		this._managedSettingsResolver = this._register(new CopilotManagedSettingsResolver(this._logService));
+		this._register(this._managedSettingsService.setSource(() => this._resolveHarnessPolicy()));
+		this._pluginMutations = this._register(new CopilotPluginMutationQueue(this._logService));
+		this._entraAuthentication = this._accountService.authentication;
+		if (this._entraAuthentication) {
+			this._register(autorun(reader => this._onDidChangeAccountContext(this._accountService.state.read(reader))));
+			this._register(this._entraAuthentication.onDidRevoke(() => {
+				void this._requestClientRestart('Microsoft authentication cleared').catch(error => this._logService.error('[Copilot] Failed to restart runtime after Microsoft authentication was cleared', error));
+				void this._applyKeptGitHubCredentialWhenSettled()
+					.catch(error => this._logService.error('[Copilot] Failed to apply the GitHub credential kept during Microsoft authentication', error));
+			}));
+		}
 		this._register(new CopilotBuiltinAgentsStore(this._fileService));
 		this._register(this._githubCredentials.onDidRequestRefresh(() => this._handleCopilotSessionAuthRequired(false)));
+		if (this._copilotApiService.onDidRefreshCopilotUser) {
+			this._register(this._copilotApiService.onDidRefreshCopilotUser(({ githubToken, context }) => {
+				if (this._githubCredentials.token === githubToken) {
+					this._applyRestrictedTelemetry(context && {
+						...context,
+						telemetryEndpoint: toRestrictedTelemetryEndpoint(context.telemetryEndpoint),
+					});
+				}
+			}));
+		}
 		if (isAgentHostTelemetryService(this._telemetryService)) {
 			this._register(this._telemetryService.registerCopilotTelemetryProvider(this.id, () => this.getTelemetryContext()));
 			this._register(this._telemetryService.onDidChangeTelemetryLevel(() => {
@@ -1549,9 +1855,35 @@ export class CopilotAgent extends Disposable implements IAgent {
 		});
 		this._lastStartupConfig = this._readClientStartupConfig();
 		this._updateComputerUsePermissionSetup();
+		this._computerUseAvailability = this._register(this._instantiationService.createInstance(CopilotComputerUseAvailability, {
+			isOffered: () => this._lastStartupConfig.computerUse && this._localModelSetupService.isLocalAgentHost,
+			// Publishing never starts the shared client; it refreshes once the client starts.
+			listPlugins: async () => this._client ? (await this._client.rpc.plugins.list()).plugins : undefined,
+			resolveManagedSettings: async () => {
+				const client = this._client;
+				const token = this._githubCredentials.token;
+				// Without the user's token, the runtime resolves another account's or only the device's policy. A Microsoft
+				// account's policy needs a session. A new token resolves the policy again.
+				if (!client || !token || isMicrosoftCopilotAccountContext(this._accountService.state.get())) {
+					return undefined;
+				}
+				return (await this._managedSettingsResolver.resolve(client.rpc.managedSettings, token)).resolved;
+			},
+			enablePlugin: () => this._retryAfterClosedConnection('setPluginEnabled', async client => {
+				await this._pluginMutations.run('enable Computer Use plugin', () => client.rpc.plugins.enable({ names: [COMPUTER_USE_PLUGIN_NAME] }));
+			}),
+			reloadLiveChats: () => this._reloadPluginSessions('enablement', this._allLiveSessions().filter(session => !this._usesScopedClient(session))),
+		}));
 		this._sessionTelemetryRevoked = !isCopilotSessionTelemetryEnabled(this._configurationService, this._telemetryService);
 		this._plugins = this._register(this._instantiationService.createInstance(PluginController, () => this._ensureClient()));
 		this._sessionLauncher = this._instantiationService.createInstance(CopilotSessionLauncher);
+		this._projectExtensionLaunchPolicy = this._register(new CopilotProjectExtensionLaunchPolicy(this._configurationService, this._logService));
+		this._register(this._projectExtensionLaunchPolicy.onDidChangeExemptions(change => {
+			// Shutdown and disposal end every admission; no session is left to reconcile.
+			if (!this._isShuttingDown && !this._store.isDisposed) {
+				this._scheduleProjectExtensionTrustReconciliation(change);
+			}
+		}));
 		this._sandboxCertificate = this._instantiationService.createInstance(CopilotSandboxCertificate);
 		this._customizationInstallations = this._register(new CopilotCustomizationInstallations(
 			() => this._ensureClient(),
@@ -1561,7 +1893,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 					copilotClient,
 					sessionId,
 					this._copilotHomeService.home.fsPath,
-					this._getGitHubSessionCredentials(),
+					this._getSessionCredentials().githubCredentials,
 					this._getGitHubHostUri(),
 				);
 				const telemetryEnabledAtStart = isCopilotSessionTelemetryEnabled(this._configurationService, this._telemetryService);
@@ -1592,18 +1924,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 				};
 			},
 			requestService,
+			() => this._configurationService.getRootValue(platformRootSchema, AgentHostMcpGalleryServiceUrlConfigKey),
 		));
 		const discoveryRoot = resourceJoinPath(this._copilotHomeService.home, 'session-state');
 		this._copilotChatDiscovery = this._register(this._instantiationService.createInstance(CopilotChatDiscovery,
 			discoveryRoot, scan => this._emitCopilotChats(scan)));
-		this._gitHubTelemetryForwarder = this._instantiationService.createInstance(CopilotGitHubTelemetryForwarder);
-		this._secondaryAssignmentContext = this._instantiationService.createInstance(CopilotSecondaryAssignmentContext);
+		this._sdkTelemetry = this._instantiationService.createInstance(CopilotSdkTelemetry, id => this._findSessionBySdkId(id));
 		this._register(this._configurationService.onDidRootConfigChange(() => this._updateVSCodeAssignmentContext()));
 		this._updateVSCodeAssignmentContext();
 		this._slashCommandProvider = new CopilotSlashCommandProvider(() => this._ensureClient().then(c => c.rpc.commands.list().then(c => c.commands)), undefined, this._logService);
-		this._githubTelemetryRouter = isAgentHostTelemetryService(this._telemetryService)
-			? new AgentHostGitHubTelemetryRouter(this._telemetryService, this._productService.copilotVersions?.sdk)
-			: undefined;
 		this._register(this._proxyResolver.onDidRegisterConnection(() => this._refreshProxy()));
 		this._register(this._proxyResolver.onDidChangeConfiguration(() => this._refreshProxy()));
 		this.onDidCustomizationsChange = this._plugins.onDidChange;
@@ -1637,14 +1966,20 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// startup changes, disposing any active sessions. These values are applied in
 		// `_ensureClient`, so they only take effect on the next client start.
 		this._register(this._configurationService.onDidRootConfigChange(() => {
+			const trustChange = this._projectExtensionLaunchPolicy.updateTrust();
+			if (trustChange) {
+				this._scheduleProjectExtensionTrustReconciliation(trustChange);
+			}
 			this._restartClientIfStartupConfigChanged().catch(err =>
 				this._logService.error('[Copilot] Failed to apply root config change', err)
 			);
+			this._closeSessionsWithStaleConnectorSetting();
 			this._revokeSessionTelemetryIfDisabled().catch(err =>
 				this._logService.error('[Copilot] Failed to revoke session telemetry', err)
 			);
 		}));
-		this._register(this._managedSettingsService.onDidChange(() => {
+		const managedPermissions = derivedOpts({ owner: this, equalsFn: equals }, reader => this._managedSettingsService.policy.read(reader).permissions);
+		this._register(runOnChange(managedPermissions, () => {
 			this._restartClientIfStartupConfigChanged().catch(err =>
 				this._logService.error('[Copilot] Failed to apply managed settings change', err)
 			);
@@ -1656,6 +1991,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}));
 		this._updateModelRouterCatalog();
 		this._register(this._configurationService.onDidRootConfigChange(() => this._updateModelRouterCatalog()));
+		// A released chat asks for Next Action Prediction as its resume will, from the user's settings of now. The setting
+		// starts off on each host start until a client mirrors it, so a kept reply restored meanwhile waits for it.
+		const syncNextActionPrediction = () => this.nextActionPrediction.setEnabled(nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key)).enabled === true);
+		syncNextActionPrediction();
+		this._register(this._configurationService.onDidRootConfigChange(syncNextActionPrediction));
 		// On-device model settings are read live at dispatch. The opt-in is pushed too,
 		// so the dispatch gate closes at once; the handler itself changes at the next client start.
 		this._register(this._configurationService.onDidRootConfigChange(() => {
@@ -1674,6 +2014,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._findSessionBySdkId(e.sessionId)?.reportByokToolsCapped(e.requestedToolCount, e.sentToolCount);
 		}));
 
+		// A completion already running may finish on a draining source, as a running turn does.
+		this._completionSessions = this._register(this._instantiationService.createInstance(CopilotCompletionSessions, () => this._ensureClient(), id => this._modelSourceModels.find(candidate => candidate.servable && candidate.id === id), this._copilotHomeService.home.fsPath));
+		// A completion holds off the removal of its model's source until its session is deleted. It doesn't hold off a
+		// client restart, which ends it: a restart can carry a managed policy change that the next turn must get.
+		this._register(this._completionSessions.onDidSettle(() => this._settleModelSourceIdleWaiters()));
+
 		// `COPILOT_GH_HOST` is a subprocess env var (applied in `_ensureClient`) the
 		// CLI reads only at spawn time. When the configured GitHub Enterprise host
 		// changes - notably the startup race where the workbench pushes
@@ -1683,7 +2029,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// rather than the raw config event, so `getEnterpriseHost()` is current here.
 		this._register(this._gitHubEndpointService.onDidChange(() => {
 			this._gitHubEndpointGeneration++;
-			this._managedSettingsResolver.invalidate();
+			this._invalidateManagedSettings();
 			this._telemetryAuthenticationGeneration++;
 			Promise.all([
 				this._applyGitHubToken(undefined, undefined),
@@ -1714,7 +2060,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	private _lastStartupConfig: CopilotAgentStartupConfig;
 	private _sessionTelemetryRevoked: boolean;
-	private _migrateLegacyEnabledSnapshot: boolean | undefined;
 
 	private _isLocalIndexEnabled(): boolean {
 		return this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.LocalIndexEnabled) !== false;
@@ -1726,6 +2071,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	private _isClaudeAdvisorEnabled(): boolean {
 		return this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ClaudeAdvisor) === true;
+	}
+
+	private _isIndexedSearchEnabled(): boolean {
+		return this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.IndexedSearch) !== false;
 	}
 
 	private _isExecutionSubagentEnabled(): boolean {
@@ -1792,6 +2141,17 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return undefined;
 	}
 
+	private async _resolveBrowserUsePlugin(runtimePaths: Promise<ICopilotRuntimePaths>): Promise<string | undefined> {
+		const { pluginsPath } = await runtimePaths;
+		const pluginPath = join(pluginsPath, BROWSER_USE_PLUGIN_NAME);
+		if (!await FsPromises.exists(join(pluginPath, '.plugin', 'plugin.json'))) {
+			this._logService.warn('[Copilot] Browser Use requested but the Copilot SDK does not bundle it');
+			return undefined;
+		}
+		this._logService.info(`[Copilot] Registering Browser Use built-in plugin: ${pluginPath}`);
+		return pluginPath;
+	}
+
 	private async _downloadComputerUsePlugin(plugin: CopilotComputerUsePlugin): Promise<void> {
 		if (this._computerUseDownload.value) {
 			return;
@@ -1839,7 +2199,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		});
 	}
 
-	private _resolveCopilotSdkLogLevel(configured: CopilotSdkLogLevelSetting): NonNullable<CopilotClientOptions['logLevel']> {
+	private _resolveCopilotSdkLogLevel(configured: CopilotSdkLogLevelSetting): NonNullable<NonNullable<CopilotClientOptions['observability']>['logLevel']> {
 		return configured === 'trace' || this._logService.getLevel() === LogLevel.Trace ? 'all' : 'info';
 	}
 
@@ -1851,18 +2211,24 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._gitHubEndpointService.getEnterpriseUri() ?? 'https://github.com';
 	}
 
-	private _getGitHubSessionCredentials(chat?: URI): CopilotGitHubSessionCredentials {
+	/** The credentials a session launched for a chat signs in with: the Microsoft account when one is selected and the chat has no scoped GitHub credential. */
+	private _getSessionCredentials(chat?: URI): Pick<CopilotSessionLaunchPlan, 'githubCredentials' | 'accountContext'> {
 		const scoped = chat && this._scopedClients.get(chat.toString());
 		if (scoped?.credentials.usesScopedCredential) {
-			return scoped.credentials;
+			return { githubCredentials: scoped.credentials };
 		}
 		if (chat && this._credentialSources.has(chat.toString())) {
 			throw new ProtocolError(AhpErrorCodes.AuthRequired, 'Scoped Copilot runtime is unavailable');
 		}
+		if (isMicrosoftCopilotAccountContext(this._accountService.state.get())) {
+			return { githubCredentials: CopilotGitHubSessionCredentials.fromClientAuthentication(undefined), accountContext: this._accountService.requireReady() };
+		}
 		const credentials = this._githubCredentials.forSession();
-		return this._getEnterpriseHost() && !scoped?.workspace
-			? CopilotGitHubSessionCredentials.fromClientAuthentication(credentials.token)
-			: credentials;
+		return {
+			githubCredentials: this._getEnterpriseHost() && !scoped?.workspace
+				? CopilotGitHubSessionCredentials.fromClientAuthentication(credentials.token)
+				: credentials,
+		};
 	}
 
 	private _captureChatCredential(context: IResolvedCopilotChatContext, turnId?: string, preparing = false): IAgentHostScopedCredential | undefined {
@@ -1969,17 +2335,20 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private async _ensureClientForSession(): Promise<CopilotClient> {
+		if (isMicrosoftCopilotAccountContext(this._accountService.state.get())) {
+			this._accountService.requireReady();
+		}
 		while (true) {
 			const client = await this._ensureClient();
 			const authentication = this._clientStartupAuthentication;
-			if (!this._areCopilotConnectorsEnabled() || authentication?.connectorsEnabled
+			// Connector enablement is a per-session option, so only Enterprise still requires the client's startup token to match.
+			if (!this._areCopilotConnectorsEnabled() || authentication
 				&& authentication.enterpriseHost === this._getEnterpriseHost()
-				// GitHub.com Connectors use session credentials; Enterprise still requires the client's startup token to match.
 				&& (!authentication.enterpriseHost || authentication.token === this._githubCredentials.token)) {
 				return client;
 			}
 
-			await this._requestClientRestart('Copilot Connector startup configuration changed before session launch');
+			await this._requestClientRestart('GitHub Enterprise authentication changed before Copilot Connector session launch');
 			if (!this._client) {
 				continue;
 			}
@@ -2023,9 +2392,20 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._configurationService.getRootValue(platformRootSchema, AgentHostGitHubMcpServerEnabledConfigKey) !== false;
 	}
 
-	/** Only the local desktop agent host may operate this machine's desktop. */
+	/** Reads the user's Copilot MCP configuration and remembers which server names it defines. */
+	private async _readUserMcpServers(client: CopilotClient): Promise<Awaited<ReturnType<CopilotClient['rpc']['mcp']['config']['list']>>['servers']> {
+		const { servers } = await client.rpc.mcp.config.list();
+		this._userMcpServerNames = new Set(Object.keys(servers));
+		return servers;
+	}
+
 	private _isComputerUseEnabled(): boolean {
-		return this._configurationService.getRootValue(platformRootSchema, AgentHostComputerUseEnabledConfigKey) === true
+		return this._configurationService.getRootValue(platformRootSchema, AgentHostComputerUseEnabledConfigKey) === true;
+	}
+
+	/** Only the local desktop agent host may operate the user's browser; the plugin registers a native messaging host on this machine. */
+	private _isBrowserUseEnabled(): boolean {
+		return this._configurationService.getRootValue(platformRootSchema, AgentHostBrowserUseEnabledConfigKey) === true
 			&& this._localModelSetupService.isLocalAgentHost;
 	}
 
@@ -2035,7 +2415,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * the plugin's ordinary prompts and publish no setup status.
 	 */
 	private _updateComputerUsePermissionSetup(): void {
-		if (!this._lastStartupConfig.computerUse || this._hostPlatform !== 'darwin') {
+		if (!this._lastStartupConfig.computerUse || this._hostPlatform !== 'darwin' || !this._localModelSetupService.isLocalAgentHost) {
 			this._computerUsePermissionSetup.clear();
 		} else if (!this._computerUsePermissionSetup.value) {
 			// The runtime hands the plugin this process's environment and the Copilot home as `COPILOT_HOME`.
@@ -2048,11 +2428,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true;
 	}
 
-	private _isMigrateLegacyCopilotCliEnabled(): boolean {
-		// Set from the host's startup-frozen gate when discovery starts (see `startChatDiscovery`),
-		// so discovery and the host's listing agree. The setting is only read when no host passed it.
-		return this._migrateLegacyEnabledSnapshot ??= this._configurationService.getRootValue(platformRootSchema, AgentHostMigrateLegacyCopilotCliEnabledConfigKey) === true;
-	}
 
 	private _readClientStartupConfig(): CopilotAgentStartupConfig {
 		return new CopilotAgentStartupConfig(
@@ -2065,8 +2440,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._getEnterpriseHost(),
 			this._isSystemProxyEnabled(),
 			this._isGitHubMcpServerEnabled(),
-			this._areCopilotConnectorsEnabled(),
-			this._managedSettingsService.permissions,
+			this._managedSettingsService.policy.get().permissions,
 			this._isLocalIndexEnabled(),
 			this._configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true,
 			this._getSearchSubagentModel(),
@@ -2075,7 +2449,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._getExecutionSubagentModel(),
 			this._isComputerUseEnabled(),
 			this._getPolicyHelper(),
+			this._isBrowserUseEnabled(),
 			this._isModelRouterEnabled(),
+			this._areClientDecisionsEnabled(),
+			normalizeCopilotPolicyHelperFailureMode(this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.PolicyHelperFailureMode)),
+			this._isIndexedSearchEnabled(),
 		);
 	}
 
@@ -2228,13 +2606,64 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._computerUseDownload.clear();
 		}
 		this._updateComputerUsePermissionSetup();
+		void this._computerUseAvailability.refresh();
 		if (current.proxyTargetChangedFrom(previous)) {
 			this._refreshProxy();
 		}
 		if (this._client) {
 			this._logService.info(`[Copilot] Startup config changed (${changed}), restarting CopilotClient`);
 		}
+		if (current.indexedSearch !== previous.indexedSearch) {
+			this._stopIdleScopedClientsWithStaleIndexedSearch().catch(err =>
+				this._logService.error('[Copilot] Failed to stop idle scoped runtimes after an indexed search change', err)
+			);
+		}
 		await this._requestClientRestart(`startup config changed: ${changed}`);
+	}
+
+	/**
+	 * Scoped clients otherwise pick up a changed startup config on their chat's next operation, but an idle runtime
+	 * keeps its indexed-search server and its background maintenance until then. Stops idle scoped clients started
+	 * with a different indexed-search value; busy ones are retried when their turn ends. A chat's live session is torn
+	 * down through its chat sequencer, like {@link _disposeSessionWhenIdle}, so this never races an operation on it.
+	 */
+	private async _stopIdleScopedClientsWithStaleIndexedSearch(): Promise<void> {
+		const isStale = (chatKey: string, scoped: ScopedCopilotClient) => {
+			const startup = scoped.client && this._scopedClientStartup.get(scoped.client);
+			return !this._shutdownPromise && this._scopedClients.get(chatKey) === scoped && !!startup && startup.config.indexedSearch !== this._isIndexedSearchEnabled();
+		};
+		const stop = async (chatKey: string, scoped: ScopedCopilotClient) => {
+			this._logService.info(`[Copilot] Stopping idle scoped runtime for ${chatKey} (indexedSearch=${this._isIndexedSearchEnabled()})`);
+			await scoped.stop();
+			if (this._scopedClients.get(chatKey) === scoped) {
+				this._scopedClients.deleteAndDispose(chatKey);
+			}
+		};
+		await Promise.all([...this._scopedClients].map(async ([chatKey, scoped]) => {
+			if (!isStale(chatKey, scoped)) {
+				return;
+			}
+			const session = this._findChatByUri(chatKey);
+			if (!session) {
+				// No registered session: the chat may be creating or resuming one on this client right now. The chat's next
+				// operation replaces the stale client at its credential boundary instead.
+				return;
+			}
+			if (session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents) {
+				return;
+			}
+			await this._queueChat(session.sessionId, session.sessionId, 'stopStaleIndexedSearchRuntime', async () => {
+				if (!isStale(chatKey, scoped) || session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents || this._findSessionBySdkId(session.sessionId) !== session) {
+					return;
+				}
+				const canvasHandoff = session.takeCanvasProjection();
+				if (canvasHandoff) {
+					this._canvasHandoffs.set(session.chatChannelUri, canvasHandoff);
+				}
+				await this._destroyLiveSession(session, true);
+				await stop(chatKey, scoped);
+			});
+		}));
 	}
 
 	/**
@@ -2319,10 +2748,33 @@ export class CopilotAgent extends Disposable implements IAgent {
 		for (const session of this._allLiveSessions()) {
 			void this._scheduleConnectorRefresh(session);
 		}
+		queueMicrotask(() => this._closeSessionsWithStaleConnectorSetting());
+		// The runtime handles `/computer on|off` and the agent's card without telling the host.
+		void this._computerUseAvailability.refresh();
+		this._releaseDrainingModelSources();
 		if (this._sessionTelemetryRevoked) {
 			queueMicrotask(() => {
 				this._disposeIdleTelemetryRevokedSessions().catch(err =>
 					this._logService.error('[Copilot] Failed to dispose telemetry-revoked session', err)
+				);
+			});
+		}
+		if (this._allLiveSessions().some(session => session.requiresRestartAfterProjectExtensionRevocation)) {
+			queueMicrotask(() => {
+				for (const session of this._allLiveSessions()) {
+					if (session.requiresRestartAfterProjectExtensionRevocation) {
+						void this._restartIdleSessionAfterUnconfirmedRevocation(session);
+					}
+				}
+			});
+		}
+		if ([...this._scopedClients.values()].some(scoped => {
+			const startup = scoped.client && this._scopedClientStartup.get(scoped.client);
+			return startup && startup.config.indexedSearch !== this._isIndexedSearchEnabled();
+		})) {
+			queueMicrotask(() => {
+				this._stopIdleScopedClientsWithStaleIndexedSearch().catch(err =>
+					this._logService.error('[Copilot] Failed to stop idle scoped runtimes after an indexed search change', err)
 				);
 			});
 		}
@@ -2366,11 +2818,20 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * queued operation on that chat.
 	 */
 	private _scheduleTelemetryRevokedSessionDisposal(session: CopilotAgentSession): Promise<void> {
-		if (this._shutdownPromise || !session.requiresRestartAfterTelemetryRevocation || session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents) {
+		return this._disposeSessionWhenIdle(session, 'disposeTelemetryRevokedSession', () => session.requiresRestartAfterTelemetryRevocation)
+			.catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Failed to dispose telemetry-revoked session`, error));
+	}
+
+	/**
+	 * Tears down `session` through its chat sequencer once it has no active turn or subagent while `required` holds,
+	 * handing its canvases to the runtime that next resumes the chat.
+	 */
+	private _disposeSessionWhenIdle(session: CopilotAgentSession, operation: string, required: () => boolean): Promise<void> {
+		if (this._shutdownPromise || !required() || session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents) {
 			return Promise.resolve();
 		}
-		return this._queueChat(session.sessionId, session.sessionId, 'disposeTelemetryRevokedSession', async () => {
-			if (this._shutdownPromise || session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents || this._findSessionBySdkId(session.sessionId) !== session) {
+		return this._queueChat(session.sessionId, session.sessionId, operation, async () => {
+			if (this._shutdownPromise || !required() || session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents || this._findSessionBySdkId(session.sessionId) !== session) {
 				return;
 			}
 			const canvasHandoff = session.takeCanvasProjection();
@@ -2378,7 +2839,25 @@ export class CopilotAgent extends Disposable implements IAgent {
 				this._canvasHandoffs.set(session.chatChannelUri, canvasHandoff);
 			}
 			await this._destroyLiveSession(session, true);
-		}).catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Failed to dispose telemetry-revoked session`, error));
+		});
+	}
+
+	/**
+	 * Restarts `session`, which couldn't confirm that an extension whose workspace trust was revoked stopped, once it is
+	 * idle: now if it is, otherwise after its turn and subagents end ({@link _onChatTurnEnded}), or before its next send.
+	 * Disconnecting the session stops the extensions it ran.
+	 */
+	private _restartSessionAfterUnconfirmedRevocation(session: CopilotAgentSession): void {
+		session.markProjectExtensionRevocationRequiresRestart();
+		void this._restartIdleSessionAfterUnconfirmedRevocation(session);
+	}
+
+	private async _restartIdleSessionAfterUnconfirmedRevocation(session: CopilotAgentSession): Promise<void> {
+		try {
+			await this._disposeSessionWhenIdle(session, 'disposeTrustRevokedSession', () => session.requiresRestartAfterProjectExtensionRevocation);
+		} catch (error) {
+			this._logService.warn(`[Copilot:${session.sessionId}] Failed to restart a session after a workspace trust revocation it couldn't confirm`, error);
+		}
 	}
 
 	private async _disposeIdleTelemetryRevokedSessions(): Promise<void> {
@@ -2530,58 +3009,84 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return new CopilotClient(options);
 	}
 
-	private async _acquireExtensionLaunchAdmission(directories: readonly URI[]): Promise<IDisposable> {
-		const roots: string[] = [];
-		for (const directory of directories) {
-			if (directory.scheme !== Schemas.file) {
-				continue;
-			}
-			try {
-				roots.push(await fs.realpath(directory.fsPath));
-			} catch (error) {
-				this._logService.warn(`[Copilot] Failed to canonicalize extension launch root '${directory.fsPath}': ${getErrorMessage(error)}`);
-			}
-		}
-		for (const root of roots) {
-			this._extensionLaunchRoots.set(root, (this._extensionLaunchRoots.get(root) ?? 0) + 1);
-		}
-		return toDisposable(() => {
-			for (const root of roots) {
-				const count = this._extensionLaunchRoots.get(root);
-				if (count === undefined || count <= 1) {
-					this._extensionLaunchRoots.delete(root);
-				} else {
-					this._extensionLaunchRoots.set(root, count - 1);
-				}
-			}
-		});
+	private _scheduleProjectExtensionTrustReconciliation(change: ICopilotProjectExtensionTrustChange): void {
+		const pending = this._pendingProjectExtensionTrustChange;
+		this._pendingProjectExtensionTrustChange = {
+			expanded: change.expanded || pending?.expanded === true,
+			contracted: change.contracted || pending?.contracted === true,
+		};
+		// While a pass runs, the throttler keeps only the latest queued pass, which takes every change accumulated meanwhile.
+		void this._projectExtensionTrustReconciler.queue(() => this._reconcilePendingProjectExtensionTrustChange())
+			.catch(error => this._logService.error('[Copilot] Failed to reconcile project extensions after workspace trust changed', error));
 	}
 
-	private async _resolveExtensionLaunch(modulePath: string, source: 'project' | 'user' | 'plugin' | 'session', extensionBootstrapPath: string) {
-		if (!isAbsolute(modulePath) || resourceBasename(URI.file(modulePath)) !== 'extension.mjs' || source === 'session') {
-			return {};
+	/** Applies every trust change accumulated since the previous pass. */
+	private async _reconcilePendingProjectExtensionTrustChange(): Promise<void> {
+		const accumulated = this._pendingProjectExtensionTrustChange;
+		this._pendingProjectExtensionTrustChange = undefined;
+		if (accumulated) {
+			await this._reconcileProjectExtensionsAfterTrustChange(accumulated);
 		}
-		if (source === 'project') {
-			let canonicalModulePath: string;
-			try {
-				canonicalModulePath = await fs.realpath(modulePath);
-			} catch {
-				return {};
-			}
-			if (resourceBasename(URI.file(canonicalModulePath)) !== 'extension.mjs'
-				|| ![...this._extensionLaunchRoots.keys()].some(root => isEqualOrParent(URI.file(canonicalModulePath), URI.file(root)))) {
-				return {};
-			}
+	}
+
+	private async _reconcileProjectExtensionsAfterTrustChange(change: ICopilotProjectExtensionTrustChange): Promise<void> {
+		const reconciliation = await this._projectExtensionLaunchPolicy.reconciliationFor(change);
+		if (!reconciliation.expanded && reconciliation.revokedExtensionNames.size === 0) {
+			return;
 		}
+		await Promise.all(this._allLiveSessions()
+			.filter(session => session.canvasRuntimeEnabled)
+			.map(async session => {
+				try {
+					await session.reconcileProjectExtensionsAfterTrustChange(reconciliation);
+				} catch (error) {
+					this._logService.error(`[Copilot:${session.sessionId}] Failed to reconcile project extensions after workspace trust changed`, error);
+					if (error instanceof CopilotProjectExtensionRevocationError) {
+						this._restartSessionAfterUnconfirmedRevocation(session);
+					}
+				}
+			}));
+	}
+
+	protected _acquireProjectExtensionLaunchAdmission(session: CopilotAgentSession) {
+		// The host allocates each workspace-less chat its own scratch folder directly under the chats root: the default
+		// chat's is named after its session, any other chat's is not. Only that exact folder is exempt from workspace trust.
+		const scratchFolder = session.workspacelessFolder;
+		return this._projectExtensionLaunchPolicy.acquireAdmission(
+			session.extensionLaunchDirectories,
+			scratchFolder ? { folder: scratchFolder, root: workspacelessChatsRoot(this._environmentService.userHome) } : undefined,
+			session.createdWorktree,
+		);
+	}
+
+	private async _resolveExtensionLaunch(extensionId: string, modulePath: string, source: ExtensionLaunchProviderResolveRequest['source'], extensionBootstrapPath: string) {
+		const resolved = await this._projectExtensionLaunchPolicy.resolveLaunch(modulePath, source, extensionBootstrapPath);
+		if (!resolved.launch || !this._clientCommandsRegistry.isAvailable) {
+			return resolved;
+		}
+		this._extensionApiServer ??= this._register(new AgentHostExtensionApiServer(caller => this._resolveExtensionCaller(caller), this._logService));
 		return {
 			launch: {
-				executable: process.execPath,
-				args: [extensionBootstrapPath],
-				env: {
-					EXTENSION_PATH: modulePath,
-					...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
-				},
+				...resolved.launch,
+				args: [FileAccess.asFileUri('vs/platform/agentHost/node/copilot/extensionHost/agentHostExtensionBootstrap.js').fsPath, ...resolved.launch.args],
+				env: { ...resolved.launch.env, ...await this._extensionApiServer.createLaunchEnv(extensionId) },
 			},
+		};
+	}
+
+	/** Verifies an extension process and resolves its owning session and explicitly-joined window. */
+	private async _resolveExtensionCaller(caller: IAgentHostExtensionApiCaller): Promise<IAgentHostExtensionApiResolvedCaller> {
+		const session = this._findLiveOrPendingSessionBySdkId(caller.sessionId);
+		if (!session || session.isDisposed || await session.getExtensionProcessId(caller.extensionId) !== caller.pid) {
+			throw new Error(`Extension '${caller.extensionId}' is no longer running in session '${caller.sessionId}'`);
+		}
+		if (session.isDisposed || this._findLiveOrPendingSessionBySdkId(caller.sessionId) !== session) {
+			throw new Error(`Extension '${caller.extensionId}' is no longer running in session '${caller.sessionId}'`);
+		}
+		const clientId = this._activeClients.get(session.ownerSessionUri)?.explicitClientIdForChat(session.chatChannelUri.toString());
+		return {
+			sessionUri: session.ownerSessionUri.toString(),
+			commands: clientId ? this._clientCommandsRegistry.get(clientId) : undefined,
 		};
 	}
 
@@ -2595,16 +3100,24 @@ export class CopilotAgent extends Disposable implements IAgent {
 			capabilities: {
 				multipleChats: { fork: true, sideChat: true },
 				multipleWorkingDirectories: { immutablePrimary: true },
+				// A client registers model routers only with a host that has them turned on.
+				modelSourceRegistration: { formats: [...COPILOT_MODEL_SOURCE_FORMATS, ...(this._isModelRouterEnabled() ? [MODEL_ROUTER_MODEL_SOURCE_FORMAT] : [])].map(format => ({ format })) },
 			},
 		};
 	}
 
-	getProtectedResources(): ProtectedResourceMetadata[] {
+	getProtectedResources(reader?: IReader): ProtectedResourceMetadata[] {
 		const copilotResource = this._gitHubEndpointService.getCopilotResource();
 		return [
-			this._byokModels.length > 0 ? { ...copilotResource, required: false } : copilotResource,
+			// Keep the legacy GitHub requirement until the account-choice gate is retired; default-on cleanup is separate.
+			this._entraAuthentication || this._byokModels.length > 0 || this._modelSourceModels.length > 0 ? { ...copilotResource, required: false } : copilotResource,
 			this._gitHubEndpointService.getRepoResource(),
+			...(this._entraAuthentication ? this._accountService.getProtectedResources(reader) : []),
 		];
+	}
+
+	validateAuthentication(params: AuthenticateParams): void {
+		this._entraAuthentication?.validateAuthentication(params, this.getProtectedResources().find(resource => resource.resource === params.resource));
 	}
 
 	async getNetworkDiagnosticsEndpoints(): Promise<readonly IAgentHostNetworkEndpoint[]> {
@@ -2665,24 +3178,26 @@ export class CopilotAgent extends Disposable implements IAgent {
 		};
 	}
 
-	async getRemoteControlManagedSettings(): Promise<Record<string, unknown> | undefined> {
-		const result = await (await this._ensureClient()).rpc.managedSettings.read();
-		if (result.errorMessage) {
-			throw new Error('Unable to safely read device-managed settings');
+	async getRemoteControlManagedSettings(gitHubToken: string): Promise<Record<string, unknown> | undefined> {
+		const client = await this._ensureClient();
+		const result = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, gitHubToken);
+		// The runtime reports policy it could not determine, such as a required refresh that failed, as fail-closed.
+		if (result.resolved.failClosed) {
+			throw new Error('Unable to establish managed remote-control policy');
 		}
-		const settings = result.settingsJson;
-		if (settings === undefined) {
+		const settings = result.resolved.settings;
+		if (settings === undefined || settings === null) {
 			return undefined;
 		}
-		if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-			throw new Error('Invalid device-managed settings document');
+		if (typeof settings !== 'object' || Array.isArray(settings)) {
+			throw new Error('Invalid managed settings document');
 		}
 		const remoteControl = settings['remoteControl'];
 		if (remoteControl === undefined) {
 			return undefined;
 		}
 		if (!remoteControl || typeof remoteControl !== 'object' || Array.isArray(remoteControl)) {
-			throw new Error('Invalid device remote-control policy');
+			throw new Error('Invalid managed remote-control policy');
 		}
 		return remoteControl;
 	}
@@ -2740,11 +3255,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._setWorkingDirectory(chat, context, workingDirectory, false);
 	}
 
-	async setChatWorkingDirectory(chat: URI, context: IAgentChatContext, workingDirectory: URI, options?: { readonly replaceSessionWorkspace: boolean }): Promise<void> {
-		return this._setWorkingDirectory(chat, context, workingDirectory, true, options?.replaceSessionWorkspace);
+	async setChatWorkingDirectory(chat: URI, context: IAgentChatContext, workingDirectory: URI, options?: IAgentChatWorkingDirectoryOptions): Promise<void> {
+		return this._setWorkingDirectory(chat, context, workingDirectory, true, options?.replaceSessionWorkspace, options?.additionalDirectories);
 	}
 
-	private async _setWorkingDirectory(chat: URI, context: URI | IAgentChatContext, workingDirectory: URI, chatOnly: boolean, replaceSessionWorkspace = false): Promise<void> {
+	private async _setWorkingDirectory(chat: URI, context: URI | IAgentChatContext, workingDirectory: URI, chatOnly: boolean, replaceSessionWorkspace = false, additionalDirectories?: readonly URI[]): Promise<void> {
+		if (additionalDirectories && (!chatOnly || replaceSessionWorkspace)) {
+			throw new Error(`Cannot keep the other folders of chat '${chat.toString()}' when its move changes the session's folders`);
+		}
 		const initial = this._resolveLiveWorkingDirectoryContext(chat, context);
 		if (!chatOnly && !initial.isDefaultChat) {
 			throw new Error(`Cannot change the working directory for peer chat '${chat.toString()}': live working-directory changes are only supported for the owning default chat`);
@@ -2790,7 +3308,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 				const storedMetadata = await this._readWorkingDirectoryMetadata({ storage: resource, owner: ownerSession });
 				const replacesPeerRoots = chatOnly && !replaceSessionWorkspace && !isDefaultChat;
-				if (!replacesPeerRoots && (entry.appliedAdditionalDirectories.length > 0 || (!chatOnly && activeClient.pluginController.additionalDirectories.length > 0) || (storedMetadata.workingDirectories?.length ?? 0) > 1)) {
+				// A chat that keeps its other folders moves only its primary folder; the next send applies the others as its roots
+				if (!replacesPeerRoots && !additionalDirectories && (entry.appliedAdditionalDirectories.length > 0 || (!chatOnly && activeClient.pluginController.additionalDirectories.length > 0) || (storedMetadata.workingDirectories?.length ?? 0) > 1)) {
 					throw new Error(`Cannot change the working directory for multi-root chat '${chat.toString()}'`);
 				}
 
@@ -2825,6 +3344,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 					sharedCustomizationDirectories: defaultChatOnlyMove
 						? savedSharedRoots?.length ? savedSharedRoots : [previousCustomizationDirectory, ...previousCustomizationAdditionalDirectories]
 						: undefined,
+					additionalDirectories,
 				});
 				await entry.setWorkingDirectory(workingDirectory, transaction);
 			});
@@ -2888,7 +3408,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return {
 				...previousMetadata,
 				workingDirectory: directory.toString(),
-				workingDirectories: JSON.stringify([directory.toString()]),
+				workingDirectories: JSON.stringify([directory, ...options.additionalDirectories ?? []].map(folder => folder.toString())),
 				customizationDirectory: directory.toString(),
 				sharedCustomizationDirectories: options.sharedCustomizationDirectories
 					? JSON.stringify(options.sharedCustomizationDirectories.map(directory => directory.toString()))
@@ -2928,11 +3448,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 		};
 
 		return {
-			prepare: async () => applyProviderState(workingDirectory, [], await metadataFor(workingDirectory)),
+			prepare: async () => applyProviderState(workingDirectory, options.additionalDirectories ?? [], await metadataFor(workingDirectory)),
 			rollback: () => applyProviderState(previousCustomizationDirectory, previousCustomizationAdditionalDirectories, previousMetadata),
 			reconcile: async authoritativeWorkingDirectory => isEqual(authoritativeWorkingDirectory, previousWorkingDirectory)
 				? applyProviderState(previousCustomizationDirectory, previousCustomizationAdditionalDirectories, previousMetadata)
-				: applyProviderState(authoritativeWorkingDirectory, [], await metadataFor(authoritativeWorkingDirectory)),
+				: applyProviderState(authoritativeWorkingDirectory, options.additionalDirectories ?? [], await metadataFor(authoritativeWorkingDirectory)),
 		};
 	}
 
@@ -3078,6 +3598,42 @@ export class CopilotAgent extends Disposable implements IAgent {
 		await Promise.all(sessions.map(session => this._scheduleConnectorRefresh(session)));
 	}
 
+	/** Whether the SDK session was launched with a Connector setting other than the current one. Background subagents stop with the runtime, so the change waits for them. */
+	private _requiresConnectorSettingRefresh(session: CopilotAgentSession): boolean {
+		return !session.hasActiveSubagents && session.connectorsEnabled !== undefined && session.connectorsEnabled !== this._areCopilotConnectorsEnabled();
+	}
+
+	/**
+	 * Connector availability is fixed when an SDK session opens. A setting change therefore closes each session that
+	 * launched with the other value once that session is idle, and its next use resumes it with the current setting.
+	 * This never restarts a client, so no chat waits for another chat to go idle.
+	 */
+	private _closeSessionsWithStaleConnectorSetting(): void {
+		for (const session of this._allLiveSessions()) {
+			void this._scheduleStaleConnectorSessionDisposal(session);
+		}
+	}
+
+	private _scheduleStaleConnectorSessionDisposal(session: CopilotAgentSession): Promise<void> {
+		// An unsent draft's early launch has nothing on disk to resume; its first send replaces it instead.
+		const skip = () => !!this._shutdownPromise || session.isDisposed || session.hasActiveTurn || !this._requiresConnectorSettingRefresh(session)
+			|| [...this._provisionalSessions.values()].some(provisional => this._getEarlyLaunch(provisional)?.launch.session === session);
+		if (skip()) {
+			return Promise.resolve();
+		}
+		return this._queueChat(session.sessionId, session.sessionId, 'disposeStaleConnectorSession', async () => {
+			if (skip() || this._findSessionBySdkId(session.sessionId) !== session) {
+				return;
+			}
+			this._logService.info(`[Copilot:${session.sessionId}] Copilot Connectors setting changed; closing the idle SDK session so it resumes with the current setting`);
+			const canvasHandoff = session.takeCanvasProjection();
+			if (canvasHandoff) {
+				this._canvasHandoffs.set(session.chatChannelUri, canvasHandoff);
+			}
+			await this._destroyLiveSession(session, true);
+		}).catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Failed to close a session launched with a stale Copilot Connectors setting`, error));
+	}
+
 	private _scheduleConnectorRefresh(session: CopilotAgentSession): Promise<void> {
 		if (!session.hasPendingConnectorRefresh || session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents || this._isShuttingDown) {
 			return Promise.resolve();
@@ -3111,30 +3667,63 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (liveSession) {
 			await liveSession.uninstallPlugin(pluginSpec, request.directSourceId);
 		} else {
-			await this._retryAfterClosedConnection('uninstallPlugin', client => client.rpc.plugins.uninstall({
+			await this._retryAfterClosedConnection('uninstallPlugin', client => this._pluginMutations.run(`uninstall ${pluginSpec}`, () => client.rpc.plugins.uninstall({
 				name: pluginSpec,
 				directSourceId: request.directSourceId,
-			}));
+			})));
 		}
 		await Promises.settled([
-			...this._allLiveSessions().map(candidate =>
-				this._queueChat(candidate.sessionId, candidate.sessionId, 'reloadPluginUninstall', () => candidate.reloadPlugins('uninstall'))),
+			this._reloadPluginSessions('uninstall'),
 			this._refreshDiscoveredCustomizations(),
 		]);
 	}
 
-	async listPluginInstallations() {
+	async listPluginInstallations(session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]> {
 		// Session plugins.list also contains runtime-only plugins; only global records establish installation ownership.
 		const { plugins } = await this._retryAfterClosedConnection('listPluginInstallations', client => client.rpc.plugins.list());
-		return plugins.filter(plugin => plugin.installed !== false && plugin.source !== 'builtin').map(plugin => ({
-			name: plugin.name,
-			marketplace: plugin.marketplace,
-			directSourceId: plugin.directSourceId,
-			version: plugin.version,
-			description: plugin.description,
-			verifiedSource: plugin.verifiedSource,
-			iconUrl: plugin.iconUrl,
-		}));
+		const installed = plugins.filter(plugin => plugin.installed !== false && plugin.source !== 'builtin');
+		const live = this._findPluginOperationSession(session, chat);
+		const effective = installed.length && live ? await live.listInstalledPlugins() : undefined;
+		const workingDirectory = live?.workingDirectory;
+		const repositoryEnablement = workingDirectory?.scheme === Schemas.file
+			? await readCopilotRepositoryPluginEnablement(this._fileService, workingDirectory) : undefined;
+		return installed.map(plugin => {
+			const matches = effective?.filter(candidate => {
+				if (plugin.id && candidate.id) {
+					return candidate.id === plugin.id;
+				}
+				if (candidate.source === 'builtin' || candidate.name !== plugin.name || candidate.marketplace !== plugin.marketplace) {
+					return false;
+				}
+				return candidate.directSourceId !== undefined
+					? candidate.directSourceId === plugin.directSourceId
+					: installed.filter(installation => installation.name === plugin.name && installation.marketplace === plugin.marketplace).length === 1;
+			}) ?? [];
+			const ambiguous = effective?.some(candidate =>
+				!candidate.id && candidate.directSourceId === undefined
+				&& candidate.name === plugin.name && candidate.marketplace === plugin.marketplace
+				&& installed.filter(installation => installation.name === plugin.name && installation.marketplace === plugin.marketplace).length > 1);
+			const effectivePlugin = matches.length === 1 ? matches[0] : undefined;
+			return {
+				name: plugin.name,
+				marketplace: plugin.marketplace,
+				directSourceId: plugin.directSourceId,
+				enabled: plugin.enabled,
+				// A ready chat omits inactive plugins; an unavailable inventory must remain pending.
+				effectiveEnabled: effectivePlugin ? effectivePlugin.enabled : effective !== undefined && matches.length === 0 && !ambiguous ? false : undefined,
+				// The runtime resolves managed settings per session, so the chat's inventory states what the organization requires.
+				managedDesiredEnabled: effectivePlugin?.managed ? effectivePlugin.managedDesiredEnabled : plugin.managedDesiredEnabled,
+				// Team assignment follows the signed-in account, so the chat's inventory is authoritative when it lists the plugin.
+				...((effectivePlugin?.team ?? plugin.team) === true ? { team: true } : {}),
+				...(plugin.marketplace && repositoryEnablement ? { repositoryEnabled: repositoryEnablement.get(`${plugin.name}@${plugin.marketplace}`) ?? null } : {}),
+				resource: plugin.rootPath && isAbsolute(plugin.rootPath) ? URI.file(plugin.rootPath) : undefined,
+				contentRevision: this._plugins.runtimePluginContentRevision,
+				version: plugin.version,
+				description: plugin.description,
+				verifiedSource: plugin.verifiedSource,
+				iconUrl: plugin.iconUrl,
+			};
+		});
 	}
 
 	async listAgentExtensions(session?: URI, chat?: URI): Promise<IAgentExtensionInventory> {
@@ -3208,10 +3797,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 				continue;
 			}
 			const statuses = new Set([current.status, extension.status]);
+			// A `running` and `dormant` pair merges to `running`: both are enabled and settled, and one copy has started.
 			const status = statuses.size === 1 ? current.status
 				: statuses.has('starting') ? 'starting'
 					: statuses.has('failed') ? 'failed'
-						: 'unknown';
+						: [...statuses].every(isAgentExtensionEnabledAndSettled) ? 'running'
+							: 'unknown';
 			result.set(extension.id, {
 				...current,
 				status,
@@ -3318,7 +3909,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				throw error;
 			}
 			const targets = extensions.filter(extension => extension.id === extensionId);
-			const targetSettled = targets.length > 0 && targets.every(extension => extension.status === (enabled ? 'running' : 'disabled'));
+			const targetSettled = targets.length > 0 && targets.every(extension => enabled ? isAgentExtensionEnabledAndSettled(extension.status) : extension.status === 'disabled');
 			if (enabled && targetSettled) {
 				this._logService.warn(`[Copilot:${session.sessionId}] Extension '${extensionId}' enablement was applied, but extension reconciliation reported a lifecycle failure`, error);
 				return;
@@ -3341,7 +3932,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	async listSessionCanvases(session: URI, chat: URI, operationContext: AgentChatOperationContext): Promise<AgentCanvasDefinitionSnapshot> {
-		const context = this._resolveSessionCanvasChatContext(session, chat, operationContext);
+		const context = this._resolveSessionCanvasChatContext(session, chat, operationContext, 'listSessionCanvases');
+		if (this._provisionalSessions.get(context.provisionalKey)?.chat.toString() === context.chatKey) {
+			return this._listDraftCanvases(chat, resolveAgentChatContext(operationContext, context.resource));
+		}
 		// The chat is not running, so keep its previous inventory instead of starting the runtime just to populate the canvas menu.
 		// Released continuity must wait for the returning client's current customizations before providers are resumed.
 		if (!context.target && (context.credentials || this._releasedCanvasContinuity(context))) {
@@ -3387,16 +3981,79 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
-	async openSessionCanvas(session: URI, request: IAgentCanvasOpenRequest, chat: URI, operationContext: AgentChatOperationContext): Promise<void> {
+	async openSessionCanvas(session: URI, request: IAgentCanvasOpenRequest, chat: URI, operationContext: AgentChatOperationContext, answer?: AgentCanvasOpenAnswer): Promise<AgentCanvasOpenResult> {
+		// Consent goes straight to the live runtime: the chat queue can hold an operation that waits for the extension load it gates.
+		// A draft has no such operation, and must start before it asks, so that the user's answer reaches an initialized chat.
+		const context = this._resolveSessionCanvasChatContext(session, chat, operationContext, answer ? undefined : 'openSessionCanvas');
+		const draft = this._provisionalSessions.get(context.provisionalKey)?.chat.toString() === context.chatKey;
+		const live = !draft && context.target && isEqual(context.target.ownerSessionUri, session) ? context.target : undefined;
+		if (answer?.kind === 'consent') {
+			// Only the runtime that asked can take the answer; resuming a runtime for it would start an open of its own.
+			if (!live) {
+				throw createCanvasConsentExpiredError();
+			}
+			return live.openCanvas(request, answer);
+		}
+		if (!answer && live?.hasPendingExtensionConsent(request.extensionId)) {
+			return live.openCanvas(request);
+		}
+		if (answer?.kind === 'retry') {
+			const retried = await this._retryExtensionConsent(session, request, chat, operationContext);
+			const replacement = await this._resolveSessionCanvasChat(session, chat, operationContext, 'openSessionCanvas');
+			const result = await replacement.openCanvas(request);
+			// A runtime that keeps a decline across a resume turns the extension away without asking, so only a new session asks again.
+			if (retried && result.kind === 'failed' && result.failure === 'startFailed' && !replacement.hasRequestedExtensionConsent(retried)) {
+				this._logService.info(`[Copilot:${session.toString()}] The runtime kept the declined extension consent across the retry: extension=${request.extensionId}`);
+				return { kind: 'consentDenied', consent: retried, retryable: false, keptForSession: true };
+			}
+			return result;
+		}
 		const liveSession = await this._resolveSessionCanvasChat(session, chat, operationContext, 'openSessionCanvas');
-		await liveSession.openCanvas(request);
+		return liveSession.openCanvas(request);
+	}
+
+	/**
+	 * Replaces the chat's runtime when it declined the canvas's extension, which latches the extension as failed
+	 * and keeps the user's Not Now for the rest of that runtime, so that opening the canvas again asks the user again.
+	 * Returns the declined consent request when it replaced the runtime.
+	 */
+	private async _retryExtensionConsent(session: URI, request: IAgentCanvasOpenRequest, chat: URI, operationContext: AgentChatOperationContext): Promise<IAgentExtensionConsentRequest | undefined> {
+		const context = this._resolveSessionCanvasChatContext(session, chat, operationContext);
+		const busy = () => new Error(localize('copilot.extensionConsentRetryBusy', "Try again after the chat finishes its current work."));
+		return this._queueChat(context.lifetimeId, context.sequencerKey, 'retryExtensionConsent', async () => {
+			const current = this._resolveSessionCanvasChatContext(session, chat, operationContext);
+			const entry = current.target;
+			if (!entry || !isEqual(entry.ownerSessionUri, session) || !entry.hasRetryableExtensionConsentDenial(request.extensionId)) {
+				return undefined;
+			}
+			// Replacing the runtime would also stop background subagents that outlive the response.
+			if (entry.hasActiveTurn || entry.hasActiveSubagents) {
+				throw busy();
+			}
+			const declined = request.extensionId ? entry.getRetryableExtensionConsentDenial(request.extensionId) : undefined;
+			entry.requestExtensionConsentRetry();
+			try {
+				await this._refreshSessionConfiguration(current, entry, undefined, { operation: 'openCanvas', allowRestart: 'whenIdle' });
+			} catch (error) {
+				if (error instanceof CopilotSessionConfigurationBusyError) {
+					throw busy();
+				}
+				throw error;
+			}
+			return declined;
+		});
 	}
 
 	async closeSessionCanvas(session: URI, request: IAgentCanvasCloseRequest, chat: URI, operationContext: AgentChatOperationContext): Promise<void> {
-		let context = this._resolveSessionCanvasChatContext(session, chat, operationContext);
+		let context = this._resolveSessionCanvasChatContext(session, chat, operationContext, 'closeSessionCanvas');
 		const continuity = this._releasedCanvasContinuity(context) ?? this._claimedReleasedCanvasContinuity(context);
 		if (continuity) {
 			this._closeReleasedCanvas(continuity, request.resource);
+		}
+		// The chat's runtime is being replaced, so the replacement that adopts the parked handoff must close it.
+		const handoff = this._canvasHandoffs.get(chat);
+		if (handoff && this._recordPendingCanvasClose(handoff, request.resource)) {
+			this._publishCanvasHandoffMembership(chat, handoff, this._canvasWatches.get(chat)?.published());
 		}
 		let liveSession = context.target;
 		if (liveSession && isEqual(liveSession.ownerSessionUri, session)) {
@@ -3408,18 +4065,36 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return;
 		}
 		await restoration;
-		context = this._resolveSessionCanvasChatContext(session, chat, operationContext);
+		context = this._resolveSessionCanvasChatContext(session, chat, operationContext, 'closeSessionCanvas');
 		liveSession = context.target;
 		if (liveSession && isEqual(liveSession.ownerSessionUri, session)) {
 			await liveSession.closeCanvas(request);
 		}
 	}
 
-	private async _resolveSessionCanvasChat(session: URI, chat: URI, operationContext: AgentChatOperationContext, operation: 'listSessionCanvases' | 'openSessionCanvas' | 'restoreCanvases'): Promise<CopilotAgentSession> {
-		const context = this._resolveSessionCanvasChatContext(session, chat, operationContext);
+	private async _resolveSessionCanvasChat(session: URI, chat: URI, operationContext: AgentChatOperationContext, operation: CopilotCanvasChatOperation): Promise<CopilotAgentSession> {
+		const context = this._resolveSessionCanvasChatContext(session, chat, operationContext, operation);
 		const liveSession = await this._queueChat(context.lifetimeId, context.sequencerKey, operation, async () => {
-			const current = this._resolveSessionCanvasChatContext(session, chat, operationContext);
-			return current.target ?? this._ensureResolvedChatSession(current);
+			const current = this._resolveSessionCanvasChatContext(session, chat, operationContext, operation);
+			const draft = this._provisionalSessions.get(current.provisionalKey)?.chat.toString() === current.chatKey;
+			if (draft) {
+				// A workspace-less draft starts as its first send would. Its pre-warmed runtime is live but not claimed yet.
+				await this._activeClients.get(current.ownerSession)?.pluginController.retryFailedClientSyncIfNeeded(CancellationToken.None);
+			}
+			const target = (draft ? undefined : current.target) ?? await this._ensureResolvedChatSession(current);
+			// Opening a canvas relaunches an idle runtime that does not run canvases yet. A busy one, including one whose
+			// background subagents outlive its turn and would stop with it, reports canvases disabled until its next turn.
+			if (!target || operation !== 'openSessionCanvas' || !this._requiresCanvasRuntimeRefresh(target) || target.hasActiveSubagents) {
+				return target;
+			}
+			try {
+				return await this._refreshSessionConfiguration(current, target, undefined, { operation: 'openCanvas', allowRestart: 'whenIdle' });
+			} catch (error) {
+				if (error instanceof CopilotSessionConfigurationBusyError) {
+					return target;
+				}
+				throw error;
+			}
 		});
 		if (!liveSession || !isEqual(liveSession.ownerSessionUri, session)) {
 			throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Canvas operation requires a resumable Copilot chat: ${chat.toString()}`);
@@ -3427,30 +4102,78 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return liveSession;
 	}
 
-	private _resolveSessionCanvasChatContext(session: URI, chat: URI, operationContext: AgentChatOperationContext): IResolvedCopilotChatContext {
+	/**
+	 * Lists the canvases a workspace-less draft can open, so a session can start with one of them. The draft's runtime
+	 * is launched early, as a pre-warmed chat's is, so nothing is persisted or listed unless a canvas is then opened in it,
+	 * which claims that runtime.
+	 */
+	private async _listDraftCanvases(chat: URI, context: IAgentChatContext): Promise<AgentCanvasDefinitionSnapshot> {
+		const target = await this._warmChat(chat, context) ? this._resolveChatContext(chat, context).target : undefined;
+		if (!target) {
+			throw new Error(localize('copilot.draftCanvasesUnavailable', "The canvases could not be listed because the chat did not start."));
+		}
+		return target.listSettledCanvases(COPILOT_DRAFT_CANVASES_SETTLE_TIMEOUT_MS);
+	}
+
+	/** Whether a live session runs canvases differently from a session launched with the current configuration. */
+	private _requiresCanvasRuntimeRefresh(entry: CopilotAgentSession): boolean {
+		return entry.canvasRuntimeEnabled !== isCopilotCanvasRuntimeEnabled(this._configurationService, entry.isEphemeral);
+	}
+
+	/**
+	 * A workspace-less draft chat can list its canvases and open one, which starts it, so a canvas can be its first
+	 * content. Such a chat stays a draft until its first send, also after a restart, so restoring the canvases it had
+	 * open starts it as well, and closing one only forgets it. Any other operation, or a draft with a workspace, whose
+	 * first send creates its worktree, requires a chat that has already started.
+	 */
+	private _resolveSessionCanvasChatContext(session: URI, chat: URI, operationContext: AgentChatOperationContext, operation?: CopilotCanvasChatOperation): IResolvedCopilotChatContext {
 		const context = this._resolveChatContext(chat, operationContext);
 		const recordedScope = this._chatOwners.get(context.chatKey)?.get();
 		if (!isEqual(context.ownerSession, session) || !recordedScope || !isEqual(recordedScope, session)) {
 			throw new Error(`Canvas operation targeted a chat outside session '${session.toString()}'.`);
 		}
 		const provisional = this._provisionalSessions.get(context.provisionalKey);
-		if (provisional && isEqual(provisional.chat, chat)) {
+		if (provisional && isEqual(provisional.chat, chat) && !(operation !== undefined && provisional.workspaceless)) {
 			throw new Error('Canvas operation requires an initialized Copilot chat.');
 		}
 		return context;
 	}
 
-	async setPluginEnabled(plugin: string, enabled: boolean): Promise<void> {
+	async setPluginEnabled(plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void> {
+		if (scope === 'global' && enabled === null) {
+			throw new Error(localize('copilot.pluginGlobalInheritanceUnsupported', "Global plugin enablement must be enabled or disabled."));
+		}
+		if (scope === 'repository' && !this._findPluginOperationSession(session, chat)) {
+			throw new Error(localize('copilot.pluginEnablementChatRequired', "Repository plugin enablement requires an active chat in the target session."));
+		}
 		await this._retryAfterClosedConnection('setPluginEnabled', async client => {
 			const installed = (await client.rpc.plugins.list()).plugins.find(candidate =>
 				candidate.directSourceId === plugin || (candidate.marketplace && `${candidate.name}@${candidate.marketplace}` === plugin));
 			if (!installed) {
 				throw new Error(localize('copilot.pluginEnablementNotInstalled', "Plugin '{0}' is not installed.", plugin));
 			}
+			if (installed.managedDesiredEnabled !== undefined) {
+				throw new Error(localize('copilot.pluginEnablementManaged', "Plugin '{0}' is managed by your organization.", installed.name));
+			}
+			if (scope === 'repository') {
+				const workingDirectory = this._findPluginOperationSession(session, chat)?.workingDirectory;
+				if (!workingDirectory || workingDirectory.scheme !== Schemas.file) {
+					throw new Error(localize('copilot.pluginEnablementLocalRepositoryRequired', "Repository plugin enablement requires a filesystem working directory."));
+				}
+				if (!installed.marketplace) {
+					throw new Error(localize('copilot.pluginEnablementMarketplaceRequired', "Repository enablement is not available for directly installed plugins."));
+				}
+				const repository = await this._gitService.getRepositoryRoot(workingDirectory, { refreshIfNone: true });
+				if (!repository) {
+					throw new Error(localize('copilot.pluginEnablementRepositoryRequired', "The working directory is not in a Git repository."));
+				}
+				await setCopilotRepositoryPluginEnabled(this._fileService, workingDirectory, `${installed.name}@${installed.marketplace}`, enabled);
+				return;
+			}
 			if (enabled) {
-				await client.rpc.plugins.enable({ names: [plugin] });
+				await this._pluginMutations.run(`enable ${plugin}`, () => client.rpc.plugins.enable({ names: [plugin] }));
 			} else {
-				await client.rpc.plugins.disable({ names: [plugin] });
+				await this._pluginMutations.run(`disable ${plugin}`, () => client.rpc.plugins.disable({ names: [plugin] }));
 			}
 			const updated = (await client.rpc.plugins.list()).plugins.find(candidate =>
 				candidate.directSourceId === plugin || (candidate.marketplace && `${candidate.name}@${candidate.marketplace}` === plugin));
@@ -3458,9 +4181,16 @@ export class CopilotAgent extends Disposable implements IAgent {
 				throw new Error(localize('copilot.pluginEnablementNotApplied', "The runtime did not change enablement for plugin '{0}'.", plugin));
 			}
 		});
-		await Promise.all(this._allLiveSessions().map(session =>
-			this._queueChat(session.sessionId, session.sessionId, 'reloadPluginEnablement', () => session.reloadPlugins('enablement'))));
-		await this._refreshDiscoveredCustomizations();
+		await this._reloadPluginSessions('enablement');
+		await this._refreshDiscoveredCustomizations(false);
+		if (scope === 'repository') {
+			const installation = (await this.listPluginInstallations(session, chat)).find(candidate =>
+				candidate.marketplace && `${candidate.name}@${candidate.marketplace}` === plugin);
+			if (!installation || installation.effectiveEnabled === undefined || installation.repositoryEnabled !== enabled
+				|| installation.effectiveEnabled !== (enabled ?? installation.enabled)) {
+				throw new Error(localize('copilot.pluginRepositoryEnablementNotApplied', "The repository setting for plugin '{0}' was saved, but the runtime did not apply it to this chat.", plugin));
+			}
+		}
 	}
 
 	async installPlugin(request: IAgentPluginInstallRequest, session?: URI, chat?: URI): Promise<void> {
@@ -3468,7 +4198,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (liveSession) {
 			await liveSession.installPlugin(request.source);
 		} else {
-			await this._retryAfterClosedConnection('installPlugin', client => client.rpc.plugins.install({ source: request.source }));
+			await this._retryAfterClosedConnection('installPlugin', client => this._pluginMutations.run('install plugin', () => client.rpc.plugins.install({ source: request.source })));
 		}
 		await this._refreshDiscoveredCustomizations();
 	}
@@ -3483,25 +4213,121 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return liveSession.retryManagedPlugins();
 	}
 
-	async listPluginMarketplaces(session: URI, chat?: URI): Promise<readonly IAgentPluginMarketplace[]> {
+	async listPluginMarketplaces(session?: URI, chat?: URI): Promise<readonly IAgentPluginMarketplace[]> {
 		const liveSession = this._findPluginOperationSession(session, chat);
 		const marketplaces = liveSession
 			? await liveSession.listPluginMarketplaces()
 			: (await this._retryAfterClosedConnection('listPluginMarketplaces', client => client.rpc.plugins.marketplaces.list())).marketplaces;
-		return marketplaces.map(marketplace => ({
-			name: marketplace.name,
-			source: marketplace.source,
-			isDefault: marketplace.isDefault === true,
-			managed: marketplace.managed === true,
-			available: marketplace.available !== false,
-		}));
+		const sessionless = !session && !chat;
+		const userSettings = sessionless
+			? await this._retryAfterClosedConnection('listPluginMarketplaces', client => client.rpc.user.settings.get())
+			: await this._retryAfterClosedConnection('listPluginMarketplaces', client => client.rpc.user.settings.get()).catch(error => {
+				// Only the auto-update preference depends on user settings here, so the inventory stays usable without it.
+				this._logService.warn('[Copilot] Could not read user settings for plugin marketplace auto-update', error);
+				return undefined;
+			});
+		const userMarketplaces = userSettings ? getUserMarketplaceEntries(userSettings.settings) : undefined;
+		const managedPolicy = await this._resolveManagedSettings('plugin marketplace inventory');
+		const managedSettings = managedPolicy?.settings;
+		const managedSources = liveSession ? undefined : getManagedMarketplaceSources(managedSettings);
+		// Like the auto-update pass, treat unresolved or fail-closed policy as turning auto-update off.
+		const autoUpdateOffByPolicy = !managedPolicy || managedPolicy.failClosed || isPluginAutoUpdateOffByPolicy(managedSettings);
+		const autoUpdating = autoUpdateOffByPolicy || process.env['COPILOT_AUTO_UPDATE'] === 'false' ? new Set<string>() : getAutoUpdatingMarketplaces(marketplaces, userSettings?.settings, managedSettings);
+		return marketplaces.map(marketplace => {
+			// Built-in marketplaces win same-name collisions with managed extraKnownMarketplaces.
+			const policyManaged = marketplace.managed !== true && !marketplace.isDefault && managedSources?.has(marketplace.name) === true;
+			const managed = marketplace.managed === true || policyManaged;
+			const userEntry = !managed && !marketplace.isDefault && marketplace.team !== true ? userMarketplaces?.[marketplace.name] : undefined;
+			const getAutoUpdate = (): Pick<IAgentPluginMarketplace, 'autoUpdate' | 'autoUpdateManaged'> => {
+				// Team marketplaces are updated by their owner.
+				if (marketplace.team === true || !userSettings) {
+					return {};
+				}
+				// Report the effective value, so plugins that don't auto-update, such as when the user turns it off globally, stay manually updatable.
+				const autoUpdate = autoUpdating.has(marketplace.name);
+				// The admin decides for managed marketplaces, and for every marketplace when policy turns auto-update off.
+				if ((managed && managedSettings !== undefined) || (autoUpdateOffByPolicy && (marketplace.isDefault || isJsonObject(userEntry)))) {
+					return { autoUpdate, autoUpdateManaged: true };
+				}
+				return marketplace.isDefault || isJsonObject(userEntry) ? { autoUpdate } : {};
+			};
+			return {
+				name: marketplace.name,
+				source: policyManaged
+					? managedSources?.get(marketplace.name) ?? marketplace.source
+					: sessionless && userSettings && !managed && !marketplace.isDefault && !marketplace.team
+						? getUserMarketplaceSource(userSettings.settings, marketplace.name) ?? marketplace.source
+						: marketplace.source,
+				isDefault: marketplace.isDefault === true,
+				managed,
+				available: marketplace.available !== false,
+				...(marketplace.team === true ? { team: true } : {}),
+				...getAutoUpdate(),
+			};
+		});
 	}
 
-	async addPluginMarketplace(session: URI, source: string, chat?: URI): Promise<IAgentPluginMarketplace> {
+	private _invalidateManagedSettings(): void {
+		this._managedSettingsGeneration++;
+		this._managedSettingsResolver.invalidate();
+	}
+
+	/** Re-resolves harness policy for advertising while the client is in use; creation still waits for its own result. */
+	private _refreshHarnessPolicy(): void {
+		if (!this._isShuttingDown) {
+			this._managedSettingsService.resolve().catch(() => { /* Keep the last known policy; creation retries. */ });
+		}
+	}
+
+	private async _resolveHarnessPolicy(): Promise<{ deniedHarnesses: ReadonlySet<AgentProvider>; isCurrent: () => boolean }> {
+		if (this._isShuttingDown) {
+			throw new CancellationError();
+		}
+		this._harnessPolicyRequested = true;
+		// Query the runtime for every request so policy that tightens without a credential change still applies; the resolver
+		// shares in-flight queries. Client startup itself invalidates policy, so capture the generation once the client is ready.
+		const client = await this._ensureClient();
+		const generation = this._managedSettingsGeneration;
+		const deniedHarnesses = await this._queryHarnessDenials(client);
+		return { deniedHarnesses, isCurrent: () => generation === this._managedSettingsGeneration };
+	}
+
+	private async _queryHarnessDenials(client: CopilotClient): Promise<ReadonlySet<AgentProvider>> {
+		const { resolved, layers } = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, this._githubCredentials.token);
+		const raw = resolved.settings ?? {};
+		if (resolved.failClosed || typeof raw !== 'object' || Array.isArray(raw)) {
+			throw new Error('Unable to determine harness policy from managed settings');
+		}
+		const settings = normalizeManagedSettings(raw);
+		const active = isManagedGovernanceActiveInLayers(layers);
+		return new Set([CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID].filter(harness => isThirdPartyHarnessDeniedByManagedSettings(harness, settings, active)));
+	}
+
+	/**
+	 * Resolves the account and device managed settings. The runtime applies them per SDK session, so sessionless
+	 * inventories and host-wide plugin maintenance read them here. Returns undefined when they can't be resolved.
+	 */
+	private async _resolveManagedSettings(purpose: string): Promise<{ readonly settings: CopilotManagedSettingsValue; readonly failClosed: boolean } | undefined> {
+		try {
+			const client = await this._ensureClient();
+			const { resolved } = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, this._githubCredentials.token);
+			return { settings: resolved.settings, failClosed: resolved.failClosed };
+		} catch (error) {
+			this._logService.warn(`[Copilot] Could not resolve managed settings for the ${purpose}`, error);
+			return undefined;
+		}
+	}
+
+	async addPluginMarketplace(session: URI | undefined, source: string, chat?: URI): Promise<IAgentPluginMarketplace> {
 		const liveSession = this._findPluginOperationSession(session, chat);
-		const result = liveSession
-			? await liveSession.addPluginMarketplace(source)
-			: await this._retryAfterClosedConnection('addPluginMarketplace', client => client.rpc.plugins.marketplaces.add({ source }));
+		let result: { readonly name: string };
+		try {
+			result = liveSession
+				? await liveSession.addPluginMarketplace(source)
+				: await this._retryAfterClosedConnection('addPluginMarketplace', client => this._pluginMutations.run('add marketplace', () => client.rpc.plugins.marketplaces.add({ source })));
+		} catch (error) {
+			throw this._toMarketplaceSignInRequired(error);
+		}
 		const marketplaces = await this.listPluginMarketplaces(session, chat);
 		const marketplace = marketplaces.find(marketplace => marketplace.name === result.name);
 		if (!marketplace) {
@@ -3510,7 +4336,22 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return marketplace;
 	}
 
-	async browsePluginMarketplace(session: URI, name: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceItem[]> {
+	/**
+	 * Lets a client offer a new GitHub sign-in when an organization's single sign-on refused the one in use.
+	 * A Microsoft account's GitHub credential is the runtime's own, which signing in to GitHub does not replace.
+	 */
+	private _toMarketplaceSignInRequired(error: unknown): unknown {
+		if (!isSamlEnforcementError(getErrorMessage(error)) || isMicrosoftCopilotAccountContext(this._accountService.state.get())) {
+			return error;
+		}
+		return new ProtocolError(
+			AhpErrorCodes.AuthRequired,
+			localize('copilot.addPluginMarketplace.singleSignOnRequired', "GitHub refused access because your GitHub sign-in isn't authorized for the organization's single sign-on."),
+			{ resources: [this._gitHubEndpointService.getCopilotResource()] },
+		);
+	}
+
+	async browsePluginMarketplace(session: URI | undefined, name: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceItem[]> {
 		const liveSession = this._findPluginOperationSession(session, chat);
 		const plugins = liveSession
 			? await liveSession.browsePluginMarketplace(name)
@@ -3518,6 +4359,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return plugins.map(plugin => ({
 			name: plugin.name,
 			description: plugin.description,
+			...(plugin.managedDesiredEnabled !== undefined ? { managedDesiredEnabled: plugin.managedDesiredEnabled } : {}),
+			...(plugin.assignment ? { assignment: { state: plugin.assignment.state, ...(plugin.assignment.reason ? { reason: plugin.assignment.reason } : {}) } } : {}),
 		}));
 	}
 
@@ -3525,7 +4368,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const liveSession = this._findPluginOperationSession(session, chat);
 		const result = liveSession
 			? await liveSession.removePluginMarketplace(name, force)
-			: await this._retryAfterClosedConnection('removePluginMarketplace', client => client.rpc.plugins.marketplaces.remove({ name, force }));
+			: await this._retryAfterClosedConnection('removePluginMarketplace', client => this._pluginMutations.run(`remove marketplace ${name}`, () => client.rpc.plugins.marketplaces.remove({ name, force })));
 		if (result.removed) {
 			await this._refreshDiscoveredCustomizations();
 		}
@@ -3539,12 +4382,251 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const liveSession = this._findPluginOperationSession(session, chat);
 		const results = liveSession
 			? await liveSession.refreshPluginMarketplaces(name)
-			: (await this._retryAfterClosedConnection('refreshPluginMarketplaces', client => client.rpc.plugins.marketplaces.refresh(name ? { name } : {}))).results;
+			: (await this._retryAfterClosedConnection('refreshPluginMarketplaces', client => this._pluginMutations.run(`refresh marketplace ${name ?? '(all)'}`, () => client.rpc.plugins.marketplaces.refresh(name ? { name } : {})))).results;
 		return results.map(entry => ({
 			name: entry.name,
 			success: entry.success,
 			error: entry.error,
 		}));
+	}
+
+	async checkPluginUpdates(session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]> {
+		const liveSession = this._findPluginOperationSession(session, chat);
+		if (!liveSession) {
+			throw new Error(localize('copilot.checkPluginUpdates.noActiveChat', "Checking for plugin updates requires an active Copilot chat. Send a message in a chat, then try again."));
+		}
+		// The user inventory includes disabled plugins, which a chat omits, and stays current when a chat missed the post-update reload.
+		const { plugins, updatable } = await this._classifyPluginUpdateOwnership(liveSession);
+		const candidates = plugins.flatMap(plugin => plugin.marketplace && updatable.has(`${plugin.name}@${plugin.marketplace}`) ? [{ name: plugin.name, marketplace: plugin.marketplace, version: plugin.version }] : []);
+		return Promise.all(candidates.map(async ({ name, marketplace, version }): Promise<IAgentPluginUpdateCheck> => {
+			try {
+				const result = await liveSession.checkPluginUpdate(name, marketplace);
+				const current = version !== undefined && version === result.latestVersion;
+				return {
+					name,
+					marketplace,
+					updateAvailable: !result.error && result.updateAvailable && !current,
+					installedVersion: version ?? result.installedVersion ?? undefined,
+					latestVersion: result.latestVersion ?? undefined,
+					...(result.error ? { error: result.error } : result.notFetched ? { error: localize('copilot.checkPluginUpdates.notFetched', "The marketplace catalog has not been fetched yet.") } : {}),
+				};
+			} catch (error) {
+				return { name, marketplace, updateAvailable: false, installedVersion: version, error: getErrorMessage(error) };
+			}
+		}));
+	}
+
+	async updatePlugins(plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]> {
+		const sharedBulk = !plugins && !session && !chat;
+		if (sharedBulk && this._pendingBulkPluginUpdate) {
+			return this._pendingBulkPluginUpdate;
+		}
+		const promise = this._pluginUpdateSequencer.queue(() => {
+			const liveSession = this._findPluginOperationSession(session, chat);
+			if ((session || chat) && !liveSession) {
+				throw new Error(localize('copilot.pluginUpdate.chatNotActive', "The selected Copilot chat is no longer active. Check for plugin updates again."));
+			}
+			return this._updatePlugins(plugins, liveSession);
+		});
+		if (!sharedBulk) {
+			return promise;
+		}
+		this._pendingBulkPluginUpdate = promise;
+		try {
+			return await promise;
+		} finally {
+			this._pendingBulkPluginUpdate = undefined;
+		}
+	}
+
+	/**
+	 * Splits installed plugins into those this machine updates and those owned elsewhere. Enterprise-managed plugins
+	 * follow their policy, and Team-provided plugins, or plugins from marketplaces the user's runtime doesn't persist,
+	 * such as GitHub Team marketplaces, are updated by their owner. `plugins.updateAll` can't exclude them, so updating
+	 * them here would fail or override the organization. Also returns the user-level inventory, which includes disabled plugins.
+	 */
+	private async _classifyPluginUpdateOwnership(session?: CopilotAgentSession) {
+		const [{ plugins }, { marketplaces }, effective] = await Promise.all([
+			this._retryAfterClosedConnection('listPluginInstallations', client => client.rpc.plugins.list()),
+			this._retryAfterClosedConnection('listPluginMarketplaces', client => client.rpc.plugins.marketplaces.list()),
+			session?.listInstalledPlugins(),
+		]);
+		if (session && !effective) {
+			throw new Error(localize('copilot.pluginUpdate.inventoryUnavailable', "The selected Copilot chat's plugin inventory is unavailable. Send a message in it, then try again."));
+		}
+		const localMarketplaces = new Set(marketplaces.filter(marketplace => marketplace.team !== true).map(marketplace => marketplace.name));
+		const updatable = new Set<string>();
+		const organizationOwned = new Set<string>();
+		for (const plugin of plugins) {
+			if (plugin.installed === false || plugin.source === 'builtin') {
+				continue;
+			}
+			const spec = plugin.marketplace ? `${plugin.name}@${plugin.marketplace}` : plugin.name;
+			const effectivePlugin = effective?.find(candidate => candidate.name === plugin.name && candidate.marketplace === plugin.marketplace);
+			// Like listPluginInstallations, the session's Team assignment is authoritative.
+			const reason = plugin.managed === true || effectivePlugin?.managed === true ? 'managed by your organization'
+				: (effectivePlugin?.team ?? plugin.team) === true ? 'provided by your team'
+					: plugin.marketplace && !localMarketplaces.has(plugin.marketplace) ? `marketplace '${plugin.marketplace}' is not registered locally`
+						: undefined;
+			if (reason) {
+				this._logService.debug(`[CopilotPlugins] Excluding '${spec}' from local updates: ${reason}`);
+				organizationOwned.add(spec);
+				continue;
+			}
+			updatable.add(spec);
+		}
+		return { plugins, updatable, organizationOwned };
+	}
+
+	private async _updatePlugins(plugins: readonly string[] | undefined, session?: CopilotAgentSession, automatic = false): Promise<readonly IAgentPluginUpdateResult[]> {
+		const results: IAgentPluginUpdateResult[] = [];
+		const { updatable, organizationOwned } = await this._classifyPluginUpdateOwnership(session);
+		for (const spec of plugins ?? updatable) {
+			const separator = spec.lastIndexOf('@');
+			const name = separator > 0 ? spec.slice(0, separator) : spec;
+			const marketplace = separator > 0 ? spec.slice(separator + 1) : '';
+			if (organizationOwned.has(spec)) {
+				results.push({ name, marketplace, success: false, error: localize('copilot.pluginUpdate.organizationOwned', "Plugin '{0}' is updated by your organization, not on this machine.", name) });
+				continue;
+			}
+			if (!updatable.has(spec)) {
+				results.push({ name, marketplace, success: false, error: localize('copilot.pluginUpdate.notInstalledLocally', "Plugin '{0}' is not an updatable local installation.", spec) });
+				continue;
+			}
+			try {
+				const result = await this._retryAfterClosedConnection('updatePlugins', client => this._pluginMutations.run(`update ${spec}`, async () => {
+					if (automatic && (this._isShuttingDown || !session || !(await this._getAutoUpdatingMarketplaces(session)).has(marketplace))) {
+						return undefined;
+					}
+					return client.rpc.plugins.update({ name: spec });
+				}));
+				if (!result) {
+					continue;
+				}
+				results.push({ name, marketplace, success: true, previousVersion: result.previousVersion, newVersion: result.newVersion, changed: result.changed, warnings: result.warnings });
+			} catch (error) {
+				results.push({ name, marketplace, success: false, error: getErrorMessage(error) });
+			}
+		}
+		if (results.some(result => result.success)) {
+			await this._reloadPluginSessions('update');
+			await this._refreshDiscoveredCustomizations();
+		}
+		return results;
+	}
+
+	private async _reloadPluginSessions(reason: 'update' | 'uninstall' | 'enablement', sessions: readonly CopilotAgentSession[] = this._allLiveSessions()): Promise<void> {
+		const errors: Error[] = [];
+		for (const session of sessions) {
+			try {
+				await this._queueChat(session.sessionId, session.sessionId, 'reloadPlugins', () => session.reloadPlugins(reason));
+			} catch (error) {
+				errors.push(error instanceof Error ? error : new Error(getErrorMessage(error)));
+			}
+		}
+		if (errors.length) {
+			throw new AggregateError(errors, localize('copilot.pluginReloadFailed', "Could not reload plugins in all active chats: {0}", errors.map(getErrorMessage).join('; ')));
+		}
+	}
+
+	async setPluginMarketplaceAutoUpdate(name: string, enabled: boolean): Promise<void> {
+		const managedPolicy = await this._resolveManagedSettings('marketplace auto-update preference');
+		if (!managedPolicy) {
+			throw new Error(localize('copilot.marketplaceAutoUpdate.policyUnresolved', "Could not determine whether your admin manages auto-update. Try again later."));
+		}
+		if (managedPolicy.failClosed || isPluginAutoUpdateOffByPolicy(managedPolicy.settings) || getManagedMarketplaceEntries(managedPolicy.settings)?.[name] !== undefined) {
+			throw new Error(localize('copilot.marketplaceAutoUpdate.managed', "Auto-update for this marketplace is managed by your admin."));
+		}
+		// Queued with the other plugin mutations so concurrent toggles don't overwrite each other's settings snapshot.
+		await this._retryAfterClosedConnection('setPluginMarketplaceAutoUpdate', client => this._pluginMutations.queue(`set auto-update for marketplace ${name}`, async () => {
+			const { settings } = await client.rpc.user.settings.get();
+			const marketplaces = getUserMarketplaceEntries(settings);
+			const entry = marketplaces?.[name];
+			if (!marketplaces || !isJsonObject(entry)) {
+				throw new Error(localize('copilot.marketplaceAutoUpdate.notUserMarketplace', "Auto-update can only be changed for marketplaces you added."));
+			}
+			if (enabled && settings.autoUpdate?.value === false) {
+				throw new Error(localize('copilot.marketplaceAutoUpdate.globallyOff', "Auto-update is turned off in your Copilot settings."));
+			}
+			const { autoUpdate: _previous, ...rest } = entry;
+			// The runtime replaces the whole top-level key, so write back every other marketplace unchanged.
+			await client.rpc.user.settings.set({
+				settings: { extraKnownMarketplaces: { ...marketplaces, [name]: enabled ? { ...rest, autoUpdate: true } : rest } },
+			});
+		}));
+	}
+
+	/**
+	 * Applies the runtime's session-start plugin auto-update, which it runs only for Copilot CLI sessions, to a host
+	 * session. Runs in the background, at most once per interval, and never fails the session.
+	 */
+	private _schedulePluginAutoUpdate(session: CopilotAgentSession): void {
+		if (this._pluginAutoUpdate || process.env['COPILOT_AUTO_UPDATE'] === 'false'
+			|| (this._lastPluginAutoUpdate !== undefined && Date.now() - this._lastPluginAutoUpdate < COPILOT_PLUGIN_AUTO_UPDATE_INTERVAL_MS)) {
+			return;
+		}
+		this._lastPluginAutoUpdate = Date.now();
+		this._pluginAutoUpdate = this._autoUpdatePlugins(session)
+			.catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Plugin auto-update failed`, error))
+			.finally(() => { this._pluginAutoUpdate = undefined; });
+	}
+
+	private async _getAutoUpdatingMarketplaces(session: CopilotAgentSession): Promise<ReadonlySet<string>> {
+		const [marketplaces, userSettings, managedPolicy] = await Promise.all([
+			session.listPluginMarketplaces(),
+			this._retryAfterClosedConnection('autoUpdatePlugins', client => client.rpc.user.settings.get()),
+			this._resolveManagedSettings('plugin auto-update'),
+		]);
+		// Without determined policy, the admin may have turned auto-update off, so don't apply updates.
+		if (process.env['COPILOT_AUTO_UPDATE'] === 'false' || !managedPolicy || managedPolicy.failClosed) {
+			return new Set();
+		}
+		return getAutoUpdatingMarketplaces(marketplaces.filter(marketplace => marketplace.available !== false), userSettings.settings, managedPolicy.settings);
+	}
+
+	private async _autoUpdatePlugins(session: CopilotAgentSession): Promise<void> {
+		const eligible = await this._getAutoUpdatingMarketplaces(session);
+		if (!eligible.size) {
+			return;
+		}
+		// The user inventory includes disabled plugins, which the chat omits.
+		const { plugins, updatable } = await this._classifyPluginUpdateOwnership(session);
+		const candidates = plugins.flatMap(plugin => plugin.marketplace && eligible.has(plugin.marketplace) && updatable.has(`${plugin.name}@${plugin.marketplace}`) ? [{ name: plugin.name, marketplace: plugin.marketplace }] : []);
+		if (!candidates.length) {
+			return;
+		}
+		const refreshed = new Set<string>();
+		for (const name of new Set(candidates.map(plugin => plugin.marketplace))) {
+			const result = await session.refreshPluginMarketplaces(name);
+			for (const entry of result) {
+				if (entry.success) {
+					refreshed.add(entry.name);
+				} else {
+					this._logService.warn(`[Copilot:${session.sessionId}] Could not refresh plugin marketplace '${entry.name}' for auto-update: ${entry.error ?? 'unknown error'}`);
+				}
+			}
+		}
+		const specs: string[] = [];
+		for (const plugin of candidates.filter(plugin => refreshed.has(plugin.marketplace))) {
+			try {
+				const check = await session.checkPluginUpdate(plugin.name, plugin.marketplace);
+				if (!check.error && !check.notFetched && check.updateAvailable) {
+					specs.push(`${plugin.name}@${plugin.marketplace}`);
+				}
+			} catch (error) {
+				this._logService.warn(`[Copilot:${session.sessionId}] Could not check '${plugin.name}@${plugin.marketplace}' for updates: ${getErrorMessage(error)}`);
+			}
+		}
+		if (!specs.length || this._isShuttingDown) {
+			return;
+		}
+		for (const result of await this._pluginUpdateSequencer.queue(() => this._updatePlugins(specs, session, true))) {
+			if (result.success) {
+				this._logService.info(`[Copilot] Auto-updated plugin '${result.name}@${result.marketplace}' from ${result.previousVersion ?? 'unknown'} to ${result.newVersion ?? 'unknown'}`);
+			} else {
+				this._logService.warn(`[Copilot] Could not auto-update plugin '${result.name}@${result.marketplace}': ${result.error ?? 'unknown error'}`);
+			}
+		}
 	}
 
 	// SDK customization operations always bind to the hidden, credential-verified
@@ -3562,13 +4644,16 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	async applyCustomizationInstallation(request: IAgentCustomizationInstallationApplyRequest): Promise<IAgentCustomizationInstallationApplyResult | undefined> {
-		const result = await this._customizationInstallations.apply(request);
+		const result = await this._pluginMutations.queue('apply customization installation', () => this._customizationInstallations.apply(request));
 		await this._refreshDiscoveredCustomizations();
 		return result;
 	}
 
-	private async _refreshDiscoveredCustomizations(): Promise<void> {
-		await Promise.all([...this._activeClients.values()].map(client => client.pluginController.refreshDiscovery()));
+	private async _refreshDiscoveredCustomizations(refreshRuntimeContents = true): Promise<void> {
+		if (refreshRuntimeContents) {
+			this._plugins.invalidateRuntimePluginContents();
+		}
+		await Promise.all([...this._activeClients.values()].map(client => client.pluginController.refreshDiscovery(false)));
 	}
 
 	recoverCustomizationInstallations(_session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
@@ -3577,6 +4662,27 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	addMcpServerConfiguration(name: string, config: IMcpServerConfiguration): Promise<void> {
 		return this._customizationInstallations.addMcpServerConfiguration(name, config);
+	}
+
+	subscribeMcpServerLogs(session: URI, serverName: string, level: OtlpLogLevelName, onRecords: (records: readonly IOtlpLogRecord[]) => void): IDisposable {
+		const key = Symbol();
+		const store = new DisposableStore();
+		this._mcpServerLogSubscriptions.set(key, store);
+		const subscription = store.add(new MutableDisposable<IDisposable>());
+		const timer = store.add(new MutableDisposable<IDisposable>());
+		let current: CopilotAgentSession | undefined;
+		const refresh = () => {
+			const controlChat = this._resolveMcpServerControlChat(session);
+			const candidate = controlChat ? this._findSessionChat(session) ?? this._findChatByUri(controlChat.chat) : undefined;
+			const next = candidate?.isDisposed ? undefined : candidate;
+			if (next !== current) {
+				current = next;
+				subscription.value = next?.subscribeMcpServerLogs(serverName, level, onRecords);
+			}
+			timer.value = disposableTimeout(refresh, 1000);
+		};
+		refresh();
+		return toDisposable(() => this._mcpServerLogSubscriptions.deleteAndDispose(key));
 	}
 
 	async startMcpServer(session: URI, id: string, token: CancellationToken = CancellationToken.None): Promise<void> {
@@ -3694,6 +4800,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	isReadyForAutomation(model: ModelSelection | undefined, reader?: IReader): boolean {
+		const account = this._accountService.state.read(reader);
+		if (isMicrosoftCopilotAccountContext(account)) {
+			// A Microsoft account runs unattended like a GitHub one: once it is signed in to a service and no client is being asked for that service's credential.
+			return account.kind === 'ready' && !this._entraAuthentication?.getProtectedResources(reader).some(resource => resource.resource === account.choice.resource);
+		}
 		const authenticated = this._automationAuthenticationReady.read(reader) && this._authenticationRequired.read(reader) === undefined;
 		if (authenticated) {
 			return true;
@@ -3702,8 +4813,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (model === undefined) {
 			return false;
 		}
-		const selectedModel = models.find(candidate => candidate.id === model.id);
-		return selectedModel !== undefined && this._byokModels.includes(selectedModel);
+		// Published models are copies of the BYOK models when they have a config schema, so they are matched by id.
+		// A registered source's model is usable only while the runtime can call it, e.g. not while it needs a key.
+		return models.some(candidate => candidate.id === model.id)
+			&& (this._byokModels.some(candidate => candidate.id === model.id) || this._modelSourceModels.some(candidate => candidate.servable && !candidate.draining && candidate.id === model.id));
 	}
 
 	async authenticate(resource: string, token: string, expiresIn?: number, _meta?: Record<string, unknown>): Promise<boolean> {
@@ -3714,27 +4827,66 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return false;
 		}
 		const endpointGeneration = this._gitHubEndpointGeneration;
-		await this._authenticationSequencer.queue(async () => {
-			if (endpointGeneration !== this._gitHubEndpointGeneration) {
-				return;
+		return this._authenticationSequencer.queue(async () => {
+			if (isMicrosoftCopilotAccountContext(this._accountService.state.get())) {
+				// The shared credential store keeps (or drops, for an empty token) this credential. It is applied
+				// when the Microsoft account ends, so nothing changes for the account in use.
+				return true;
 			}
-			this._automationAuthenticationReady.set(false, undefined);
-			// Only a supplied credential rearms the requirement. Clearing it for an
-			// empty token would silence the outstanding requirement when a second
-			// revocation arrives while the agent is already tokenless, because
-			// `_applyGitHubToken` returns early for an unchanged token.
-			if (token) {
-				this._githubCredentialInvalid = false;
-				this._authenticationRequired.set(undefined, undefined);
-			}
-			await this._applyGitHubToken(token || undefined, expiresIn);
-			if (endpointGeneration !== this._gitHubEndpointGeneration || this._githubCredentials.token !== (token || undefined)) {
-				return;
-			}
-			this._automationAuthenticationReady.set(token.length > 0, undefined);
+			return this._applyGitHubAuthentication(token, expiresIn, endpointGeneration, _meta);
 		});
+	}
+
+	/** The shared store deletes a signed-out token only when its request settles, so this waits for GitHub authentication in flight first. The wait is outside the sequencer because that request may be waiting on it. */
+	private async _applyKeptGitHubCredentialWhenSettled(): Promise<void> {
+		await this._authenticationService.whenAuthenticationSettled(this._gitHubEndpointService.getCopilotResource().resource);
+		if (this._store.isDisposed) {
+			return;
+		}
+		await this._authenticationSequencer.queue(() => this._applyKeptGitHubCredential());
+	}
+
+	/** Applies the GitHub credential the shared store kept while a Microsoft account was in use, unless one was applied meanwhile. Asks for the Microsoft credential when no GitHub token ends up applied. */
+	private async _applyKeptGitHubCredential(): Promise<void> {
+		if (this._githubCredentials.token || this._accountService.state.get().kind !== 'legacy') {
+			return;
+		}
+		const kept = this._getKeptGitHubCredential();
+		try {
+			if (kept) {
+				await this._applyGitHubAuthentication(kept.token, getRemainingTimeInSeconds(kept.expiresAt), this._gitHubEndpointGeneration);
+			}
+		} finally {
+			if (!this._githubCredentials.token && this._accountService.state.get().kind === 'legacy') {
+				this._entraAuthentication?.advertiseMissingCredential();
+			}
+		}
+	}
+
+	/** Reads the GitHub credential the shared store holds for the Copilot resource, preferring the scoped entry. */
+	private _getKeptGitHubCredential() {
+		const resource = this._gitHubEndpointService.getCopilotResource();
+		return this._authenticationService.getAuthCredential({ resource: resource.resource, scopes: resource.scopes_supported })
+			?? this._authenticationService.getAuthCredential({ resource: resource.resource });
+	}
+
+	private async _applyGitHubAuthentication(token: string, expiresIn: number | undefined, endpointGeneration: number, _meta?: Record<string, unknown>): Promise<boolean> {
+		if (endpointGeneration !== this._gitHubEndpointGeneration) {
+			return false;
+		}
+		this._automationAuthenticationReady.set(false, undefined);
+		// Duplicate revocation must leave the outstanding credential requirement armed.
+		if (token) {
+			this._githubCredentialInvalid = false;
+			this._authenticationRequired.set(undefined, undefined);
+		}
+		await this._applyGitHubToken(token || undefined, expiresIn);
+		if (endpointGeneration !== this._gitHubEndpointGeneration || this._githubCredentials.token !== (token || undefined)) {
+			return false;
+		}
+		this._automationAuthenticationReady.set(token.length > 0, undefined);
 		const entitlement = readAgentEntitlementHint({ _meta });
-		if (token && entitlement && endpointGeneration === this._gitHubEndpointGeneration && this._githubCredentials.token === token) {
+		if (token && entitlement) {
 			void this._copilotApiService.refreshCopilotUser?.(token, entitlement.trackingId, entitlement.sku).then(async () => {
 				if (endpointGeneration === this._gitHubEndpointGeneration && this._githubCredentials.token === token) {
 					await this._resolveRestrictedTelemetry(token);
@@ -3744,7 +4896,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return true;
 	}
 
-	private async _applyGitHubToken(token: string | undefined, expiresIn: number | undefined): Promise<void> {
+	private async _applyGitHubToken(token: string | undefined, expiresIn: number | undefined, publishRequest = true): Promise<void> {
 		const endpointGeneration = this._gitHubEndpointGeneration;
 		const { tokenChanged, modeChanged: tokenProviderModeChanged } = this._githubCredentials.update(token, expiresIn);
 		if (!tokenChanged && !tokenProviderModeChanged) {
@@ -3755,7 +4907,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 		this._logService.info(`[Copilot] Auth token ${token ? 'updated' : 'cleared'}`);
 		this._forgetAdvertisedAutoTiers();
-		this._managedSettingsResolver.invalidate();
+		this._invalidateManagedSettings();
+		void this._computerUseAvailability.refresh({ policy: true });
 		const policySessionRelease = this._customizationInstallations.releasePolicySession();
 		if (policySessionRelease) {
 			await policySessionRelease;
@@ -3771,10 +4924,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 			// -- until a window reloads, because the resulting SDK failure is a
 			// local `InvalidArg` rather than a 401 and never reaches
 			// `_handleCopilotSessionAuthRequired`.
-			this._authenticationRequired.set({
-				resource: this._gitHubEndpointService.getCopilotResource(),
-				reason: AuthRequiredReason.Expired,
-			}, undefined);
+			if (publishRequest) {
+				this._authenticationRequired.set({
+					resource: this._gitHubEndpointService.getCopilotResource(),
+					reason: AuthRequiredReason.Expired,
+				}, undefined);
+			}
 			// GitHub sign-out (or an endpoint change): on-device routes from the old account are stale.
 			void this._localModelAccountSequencer.queue(async () => {
 				this._localModelAccount = undefined;
@@ -3821,6 +4976,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (endpointGeneration !== this._gitHubEndpointGeneration || this._githubCredentials.token !== token) {
 			return;
 		}
+		if (tokenChanged) {
+			this._refreshHarnessPolicy();
+		}
 		await this._resolveCopilotSku(token);
 		await this._updateLocalModelAccount(token);
 		if (!useClientAuthentication || !restartWillRefreshModels) {
@@ -3847,7 +5005,34 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
+	async completeAuthentication(params: AuthenticateParams): Promise<void> {
+		if (!this._entraAuthentication || params.target || !params.token) {
+			return;
+		}
+		const context = this._accountService.state.get();
+		if (params.resource === copilotEntraDiscoveryMetadata.resource || context.kind === 'choiceRequired' && context.choices.some(choice => choice.resource === params.resource)) {
+			await this._authenticationSequencer.queue(async () => {
+				if (this._accountService.state.get().kind === 'legacy') {
+					this._clearLegacySessions();
+					this._automationAuthenticationReady.set(false, undefined);
+					await this._applyGitHubToken(undefined, undefined, false);
+				}
+				await this._accountService.authenticate(this._ensureClient(), params);
+			});
+		}
+	}
+
 	async handleAuthenticationToken(params: AuthenticateParams): Promise<boolean> {
+		if (params.target && !isMcpServerAuthenticateTarget(params.target)) {
+			return false;
+		}
+		const hasGitHubToReturnTo = !params.token && !!(this._githubCredentials.token || this._getKeptGitHubCredential());
+		if (await this._entraAuthentication?.authenticate(params, this.getProtectedResources().find(resource => resource.resource === params.resource), !hasGitHubToReturnTo)) {
+			if (!params.token) {
+				await this._clientStopping;
+			}
+			return true;
+		}
 		let handled = false;
 		const sessions = new Set([...this._sessionsPendingRegistration.values(), ...this._allLiveSessions()]);
 		for (const session of sessions) {
@@ -3905,130 +5090,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 				isVscodeTeamMember: context.isVscodeTeamMember === true,
 			});
 		}
-	}
-
-	private async _routeGitHubTelemetry(notification: GitHubTelemetryNotification): Promise<void> {
-		this._secondaryAssignmentContext.update(notification);
-		const additionalProperties = { initiatorClientType: this._clientTypeForTelemetry(notification.sessionId) };
-		const router = this._githubTelemetryRouter;
-		if (!router?.isTarget(notification)) {
-			await this._forwardGitHubTelemetry(notification);
-			return;
-		}
-		if (!notification.restricted) {
-			await router.route(notification, undefined, additionalProperties);
-			return;
-		}
-
-		const sessionId = notification.sessionId;
-		const githubToken = this._githubCredentials.token;
-		if (!githubToken) {
-			await router.route(notification, undefined, additionalProperties);
-			return;
-		}
-
-		try {
-			const context = await this._copilotApiService.resolveRestrictedTelemetryContext(githubToken);
-			if (this._githubCredentials.token !== githubToken) {
-				return;
-			}
-			await router.route(notification, {
-				restrictedTelemetryEnabled: context.restrictedTelemetryEnabled,
-				trackingId: context.trackingId,
-				telemetryEndpoint: toRestrictedTelemetryEndpoint(context.telemetryEndpoint),
-				isInternal: context.isInternal === true,
-				userName: context.userName,
-				isVscodeTeamMember: context.isVscodeTeamMember === true,
-			}, additionalProperties);
-		} catch (error) {
-			this._logService.debug(`[Copilot:${sessionId}] Restricted telemetry context resolution failed; dropping ${notification.event.kind}: ${error instanceof Error ? error.message : String(error)}`);
-		}
-	}
-
-	private _clientTypeForTelemetry(sdkSessionId: string | undefined): AgentHostClientType {
-		return sdkSessionId
-			? this._findSessionBySdkId(sdkSessionId)?.currentTurnClientType ?? AgentHostClientType.Unknown
-			: AgentHostClientType.Unknown;
-	}
-
-	private async _forwardGitHubTelemetry(notification: GitHubTelemetryNotification): Promise<void> {
-		if (notification.restricted) {
-			return;
-		}
-		if (notification.event.kind === 'response.success' || notification.event.kind === 'response.error') {
-			await this._forwardResponseTelemetry(notification);
-		} else if (isCompactionTelemetryKind(notification.event.kind)) {
-			await this._forwardCompactionTelemetry(notification);
-		} else {
-			const modelCallId = this._modelCallIdForTelemetry(notification);
-			const session = notification.sessionId ? this._findSessionBySdkId(notification.sessionId) : undefined;
-			const fusionId = isHydraFusionTelemetryKind(notification.event.kind) ? notification.event.properties.fusion_id : undefined;
-			// A route row can arrive before the session links its workflow to a turn; it still joins through fusion_id.
-			const fusionTurnId = typeof fusionId === 'string' && fusionId ? session?.getFusionTurnId(fusionId) : undefined;
-			this._gitHubTelemetryForwarder.forward(notification, fusionTurnId, undefined, modelCallId ? session?.modelCallTurnCorrelation.getTelemetryContext(modelCallId) : undefined);
-		}
-	}
-
-	private async _forwardCompactionTelemetry(notification: GitHubTelemetryNotification): Promise<void> {
-		const session = notification.sessionId ? this._findSessionBySdkId(notification.sessionId) : undefined;
-		const attemptId = notification.event.properties.compaction_attempt_id;
-		const modelCallId = this._modelCallIdForTelemetry(notification);
-		const telemetryContext = modelCallId ? session?.modelCallTurnCorrelation.getTelemetryContext(modelCallId) : undefined;
-		const correlation: IForwardedCompactionCorrelation = !session
-			? { turnId: undefined, outcome: 'sessionNotFound' }
-			: typeof attemptId !== 'string' || !attemptId
-				? { turnId: undefined, outcome: 'missingAttemptId' }
-				: await session.compactionTurnCorrelation.resolve(attemptId);
-		this._gitHubTelemetryForwarder.forwardCompaction(notification, correlation, telemetryContext);
-	}
-
-	private _modelCallIdForTelemetry(notification: GitHubTelemetryNotification): string | undefined {
-		const modelCallId = notification.event.properties.modelCallId ?? notification.event.model_call_id;
-		return typeof modelCallId === 'string' && modelCallId.length > 0 ? modelCallId : undefined;
-	}
-
-	private async _forwardResponseTelemetry(notification: GitHubTelemetryNotification): Promise<void> {
-		const session = notification.sessionId ? this._findSessionBySdkId(notification.sessionId) : undefined;
-		const fallbackTurnId = session?.currentTurnId;
-		const event = notification.event;
-		const modelCallId = this._modelCallIdForTelemetry(notification);
-		const forward = (turnId: string | undefined, outcome: ICopilotModelCallCorrelationTelemetry['ahCorrelationOutcome'], waitMs?: number): void => {
-			this._gitHubTelemetryForwarder.forward(notification, turnId, {
-				ahCorrelationOutcome: outcome,
-				ahCorrelationWaitMs: waitMs,
-				ahActiveRootTurnIdAtResponse: !turnId ? fallbackTurnId : undefined,
-				ahSessionDisposedDuringWait: !turnId && waitMs !== undefined ? session?.isDisposed : undefined,
-			}, modelCallId ? session?.modelCallTurnCorrelation.getTelemetryContext(modelCallId) : undefined);
-		};
-		if (!session) {
-			forward(undefined, 'sessionNotFound');
-			return;
-		}
-		// A summarization call never completes a turn's model call; it belongs to the turn that started its compaction attempt.
-		if (event.properties.requestKind === COMPACTION_REQUEST_KIND) {
-			const attemptId = event.properties.compaction_attempt_id;
-			if (typeof attemptId !== 'string' || !attemptId) {
-				forward(undefined, 'missingAttemptId');
-				return;
-			}
-			const result = await session.compactionTurnCorrelation.resolve(attemptId);
-			forward(result.turnId, result.outcome, result.waitMs);
-			return;
-		}
-		if (modelCallId !== undefined) {
-			const correlatedTurnId = session.modelCallTurnCorrelation.take(modelCallId);
-			if (correlatedTurnId) {
-				forward(correlatedTurnId, 'mappingAvailable');
-				return;
-			}
-			if (event.properties.initiatorType === 'agent' || event.properties.initiatorType === 'user') {
-				const result = await session.modelCallTurnCorrelation.wait(modelCallId);
-				forward(result.turnId, result.outcome, result.waitMs);
-				return;
-			}
-			session.modelCallTurnCorrelation.markResponseForwarded(modelCallId);
-		}
-		forward(fallbackTurnId, fallbackTurnId ? 'activeTurnFallback' : 'noActiveTurn');
 	}
 
 	/**
@@ -4114,6 +5175,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._configurationService.getRootValue(platformRootSchema, ModelRouterEnabledConfigKey) === true;
 	}
 
+	private _areClientDecisionsEnabled(): boolean {
+		return ClientDecisionsConfigKeys.some(key => this._configurationService.getRootValue(platformRootSchema, key) === true);
+	}
+
 	/** Reads the user's routers while the setting is on, and republishes the model list as they change. */
 	private _updateModelRouterCatalog(): void {
 		const enabled = this._isModelRouterEnabled();
@@ -4122,12 +5187,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 		if (enabled) {
 			const source = this._instantiationService.createInstance(UserModelRouterSource, this._modelRouterFolders(), this._environmentService.userHome);
-			const catalog = this._instantiationService.createInstance(CopilotModelRouterCatalog, [source]);
-			catalog.onDidChange(() => this._publishModels());
+			const registered = this._registeredModelRouterSource = this._instantiationService.createInstance(RegisteredModelRouterSource, this._registeredModelRouters);
+			const catalog = this._instantiationService.createInstance(CopilotModelRouterCatalog, [source, registered]);
+			this._modelRouterCatalogListener.value = catalog.onDidChange(() => this._publishModels());
 			this._modelRouterCatalog.value = catalog;
 			this._modelRouter ??= this._instantiationService.createInstance(CopilotModelRouter);
 		} else {
+			this._modelRouterCatalogListener.clear();
 			this._modelRouterCatalog.clear();
+			this._registeredModelRouterSource = undefined;
 			this._publishModels();
 		}
 	}
@@ -4135,7 +5203,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	/** Where user routers live, in priority order. */
 	private _modelRouterFolders(): URI[] {
 		return [
-			resourceJoinPath(this._environmentService.userHome, '.agents', MODEL_ROUTER_FOLDER),
+			userModelRouterFolder(this._environmentService.userHome),
 			resourceJoinPath(this._copilotHomeService.home, MODEL_ROUTER_FOLDER),
 		];
 	}
@@ -4151,16 +5219,23 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return models;
 		}
 		const rows = files.map((file): IAgentModelInfo => {
-			const error = file.router ? undefined : firstModelRouterError(file);
+			const resolution = file.router ? resolveModelRouter(file.router, models) : undefined;
+			const routes = file.router && resolution ? summarizeModelRouterRoutes(file.router, resolution.routes) : [];
+			// A row warns about a file with errors, and about routes that are left out, such as one whose models this account lacks.
+			const rowWarning = resolution
+				? describeSkippedModelRoutes(resolution.skipped)
+				: localize('modelRouter.rowWarning', "{0} has errors: {1}", file.uri ? resourceBasename(file.uri) : file.name, firstModelRouterError(file) ?? '');
 			return {
 				provider: this.id,
-				id: modelRouterModelId(file.name),
-				name: file.name,
+				id: modelRouterFileModelId(file),
+				name: file.router?.displayName ?? file.name,
 				supportsVision: true,
-				_meta: {
+				...(file.modelSourceId !== undefined ? { modelSourceId: file.modelSourceId } : {}),
+				// With fewer than two usable routes there is nothing to switch between.
+				_meta: withAgentModelRouterSwitchingMeta(withAgentModelRouterRoutesMeta({
 					...createModelRouterModelMeta(file.router?.description ?? localize('modelRouter.rowInvalid', "This router has errors, so chats using it keep their current model. Ask /model-router to fix it."), file.uri),
-					...(file.router ? {} : { rowWarning: localize('modelRouter.rowWarning', "{0} has errors: {1}", resourceBasename(file.uri), error ?? '') }),
-				},
+					...(rowWarning ? { rowWarning } : {}),
+				}, routes), routes.length > 1 ? file.router?.switching : undefined),
 			};
 		});
 		return [...models, ...rows];
@@ -4181,36 +5256,66 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	async resolveTurnModel(chat: URI, request: IAgentTurnModelRequest, context: IAgentChatContext, token: CancellationToken): Promise<IAgentTurnModelResolution> {
+		const chatKey = chat.toString();
+		// Before any await: the host does not cancel this call, so a stopped turn's routing can finish after a later turn's.
+		this._modelRouterGuidance.enterTurn(chatKey, request.turnId);
 		const catalog = this._modelRouterCatalog.value;
+		// A turn that selected a registered model source's model never runs on another model, and a registered router is one.
+		const registered = isRegisteredModelRouterModelId(request.selection.id);
+		const unavailable = () => new AgentModelSourceUnavailableError(localize('modelRouter.sourceUnavailable', "This chat's model router is no longer available on this agent host. Choose another model, or reconnect the window that provides the router."));
 		if (!catalog || !this._modelRouter) {
+			if (registered) {
+				throw unavailable();
+			}
 			return { selection: undefined, notices: [localize('modelRouter.disabled', "Model routers are turned off, so this chat kept its current model.")] };
 		}
-		const agentName = request.agent && await this._customAgentWithModel(request.agent.uri);
-		if (agentName) {
-			return { selection: undefined, notices: [localize('modelRouter.agentModel', "The {0} agent uses its own model, so the model router didn't pick one.", agentName)] };
-		}
+		// The model a custom agent names is where the model picker starts. A router picked after it routes, as a model picked after it runs.
+		const customAgentName = request.agent && await this._readCustomAgentName(request.agent.uri);
 		const snapshot = await catalog.whenSettled(token);
-		const models = context.credentials ? await this._getTurnModels(chat, context.credentials, token) : this._models.get();
-		return this._modelRouter.resolve({
-			chat: chat.toString(),
+		// Checked before the models are listed, so a listing that fails does not hide that the router is gone.
+		if (registered && !findModelRouter(snapshot, chat, request.selection.id)?.router) {
+			throw unavailable();
+		}
+		let models: readonly IAgentModelInfo[];
+		try {
+			models = context.credentials ? await this._getTurnModels(chat, context.credentials, token) : await this._getHostTurnModels(token);
+		} catch (error) {
+			// A listing this turn shares with another caller can be cancelled for that caller, which does not cancel the turn.
+			if (!registered || token.isCancellationRequested) {
+				throw error;
+			}
+			this._logService.warn(`[ModelRouter] The models that ${request.selection.id} routes between could not be listed`, error);
+			throw new AgentModelSourceUnavailableError(localize('modelRouter.sourceModelsUnavailable', "This chat's model router can't route right now, because the models of this agent host could not be listed. Try again, or choose another model."));
+		}
+		// A registered router can leave, or routers be turned off, while the models are listed.
+		const file = findModelRouter(registered ? await this._modelRouterCatalog.value?.whenSettled(token) : snapshot, chat, request.selection.id);
+		if (registered && !file?.router) {
+			throw unavailable();
+		}
+		// From here the turn has the router as it was read. A registered router that leaves meanwhile does not stop it:
+		// the pick and the guidance come from this file, and the turn runs on one of the agent's own models.
+		const resolution = await this._modelRouter.resolve({
+			chat: chatKey,
 			modelId: request.selection.id,
-			file: findModelRouter(snapshot, chat, request.selection.id),
+			file,
 			text: request.text,
 			models,
 			previousTurns: request.previousTurns,
-			picker: new DecisionsModelRouterPicker(decisionsRequest => this.askDecisions(decisionsRequest, context.credentials, token)),
+			situation: { ...request.situation, ...(customAgentName ? { agent: customAgentName } : {}) },
+			picker: new DecisionsModelRouterPicker(decisionsRequest => this.askDecisions(decisionsRequest, 'modelRouter', context.credentials, token), this._configurationService.getRootValue(platformRootSchema, ModelRouterDecisionModelConfigKey)),
 		});
+		if (file?.router && resolution.routed) {
+			this._modelRouterGuidance.routeTurn(chatKey, request.turnId, resolveModelRouterGuidance(file.router, resolution.routed, models), request.previousTurns.length > 0);
+		}
+		return resolution;
 	}
 
-	/** A custom agent's name when its file names a model, which the runtime runs it on instead of a router's pick. */
-	private async _customAgentWithModel(uri: string): Promise<string | undefined> {
+	/** A custom agent's name, which a routing decision is told. */
+	private async _readCustomAgentName(uri: string): Promise<string | undefined> {
 		try {
 			const resource = URI.parse(uri);
 			const frontMatter = parseFrontMatter((await this._fileService.readFile(resource)).value.toString());
-			if (!frontMatter?.getStringValue('model') && !frontMatter?.getStringArrayValue('model')?.length) {
-				return undefined;
-			}
-			return frontMatter.getStringValue('name')?.trim() || resourceBasename(resource).replace(/\.agent\.md$/i, '');
+			return frontMatter?.getStringValue('name')?.trim() || resourceBasename(resource).replace(/\.agent\.md$/i, '');
 		} catch {
 			return undefined;
 		}
@@ -4230,7 +5335,21 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this.getModelsForCredentials(credentials, token);
 	}
 
-	async askDecisions(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult> {
+	/**
+	 * The host's published models for routing. Before the first refresh lands the list is empty, and
+	 * during an invalidating one it belongs to a superseded credential, so wait for it; otherwise a
+	 * router finds none of its models and keeps the chat's. A refresh superseded while it runs
+	 * settles without publishing, so wait again for the one that replaced it.
+	 */
+	private async _getHostTurnModels(token: CancellationToken): Promise<readonly IAgentModelInfo[]> {
+		let refresh: Promise<void> | undefined;
+		while (!token.isCancellationRequested && (refresh = this._invalidatingModelRefresh ?? (this._capiModels.length ? undefined : this._modelRefreshInFlight))) {
+			await raceCancellation(refresh, token);
+		}
+		return this._models.get();
+	}
+
+	async askDecisions(request: IAgentDecisionsRequest, origin: 'modelRouter' | 'client', credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult> {
 		let gitHubToken: string | undefined;
 		if (credentials) {
 			const resource = this._gitHubEndpointService.getCopilotResource();
@@ -4247,22 +5366,17 @@ export class CopilotAgent extends Disposable implements IAgent {
 			throw new AgentDecisionsUnavailableError({ kind: 'unauthenticated' });
 		}
 		const client = await raceCancellationError(this._ensureClient(), token);
-		// Feature-detected until the SDK in use ships `decisions.ask`.
-		const decisions = (client.rpc as { readonly decisions?: Partial<ICopilotSdkDecisionsRpc> }).decisions;
-		const ask = decisions?.ask?.bind(decisions);
-		if (!ask) {
-			throw new AgentDecisionsUnavailableError({ kind: 'unavailable' });
-		}
 		let gates = this._decisionsGates.get(client);
 		if (!gates) {
-			gates = new LRUCache<string, DecisionsGate>(20);
+			gates = new LRUCache<string, DecisionsGate>(40);
 			this._decisionsGates.set(client, gates);
 		}
-		let gate = gates.get(gitHubToken);
+		const gateKey = `${origin}:${gitHubToken}`;
+		let gate = gates.get(gateKey);
 		if (!gate) {
 			const accountToken = gitHubToken;
-			gate = new DecisionsGate(decisionsRequest => ask({ ...decisionsRequest, gitHubToken: accountToken }));
-			gates.set(gitHubToken, gate);
+			gate = new DecisionsGate(decisionsRequest => client.rpc.decisions.ask({ ...decisionsRequest, gitHubToken: accountToken }));
+			gates.set(gateKey, gate);
 		}
 		return gate.ask(request, token);
 	}
@@ -4339,39 +5453,56 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 
 		const tokenAtRefreshStart = this._githubCredentials.token;
-		if (!tokenAtRefreshStart) {
+		const accountContext = this._accountService.state.get();
+		const unlistedStatus = getUnlistedAccountCatalogStatus(accountContext);
+		if (unlistedStatus) {
+			this._publishModelCatalogStatus(unlistedStatus);
+			return;
+		}
+		if (!tokenAtRefreshStart && accountContext.kind === 'legacy') {
 			this._capiModels = [];
+			this._utilityModel.set(undefined, undefined);
 			this._managedModelPolicy = undefined;
 			this._publishModels();
 			this._publishModelCatalogStatus('ready');
 			return;
 		}
+		const isCurrent = () => this._githubCredentials.token === tokenAtRefreshStart && this._modelCatalogGeneration === generation && this._accountService.state.get() === accountContext;
 		try {
 			const client = await this._ensureClient();
-			const { models, autoTierMetadata, freeLongContextModels } = await this._listModels(client, tokenAtRefreshStart);
-			if (this._githubCredentials.token !== tokenAtRefreshStart || this._modelCatalogGeneration !== generation || this._shutdownPromise) {
+			const session = accountContext.kind === 'ready' ? await this._accountService.getSession(accountContext, Promise.resolve(client)) : undefined;
+			if (tokenAtRefreshStart && !session) {
+				void this._resolveRestrictedTelemetry(tokenAtRefreshStart);
+			}
+			const { models, utilityModel, autoTierMetadata, freeLongContextModels } = await this._listModels(client, tokenAtRefreshStart, this._capiModels, session, true);
+			if (!isCurrent() || this._shutdownPromise) {
 				return;
 			}
-			const modelPolicy = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, tokenAtRefreshStart);
-			if (this._githubCredentials.token === tokenAtRefreshStart && this._modelCatalogGeneration === generation) {
-				this._setAutoTierMetadata(autoTierMetadata);
-				this._capiModels = models;
-				this._managedModelPolicy = modelPolicy;
-				this._freeLongContextModels.clear();
-				for (const model of freeLongContextModels) {
-					this._freeLongContextModels.add(model);
-				}
-				this._publishModels();
-				this._publishModelCatalogStatus('ready');
+			// TODO@TylerLeonhardt: the runtime cannot resolve managed settings for a Microsoft account yet, so none are applied to its catalog.
+			const modelPolicy = session ? undefined : await this._managedSettingsResolver.resolve(client.rpc.managedSettings, tokenAtRefreshStart);
+			if (isCurrent()) {
+				// One transaction, so the agent is never published recommending a model its catalog doesn't list yet.
+				transaction(tx => {
+					this._setAutoTierMetadata(autoTierMetadata);
+					this._capiModels = models;
+					this._utilityModel.set(utilityModel, tx);
+					this._managedModelPolicy = modelPolicy;
+					this._freeLongContextModels.clear();
+					for (const model of freeLongContextModels) {
+						this._freeLongContextModels.add(model);
+					}
+					this._publishModels();
+					this._publishModelCatalogStatus('ready');
+				});
 			}
 		} catch (err) {
 			// Token rotated mid-flight — a newer refresh owns the result — or
 			// teardown began while the request was in flight, in which case a
 			// retry would just resurrect the client we are tearing down.
-			if (this._githubCredentials.token !== tokenAtRefreshStart || this._modelCatalogGeneration !== generation || this._shutdownPromise) {
+			if (!isCurrent() || this._shutdownPromise) {
 				return;
 			}
-			if (/\b401\b/.test(getErrorMessage(err))) {
+			if (accountContext.kind === 'legacy' && /\b401\b/.test(getErrorMessage(err))) {
 				this._handleCopilotSessionAuthRequired();
 			}
 			await this._handleClientOperationFailure(err, 'modelRefresh');
@@ -4393,12 +5524,35 @@ export class CopilotAgent extends Disposable implements IAgent {
 			// shows through.
 			this._logService.error(err, '[Copilot] Failed to refresh models');
 			this._publishModels();
-			this._publishModelCatalogStatus('error');
+			this._publishModelCatalogStatus('error', toCopilotRuntimeOpenSslErrorInfo(err));
 		}
 	}
 
-	private _publishModelCatalogStatus(status: AgentModelCatalogStatus): void {
-		this._configurationService.publishRootTransientValues?.({ [agentModelCatalogStatusKey(this.id)]: status });
+	/** Publishes the catalog status, and with an `error` status, what the user can do about it. */
+	private _publishModelCatalogStatus(status: AgentModelCatalogStatus, error?: ErrorInfo): void {
+		const values: Record<string, unknown> = { [agentModelCatalogStatusKey(this.id)]: status };
+		if (error || this._modelCatalogErrorPublished) {
+			values[agentModelCatalogErrorKey(this.id)] = status === 'error' && error ? error : null;
+			this._modelCatalogErrorPublished = status === 'error' && !!error;
+		}
+		this._configurationService.publishRootTransientValues?.(values);
+	}
+
+	/** Another account's catalog and policy never carry over to the context that replaced it. */
+	private _onDidChangeAccountContext(context: CopilotAccountContext): void {
+		this._invalidateManagedSettings();
+		this._capiModels = [];
+		this._utilityModel.set(undefined, undefined);
+		this._managedModelPolicy = undefined;
+		this._setAutoTierMetadata(undefined);
+		this._freeLongContextModels.clear();
+		this._publishModels();
+		const unlistedStatus = getUnlistedAccountCatalogStatus(context);
+		if (unlistedStatus) {
+			this._publishModelCatalogStatus(unlistedStatus);
+		} else {
+			void this._scheduleModelRefresh();
+		}
 	}
 
 	/**
@@ -4412,7 +5566,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// a model, so a chat on that model stays on it and is shown as that tier. Without CAPI's tiers, none is offered.
 		const hydraFusionModels = this._getUnlistedHydraFusionModels(this._autoTierMetadata);
 		this._logAutoPresentation(fusion);
-		this._models.set(this._withModelRouterRows([...capiModels, ...hydraFusionModels, ...this._byokModels, ...this._getLocalModelRows()].map(model => this._withModelConfigAliases(model))), undefined);
+		this._models.set(this._withModelRouterRows([...capiModels, ...hydraFusionModels, ...this._byokModels, ...this._getModelSourceRows(), ...this._getLocalModelRows()].map(model => this._withModelConfigAliases(model))), undefined);
 		for (const entry of this._chatEntriesBySdkId.values()) {
 			entry.chatSession.refreshModelConfiguration();
 		}
@@ -4483,7 +5637,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 			properties: {
 				...model.configSchema.properties,
 				// Fusion's tiers read as an effort level, like other models' effort setting.
-				[AutoTierConfigKey]: { ...tier, title: localize('copilotAgent.fusionTier.title', "Effort Level") },
+				[AutoTierConfigKey]: {
+					...tier,
+					title: localize('copilotAgent.fusionTier.title', "Effort Level"),
+					description: localize('copilotAgent.fusionTier.description', "Biases which models Copilot Fusion routes this session to."),
+				},
 			},
 		} : model.configSchema;
 		return {
@@ -4543,14 +5701,180 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (this._byokModels.length) {
 			// Sessions launched before these models were reported (notably chats
 			// restored during startup) must register them before they can select them.
-			// A session still mid-launch is not in `_chatEntriesBySdkId` yet and is
-			// missed here; `CopilotAgentSession.setModel` syncs again, which covers it.
-			for (const entry of this._chatEntriesBySdkId.values()) {
-				entry.chatSession.syncByokModels().catch(err =>
-					this._logService.warn(`[Copilot:${entry.chatSession.sessionId}] Failed to register BYOK models on live session`, err)
-				);
+			this._syncByokModelsOnLiveSessions();
+		}
+	}
+
+	/**
+	 * Brings every live session's BYOK registration up to date. A session still
+	 * mid-launch is not in `_chatEntriesBySdkId` yet and is missed here;
+	 * `CopilotAgentSession.setModel` syncs again, which covers it.
+	 */
+	private _syncByokModelsOnLiveSessions(): void {
+		for (const entry of this._chatEntriesBySdkId.values()) {
+			entry.chatSession.syncByokModels().catch(err =>
+				this._logService.warn(`[Copilot:${entry.chatSession.sessionId}] Failed to register BYOK models on live session`, err)
+			);
+		}
+	}
+
+	describeModelSource(source: Pick<IAgentModelSource, 'id' | 'format' | 'definition'>): IAgentModelSourceDescription {
+		return describeCopilotModelSource(source);
+	}
+
+	setModelSources(sources: readonly IAgentModelSource[]): void {
+		const models: ICopilotModelSourceModel[] = [];
+		// A registered model router has no models of its own: it joins the router catalog, which lists it.
+		this._registeredModelRouters = sources.filter(source => source.format === MODEL_ROUTER_MODEL_SOURCE_FORMAT);
+		this._registeredModelRouterSource?.set(this._registeredModelRouters);
+		for (const source of sources) {
+			if (source.format === MODEL_ROUTER_MODEL_SOURCE_FORMAT) {
+				continue;
+			}
+			try {
+				models.push(...getCopilotModelSourceModels(source));
+			} catch (error) {
+				this._logService.warn(`[Copilot] Model source ${source.id} cannot be served: ${getErrorMessage(error)}`);
 			}
 		}
+		const hadModels = this._modelSourceModels.length > 0;
+		this._modelSourceModels = models;
+		this._logService.trace(`[Copilot] Serving ${models.length} model(s) of ${sources.length} registered model source(s)`);
+		this._publishModels();
+		// Live sessions must also stop calling a withdrawn source, and stop sending a revoked credential.
+		if (models.length || hadModels) {
+			this._syncByokModelsOnLiveSessions();
+		}
+		this._settleModelSourceIdleWaiters();
+	}
+
+	whenModelSourceIdle(id: string, token: CancellationToken): Promise<void> {
+		if (token.isCancellationRequested || !this._isModelSourceInUse(id)) {
+			return Promise.resolve();
+		}
+		return new Promise<void>(resolve => {
+			const listener = token.onCancellationRequested(() => waiter.resolve());
+			const waiter = {
+				id,
+				resolve: () => {
+					listener.dispose();
+					this._modelSourceIdleWaiters.delete(waiter);
+					resolve();
+				},
+			};
+			this._modelSourceIdleWaiters.add(waiter);
+		});
+	}
+
+	/**
+	 * Whether a running turn or completion uses a model of the model source `id`. A registered model router is
+	 * never in use: a turn it routed runs on one of the agent's own models, with the router as it was read.
+	 */
+	private _isModelSourceInUse(id: string): boolean {
+		const models = new Set(this._modelSourceModels.filter(model => model.modelSourceId === id).map(model => model.id));
+		return this._completionSessions.usesModel(models) || this._allLiveSessions().some(session => session.hasActiveTurn && session.requestedModelId !== undefined && models.has(session.requestedModelId));
+	}
+
+	async completeWithModelSource(model: string, request: IAgentCompletionRequest, token: CancellationToken): Promise<IAgentCompletionResult> {
+		const source = this._modelSourceModels.find(candidate => candidate.id === model);
+		if (!source?.servable || source.draining) {
+			throw new AgentModelSourceUnavailableError(localize('copilot.modelSourceCompletionUnavailable', "The model {0} isn't available.", source?.model.name ?? model));
+		}
+		const startedAt = Date.now();
+		this._logService.trace(`[Copilot] Running a completion on ${model}, a model of a registered model source`);
+		return this._completionSessions.completeWithModelSource(model, request, token, () => {
+			this._onDidRejectModelSourceCredential.fire({ id: source.modelSourceId, turnStartedAt: startedAt });
+		});
+	}
+
+	validateModelResponse(request: IAgentModelResponseRequest): void {
+		validateCopilotModelResponse(request);
+	}
+
+	runModelResponse(request: IAgentModelResponseRequest, credentials: IAgentHostCredentialSource | undefined, onAction: (action: AgentModelResponseOutputAction) => void, token: CancellationToken): Promise<ModelResponseCompletedLifecycleState> {
+		let gitHubToken = this._githubCredentials.token;
+		if (credentials) {
+			const resource = this._gitHubEndpointService.getCopilotResource();
+			const credential = credentials.getCredential({ resource: resource.resource, scopes: resource.scopes_supported });
+			if (!credential || !isScopedCredentialUsable(credential)) {
+				return Promise.reject(new AgentModelResponseError('No usable Copilot credential for this client', 'authentication'));
+			}
+			gitHubToken = credential.token;
+		}
+		// As when listing models: an enterprise client runs with its own account.
+		return this._completionSessions.runModelResponse(this._getEnterpriseHost() ? undefined : gitHubToken, request, onAction, token);
+	}
+
+	completeWithUtilityModel(request: IAgentCompletionRequest, githubToken: string, token: CancellationToken): Promise<IAgentUtilityModelCompletionResult> {
+		// As when listing models: an enterprise client authenticates with its own account.
+		return this._completionSessions.completeWithUtilityModel(this._getEnterpriseHost() ? undefined : githubToken, request, token);
+	}
+
+	private _settleModelSourceIdleWaiters(): void {
+		for (const waiter of [...this._modelSourceIdleWaiters]) {
+			if (!this._isModelSourceInUse(waiter.id)) {
+				waiter.resolve();
+			}
+		}
+	}
+
+	/** Withdraws draining sources from sessions whose turns on them ended, and lets the host remove the sources no turn uses. */
+	private _releaseDrainingModelSources(): void {
+		if (!this._modelSourceModels.some(model => model.draining)) {
+			return;
+		}
+		this._syncByokModelsOnLiveSessions();
+		this._settleModelSourceIdleWaiters();
+	}
+
+	/**
+	 * The runtime provider and model of a session's selected model when a registered model source serves it, which
+	 * replace the session's earlier ones on every sync. A session registers no other source's provider, so it never
+	 * holds another source's credential, and the runtime keeps its background model calls when no source is selected.
+	 * A draining source's provider stays only while the session runs a turn on it, so that turn finishes.
+	 */
+	private _getModelSourceSessionConfig(selectedModel: string | undefined, hasActiveTurn: boolean): ILocalModelSessionConfigContribution {
+		const model = selectedModel !== undefined ? this._modelSourceModels.find(candidate => candidate.servable && candidate.id === selectedModel && (!candidate.draining || hasActiveTurn)) : undefined;
+		return {
+			providers: model ? [model.runtimeProvider] : [],
+			models: model ? [model.runtimeModel] : [],
+		};
+	}
+
+	/**
+	 * The registered model source's model that `model` is an alias of, such as the
+	 * id VS Code's BYOK bridge served it under, with the same configuration; else `model`.
+	 */
+	private _resolveModelSourceAlias<T extends ModelSelection | undefined>(model: T): T | ModelSelection {
+		const source = model && this._modelSourceModels.find(candidate => candidate.servable && !candidate.draining && candidate.model.aliases?.includes(model.id));
+		return source ? { ...model, id: source.id } : model;
+	}
+
+	/** Model source models serve every connection of the host's owner, including Mission Control ones. */
+	private _getPublishedModelSourceModels(): readonly IAgentModelInfo[] {
+		return this._models.get().filter(model => model.modelSourceId !== undefined);
+	}
+
+	private _getModelSourceRows(): IAgentModelInfo[] {
+		// A draining source's models are withdrawn from the catalog; only turns already running on them continue.
+		return this._modelSourceModels.filter(candidate => !candidate.draining).map(({ id, modelSourceId, model }): IAgentModelInfo => {
+			const thinkingLevel = this._createThinkingLevelConfigSchemaProperty(model.reasoningEfforts, model.defaultReasoningEffort, model.id);
+			// The alias is the model's bridge selection id, which is its window language model identifier
+			// (`getByokLmAgentModelId`). Clients match the model to the user's BYOK model by it, as they do its bridged copy.
+			const byokMeta = createAgentModelByokMeta(model.aliases?.[0]);
+			return {
+				provider: this.id,
+				id,
+				name: model.name ?? model.id,
+				maxContextWindow: model.maxContextWindowTokens,
+				maxPromptTokens: model.maxInputTokens,
+				maxOutputTokens: model.maxOutputTokens,
+				supportsVision: model.vision ?? false,
+				...(thinkingLevel ? { configSchema: { type: 'object', properties: { [ThinkingLevelConfigKey]: thinkingLevel } } satisfies ConfigSchema } : {}),
+				modelSourceId,
+				...(byokMeta && { _meta: byokMeta }),
+			};
+		});
 	}
 
 	/**
@@ -4566,7 +5890,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private _stopClient(): Promise<void> {
-		this._managedSettingsResolver.invalidate();
+		const accountRelease = this._entraAuthentication ? this._accountService.releaseSession() : undefined;
+		this._invalidateManagedSettings();
 		this._prewarmedSessionMetadata = undefined;
 		// Any parked restart is satisfied by this stop: the next `_ensureClient`
 		// starts from the current config, so nothing is left to re-apply. Cleared
@@ -4581,6 +5906,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 				: this._clientStopping;
 		}
 		const stopping = (async () => {
+			if (accountRelease) {
+				await accountRelease.catch(error => this._logService.error('[Copilot] Failed to release account context before stopping runtime', error));
+			}
 			const clientStarting = this._clientStarting;
 			if (clientStarting) {
 				try {
@@ -4755,6 +6083,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 				addCopilotFeatureFlag(env, 'POLICY_HELPER');
 				env['COPILOT_CLI_POLICY_HELPER'] = startupConfig.policyHelper;
 			}
+			deleteEnvironmentVariable(env, 'COPILOT_CLI_POLICY_HELPER_FAILURE_MODE');
+			if (startupConfig.policyHelperFailureMode) {
+				env.COPILOT_CLI_POLICY_HELPER_FAILURE_MODE = startupConfig.policyHelperFailureMode;
+			}
 
 			// Identify VS Code's agent host traffic in CAPI
 			env['GITHUB_COPILOT_INTEGRATION_ID'] = COPILOT_INTEGRATION_ID;
@@ -4779,21 +6111,24 @@ export class CopilotAgent extends Disposable implements IAgent {
 				delete env['RUBBER_DUCK_AGENT'];
 			}
 
-			// Let the SDK's TGREP feature flag select indexed search for eligible repositories.
-			deleteEnvironmentVariable(env, 'USE_TGREP');
-			deleteEnvironmentVariable(env, 'USE_BUILTIN_RIPGREP');
-			this._logService.info('[Copilot] Enabled repository-size-gated tgrep indexed search');
+			// Let the SDK's TGREP feature flag select indexed search for eligible repositories, unless the user opted out.
+			setCopilotIndexedSearchEnvironment(env, startupConfig.indexedSearch);
+			this._logService.info(startupConfig.indexedSearch
+				? '[Copilot] Enabled repository-size-gated tgrep indexed search'
+				: '[Copilot] Disabled tgrep indexed search');
 
 			// Keep the SDK wrapper and native module paired within the bundled platform
 			// package. Only the runtime executable can be explicitly overridden.
 			const nodeModulesUri = getAppNodeModulesUri();
-			// These lookups are independent; resolve them concurrently on the cold-start path.
-			const [{ runtimePath: bundledRuntimePath, extensionBootstrapPath, extensionSdkPath }, resolvedRgDiskPath, telemetry, nativeTelemetry, computerUsePluginPath] = await Promise.all([
-				resolveCopilotRuntimePaths(nodeModulesUri),
+			const runtimePaths = resolveCopilotRuntimePaths(nodeModulesUri);
+			// Resolve startup assets concurrently, sharing the runtime lookup with Browser Use.
+			const [{ runtimePath: bundledRuntimePath, extensionBootstrapPath, extensionSdkPath }, resolvedRgDiskPath, telemetry, nativeTelemetry, computerUsePluginPath, browserUsePluginPath] = await Promise.all([
+				runtimePaths,
 				rgDiskPath(),
 				this._otelService.getSdkTelemetryConfig(),
 				this._otelService.getNativeSdkTelemetryConfig(),
 				!scoped && startupConfig.computerUse ? this._resolveComputerUsePlugin() : undefined,
+				!scoped && startupConfig.browserUse ? this._resolveBrowserUsePlugin(runtimePaths) : undefined,
 				startupConfig.runtimePath ? validateCopilotRuntimePath(startupConfig.runtimePath) : undefined,
 			]);
 			let runtimePath = bundledRuntimePath;
@@ -4802,6 +6137,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 				this._logService.info(`[Copilot] Using configured runtime path: ${runtimePath}`);
 			} else {
 				this._logService.info(`[Copilot] Using bundled runtime path: ${runtimePath}`);
+			}
+
+			const builtinPluginDirectories: string[] = [];
+			if (computerUsePluginPath) {
+				builtinPluginDirectories.push(computerUsePluginPath);
+			}
+			if (browserUsePluginPath) {
+				builtinPluginDirectories.push(browserUsePluginPath);
 			}
 
 			// The request handler can only be set when the client starts (the runtime
@@ -4835,47 +6178,60 @@ export class CopilotAgent extends Disposable implements IAgent {
 				deleteEnvironmentVariable(env, 'COPILOT_OTEL_FILE_EXPORTER_PATH');
 			}
 			const copilotSdkLogLevelAtStartup = this._resolveCopilotSdkLogLevel(startupConfig.copilotSdkLogLevel);
-			const gitHubToken = scoped ? scopedClientCredential(scoped)?.token
-				: startupConfig.enterpriseHost ? this._githubCredentials.token : undefined;
-			const scopedCredential = scopedClientCredential(scoped);
+			const gitHubToken = scoped ? scopedCredential?.token
+				: startupConfig.enterpriseHost && !isMicrosoftCopilotAccountContext(this._accountService.state.get()) ? this._githubCredentials.token : undefined;
+			let telemetryCredentials: { readonly token: string | undefined } = this._githubCredentials;
 			if (scopedCredential) {
+				telemetryCredentials = CopilotGitHubSessionCredentials.fromCredential(scopedCredential);
 				env['GITHUB_COPILOT_GITHUB_TOKEN'] = scopedCredential.token;
 				if (startupConfig.enterpriseHost) {
 					env['GH_ENTERPRISE_TOKEN'] = scopedCredential.token;
 				}
+			} else if (scoped?.kind === 'storage') {
+				telemetryCredentials = { token: undefined };
 			}
 
 			const clientOptions: CopilotClientOptions = {
-				// The runtime resolves proxies and Kerberos tickets through this agent host, which answers from VS Code's
-				// proxy configuration, a client sharing its network or this machine, as an extension host uses VS Code's
-				// proxy configuration. The runtime process belongs to this agent host, so its shared background traffic
-				// uses them too.
+				// The runtime resolves proxies and looks up Kerberos tickets and proxy credentials through this agent host,
+				// which answers from VS Code's proxy configuration, a client sharing its network or this machine, as an
+				// extension host uses VS Code's proxy configuration. The runtime process belongs to this agent host, so its
+				// shared background traffic uses them too.
 				network: this._createRuntimeNetworkConfig(),
-				useLoggedInUser: false,
-				gitHubToken,
-				...(scoped ? {
-					baseDirectory: env['COPILOT_HOME'],
-				} : {}),
-				...(scoped?.kind === 'storage' ? { mode: 'empty' as const } : {}),
+				mode: scoped?.kind === 'storage' ? 'empty' : 'coding-agent',
+				github: {
+					useLoggedInUser: false,
+					token: gitHubToken,
+					// A GitHub sign-in the runtime manages, such as exchanging a Microsoft Entra token, uses this app instead of its built-in one.
+					clientId: copilotGitHubClientId,
+					// Correlation can depend on a later SDK event, so never block the callback on routing.
+					onTelemetry: notification => { void this._sdkTelemetry.route(notification, telemetryCredentials).catch(err => this._logService.trace(`[Copilot] GitHub telemetry routing failed: ${err instanceof Error ? err.message : String(err)}`)); },
+				},
+				...(!scoped && this._accountService.authenticationOptions ? { entra: this._accountService.authenticationOptions } : {}),
 				...(scoped?.kind === 'virtual' ? { sessionFs: createCopilotVirtualSessionFsConfig(scoped.workspace, COPILOT_VIRTUAL_SESSION_STATE_PATH) } : {}),
-				connection: RuntimeConnection.forStdio({ path: runtimePath }),
-				env,
+				runtime: RuntimeConnection.forSpawnedStdio({
+					path: runtimePath,
+					env,
+					...(scoped ? { baseDirectory: env['COPILOT_HOME'] } : {}),
+				}),
 				clientInfo: {
 					applicationName: 'vscode-agent-host',
 					applicationVersion: this._productService.version,
 				},
-				telemetry,
-				installationConfirmationHandler: this._customizationInstallations.confirmationHandler,
-				...(computerUsePluginPath ? { builtinPluginDirectories: [computerUsePluginPath] } : {}),
-				logLevel: copilotSdkLogLevelAtStartup,
+				observability: {
+					telemetry,
+					logLevel: copilotSdkLogLevelAtStartup,
+					onGetTraceContext: () => this._otelService.getCurrentTraceContext() ?? {},
+				},
+				installations: { confirmationHandler: this._customizationInstallations.confirmationHandler },
+				...(builtinPluginDirectories.length ? { plugins: { builtinDirectories: builtinPluginDirectories } } : {}),
 				...(extensionBootstrapPath && extensionSdkPath ? {
-					extensionLaunchProvider: {
-						resolve: request => this._resolveExtensionLaunch(request.modulePath, request.source, extensionBootstrapPath),
+					extensions: {
+						launchProvider: {
+							resolve: request => this._resolveExtensionLaunch(request.id, request.modulePath, request.source, extensionBootstrapPath),
+						},
 					},
 				} : {}),
-				onGetTraceContext: () => this._otelService.getCurrentTraceContext() ?? {},
-				onGitHubTelemetry: notification => { void this._routeGitHubTelemetry(notification).catch(err => this._logService.trace(`[Copilot] GitHub telemetry routing failed: ${err instanceof Error ? err.message : String(err)}`)); },
-				...(localModelRequestHandler ? { requestHandler: localModelRequestHandler } : {}),
+				...(localModelRequestHandler ? { models: { requestHandler: localModelRequestHandler } } : {}),
 			};
 			const client = this._createCopilotClient(clientOptions);
 			try {
@@ -4910,11 +6266,19 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}
 			this._appliedProxyState = appliedProxy;
 			this._client = client;
+			this._builtinPluginDirectories = builtinPluginDirectories.map(directory => URI.file(directory));
 			this._clientGeneration++;
-			this._managedSettingsResolver.invalidate();
-			this._clientStartupAuthentication = { connectorsEnabled: startupConfig.copilotConnectors, enterpriseHost: startupConfig.enterpriseHost, token: gitHubToken };
+			this._invalidateManagedSettings();
+			this._clientStartupAuthentication = { enterpriseHost: startupConfig.enterpriseHost, token: gitHubToken };
 			this._clientStarting = undefined;
 			void this._refreshDisconnectedApprovalModes(client, this._clientGeneration);
+			void this._computerUseAvailability.refresh({ policy: true });
+			// Starting the client cleared the cached harness policy; keep the advertised agents current once policy is in use.
+			if (this._harnessPolicyRequested) {
+				this._refreshHarnessPolicy();
+			}
+			// Lets sessions that have not started yet tell the runtime's GitHub MCP server from a user-configured one.
+			this._readUserMcpServers(client).catch(error => this._logService.trace('[Copilot] Failed to read the user MCP configuration', error));
 			return client;
 		};
 		const clientStarting = (async () => {
@@ -5083,7 +6447,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const pricing = createPricingMetaFromBilling(billing, modelInfo.modelPickerPriceCategory, modelInfo.modelPickerCategory);
 		const isAuto = isAutoModel(modelInfo.id);
 		const notices = isAuto ? undefined : createAgentModelNoticesMeta(modelInfo);
-		const meta = pricing || notices ? { ...pricing, ...notices } : undefined;
+		const meta = withAgentModelExperimentalMeta(pricing || notices ? { ...pricing, ...notices } : undefined, modelInfo.vendor);
 		return isAuto ? this._withAutoTiersMeta(meta, autoTierMetadata, promotions) : meta;
 	}
 
@@ -5265,6 +6629,22 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	async collectDebugLogs(session: URI | undefined, outputDirectory: URI, chat?: URI): Promise<boolean> {
+		const providerLogsIncluded = await this._collectProviderDebugLogs(session, outputDirectory, chat);
+		let indexedSearchIncluded = false;
+		try {
+			indexedSearchIncluded = await collectIndexedSearchDiagnostics(this._getCopilotCacheHome(), outputDirectory.fsPath);
+		} catch (error) {
+			this._logService.warn(`[Copilot] Failed to collect indexed search diagnostics: ${getErrorMessage(error)}`);
+		}
+		return providerLogsIncluded || indexedSearchIncluded;
+	}
+
+	/** The runtime's `COPILOT_CACHE_HOME`, which holds the indexed-search (tgrep) state. */
+	protected _getCopilotCacheHome(): string {
+		return resolveCopilotCacheHome(process.env, process.platform, os.homedir());
+	}
+
+	private async _collectProviderDebugLogs(session: URI | undefined, outputDirectory: URI, chat?: URI): Promise<boolean> {
 		const sessionTarget = chat ? this._findChatByUri(chat) : session ? this._findSessionChat(session) : undefined;
 		if (sessionTarget) {
 			return sessionTarget.collectDebugLogs(outputDirectory, true);
@@ -5313,6 +6693,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
+	async getUserMessages(session: URI, providerData: string | undefined, token: CancellationToken): Promise<readonly string[]> {
+		// Unloaded chats have no backing in memory: their SDK id comes from the host's stored provider data.
+		const sdkSessionId = (providerData !== undefined ? decodeProviderData(providerData)?.sdkSessionId : undefined) ?? this._sdkConversationId(session);
+		if (!sdkSessionId || sdkSessionId === '.' || sdkSessionId === '..' || /[/\\:]/.test(sdkSessionId)) {
+			return [];
+		}
+		return readCopilotUserMessages(resourceJoinPath(this._copilotHomeService.home, 'session-state', sdkSessionId, 'events.jsonl').fsPath, token);
+	}
+
 	async synchronizeChatSessionTitle(chat: URI, title: string): Promise<boolean> {
 		const entry = this._findChatByUri(chat);
 		if (!entry) {
@@ -5324,6 +6713,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	async stopBackgroundWork(chat: URI, id: string): Promise<boolean> {
 		return await this._findChatByUri(chat)?.stopBackgroundWork(id) ?? false;
+	}
+
+	async answerShellAuthentication(chat: URI, requestId: string, answer: string | undefined): Promise<boolean> {
+		return this._findChatByUri(chat)?.answerShellAuthentication(requestId, answer) ?? false;
 	}
 
 	async manageHostSandboxCertificate(operation: Parameters<NonNullable<IAgent['manageHostSandboxCertificate']>>[0]): Promise<void> {
@@ -5345,6 +6738,26 @@ export class CopilotAgent extends Disposable implements IAgent {
 		} finally {
 			await Promise.all(this._allLiveSessions().map(live => live.refreshSandboxCertificate()));
 		}
+	}
+
+	async checkSandboxRequirements(): Promise<IAgentSandboxRequirementsReport> {
+		const rpc = await this._sandboxRequirementsRpc();
+		return rpc.checkRequirements();
+	}
+
+	async verifySandboxRequirements(): Promise<IAgentSandboxRequirementsVerification> {
+		const rpc = await this._sandboxRequirementsRpc();
+		return rpc.verifyRequirements();
+	}
+
+	/** The runtime's sandbox requirement methods, which SDKs older than the methods themselves do not generate. */
+	private async _sandboxRequirementsRpc(): Promise<Required<ICopilotSandboxRequirementsRpc>> {
+		const client = await this._ensureClient();
+		const sandbox = client.rpc.sandbox as typeof client.rpc.sandbox & ICopilotSandboxRequirementsRpc;
+		if (!sandbox.checkRequirements || !sandbox.verifyRequirements) {
+			throw new Error(localize('copilot.sandbox.requirementsUnsupported', "This Copilot runtime cannot check sandbox requirements. Update the Copilot SDK."));
+		}
+		return { checkRequirements: sandbox.checkRequirements, verifyRequirements: sandbox.verifyRequirements };
 	}
 
 	async installSandboxCertificate(chat: string, scopeId: string): Promise<void> {
@@ -5385,16 +6798,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 		this._knownSessionsFilter = filter;
 	}
 
-	startChatDiscovery(options?: IAgentChatDiscoveryOptions): Promise<void> {
+	startChatDiscovery(): Promise<void> {
 		if (this._shutdownPromise || this._store.isDisposed) {
 			return Promise.resolve();
-		}
-		if (options) {
-			// The host's frozen gate is authoritative: reading the setting here could see a client's value mirrored after host startup.
-			this._migrateLegacyEnabledSnapshot = options.migrateLegacyChats;
-		}
-		if (!this._isMigrateLegacyCopilotCliEnabled()) {
-			return this._copilotChatDiscovery.start();
 		}
 		// Restored markers must exist before the first scan classifies the chats they describe.
 		return this._restoreLegacyMarkersOnce().then(() => this._shutdownPromise || this._store.isDisposed ? undefined : this._copilotChatDiscovery.start());
@@ -5454,7 +6860,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 				if (reloaded) {
 					current = this._resolveChatContext(chat, operationContext);
 				}
-				const entry = current.target ?? await this._ensureResolvedChatSession(current);
+				// A resume here keeps the mode the runtime restored, which the import then adopts. A chat the host restored
+				// just before this call already resumed without one, because its configuration was not loaded yet.
+				this._chatsKeepingRestoredPermissionMode.add(current.chatKey);
+				let entry: CopilotAgentSession | undefined;
+				try {
+					entry = current.target ?? await this._ensureResolvedChatSession(current);
+				} finally {
+					this._chatsKeepingRestoredPermissionMode.delete(current.chatKey);
+				}
 				if (!entry) {
 					return undefined;
 				}
@@ -5502,6 +6916,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			await this._destroyLiveSession(target, true);
 		}
 		this._persistedChatHistory.delete(context.chatKey);
+		this._modelRouterGuidance.historyChangedElsewhere(context.chatKey);
 		return true;
 	}
 
@@ -5526,12 +6941,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/**
 	 * The "Context Size" picker value that {@link getCopilotContextTier} maps back to `tier`: the
-	 * largest window for `long_context`, the smallest otherwise. `undefined` when the model offers
-	 * no such picker, which leaves the runtime's tier alone.
+	 * largest window for `long_context`, the smallest otherwise, including when no tier is set, which
+	 * the runtime runs as the default tier. `undefined` when the model offers no such picker or the
+	 * model list isn't loaded, which leaves the runtime's tier alone.
 	 */
 	private _contextSizeForTier(modelId: string, tier: string | undefined): number | undefined {
 		const windows = this._contextSizeWindows(modelId);
-		if (!tier || !windows) {
+		if (!windows) {
 			return undefined;
 		}
 		return tier === 'long_context' ? Math.max(...windows) : Math.min(...windows);
@@ -5539,9 +6955,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/** Publishes eligible chats and returns the candidates that no longer need readiness watching. */
 	private async _emitCopilotChats(scan: ICopilotChatDiscoveryScan): Promise<ReadonlySet<string> | undefined> {
-		const migrateLegacyAtStart = this._isMigrateLegacyCopilotCliEnabled();
 		try {
-			return await this._discoverCopilotChats(scan, (chats, clientNames) => this._publishDiscoveredChats(chats, migrateLegacyAtStart, scan, clientNames));
+			return await this._discoverCopilotChats(scan, (chats, clientNames) => this._publishDiscoveredChats(chats, scan, clientNames));
 		} catch (err) {
 			this._logService.warn(`[CopilotDiscovery] Scan ${scan.id}: failed to emit discovered chats`, err);
 			return undefined;
@@ -5554,15 +6969,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * additive, so a large catalogue converges progressively instead of
 	 * withholding every row until the whole scan completes.
 	 */
-	private _publishDiscoveredChats(chats: readonly IAgentDiscoveredChat[], migrateLegacyAtStart: boolean, scan: ICopilotChatDiscoveryScan, clientNames: ReadonlyMap<string, string>): readonly IAgentDiscoveredChat[] {
+	private _publishDiscoveredChats(chats: readonly IAgentDiscoveredChat[], scan: ICopilotChatDiscoveryScan, clientNames: ReadonlyMap<string, string>): readonly IAgentDiscoveredChat[] {
 		if (this._shutdownPromise || this._store.isDisposed) {
 			return [];
 		}
-		const migrateLegacy = migrateLegacyAtStart && this._isMigrateLegacyCopilotCliEnabled();
 		const emitted = chats.filter(chat => {
-			if (!chat.external && !migrateLegacy) {
-				return false;
-			}
 			const key = chat.chat.toString();
 			const signature = JSON.stringify(chat);
 			if (this._discoveredChats.get(key)?.signature === signature) {
@@ -5630,8 +7041,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const knownSessions = this._knownSessionsFilter
 			? await this._knownSessionsFilter(sessions.filter(session => !hostSessions.has(session.sessionId)).map(s => AgentSession.uri(this.id, s.sessionId)))
 			: undefined;
-		// Skip project resolution for adoptable chats that will not be emitted.
-		const emitAdoptable = this._isMigrateLegacyCopilotCliEnabled();
 		const recoveryEstimate: CopilotCliRecoveryEstimateEvent | undefined = !sessionIds && !this._reportedCopilotCliRecoveryEstimate
 			&& isCopilotSessionTelemetryEnabled(this._configurationService, this._telemetryService) ? {
 			catalogSessionCount: catalog.length,
@@ -5641,7 +7050,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 			recoverableByRequestFileSessionCount: 0,
 			notRecoverableSessionCount: 0,
 			failedSessionCount: 0,
-			migrationEnabled: emitAdoptable,
 		} : undefined;
 		const projectLimiter = new Limiter<IAgentSessionProjectInfo | undefined>(4);
 		const metadataLimiter = new Limiter<IAgentDiscoveredChat | undefined>(4);
@@ -5651,7 +7059,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 		let withoutWorkingDirectory = 0;
 		let unsupportedClientName = 0;
 		let outsideImportWindow = 0;
-		let suppressedAdoptable = 0;
 		let suppressedArchived = 0;
 		let failed = 0;
 		let discovered = 0;
@@ -5672,10 +7079,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 				}
 				const marker = await this._readDiscoveryMarker(s.sessionId, recoveryEstimate, s.isRemote ? undefined : s.clientName);
 				const adoptable = isExtensionHostCliMarker(marker);
-				if (adoptable && !emitAdoptable) {
-					suppressedAdoptable++;
-					return undefined;
-				}
 				const archivedLegacy = adoptable && marker?.archived === true;
 				if (archivedLegacy) {
 					suppressedArchived++;
@@ -5792,7 +7195,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				this._accumulateDiscoveryResultMetrics(resultMetrics, emitted);
 			}
 		}
-		this._logService.info(`[CopilotDiscovery] Scan ${scan.id} catalog: sdkSessions=${catalog.length}, candidates=${sessions.length}, listMs=${listMs}, classifyMs=${Math.round(timer.elapsed()) - listMs}, published=${published}, external=${external}, legacy=${discovered - external}, known=${known}, disabledLegacy=${suppressedAdoptable}, archivedLegacy=${suppressedArchived}, missingCwd=${withoutWorkingDirectory}, unsupportedClient=${unsupportedClientName}, stale=${outsideImportWindow}, failed=${failed}`);
+		this._logService.info(`[CopilotDiscovery] Scan ${scan.id} catalog: sdkSessions=${catalog.length}, candidates=${sessions.length}, listMs=${listMs}, classifyMs=${Math.round(timer.elapsed()) - listMs}, published=${published}, external=${external}, legacy=${discovered - external}, known=${known}, archivedLegacy=${suppressedArchived}, missingCwd=${withoutWorkingDirectory}, unsupportedClient=${unsupportedClientName}, stale=${outsideImportWindow}, failed=${failed}`);
 		if (!scan.explicit) {
 			this._recordFirstDiscoveryResult(resultMetrics, sessions.length, failed);
 		}
@@ -5895,13 +7298,18 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private async _listSdkSessions<T extends { readonly sessionId: string }>(reason: 'chats to migrate' | 'discoverable chats' | 'imported chat' | 'prewarm session metadata', listSessions: (client: CopilotClient) => Promise<readonly T[]>): Promise<readonly T[] | undefined> {
+		const accountContext = this._accountService.state.get();
 		this._startupPerformance.mark('providerContext', { provider: this.id, activationState: 'notRequired', sdkAvailability: 'available' });
 		const phase = reason === 'chats to migrate' ? 'sessionMigrationScan' : reason === 'discoverable chats' ? 'sessionDiscoveryScan' : reason === 'prewarm session metadata' ? 'sessionMetadataScan' : undefined;
 		const timing = phase && this._startupPerformance.start(phase, this.id);
 		this._logService.info(`[Copilot] Listing ${reason}...`);
 		try {
 			const listed = await this._retryAfterClosedConnection('listSessions', listSessions);
-			const sessions = listed.filter(session => !this._customizationInstallations.isPolicySessionId(session.sessionId));
+			if (this._entraAuthentication && this._accountService.state.get() !== accountContext) {
+				timing?.complete('unavailable');
+				return undefined;
+			}
+			const sessions = listed.filter(session => !this._customizationInstallations.isPolicySessionId(session.sessionId) && !this._accountService.isAuthenticationSession(session.sessionId) && !this._completionSessions.isCompletionSession(session.sessionId));
 			timing?.complete('success', { scannedSessionCount: sessions.length });
 			this._logService.info(`[Copilot] Listed ${sessions.length} SDK session(s) for ${reason}`);
 			return sessions;
@@ -5993,9 +7401,19 @@ export class CopilotAgent extends Disposable implements IAgent {
 			: this._retryAfterClosedConnection('getSessionMetadata', client => client.getSessionMetadata(sessionId), createCopilotFailureCorrelation(session, chat, undefined, sessionId)));
 		if (!sessionMetadata) {
 			const awaitingFirstSdkOperation = sessionStorage ? await getDeferredCopilotSdkExecution(this._sessionDataService, sessionStorage, sessionId, this._logService) : undefined;
-			const marker = !awaitingFirstSdkOperation && storedMetadata?.workingDirectory ? await this._readExtensionHostCliMarker(sessionId) : undefined;
+			if (!awaitingFirstSdkOperation && options?.activation === 'restore' && !resolvedContext.credentials && /^[a-zA-Z0-9_-]+$/.test(sessionId)) {
+				const root = resourceJoinPath(this._copilotHomeService.home, 'session-state').fsPath;
+				if (await this._getLegacyStoragePathStatus(join(root, sessionId)) === 'missing' && await this._getLegacyStoragePathStatus(root) === 'directory') {
+					throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Session not found on backend: ${session.toString()}`);
+				}
+			}
+			const adoptionPending = this._readOnlyChatInputErrors.get(chat.toString())?.errorType === 'sessionAdoptionPending';
+			const marker = !awaitingFirstSdkOperation && (storedMetadata?.workingDirectory || adoptionPending)
+				? (await this._readExtensionHostCliMarkerUncached(sessionId)).marker : undefined;
 			const adoptedLegacy = !awaitingFirstSdkOperation && !!storedMetadata?.workingDirectory && isExtensionHostCliMarker(marker);
-			if (!awaitingFirstSdkOperation && !adoptedLegacy) {
+			const readableLegacy = !awaitingFirstSdkOperation && adoptionPending && isExtensionHostCliMarker(marker)
+				&& await this._getLegacyStoragePathStatus(this._extensionHostCliSidecarPath(sessionId, 'events.jsonl')) === 'file';
+			if (!awaitingFirstSdkOperation && !adoptedLegacy && !readableLegacy) {
 				return undefined;
 			}
 			const fallbackTimestamps = awaitingFirstSdkOperation
@@ -6010,6 +7428,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 				modifiedTime: fallbackTimestamps.modifiedTime,
 				project: storedMetadata?.project,
 				workingDirectories: storedMetadata?.workingDirectories,
+				...(readableLegacy ? {
+					summary: marker?.customTitle,
+					status: withSessionStatusFlag(SessionStatus.Idle, SessionStatus.IsArchived, marker?.archived === true),
+				} : {}),
 				_meta: withSessionWorkspaceless(undefined, storedMetadata?.workspaceless ?? false),
 			};
 		}
@@ -6058,9 +7480,22 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	/** Returns the tier metadata with the models, so the caller applies both under one ownership check. */
-	private async _listModels(client: CopilotClient, gitHubToken: string, previousModels = this._capiModels): Promise<ICopilotModelCatalog> {
+	/**
+	 * @param includeUtilityModels Also lists the account's utility models, for model responses only. Only the host's own
+	 * catalog needs them: model responses are served to direct clients, which use the host's account.
+	 */
+	private async _listModels(client: CopilotClient, gitHubToken: string | undefined, previousModels = this._capiModels, session?: CopilotSession, includeUtilityModels = false): Promise<ICopilotModelCatalog> {
 		this._logService.info('[Copilot] Listing models...');
-		const { models, auto } = await client.rpc.models.list(this._getEnterpriseHost() ? {} : { gitHubToken });
+		const utility = includeUtilityModels ? { includeUtilityModels } : {};
+		const listed = session
+			? toCopilotAccountModelCatalog(await session.rpc.model.list())
+			: await client.rpc.models.list(this._getEnterpriseHost() ? utility : { gitHubToken, ...utility });
+		const { auto } = listed;
+		// The runtime lists its utility models after the picker models. They are offered only for model responses.
+		const models = listed.models.filter(m => !m.utility);
+		const utilityModels = listed.models.filter(m => m.utility && m.capabilities?.supports?.toolCalls && !models.some(candidate => candidate.id === m.id));
+		// Clients' utility requests should run on the model the host's own run on.
+		const recommendedUtilityModel = getPreferredUtilityModelId(listed.models);
 		const promotions = auto ? collectAutoTierPromotions(auto.tiers) : [];
 		// Empty SDK results can also mean discovery failed, so do not replace an already loaded catalog.
 		if (!models.length && previousModels.some(model => !this._fallbackAutoModels.has(model))) {
@@ -6078,6 +7513,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (hasLargerLongContext && !hasLongContextSurcharge(billing)) {
 				freeLongContextModels.add(m.id);
 			}
+			const pickerMeta = this._createModelPickerMeta(m, billing, auto, promotions);
 			return {
 				provider: this.id,
 				id: m.id,
@@ -6090,7 +7526,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 				supportsVision: !!m.capabilities?.supports?.vision,
 				configSchema,
 				policyState: m.policy?.state as PolicyState | undefined,
-				_meta: this._createModelPickerMeta(m, billing, auto, promotions),
+				// A model response names one model and passes tools, so Auto, which routes, never takes one.
+				_meta: m.capabilities?.supports?.toolCalls && !isAutoModel(m.id) ? withModelResponsesCapabilityMeta(pickerMeta) : pickerMeta,
 			};
 		});
 		this._logService.info(`[Copilot] Found ${result.length} models: ${result.map(m => m.name).join(', ')}`);
@@ -6100,7 +7537,23 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._logService.info('[Copilot] No models listed; offering Auto');
 			result.push(this._getFallbackAutoModel(auto, promotions));
 		}
-		return { models: result, autoTierMetadata: auto, freeLongContextModels, fallbackAuto: result.some(model => this._fallbackAutoModels.has(model)) };
+		for (const m of utilityModels) {
+			result.push({
+				provider: this.id,
+				id: m.id,
+				name: m.name,
+				maxContextWindow: m.capabilities?.limits?.max_context_window_tokens,
+				maxOutputTokens: m.capabilities?.limits?.max_output_tokens,
+				maxPromptTokens: m.capabilities?.limits?.max_prompt_tokens,
+				supportsVision: !!m.capabilities?.supports?.vision,
+				policyState: m.policy?.state as PolicyState | undefined,
+				_meta: withModelHiddenMeta(withModelResponsesCapabilityMeta(undefined)),
+			});
+		}
+		const utilityModel = recommendedUtilityModel && result.some(m => m.id === recommendedUtilityModel && hasModelResponsesCapability(m))
+			? { id: recommendedUtilityModel }
+			: undefined;
+		return { models: result, utilityModel, autoTierMetadata: auto, freeLongContextModels, fallbackAuto: result.some(model => this._fallbackAutoModels.has(model)) };
 	}
 
 	/** The Auto entry offered when the runtime lists no models, with its routing profiles. */
@@ -6216,6 +7669,35 @@ export class CopilotAgent extends Disposable implements IAgent {
 	/** Exact Copilot SDK session-id lookup; use chat-based helpers for routing. */
 	private _findSessionBySdkId(sdkSessionId: string): CopilotAgentSession | undefined {
 		return this._chatEntriesBySdkId.get(sdkSessionId)?.chatSession;
+	}
+
+	/** Includes sessions still running initialization so extensions starting during init can authenticate. */
+	private _findLiveOrPendingSessionBySdkId(sdkSessionId: string): CopilotAgentSession | undefined {
+		const live = this._findSessionBySdkId(sdkSessionId);
+		if (live) {
+			return live;
+		}
+		for (const pending of this._sessionsPendingRegistration) {
+			if (pending.sessionId === sdkSessionId) {
+				return pending;
+			}
+		}
+		return undefined;
+	}
+
+	private _getSessionPathRoots(): readonly ISessionPathRoot[] {
+		const roots: ISessionPathRoot[] = [];
+		for (const [chat, backing] of this._chatBackings) {
+			const session = this._chatOwners.get(chat)?.get();
+			if (session) {
+				roots.push({
+					root: resourceJoinPath(this._copilotHomeService.home, 'session-state', backing.sdkSessionId),
+					session: URI.parse(chat),
+					...this.sessionTitleSignal.getChatPathIdentity(URI.parse(chat), session),
+				});
+			}
+		}
+		return roots;
 	}
 
 	/** Returns the live chat whose persistence scope is the session itself. */
@@ -6401,6 +7883,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return installedPlugins;
 		}
 		const sessionPlugins = await session.listInstalledPlugins();
+		if (!sessionPlugins) {
+			return installedPlugins;
+		}
 		const pluginKey = (plugin: (typeof installedPlugins)[number]) =>
 			JSON.stringify([plugin.name, plugin.marketplace, plugin.directSourceId, plugin.source]);
 		const plugins = new Map(installedPlugins.map(plugin => [pluginKey(plugin), plugin]));
@@ -6453,10 +7938,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * Chat-addressed surface for the chats within a session.
 	 */
 	readonly chats: IAgentChats = {
+		awaitsTurnStartCheckpoint: true,
 		prepareChat: (chat: URI, context: URI | IAgentChatContext): Promise<IAgentPrepareChatResult> => this._prepareChat(chat, context),
 		getInputRestriction: (chat: URI): ErrorInfo | undefined => this._readOnlyChatInputErrors.get(chat.toString()),
 		prepareTurn: (chat: URI, turnId: string, workingDirectories: readonly URI[] | undefined, context: URI | IAgentChatContext): Promise<void> => this._prepareTurn(chat, turnId, workingDirectories, context),
-		warmChat: (chat: URI, context: IAgentChatContext): Promise<boolean> => this._warmChat(chat, context),
+		warmChat: (chat: URI, context: IAgentChatContext, selection?: IAgentWarmChatSelection): Promise<boolean> => this._warmChat(chat, context, selection),
 		noteWarmSkipped: (chat: URI, context: IAgentChatContext, reason: AgentHostPrewarmSkipReason): void => this._noteWarmSkipped(chat, context, reason),
 		createChat: (chat: URI, context: URI | IAgentChatContext, options?: IAgentCreateChatOptions): Promise<IAgentCreateChatResult> => {
 			this._noteHostCustomizations(context);
@@ -6501,13 +7987,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._findChatByUri(chat)?.getTurnTokenUsage(turnId, parentToolCallId);
 	}
 
-	recordModelCallTurnCorrelation(chat: URI, modelCallId: string, turnId: string): void {
+	getTurnInteraction(chat: URI, turnId: string): ReturnType<NonNullable<IAgent['getTurnInteraction']>> {
+		return this._findChatByUri(chat)?.turnInteractionCorrelation.get(turnId);
+	}
+
+	recordModelCallTurnCorrelation(chat: URI, modelCallId: string, turnId: string, executingChat?: URI): void {
 		const session = this._findChatByUri(chat);
 		if (session) {
-			const status = session.modelCallTurnCorrelation.record(modelCallId, turnId);
-			if (status !== 'duplicate') {
-				this._gitHubTelemetryForwarder.recordModelCallTurnCorrelation(session.sessionId, modelCallId, turnId, status);
-			}
+			this._sdkTelemetry.recordModelCallTurnCorrelation(session, modelCallId, turnId, executingChat);
 		}
 	}
 
@@ -6537,7 +8024,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return await this._mintChatBacking(chat, context, options);
 		} catch (error) {
 			if (!preexisting) {
-				await this._rollbackFailedChatCreate(chat, scope, options.workingDirectories === undefined);
+				await this._rollbackFailedChatCreate(chat, scope, !options.workingDirectories?.length);
 			}
 			throw error;
 		}
@@ -6576,7 +8063,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// operation that follows it fails (e.g. `_resumeSession` records one
 		// unconditionally before resuming) — drop any such ghost entry.
 		this._chatBackings.delete(chatKey);
+		this._modelRouterGuidance.forget(chatKey);
 		this._pendingModelSelections.delete(chatKey);
+		this._extensionSessionApprovals.delete(chatKey);
 		this._persistedChatHistory.delete(chatKey);
 		this._credentialSources.delete(chatKey);
 		this._credentialPins.delete(chatKey);
@@ -6600,14 +8089,17 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
+	prepareSessionForEnvironmentPublication(session: URI, token: CancellationToken): Promise<void> {
+		return this._sessionSync.prepareForPublication(session, token);
+	}
+
 	/** Reserves an SDK id now and defers real session creation to the first send. */
 	private async _reserveChatBacking(chat: URI, context: IAgentChatContext, options: IAgentCreateChatOptions): Promise<IAgentCreateChatResult> {
 		const session = context.owner.get();
 		const sessionId = AgentSession.id(session);
 		this._logService.info(`[Copilot] Creating chat ${chat.toString()} with a deferred backing... ${options.model ? `model=${options.model.id}` : ''}`);
-		const sdkSessionId = generateUuid();
 		// No working directory means a workspace-less chat that runs in a stable scratch dir.
-		const isWorkspaceless = options.workingDirectories === undefined;
+		const isWorkspaceless = !options.workingDirectories?.length;
 		const workingDirectory = await this._resolveCreateWorkingDirectory(options, sessionId, isWorkspaceless);
 		if (!this._credentialSources.has(chat.toString())) {
 			await this._ensureClient();
@@ -6676,6 +8168,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// reported relative to the user's chosen folder.
 		const project = await (workingDirectory.scheme === Schemas.file ? projectFromCopilotContext({ cwd: workingDirectory.fsPath }, this._gitService) : Promise.resolve(undefined));
 
+		const sdkSessionId = reserved?.sdkSessionId ?? (
+			sessionStorage && isEqual(sessionStorage, session)
+				&& (isWorkspaceless ? options.sessionSyncWorkspace?.kind === 'workspaceless' : options.workingDirectories?.length === 1)
+				&& workingDirectory.scheme === Schemas.file
+				&& !options.isEphemeral && !options.isInlineChatSurface && !options.hasScopedEditSurface
+				&& !context.credentials && !this._credentialSources.has(chat.toString()) && !this._gitHubEndpointService.getEnterpriseHost()
+				&& await this._sessionSync.reserve(session, options.sessionSyncWorkspace)
+				? sessionId : generateUuid()
+		);
 		if (!reserved) {
 			this._resetSessionLifetime(sessionId);
 			this._provisionalSessions.set(reservationKey, {
@@ -6701,7 +8202,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			resolvedWorkingDirectory: workingDirectory,
 			provisional: true,
 			...(project ? { project } : {}),
-			...this._chatBackingResult(sessionId, { sdkSessionId: reserved?.sdkSessionId ?? sdkSessionId }),
+			...this._chatBackingResult(sessionId, { sdkSessionId }),
 		};
 	}
 
@@ -6743,6 +8244,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (credential) {
 				entry.assertScopedCredential(credential);
 			}
+			// A turn that ended because its model source was unavailable resumes on the same model, once it's available again.
+			await this._reselectUnavailableModelSource(current, entry, token);
 			await entry.resume(turnId, this._resolveSdkMode(current.ownerSession, current.chat), senderClientId, clientType, clientTelemetryContext, !URI.isUri(operationContext) && operationContext.agentMergeTurn === true, stageRecorder);
 			if (!token.isCancellationRequested) {
 				this._deliverPendingSteering(chat, entry);
@@ -6766,7 +8269,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			const sessionId = AgentSession.id(session);
 			const credentialContext = this._resolveExplicitChatContext(chat, context);
 			await this._applyChatCredentialBoundary(credentialContext, this._captureChatCredential(credentialContext));
-			const workingDirectory = await this._resolveCreateWorkingDirectory(options, sessionId, options.workingDirectories === undefined);
+			const workingDirectory = await this._resolveCreateWorkingDirectory(options, sessionId, !options.workingDirectories?.length);
 			step = 'startClient';
 			await this._ensureClientForChat(chat, workingDirectory);
 			if (!this._findSessionBySdkId(sessionId) && !this._provisionalSessions.has(sessionId)) {
@@ -7097,9 +8600,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/** Reads the marker from disk, bypassing the cache, for its mutable fields. */
 	private async _readExtensionHostCliMarkerUncached(sessionId: string): Promise<IExtensionHostCliMarkerRead> {
-		const result = await this._readExtensionHostCliMarkerFromDisk(sessionId);
-		if (result.marker) {
-			this._extensionHostCliMarkerCache.set(sessionId, Promise.resolve(result));
+		const pending = this._readExtensionHostCliMarkerFromDisk(sessionId);
+		this._extensionHostCliMarkerCache.set(sessionId, pending);
+		const result = await pending;
+		if (!result.marker && this._extensionHostCliMarkerCache.get(sessionId) === pending) {
+			this._extensionHostCliMarkerCache.delete(sessionId);
 		}
 		return result;
 	}
@@ -7330,6 +8835,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
+	private _deferLegacyChatAdoption(chat: URI, reason: 'workingDirectoryMissing' | 'markerUnavailable', diagnostics: IAgentChatAdoptionResult['diagnostics']): IAgentChatAdoptionResult {
+		this._readOnlyChatInputErrors.set(chat.toString(), {
+			errorType: 'sessionAdoptionPending',
+			message: localize('copilotAgent.sessionAdoptionPending', "This chat is read-only because its legacy workspace or archive state could not be verified. Restore access to the original session files and workspace, then reload the window to retry migration."),
+		});
+		return { adopted: false, eligible: true, reason, diagnostics };
+	}
+
 	/** Adopts a legacy extension-host Copilot CLI session in place when it is eligible on disk. */
 	async ensureChatAdopted(chat: URI, context: URI | IAgentChatContext): Promise<IAgentChatAdoptionResult> {
 		const session = resolveAgentChatContext(context, chat).owner.get();
@@ -7348,14 +8861,21 @@ export class CopilotAgent extends Disposable implements IAgent {
 				await this._backfillAdoptedLegacyMarker(session, sessionId);
 				await this._backfillAdoptedLegacyListVisibleMetadata(session, sessionId);
 				this._logService.trace(`[Copilot] Adoption skipped for ${sessionId}: already has Agent Host metadata (cwd=${existing.workingDirectory.fsPath})`);
+				if (this._readOnlyChatInputErrors.get(chat.toString())?.errorType === 'sessionAdoptionPending') {
+					this._readOnlyChatInputErrors.delete(chat.toString());
+				}
 				return { adopted: false, eligible: false, native: true, reason: 'alreadyNative' };
 			}
 			// Only migrate legacy EH Copilot CLI sessions — never other Copilot SDK
 			// sessions (standalone CLI, Local agent, …) that share `~/.copilot`.
 			// A session the extension recorded only in its bulk metadata gets its marker first.
 			await this._restoreLegacyMarkersOnce();
-			const markerRead = await this._readExtensionHostCliMarkerWithDiagnostics(sessionId);
+			const previouslyLegacy = isExtensionHostCliMarker((await this._extensionHostCliMarkerCache.get(sessionId))?.marker);
+			const markerRead = await this._readExtensionHostCliMarkerUncached(sessionId);
 			if (!isExtensionHostCliMarker(markerRead.marker)) {
+				if (previouslyLegacy) {
+					this._deferLegacyChatAdoption(chat, 'markerUnavailable', markerRead.diagnostics);
+				}
 				this._logService.info(`[Copilot] Adoption declined for ${sessionId}: marker=${markerRead.diagnostics.markerStatus}, provenance=${markerRead.diagnostics.provenance}, cached=${markerRead.diagnostics.markerFromCache}`);
 				return { adopted: false, eligible: false, reason: 'notLegacyChat', diagnostics: await this._getLegacyDeclineDiagnostics(sessionId, markerRead) };
 			}
@@ -7366,7 +8886,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			} catch (error) {
 				if (isDisallowedUncHostError(error)) {
 					this._logService.warn(`[Copilot] Adoption skipped for ${sessionId}: SDK session metadata references a disallowed UNC host; preserving original workspace for retry.`);
-					return { adopted: false, eligible: true, reason: 'workingDirectoryMissing', diagnostics: markerRead.diagnostics };
+					return this._deferLegacyChatAdoption(chat, 'workingDirectoryMissing', markerRead.diagnostics);
 				}
 				throw error;
 			}
@@ -7388,7 +8908,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 					: await this._resolveLegacyWorkingDirectory(sessionId, sdkWorkingDirectory);
 			if (!legacyWorkingDirectory.directory && legacyWorkingDirectory.hasInaccessibleCandidate) {
 				this._logService.warn(`[Copilot] Adoption skipped for ${sessionId}: recorded working directory is inaccessible; preserving original workspace for retry.`);
-				return { adopted: false, eligible: true, reason: 'workingDirectoryMissing', diagnostics: markerRead.diagnostics };
+				return this._deferLegacyChatAdoption(chat, 'workingDirectoryMissing', markerRead.diagnostics);
 			}
 			const workspacelessFallback = !legacyWorkingDirectory.directory;
 			const workingDirectory = legacyWorkingDirectory.directory ?? this._workspacelessScratchDir(sessionId);
@@ -7419,7 +8939,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				// the chat once it does. Guessing `false` here would resurface a session the
 				// user had filed away, so leave it for the next open instead.
 				this._logService.warn(`[Copilot] Adoption skipped for ${sessionId}: its extension-host marker could not be re-read, so the archived state is unknown`);
-				return { adopted: false, eligible: true, reason: 'markerUnavailable', diagnostics };
+				return this._deferLegacyChatAdoption(chat, 'markerUnavailable', diagnostics);
 			}
 			// Seed VS Code-layer metadata only — the SDK event log on disk is
 			// untouched. Writing `agentSessionData/<sanitizedId>/session.db` here
@@ -7451,7 +8971,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}, SessionStateMirrorFlush.Immediate);
 			await this._adoptLegacyTurnUsage(session, sessionId);
 			this._logService.info(`[Copilot] Adopted legacy session ${sessionId}: project=${project ? project.uri.fsPath : '(unresolved)'} archived=${archived} title=${adoptedTitle !== undefined ? (cliName ? 'name' : customTitle ? 'custom' : 'summary') : 'none'} worktreeBridged=${!!adoptedWorktree}`);
-			return { adopted: true, eligible: true, reason: 'adopted', listVisible, ...(adoptedWorktree ? { worktree: adoptedWorktree } : {}) };
+			const startTime = sdkMetadata?.startTime ? new Date(sdkMetadata.startTime).getTime() : NaN;
+			const modifiedTime = sdkMetadata?.modifiedTime ? new Date(sdkMetadata.modifiedTime).getTime() : NaN;
+			const timestamps = Number.isFinite(startTime) && Number.isFinite(modifiedTime) ? { startTime, modifiedTime } : undefined;
+			if (this._readOnlyChatInputErrors.get(chat.toString())?.errorType === 'sessionAdoptionPending') {
+				this._readOnlyChatInputErrors.delete(chat.toString());
+			}
+			return { adopted: true, eligible: true, reason: 'adopted', listVisible, ...(adoptedWorktree ? { worktree: adoptedWorktree } : {}), ...(timestamps ? { timestamps } : {}) };
 		});
 	}
 
@@ -7577,27 +9103,41 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	/**
-	 * Materializes a provisional chat on its first send: launches its SDK
+	 * Materializes a provisional chat on its first send, or when a
+	 * workspace-less chat opens its first canvas: launches its SDK
 	 * session, or uses the one launched before the send ({@link _warmChat})
 	 * when it still matches, then persists and announces it. The caller holds
 	 * the chat's queue.
+	 *
+	 * A chat that opened canvases before its first send was materialized then,
+	 * but stays a draft on disk until that send. When its runtime was released
+	 * with canvases open, the launch takes them over, as a resume would.
 	 */
 	private async _materializeProvisional(context: IResolvedCopilotChatContext, resolvedWorkingDirectories: readonly URI[] | undefined, stageRecorder: IAgentProviderSendStageRecorder | undefined, send?: { readonly token?: CancellationToken; readonly operationContext?: URI | IAgentChatContext }): Promise<CopilotAgentSession> {
 		const provisional = this._provisionalSessions.get(context.provisionalKey);
 		if (!provisional) {
 			throw new Error(`Cannot materialize unknown provisional session: ${context.provisionalKey}`);
 		}
-		const early = await this._takeEarlyLaunch(provisional, context, resolvedWorkingDirectories, send?.token);
-		const operationContext = send?.operationContext;
-		if (operationContext && !URI.isUri(operationContext)) {
-			if (early.launch || early.discardReason) {
-				operationContext.reportPrewarmedSession?.(early.discardReason);
-			} else if (!provisional.isEphemeral) {
-				operationContext.reportPrewarmSkipped?.(provisional.warmSkipReason ?? 'notRequested');
+		const releasedContinuity = this._canvasHandoffs.has(provisional.chat) ? undefined : this._claimReleasedCanvasContinuity(provisional.chat, provisional.sdkSessionId, context.ownerSession);
+		let materialized: CopilotAgentSession | undefined;
+		try {
+			const early = await this._takeEarlyLaunch(provisional, context, resolvedWorkingDirectories, send?.token);
+			const operationContext = send?.operationContext;
+			if (operationContext && !URI.isUri(operationContext)) {
+				if (early.launch || early.discardReason) {
+					operationContext.reportPrewarmedSession?.(early.discardReason, early.claim);
+				} else if (!provisional.isEphemeral) {
+					operationContext.reportPrewarmSkipped?.(provisional.warmSkipReason ?? 'notRequested');
+				}
+			}
+			const launch = early.launch ?? await this._launchProvisional(provisional, resolvedWorkingDirectories, stageRecorder, false, send?.token);
+			materialized = await this._completeProvisionalMaterialization(provisional, launch, resolvedWorkingDirectories, stageRecorder);
+			return materialized;
+		} finally {
+			if (releasedContinuity) {
+				this._settleReleasedCanvasContinuity(releasedContinuity, materialized);
 			}
 		}
-		const launch = early.launch ?? await this._launchProvisional(provisional, resolvedWorkingDirectories, stageRecorder, false, send?.token);
-		return this._completeProvisionalMaterialization(provisional, launch, resolvedWorkingDirectories, stageRecorder);
 	}
 
 	/**
@@ -7607,7 +9147,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * {@link _completeProvisionalMaterialization} runs, the SDK session leaves
 	 * nothing on disk except the runtime's in-use lock, so it is never listable.
 	 */
-	private async _launchProvisional(provisional: IProvisionalSession, resolvedWorkingDirectories: readonly URI[] | undefined, stageRecorder: IAgentProviderSendStageRecorder | undefined, warm: boolean, token = CancellationToken.None): Promise<ICopilotProvisionalLaunch> {
+	private async _launchProvisional(provisional: IProvisionalSession, resolvedWorkingDirectories: readonly URI[] | undefined, stageRecorder: IAgentProviderSendStageRecorder | undefined, warm: boolean, token = CancellationToken.None, selection: ICopilotLaunchSelection = { model: provisional.model, agent: provisional.agent }): Promise<ICopilotProvisionalLaunch> {
 		stageRecorder?.mark('client');
 		const client = await this._ensureClientForChat(provisional.chat, resolvedWorkingDirectories?.[0] ?? provisional.workingDirectory);
 		await this._deleteStaleSdkState(provisional);
@@ -7650,9 +9190,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 		let agentSession: CopilotAgentSession | undefined;
 		try {
 			// Advertise exactly the clients Agent Host fanned this chat out to.
-			const snapshot = await activeClient.snapshot(chat.toString(), anchor?.object, provisional.agent?.uri);
+			const snapshot = await activeClient.snapshot(chat.toString(), anchor?.object, selection.agent?.uri);
 			const shellManager = workingDirectory.scheme === Schemas.file ? this._instantiationService.createInstance(ShellManager, owner, chat, storage, workingDirectory) : undefined;
-			const resolvedAgent = provisional.isEphemeral ? undefined : await this._resolveAgentWhenMaterializing(provisional, snapshot, workingDirectory);
+			const resolvedAgent = provisional.isEphemeral ? undefined : await this._resolveAgentWhenMaterializing({ ...provisional, agent: selection.agent }, snapshot, workingDirectory);
 			const launchPlan: CopilotSessionLaunchPlan = {
 				kind: 'create',
 				client,
@@ -7668,10 +9208,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 				disabledRootMcpServers: await this._disabledRootMcpServers(owner, snapshot),
 				activeClientToolSet: activeClient.toolSet,
 				shellManager,
-				githubCredentials: this._getGitHubSessionCredentials(provisional.chat),
-				model: provisional.model,
-				longContextWindow: this._longContextWindowFor(provisional.model?.id),
-				freeLongContext: this._isFreeLongContext(provisional.model?.id),
+				...this._getSessionCredentials(provisional.chat),
+				model: selection.model,
+				longContextWindow: this._longContextWindowFor(selection.model?.id),
+				freeLongContext: this._isFreeLongContext(selection.model?.id),
 				workspaceless: provisional.workspaceless,
 				worktreeRepository: this._createdWorktreeRepository(provisional, workingDirectory),
 				stageRecorder,
@@ -7701,8 +9241,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/**
 	 * Persists and announces a launched provisional chat: the half of
-	 * materialization that only the first send may run, because it is what
-	 * makes the session durable and listable.
+	 * materialization that only the first send, or the first canvas a
+	 * workspace-less chat opens, may run, because it is what makes the session
+	 * durable and listable.
 	 */
 	private async _completeProvisionalMaterialization(provisional: IProvisionalSession, launch: ICopilotProvisionalLaunch, resolvedWorkingDirectories: readonly URI[] | undefined, stageRecorder: IAgentProviderSendStageRecorder | undefined): Promise<CopilotAgentSession> {
 		const { sessionId, sdkSessionId, chat } = provisional;
@@ -7758,8 +9299,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * that arrives mid-launch waits for it, and a dispose never interleaves
 	 * with it. An in-flight SDK create cannot be aborted, so abandoning a draft
 	 * mid-launch lets the launch finish and then discards it.
+	 *
+	 * Called again while the user composes, it keeps a launch that still
+	 * matches `requested` (extending its lifetime), replaces one launched with
+	 * another model or agent, or for which the workspace trust changed, and
+	 * launches again after an expiry or teardown. The chat's own selection is
+	 * left alone: the first send sets it and still validates the claim.
 	 */
-	private async _warmChat(chat: URI, operationContext: IAgentChatContext): Promise<boolean> {
+	private async _warmChat(chat: URI, operationContext: IAgentChatContext, requested?: IAgentWarmChatSelection): Promise<boolean> {
 		if (this._isShuttingDown) {
 			return false;
 		}
@@ -7774,13 +9321,30 @@ export class CopilotAgent extends Disposable implements IAgent {
 		};
 		const initial = this._resolveChatContext(chat, operationContext);
 		return this._queueChat(initial.lifetimeId, initial.sequencerKey, 'warmChat', async () => {
-			const current = this._resolveChatContext(chat, context);
+			let current = this._resolveChatContext(chat, context);
 			const provisional = this._provisionalSessions.get(current.provisionalKey);
 			if (!provisional || !isEqual(provisional.chat, chat) || provisional.sdkSessionId !== current.sdkSessionId || this._isShuttingDown) {
 				return false;
 			}
-			if (this._getEarlyLaunch(provisional)) {
-				return true;
+			const selection: ICopilotLaunchSelection = requested
+				? { model: requested.model ?? provisional.model, agent: requested.agent }
+				: { model: provisional.model, agent: provisional.agent };
+			const existing = this._getEarlyLaunch(provisional);
+			if (existing) {
+				// Only in-memory checks here: the chat queue is held, and a send must never wait behind I/O started by composing.
+				const staleReason = this._earlyLaunchSelectionStaleReason(existing, selection)
+					?? (existing.launch.session.isWorkingDirectoryTrustCurrent(this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey)) ? undefined : 'workspaceTrustChanged');
+				if (!staleReason) {
+					existing.extend();
+					this._checkEarlyLaunchCustomizations(chat, context, requested, provisional, existing, current);
+					return true;
+				}
+				await this._discardEarlyLaunch(provisional, staleReason);
+				// The discarded launch was the chat's live target.
+				current = this._resolveChatContext(chat, context);
+			} else if (requested && provisional.warmSkipReason === 'warmFailed') {
+				// Retrying on every edit would relaunch a failing runtime repeatedly; the first send launches it and surfaces the error.
+				return false;
 			}
 			if (current.target) {
 				return false;
@@ -7789,22 +9353,21 @@ export class CopilotAgent extends Disposable implements IAgent {
 				await this._applyChatCredentialBoundary(current, this._captureChatCredential(current));
 				// Mirrors the send path, so the session is launched with the same plugin state.
 				await this._activeClients.get(current.ownerSession)?.pluginController.retryFailedClientSyncIfNeeded(CancellationToken.None);
-				const launch = await this._launchProvisional(provisional, provisional.workingDirectories, undefined, true);
-				const expiry = new MutableDisposable();
-				const early: ICopilotEarlyLaunch = {
-					launch,
-					model: provisional.model,
-					agent: provisional.agent,
-					dispose: () => expiry.dispose(),
-				};
-				expiry.value = disposableTimeout(() => void this._expireEarlyLaunch(chat, context, early), COPILOT_EARLY_LAUNCH_TTL_MS);
+				const launch = await this._launchProvisional(provisional, provisional.workingDirectories, undefined, true, undefined, selection);
+				if (this._isShuttingDown) {
+					// Shutdown already released the launches it knew about; it tears this live session down once the chat queue drains.
+					return false;
+				}
+				const early = this._createEarlyLaunch(chat, context, launch, selection, provisional.warmLaunchCount = (provisional.warmLaunchCount ?? 0) + 1);
 				provisional.earlyLaunch = early;
 				provisional.warmSkipReason = undefined;
-				this._logService.info(`[Copilot:${current.ownerSessionId}] [warm] Started pre-warmed session: sdkSessionId=${launch.session.sessionId}, chat=${chat.toString()}`);
-				// Listing runs outside the chat queue, so a send is never held behind slow MCP server startup.
-				launch.session.startMcpServers().catch(error => {
+				this._logService.info(`[Copilot:${current.ownerSessionId}] [warm] Started pre-warmed session: sdkSessionId=${launch.session.sessionId}, chat=${chat.toString()}${existing ? ', replacing a stale one' : ''}`);
+				// Runs outside the chat queue, so a send is never held behind slow MCP server startup or tool initialization.
+				launch.session.warmUp(early.warmUpToken).then(completed => {
+					early.claim.warmUpComplete = completed;
+				}, error => {
 					if (!launch.session.isDisposed) {
-						this._logService.warn(`[Copilot:${current.ownerSessionId}] [warm] Failed to start MCP servers for pre-warmed session ${launch.session.sessionId}`, error);
+						this._logService.warn(`[Copilot:${current.ownerSessionId}] [warm] Failed to start MCP servers or initialize tools for pre-warmed session ${launch.session.sessionId}`, error);
 					}
 				});
 				return true;
@@ -7813,6 +9376,70 @@ export class CopilotAgent extends Disposable implements IAgent {
 				this._logService.warn(`[Copilot:${current.ownerSessionId}] [warm] Pre-warmed session launch failed; the first send will launch it: chat=${chat.toString()}`, error);
 				provisional.warmSkipReason = 'warmFailed';
 				return false;
+			}
+		});
+	}
+
+	/** Wraps a warm launch with its expiry, armed for {@link COPILOT_EARLY_LAUNCH_TTL_MS}. */
+	private _createEarlyLaunch(chat: URI, context: IAgentChatContext, launch: ICopilotProvisionalLaunch, selection: ICopilotLaunchSelection, launchCount: number): ICopilotEarlyLaunch {
+		const expiry = new MutableDisposable();
+		const warmUp = new CancellationTokenSource();
+		let generation = 0;
+		const early: ICopilotEarlyLaunch = {
+			launch,
+			model: selection.model,
+			agent: selection.agent,
+			warmUpToken: warmUp.token,
+			claim: { readyAt: Date.now(), launchCount, warmUpComplete: false },
+			get generation() { return generation; },
+			extend: () => {
+				const extended = ++generation;
+				expiry.value = disposableTimeout(() => void this._expireEarlyLaunch(chat, context, early, extended), COPILOT_EARLY_LAUNCH_TTL_MS);
+			},
+			dispose: () => {
+				expiry.dispose();
+				warmUp.dispose(true);
+			},
+		};
+		early.extend();
+		return early;
+	}
+
+	/**
+	 * Replaces an early launch whose draft-scoped customizations (such as a disabled MCP server)
+	 * changed while the user composed, which would otherwise start the first send cold. Reads
+	 * the database and the runtime, so it runs outside the chat queue: a send never waits for
+	 * it, and claiming the launch cancels it. Composing again while a check runs does not
+	 * start another; the next composer change checks again.
+	 */
+	private _checkEarlyLaunchCustomizations(chat: URI, context: IAgentChatContext, requested: IAgentWarmChatSelection | undefined, provisional: IProvisionalSession, early: ICopilotEarlyLaunch, current: IResolvedCopilotChatContext): void {
+		if (early.customizationCheckRunning) {
+			return;
+		}
+		early.customizationCheckRunning = true;
+		const token = early.warmUpToken;
+		void (async () => {
+			try {
+				const reason = await this._sessionRefreshReason(current, early.launch.session, provisional.workingDirectories, { operation: 'warmChat', token });
+				if (!reason || token.isCancellationRequested) {
+					return;
+				}
+				const replaced = await this._queueChat(current.lifetimeId, current.sequencerKey, 'warmChat', async () => {
+					if (this._isShuttingDown || token.isCancellationRequested || this._getEarlyLaunch(provisional) !== early) {
+						return false;
+					}
+					await this._discardEarlyLaunch(provisional, reason);
+					return true;
+				});
+				if (replaced) {
+					await this._warmChat(chat, context, requested);
+				}
+			} finally {
+				early.customizationCheckRunning = false;
+			}
+		})().catch(error => {
+			if (!isCancellationError(error)) {
+				this._logService.trace(`[Copilot] [warm] Could not check the pre-warmed session's customizations; the first send validates it: chat=${chat.toString()}`, error);
 			}
 		});
 	}
@@ -7846,7 +9473,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * working directory, so a worktree chat's session always starts cold. The
 	 * early launch still pre-installed plugins and packages that outlive it.
 	 */
-	private async _takeEarlyLaunch(provisional: IProvisionalSession, context: IResolvedCopilotChatContext, workingDirectories: readonly URI[] | undefined, token: CancellationToken | undefined): Promise<{ readonly launch?: ICopilotProvisionalLaunch; readonly discardReason?: string }> {
+	private async _takeEarlyLaunch(provisional: IProvisionalSession, context: IResolvedCopilotChatContext, workingDirectories: readonly URI[] | undefined, token: CancellationToken | undefined): Promise<{ readonly launch?: ICopilotProvisionalLaunch; readonly discardReason?: string; readonly claim?: IAgentPrewarmClaim }> {
 		const early = this._getEarlyLaunch(provisional);
 		if (!early) {
 			return {};
@@ -7879,40 +9506,55 @@ export class CopilotAgent extends Disposable implements IAgent {
 			await session.refreshConnectors(token);
 		}
 		provisional.earlyLaunch = undefined;
+		// Read before disposing, which cancels a warm-up still running.
+		const claim: IAgentPrewarmClaim = { ...early.claim };
 		early.dispose();
 		this._logService.info(`[Copilot:${context.ownerSessionId}] [warm] Claimed pre-warmed session: sdkSessionId=${session.sessionId}, chat=${provisional.chat.toString()}`);
 		session.releaseHeldSessionErrorTelemetry();
 		this._noteAutoSessionStarted(provisional.model?.id);
-		return { launch: early.launch };
+		return { launch: early.launch, claim };
 	}
 
 	/** Why an early launch no longer matches the launch its first send would run, or `undefined` when it still does. */
 	private async _earlyLaunchStaleReason(provisional: IProvisionalSession, early: ICopilotEarlyLaunch, context: IResolvedCopilotChatContext, workingDirectories: readonly URI[] | undefined, token: CancellationToken | undefined): Promise<string | undefined> {
 		const session = early.launch.session;
+		// Only a runtime created with the released canvases can take them over, and one launched early never is.
+		if (this._claimedReleasedCanvasContinuities.has(provisional.chat.toString())) {
+			return 'canvasContinuity';
+		}
 		// The reservation has no stored working directory, so the refresh reason
 		// cannot see a moved primary directory; compare it explicitly.
 		if (workingDirectories?.[0] && !isEqual(workingDirectories[0], session.workingDirectory)) {
 			return 'workingDirectoryChanged';
 		}
-		// Model-specific launch configuration (system prompt, tool search, per-model
-		// overrides) and the resolved custom agent are fixed at launch. They follow
-		// the model id, so a change to only the model's options (such as reasoning
-		// effort or context size) is applied live when the send claims the launch.
-		// TODO@vritant24: Start cold only when the launch would differ (prompt contributor and overrides, `family` alias, tool search, per-model tool filters), and apply other model changes live by passing `modelCapabilities` and `verbosity` to `switchTo`. That also fixes live model changes clearing the runtime's capability overrides, which affects every session.
-		if (provisional.model?.id !== early.model?.id) {
-			return early.model ? 'modelChanged' : 'modelSelected';
-		}
-		if (!structuralEquals(provisional.model, early.model) && !this._canApplyModelOptionsLive(provisional.model?.id)) {
-			return 'modelChanged';
-		}
-		if (!structuralEquals(provisional.agent, early.agent)) {
-			return 'agentChanged';
+		const selectionReason = this._earlyLaunchSelectionStaleReason(early, { model: provisional.model, agent: provisional.agent });
+		if (selectionReason) {
+			return selectionReason;
 		}
 		// The runtime's working-directory trust grant is fixed at create.
 		if (!session.isWorkingDirectoryTrustCurrent(this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey))) {
 			return 'workspaceTrustChanged';
 		}
 		return this._sessionRefreshReason(context, session, workingDirectories, { operation: 'sendMessage', token });
+	}
+
+	/** Why an early launch cannot serve `selection`, or `undefined` when it can (applying only model options live). */
+	private _earlyLaunchSelectionStaleReason(early: ICopilotEarlyLaunch, selection: ICopilotLaunchSelection): string | undefined {
+		// Model-specific launch configuration (system prompt, tool search, per-model
+		// overrides) and the resolved custom agent are fixed at launch. They follow
+		// the model id, so a change to only the model's options (such as reasoning
+		// effort or context size) is applied live when the send claims the launch.
+		// TODO@vritant24: Start cold only when the launch would differ (prompt contributor and overrides, `family` alias, tool search, per-model tool filters), and apply other model changes live by passing `modelCapabilities` and `verbosity` to `switchTo`. That also fixes live model changes clearing the runtime's capability overrides, which affects every session.
+		if (selection.model?.id !== early.model?.id) {
+			return early.model ? 'modelChanged' : 'modelSelected';
+		}
+		if (!structuralEquals(selection.model, early.model) && !this._canApplyModelOptionsLive(selection.model?.id)) {
+			return 'modelChanged';
+		}
+		if (!structuralEquals(selection.agent, early.agent)) {
+			return 'agentChanged';
+		}
+		return undefined;
 	}
 
 	/**
@@ -7991,13 +9633,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 		});
 	}
 
-	/** Discards an early launch that stayed unclaimed for {@link COPILOT_EARLY_LAUNCH_TTL_MS}. */
-	private async _expireEarlyLaunch(chat: URI, context: IAgentChatContext, early: ICopilotEarlyLaunch): Promise<void> {
+	/** Discards an early launch that stayed unclaimed for {@link COPILOT_EARLY_LAUNCH_TTL_MS} since its `generation`th extension. */
+	private async _expireEarlyLaunch(chat: URI, context: IAgentChatContext, early: ICopilotEarlyLaunch, generation: number): Promise<void> {
 		try {
 			const initial = this._resolveChatContext(chat, context);
 			await this._queueChat(initial.lifetimeId, initial.sequencerKey, 'expireWarmChat', async () => {
 				const provisional = this._provisionalSessions.get(this._resolveChatContext(chat, context).provisionalKey);
-				if (provisional && this._getEarlyLaunch(provisional) === early) {
+				// A warm request queued ahead of this expiry may have extended the launch, which re-armed its timer.
+				if (provisional && this._getEarlyLaunch(provisional) === early && early.generation === generation) {
 					await this._discardEarlyLaunch(provisional, 'expired');
 					provisional.warmSkipReason = 'expired';
 				}
@@ -8088,7 +9731,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const resolved = await this._resolveChatConfigManagedSettings(params.workingDirectory?.scheme === Schemas.file ? params.workingDirectory.fsPath : undefined);
 		const policy = getCopilotApprovalPolicy(resolved.resolved,
 			this._configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true,
-			this._managedSettingsService.permissions);
+			this._managedSettingsService.policy.get().permissions);
 		const result = getCopilotApprovalConfig(values, policy,
 			this._configurationService.getRootValue(platformRootSchema, AgentHostGlobalAutoApproveEnabledConfigKey) === true);
 		result.schema.properties[agentModelConfigurationReportKey] = {
@@ -8120,7 +9763,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	getInheritedChatConfig(config: Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {
 		const inherited: Record<string, unknown> = {};
-		for (const key of [SessionConfigKey.AutoApprove, SessionConfigKey.Permissions]) {
+		for (const key of [SessionConfigKey.AutoApprove, SessionConfigKey.Permissions, SessionConfigKey.SandboxSource]) {
 			if (config[key] !== undefined) {
 				inherited[key] = config[key];
 			}
@@ -8271,7 +9914,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// without re-awaiting the syncs and workspace scans the launch just completed.
 		// A sync or discovery refresh that started since then is not yet reflected
 		// in that state, so the turn then awaits it like any other send.
-		const useObservedState = options.launchedForTurn === true && !!activeClient?.pluginController.isSettled(anchor);
+		const useObservedState = (options.launchedForTurn === true || options.operation === 'warmChat') && !!activeClient?.pluginController.isSettled(anchor);
+		if (options.operation === 'warmChat' && !useObservedState) {
+			// The first send still validates the launch once the customizations settle.
+			return undefined;
+		}
 		if (!useObservedState) {
 			await activeClient?.pluginController.retryFailedClientSyncIfNeeded(waitToken);
 		}
@@ -8284,7 +9931,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 					: raceCancellationError(activeClient.snapshot(context.chatKey, anchor, selectedAgentUri), waitToken),
 		]);
 		const primaryDirectoryChanged = !!storedWorkingDirectory && !isEqual(entry.workingDirectory, storedWorkingDirectory);
-		const structuralRestartReason = !entry.requiresRestartAfterWorkingDirectoryChange && !entry.requiresRestartAfterModelChange && !entry.requiresRestartAfterTelemetryRevocation && activeClient && currentSnapshot
+		const structuralRestartReason = !entry.requiresRestartAfterWorkingDirectoryChange && !entry.requiresRestartAfterModelChange && !entry.requiresRestartAfterTelemetryRevocation && !entry.requiresRestartAfterProjectExtensionRevocation && activeClient && currentSnapshot
 			? await raceCancellationError(activeClient.getRestartReason(entry.appliedSnapshot, context.chatKey, currentSnapshot, anchor), waitToken)
 			: undefined;
 		const currentDisabledRootMcpServers = currentSnapshot
@@ -8298,11 +9945,21 @@ export class CopilotAgent extends Disposable implements IAgent {
 			?? (primaryDirectoryChanged ? 'primaryDirectoryChanged' : undefined)
 			?? (entry.requiresRestartAfterModelChange ? 'hydraFusionModelChanged' : undefined)
 			?? (entry.requiresRestartAfterTelemetryRevocation ? 'telemetryRevoked' : undefined)
+			?? (entry.requiresRestartAfterProjectExtensionRevocation ? 'projectExtensionTrustRevoked' : undefined)
 			?? (rootsChanged ? 'additionalDirectoriesChanged' : undefined)
 			?? structuralRestartReason
 			?? (disabledRootMcpServersChanged ? 'disabledRootMcpServersChanged' : undefined)
 			?? (entry.requiresMcpLaunchConfigurationRefresh ? 'mcpLaunchConfigurationRefresh' : undefined)
 			?? (entry.requiresControlPlaneResync ? 'controlPlaneResync' : undefined)
+			?? (entry.requiresExtensionConsentRetry ? 'extensionConsentRetry' : undefined)
+			// Canvas enablement is decided at launch, which can precede the client's configuration, such as a setting its experiment enables later.
+			?? (this._requiresCanvasRuntimeRefresh(entry) ? 'canvasesEnabledChanged' : undefined)
+			// `chat.useHooks` decides at launch which hooks the runtime loads and which callbacks VS Code registers. Background
+			// subagents of an earlier turn would stop with the runtime, so the change waits until they finish.
+			?? (!entry.hasActiveSubagents && (entry.hooksEnabled !== false) !== areCopilotHooksEnabled(this._configurationService) ? 'hooksEnabledChanged' : undefined)
+			// The runtime decides Connector availability when a session opens, so a session launched with the other value is
+			// replaced on its own at this boundary: a turn never starts on a session that disagrees with the setting.
+			?? (this._requiresConnectorSettingRefresh(entry) ? 'connectorsEnabledChanged' : undefined)
 			// The chat changed owner since this runtime launched: relaunch with the new owner's configuration at this turn boundary.
 			?? (!isEqual(entry.launchOwner, context.ownerSession) ? 'ownerChanged' : undefined)
 			?? (currentSnapshot && entry.clientToolsRequireRestart(currentSnapshot.tools) ? 'clientToolsChanged' : undefined);
@@ -8317,8 +9974,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (this._earlyLaunchReservation(context, entry)) {
 			// An unclaimed early launch has nothing on disk, so it must never take
 			// the resume-based restart below. A turn completes (or replaces) it;
-			// starting an MCP server keeps the draft unsent.
-			return options.operation === 'startMcpServer'
+			// an idle operation, such as starting an MCP server, keeps the draft unsent.
+			return isIdleRefreshOperation(options.operation)
 				? entry
 				: this._materializeProvisional(context, workingDirectories, undefined, { token: options.token });
 		}
@@ -8365,21 +10022,21 @@ export class CopilotAgent extends Disposable implements IAgent {
 			kind: 'sdkSession',
 			cause: refreshReason,
 			firstTurn: !entry.hasCompletedTurn,
-			phase: operation === 'startMcpServer' ? 'idle' : 'turnPrepare',
+			phase: isIdleRefreshOperation(operation) ? 'idle' : 'turnPrepare',
 		}, entry.completedTurnHistory);
 		const canvasHandoff = entry.takeCanvasProjection() ?? this._canvasHandoffs.get(entry.chatChannelUri);
 		if (canvasHandoff) {
 			this._canvasHandoffs.set(entry.chatChannelUri, canvasHandoff);
 		}
 		let replacement: CopilotAgentSession | undefined;
-		const modelSelection = this._pendingModelSelections.get(context.chatKey) ?? entry.appliedModelSelection;
+		const modelSelection = this._pendingModelSelections.get(context.chatKey) ?? entry.appliedModelSelection ?? entry.deselectedModel;
 		if (modelSelection) {
 			this._pendingModelSelections.set(context.chatKey, modelSelection);
 		}
 		try {
 			// Finish a started restart so queued control operations can target the replacement runtime.
 			await this._destroyLiveSession(entry, true);
-			const token = operation === 'startMcpServer' ? CancellationToken.None : options.token;
+			const token = isIdleRefreshOperation(operation) ? CancellationToken.None : options.token;
 			if (entry.sessionId === context.sessionBackedId) {
 				replacement = await this._resumeSession(entry.sessionId, context.chat, context.workspaceless, workingDirectories, undefined, token, context.surface);
 			} else {
@@ -8395,6 +10052,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 				this._settleCanvasHandoff(entry.chatChannelUri, canvasHandoff, replacement);
 			}
 		}
+	}
+
+	private _extensionSessionApprovalsForChat(chatKey: string): Set<string> {
+		let approvals = this._extensionSessionApprovals.get(chatKey);
+		if (!approvals) {
+			approvals = new Set();
+			this._extensionSessionApprovals.set(chatKey, approvals);
+		}
+		return approvals;
 	}
 
 	/** Commits handed-over canvases to the replacement the refresh kept, or closes them when there is none. */
@@ -8555,7 +10221,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private _publishReleasedCanvasContinuity(continuity: IReleasedCanvasContinuity, published?: readonly string[]): void {
-		for (const projection of this._openReleasedCanvasProjections(continuity)) {
+		for (const projection of this._openCanvasHandoffProjections(continuity.handoff)) {
 			this._onDidChatProgress.fire({
 				kind: 'canvas',
 				chat: continuity.chat,
@@ -8563,17 +10229,17 @@ export class CopilotAgent extends Disposable implements IAgent {
 				state: projection.canvas,
 			});
 		}
-		this._publishReleasedCanvasMembership(continuity, published);
+		this._publishCanvasHandoffMembership(continuity.chat, continuity.handoff, published);
 	}
 
 	/** Publishes only membership, so states a replacement runtime already published keep their sources. */
-	private _publishReleasedCanvasMembership(continuity: IReleasedCanvasContinuity, published?: readonly string[]): void {
-		const resources = this._openReleasedCanvasProjections(continuity).map(projection => projection.resource.toString());
+	private _publishCanvasHandoffMembership(chat: URI, handoff: ICopilotCanvasHandoff, published?: readonly string[]): void {
+		const resources = this._openCanvasHandoffProjections(handoff).map(projection => projection.resource.toString());
 		const current = published ?? [];
 		if (published === undefined || resources.length !== current.length || resources.some((resource, index) => resource !== current[index])) {
 			this._onDidChatProgress.fire({
 				kind: 'action',
-				resource: continuity.chat,
+				resource: chat,
 				action: {
 					type: ActionType.ChatCanvasesChanged,
 					canvases: resources.length > 0 ? resources.map(resource => ({ resource })) : undefined,
@@ -8582,9 +10248,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
-	private _openReleasedCanvasProjections(continuity: IReleasedCanvasContinuity): ICopilotCanvasHandoff['projections'] {
-		const pendingCloseInstanceIds = continuity.handoff.pendingCloseInstanceIds;
-		return continuity.handoff.projections.filter(projection => !pendingCloseInstanceIds?.has(projection.canvas.instanceId));
+	private _openCanvasHandoffProjections(handoff: ICopilotCanvasHandoff): ICopilotCanvasHandoff['projections'] {
+		const pendingCloseInstanceIds = handoff.pendingCloseInstanceIds;
+		return handoff.projections.filter(projection => !pendingCloseInstanceIds?.has(projection.canvas.instanceId));
 	}
 
 	private _publishCanvasRemoval(chat: URI): void {
@@ -8596,19 +10262,27 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private _closeReleasedCanvas(continuity: IReleasedCanvasContinuity, resource: URI): void {
-		const projection = continuity.handoff.projections.find(candidate => isEqual(candidate.resource, resource));
-		if (!projection) {
+		if (!this._recordPendingCanvasClose(continuity.handoff, resource)) {
 			return;
 		}
-		const pendingCloseInstanceIds = continuity.handoff.pendingCloseInstanceIds instanceof Set
-			? continuity.handoff.pendingCloseInstanceIds
-			: new Set<string>(continuity.handoff.pendingCloseInstanceIds);
-		continuity.handoff.pendingCloseInstanceIds = pendingCloseInstanceIds;
-		pendingCloseInstanceIds.add(projection.canvas.instanceId);
 		if (this._claimedReleasedCanvasContinuities.get(continuity.chat.toString()) !== continuity) {
 			this._retainReleasedCanvasContinuity(continuity);
 		}
-		this._publishReleasedCanvasMembership(continuity, this._canvasWatches.get(continuity.chat)?.published());
+		this._publishCanvasHandoffMembership(continuity.chat, continuity.handoff, this._canvasWatches.get(continuity.chat)?.published());
+	}
+
+	/** Records a close for the runtime that adopts the handoff. Returns false when the handoff does not hold the canvas. */
+	private _recordPendingCanvasClose(handoff: ICopilotCanvasHandoff, resource: URI): boolean {
+		const projection = handoff.projections.find(candidate => isEqual(candidate.resource, resource));
+		if (!projection) {
+			return false;
+		}
+		const pendingCloseInstanceIds = handoff.pendingCloseInstanceIds instanceof Set
+			? handoff.pendingCloseInstanceIds
+			: new Set<string>(handoff.pendingCloseInstanceIds);
+		handoff.pendingCloseInstanceIds = pendingCloseInstanceIds;
+		pendingCloseInstanceIds.add(projection.canvas.instanceId);
+		return true;
 	}
 
 	private _refreshCanvasWatch(chat: URI): void {
@@ -8745,15 +10419,36 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}
 
 			await this._applyPendingModelSelection(current, entry, token);
+			await this._reselectUnavailableModelSource(current, entry, token);
 			if (turnId) {
 				entry.resetTurnState(turnId, senderClientId, clientType, clientTelemetryContext);
+				let claimed: CopilotAgentSession | undefined;
+				try {
+					claimed = await this._claimSessionForTurn(current, entry, { turnId, senderClientId, clientType, clientTelemetryContext, workingDirectories, stageRecorder, operationContext, enterUnboundedPhase }, token);
+				} catch (err) {
+					// The turn never reached the runtime, so no runtime event ends it.
+					entry.discardActiveTurn();
+					throw err;
+				}
+				if (!claimed) {
+					return;
+				}
+				if (claimed !== entry) {
+					entry = claimed;
+					if (credential) {
+						entry.assertScopedCredential(credential);
+					}
+				}
 			}
 
 			try {
 				const sdkMode = this._resolveSdkMode(current.ownerSession, current.chat);
 				enterUnboundedPhase();
 				stageRecorder?.mark('turnPrepare');
-				await entry.send(prompt, attachments, turnId, sdkMode, senderClientId, clientType, resolveAgentHostInstructions(operationContext), clientTelemetryContext, sendContext?.agentMergeTurn === true, stageRecorder, sendContext?.originalMessageText);
+				// The guidance of the route this turn was routed to rides its message, when the chat has not been told it. An ephemeral session does none of the chat's work.
+				const guidanceNote = entry.isEphemeral ? undefined : this._modelRouterGuidance.noteFor(current.chatKey, turnId);
+				const hostInstructions = resolveAgentHostInstructions(operationContext);
+				await entry.send(prompt, attachments, turnId, sdkMode, senderClientId, clientType, guidanceNote ? [...hostInstructions ?? [], guidanceNote] : hostInstructions, clientTelemetryContext, sendContext?.agentMergeTurn === true, stageRecorder, sendContext?.originalMessageText, toCopilotMessageSource(sendContext?.messageProvenance), sendContext?.turnStartCheckpoint);
 				if (!token.isCancellationRequested) {
 					this._deliverPendingSteering(chat, entry);
 				}
@@ -8764,6 +10459,64 @@ export class CopilotAgent extends Disposable implements IAgent {
 				throw err;
 			}
 		});
+	}
+
+	/**
+	 * Makes sure no other process is running a chat's session before its turn is sent. When one is, asks in the turn
+	 * whether to take the session over. Taking over reloads it from storage, so the turn continues after the other
+	 * process's turns, and the host replaces the chat's turns with the reloaded ones. Returns the session to send the
+	 * turn to, or `undefined` when the user cancelled the turn. Throws when the turn can't be sent, leaving the caller
+	 * to end it.
+	 */
+	private async _claimSessionForTurn(current: IResolvedCopilotChatContext, entry: CopilotAgentSession, turn: ICopilotTurnClaim, token: CancellationToken): Promise<CopilotAgentSession | undefined> {
+		const sdkSessionId = entry.sessionId;
+		let inUse = false;
+		try {
+			// The chat's own client: its runtime's lock on the session doesn't count as another process.
+			const client = await this._ensureClientForChat(current.chat);
+			inUse = (await client.rpc.sessions.checkInUse({ sessionIds: [sdkSessionId] })).inUse.includes(sdkSessionId);
+		} catch (err) {
+			this._logService.warn(`[Copilot:${current.ownerSessionId}] Couldn't check whether another process runs session ${sdkSessionId}; sending turn ${turn.turnId}`, err);
+		}
+		// The turn may have been stopped while the check ran.
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
+		}
+		if (!inUse) {
+			return entry;
+		}
+		turn.enterUnboundedPhase();
+		const answer = entry.askToTakeOverSessionInUse();
+		if (!answer) {
+			throw new ProtocolError(AhpErrorCodes.Conflict, localize('copilotAgent.sessionInUseTurn', "This session is open in another Copilot CLI process. Exit the session there, then send your message again."));
+		}
+		const takeOver = await answer;
+		// Stopping the turn also declines the question; the host has already ended the turn then.
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
+		}
+		if (!takeOver) {
+			this._logService.info(`[Copilot:${current.ownerSessionId}] Not sending turn ${turn.turnId}: session ${sdkSessionId} is open in another process`);
+			entry.cancelTurnBeforeSend();
+			return undefined;
+		}
+		this._logService.info(`[Copilot:${current.ownerSessionId}] Taking over session ${sdkSessionId} from another process; reloading it from storage`);
+		const selection = entry.appliedModelSelection;
+		entry.releaseTurnForReplacement();
+		await this._destroyLiveSession(entry, true);
+		this._persistedChatHistory.delete(current.chatKey);
+		this._modelRouterGuidance.historyChangedElsewhere(current.chatKey);
+		const resumed = await this._ensureResolvedChatSession({ ...current, target: undefined }, turn.workingDirectories, turn.stageRecorder, token, turn.operationContext);
+		if (!resumed) {
+			throw new Error(`[Copilot] Couldn't reload session ${sdkSessionId} to take it over`);
+		}
+		if (selection) {
+			await this._applyModelSelection(current, resumed, selection, token);
+		}
+		// Read before this turn runs: the host keeps the running turn, which the reloaded turns would list under another id.
+		this._onDidChangeChatHistory.fire({ chat: current.chat, turns: await resumed.getMessages(), replace: true });
+		resumed.resetTurnState(turn.turnId, turn.senderClientId, turn.clientType, turn.clientTelemetryContext);
+		return resumed;
 	}
 
 	/**
@@ -8868,12 +10621,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 		this._pendingSteeringMessages.delete(chatKey);
 	}
 
-	sendSteeringMessage(chat: URI, message: PendingMessage, sender?: IAgentPendingMessageSender): boolean | Promise<boolean> {
+	sendSteeringMessage(chat: URI, message: PendingMessage, sender?: IAgentPendingMessageSender, provenance?: AgentMessageProvenance): boolean | Promise<boolean> {
 		const target = this._findChatByUri(chat);
 		if (this._isShuttingDown || !target?.hasRunningTurn || this._preparedTurnLaunches.has(target)) {
 			return false;
 		}
-		return target.sendSteering(message, sender);
+		return target.sendSteering(message, sender, provenance);
 	}
 
 	withdrawSteeringMessage(chat: URI, messageId: string): void {
@@ -8888,6 +10641,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const recordedError = this._readOnlyChatInputErrors.get(context.chatKey);
 		if (!recordedError) {
 			return {};
+		}
+		if (recordedError.errorType === 'sessionAdoptionPending') {
+			return { error: recordedError };
 		}
 		if (context.target) {
 			this._readOnlyChatInputErrors.delete(context.chatKey);
@@ -8907,8 +10663,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 				this._readOnlyChatInputErrors.delete(context.chatKey);
 				return {};
 			} catch (err) {
-				if (isInvalidWorkspaceMetadataError(err)) {
-					const error: ErrorInfo = { errorType: 'invalidWorkspaceMetadata', message: getErrorMessage(err) };
+				const error = getReadOnlyHistoryError(err);
+				if (error) {
 					this._readOnlyChatInputErrors.set(context.chatKey, error);
 					return { error };
 				}
@@ -8933,7 +10689,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// Session hydration can request history before the returning client republishes its customizations.
 		// Keep released canvas continuity cold until that publication can resume the runtime with its providers.
 		const releasedCanvasContinuity = !context.target && context.sdkSessionId ? this._releasedCanvasContinuity(context) : undefined;
-		if (!context.target && context.sdkSessionId && (context.credentials || releasedCanvasContinuity)) {
+		if (!context.target && context.sdkSessionId && (context.credentials || releasedCanvasContinuity || this._readOnlyChatInputErrors.get(context.chatKey)?.errorType === 'sessionAdoptionPending')) {
 			return (await this._readPersistedChatHistory(context, context.sdkSessionId)).turns;
 		}
 		const entry = await this._queueChat(context.lifetimeId, context.sequencerKey, 'getChatMessages', async () => {
@@ -8949,10 +10705,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 					}
 					throw err;
 				}
-				if (isInvalidWorkspaceMetadataError(err) && context.sdkSessionId) {
-					const message = getErrorMessage(err);
-					this._logService.info(`[Copilot:${context.ownerSessionId}] Workspace metadata is invalid on restore; reading persisted history from disk: ${message}`);
-					this._readOnlyChatInputErrors.set(context.chatKey, { errorType: 'invalidWorkspaceMetadata', message });
+				const error = getReadOnlyHistoryError(err);
+				if (error && context.sdkSessionId) {
+					this._logService.info(`[Copilot:${context.ownerSessionId}] Runtime unavailable on restore; reading persisted history from disk: ${getErrorMessage(err)}`);
+					this._readOnlyChatInputErrors.set(context.chatKey, error);
 					return 'persistedHistory' as const;
 				}
 				if (context.sdkSessionId) {
@@ -8998,7 +10754,19 @@ export class CopilotAgent extends Disposable implements IAgent {
 		try {
 			const [events, metadata] = await Promise.all([
 				this._withChatStorageClient(context.chatKey, client => readCopilotSessionEvents(cursor =>
-					client.rpc.sessions.readPersistedEvents({ sessionId: sdkSessionId, cursor, max: 1000, direction: 'backward' }), CancellationToken.None), true),
+					client.rpc.sessions.readPersistedEvents({ sessionId: sdkSessionId, cursor, max: 1000, direction: 'backward' }), CancellationToken.None), true).catch(async error => {
+						if (!isCopilotJournalCorruptionError(error)) {
+							throw error;
+						}
+						if (this._readOnlyChatInputErrors.get(context.chatKey)?.errorType !== 'sessionAdoptionPending') {
+							this._readOnlyChatInputErrors.set(context.chatKey, getReadOnlyHistoryError(error)!);
+						}
+						this._logService.warn(`[Copilot:${context.ownerSessionId}] Persisted journal is invalid; attempting read-only transcript recovery`);
+						if (!/^[a-zA-Z0-9_-]+$/.test(sdkSessionId)) {
+							throw new Error('Invalid Copilot session ID for transcript recovery');
+						}
+						return recoverCopilotSessionHistory(resourceJoinPath(this._copilotHomeService.home, 'session-state', sdkSessionId, 'events.jsonl').fsPath, this._logService);
+					}),
 				this._readSessionMetadata({ storage: context.resource, owner: context.ownerSession }, context.workspaceless),
 			]);
 			if (this._isShuttingDown) {
@@ -9009,6 +10777,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				const backing = this._chatBackings.get(context.chatKey);
 				const result = await mapSessionEvents(context.resource, reference.object, events, context.chat, context.ownerSession, createCopilotSessionPathMapper(metadata.workingDirectory && toCopilotWorkspace(metadata.workingDirectory), resourceJoinPath(this._copilotHomeService.home, 'session-state', sdkSessionId)), {
 					logService: this._logService,
+					resolveSubagentChatUri: toolCallId => subagentChatUri(context.ownerRef.getSubagentChatUriFormat(), context.ownerSession.toString(), context.chatKey, toolCallId),
 					workingDirectory: metadata.workingDirectory,
 					clientToolNames: new Set(this._activeClients.get(context.ownerSession)?.toolSet.merged().map(tool => tool.name) ?? []),
 					model: backing?.model ?? metadata.model,
@@ -9051,12 +10820,17 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return [];
 		}
 		const parentContext = this._resolveChatContext(spawnedFrom.chat, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner, resource: parentStorage, credentials });
-		if (!parentContext.target && parentContext.credentials && parentContext.sdkSessionId) {
+		if (!parentContext.target && parentContext.sdkSessionId && (parentContext.credentials || this._readOnlyChatInputErrors.get(parentContext.chatKey)?.errorType === 'sessionAdoptionPending')) {
 			const history = await this._readPersistedChatHistory(parentContext, parentContext.sdkSessionId);
 			return history.subagentTurnsByToolCallId.get(spawnedFrom.toolCallId) ?? [];
 		}
 		const parentEntry = await this._ensureResolvedChatSession(parentContext).catch(err => {
-			if ((err instanceof SessionWorkingDirectoryMissingError || err instanceof CopilotMcpConfigReadError || isInvalidWorkspaceMetadataError(err)) && parentContext.sdkSessionId) {
+			const error = getReadOnlyHistoryError(err);
+			if ((err instanceof SessionWorkingDirectoryMissingError || err instanceof CopilotMcpConfigReadError || error) && parentContext.sdkSessionId) {
+				this._logService.info(`[Copilot:${parentContext.ownerSessionId}] Runtime unavailable on subagent restore; reading persisted history from disk: ${getErrorMessage(err)}`);
+				if (error) {
+					this._readOnlyChatInputErrors.set(parentContext.chatKey, error);
+				}
 				return 'persistedHistory' as const;
 			}
 			this._logService.warn(`[Copilot:${parentContext.sdkSessionId ?? parentContext.ownerSessionId}] Failed to resume exact source chat for subagent restore`, err);
@@ -9247,7 +11021,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 					disabledRootMcpServers: await this._disabledRootMcpServers(session, snapshot),
 					activeClientToolSet: activeClient.toolSet,
 					shellManager,
-					githubCredentials: this._getGitHubSessionCredentials(chat),
+					...this._getSessionCredentials(chat),
 					workspaceless,
 					fallback: { model, longContextWindow: this._longContextWindowFor(model?.id), freeLongContext: this._isFreeLongContext(model?.id) },
 					...(options.isEphemeral ? { isEphemeral: true } : {}),
@@ -9265,7 +11039,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 					disabledRootMcpServers: await this._disabledRootMcpServers(session, snapshot),
 					activeClientToolSet: activeClient.toolSet,
 					shellManager,
-					githubCredentials: this._getGitHubSessionCredentials(chat),
+					...this._getSessionCredentials(chat),
 					workspaceless,
 					model,
 					longContextWindow: this._longContextWindowFor(model?.id),
@@ -9366,6 +11140,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private async _ensureResolvedChatSession(context: IResolvedCopilotChatContext, workingDirectories?: readonly URI[], stageRecorder?: IAgentProviderSendStageRecorder, token = CancellationToken.None, operationContext?: URI | IAgentChatContext): Promise<CopilotAgentSession | undefined> {
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
+		}
+		const inputError = this._readOnlyChatInputErrors.get(context.chatKey);
+		if (inputError?.errorType === 'sessionAdoptionPending') {
+			throw new Error(inputError.message);
 		}
 		this._throwIfWorkingDirectoryMutationBlocksChat(context.ownerSession, context.chat);
 		if (context.credentials && !this._credentialPins.has(context.chatKey)) {
@@ -9517,7 +11295,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._canvasHandoffs.delete(chat);
 			this._invalidateCanvasContinuity(chat, true);
 			this._chatBackings.delete(chatKey);
+			this._modelRouterGuidance.forget(chatKey);
 			this._pendingModelSelections.delete(chatKey);
+			this._extensionSessionApprovals.delete(chatKey);
 			this._persistedChatHistory.delete(chatKey);
 			this._readOnlyChatInputErrors.delete(chatKey);
 			this._chatOwners.delete(chatKey);
@@ -9526,6 +11306,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (target && target !== early?.launch.session) {
 				await this._destroyLiveSession(target, true);
 			}
+			this.nextActionPrediction.forgetChat(chat);
 			const scoped = this._scopedClients.get(chatKey);
 			if (scoped) {
 				await scoped.stop();
@@ -9639,6 +11420,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 				this._invalidateCanvasContinuity(chat);
 			}
 			await this._destroyLiveSession(target, true);
+			// While the chat is released another process can run it, and need not be the last to have run it when this host resumes it.
+			this._modelRouterGuidance.historyChangedElsewhere(initial.chatKey);
 			const scoped = this._scopedClients.get(initial.chatKey);
 			if (scoped) {
 				await scoped.stop();
@@ -9964,10 +11747,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 				disabledRootMcpServers,
 				activeClientToolSet: activeClient.toolSet,
 				shellManager,
-				githubCredentials: this._getGitHubSessionCredentials(chat),
+				...this._getSessionCredentials(chat),
 				workspaceless: storedMetadata.workspaceless,
 				stageRecorder,
 				...context.surface,
+				...(this._chatsKeepingRestoredPermissionMode.has(chatKey) ? { keepsRestoredPermissionMode: true } : {}),
 				fallback: { model: info.model, longContextWindow: this._longContextWindowFor(info.model?.id), freeLongContext: this._isFreeLongContext(info.model?.id) },
 			};
 			agentSession = this._createAgentSession(launchPlan, workingDirectory, activeClient, { owner: context.ownerRef, chatChannelUri: chat, resource: context.resource });
@@ -10087,7 +11871,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (credentials) {
 			const catalog = this._getScopedModelCatalog(credentials);
 			const models = catalog?.models ?? [];
-			if (!catalog?.fallbackAuto && models.length && !models.some(candidate => candidate.id === model.id)) {
+			if (!catalog?.fallbackAuto && models.length && !models.some(candidate => candidate.id === model.id) && !this._getPublishedModelSourceModels().some(candidate => candidate.id === model.id)) {
 				throw new Error(localize('copilotAgent.modelNotAvailable', "Model '{0}' is not available.", model.id));
 			}
 			return;
@@ -10162,8 +11946,20 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
-	private async _applyModelSelection(context: IResolvedCopilotChatContext, entry: CopilotAgentSession, model: ModelSelection, token: CancellationToken): Promise<void> {
-		const policy = await this._managedSettingsResolver.resolve((await this._ensureClientForChat(context.chat)).rpc.managedSettings, this._getGitHubSessionCredentials(context.chat).token, entry.workingDirectory?.scheme === Schemas.file ? entry.workingDirectory.fsPath : undefined, token);
+	/**
+	 * Selects a model whose source was withdrawn, or is going away, again before a turn runs on it. Throws
+	 * {@link AgentModelSourceUnavailableError} while it can't be: a turn never runs on another model.
+	 */
+	private async _reselectUnavailableModelSource(context: IResolvedCopilotChatContext, entry: CopilotAgentSession, token: CancellationToken): Promise<void> {
+		const selection = entry.deselectedModel ?? entry.appliedModelSelection;
+		if (selection && (entry.deselectedModel || this._modelSourceModels.some(model => model.draining && model.id === selection.id))) {
+			await this._applyModelSelection(context, entry, selection, token);
+		}
+	}
+
+	private async _applyModelSelection(context: IResolvedCopilotChatContext, entry: CopilotAgentSession, selected: ModelSelection, token: CancellationToken): Promise<void> {
+		const model = this._resolveModelSourceAlias(selected);
+		const policy = await this._managedSettingsResolver.resolve((await this._ensureClientForChat(context.chat)).rpc.managedSettings, this._getSessionCredentials(context.chat).githubCredentials.token, entry.workingDirectory?.scheme === Schemas.file ? entry.workingDirectory.fsPath : undefined, token);
 		const credentials = context.credentials ?? this._credentialSources.get(context.chatKey);
 		const catalog = this._getScopedModelCatalog(credentials);
 		const longContextWindow = this._longContextWindowFor(model.id, credentials ? catalog?.models ?? [] : undefined);
@@ -10222,7 +12018,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	async shutdown(): Promise<void> {
 		if (!this._shutdownPromise) {
 			this._isShuttingDown = true;
-			this._managedSettingsResolver.invalidate();
+			this._invalidateManagedSettings();
 			this._pendingSteeringMessages.clear();
 			this._copilotChatDiscovery.dispose();
 			for (const pendingTurns of this._pendingChatTurns.values()) {
@@ -10277,9 +12073,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
-	respondToUserInputRequest(requestId: string, response: ChatInputResponseKind, answers?: Record<string, ChatInputAnswer>): void {
+	respondToUserInputRequest(requestId: string, response: ChatInputResponseKind, answers?: Record<string, ChatInputAnswer>, context?: IAgentChatInputResponseMeta): void {
 		for (const chat of this._allLiveSessions()) {
-			if (chat.respondToUserInputRequest(requestId, response, answers)) {
+			if (chat.respondToUserInputRequest(requestId, response, answers, context)) {
 				return;
 			}
 		}
@@ -10304,46 +12100,91 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return spn || undefined;
 	}
 
-	private _readNoProxy(env: Record<string, string | undefined>): string | undefined {
-		const configuredNoProxy = (this._configurationService.getRootValue(agentHostProxyConfigSchema, AgentHostProxyConfigKey.NoProxy) ?? [])
-			.map(value => value.trim())
-			.filter(Boolean)
-			.join(',');
-		return configuredNoProxy || (env['no_proxy'] || env['NO_PROXY'] || '').trim() || undefined;
-	}
-
-	/** The `http.proxy` setting when it has credentials, which the Copilot runtime only gets from its environment. */
-	private _readCredentialedProxy(): string | undefined {
-		const proxy = this._configurationService.getRootValue(agentHostProxyConfigSchema, AgentHostProxyConfigKey.Proxy)?.trim();
-		return hasProxyCredentials(proxy) ? proxy : undefined;
-	}
-
-	/** The network callbacks through which the Copilot runtime resolves proxies and Kerberos tickets. */
+	/** The network callbacks through which the Copilot runtime resolves proxies and looks up Kerberos tickets and proxy credentials. */
 	private _createRuntimeNetworkConfig(): NetworkConfig {
 		this._logService.info('[Copilot] The Copilot runtime resolves proxies and Kerberos tickets through this agent host');
+		const runtimeCredentials: IRuntimeProxyCredentials = { clientAnswered: new Map() };
 		return {
 			scope: 'runtime',
 			resolveProxy: request => this._resolveRuntimeProxy(request.url),
 			authenticateNegotiate: request => this._lookupKerberosToken(request.spn),
+			authenticateBasic: request => this._lookupBasicCredentials(request, runtimeCredentials),
 		};
+	}
+
+	/**
+	 * Basic credentials for a proxy of the Copilot runtime: the credentials of the `http.proxy` setting until the proxy
+	 * rejects them, then a client's, with Electron's login attempts: the first may answer session or stored credentials,
+	 * a later one asks for different credentials. Changing the credentials of the setting does not restart the runtime,
+	 * which keeps the ones the proxy rejects, so a later attempt answers with the setting's credentials too when they
+	 * changed since the last answer to that runtime. Each runtime keeps the credentials of a client too, so after the
+	 * proxy rejects them, the first attempt answers the client's current credentials, which the login dialog of another
+	 * runtime's rejection may have replaced, and only a later attempt asks for others, so the runtimes of the local and
+	 * a WSL agent host don't each show a login dialog.
+	 */
+	private async _lookupBasicCredentials({ proxy, realm, previousRejected }: NetworkAuthenticateBasicRequest, runtimeCredentials: IRuntimeProxyCredentials): Promise<NetworkAuthenticateBasicResult | undefined> {
+		this._logService.info(`[Copilot] The Copilot runtime asks for Basic credentials for the proxy ${originsOnlyForLog(proxy)}${previousRejected ? ', after the proxy rejected earlier ones' : ''}`);
+		const origin = new URL(proxy).origin;
+		const getKey = (credentials: NetworkAuthenticateBasicResult) => JSON.stringify([origin, credentials.username, credentials.password]);
+		const configured = this._readConfiguredProxyCredentials(proxy);
+		const configuredKey = configured && getKey(configured);
+		let clientAnsweredRejected = previousRejected;
+		const configuredState = runtimeCredentials.configured;
+		if (configured && configuredKey && (configuredState?.key !== configuredKey || !configuredState.rejected)) {
+			// Only the last answered credentials count as rejected: credentials changed back may be valid again.
+			if (!previousRejected || configuredState?.key !== configuredKey) {
+				runtimeCredentials.configured = { key: configuredKey, rejected: false };
+				this._logService.info(`[Copilot] Answered the Copilot runtime's Basic challenge for the proxy ${originsOnlyForLog(proxy)} with the credentials of the http.proxy setting${previousRejected ? ', which changed since the last answer' : ''}`);
+				return configured;
+			}
+			configuredState.rejected = true;
+			this._logService.info(`[Copilot] The proxy ${originsOnlyForLog(proxy)} rejected the credentials of the http.proxy setting, asking a client for credentials`);
+			// The proxy rejected the credentials this agent host answered, not ones of a client.
+			clientAnsweredRejected = false;
+		}
+		// Past this point, the credentials of the setting, if any, were rejected.
+		const rejectedKey = clientAnsweredRejected ? runtimeCredentials.clientAnswered.get(origin) : undefined;
+		let credentials = await this._proxyResolver.lookupBasicAuthorization(proxy, realm, 1);
+		if (credentials && (getKey(credentials) === configuredKey || getKey(credentials) === rejectedKey)) {
+			// A second attempt tells the client the credentials it answered were rejected.
+			this._logService.info(`[Copilot] A client answered the rejected credentials ${getKey(credentials) === configuredKey ? 'of the http.proxy setting ' : ''}for the proxy ${originsOnlyForLog(proxy)}, asking it for others`);
+			credentials = await this._proxyResolver.lookupBasicAuthorization(proxy, realm, 2);
+		}
+		if (credentials) {
+			runtimeCredentials.clientAnswered.set(origin, getKey(credentials));
+		} else {
+			runtimeCredentials.clientAnswered.delete(origin);
+		}
+		return credentials;
+	}
+
+	/** The credentials of the `http.proxy` setting when it names `proxy`, as this agent host's own requests use them. */
+	private _readConfiguredProxyCredentials(proxy: string): NetworkAuthenticateBasicResult | undefined {
+		return getProxyUrlCredentials(this._configurationService.getRootValue(agentHostProxyConfigSchema, AgentHostProxyConfigKey.Proxy)?.trim(), proxy);
 	}
 
 	/**
 	 * The proxies for a request of the Copilot runtime as a PAC-style list, with the precedence the rest of VS Code uses:
 	 * `http.noProxy`, `http.proxy`, the proxy environment variables, then the system proxy a client resolves, including
-	 * its fallback entries. `undefined` lets the runtime resolve the proxy itself, as it does without the callback, when no
-	 * client was connected to resolve the system proxy with, the client resolved none, or system proxy discovery is
-	 * disabled. It does so too for a configured proxy with credentials, which a PAC-style list cannot carry: the runtime
-	 * reads that proxy, credentials included, from its environment.
+	 * its fallback entries. `undefined` lets the runtime resolve the proxy itself, as it does without the callback, when
+	 * `http.proxySupport` is `off`, no client was connected to resolve the system proxy with, the client resolved none, or
+	 * system proxy discovery is disabled. It does so too for a proxy environment variable with credentials, which a
+	 * PAC-style list cannot carry: the runtime reads that proxy, credentials included, from the environment it inherits.
+	 * The credentials of the `http.proxy` setting answer the runtime's Basic challenges instead (see
+	 * {@link _lookupBasicCredentials}).
 	 */
 	private async _resolveRuntimeProxy(url: string): Promise<string | undefined> {
+		if (this._configurationService.getRootValue(agentHostProxyConfigSchema, AgentHostProxyConfigKey.ProxySupport) === 'off') {
+			this._logService.debug(`[Copilot] Not resolving the Copilot runtime's proxy for ${originsOnlyForLog(url)}: http.proxySupport is off`);
+			return undefined;
+		}
 		const { url: proxyUrl, result, source } = await this._proxyResolver.resolveProxyByURL(url);
 		const fromClient = source === 'system' || source === 'system_cached' || source === 'fallback';
-		const withCredentials = (source === 'setting' || source === 'env') && hasProxyCredentials(proxyUrl);
-		const proxy = source === 'remote' || !result || fromClient && !this._isSystemProxyEnabled() || withCredentials
+		const fromEnvironmentWithCredentials = source === 'env' && hasProxyCredentials(proxyUrl);
+		const proxy = source === 'remote' || !result || fromClient && !this._isSystemProxyEnabled() || fromEnvironmentWithCredentials
 			? undefined
 			: getRuntimeProxyList(result);
-		this._logService.debug(`[Copilot] Resolved the Copilot runtime's proxy for ${originsOnlyForLog(url)} from ${source}: ${proxy ?? (withCredentials ? 'resolved by the runtime from its environment, to keep the credentials' : 'resolved by the runtime')}`);
+		this._logService.debug(`[Copilot] Resolved the Copilot runtime's proxy for ${originsOnlyForLog(url)} from ${source}: ${proxy ?? (fromEnvironmentWithCredentials ? 'resolved by the runtime from its environment, to keep the credentials' : 'resolved by the runtime')}`);
 		return proxy;
 	}
 
@@ -10358,34 +12199,30 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private _readCopilotProxyState(): ICopilotClientProxyState {
-		const proxy = this._readCredentialedProxy();
+		// As in the extension host, `http.systemCertificates` decides whether the roots VS Code adds are trusted. When it is
+		// off the runtime receives no bundle: it inherits this process's `NODE_EXTRA_CA_CERTS` and, as it loads them
+		// itself, still trusts the OS roots.
+		const systemCertificates = this._configurationService.getRootValue(agentHostProxyConfigSchema, AgentHostProxyConfigKey.SystemCertificates) !== false;
 		return {
-			proxy,
-			noProxy: proxy ? this._readNoProxy(process.env) ?? 'localhost,127.0.0.1,::1,::ffff:127.0.0.1' : undefined,
 			kerberosSpn: this._readKerberosSpn(process.env),
-			certificates: this._proxyResolver.clientCertificates,
+			certificates: systemCertificates ? this._proxyResolver.clientCertificates : [],
 		};
 	}
 
 	private _createCopilotCliEnvironment(skillCharBudget = this._getSkillCharBudget(), omitAmbientAuthentication = false, proxyState = this._readCopilotProxyState(), executionSubagent = this._isExecutionSubagentEnabled(), executionSubagentModel = this._getExecutionSubagentModel()): Record<string, string | undefined> {
-		// Proxies reach the runtime through its network callbacks: proxy environment variables would also apply to the
-		// tools it runs, which may need a different proxy or none, for example for intranet hosts. Only a configured proxy
-		// with credentials, which the callbacks cannot carry, is set in the environment.
-		const { proxy, noProxy, kerberosSpn } = proxyState;
+		// Proxies and their credentials reach the runtime through its network callbacks: proxy environment variables would
+		// also apply to the tools it runs, which may need a different proxy or none, for example for intranet hosts. The
+		// proxy environment variables this agent host inherits pass through unchanged.
+		const { kerberosSpn } = proxyState;
 		const env = createCopilotCliEnvironment(
 			process.env,
-			proxy ? COPILOT_PROXY_ENV_KEYS : [],
+			[],
 			this._isClaudeAdvisorEnabled(),
 			skillCharBudget,
 			this._getSearchSubagentModel(),
 			omitAmbientAuthentication,
 			{ enabled: executionSubagent, model: executionSubagentModel },
 		);
-		if (proxy) {
-			env['HTTP_PROXY'] = env['HTTPS_PROXY'] = proxy;
-			env['NO_PROXY'] = noProxy;
-			this._logService.info('[Copilot] Forwarded the http.proxy setting with credentials to the Copilot runtime as HTTP_PROXY/HTTPS_PROXY');
-		}
 		if (kerberosSpn && !env['COPILOT_PROXY_KERBEROS_SPN']) {
 			env['COPILOT_PROXY_KERBEROS_SPN'] = kerberosSpn;
 		}
@@ -10413,12 +12250,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 				return;
 			}
 			const changes: string[] = [];
-			if (effectiveProxy.proxy !== this._appliedProxyState.proxy) {
-				changes.push('http.proxy with credentials changed');
-			}
-			if (effectiveProxy.noProxy !== this._appliedProxyState.noProxy) {
-				changes.push('NO_PROXY changed');
-			}
 			if (effectiveProxy.kerberosSpn !== this._appliedProxyState.kerberosSpn) {
 				changes.push('Kerberos SPN changed');
 			}
@@ -10453,6 +12284,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 				() => this._topLevelMcpServers(session),
 				// The plugin controller serves the session's default chat, whose marker is the session's.
 				() => this._sessionSettings.get(session)?.workspaceless === true,
+				() => this.listPluginInstallations(session),
+				async () => this._findSessionChat(session)?.listInstalledPlugins(),
 			);
 			client = this._instantiationService.createInstance(ActiveClient, session, pluginController, this._onDidChatProgress);
 			this._activeClients.set(session, client);
@@ -10470,7 +12303,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const credentials = this._credentialSources.get(identity.chatChannelUri.toString());
 		const scopedEntry = credentials && this._scopedModelCatalogs.get(credentials);
 		const catalog = () => scopedEntry?.catalog;
-		const availableModels = () => credentials ? catalog()?.models ?? [] : this._models.get();
+		const availableModels = () => credentials ? [...catalog()?.models ?? [], ...this._getPublishedModelSourceModels()] : this._models.get();
+		const launchModel = launchPlan.kind === 'create' ? launchPlan.model : launchPlan.fallback.model;
+		const aliasedModel = this._resolveModelSourceAlias(launchModel);
+		if (aliasedModel !== launchModel) {
+			launchPlan = launchPlan.kind === 'create'
+				? { ...launchPlan, model: aliasedModel }
+				: { ...launchPlan, fallback: { ...launchPlan.fallback, model: aliasedModel } };
+		}
 		if (credentials) {
 			const model = launchPlan.kind === 'create' ? launchPlan.model : launchPlan.fallback.model;
 			const context = {
@@ -10484,11 +12324,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 		launchPlan = {
 			...launchPlan,
 			availableModels,
-			modelPolicyModels: () => credentials ? availableModels() : this._capiModels.map(model => this._asPresented(model)),
+			modelPolicyModels: () => credentials ? catalog()?.models ?? [] : this._capiModels.map(model => this._asPresented(model)),
 			autoTierSupport: () => credentials ? getScopedAutoModeTierSupport(this._getScopedModelCatalog(credentials)) : getAdvertisedAutoModeTierSupport(),
 			managedSettingsResolver: this._managedSettingsResolver,
+			modelSources: (selectedModel, hasActiveTurn) => this._getModelSourceSessionConfig(selectedModel, hasActiveTurn),
 		};
 		const { owner, chatChannelUri } = identity;
+		const chatKey = chatChannelUri.toString();
 		const workspace = launchPlan.workingDirectory && toCopilotWorkspace(launchPlan.workingDirectory);
 		launchPlan = {
 			...launchPlan,
@@ -10516,6 +12358,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				resource: identity.resource,
 				rawSessionId: launchPlan.sessionId,
 				onDidSessionProgress: this._onDidChatProgress,
+				nextActionPrediction: this.nextActionPrediction,
 				onSessionEvent: event => {
 					if (this._onDidChatSessionEvent.hasListeners()) {
 						const metadata = toCopilotSessionMetadataEvent(chatChannelUri, event);
@@ -10524,14 +12367,31 @@ export class CopilotAgent extends Disposable implements IAgent {
 						}
 					}
 				},
+				startSessionSync: (sdk, lifetime) => this._sessionSync.start(
+					identity.resource ?? owner.get(), sdk, lifetime,
+					() => isEqual(identity.resource, owner.get()) && owner.isDefaultChat?.() !== false,
+					owner.onDidChange,
+					!launchPlan.isEphemeral && !launchPlan.accountContext && !credentials && workspace?.kind === 'local' && !this._gitHubEndpointService.getEnterpriseHost(),
+					launchPlan.workspaceless ? this._workspacelessScratchDir(launchPlan.sessionId) : undefined,
+				),
+				stopSessionSync: sdk => this._sessionSync.stop(sdk),
 				sessionLauncher: this._sessionLauncher,
 				sandboxCertificate: this._sandboxCertificate,
 				launchPlan: localModelProvider ? { ...launchPlan, localModelProvider } : launchPlan,
 				shellManager: launchPlan.shellManager,
 				workingDirectory: launchPlan.workingDirectory,
 				pathMapper: createCopilotSessionPathMapper(workspace, resourceJoinPath(this._copilotHomeService.home, 'session-state', launchPlan.sessionId)),
+				getSessionPathRoots: () => this._getSessionPathRoots(),
 				customizationDirectory,
 				clientSnapshot: launchPlan.snapshot,
+				onHistoryRewritten: () => this._modelRouterGuidance.historyRewritten(chatKey),
+				// An ephemeral session does none of the chat's work and is sent no note.
+				onHostInstructionsDelivered: launchPlan.isEphemeral ? undefined : () => {
+					if (this._modelRouterGuidance.noteDelivered(chatKey)) {
+						this._logService.info(`[ModelRouter] ${chatKey}: a guidance note reached the agent`);
+					}
+				},
+				builtinPluginDirectories: this._builtinPluginDirectories,
 				activeClientToolSet: launchPlan.activeClientToolSet,
 				currentActiveClientToolSet: () => {
 					const current = this._activeClients.get(owner.get());
@@ -10548,14 +12408,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 				},
 				// MCP reconcile has no host call of its own, so read the retained host snapshot lazily.
 				hostCustomizations: () => this._retainedHostCustomizations(owner.get()),
-				getUserMcpServers: async () => {
-					const client = await this._ensureClient();
-					return (await client.rpc.mcp.config.list()).servers;
-				},
+				getUserMcpServers: async () => this._readUserMcpServers(await this._ensureClient()),
 				getInstalledPlugins: async () => {
 					const client = await this._ensureClient();
 					return (await client.rpc.plugins.list()).plugins;
 				},
+				pluginMutations: this._pluginMutations,
 				serverToolHost: this._serverToolHost,
 				onTurnEnded: () => this._onChatTurnEnded(),
 				computerUsePermissionSetup: () => this._computerUsePermissionSetup.value,
@@ -10569,6 +12427,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				telemetryContext: () => this.getTelemetryContext(),
 				restrictedTelemetryEnabled: () => this._restrictedTelemetryEnabled,
 				canvasHandoff: this._canvasHandoffForChat(chatChannelUri),
+				extensionSessionApprovals: launchPlan.isEphemeral ? undefined : this._extensionSessionApprovalsForChat(chatKey),
 			},
 		);
 		return agentSession;
@@ -10578,13 +12437,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private async _disabledRootMcpServers(session: URI, snapshot: IActiveClientSnapshot): Promise<readonly string[]> {
 		await this._customizationEnablementService.initializeSession(session.toString());
 		const client = await this._ensureClient();
-		let userServers: Awaited<ReturnType<CopilotClient['rpc']['mcp']['config']['list']>>;
+		let userServers: Awaited<ReturnType<CopilotClient['rpc']['mcp']['config']['list']>>['servers'];
 		try {
-			userServers = await client.rpc.mcp.config.list();
+			userServers = await this._readUserMcpServers(client);
 		} catch (error) {
 			throw new CopilotMcpConfigReadError(error);
 		}
-		const rootServers = this._rootMcpCustomizations(AgentSession.id(session), snapshot.mcpServers, Object.keys(userServers.servers));
+		const rootServers = this._rootMcpCustomizations(AgentSession.id(session), snapshot.mcpServers, Object.keys(userServers));
 		const enablement = getSdkMcpServerEnablement(resolveCustomizationEnablement(
 			this._customizationEnablementService,
 			session,
@@ -10598,30 +12457,41 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/**
 	 * The single source of runtime-owned top-level MCP entries for a session: the live SDK session's servers, or the
-	 * configured root servers before one exists. Read on demand so whole-list publications never use a stale copy.
+	 * configured root servers and the last live chat's retained Connector servers before or between live chats. Read
+	 * on demand so whole-list publications never use a stale copy of a live session.
 	 */
 	private _topLevelMcpServers(session: URI): ITopLevelMcpServers {
 		const sessionChat = this._findSessionChat(session);
 		if (sessionChat) {
 			return { customizations: sessionChat.topLevelMcpCustomizations(), owners: sessionChat.mcpServerOwners?.() };
 		}
-		const configured = this._activeClients.get(session)?.configuredMcpServers() ?? {};
-		return { customizations: this._rootMcpCustomizations(AgentSession.id(session), configured) };
+		const client = this._activeClients.get(session);
+		const root = this._rootMcpCustomizations(AgentSession.id(session), client?.configuredMcpServers() ?? {});
+		const rootNames = new Set(root.map(server => server.name));
+		return { customizations: [...root, ...(client?.retainedConnectorMcpServers.filter(server => !rootNames.has(server.name)) ?? [])] };
 	}
 
 	private _rootMcpCustomizations(sessionId: string, mcpServers: AgentHostMcpServers, additionalServerNames: Iterable<string> = []): McpServerCustomization[] {
 		const serverNames = new Set([...Object.keys(mcpServers), ...additionalServerNames]);
-		if (this._isGitHubMcpServerEnabled()) {
+		const addsRuntimeGitHubServer = !serverNames.has(GITHUB_MCP_SERVER_NAME) && this._isGitHubMcpServerEnabled();
+		if (addsRuntimeGitHubServer) {
 			serverNames.add(GITHUB_MCP_SERVER_NAME);
 		}
+		// The runtime's GitHub server is built in only when the user's own Copilot MCP configuration
+		// is known not to define a server by that name; until it has been read, the source stays unknown.
+		const isRuntimeGitHubServer = addsRuntimeGitHubServer && this._userMcpServerNames !== undefined && !this._userMcpServerNames.has(GITHUB_MCP_SERVER_NAME);
 		return [...serverNames].map(name => {
 			const id = buildMcpTopLevelCustomizationId(this.id, sessionId, name);
+			const meta = isRuntimeGitHubServer && name === GITHUB_MCP_SERVER_NAME
+				? withMcpServerControllingSettingMeta(withMcpServerSourceMeta(undefined, 'builtin'), AgentHostGitHubMcpServerEnabledSettingId)
+				: undefined;
 			return {
 				type: CustomizationType.McpServer,
 				id,
 				uri: id,
 				name,
 				state: { kind: McpServerStatus.Stopped },
+				...(meta ? { _meta: meta } : {}),
 			};
 		});
 	}
@@ -10635,6 +12505,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}, () => {
 			this._slashCommandProvider.clearCache();
 			void activeClient.pluginController.refreshDiscovery();
+		}, () => {
+			void activeClient.pluginController.publishIfRuntimePluginsChanged();
+		}, ({ model, turnStartedAt }) => {
+			const source = this._modelSourceModels.find(candidate => candidate.id === model);
+			if (source) {
+				this._onDidRejectModelSourceCredential.fire({ id: source.modelSourceId, turnStartedAt });
+			}
 		});
 	}
 
@@ -10735,7 +12612,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			session.dispose();
 			throw new CancellationError();
 		}
-		const extensionLaunchAdmission = await this._acquireExtensionLaunchAdmission(session.extensionLaunchDirectories);
+		const extensionLaunchAdmission = await this._acquireProjectExtensionLaunchAdmission(session);
 		if (this._isShuttingDown || token.isCancellationRequested) {
 			extensionLaunchAdmission.dispose();
 			session.dispose();
@@ -10746,9 +12623,31 @@ export class CopilotAgent extends Disposable implements IAgent {
 		this._copilotChatDiscovery.ignoreSession(session.sessionId);
 		// Managed plugins often finish preparing while the session is created, before its entry subscribes.
 		let runtimePluginsChangedBeforeRegistration = false;
-		const runtimePluginsListener = session.onDidChangeRuntimePlugins(() => { runtimePluginsChangedBeforeRegistration = true; });
+		let runtimeContributionsReloadedBeforeRegistration = false;
+		const runtimePluginsListener = combinedDisposable(
+			session.onDidChangeRuntimePlugins(() => { runtimePluginsChangedBeforeRegistration = true; }),
+			session.onDidReloadRuntimeContributions(() => { runtimeContributionsReloadedBeforeRegistration = true; }),
+		);
+		// Live-session reconciliation skips a session until it registers, so it catches up with any trust change itself.
+		let reconciledTrustState = extensionLaunchAdmission.trustState;
 		try {
 			await session.initializeSession(token);
+			const changeDuringInitialization = this._projectExtensionLaunchPolicy.trustChangeSince(reconciledTrustState);
+			if (session.canvasRuntimeEnabled && changeDuringInitialization) {
+				reconciledTrustState = this._projectExtensionLaunchPolicy.trustState;
+				const reconciliation = await this._projectExtensionLaunchPolicy.reconciliationFor(changeDuringInitialization);
+				try {
+					await session.reconcileProjectExtensionsAfterTrustChange(reconciliation);
+				} catch (error) {
+					// It throws only when a revocation fails: an extension that may run without trust fails the session. Its caller
+					// then disposes it, which disconnects the runtime only on a best-effort basis, so it is destroyed here.
+					if (error instanceof CopilotProjectExtensionRevocationError) {
+						session.markProjectExtensionRevocationRequiresRestart();
+						await this._destroyLiveSession(session, true);
+					}
+					throw error;
+				}
+			}
 			await beforeRegistration?.();
 			if (session.hasPendingConnectorRefresh) {
 				await session.refreshConnectors();
@@ -10759,14 +12658,34 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}
 			runtimePluginsListener.dispose();
 			register();
+			const changeBeforeRegistration = this._projectExtensionLaunchPolicy.trustChangeSince(reconciledTrustState);
+			if (session.canvasRuntimeEnabled && changeBeforeRegistration) {
+				try {
+					await session.reconcileProjectExtensionsAfterTrustChange(await this._projectExtensionLaunchPolicy.reconciliationFor(changeBeforeRegistration));
+				} catch (error) {
+					this._logService.error(`[Copilot:${session.sessionId}] Failed to reconcile project extensions after registration`, error);
+					if (error instanceof CopilotProjectExtensionRevocationError) {
+						// The caller is about to use this session, and a session it just created has no restart reason to check.
+						// Initialization already holds the chat's queue, so it destroys the session directly.
+						session.markProjectExtensionRevocationRequiresRestart();
+						await this._destroyLiveSession(session, true);
+						throw error;
+					}
+				}
+			}
 		} finally {
 			runtimePluginsListener.dispose();
 			this._sessionsPendingRegistration.deleteAndLeak(session);
 		}
-		if (runtimePluginsChangedBeforeRegistration) {
-			const entry = this._chatEntriesBySdkId.get(session.sessionId);
-			if (entry?.chatSession === session) {
+		const entry = this._chatEntriesBySdkId.get(session.sessionId);
+		if (entry?.chatSession === session) {
+			this._schedulePluginAutoUpdate(session);
+			if (runtimePluginsChangedBeforeRegistration) {
 				entry.refreshRuntimePlugins();
+			} else if (isAgentChatDefaultChat({ resource: session.resourceUri, owner: session.ownerRef })) {
+				this._activeClients.get(session.ownerSessionUri)?.pluginController.publishWhenSettled(true);
+			} else if (runtimeContributionsReloadedBeforeRegistration) {
+				entry.reloadRuntimeContributions();
 			}
 		}
 	}
@@ -10847,17 +12766,27 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// chat-only move (`copilot.sharedCustomizationDirectories` is kept only
 		// for older builds).
 		const customizationDirectory = resolvedWorkingDirectory;
-		// Always create an ActiveClient so the snapshot includes host +
-		// session-discovered customizations, even when no client has
-		// registered an active-client handle yet.
-		const activeClient = this._getOrCreateActiveClient(owner.get(), customizationDirectory);
-		activeClient.pluginController.reanchor(customizationDirectory);
+		// Client tools and customizations are registered on the owning session's
+		// ActiveClient, so resume must read that one: keying it by the SDK
+		// session's own URI would snapshot no client tools and launch without tool search.
+		// Always create it so the snapshot includes host + session-discovered
+		// customizations, even when no client has registered an active-client handle yet.
+		const ownerSession = owner.get();
+		const isDefaultChat = isAgentChatDefaultChat({ resource: sessionUri, owner });
+		const ownerAnchors = isDefaultChat ? undefined : await this._getSessionCustomizationAnchors(ownerSession, this._sessionSettings.get(ownerSession));
+		const activeClient = this._getOrCreateActiveClient(ownerSession, isDefaultChat ? customizationDirectory : ownerAnchors?.directory);
 		// Multi-root: re-attach the non-primary roots so discovery spans every
 		// root on resume. Empty when single-root / gated off. A send-time
 		// snapshot supersedes the persisted restoration seed.
 		const launchWorkingDirectories = this._workingDirectoriesForResume(storedMetadata, workingDirectories) ?? storedMetadata.workingDirectories;
 		const additionalDirectories = this._additionalCustomizationDirectories(launchWorkingDirectories);
-		activeClient.pluginController.setAdditionalDirectories(additionalDirectories);
+		if (isDefaultChat) {
+			// The published view follows the default chat's own folders.
+			activeClient.pluginController.reanchor(customizationDirectory);
+			activeClient.pluginController.setAdditionalDirectories(additionalDirectories);
+		} else if (ownerAnchors?.applyAdditional) {
+			activeClient.pluginController.setAdditionalDirectories(ownerAnchors.additionalDirectories);
+		}
 		// The chat's own anchor set (the published view's), held until its entry holds it.
 		const anchor = await this._acquireChatCustomizationAnchor(activeClient, customizationDirectory, additionalDirectories, storedMetadata.workspaceless === true);
 		try {
@@ -10883,10 +12812,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 				disabledRootMcpServers,
 				activeClientToolSet: activeClient.toolSet,
 				shellManager,
-				githubCredentials: this._getGitHubSessionCredentials(chatChannelUri),
+				...this._getSessionCredentials(chatChannelUri),
 				workspaceless: storedMetadata.workspaceless,
 				stageRecorder,
 				...surface,
+				...(this._chatsKeepingRestoredPermissionMode.has(chatChannelUri.toString()) ? { keepsRestoredPermissionMode: true } : {}),
 				fallback: {
 					model: storedMetadata.model,
 					longContextWindow: this._longContextWindowFor(storedMetadata.model?.id),
@@ -11373,6 +13303,7 @@ class SessionDiscoveredEntry extends Disposable {
 		workingDirectories: readonly URI[],
 		userHome: URI,
 		private readonly _getClient: () => Promise<CopilotClient>,
+		private readonly _sessionPlugins: SessionPluginInventory,
 		private readonly _onDidRefresh: () => void,
 		@ILogService private readonly _logService: ILogService,
 		@IInstantiationService instantiationService: IInstantiationService,
@@ -11460,7 +13391,7 @@ class SessionDiscoveredEntry extends Disposable {
 
 	private async _refresh(token: CancellationToken): Promise<boolean> {
 		try {
-			const customizations = await this._discovery.discover(await this._getClient(), token);
+			const customizations = await this._discovery.discover(await this._getClient(), token, this._sessionPlugins);
 			if (token.isCancellationRequested) {
 				return false;
 			}
@@ -11553,6 +13484,15 @@ class PluginController extends Disposable {
 	private _hostSync: Promise<readonly IResolvedCustomization[]> = Promise.resolve([]);
 	private _hostRevision = 0;
 	private _lastAppliedRefs: readonly Customization[] = [];
+	private _runtimePluginContentRevision = generateUuid();
+
+	get runtimePluginContentRevision(): string {
+		return this._runtimePluginContentRevision;
+	}
+
+	invalidateRuntimePluginContents(): void {
+		this._runtimePluginContentRevision = generateUuid();
+	}
 
 	constructor(
 		private readonly _getClient: () => Promise<CopilotClient>,
@@ -11602,8 +13542,8 @@ class PluginController extends Disposable {
 	}
 
 	/** Creates a per-session controller that reads host-customization and runtime MCP state lazily. */
-	public createSessionController(session: URI, directory: URI | undefined, hostCustomizations: () => readonly Customization[], topLevelMcpServers: () => ITopLevelMcpServers, isDefaultChatWorkspaceless: () => boolean): SessionPluginController {
-		return this._instantiationService.createInstance(SessionPluginController, this, session, directory, hostCustomizations, topLevelMcpServers, isDefaultChatWorkspaceless);
+	public createSessionController(session: URI, directory: URI | undefined, hostCustomizations: () => readonly Customization[], topLevelMcpServers: () => ITopLevelMcpServers, isDefaultChatWorkspaceless: () => boolean, installedPlugins: () => Promise<readonly IAgentPluginInstallation[]>, sessionPlugins: SessionPluginInventory): SessionPluginController {
+		return this._instantiationService.createInstance(SessionPluginController, this, session, directory, hostCustomizations, topLevelMcpServers, isDefaultChatWorkspaceless, installedPlugins, sessionPlugins);
 	}
 
 	/**
@@ -11685,20 +13625,7 @@ class PluginController extends Disposable {
 		return {
 			customization: {
 				...baseCustomization,
-				children: toChildCustomizations([parsed]).map(child => {
-					if (child.type !== CustomizationType.Agent) {
-						return child;
-					}
-					const resource = URI.parse(child.uri);
-					const path = isEqualOrParent(resource, materializedRoot) ? relativePath(materializedRoot, resource) : undefined;
-					return path === undefined ? child : {
-						...child,
-						_meta: {
-							...child._meta,
-							...toAgentCustomizationMeta({ 'vscode.sourceUri': resourceJoinPath(sourceRoot, path).toString() }),
-						},
-					};
-				}),
+				children: toChildCustomizations([parsed]).map(child => withCustomizationSourceUri(child, materializedRoot, sourceRoot)),
 			},
 			pluginDir,
 			plugin: parsed,
@@ -11760,6 +13687,7 @@ class CustomizationAnchor extends Disposable {
 		private readonly _workspaceDirectories: readonly URI[],
 		private readonly _userHome: URI,
 		private readonly _getClient: () => Promise<CopilotClient>,
+		private readonly _sessionPlugins: SessionPluginInventory,
 		private readonly _onDidChange: () => void,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@IFileService private readonly _fileService: IFileService,
@@ -11774,7 +13702,7 @@ class CustomizationAnchor extends Disposable {
 			return undefined;
 		}
 		if (!this._discovered.value) {
-			this._discovered.value = this._instantiationService.createInstance(SessionDiscoveredEntry, this._workspaceDirectories, this._userHome, this._getClient, this._onDidChange);
+			this._discovered.value = this._instantiationService.createInstance(SessionDiscoveredEntry, this._workspaceDirectories, this._userHome, this._getClient, this._sessionPlugins, this._onDidChange);
 		}
 		return this._discovered.value;
 	}
@@ -11817,6 +13745,13 @@ class SessionPluginController extends Disposable {
 	readonly onDidPublish = this._onDidPublish.event;
 	private readonly _enablementReady: Promise<void>;
 	private _isEnablementReady = false;
+	private _runtimePlugins: readonly PluginCustomization[] = [];
+	private readonly _runtimePluginsRefresh = new Sequencer();
+	private readonly _runtimePluginsChangeCheck = this._register(new Throttler());
+	private readonly _runtimePluginContents = new ResourceMap<{ readonly version: string | undefined; readonly contentRevision: string; readonly parsed: Promise<IParsedPlugin | undefined> }>();
+	private readonly _runtimePluginWatchers = this._register(new DisposableResourceMap<DisposableStore>());
+	/** One recursive watcher on the runtime's install root, shared by the plugins installed under it. */
+	private readonly _installedPluginsRootWatcher = this._register(new MutableDisposable());
 
 	private readonly _previousDirectories: URI[] = [];
 	private _indexedDesiredCustomizations: readonly Customization[] | undefined;
@@ -11847,10 +13782,15 @@ class SessionPluginController extends Disposable {
 		private readonly _topLevelMcpServers: () => ITopLevelMcpServers,
 		/** Whether the default chat, whose folders the published view follows, is workspace-less. */
 		private readonly _isDefaultChatWorkspaceless: () => boolean,
+		private readonly _installedPlugins: () => Promise<readonly IAgentPluginInstallation[]>,
+		/** Reads the plugin inventory of the session's default chat, which carries the organization's requirements. */
+		private readonly _sessionPlugins: SessionPluginInventory,
 		@ILogService private readonly _logService: ILogService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@IAgentHostCustomizationEnablementService private readonly _customizationEnablementService: IAgentHostCustomizationEnablementService,
 		@IAgentConfigurationService private readonly _configurationService: IAgentConfigurationService,
+		@IFileService private readonly _fileService: IFileService,
+		@ICopilotHomeService private readonly _copilotHomeService: ICopilotHomeService,
 	) {
 		super();
 		this._enablementReady = this._customizationEnablementService.initializeSession(this._session.toString()).then(() => {
@@ -11861,6 +13801,7 @@ class SessionPluginController extends Disposable {
 				anchor.dispose();
 			}
 			this._anchors.clear();
+			this._runtimePluginContents.clear();
 		}));
 	}
 
@@ -11874,7 +13815,7 @@ class SessionPluginController extends Disposable {
 		let entry = this._anchors.get(key);
 		if (!entry) {
 			const workspaceDirectories = workspaceless ? [] : [directory, ...additionalDirectories];
-			const anchor: CustomizationAnchor = this._instantiationService.createInstance(CustomizationAnchor, key, directory, additionalDirectories, workspaceDirectories, this._parent.getUserHome(), () => this._parent.getClient(), () => this._onDidChangeAnchor(anchor));
+			const anchor: CustomizationAnchor = this._instantiationService.createInstance(CustomizationAnchor, key, directory, additionalDirectories, workspaceDirectories, this._parent.getUserHome(), () => this._parent.getClient(), this._sessionPlugins, () => this._onDidChangeAnchor(anchor));
 			entry = { anchor, refs: 0 };
 			if (this._store.isDisposed) {
 				// A late acquisition after session finalize owns its anchor outright.
@@ -11962,8 +13903,128 @@ class SessionPluginController extends Disposable {
 	}
 
 	/** Re-runs discovery for every live anchor set; a changed published set republishes the session's customizations. */
-	public async refreshDiscovery(): Promise<void> {
-		await Promise.all([...this._anchors.values()].map(({ anchor }) => anchor.refreshDiscovery()));
+	public async refreshDiscovery(refreshRuntimeContents = true): Promise<void> {
+		if (refreshRuntimeContents) {
+			this._parent.invalidateRuntimePluginContents();
+		}
+		await Promise.all([
+			this._refreshRuntimePlugins(),
+			...[...this._anchors.values()].map(({ anchor }) => anchor.refreshDiscovery()),
+		]);
+		this._publish(() => ({ type: ActionType.SessionCustomizationsChanged, customizations: [...this.getCustomizations()] }));
+	}
+
+	private _refreshRuntimePlugins(): Promise<void> {
+		return this._runtimePluginsRefresh.queue(() => this._readRuntimePlugins());
+	}
+
+	private async _readRuntimePlugins(): Promise<void> {
+		if (this._store.isDisposed) {
+			return;
+		}
+		let installed: readonly IAgentPluginInstallation[];
+		try {
+			installed = await this._installedPlugins();
+		} catch (error) {
+			this._logService.warn('[Copilot:SessionPluginController] Failed to read runtime plugin inventory', error);
+			// Retain ownership and content, but never reuse an unconfirmed activation decision.
+			this._runtimePlugins = this._runtimePlugins.map(plugin => ({
+				...plugin,
+				load: { kind: CustomizationLoadStatus.Error, message: localize('copilotAgent.pluginInventoryError', "Plugin activation is unavailable.") },
+				_meta: withRuntimePluginEnablement(plugin._meta, { ...readRuntimePluginEnablement(plugin)!, effectiveEnabled: undefined }),
+				enablement: [{ kind: CustomizationEnablementKind.Global, enabled: false }],
+			}));
+			return;
+		}
+		if (this._store.isDisposed) {
+			return;
+		}
+		const resources = new ResourceSet(installed.flatMap(plugin => plugin.resource ? [plugin.resource] : []));
+		for (const resource of this._runtimePluginWatchers.keys()) {
+			if (!resources.has(resource)) {
+				this._runtimePluginWatchers.deleteAndDispose(resource);
+				this._runtimePluginContents.delete(resource);
+			}
+		}
+		if (![...resources].some(resource => this._isUnderInstalledPluginsRoot(resource))) {
+			this._installedPluginsRootWatcher.clear();
+		}
+		const plugins = await Promise.all(installed.map(async installation => {
+			if (!installation.resource || installation.enabled === undefined) {
+				return undefined;
+			}
+			const uri = installation.resource.toString();
+			const contents = this._readRuntimePluginContents(installation.resource, installation.version);
+			const parsed = await contents.parsed;
+			return {
+				type: CustomizationType.Plugin,
+				id: customizationId(uri),
+				uri,
+				name: installation.name,
+				version: installation.version,
+				load: parsed
+					? { kind: installation.effectiveEnabled === undefined ? CustomizationLoadStatus.Loading : CustomizationLoadStatus.Loaded }
+					: { kind: CustomizationLoadStatus.Error, message: localize('copilotAgent.pluginParseError', "Error parsing plugin.") },
+				children: parsed ? toChildCustomizations([parsed]).map(child => ({
+					...child,
+					_meta: withCustomizationDiscoveryMeta(child._meta, { ...readCustomizationDiscoveryMeta(child), source: 'plugin' }),
+				})) : [],
+				_meta: withCustomizationTeamProvided(withRuntimePluginEnablement(undefined, {
+					provider: COPILOT_CLI_AGENT_PROVIDER_ID,
+					plugin: installation.directSourceId ?? `${installation.name}@${installation.marketplace}`,
+					globalEnabled: installation.enabled,
+					effectiveEnabled: installation.effectiveEnabled,
+					repositoryEnabled: installation.repositoryEnabled,
+					repositorySupported: !!installation.marketplace,
+					managedDesiredEnabled: installation.managedDesiredEnabled,
+					contentRevision: contents.contentRevision,
+				}), installation.team),
+				enablement: [{ kind: CustomizationEnablementKind.Global, enabled: installation.effectiveEnabled ?? false }],
+			} satisfies PluginCustomization;
+		}));
+		if (!this._store.isDisposed) {
+			this._runtimePlugins = plugins.filter(isDefined);
+		}
+	}
+
+	private _readRuntimePluginContents(resource: URI, version: string | undefined) {
+		if (!this._runtimePluginWatchers.has(resource)) {
+			const store = new DisposableStore();
+			this._runtimePluginWatchers.set(resource, store);
+			// The runtime replaces a plugin's directory when it updates it. Watching that
+			// directory itself fails on Windows when it is deleted, so plugins under the
+			// install root share a watcher on the root, which the runtime never replaces.
+			// Correlated watchers do not support recursive content invalidation.
+			if (this._isUnderInstalledPluginsRoot(resource)) {
+				if (!this._installedPluginsRootWatcher.value) {
+					this._installedPluginsRootWatcher.value = this._fileService.watch(this._installedPluginsRoot(), { recursive: true, excludes: [] });
+				}
+			} else {
+				store.add(this._fileService.watch(resource, { recursive: true, excludes: [] }));
+			}
+			store.add(this._fileService.onDidFilesChange(event => {
+				if (event.affects(resource)) {
+					this._parent.invalidateRuntimePluginContents();
+					this._runtimePluginContents.delete(resource);
+					void this.publishWhenSettled();
+				}
+			}));
+		}
+		let cached = this._runtimePluginContents.get(resource);
+		if (!cached || cached.version !== version || cached.contentRevision !== this._parent.runtimePluginContentRevision) {
+			cached = { version, contentRevision: this._parent.runtimePluginContentRevision, parsed: this._parent.tryParsePlugin(resource) };
+			this._runtimePluginContents.set(resource, cached);
+		}
+		return cached;
+	}
+
+	private _installedPluginsRoot(): URI {
+		return resourceJoinPath(this._copilotHomeService.home, 'installed-plugins');
+	}
+
+	private _isUnderInstalledPluginsRoot(resource: URI): boolean {
+		const root = this._installedPluginsRoot();
+		return !extUriBiasedIgnorePathCase.isEqual(resource, root) && extUriBiasedIgnorePathCase.isEqualOrParent(resource, root);
 	}
 
 	private _onDidChangeAnchor(anchor: CustomizationAnchor): void {
@@ -11971,10 +14032,7 @@ class SessionPluginController extends Disposable {
 		// another set picks up its changes from its next snapshot. Compared by
 		// key: the published view may not have re-read its set since it moved.
 		if (this._published.value?.object === anchor || (this._directory && anchor.key === this._anchorKey(this._directory, this._additionalDirectories))) {
-			this._publish(() => ({
-				type: ActionType.SessionCustomizationsChanged,
-				customizations: [...this.getCustomizations()],
-			}));
+			this.publishWhenSettled();
 		}
 	}
 
@@ -11983,11 +14041,38 @@ class SessionPluginController extends Disposable {
 	 * a move of the published view that no host operation republishes (a
 	 * chat-only move of the default chat): a set's initial scan does not notify.
 	 */
-	public publishWhenSettled(): void {
-		this.getCustomizationsSettled().then(() => this._publish(() => ({
-			type: ActionType.SessionCustomizationsChanged,
-			customizations: [...this.getCustomizations()],
-		})), error => this._logService.warn('[Copilot:SessionPluginController] Failed to publish customizations after the anchor moved', error));
+	public async publishWhenSettled(onlyIfRuntimePluginsChanged = false): Promise<void> {
+		try {
+			if (onlyIfRuntimePluginsChanged) {
+				const previous = this._runtimePlugins;
+				await this._refreshRuntimePlugins();
+				if (equals(previous, this._runtimePlugins)) {
+					return;
+				}
+			}
+			await this.getCustomizationsSettled();
+			this._publish(() => ({
+				type: ActionType.SessionCustomizationsChanged,
+				customizations: [...this.getCustomizations()],
+			}));
+		} catch (error) {
+			this._logService.warn('[Copilot:SessionPluginController] Failed to publish settled customizations', error);
+		}
+	}
+
+	/**
+	 * {@link publishWhenSettled} for runtime plugin changes only, coalescing
+	 * bursts of triggers to one check in flight and one pending.
+	 */
+	public async publishIfRuntimePluginsChanged(): Promise<void> {
+		if (this._store.isDisposed) {
+			return;
+		}
+		try {
+			await this._runtimePluginsChangeCheck.queue(() => this.publishWhenSettled(true));
+		} catch {
+			// The throttler rejects only once this controller is disposed.
+		}
 	}
 
 	/** The anchor set of the published view, or `undefined` before the session has a customization directory or once it is disposed. */
@@ -12072,10 +14157,24 @@ class SessionPluginController extends Disposable {
 		return resolveCustomizationEnablement(this._customizationEnablementService, this._session, customizations, this._clientChildEnablement(), undefined, owners).customizations;
 	}
 
+	private _runtimePlugin(customization: Pick<Customization, 'uri'>): PluginCustomization | undefined {
+		const uri = URI.parse(customization.uri);
+		const resource = uri.scheme === AGENT_HOST_FILE_SCHEME ? uri.with({ scheme: Schemas.file }) : uri;
+		return this._runtimePlugins.find(plugin => isEqual(URI.parse(plugin.uri), resource));
+	}
+
+	private _runtimeResolvedPlugin(item: IResolvedCustomization): PluginCustomization | undefined {
+		if (item.customization.clientId !== undefined) {
+			return item.pluginDir ? this._runtimePlugin({ uri: item.pluginDir.toString() }) : undefined;
+		}
+		return this._runtimePlugin(item.customization);
+	}
+
 	/** Host, client and the given anchor set's discovered customizations, with enablement resolved. */
 	private _resolveCustomizationEnablement(anchor: CustomizationAnchor | undefined) {
-		const hostCustomizations = this._parent.hostCustomizations();
-		const clientCustomizations = this._flattenClientCustomizations();
+		const discovered = anchor?.discoveredEntry()?.currentCustomizations() ?? [];
+		const hostCustomizations = this._parent.hostCustomizations().filter(item => !this._runtimeResolvedPlugin(item));
+		const clientCustomizations = this._flattenClientCustomizations().filter(item => !this._runtimeResolvedPlugin(item));
 		const explicitPluginIds = new Set([
 			...hostCustomizations,
 			...clientCustomizations,
@@ -12084,13 +14183,57 @@ class SessionPluginController extends Disposable {
 			...hostCustomizations.map(item => this._projectForPublish(item.customization)),
 			...clientCustomizations.map(item => this._projectForPublish(item.customization)),
 		];
-		const discovered = anchor?.discoveredEntry()?.currentCustomizations() ?? [];
 		const workspaceDefinitions = anchor?.mcpDiscoveryEntry()?.definitions ?? [];
 		const declaredMcpNames = new Set(getMcpServerCustomizations([
 			...result,
 			...workspaceDefinitions.map(definition => definition.customization),
 		]).map(server => server.name));
+		const runtimePlugins = this._runtimePlugins.map(plugin => {
+			const native = discovered.find(customization => customization.type === CustomizationType.Plugin && isEqual(URI.parse(customization.uri), URI.parse(plugin.uri)));
+			return { ...plugin, children: native?.type === CustomizationType.Plugin ? native.children ?? plugin.children : plugin.children };
+		});
+		const liveInventory: ITopLevelMcpServers = runtimePlugins.some(plugin => plugin.children?.some(child => child.type === CustomizationType.McpServer))
+			? this._topLevelMcpServers() : { customizations: [] };
+		const livePluginOwners = new Map(liveInventory.owners);
+		for (const server of liveInventory.customizations) {
+			if (server.type === CustomizationType.McpServer) {
+				const native = findDiscoveredPluginMcpServer(runtimePlugins, server.name, readMcpServerSource(server), readMcpServerSourcePlugin(server));
+				if (native) {
+					livePluginOwners.set(server.name, native.plugin.uri);
+				}
+			}
+		}
+		const runtimeMcpOwners = new Map<string, { readonly plugin: PluginCustomization; readonly priority: number }>();
+		for (const plugin of runtimePlugins) {
+			const native = discovered.find(candidate => candidate.type === CustomizationType.Plugin && isEqual(URI.parse(candidate.uri), URI.parse(plugin.uri)));
+			for (const child of plugin.children ?? []) {
+				if (child.type === CustomizationType.McpServer) {
+					const liveOwner = livePluginOwners.get(child.name);
+					// Inactive installations cannot reserve a live server's name ahead of active ones.
+					const priority = (readRuntimePluginEnablement(plugin)?.effectiveEnabled === true ? 4 : 0)
+						+ (liveOwner && isEqual(URI.parse(liveOwner), URI.parse(plugin.uri)) ? 2 : 0)
+						+ (native?.type === CustomizationType.Plugin && native.children?.some(server => server.type === CustomizationType.McpServer && server.name === child.name) ? 1 : 0);
+					const previous = runtimeMcpOwners.get(child.name);
+					if (!previous || priority > previous.priority) {
+						runtimeMcpOwners.set(child.name, { plugin, priority });
+					}
+				}
+			}
+		}
+		for (const plugin of runtimePlugins) {
+			const children = plugin.children?.filter(child => child.type !== CustomizationType.McpServer
+				|| !declaredMcpNames.has(child.name) && runtimeMcpOwners.get(child.name)?.plugin === plugin);
+			result.push({ ...plugin, children });
+			for (const child of children ?? []) {
+				if (child.type === CustomizationType.McpServer) {
+					declaredMcpNames.add(child.name);
+				}
+			}
+		}
 		for (const customization of discovered) {
+			if (this._runtimePlugin(customization)) {
+				continue;
+			}
 			if (customization.type === CustomizationType.Plugin && explicitPluginIds.has(customization.id)) {
 				continue;
 			}
@@ -12191,6 +14334,7 @@ class SessionPluginController extends Disposable {
 			...[...this._clients.values()].map(client => client.sync.catch(err => this._logService.warn('[Copilot:SessionPluginController] Client customization sync failed', err))),
 			anchor?.discoveredEntry()?.whenSettled(),
 			anchor?.mcpDiscoveryEntry()?.refresh(),
+			this._refreshRuntimePlugins(),
 		]);
 		return this.getCustomizations();
 	}
@@ -12212,6 +14356,7 @@ class SessionPluginController extends Disposable {
 			})),
 			anchor?.discoveredEntry()?.whenSettled(),
 			anchor?.mcpDiscoveryEntry()?.refresh(),
+			this._refreshRuntimePlugins(),
 		]);
 		return this._appliedCustomizations(host, anchor);
 	}
@@ -12282,17 +14427,21 @@ class SessionPluginController extends Disposable {
 		const desiredByUri = new Map(resolved.customizations.map(customization => [customization.uri, customization]));
 		const desiredById = new Map(resolved.customizations.map(customization => [customization.id, customization]));
 		const mcpEnablement = getSdkMcpServerEnablement(resolved);
+		const nativeMcpEnablement = getSdkMcpServerEnablement(resolved, { ignoreRuntimeOwnedParents: true });
 		const disabledNativeMcpServers: string[] = [];
 		for (const customization of resolved.customizations) {
+			const runtimeOwned = readRuntimePluginEnablement(customization) !== undefined;
 			for (const server of getMcpServerCustomizations([customization])) {
-				if (readCustomizationDiscoveryMeta(server)?.defaultEnabled === undefined || mcpEnablement.get(server.id) === true) {
+				if (readCustomizationDiscoveryMeta(server)?.defaultEnabled === undefined || nativeMcpEnablement.get(server.id) === true) {
 					continue;
 				}
 				const hostDecision = this._customizationEnablementService.resolve(this._session.toString(), {
 					...targetForMcpServer(server, customization.type === CustomizationType.Plugin ? customization.uri : undefined, false),
 					defaultEnabled: undefined,
 				});
-				if (hostDecision.kind === 'pending' || hostDecision.enablement.length > 0 || (customization.type === CustomizationType.Plugin && (customization.enablement?.length ?? 0) > 0)) {
+				if (hostDecision.kind === 'pending'
+					? !runtimeOwned
+					: hostDecision.enablement.length > 0 || (customization.type === CustomizationType.Plugin && !runtimeOwned && (customization.enablement?.length ?? 0) > 0)) {
 					disabledNativeMcpServers.push(server.name);
 				}
 			}
@@ -12311,7 +14460,8 @@ class SessionPluginController extends Disposable {
 		const discovered = anchor?.discoveredEntry()?.currentCustomizations() ?? [];
 		const discoveredDirectories = discovered.filter((customization): customization is DirectoryCustomization => customization.type === CustomizationType.Directory && isEnabledForSdk(customization));
 		const discoveredCustomizations = mapDiscoveredCustomizations(discoveredDirectories, anchor?.directory, anchor?.additionalDirectories ?? []);
-		const nativeAgents = discovered.flatMap(customization => customization.type === CustomizationType.Plugin && !resolved.explicitPluginIds.has(customization.id) && isEnabledForSdk(customization)
+		const nativeAgents = discovered.flatMap(customization => customization.type === CustomizationType.Plugin && !resolved.explicitPluginIds.has(customization.id)
+			&& (readRuntimePluginEnablement(desiredByUri.get(customization.uri) ?? customization) || isEnabledForSdk(customization))
 			? customization.children?.filter((child): child is AgentCustomization => child.type === CustomizationType.Agent) ?? []
 			: []);
 		const withSdkRegistration = (plugin: IParsedPlugin, pluginDir: URI | undefined): ICopilotPluginInfo => ({
@@ -12351,9 +14501,9 @@ class SessionPluginController extends Disposable {
 			...(disabledNativeMcpServers.length > 0 ? { disabledNativeMcpServers } : {}),
 			plugins: [
 				...workspaceMcp,
-				...host.filter(item => !!item.plugin && isEnabledForSdk(item.customization))
+				...host.filter(item => !!item.plugin && !this._runtimeResolvedPlugin(item) && isEnabledForSdk(item.customization))
 					.map(item => ({ ...withSdkRegistration(item.plugin!, item.pluginDir), sourceUri: URI.parse(item.customization.uri), ...(disabledChildren(item.customization) ? { disabledMcpServers: disabledChildren(item.customization) } : {}) })),
-				...this._flattenClientCustomizations().filter(item => !!item.plugin && isEnabledForSdk(item.customization))
+				...this._flattenClientCustomizations().filter(item => !!item.plugin && !this._runtimeResolvedPlugin(item) && isEnabledForSdk(item.customization))
 					.map(item => ({ ...withClientDefaults(item), sourceUri: URI.parse(item.customization.uri), ...(disabledChildren(item.customization) ? { disabledMcpServers: disabledChildren(item.customization) } : {}) })),
 			],
 			...discoveredCustomizations,
@@ -12675,7 +14825,7 @@ class SessionPluginController extends Disposable {
 	 * stable.
 	 */
 	private _projectForPublish<T extends Customization>(customization: T): T {
-		return this._applyEnablement(applyMcpServerRuntimeStates(customization, this.mcpServerStates.get()));
+		return withMcpServerLogsChannels(this._applyEnablement(applyMcpServerRuntimeStates(customization, this.mcpServerStates.get())), this._session.toString());
 	}
 }
 
@@ -12740,6 +14890,28 @@ class ActiveClient extends Disposable {
 	private readonly _knownChats = new Set<string>();
 
 	private readonly _preferredClientByChat = new Map<string, string>();
+
+	/**
+	 * Connector-owned MCP servers the session's last live default chat published. Copilot Connectors are discovered
+	 * only by a live SDK session, so these stay published while the session has none (for example once an unclaimed
+	 * pre-warmed chat expires) instead of disappearing from whole-list publications.
+	 */
+	private _retainedConnectorMcpServers: readonly McpServerCustomization[] = [];
+
+	get retainedConnectorMcpServers(): readonly McpServerCustomization[] {
+		return this._retainedConnectorMcpServers;
+	}
+
+	/** Retains the Connector-owned servers of a live default chat that is going away, settled as stopped. */
+	retainConnectorMcpServers(customizations: readonly Customization[]): void {
+		this._retainedConnectorMcpServers = customizations.flatMap(customization => {
+			if (customization.type !== CustomizationType.McpServer || readMcpServerConnectorName(customization) === undefined) {
+				return [];
+			}
+			const { channel: _channel, children: _children, ...retained } = customization;
+			return [{ ...retained, state: { kind: McpServerStatus.Stopped } }];
+		});
+	}
 
 	constructor(
 		private readonly _sessionUri: URI,
@@ -12830,6 +15002,22 @@ class ActiveClient extends Disposable {
 			return preferred;
 		}
 		return [...this._handles.keys()].find(clientId => this.contributesTo(clientId, chatKey));
+	}
+
+	/**
+	 * Resolve a window that explicitly contributes to `chatKey`. Unlike
+	 * {@link clientIdForChat}, returns `undefined` when `chatKey` has no live
+	 * contributors instead of falling back to another peer chat's window.
+	 */
+	explicitClientIdForChat(chatKey: string): string | undefined {
+		if (!this._knownChats.has(chatKey)) {
+			return undefined;
+		}
+		const preferred = this._preferredClientByChat.get(chatKey);
+		if (preferred && this._handles.has(preferred) && this._chatsByClient.get(preferred)?.has(chatKey)) {
+			return preferred;
+		}
+		return [...this._handles.keys()].find(clientId => this._chatsByClient.get(clientId)?.has(chatKey));
 	}
 
 	/** Client collisions prefer the chat's message sender; launch wiring resolves host collisions. */

@@ -245,7 +245,7 @@ export function extractDomainFromUri(uri: URI): string | undefined {
  *
  * Rules:
  * - If both lists are empty, the domain is denied (restrictive default).
- * - Denied patterns take precedence: if the domain matches any denied pattern, it is blocked.
+ * - Denied patterns take precedence. Denying localhost also blocks its reserved subdomains.
  * - If only denied patterns are configured (allowed is empty), any non-denied domain is allowed.
  * - If allowed patterns are configured, the domain must match at least one to be allowed.
  *
@@ -261,7 +261,9 @@ export function isDomainAllowed(domain: string, allowedPatterns: readonly string
 	}
 
 	// Denied patterns take precedence.
-	if (deniedPatterns.some(pattern => matchesDomainPattern(domain, pattern))) {
+	const isLocalhostSubdomain = domain.endsWith('.localhost');
+	if (deniedPatterns.some(pattern => matchesDomainPattern(domain, pattern)
+		|| (isLocalhostSubdomain && matchesDomainPattern('localhost', pattern)))) {
 		return false;
 	}
 

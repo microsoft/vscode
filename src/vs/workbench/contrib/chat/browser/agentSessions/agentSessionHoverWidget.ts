@@ -148,6 +148,8 @@ export class AgentSessionHoverWidget extends Disposable {
 					renderStyle: 'compact',
 					noHeader: true,
 					editable: false,
+					// A read-only preview: the widget that shows the chat docks its questions and approvals, which the preview must not take
+					renderInputRequests: false,
 				},
 				currentChatMode: () => ChatModeKind.Ask,
 			}
@@ -340,7 +342,7 @@ export class AgentSessionHoverWidget extends Disposable {
 		let statusLabel: string;
 		switch (status) {
 			case AgentSessionStatus.NeedsInput:
-				statusLabel = localize('agentSessionNeedsInput', "Needs Attention");
+				statusLabel = localize('agentSessionNeedsInput', "Needs input");
 				break;
 			case AgentSessionStatus.InProgress:
 				statusLabel = localize('agentSessionInProgress', "In Progress");
