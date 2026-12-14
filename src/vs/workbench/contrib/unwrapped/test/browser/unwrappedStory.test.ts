@@ -41,6 +41,9 @@ suite('VS Code Unwrapped story', () => {
 		const quotes = [quote('tokens', ['tokens']), quote('next', ['next']), quote('any', [])];
 		const dealt = unwrappedQuotesForPages(['gift', 'tokens', 'next', 'finale', 'extra'], quotes, () => 0).map(quote => quote.id);
 		assert.deepStrictEqual(dealt, ['any', 'tokens', 'next', 'next', 'any']);
+		const opening = { ...quote('opening', []), first: true };
+		const withOpening = unwrappedQuotesForPages(['gift', 'tokens', 'next', 'finale', 'extra'], [...quotes, opening], () => 0).map(quote => quote.id);
+		assert.deepStrictEqual(withOpening, ['opening', 'tokens', 'next', 'any', 'next']);
 		assert.deepStrictEqual(unwrappedQuotesForPages(['gift'], []), []);
 	});
 

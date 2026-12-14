@@ -21,74 +21,80 @@ export interface IUnwrappedQuote {
 	readonly topics: readonly string[];
 	/** Sample data: the handle is made up, so no avatar is loaded for it. */
 	readonly placeholder?: boolean;
+	/** Whether the quote always opens the story, on the first page, and appears nowhere else. */
+	readonly first?: boolean;
 	/** Whether the quote is about AI, so it is left out when AI features are turned off. */
 	readonly ai?: boolean;
 }
 
 /**
- * Sample quotes with made-up people, to hold the place until the team sends real ones. Each page of a recap shows one,
- * in a new random order every time, so the pool can grow as large as the team likes.
+ * Draft quotes to hold the place until the team sends real ones. The people are real members of the VS Code team, but
+ * the words are sample copy: each person needs to write or approve their own quote, and give their title, before this
+ * ships. Kai's opens every recap; each other page shows one of the rest, in a new random order every time, so the pool
+ * can grow as large as the team likes.
  */
 export function unwrappedQuotes(): readonly IUnwrappedQuote[] {
-	const pm = localize('unwrapped.quote.role.pm', "Product Manager, VS Code");
-	const engineer = localize('unwrapped.quote.role.engineer', "Software Engineer, VS Code");
-	const designer = localize('unwrapped.quote.role.designer', "Designer, VS Code");
-	const manager = localize('unwrapped.quote.role.manager', "Engineering Manager, VS Code");
+	const team = localize('unwrapped.quote.role.team', "VS Code team");
 	return [
 		{
-			id: 'sample-tokens', ai: true, topics: ['tokens'],
+			id: 'kieferrm', first: true, topics: [],
+			text: localize('unwrapped.quote.welcome', "Thank you for building with us this year. Let's look back at what you made."),
+			name: 'Kai Maetzel', role: team, handle: 'kieferrm',
+		},
+		{
+			id: 'digitarald', ai: true, topics: ['tokens'],
 			text: localize('unwrapped.quote.tokens', "Every token is a question someone cared enough to ask. Thank you for asking so many good ones."),
-			name: 'Sample Person A', role: pm, handle: 'sample-handle-a', placeholder: true,
+			name: 'Harald Kirschner', role: team, handle: 'digitarald',
 		},
 		{
-			id: 'sample-rhythm', topics: ['rhythm', 'editorRhythm'],
+			id: 'bpasero', topics: ['rhythm', 'editorRhythm'],
 			text: localize('unwrapped.quote.rhythm', "Late nights, early mornings, whatever your rhythm, we built the editor to keep up with it."),
-			name: 'Sample Person B', role: engineer, handle: 'sample-handle-b', placeholder: true,
+			name: 'Benjamin Pasero', role: team, handle: 'bpasero',
 		},
 		{
-			id: 'sample-longest', ai: true, topics: ['longest'],
+			id: 'roblourens', ai: true, topics: ['longest'],
 			text: localize('unwrapped.quote.longest', "Long turns mean big problems. We love seeing what you hand off to the agent."),
-			name: 'Sample Person C', role: engineer, handle: 'sample-handle-c', placeholder: true,
+			name: 'Rob Lourens', role: team, handle: 'roblourens',
 		},
 		{
-			id: 'sample-models', ai: true, topics: ['models'],
+			id: 'connor4312', ai: true, topics: ['models'],
 			text: localize('unwrapped.quote.models', "Picking the right model for the job is a skill. You clearly have it."),
-			name: 'Sample Person D', role: pm, handle: 'sample-handle-d', placeholder: true,
+			name: 'Connor Peet', role: team, handle: 'connor4312',
 		},
 		{
-			id: 'sample-toolkit', ai: true, topics: ['toolkit'],
+			id: 'sandy081', ai: true, topics: ['toolkit'],
 			text: localize('unwrapped.quote.toolkit', "Skills and MCP servers are how you teach VS Code your way of working. Keep building your toolkit."),
-			name: 'Sample Person E', role: engineer, handle: 'sample-handle-e', placeholder: true,
+			name: 'Sandeep Somavarapu', role: team, handle: 'sandy081',
 		},
 		{
-			id: 'sample-languages', topics: ['languages', 'extensions'],
+			id: 'aeschli', topics: ['languages', 'extensions'],
 			text: localize('unwrapped.quote.languages', "Whatever language you write, someone on the team or in the community made it feel at home."),
-			name: 'Sample Person F', role: designer, handle: 'sample-handle-f', placeholder: true,
+			name: 'Martin Aeschlimann', role: team, handle: 'aeschli',
 		},
 		{
-			id: 'sample-commits', topics: ['commits', 'github'],
+			id: 'lszomoru', topics: ['commits', 'github'],
 			text: localize('unwrapped.quote.commits', "Every commit is a small promise kept. Here's to all the ones you shipped this year."),
-			name: 'Sample Person G', role: engineer, handle: 'sample-handle-g', placeholder: true,
+			name: 'Ladislau Szomoru', role: team, handle: 'lszomoru',
 		},
 		{
-			id: 'sample-editor', topics: ['editor', 'projects'],
+			id: 'alexdima', topics: ['editor', 'projects'],
 			text: localize('unwrapped.quote.editor', "We see the editor as your workshop. Thanks for making it yours."),
-			name: 'Sample Person H', role: manager, handle: 'sample-handle-h', placeholder: true,
+			name: 'Alexandru Dima', role: team, handle: 'alexdima',
 		},
 		{
-			id: 'sample-thanks-1', topics: ['next'],
+			id: 'pierceboggan', topics: ['next'],
 			text: localize('unwrapped.quote.thanks1', "Every feature we shipped this year started with feedback from someone like you. Thank you."),
-			name: 'Sample Person I', role: pm, handle: 'sample-handle-i', placeholder: true,
+			name: 'Pierce Boggan', role: team, handle: 'pierceboggan',
 		},
 		{
-			id: 'sample-thanks-2', topics: ['finale'],
+			id: 'meganrogge', topics: ['finale'],
 			text: localize('unwrapped.quote.thanks2', "We read every issue you file. Keep them coming, they shape what we build next."),
-			name: 'Sample Person J', role: engineer, handle: 'sample-handle-j', placeholder: true,
+			name: 'Megan Rogge', role: team, handle: 'meganrogge',
 		},
 		{
-			id: 'sample-thanks-3', topics: ['intro', 'year'],
+			id: 'jrieken', topics: ['intro', 'year'],
 			text: localize('unwrapped.quote.thanks3', "Showing up is the hardest part. You did it all year, and we're glad you did it with us."),
-			name: 'Sample Person K', role: designer, handle: 'sample-handle-k', placeholder: true,
+			name: 'Johannes Rieken', role: team, handle: 'jrieken',
 		},
 	];
 }
@@ -99,11 +105,13 @@ export function unwrappedQuoteAttribution(quote: IUnwrappedQuote): string {
 }
 
 /**
- * Gives each page its own quote, shuffled again for every recap. A page gets a quote that names it when one is left,
- * otherwise the next one in the shuffle that no later page names. Quotes repeat only once every one has been shown.
+ * Gives each page its own quote, shuffled again for every recap. The first page gets the opening quote, if there is one.
+ * Every other page gets a quote that names it when one is left, otherwise the next one in the shuffle that no later page
+ * names. Quotes repeat only once every one has been shown.
  */
 export function unwrappedQuotesForPages(pageIds: readonly string[], quotes: readonly IUnwrappedQuote[], random: () => number = Math.random): IUnwrappedQuote[] {
-	const shuffled = [...quotes];
+	const opening = quotes.find(quote => quote.first);
+	const shuffled = quotes.filter(quote => !quote.first);
 	for (let i = shuffled.length - 1; i > 0; i--) {
 		const j = Math.min(i, Math.floor(random() * (i + 1)));
 		[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
@@ -111,6 +119,10 @@ export function unwrappedQuotesForPages(pageIds: readonly string[], quotes: read
 	const result: IUnwrappedQuote[] = [];
 	let left: IUnwrappedQuote[] = [];
 	pageIds.forEach((id, i) => {
+		if (i === 0 && opening) {
+			result.push(opening);
+			return;
+		}
 		if (!shuffled.length) {
 			return;
 		}
