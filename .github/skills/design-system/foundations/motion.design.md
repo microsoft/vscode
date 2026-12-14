@@ -277,7 +277,7 @@ Reuse complete choreography with its existing drawing, timing, and scope. Keep o
 
 Within a transition, let one form change state. For example, resolve a pixel pattern directly into the image.
 
-Make expressive background animations calm and seamless, and stop them when their surface leaves view.
+Make expressive background animations calm and seamless, and stop them when their surface leaves view. For shared gradient and fade treatments, see [Gradients and fades](brand-expression.design.md#gradients-and-fades); for patterns that resolve into a subject, see [Modular pattern](brand-expression.design.md#modular-pattern).
 
 Check the movement in the full workflow and on repeat visits. If it competes with reading, the next action, or nearby motion, simplify it or use stillness.
 
@@ -289,7 +289,7 @@ These product experiences illustrate the scoped expression above, not defaults f
 
 - **Illustrated activity:** Let the [animated working logo](../../../../src/vs/workbench/contrib/chat/browser/widget/chatWorkingLogo.ts) carry the primary working state while its message stays steady. Reuse the complete illustration instead of copying phases, and don't add a competing spinner for the same task.
 - **Creation in progress:** A visual creation task can use an expressive preview while the result is prepared. Keep [the generation effect](../../../../src/vs/workbench/contrib/chat/browser/widget/chatContentParts/toolInvocationParts/chatImageGenerationProgressPart.ts) inside the result area; it signals activity, not how close generation is to finishing.
-- **Character animation:** A character can bring personality to its established welcome or companion experience. Keep the choreography with [its character component](../../../../src/vs/workbench/contrib/chat/browser/widget/chatPetWidget.ts); don't turn it into a generic hover, loading, or surface transition.
+- **Character animation:** [Blobby](brand-expression.design.md#blobby) can bring personality to its established welcome or companion experience. Keep the choreography with [its character component](../../../../src/vs/workbench/contrib/chat/browser/widget/chatPetWidget.ts); don't turn it into a generic hover, loading, or surface transition.
 - **Completion burst:** Celebrate a deliberate milestone once; the action target stays still and the completed state remains. Reserve [completion confetti](../../../../src/vs/base/browser/ui/animations/animations.ts) for meaningful actions, not routine saves or percentage updates. End it when motion is reduced or its context leaves view, and don't replay an acknowledged milestone.
 
 ## Accessibility

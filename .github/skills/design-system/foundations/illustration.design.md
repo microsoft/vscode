@@ -13,6 +13,8 @@ aliases:
 
 Use a simplified picture of VS Code when it explains a concept faster than text alone. Illustration supports onboarding and feature discovery, not controls, status, or error reporting.
 
+This page covers explanatory illustration in the client. For the identity that illustrations share in and outside the client, see [Brand expression](brand-expression.design.md#spot-illustration).
+
 ## Usage
 
 ### When to use
@@ -52,7 +54,7 @@ Reuse shared UI parts to apply [Sameness signals sameness](principles.design.md#
 
 | Property | Rule |
 | --- | --- |
-| **Subject** | Simplified VS Code UI: windows, panels, rows, and cursors. No people, hands, faces, or mascots. |
+| **Subject** | Simplified VS Code UI: windows, panels, rows, and cursors. No people, hands, or faces. [TBD: whether [Blobby](brand-expression.design.md#blobby) can appear in explanatory illustrations.] |
 | **Fidelity** | Low to mid: recognizable product structure without pixel-perfect controls that could be mistaken for interactive UI. |
 | **Text** | Use real words only for labels the idea depends on, such as a window or project name. Show all other content, such as code and messages, as rounded bars. |
 | **Labels** | Short, localized, and in the workbench font. Leave room for longer translations. |

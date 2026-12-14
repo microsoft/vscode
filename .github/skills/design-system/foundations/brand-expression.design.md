@@ -20,6 +20,8 @@ references:
 
 The product UI is itself an expression of the VS Code brand. Keep its identity coherent across surfaces, and scale expressive treatments to the context so they support work without competing with it.
 
+This foundation is the shared home for VS Code identity and art direction. [Illustration](illustration.design.md) and [Motion](motion.design.md) own their subjects and link here when their work is expressive.
+
 ## Match intensity to the context
 
 Start with what the person is trying to do. A treatment that works on a marketing page can compete with active work in the client. Choose the quietest treatment that helps, or leave the surface plain.
@@ -43,9 +45,9 @@ Use campaign artwork and marketing material as optional references when explorin
 ## Stay recognizable
 
 - **Use the official identity.** Start with [Codicons](iconography.design.md) and [product typography](typography.design.md). If you include the VS Code name or logo, follow the [brand guidelines](https://code.visualstudio.com/brand). Keep any logo intact and preserve its clear space. Flag proposed new names for review.
-- **Use visual cues with purpose.** A matrix-like grid or the koi formed from glyphs in chat backgrounds are examples of recognizable treatments, not treatments that every feature should repeat. Use a cue when it helps explain a subject, show something taking shape, or highlight a meaningful detail.
+- **Use visual cues with purpose.** A [modular pattern](#modular-pattern), such as the koi formed from glyphs in chat backgrounds, is a recognizable treatment, not one that every feature should repeat. Use a cue when it helps explain a subject, show something taking shape, or highlight a meaningful detail.
 - **Repeat cues selectively.** A chosen visual cue can build recognition at key moments, such as an opening or reveal. Let product typography, color, layout, and interaction carry the identity elsewhere, and choose the form that best explains each point: a sentence, a chart, real product UI, or an illustration.
-- **Bring characters in for a moment.** Use a character when it adds to the moment, such as a small reaction in a companion experience. Reuse the [chat pet's](../../../../src/vs/workbench/contrib/chat/browser/widget/chatPetWidget.ts) existing design and colors.
+- **Bring characters in for a moment.** Use [Blobby](#blobby) when it adds to the moment, such as a small reaction in a companion experience.
 
 ### Start from existing work
 
@@ -63,10 +65,43 @@ Inspect the closest example before inventing a treatment. Reuse its assets or ap
 | Loading reveal | A result that takes time to arrive | Grow the same material into the result. Show activity unless progress can be measured. |
 | Editorial feature | A dedicated product surface, such as release notes or a time-limited recap | Present a few useful points in a clear sequence. Use a recognizable treatment at the opening or a key reveal, not throughout. |
 | Share image | An optional export from a product experience | Make it recognizable as VS Code when cropped. Follow [personal data and sharing](#handle-personal-data-and-sharing). |
-| Gradient | A short-lived in-product campaign surface | Adapt the colors to the active theme and end the treatment with the campaign. |
+| Gradient | A short-lived in-product campaign surface | Adapt the colors to the active theme and end the treatment with the campaign. See [Gradients and fades](#gradients-and-fades). |
 | ASCII or dithered image | A small in-product decorative moment | Make the subject recognizable at its displayed size. Keep necessary text as real text. |
-| Character, such as the chat pet | Companion moments and small celebrations | Use the existing design for a brief reaction beside the content. |
-| Spot illustration | Onboarding, walkthroughs, empty states | Explain one concept, following [Illustration](illustration.design.md). |
+| Character, such as [Blobby](#blobby) | Companion moments and small celebrations | Use the existing design for a brief reaction beside the content. |
+| Spot illustration | Onboarding, walkthroughs, empty states | Explain one concept, following [Illustration](illustration.design.md) and [Spot illustration](#spot-illustration). |
+
+## Brand elements
+
+These elements carry VS Code identity across the editor, the Agents window, and surfaces outside the client. Each one adapts its intensity to the [context](#match-intensity-to-the-context).
+
+### Blobby
+
+Blobby is the VS Code character in both the editor and the Agents window. Reuse its existing [design and colors](../../../../src/vs/workbench/contrib/chat/browser/widget/chatPetWidget.ts) rather than drawing a new version.
+
+- **Where it appears:** Companion moments and small celebrations. [TBD: whether Blobby appears in loading, empty, or error states, and in teaching moments that explain a concept or guide the next step.]
+- **Outside the client:** [TBD: how Blobby appears on the website, in campaigns, and in other marketing material.]
+
+### Modular pattern
+
+Small repeated units can form a recognizable subject, such as a picture drawn in glyphs or an image that resolves from a pattern. The [koi backgrounds](#start-from-existing-work) and [image generation reveal](#start-from-existing-work) are current examples.
+
+- **Units:** [TBD: which units to use, such as glyphs, dots, squares, or shapes derived from the logo, and their size and spacing.]
+- **Fades:** [TBD: how the pattern fades in or out, including direction and opacity.]
+- **Prompt vocabulary:** [TBD: a short description of the pattern that agents can use to generate consistent assets.]
+
+### Gradients and fades
+
+Use a gradient or a motion fade when it supports a moment, such as a campaign surface or an active voice session. Adapt its colors to the active theme.
+
+- **Recipes:** [TBD: color stops, angles, opacity, and fade timing for each approved treatment, gathered from existing product, website, and voice-mode examples.]
+- **Where each fits:** [TBD: which recipes suit the client UI and which are limited to the website and campaigns.]
+
+### Spot illustration
+
+Spot illustrations share one identity across the client and outside it, while their purpose and intensity change with the context. In the client, follow [Illustration](illustration.design.md) for explanatory artwork.
+
+- **Outside the client:** [TBD: style, color, and subject rules for website, campaign, and editorial illustrations.]
+- **Shared traits:** [TBD: what every VS Code illustration has in common, in and outside the client.]
 
 ## Choose what story to tell
 
