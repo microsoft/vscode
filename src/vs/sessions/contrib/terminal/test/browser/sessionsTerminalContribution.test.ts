@@ -521,7 +521,8 @@ suite('SessionsTerminalContribution', () => {
 			override async openView(id: string): Promise<null> {
 				if (id === TERMINAL_VIEW_ID && !terminalViewVisible) {
 					terminalViewVisible = true;
-					viewVisibilityEmitter.fire({ id, visible: true });
+					// The view reports its visibility after it opened.
+					setTimeout(() => viewVisibilityEmitter.fire({ id, visible: true }));
 				}
 				return null;
 			}
@@ -2896,7 +2897,7 @@ suite('SessionsTerminalContribution', () => {
 		assert.ok(backgroundedInstances.has(1), 'terminal for cwd1 should remain backgrounded');
 	});
 
-	test('Show All Terminals shows the terminals of every session in the terminal view, also when the panel is hidden', async () => {
+	test('Show All Terminals shows the terminals of every session in the terminal view, also when the panel is hidden, until the session changes', async () => {
 		activeSessionObs.set(makeAgentSession({ sessionId: 'test:session-1', worktree: URI.file('/cwd1'), providerType: AgentSessionProviders.Background }), undefined);
 		await tick();
 		activeSessionObs.set(makeAgentSession({ sessionId: 'test:session-2', worktree: URI.file('/cwd2'), providerType: AgentSessionProviders.Background }), undefined);
@@ -2905,8 +2906,16 @@ suite('SessionsTerminalContribution', () => {
 
 		await contribution.showAllTerminals();
 		await tick();
+		await tick();
+		const afterShowAll = { terminalViewVisible, foreground: [...terminalInstances.keys()].filter(id => !backgroundedInstances.has(id)) };
 
-		assert.deepStrictEqual({ terminalViewVisible, foreground: [...terminalInstances.keys()].filter(id => !backgroundedInstances.has(id)) }, { terminalViewVisible: true, foreground: [1, 2] });
+		activeSessionObs.set(makeAgentSession({ sessionId: 'test:session-1', worktree: URI.file('/cwd1'), providerType: AgentSessionProviders.Background }), undefined);
+		await tick();
+
+		assert.deepStrictEqual({ afterShowAll, afterSessionSwitch: [...terminalInstances.keys()].filter(id => !backgroundedInstances.has(id)) }, {
+			afterShowAll: { terminalViewVisible: true, foreground: [1, 2] },
+			afterSessionSwitch: [1],
+		});
 	});
 
 	test('shows previously hidden terminals when switching back to their session', async () => {

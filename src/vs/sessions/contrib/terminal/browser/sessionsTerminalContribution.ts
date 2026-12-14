@@ -143,6 +143,11 @@ export class SessionsTerminalContribution extends Disposable implements IWorkben
 	 * itself, which becomes the active session's terminal.
 	 */
 	private _terminalViewOpenedEmpty = false;
+	/**
+	 * The session in which Show All Terminals showed every terminal. Its reconciliation leaves other sessions' terminals
+	 * in the panel until the user switches session or hides the terminal view.
+	 */
+	private _showAllTerminalsSessionId: string | undefined;
 	/** The Agent Host profile set as the default profile for the active session, if any. */
 	private readonly _defaultProfileOverride: IObservable<IAgentHostTerminalProfileInfo | undefined>;
 	private readonly _sessionTerminalGenerations = new Map<string, number>();
@@ -239,6 +244,9 @@ export class SessionsTerminalContribution extends Disposable implements IWorkben
 
 		// React to active session changes — use worktree/repo for background sessions, home dir otherwise
 		this._register(autorun(reader => {
+			if (this._showAllTerminalsSessionId !== this._mainWindowHost.session.read(reader)?.sessionId) {
+				this._showAllTerminalsSessionId = undefined;
+			}
 			if (this._customViewService.activeCustomView.read(reader)) {
 				const session = this._mainWindowHost.session.read(reader);
 				// Opening a custom view leaves the session's terminals in place, so only work still in flight has to run again once it closes.
@@ -285,6 +293,9 @@ export class SessionsTerminalContribution extends Disposable implements IWorkben
 			// The view creates a terminal when it opens empty; that terminal becomes
 			// the session's terminal, so do not create a second one.
 			this._terminalViewOpenedEmpty = e.visible && this._terminalGroupService.groups.length === 0;
+			if (!e.visible) {
+				this._showAllTerminalsSessionId = undefined;
+			}
 			if (e.visible && this._activeCustomViewId) {
 				this._showCustomViewTerminals(this._activeCustomViewId, this._terminalViewOpenedEmpty);
 				return;
@@ -1272,6 +1283,9 @@ export class SessionsTerminalContribution extends Disposable implements IWorkben
 			if (this._isTerminalOperationCancelled(activeSession, generation) || this._isCustomViewActive()) {
 				return;
 			}
+			if (this._showAllTerminalsSessionId === activeSession.sessionId) {
+				break;
+			}
 			const availableInstance = this._getAvailableTerminal(instance, 'move terminal to background');
 			if (availableInstance) {
 				this._logService.debug(`[SessionsTerminal] Hiding terminal ${availableInstance.instanceId} (does not belong to active key ${activeKey})`);
@@ -1523,25 +1537,15 @@ export class SessionsTerminalContribution extends Disposable implements IWorkben
 	 * the panel, which can be hidden, so this opens the terminal view too.
 	 */
 	async showAllTerminals(): Promise<void> {
-		// Shown first, so that the terminal view does not open empty and create a terminal.
-		await this._showBackgroundTerminals();
-		await this._viewsService.openView(TERMINAL_VIEW_ID, true);
-		// Opening the view reconciles the active session's terminals, which moves other sessions' terminals to the
-		// background: stop that reconciliation and show them again.
-		const session = this._mainWindowHost.session.get();
-		if (session) {
-			this._invalidateTerminalOperations(session.sessionId);
-		}
-		await this._showBackgroundTerminals();
-	}
-
-	private async _showBackgroundTerminals(): Promise<void> {
+		this._showAllTerminalsSessionId = this._mainWindowHost.session.get()?.sessionId;
+		// Shown before the view opens, so that it does not open empty and create a terminal.
 		for (const instance of this._terminalService.instances) {
 			if (!this._terminalService.foregroundInstances.includes(instance)) {
 				await this._terminalService.showBackgroundTerminal(instance, true);
 				this._logService.trace(`[SessionsTerminal] Moved terminal ${instance.instanceId} to foreground`);
 			}
 		}
+		await this._viewsService.openView(TERMINAL_VIEW_ID, true);
 	}
 }
 
