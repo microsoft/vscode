@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { MarkdownString } from '../../../../base/common/htmlContent.js';
+import { isWeb } from '../../../../base/common/platform.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
@@ -15,6 +17,7 @@ import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurati
 import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { ACTION_PLATFORM_DEFAULT_SCOPE } from '../../../../platform/actionPlatformRequest/common/actionPlatformCli.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
@@ -23,12 +26,13 @@ import { convertInternalMediaPathToFileURI, IWalkthroughsService } from '../../w
 import {
 	ACTION_PLATFORM_AUTH_PROVIDER_ID,
 	ACTION_PLATFORM_AUTH_PROVIDER_LABEL,
-	ACTION_PLATFORM_TOKEN_SCOPES,
 	ActionPlatformCommands,
 	ActionPlatformSettings,
 } from '../common/actionPlatform.js';
 import { ActionPlatformAuthenticationProvider, IActionPlatformSession } from './actionPlatformAuthenticationProvider.js';
 import './actionPlatformLook.js';
+import { ActionPlatformWelcome } from './actionPlatformWelcome.js';
+import { shouldShowWelcome } from '../common/actionPlatformSignIn.js';
 
 const SignedInContext = new RawContextKey<boolean>('actionPlatform.signedIn', false, localize('actionPlatform.signedInContext', "Whether the user is signed in to Action Platform"));
 
@@ -57,17 +61,10 @@ configurationRegistry.registerConfiguration({
 		},
 		[ActionPlatformSettings.TokenScope]: {
 			type: 'string',
-			enum: [...ACTION_PLATFORM_TOKEN_SCOPES],
-			enumDescriptions: [
-				localize('actionPlatform.tokenScope.read', "Read only."),
-				localize('actionPlatform.tokenScope.write', "Read and write (configure, git-flow, sync)."),
-				localize('actionPlatform.tokenScope.release', "Adds releases, deployments and secrets."),
-				localize('actionPlatform.tokenScope.admin', "Adds administration of projects, teams and the organization.")
-			],
-			default: 'write',
+			default: ACTION_PLATFORM_DEFAULT_SCOPE,
 			scope: ConfigurationScope.APPLICATION,
 			restricted: true,
-			markdownDescription: localize('actionPlatform.tokenScope', "Scope of the token issued at sign-in. Each level includes the previous ones; the organization role still limits what is allowed. Applies on the next sign-in.")
+			markdownDescription: localize('actionPlatform.tokenScope', "Scopes of the token issued at sign-in, separated by commas or spaces: `read`, `write`, `release`, `admin`. `read` is always included; the organization role still limits what is allowed. Applies on the next sign-in.")
 		}
 	}
 });
@@ -80,6 +77,7 @@ configurationRegistry.registerDefaultConfigurations([{
 }]);
 
 let provider: ActionPlatformAuthenticationProvider | undefined;
+let welcome: ActionPlatformWelcome | undefined;
 
 async function signIn(authenticationService: IAuthenticationService, notificationService: INotificationService): Promise<void> {
 	try {
@@ -98,6 +96,8 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 	private readonly statusEntry = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
 	private readonly updateCts = this._register(new MutableDisposable<CancellationTokenSource>());
 	private readonly authProvider: ActionPlatformAuthenticationProvider;
+	private readonly welcome: ActionPlatformWelcome;
+	private startupChecked = false;
 
 	constructor(
 		@IInstantiationService instantiationService: IInstantiationService,
@@ -111,6 +111,8 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 
 		this.authProvider = instantiationService.createInstance(ActionPlatformAuthenticationProvider);
 		provider = this.authProvider;
+		this.welcome = this._register(instantiationService.createInstance(ActionPlatformWelcome, this.authProvider));
+		welcome = this.welcome;
 
 		if (!authenticationService.declaredProviders.some(p => p.id === ACTION_PLATFORM_AUTH_PROVIDER_ID)) {
 			authenticationService.registerDeclaredAuthenticationProvider({ id: ACTION_PLATFORM_AUTH_PROVIDER_ID, label: ACTION_PLATFORM_AUTH_PROVIDER_LABEL });
@@ -132,6 +134,7 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 
 	override dispose(): void {
 		provider = undefined;
+		welcome = undefined;
 		super.dispose();
 	}
 
@@ -143,17 +146,19 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 		const [session] = await this.authProvider.getSessions(undefined);
 
 		signedIn.set(!!session);
+		this.maybeShowWelcome(!!session);
 
 		if (!session) {
 			this.setEntry(
-				`$(account) ${localize('actionPlatform.signedOut', "Action Platform: signed out")}`,
-				localize('actionPlatform.signInTooltip', "Click to sign in to Action Platform")
+				`$(account) ${localize('actionPlatform.signedOut', "Sign in to Action Platform")}`,
+				localize('actionPlatform.signInTooltip', "Sign in to Action Platform"),
+				ActionPlatformCommands.ShowWelcome
 			);
 
 			return;
 		}
 
-		this.setEntry(`$(account) ${this.describe(session, undefined)}`, localize('actionPlatform.signOutTooltip', "Action Platform: click to sign out"));
+		this.setEntry(`$(account) ${this.describe(session, undefined)}`, this.signedInTooltip(session), undefined);
 
 		const me = await this.authProvider.fetchMe(session, cts.token);
 
@@ -161,20 +166,43 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 			return;
 		}
 
-		this.setEntry(`$(account) ${this.describe(session, me.organization?.name ?? me.organization?.slug)}`, localize('actionPlatform.signOutTooltip', "Action Platform: click to sign out"));
+		this.setEntry(`$(account) ${this.describe(session, me.organization?.name ?? me.organization?.slug)}`, this.signedInTooltip(session), undefined);
+	}
+
+	private maybeShowWelcome(signedIn: boolean): void {
+		if (this.startupChecked) {
+			return;
+		}
+
+		this.startupChecked = true;
+
+		if (shouldShowWelcome({ signedIn, dismissed: this.welcome.isDismissed, isWeb, explicit: false })) {
+			this.welcome.show();
+		}
+	}
+
+	private signedInTooltip(session: IActionPlatformSession): MarkdownString {
+		const tooltip = new MarkdownString(undefined, { isTrusted: { enabledCommands: [ActionPlatformCommands.SignOut] } });
+
+		tooltip.appendMarkdown(localize('actionPlatform.tooltipTitle', "**Action Platform**"));
+		tooltip.appendMarkdown('\n\n');
+		tooltip.appendText(localize('actionPlatform.tooltipServer', "Server: {0}", session.server));
+		tooltip.appendMarkdown(`\n\n[${localize('actionPlatform.tooltipSignOut', "Sign Out")}](command:${ActionPlatformCommands.SignOut})`);
+
+		return tooltip;
 	}
 
 	private describe(session: IActionPlatformSession, organization: string | undefined): string {
-		return [session.account.label, organization, hostOf(session.server)].filter(Boolean).join(' · ');
+		return [session.account.label, organization].filter(Boolean).join(' · ');
 	}
 
-	private setEntry(text: string, tooltip: string): void {
+	private setEntry(text: string, tooltip: string | MarkdownString, command: string | undefined): void {
 		const entry = {
 			name: localize('actionPlatform.statusName', "Action Platform"),
 			text,
 			ariaLabel: text.replace('$(account) ', ''),
 			tooltip,
-			command: ActionPlatformCommands.ToggleSession
+			command
 		};
 
 		if (this.statusEntry.value) {
@@ -235,14 +263,6 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 				}
 			]
 		});
-	}
-}
-
-function hostOf(server: string): string | undefined {
-	try {
-		return new URL(server).host;
-	} catch {
-		return undefined;
 	}
 }
 
@@ -310,5 +330,26 @@ registerAction2(class extends Action2 {
 		}
 
 		return signIn(authenticationService, notificationService);
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({ id: ActionPlatformCommands.ShowWelcome, title: localize2('actionPlatform.showWelcome', "Show Welcome"), category, f1: true });
+	}
+
+	run(): void {
+		welcome?.show();
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({ id: ActionPlatformCommands.SignInWithToken, title: localize2('actionPlatform.signInWithToken', "Sign In With Token"), category, f1: true });
+	}
+
+	run(): void {
+		welcome?.show();
+		welcome?.showTokenView();
 	}
 });
