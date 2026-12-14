@@ -531,7 +531,7 @@ export class UnwrappedView extends AbstractCustomView {
 			this.later(drumroll + 650, () => this.field.burst(unwrappedCardWidth / 2, (unwrappedTrophyTop(layout) + 1) * unwrappedCellHeight, 36, ['gold', 'accent'], { speed: 0.3, up: 0.24 }));
 			return;
 		}
-		if (page.kind === 'finale' && from.kind === 'verdict') {
+		if ((page.kind === 'next' || page.kind === 'finale') && (from.kind === 'verdict' || from.kind === 'next')) {
 			this.field.morph(scene, { arc: 60, duration: 1000 });
 			return;
 		}
@@ -684,6 +684,19 @@ export class UnwrappedView extends AbstractCustomView {
 					DOM.append(item, DOM.$('strong', { 'aria-hidden': 'true' })).textContent = stat.value;
 					DOM.append(item, DOM.$('span', { 'aria-hidden': 'true' })).textContent = stat.label;
 				}
+			}
+		}
+		if (page.steps?.length) {
+			const list = DOM.append(text, DOM.$('ul.unwrapped-next'));
+			for (const step of page.steps) {
+				const link = DOM.append(DOM.append(list, DOM.$('li')), DOM.$<HTMLAnchorElement>('a'));
+				link.href = step.link;
+				DOM.append(link, DOM.$('strong')).textContent = step.title;
+				DOM.append(link, DOM.$('span')).textContent = step.detail;
+				this.pageStore.add(DOM.addDisposableListener(link, DOM.EventType.CLICK, e => {
+					DOM.EventHelper.stop(e, true);
+					this.openerService.open(URI.parse(step.link), { openExternal: true }).catch(error => this.logService.error(error));
+				}));
 			}
 		}
 		if (page.kind === 'finale') {
@@ -1272,6 +1285,7 @@ export class UnwrappedView extends AbstractCustomView {
 			[localize('unwrapped.about.method.extensions.term', "Extensions"), localize('unwrapped.about.method.extensions', "While a VS Code window is focused, usage is sampled once a minute. Extensions are ranked by the number of days they were active.")],
 			[localize('unwrapped.about.method.commits.term', "Commits and lines"), localize('unwrapped.about.method.commits', "Commits by your configured Git author in local repositories, counted once even if they appear in several clones or worktrees. Only commit times and line counts are used. The pile of plus and minus signs is in proportion to the lines you added and removed.")],
 			[localize('unwrapped.about.method.github.term', "GitHub"), localize('unwrapped.about.method.github', "Totals are GitHub search result counts for public pull requests you opened and merged, public pull requests opened this year that you reviewed, and public issues you opened. Reviews submitted in another year are included. Top repositories come from up to 100 of your public pull requests.")],
+			[localize('unwrapped.about.method.next.term', "Ideas for next year"), localize('unwrapped.about.method.next', "Picked on this device from what your recap shows, such as AI features you haven't tried yet and your top language. Each idea opens documentation or a Marketplace search.")],
 			[localize('unwrapped.about.method.texture.term', "The 0s and 1s"), localize('unwrapped.about.method.texture', "Where the bits are only texture, they spell HAPPY CODING! in binary.")],
 		]) {
 			DOM.append(method, DOM.$('dt')).textContent = term;

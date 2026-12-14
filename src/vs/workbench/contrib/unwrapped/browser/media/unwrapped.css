@@ -301,6 +301,37 @@
 	color: var(--vscode-descriptionForeground);
 }
 
+/* Ideas for next year: quiet links that say what each one is for. */
+.unwrapped-view .unwrapped-next {
+	display: grid;
+	gap: var(--vscode-spacing-size120);
+	margin: var(--vscode-spacing-size200) 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.unwrapped-view .unwrapped-next a {
+	display: grid;
+	gap: var(--vscode-spacing-size20);
+	color: var(--vscode-descriptionForeground);
+	text-decoration: none;
+}
+
+.unwrapped-view .unwrapped-next strong {
+	color: var(--vscode-textLink-foreground);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-view .unwrapped-next a:hover strong {
+	color: var(--vscode-textLink-activeForeground);
+	text-decoration: underline;
+}
+
+.unwrapped-view .unwrapped-next a:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
 /* On the gift and the year, the words sit under the artwork, straight on the card. */
 .unwrapped-view .unwrapped-page:is(.gift, .intro) .unwrapped-text {
 	position: absolute;

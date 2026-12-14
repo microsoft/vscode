@@ -190,7 +190,8 @@ export function unwrappedYearDigitsScene(value: number, layout: IUnwrappedSceneL
 	const fits = (line: string, scale: number) => digitsWidth(line, scale, gap) <= unwrappedCols - 4;
 	const lines = !fits(text, 3) && text.length === 4 ? [text.slice(0, 2), text.slice(2)] : [text];
 	const sx = [3, 2, 1].find(scale => lines.every(line => fits(line, scale))) ?? 1;
-	const sy = 2;
+	// Digits are drawn two rows tall, or one row tall when that would not fit the space left by the page's text.
+	const sy = lines.length * 14 + (lines.length - 1) * 2 <= layout.bottom - layout.top ? 2 : 1;
 	const lineHeight = 7 * sy;
 	const total = lines.length * lineHeight + (lines.length - 1) * 2;
 	const top = layout.top + Math.max(0, Math.floor((layout.bottom - layout.top - total) / 2));

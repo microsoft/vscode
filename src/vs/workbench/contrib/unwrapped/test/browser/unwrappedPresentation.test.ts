@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { formatSplitShare, formatUnwrappedRankingCount, unwrappedChapters, unwrappedChapterText, unwrappedFunFacts, unwrappedShareCaption, unwrappedSummary, unwrappedVerdict } from '../../browser/unwrappedPresentation.js';
+import { formatSplitShare, formatUnwrappedRankingCount, unwrappedChapters, unwrappedChapterText, unwrappedFunFacts, unwrappedNextSteps, unwrappedShareCaption, unwrappedSummary, unwrappedVerdict } from '../../browser/unwrappedPresentation.js';
 import { wrapUnwrappedText } from '../../browser/unwrappedImageExport.js';
 import { aggregateCommits, aggregateEditorActivity, aggregateUnwrapped, parseUnwrappedUsage, rankUnwrappedUsage, recordUnwrappedUsage } from '../../common/unwrapped.js';
 
@@ -123,6 +123,30 @@ suite('VS Code Unwrapped presentation', () => {
 			extensions: [{ name: 'AB', count: 2 }],
 		});
 	});
+	test('suggests next-year ideas from what the year is missing, AI first and then the top language', () => {
+		const editor = aggregateEditorActivity([{ timestamp: timestamp - 1, file: 'a', language: 'Rust' }], 2026, timestamp, usage);
+		const turn = { session: 'session', startedAt: timestamp, completed: true };
+		const beginner = aggregateUnwrapped([{ ...turn, id: 'one', harness: 'Copilot' }], 2026, timestamp + 1);
+		const expert = aggregateUnwrapped([
+			{ ...turn, id: 'one', harness: 'Copilot', model: { id: 'a', attribution: 'selected' }, skills: ['skill'], mcpServers: [{ name: 'server' }] },
+			{ ...turn, id: 'two', session: 'other', harness: 'Claude', model: { id: 'b', attribution: 'selected' } },
+		], 2026, timestamp + 1);
+		const ids = (snapshot: Parameters<typeof unwrappedNextSteps>[0], suggestChat = true) => unwrappedNextSteps(snapshot, { suggestChat }).map(step => step.id);
+		assert.deepStrictEqual({
+			beginner: ids({ ...beginner, editor }),
+			expert: ids({ ...expert, editor }),
+			noChat: ids({ ...aggregateUnwrapped([], 2026, timestamp), editor }),
+			chatDisabled: ids({ ...aggregateUnwrapped([], 2026, timestamp), editor }, false),
+			empty: ids(aggregateUnwrapped([], 2026, timestamp), false),
+		}, {
+			beginner: ['customize', 'mcp', 'extensions'],
+			expert: ['parallel', 'extensions', 'git'],
+			noChat: ['chat', 'extensions', 'git'],
+			chatDisabled: ['extensions', 'git'],
+			empty: ['tips'],
+		});
+	});
+
 	test('keeps small nonzero split shares visible', () => {
 		const output = 2.7 / 778.8 * 100;
 		assert.deepStrictEqual([output, 100 - output, 0.01, 99.99, 0, 100, 42.4].map(formatSplitShare), ['0.3', '99.7', '<0.1', '>99.9', '0', '100', '42']);

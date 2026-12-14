@@ -6,7 +6,7 @@
 import { localize } from '../../../../nls.js';
 import { IUnwrappedSnapshot } from '../common/unwrapped.js';
 import { IUnwrappedHistory } from './unwrappedHistory.js';
-import { IUnwrappedChapter, IUnwrappedStat, formatUnwrappedNumber, formatUnwrappedRankingCount, unwrappedChapterText, unwrappedVerdict } from './unwrappedPresentation.js';
+import { IUnwrappedChapter, IUnwrappedNextStep, IUnwrappedStat, formatUnwrappedNumber, formatUnwrappedRankingCount, unwrappedChapterText, unwrappedNextSteps, unwrappedVerdict } from './unwrappedPresentation.js';
 import { IUnwrappedScene } from './unwrappedField.js';
 import { IUnwrappedSceneLayout, unwrappedBarsScene, unwrappedDailyScene, unwrappedDiffScene, unwrappedFloppyScene, unwrappedFrameScene, unwrappedGiftScene, unwrappedGraphScene, unwrappedHourglassScene, unwrappedLastDay, unwrappedLevelScene, unwrappedLockScene, unwrappedRankingScene, unwrappedTreeScene, unwrappedTrophyScene, unwrappedWaveScene, unwrappedYearDigitsScene } from './unwrappedScenes.js';
 
@@ -14,7 +14,7 @@ import { IUnwrappedSceneLayout, unwrappedBarsScene, unwrappedDailyScene, unwrapp
 export type UnwrappedAccent = 'blue' | 'purple' | 'green' | 'orange' | 'yellow';
 
 /** How a page arranges its text: above its artwork, or on a glass panel over it. */
-export type UnwrappedPageKind = 'gift' | 'intro' | 'chapter' | 'verdict' | 'finale';
+export type UnwrappedPageKind = 'gift' | 'intro' | 'chapter' | 'verdict' | 'next' | 'finale';
 
 export interface IUnwrappedPage {
 	readonly id: string;
@@ -30,6 +30,8 @@ export interface IUnwrappedPage {
 	/** A short line that says how to read the artwork. */
 	readonly note?: string;
 	readonly stats?: readonly IUnwrappedStat[];
+	/** Suggestions to try next year, each a link. */
+	readonly steps?: readonly IUnwrappedNextStep[];
 	readonly chapter?: IUnwrappedChapter;
 	/** How long autoplay stays on the page. Undefined pages wait for the reader. */
 	readonly duration?: number;
@@ -155,8 +157,8 @@ export function unwrappedFinaleStats(history: IUnwrappedHistory): IUnwrappedStat
 }
 
 /**
- * Turns the recap into a story: a gift to open, the year it holds, one page per chapter, a personality reveal and a
- * closing card to share. Chapters keep their order and wording; each gets artwork made from its own data.
+ * Turns the recap into a story: a gift to open, the year it holds, one page per chapter, a personality reveal, ideas
+ * for next year and a closing card to share. Chapters keep their order and wording; each gets artwork made from its own data.
  */
 export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readonly IUnwrappedChapter[]): IUnwrappedPage[] {
 	const { snapshot } = history;
@@ -217,6 +219,18 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 			text: lines(eyebrow, localize('unwrapped.verdict.text', "You are {0}. {1}", verdict.title, verdict.tagline), ...verdict.evidence.map(item => item.text)),
 		});
 	}
+	const steps = unwrappedNextSteps(snapshot, { suggestChat: chapters.some(chapter => chapter.id === 'tryChat') });
+	const nextEyebrow = localize('unwrapped.next.eyebrow', "Where you could go next");
+	const nextTitle = localize('unwrapped.next.title', "Ideas for {0}.", year + 1);
+	pages.push({
+		id: 'next', kind: 'next', accent: 'green',
+		eyebrow: nextEyebrow,
+		title: nextTitle,
+		steps,
+		duration: 9000,
+		scene: layout => unwrappedYearDigitsScene(year + 1, layout),
+		text: lines(nextEyebrow, nextTitle, ...steps.map(step => localize('unwrapped.next.text', "{0}: {1}", step.title, step.detail))),
+	});
 	const finaleEyebrow = localize('unwrapped.finale.eyebrow', "{0} Unwrapped", year);
 	const finaleTitle = localize('unwrapped.finale.title', "Happy coding!");
 	const finaleCaption = verdict ? localize('unwrapped.finale.verdict', "You're {0}.", verdict.title) : undefined;

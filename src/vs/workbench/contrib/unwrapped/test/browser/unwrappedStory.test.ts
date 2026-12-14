@@ -23,7 +23,7 @@ suite('VS Code Unwrapped story', () => {
 		const chapters = unwrappedChapters(history.snapshot, history.github, history.blobby);
 		const ids = unwrappedStoryPages(history, chapters).map(page => page.id);
 		const expected = chapters.map(chapter => chapter.id).filter(id => id !== 'summary' && id !== 'editorRhythm');
-		assert.deepStrictEqual(ids, ['gift', 'intro', ...expected, 'verdict', 'finale']);
+		assert.deepStrictEqual(ids, ['gift', 'intro', ...expected, 'verdict', 'next', 'finale']);
 	});
 
 	test('keeps the editor rhythm for people without chat history', () => {
@@ -60,11 +60,11 @@ suite('VS Code Unwrapped story', () => {
 		assert.ok(at(1).endsWith('3 turns') && !at(1).includes('streak'), at(1));
 	});
 
-	test('gives every page after the year a toy to play', () => {
+	test('gives every page after the year a toy to play, except the ideas for next year, which are links', () => {
 		const history = createUnwrappedFixtureHistory();
 		const pages = unwrappedStoryPages(history, unwrappedChapters(history.snapshot, history.github, history.blobby));
 		const layout = { top: 20, bottom: unwrappedRows - 3 };
-		assert.deepStrictEqual(pages.filter(page => !page.scene(layout).toy?.label).map(page => page.id), ['gift', 'intro']);
+		assert.deepStrictEqual(pages.filter(page => !page.scene(layout).toy?.label).map(page => page.id), ['gift', 'intro', 'next']);
 	});
 
 	test('grows ranking bars in with motion on, before anyone races them', () => {

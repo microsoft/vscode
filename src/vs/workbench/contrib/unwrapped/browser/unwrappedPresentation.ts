@@ -814,6 +814,88 @@ export function unwrappedChapters(snapshot: IUnwrappedSnapshot, github?: IUnwrap
 	});
 }
 
+/** Something to try next year, suggested by what the year shows. */
+export interface IUnwrappedNextStep {
+	readonly id: 'chat' | 'customize' | 'mcp' | 'agents' | 'parallel' | 'models' | 'extensions' | 'git' | 'tips';
+	readonly title: string;
+	readonly detail: string;
+	readonly link: string;
+}
+
+/**
+ * Up to three suggestions for next year, from the gaps in this one: AI features not yet tried first, then something
+ * for the editor. Suggestions are picked on this device from the recap and only open documentation or the Marketplace.
+ */
+export function unwrappedNextSteps(snapshot: IUnwrappedSnapshot, options: IUnwrappedChapterOptions = {}): IUnwrappedNextStep[] {
+	const ai: IUnwrappedNextStep[] = [];
+	if (!snapshot.turns) {
+		if (options.suggestChat) {
+			ai.push({
+				id: 'chat', link: `${docs}copilot/overview`,
+				title: localize('unwrapped.next.chat', "Get started with Chat"),
+				detail: localize('unwrapped.next.chat.detail', "Ask about your code, make edits across files, or hand a task to an agent."),
+			});
+		}
+	} else {
+		if (!snapshot.skills.length) {
+			ai.push({
+				id: 'customize', link: `${docs}copilot/customization/custom-instructions`,
+				title: localize('unwrapped.next.customize', "Teach agents how you work"),
+				detail: localize('unwrapped.next.customize.detail', "Add custom instructions and skills so every session starts with your conventions."),
+			});
+		}
+		if (!snapshot.mcpServers.length) {
+			ai.push({
+				id: 'mcp', link: `${docs}copilot/customization/mcp-servers`,
+				title: localize('unwrapped.next.mcp', "Connect an MCP server"),
+				detail: localize('unwrapped.next.mcp.detail', "Give agents tools and data beyond your workspace."),
+			});
+		}
+		if (snapshot.harnesses.length <= 1) {
+			ai.push({
+				id: 'agents', link: `${docs}copilot/agents/overview`,
+				title: localize('unwrapped.next.agents', "Try a different agent"),
+				detail: localize('unwrapped.next.agents.detail', "Run a task with another agent, such as Copilot CLI or a cloud agent, and compare."),
+			});
+		} else if ((snapshot.peakParallelSessions ?? 0) <= 1) {
+			ai.push({
+				id: 'parallel', link: `${docs}copilot/agents/overview`,
+				title: localize('unwrapped.next.parallel', "Run agents side by side"),
+				detail: localize('unwrapped.next.parallel.detail', "Start a second session while the first one works."),
+			});
+		}
+		if (snapshot.models.length <= 1) {
+			ai.push({
+				id: 'models', link: `${docs}copilot/customization/language-models`,
+				title: localize('unwrapped.next.models', "Pick the model for the job"),
+				detail: localize('unwrapped.next.models.detail', "Different models are better at different tasks. Switch models from the Chat input."),
+			});
+		}
+	}
+	const editor: IUnwrappedNextStep[] = [];
+	const language = snapshot.editor?.languages[0]?.name ?? snapshot.editor?.usage?.languages[0]?.name;
+	if (language) {
+		editor.push({
+			id: 'extensions', link: `https://marketplace.visualstudio.com/search?term=${encodeURIComponent(language)}&target=VSCode&category=All%20categories&sortBy=Installs`,
+			title: localize('unwrapped.next.extensions', "Level up your {0}", language),
+			detail: localize('unwrapped.next.extensions.detail', "Find popular extensions for {0} in the Marketplace.", language),
+		});
+	}
+	if (snapshot.editor?.saves && !snapshot.editor.git?.commits) {
+		editor.push({
+			id: 'git', link: `${docs}sourcecontrol/overview`,
+			title: localize('unwrapped.next.git', "Commit from the editor"),
+			detail: localize('unwrapped.next.git.detail', "Stage, commit, and review changes without leaving VS Code."),
+		});
+	}
+	const steps = [...ai.slice(0, 2), ...editor, ...ai.slice(2)].slice(0, 3);
+	return steps.length ? steps : [{
+		id: 'tips', link: `${docs}getstarted/tips-and-tricks`,
+		title: localize('unwrapped.next.tips', "Discover something new"),
+		detail: localize('unwrapped.next.tips.detail', "Tips and tricks from people who use VS Code every day."),
+	}];
+}
+
 /** The figures behind a chapter's headline that its artwork draws: caveats, parts, supporting facts and rankings. */
 export function unwrappedChapterDetails(chapter: IUnwrappedChapter): string[] {
 	return [
