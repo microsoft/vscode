@@ -572,6 +572,16 @@ export class PromptBody {
 
 	public resolveFilePath(path: string, userHome?: URI): URI | undefined {
 		try {
+			if (!path.match(/^[a-zA-Z]+:\//)) {
+				// a markdown link can point to a heading in the file, such as `./docs.md#setup`
+				const fragmentIndex = path.indexOf('#');
+				if (fragmentIndex !== -1) {
+					path = path.substring(0, fragmentIndex);
+					if (!path) {
+						return this.uri;
+					}
+				}
+			}
 			if (userHome && isPromptFileTildePath(path)) {
 				return path === '~' ? userHome : joinPath(userHome, path.substring(2));
 			} else if (path.startsWith('/')) {
