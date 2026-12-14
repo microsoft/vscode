@@ -1197,7 +1197,10 @@ export class AgentSessionsListDelegate implements IListVirtualDelegate<AgentSess
 
 export class AgentSessionsAccessibilityProvider implements IListAccessibilityProvider<AgentSessionListItem> {
 
-	constructor(@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService) { }
+	constructor(
+		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+	) { }
 
 	getWidgetRole(): AriaRole {
 		return 'tree';
@@ -1228,6 +1231,11 @@ export class AgentSessionsAccessibilityProvider implements IListAccessibilityPro
 			return localize('agentSessionShowLessAriaLabel', "Show less sessions");
 		}
 
+		const showLastInteraction = this.configurationService.getValue<'created' | 'lastInteraction'>(ChatConfiguration.SessionTimestampDisplay) === 'lastInteraction';
+		const timestamp = showLastInteraction
+			? element.timing.lastRequestEnded ?? element.timing.lastRequestStarted ?? element.timing.created
+			: element.timing.created;
+		const formattedTime = new Date(timestamp).toLocaleString();
 		let label: string;
 		if (isAgentSessionChild(element)) {
 			label = element.statusKnown === false
@@ -1235,12 +1243,18 @@ export class AgentSessionsAccessibilityProvider implements IListAccessibilityPro
 				: localize('agentSessionChatItemAriaLabel', "{0}, chat in session {1} ({2})", element.label, element.parentSession.label, toStatusLabel(element.status));
 		} else if (element.children?.length) {
 			if (element.children.length === 1) {
-				label = localize('agentSessionParentItemAriaLabel.singular', "{0} session {1}, 1 peer chat ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+				label = showLastInteraction
+					? localize('agentSessionParentItemAriaLabel.singular.lastInteraction', "{0} session {1}, 1 peer chat ({2}), last interaction {3}", element.providerLabel, element.label, toStatusLabel(element.status), formattedTime)
+					: localize('agentSessionParentItemAriaLabel.singular', "{0} session {1}, 1 peer chat ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), formattedTime);
 			} else {
-				label = localize('agentSessionParentItemAriaLabel', "{0} session {1}, {2} peer chats ({3}), created {4}", element.providerLabel, element.label, element.children.length, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+				label = showLastInteraction
+					? localize('agentSessionParentItemAriaLabel.lastInteraction', "{0} session {1}, {2} peer chats ({3}), last interaction {4}", element.providerLabel, element.label, element.children.length, toStatusLabel(element.status), formattedTime)
+					: localize('agentSessionParentItemAriaLabel', "{0} session {1}, {2} peer chats ({3}), created {4}", element.providerLabel, element.label, element.children.length, toStatusLabel(element.status), formattedTime);
 			}
 		} else {
-			label = localize('agentSessionItemAriaLabel', "{0} session {1} ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+			label = showLastInteraction
+				? localize('agentSessionItemAriaLabel.lastInteraction', "{0} session {1} ({2}), last interaction {3}", element.providerLabel, element.label, toStatusLabel(element.status), formattedTime)
+				: localize('agentSessionItemAriaLabel', "{0} session {1} ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), formattedTime);
 		}
 		const resources = agentSessionAttentionResources(element);
 		return observableFromEvent(this, Event.filter(this.attentionService.onDidChangeAttention, resource => resources.some(candidate => isEqual(candidate, resource))), () => {
