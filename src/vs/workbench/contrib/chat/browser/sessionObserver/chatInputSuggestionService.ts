@@ -76,14 +76,19 @@ function suggestionText(s: IChatInputSuggestion): string {
 
 /** The suggestion completing what the user typed: their words, then the suggestion's from where those words end in it. */
 function completion(current: string, text: string): string {
+	// An input on Windows breaks its lines with \r\n where the suggestion has \n.
+	const lines = current.replace(/\r\n/g, '\n');
 	// Typed exactly as the suggestion goes on, spaces and indents included, it goes on where the typing ends.
-	if (current.trim() && !text.startsWith(current)) {
+	if (current.trim() && text.startsWith(lines)) {
+		return current + text.slice(lines.length);
+	}
+	if (current.trim()) {
 		const typed = norm(current);
 		for (let end = 0; end <= text.length; end++) {
 			if (norm(text.slice(0, end)) === typed) {
 				// Spaces and line breaks the typing ends in, matching the suggestion's there, are not repeated.
 				const start = text.slice(0, end).trimEnd().length;
-				const run = current.slice(current.trimEnd().length);
+				const run = lines.slice(lines.trimEnd().length);
 				return current + text.slice(text.startsWith(run, start) ? start + run.length : end);
 			}
 		}
