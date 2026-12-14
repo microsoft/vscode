@@ -65,6 +65,19 @@ function suggestionText(s: IChatInputSuggestion): string {
 	return a ? (a.questions ? a.questions.map(line).filter(Boolean).join('\n') : line(a)) : '';
 }
 
+/** The suggestion completing what the user typed: their words, then the suggestion's from where those words end in it. */
+function completion(current: string, text: string): string {
+	if (current.trim()) {
+		const typed = norm(current);
+		for (let end = 0; end <= text.length; end++) {
+			if (norm(text.slice(0, end)) === typed) {
+				return current + text.slice(end);
+			}
+		}
+	}
+	return text;
+}
+
 /** Whether the composer still starts from the suggestion the user took: a prefix of it, or its first word. */
 function startsFrom(text: string, suggestion: string): boolean {
 	const [typed, suggested] = [norm(text), norm(suggestion)];
@@ -459,9 +472,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		if (current.trim() && !norm(text).startsWith(norm(current))) {
 			return undefined;
 		}
-		const insertText = current && text.toLowerCase().startsWith(current.toLowerCase()) ? current + text.slice(current.length) : text;
 		const item: ISuggestionItem = {
-			insertText,
+			insertText: completion(current, text),
 			range: new Range(1, 1, end.lineNumber, end.column),
 			entry,
 			session,

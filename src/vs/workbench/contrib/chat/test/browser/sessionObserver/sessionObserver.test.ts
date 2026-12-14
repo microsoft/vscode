@@ -443,6 +443,18 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual((await provide())?.insertText, 'Not yet, first show me the diff.');
 	});
 
+	test('input suggestions: completing a reply keeps the words typed before it', async () => {
+		const session = URI.parse('agent-host-copilotcli:/s9');
+		const { service, provide, input } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'r1', text: 'Fix the tests' });
+		input.setValue('fix  the');
+		const spaced = (await provide())?.insertText;
+		// Typed as I and a combining dot, İ is one character in the reply.
+		service.setSuggestion(session, { id: 'r2', text: '\u0130stanbul first' });
+		input.setValue('I\u0307s');
+		assert.deepStrictEqual([spaced, (await provide())?.insertText], ['fix  the tests', 'I\u0307stanbul first']);
+	});
+
 	test('input suggestions: a send after Tab took the suggestion names it while the composer starts from it, also once it is withdrawn; one without a take names none', async () => {
 		const session = URI.parse('copilotcli:/s8');
 		const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-8' })));
