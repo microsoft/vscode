@@ -48,6 +48,15 @@
 	border-color: var(--vscode-focusBorder);
 }
 
+/* A docked card fills the width of the text, in the space that the editor makes below the text it is about. */
+.md-thread.md-thread-docked {
+	top: 8px;
+	left: 0;
+	right: 0;
+	width: auto;
+	z-index: 1;
+}
+
 .md-thread-busy {
 	opacity: 0.7;
 }
@@ -176,8 +185,10 @@
 }
 
 .md-thread-comments {
-	max-height: 320px;
+	max-height: min(600px, 70vh);
 	overflow-y: auto;
+	scrollbar-width: thin;
+	scrollbar-color: var(--vscode-scrollbarSlider-background) transparent;
 }
 
 /* Each comment's author is above it, in a row with the comment's actions, so that the comment fills the card's width. */
@@ -237,6 +248,141 @@
 	background-color: var(--vscode-textCodeBlock-background);
 	font-family: var(--vscode-editor-font-family);
 	font-size: 0.95em;
+}
+
+.md-thread-body {
+	white-space: normal;
+}
+
+.md-thread-body .comment-body-plainstring {
+	white-space: pre-wrap;
+}
+
+.md-thread-body > :first-child {
+	margin-top: 0;
+}
+
+.md-thread-body > :last-child {
+	margin-bottom: 0;
+}
+
+.md-thread-body p,
+.md-thread-body ul,
+.md-thread-body ol,
+.md-thread-body pre,
+.md-thread-body blockquote,
+.md-thread-body table {
+	margin: 0 0 8px;
+}
+
+.md-thread-body ul,
+.md-thread-body ol {
+	padding-left: 20px;
+}
+
+.md-thread-body pre {
+	padding: 6px 8px;
+	overflow-x: auto;
+	border-radius: 4px;
+	background-color: var(--vscode-textCodeBlock-background);
+}
+
+.md-thread-body .monaco-tokenized-source {
+	display: block;
+	margin: 0 0 8px;
+	overflow-x: auto;
+	font-family: var(--vscode-editor-font-family);
+	white-space: pre;
+	scrollbar-width: thin;
+}
+
+.md-thread-body pre code {
+	padding: 0;
+	background: none;
+	white-space: pre;
+}
+
+.md-thread-body blockquote {
+	padding: 0 8px;
+	border-left: 3px solid var(--vscode-textBlockQuote-border);
+	color: var(--vscode-textBlockQuote-foreground, inherit);
+}
+
+.md-thread-body img {
+	max-width: 100%;
+}
+
+.md-thread-body table {
+	border-collapse: collapse;
+}
+
+.md-thread-body th,
+.md-thread-body td {
+	padding: 2px 6px;
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-widget-border, transparent));
+}
+
+.md-thread-reactions {
+	position: relative;
+	grid-column: 2 / -1;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	margin-top: 6px;
+}
+
+.md-thread-reaction {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: 22px;
+	padding: 0 6px;
+	border: 1px solid var(--vscode-editorWidget-border, var(--vscode-widget-border, transparent));
+	border-radius: 11px;
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	font-size: 0.9em;
+	cursor: pointer;
+}
+
+.md-thread-reaction:hover:not(:disabled) {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.md-thread-reaction:disabled {
+	cursor: default;
+}
+
+.md-thread-reaction-active {
+	border-color: var(--vscode-focusBorder);
+	background-color: var(--vscode-editorCommentsWidget-rangeActiveBackground, transparent);
+}
+
+.md-thread-reaction-icon {
+	width: 14px;
+	height: 14px;
+}
+
+.md-thread-comment:not(:hover):not(:focus-within) .md-thread-reaction-picker {
+	opacity: 0;
+}
+
+.md-thread-reaction-menu {
+	position: absolute;
+	top: 100%;
+	left: 0;
+	z-index: 1;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	max-width: 220px;
+	padding: 6px;
+	background-color: var(--vscode-menu-background);
+	border: 1px solid var(--vscode-menu-border, var(--vscode-widget-border, transparent));
+	border-radius: 6px;
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
 }
 
 .md-thread-body a {

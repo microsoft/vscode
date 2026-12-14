@@ -68,6 +68,13 @@ declare module 'vscode' {
 		readonly id: string;
 		/** The comment, as Markdown. */
 		readonly body: string;
+		/**
+		 * The comment rendered to sanitized HTML, as the comment widget of the text editor shows it. Clicks on its links
+		 * (`a[data-href]`) should run {@link openLinkActionId} with the link's `data-href` as text.
+		 */
+		readonly renderedBody: string;
+		/** Opens a link of {@link renderedBody}, given as the action's text, with the comment's trust settings. */
+		readonly openLinkActionId: string;
 		readonly author: string;
 		readonly authorIcon: Uri | undefined;
 		/** When the comment was made, as an ISO 8601 date. */
@@ -79,6 +86,19 @@ declare module 'vscode' {
 		 * `undefined` when the comment isn't being edited.
 		 */
 		readonly editActions: readonly CommentThreadsViewAction[] | undefined;
+		/** The reactions that someone gave. */
+		readonly reactions: readonly CommentThreadsViewReaction[];
+		/** The reactions that can be given, for a reaction picker. Empty when the comment can't be reacted to. */
+		readonly reactionPicker: readonly CommentThreadsViewReaction[];
+	}
+
+	export interface CommentThreadsViewReaction {
+		readonly label: string;
+		readonly icon: Uri | undefined;
+		readonly count: number;
+		readonly hasReacted: boolean;
+		/** The id of the action that toggles the reaction, or `undefined` when it can't be toggled. */
+		readonly toggleActionId: string | undefined;
 	}
 
 	export interface CommentThreadsViewAction {

@@ -55,10 +55,22 @@ const commentAction = z.object({
 	inline: z.boolean(),
 	enabled: z.boolean(),
 });
+const commentReaction = z.object({
+	label: z.string(),
+	/** A URI that the webview can load. */
+	icon: z.optional(z.string()),
+	count: z.int(),
+	hasReacted: z.boolean(),
+	toggleActionId: z.optional(z.string()),
+});
 const comment = z.object({
 	id: z.string(),
 	/** Markdown. */
 	body: z.string(),
+	/** The body rendered to sanitized HTML by the workbench. */
+	renderedBody: z.string(),
+	/** Opens a link of the rendered body; run with the link's `data-href` as text. */
+	openLinkActionId: z.string(),
 	author: z.string(),
 	/** A URI that the webview can load. */
 	authorIcon: z.optional(z.string()),
@@ -67,6 +79,8 @@ const comment = z.object({
 	actions: z.readonly(z.array(commentAction)),
 	/** Set while the comment is edited: the actions that end the edit, which take the edited text. */
 	editActions: z.optional(z.readonly(z.array(commentAction))),
+	reactions: z.readonly(z.array(commentReaction)),
+	reactionPicker: z.readonly(z.array(commentReaction)),
 });
 const commentThread = z.extend(range, {
 	id: z.string(),
@@ -272,6 +286,7 @@ export type MarkdownEditorConfiguration = z.infer<typeof editorConfiguration>;
 export type MarkdownEditorCommentThread = z.infer<typeof commentThread>;
 export type MarkdownEditorComment = z.infer<typeof comment>;
 export type MarkdownEditorCommentAction = z.infer<typeof commentAction>;
+export type MarkdownEditorCommentReaction = z.infer<typeof commentReaction>;
 export type CodeBlockEditorProviderDefinition = z.infer<typeof codeBlockEditorProvider>;
 export type ResolvedCodeBlockEditor = z.infer<typeof resolvedCodeBlockEditor>;
 export type HighlightResult = z.infer<typeof highlightResult>;

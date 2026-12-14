@@ -12,13 +12,15 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { isDefined } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IRange, Range } from '../../../../editor/common/core/range.js';
-import { Comment, CommentMode, CommentThread, CommentThreadCollapsibleState } from '../../../../editor/common/languages.js';
+import { Comment, CommentMode, CommentReaction, CommentThread, CommentThreadCollapsibleState } from '../../../../editor/common/languages.js';
 import { localize } from '../../../../nls.js';
 import { IMenuService, MenuId, MenuItemAction, MenuRegistry } from '../../../../platform/actions/common/actions.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { CommentContextKeys } from '../common/commentContextKeys.js';
-import { ICommentThreadsViewAction, ICommentThreadsViewComment, ICommentThreadsViewSnapshot, ICommentThreadsViewThread } from '../common/commentThreadsView.js';
+import { ICommentThreadsViewAction, ICommentThreadsViewComment, ICommentThreadsViewReaction, ICommentThreadsViewSnapshot, ICommentThreadsViewThread } from '../common/commentThreadsView.js';
+import { CommentBodyRenderer } from './commentBodyRenderer.js';
 import { ICommentController, ICommentInfo, ICommentService } from './commentService.js';
 
 /** Runs an action of a thread, with the text of its reply box or of the comment being edited. */
@@ -40,8 +42,6 @@ const TEMPLATE_TIMEOUT_MS = 10_000;
  */
 export class CommentThreadsView extends Disposable {
 
-	private static _nextActionId = 1;
-
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	readonly onDidChange: Event<void> = this._onDidChange.event;
 
@@ -57,6 +57,8 @@ export class CommentThreadsView extends Disposable {
 	private readonly _threadListeners = this._register(new DisposableStore());
 	private readonly _updateScheduler = this._register(new RunOnceScheduler(() => this._update(), 0));
 	private _updateSequence = 0;
+	private readonly _bodyRenderer: CommentBodyRenderer;
+	private _renderedBodyKeys = new Set<string>();
 
 	constructor(
 		readonly resource: URI,
@@ -64,9 +66,12 @@ export class CommentThreadsView extends Disposable {
 		@IMenuService private readonly _menuService: IMenuService,
 		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
 		const scheduleUpdate = () => this._updateScheduler.schedule();
+		this._bodyRenderer = this._register(instantiationService.createInstance(CommentBodyRenderer));
+		this._register(this._bodyRenderer.onDidRender(scheduleUpdate));
 		this._register(this._commentService.onDidUpdateCommentThreads(scheduleUpdate));
 		this._register(this._commentService.onDidUpdateCommentingRanges(scheduleUpdate));
 		this._register(this._commentService.onDidSetDataProvider(scheduleUpdate));
@@ -153,6 +158,7 @@ export class CommentThreadsView extends Disposable {
 		this._infos = infos;
 		this._threadListeners.clear();
 		this._actions = new Map();
+		this._renderedBodyKeys = new Set();
 		const threads: ICommentThreadsViewThread[] = [];
 		for (const info of infos) {
 			const controller = this._commentService.getCommentController(info.uniqueOwner);
@@ -165,6 +171,7 @@ export class CommentThreadsView extends Disposable {
 				threads.push(this._toThread(info.uniqueOwner, controller, thread));
 			}
 		}
+		this._bodyRenderer.retain(this._renderedBodyKeys);
 		this._snapshot = {
 			threads,
 			canCreateThread: infos.some(info => info.commentingRanges.fileComments || info.commentingRanges.ranges.length > 0),
@@ -187,49 +194,71 @@ export class CommentThreadsView extends Disposable {
 	}
 
 	private _toThread(owner: string, controller: ICommentController | undefined, thread: CommentThread<IRange>): ICommentThreadsViewThread {
+		const threadId = getThreadId(owner, thread);
 		const contextKeyService = this._createThreadContext(controller, thread);
 		const titleActions = this._getMenuActions(MenuId.CommentThreadTitle, contextKeyService)
-			.map(action => this._addAction(toActionInfo(action), () => action.run(thread)));
+			.map(action => this._addAction(`${threadId}:title:${action.id}`, toActionInfo(action), () => action.run(thread)));
 		const additionalActions = this._getMenuActions(MenuId.CommentThreadAdditionalActions, contextKeyService)
-			.map(action => this._addAction(toActionInfo(action), () => {
+			.map(action => this._addAction(`${threadId}:additional:${action.id}`, toActionInfo(action), () => {
 				this._commentService.logCommentAction(owner, 'threadAction', thread.comments?.length ?? 0);
 				return action.run({ thread, $mid: MarshalledId.CommentThreadInstance });
 			}));
 		const replyActions = thread.canReply === false ? [] : this._getReplyActions(owner, controller, thread)
-			.map(action => this._addAction(action, action.run));
+			.map((action, index) => this._addAction(`${threadId}:reply:${index}`, action, action.run));
 		return {
-			id: getThreadId(owner, thread),
+			id: threadId,
 			range: thread.range,
 			label: thread.label,
 			state: thread.state,
 			collapsed: thread.collapsibleState === CommentThreadCollapsibleState.Collapsed,
-			comments: (thread.comments ?? []).map(comment => this._toComment(thread, comment, contextKeyService)),
+			comments: (thread.comments ?? []).map(comment => this._toComment(owner, thread, comment, contextKeyService)),
 			actions: [...titleActions, ...additionalActions],
 			replyActions,
 		};
 	}
 
-	private _toComment(thread: CommentThread<IRange>, comment: Comment, threadContextKeyService: IContextKeyService): ICommentThreadsViewComment {
+	private _toComment(owner: string, thread: CommentThread<IRange>, comment: Comment, threadContextKeyService: IContextKeyService): ICommentThreadsViewComment {
+		const commentKey = `${getThreadId(owner, thread)}/${comment.uniqueIdInThread}`;
 		const contextKeyService = threadContextKeyService.createOverlay([[CommentContextKeys.commentContext.key, comment.contextValue]]);
 		const actions = this._menuService.getMenuActions(MenuId.CommentTitle, contextKeyService, { shouldForwardArgs: true })
 			.flatMap(([group, actions]) => actions
 				.filter(action => action instanceof MenuItemAction)
-				.map(action => this._addAction(toActionInfo(action), () => action.run(
+				.map(action => this._addAction(`${commentKey}:title:${action.id}`, toActionInfo(action), () => action.run(
 					{ thread, commentUniqueId: comment.uniqueIdInThread, $mid: MarshalledId.CommentNode },
 					{ commentControlHandle: thread.controllerHandle, commentThreadHandle: thread.commentThreadHandle, $mid: MarshalledId.CommentThread },
 				), /^inline/.test(group))));
 		const editActions = comment.mode === CommentMode.Editing
 			? this._getMenuActions(MenuId.CommentActions, contextKeyService)
-				.map(action => this._addAction(toActionInfo(action), text => action.run({ thread, commentUniqueId: comment.uniqueIdInThread, text, $mid: MarshalledId.CommentThreadNode })))
+				.map(action => this._addAction(`${commentKey}:edit:${action.id}`, toActionInfo(action), text => action.run({ thread, commentUniqueId: comment.uniqueIdInThread, text, $mid: MarshalledId.CommentThreadNode })))
 			: undefined;
+		this._renderedBodyKeys.add(commentKey);
+		// Like the comment widget: the reactions that someone gave, and a picker of the comment's reactions when the
+		// controller handles reactions.
+		const hasReactionHandler = this._commentService.hasReactionHandler(owner);
+		const toReaction = (reaction: CommentReaction): ICommentThreadsViewReaction => ({
+			label: reaction.label ?? '',
+			icon: reaction.iconPath,
+			count: reaction.count ?? 0,
+			hasReacted: !!reaction.hasReacted,
+			toggleActionId: reaction.canEdit || hasReactionHandler
+				? this._addAction(`${commentKey}:reaction:${reaction.label}`, { label: reaction.label ?? '', icon: undefined, enabled: true }, async () => {
+					this._commentService.logCommentAction(owner, 'react', thread.comments?.length ?? 0);
+					await this._commentService.toggleReaction(owner, this.resource, thread, comment, reaction);
+				}).id
+				: undefined,
+		});
 		return {
 			id: String(comment.uniqueIdInThread),
 			body: typeof comment.body === 'string' ? comment.body : comment.body.value,
+			renderedBody: this._bodyRenderer.render(commentKey, comment.body),
+			openLinkActionId: this._addAction(`${commentKey}:openLink`, { label: '', icon: undefined, enabled: true }, href => href ? this._bodyRenderer.openLink(commentKey, href) : Promise.resolve()).id,
 			author: comment.userName,
 			authorIcon: comment.userIconPath,
 			timestamp: comment.timestamp,
 			actions,
 			editActions,
+			reactions: (comment.commentReactions ?? []).filter(reaction => !!reaction.count).map(toReaction),
+			reactionPicker: hasReactionHandler ? (comment.commentReactions ?? []).map(toReaction) : [],
 		};
 	}
 
@@ -264,8 +293,15 @@ export class CommentThreadsView extends Disposable {
 			.filter(action => action instanceof MenuItemAction);
 	}
 
-	private _addAction(info: Omit<ICommentThreadsViewAction, 'id' | 'inline'>, run: ActionRunner, inline = true): ICommentThreadsViewAction {
-		const id = `c${CommentThreadsView._nextActionId++}`;
+	/**
+	 * Adds an action to the current snapshot. Its id is derived from what it acts on, so that it stays the same across
+	 * snapshots and an editor can tell that a thread didn't change.
+	 */
+	private _addAction(key: string, info: Omit<ICommentThreadsViewAction, 'id' | 'inline'>, run: ActionRunner, inline = true): ICommentThreadsViewAction {
+		let id = key;
+		for (let i = 2; this._actions.has(id); i++) {
+			id = `${key}#${i}`;
+		}
 		this._actions.set(id, run);
 		return { id, label: info.label, icon: info.icon, enabled: info.enabled, inline };
 	}

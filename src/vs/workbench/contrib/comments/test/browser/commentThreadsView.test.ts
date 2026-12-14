@@ -10,7 +10,8 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
-import { Comment, CommentThread, CommentThreadCollapsibleState } from '../../../../../editor/common/languages.js';
+import { Comment, CommentReaction, CommentThread, CommentThreadCollapsibleState } from '../../../../../editor/common/languages.js';
+import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { CommentService, ICommentController, ICommentInfo, ICommentService } from '../../browser/commentService.js';
 import { CommentThreadsView } from '../../browser/commentThreadsView.js';
@@ -48,14 +49,20 @@ suite('CommentThreadsView', () => {
 		const service = disposables.add(instantiationService.createInstance(CommentService));
 		instantiationService.stub(ICommentService, service);
 		service.enableCommenting(true);
+		const reactions: CommentReaction[] = [{ label: '+1', count: 2, hasReacted: false }, { label: 'heart', count: 0, hasReacted: false }];
 		const threads = [
-			createThread('reviewed', [{ uniqueIdInThread: 1, body: 'Rename this', userName: 'Ada' }]),
+			createThread('reviewed', [{ uniqueIdInThread: 1, body: new MarkdownString('Rename **this**'), userName: 'Ada', commentReactions: reactions }]),
 			createThread('draft', [], true),
 		];
 		const submitted: { threadId: string; text: string }[] = [];
+		const toggled: string[] = [];
 		service.registerCommentController('test', new class extends mock<ICommentController>() {
 			override readonly id = 'test';
 			override readonly label = 'Test';
+			override readonly features = { reactionHandler: true };
+			override async toggleReaction(_uri: URI, _thread: CommentThread, _comment: Comment, reaction: CommentReaction): Promise<void> {
+				toggled.push(reaction.label!);
+			}
 			override getDocumentComments(): Promise<ICommentInfo> {
 				return Promise.resolve({ uniqueOwner: 'test', label: 'Test', threads, commentingRanges: { resource, ranges: [range], fileComments: false } });
 			}
@@ -72,7 +79,7 @@ suite('CommentThreadsView', () => {
 			}
 		});
 		const view = disposables.add(instantiationService.createInstance(CommentThreadsView, resource));
-		return { view, submitted };
+		return { view, submitted, toggled, service, threads };
 	}
 
 	test('shows the threads that have comments, with the reply action of their controller', async () => {
@@ -89,7 +96,7 @@ suite('CommentThreadsView', () => {
 			})),
 		}, {
 			canCreateThread: true,
-			threads: [{ id: 'test::reviewed', range, comments: ['Ada: Rename this'], replyActions: ['Reply'] }],
+			threads: [{ id: 'test::reviewed', range, comments: ['Ada: Rename **this**'], replyActions: ['Reply'] }],
 		});
 	});
 
@@ -101,5 +108,32 @@ suite('CommentThreadsView', () => {
 		await view.createThread(range, 'Why?');
 
 		assert.deepStrictEqual(submitted, [{ threadId: 'reviewed', text: 'Done' }, { threadId: 'new', text: 'Why?' }]);
+	});
+
+	test('renders bodies and reactions like the comment widget, with actions that keep their ids', async () => {
+		const { view, toggled, service, threads } = createView();
+		await Event.toPromise(view.onDidChange);
+		const comment = view.snapshot.threads[0].comments[0];
+		const ids = [...comment.reactionPicker.map(reaction => reaction.toggleActionId), comment.openLinkActionId, ...view.snapshot.threads[0].replyActions.map(action => action.id)];
+
+		await view.runAction(comment.reactions[0].toggleActionId!, undefined);
+		const update = Event.toPromise(view.onDidChange);
+		service.updateComments('test', { added: [], removed: [], changed: [threads[0]], pending: [] });
+		await update;
+		const updated = view.snapshot.threads[0].comments[0];
+
+		assert.deepStrictEqual({
+			renderedBody: /<strong>this<\/strong>/.test(comment.renderedBody),
+			reactions: comment.reactions.map(reaction => `${reaction.label} ${reaction.count}`),
+			picker: comment.reactionPicker.map(reaction => reaction.label),
+			toggled,
+			sameIds: [...updated.reactionPicker.map(reaction => reaction.toggleActionId), updated.openLinkActionId, ...view.snapshot.threads[0].replyActions.map(action => action.id)],
+		}, {
+			renderedBody: true,
+			reactions: ['+1 2'],
+			picker: ['+1', 'heart'],
+			toggled: ['+1'],
+			sameIds: ids,
+		});
 	});
 });

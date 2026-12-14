@@ -6,6 +6,7 @@
 import { Codicon } from '../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
+import { escape } from '../../../base/common/strings.js';
 import { isEqual } from '../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
 import { IRange } from '../../../editor/common/core/range.js';
@@ -65,11 +66,15 @@ class ResourceCommentThreads extends Disposable {
 			comments: [{
 				id: comment.id,
 				body: comment.body,
+				renderedBody: `<span class="comment-body-plainstring">${escape(comment.body)}</span>`,
+				openLinkActionId: '',
 				author: localize('agentFeedbackAuthor', "Feedback"),
 				authorIcon: undefined,
 				timestamp: undefined,
 				actions: [{ id: DELETE_AGENT_COMMENT_ACTION_ID_PREFIX + comment.id, label: localize('deleteAgentFeedback', "Delete"), icon: Codicon.trash.id, inline: true, enabled: true }],
 				editActions: undefined,
+				reactions: [],
+				reactionPicker: [],
 			}],
 			actions: [],
 			replyActions: [],

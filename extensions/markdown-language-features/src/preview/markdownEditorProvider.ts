@@ -24,7 +24,7 @@ import {
 } from '../markdownExtensions';
 import { generateUuid } from '../util/uuid';
 import { MarkdownEditorRichLinkController } from './markdownEditorRichLinks';
-import { clampMarkdownEditorZoomPercent, codeBlockEditorPresentation, DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT, MARKDOWN_EDITOR_ZOOM_STEP_PERCENT, markdownEditorHost, markdownEditorRenderer, mergeCodeBlockEditorPresentation, stepMarkdownEditorZoomDelta, type CodeBlockEditorProviderDefinition, type MarkdownEditorComment, type MarkdownEditorCommentAction, type MarkdownEditorCommentThread, type MarkdownEditorConfiguration, type ResolvedCodeBlockEditor } from './markdownEditorProtocol';
+import { clampMarkdownEditorZoomPercent, codeBlockEditorPresentation, DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT, MARKDOWN_EDITOR_ZOOM_STEP_PERCENT, markdownEditorHost, markdownEditorRenderer, mergeCodeBlockEditorPresentation, stepMarkdownEditorZoomDelta, type CodeBlockEditorProviderDefinition, type MarkdownEditorComment, type MarkdownEditorCommentAction, type MarkdownEditorCommentReaction, type MarkdownEditorCommentThread, type MarkdownEditorConfiguration, type ResolvedCodeBlockEditor } from './markdownEditorProtocol';
 import { createMarkdownEditorRpcConnection, MarkdownEditorRpcTransport } from './markdownEditorRpc';
 import { MarkdownEditorRename, renameApi } from './markdownEditorRename';
 import { completionApi, MarkdownEditorLanguageFeatures } from './markdownEditorLanguageFeatures';
@@ -1292,14 +1292,26 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 			inline: action.inline,
 			enabled: action.enabled,
 		});
+		const toWebviewUri = (uri: vscode.Uri | undefined) => uri && (uri.scheme === 'https' || uri.scheme === 'data' ? uri.toString(true) : editorWebview.webview.asWebviewUri(uri).toString(true));
+		const toReaction = (reaction: vscode.CommentThreadsViewReaction): MarkdownEditorCommentReaction => ({
+			label: reaction.label,
+			icon: toWebviewUri(reaction.icon),
+			count: reaction.count,
+			hasReacted: reaction.hasReacted,
+			toggleActionId: reaction.toggleActionId,
+		});
 		const toComment = (comment: vscode.CommentThreadsViewComment): MarkdownEditorComment => ({
 			id: comment.id,
 			body: comment.body,
+			renderedBody: comment.renderedBody,
+			openLinkActionId: comment.openLinkActionId,
 			author: comment.author,
-			authorIcon: comment.authorIcon && (comment.authorIcon.scheme === 'https' || comment.authorIcon.scheme === 'data' ? comment.authorIcon.toString(true) : editorWebview.webview.asWebviewUri(comment.authorIcon).toString(true)),
+			authorIcon: toWebviewUri(comment.authorIcon),
 			timestamp: comment.timestamp,
 			actions: comment.actions.map(toAction),
 			editActions: comment.editActions?.map(toAction),
+			reactions: comment.reactions.map(toReaction),
+			reactionPicker: comment.reactionPicker.map(toReaction),
 		});
 		const toThread = (thread: vscode.CommentThreadsViewThread): MarkdownEditorCommentThread => {
 			// Like the code editor, a thread about a position rather than a range is about its line, and one about the whole

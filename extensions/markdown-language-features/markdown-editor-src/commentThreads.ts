@@ -5,7 +5,7 @@
 
 import type { EditorView, OffsetRange } from '@vscode/markdown-editor';
 import { Disposable, autorun, observableValue, type IObservable } from '@vscode/observables';
-import type { MarkdownEditorComment, MarkdownEditorCommentAction, MarkdownEditorCommentThread } from '../src/preview/markdownEditorProtocol';
+import type { MarkdownEditorComment, MarkdownEditorCommentAction, MarkdownEditorCommentReaction, MarkdownEditorCommentThread } from '../src/preview/markdownEditorProtocol';
 import './commentThreads.css';
 
 /** A comment thread of the document, anchored to a range of the editor text. */
@@ -16,9 +16,6 @@ export interface CommentThread extends Omit<MarkdownEditorCommentThread, 'start'
 /** Runs an action of a thread in the workbench, with the text of a reply or of a comment being edited. */
 export type RunCommentAction = (actionId: string, text: string | undefined) => Promise<void>;
 
-/** Opens a link of a comment. */
-export type OpenCommentLink = (href: string) => void;
-
 /** Vertical gap between stacked cards. */
 const CARD_GAP = 8;
 /** Inset of each card's right edge from the editor's right edge. */
@@ -27,6 +24,8 @@ const RIGHT_INSET = 12;
 const CARD_WIDTH = 340;
 /** The narrowest editor that makes room for the cards beside the text, rather than showing them over it. */
 const MIN_WIDTH_FOR_MARGIN = 760;
+/** The space above and below a docked card. */
+const DOCK_GAP = 8;
 
 /**
  * Shows the comment threads of the document beside the text they are about, in cards that look and work like the
@@ -37,7 +36,6 @@ export class CommentThreadsView extends Disposable {
 	readonly #view: EditorView;
 	readonly #marginHost: HTMLElement;
 	readonly #runAction: RunCommentAction;
-	readonly #openLink: OpenCommentLink;
 	readonly #layer: HTMLElement;
 	readonly #rangeLayer: HTMLElement;
 	readonly #threads = observableValue<readonly CommentThread[]>('commentThreads', []);
@@ -50,12 +48,11 @@ export class CommentThreadsView extends Disposable {
 	/**
 	 * @param marginHost The element around the editor that makes room for the cards beside the text, by its padding.
 	 */
-	constructor(view: EditorView, marginHost: HTMLElement, runAction: RunCommentAction, openLink: OpenCommentLink) {
+	constructor(view: EditorView, marginHost: HTMLElement, runAction: RunCommentAction) {
 		super();
 		this.#view = view;
 		this.#marginHost = marginHost;
 		this.#runAction = runAction;
-		this.#openLink = openLink;
 
 		this.#rangeLayer = document.createElement('div');
 		this.#rangeLayer.className = 'md-thread-ranges';
@@ -115,7 +112,7 @@ export class CommentThreadsView extends Disposable {
 		for (const thread of threads) {
 			let card = this.#cards.get(thread.id);
 			if (!card) {
-				card = new ThreadCard(this.#view, thread.range, this.#runAction, this.#openLink, collapsed => {
+				card = new ThreadCard(this.#view, thread.range, this.#runAction, collapsed => {
 					this.#collapsedOverrides.set(thread.id, collapsed);
 					this.#layout();
 				});
@@ -146,14 +143,15 @@ export class CommentThreadsView extends Disposable {
 	}
 
 	/**
-	 * Right-aligns the cards with the editor's right edge, beside the first line of their ranges, and stacks them so that
-	 * they don't overlap one another.
+	 * Lays out the cards like the floating comment widget of the code editor: beside the text when the editor has room for
+	 * them, and otherwise docked below the text they are about, in space that the editor makes there.
 	 */
 	#layout(): void {
 		const transform = this.#view.coordinateSpace.capture();
 		const scale = transform.toClientRect({ left: 0, top: 0, width: 100, height: 0 }).width / 100 || 1;
 		this.#reserveMargin(scale);
 		const host = this.#marginHost;
+		const docked = host.clientWidth < MIN_WIDTH_FOR_MARGIN;
 		const hostRect = host.getBoundingClientRect();
 		// The host isn't zoomed with the editor's content, so its edge is converted into the cards' coordinates.
 		const rightEdge = transform.toLocalPoint({ x: hostRect.left + host.clientLeft + host.clientWidth - RIGHT_INSET, y: hostRect.top }).x;
@@ -162,6 +160,10 @@ export class CommentThreadsView extends Disposable {
 			card.element.style.setProperty('--md-thread-available-width', `${Math.max(0, rightEdge)}px`);
 			const rects = card.rects.get();
 			card.layoutRange(rects);
+			card.setDocked(docked && !card.collapsed && rects.length > 0, this.#layer);
+			if (card.docked) {
+				continue;
+			}
 			if (rects.length === 0) {
 				card.element.style.visibility = 'hidden';
 				continue;
@@ -207,17 +209,18 @@ class ThreadCard {
 	/** Drafts of comments being edited, by comment id, which survive updates of the thread. */
 	readonly #editDrafts = new Map<string, string>();
 	#thread: CommentThread | undefined;
+	#fingerprint: string | undefined;
+	/** The view zone that the card is docked in. */
+	#dock: { readonly layer: HTMLElement; dispose(): void } | undefined;
 	#collapsed = false;
 	#busy = false;
 	readonly #view: EditorView;
 	readonly #runAction: RunCommentAction;
-	readonly #openLink: OpenCommentLink;
 	readonly #onDidToggleCollapsed: (collapsed: boolean) => void;
 
-	constructor(view: EditorView, range: OffsetRange, runAction: RunCommentAction, openLink: OpenCommentLink, onDidToggleCollapsed: (collapsed: boolean) => void) {
+	constructor(view: EditorView, range: OffsetRange, runAction: RunCommentAction, onDidToggleCollapsed: (collapsed: boolean) => void) {
 		this.#view = view;
 		this.#runAction = runAction;
-		this.#openLink = openLink;
 		this.#onDidToggleCollapsed = onDidToggleCollapsed;
 		this.#range = range;
 		this.#rects = view.rangeRects(range);
@@ -278,9 +281,13 @@ class ThreadCard {
 		}
 		this.#listen(this.#body, 'click', (event: MouseEvent) => {
 			const link = (event.target as Element | null)?.closest('a');
+			const actionId = link?.closest<HTMLElement>('.md-thread-body')?.dataset.openLinkAction;
 			if (link) {
 				event.preventDefault();
-				this.#openLink(link.href);
+				const href = link.getAttribute('data-href');
+				if (actionId && href) {
+					this.#runAction(actionId, href).catch(() => { });
+				}
 			}
 		});
 		const suspension = view.suspendEditContextWhileFocused(this.element);
@@ -302,9 +309,65 @@ class ThreadCard {
 	setRange(range: OffsetRange): void {
 		this.#range = range;
 		this.#rects = this.#view.rangeRects(range);
+		if (this.#dock) {
+			// The space follows the range: it is made again after the block that the range now ends in.
+			const layer = this.#dock.layer;
+			this.setDocked(false, layer);
+			this.setDocked(true, layer);
+		}
+	}
+
+	get docked(): boolean {
+		return !!this.#dock;
+	}
+
+	/**
+	 * Docks the card below the block that its thread ends in, in a view zone of the editor that is as tall as the card,
+	 * or moves it back to the layer of floating cards.
+	 */
+	setDocked(docked: boolean, layer: HTMLElement): void {
+		if (docked === !!this.#dock) {
+			return;
+		}
+		if (!docked) {
+			this.#dock!.dispose();
+			this.#dock = undefined;
+			this.element.classList.remove('md-thread-docked');
+			layer.append(this.element);
+			return;
+		}
+		const zoneNode = div('md-thread-zone');
+		const height = observableValue<number>('commentThreadZoneHeight', 0);
+		const zone = this.#view.addViewZone({ afterOffset: Math.max(this.#range.start, this.#range.endExclusive - 1), height, domNode: zoneNode });
+		this.element.classList.add('md-thread-docked');
+		this.element.style.left = '';
+		this.element.style.top = '';
+		this.element.style.visibility = '';
+		zoneNode.append(this.element);
+		const updateHeight = () => height.set(this.element.offsetHeight + 2 * DOCK_GAP, undefined);
+		const resizeObserver = new ResizeObserver(updateHeight);
+		resizeObserver.observe(this.element);
+		updateHeight();
+		this.#dock = {
+			layer,
+			dispose: () => {
+				resizeObserver.disconnect();
+				zone.dispose();
+				zoneNode.remove();
+			},
+		};
 	}
 
 	update(thread: CommentThread, collapsed: boolean): void {
+		// Threads are sent again whenever the workbench's comments change. Rebuilding a card that didn't change would close
+		// its menus and lose what the user is pointing at.
+		const { range: _range, ...data } = thread;
+		const fingerprint = JSON.stringify(data);
+		if (fingerprint === this.#fingerprint) {
+			this.setCollapsed(collapsed);
+			return;
+		}
+		this.#fingerprint = fingerprint;
 		this.#thread = thread;
 		this.element.classList.toggle('md-thread-resolved', thread.state === 'resolved');
 		this.rangeElement.classList.toggle('md-thread-range-resolved', thread.state === 'resolved');
@@ -353,6 +416,8 @@ class ThreadCard {
 	}
 
 	dispose(): void {
+		this.#dock?.dispose();
+		this.#dock = undefined;
 		for (const dispose of this.#disposables) {
 			dispose();
 		}
@@ -393,6 +458,11 @@ class ThreadCard {
 		}
 
 		const actions = div('md-thread-comment-actions');
+		const picker = this.#renderReactionPicker(comment);
+		// Like the comment widget: without reactions to show, the picker precedes the comment's actions.
+		if (picker && !comment.reactions.length) {
+			actions.append(picker);
+		}
 		actions.append(...this.#renderActions(comment.actions));
 
 		element.append(avatar, header, actions);
@@ -416,10 +486,70 @@ class ThreadCard {
 		} else {
 			this.#editDrafts.delete(comment.id);
 			const body = div('md-thread-body');
-			body.append(...renderInlineMarkdown(comment.body));
+			body.dataset.openLinkAction = comment.openLinkActionId;
+			body.append(...parseRenderedBody(comment.renderedBody));
 			element.append(body);
 		}
+		if (comment.reactions.length) {
+			element.append(this.#renderReactions(comment, picker));
+		}
 		return element;
+	}
+
+	/** Like the comment widget: the reactions that someone gave, followed by the picker. */
+	#renderReactions(comment: MarkdownEditorComment, picker: HTMLElement | undefined): HTMLElement {
+		const container = div('md-thread-reactions');
+		for (const reaction of comment.reactions) {
+			const element = button('md-thread-reaction', reactionLabel(reaction));
+			element.classList.toggle('md-thread-reaction-active', reaction.hasReacted);
+			element.append(reactionIcon(reaction), text('md-thread-reaction-count', String(reaction.count)));
+			element.disabled = !reaction.toggleActionId;
+			element.addEventListener('click', () => this.#toggleReaction(reaction));
+			container.append(element);
+		}
+		if (picker) {
+			container.append(picker);
+		}
+		return container;
+	}
+
+	#renderReactionPicker(comment: MarkdownEditorComment): HTMLElement | undefined {
+		if (!comment.reactionPicker.length) {
+			return undefined;
+		}
+		const picker = this.#actionButton({ id: '', label: 'Pick Reactions...', icon: 'reactions', inline: true, enabled: true }, () => {
+			const menu = div('md-thread-reaction-menu');
+			menu.setAttribute('role', 'menu');
+			for (const reaction of comment.reactionPicker) {
+				const item = button('md-thread-reaction', reaction.label);
+				item.setAttribute('role', 'menuitem');
+				item.classList.toggle('md-thread-reaction-active', reaction.hasReacted);
+				item.append(reactionIcon(reaction));
+				item.disabled = !reaction.toggleActionId;
+				item.addEventListener('click', () => {
+					menu.remove();
+					this.#toggleReaction(reaction);
+				});
+				menu.append(item);
+			}
+			const onOutside = (event: Event) => {
+				if (!menu.contains(event.target as Node)) {
+					menu.remove();
+					this.element.ownerDocument.removeEventListener('pointerdown', onOutside, true);
+				}
+			};
+			this.element.ownerDocument.addEventListener('pointerdown', onOutside, true);
+			picker.after(menu);
+			(menu.firstElementChild as HTMLElement | null)?.focus();
+		});
+		picker.classList.add('md-thread-reaction-picker');
+		return picker;
+	}
+
+	#toggleReaction(reaction: MarkdownEditorCommentReaction): void {
+		if (reaction.toggleActionId) {
+			this.#run({ id: reaction.toggleActionId, label: reaction.label, inline: true, enabled: true }, undefined);
+		}
 	}
 
 	#renderReplyActions(): void {
@@ -566,30 +696,53 @@ function autoSize(textarea: HTMLTextAreaElement): void {
 	textarea.style.height = `${textarea.scrollHeight}px`;
 }
 
+const ALLOWED_ELEMENTS = new Set(['A', 'B', 'BLOCKQUOTE', 'BR', 'CODE', 'DEL', 'DIV', 'EM', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'I', 'IMG', 'LI', 'OL', 'P', 'PRE', 'S', 'SPAN', 'STRONG', 'SUB', 'SUP', 'TABLE', 'TBODY', 'TD', 'TH', 'THEAD', 'TR', 'UL', 'INPUT']);
+const ALLOWED_ATTRIBUTES = new Set(['class', 'style', 'title', 'alt', 'src', 'width', 'height', 'align', 'data-href', 'data-code', 'type', 'checked', 'disabled', 'colspan', 'rowspan', 'start']);
+
 /**
- * Renders the inline Markdown of a comment that comments commonly use (code, bold, italics and links) as DOM nodes,
- * and everything else as text, so that no HTML of a comment reaches the document.
+ * The nodes of a comment body that the workbench rendered and sanitized. It is sanitized again with an allowlist, so
+ * that only Markdown output reaches the document: no scripts, frames, forms or event handlers, and images only from
+ * `https:` and `data:` URIs.
  */
-function renderInlineMarkdown(markdown: string): Node[] {
-	const nodes: Node[] = [];
-	const pattern = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|_([^_\n]+)_|\[([^\]\n]+)\]\((https?:[^)\s]+)\)/g;
-	let index = 0;
-	for (const match of markdown.matchAll(pattern)) {
-		nodes.push(document.createTextNode(markdown.slice(index, match.index)));
-		const [, code, strong1, strong2, em1, em2, linkText, href] = match;
-		if (code !== undefined) {
-			nodes.push(Object.assign(document.createElement('code'), { textContent: code }));
-		} else if (strong1 !== undefined || strong2 !== undefined) {
-			nodes.push(Object.assign(document.createElement('strong'), { textContent: strong1 ?? strong2 }));
-		} else if (em1 !== undefined || em2 !== undefined) {
-			nodes.push(Object.assign(document.createElement('em'), { textContent: em1 ?? em2 }));
-		} else {
-			nodes.push(Object.assign(document.createElement('a'), { textContent: linkText, href }));
+function parseRenderedBody(html: string): Node[] {
+	const parsed = new DOMParser().parseFromString(html, 'text/html').body;
+	const sanitize = (element: Element): void => {
+		for (const child of [...element.children]) {
+			if (!ALLOWED_ELEMENTS.has(child.tagName) || (child.tagName === 'INPUT' && child.getAttribute('type') !== 'checkbox')) {
+				child.remove();
+				continue;
+			}
+			for (const attribute of [...child.attributes]) {
+				if (!ALLOWED_ATTRIBUTES.has(attribute.name) || (attribute.name === 'src' && !/^(https:|data:image\/)/i.test(attribute.value))) {
+					child.removeAttribute(attribute.name);
+				}
+			}
+			if (child.tagName === 'A') {
+				child.setAttribute('href', '#');
+			}
+			sanitize(child);
 		}
-		index = match.index + match[0].length;
+	};
+	sanitize(parsed);
+	return [...parsed.childNodes].map(node => document.importNode(node, true));
+}
+
+function reactionLabel(reaction: MarkdownEditorCommentReaction): string {
+	if (!reaction.hasReacted) {
+		return `${reaction.label}: ${reaction.count} reacted`;
 	}
-	nodes.push(document.createTextNode(markdown.slice(index)));
-	return nodes;
+	return reaction.count > 1 ? `${reaction.label}: you and ${reaction.count - 1} others reacted` : `${reaction.label}: you reacted`;
+}
+
+function reactionIcon(reaction: MarkdownEditorCommentReaction): HTMLElement {
+	if (reaction.icon) {
+		const image = document.createElement('img');
+		image.className = 'md-thread-reaction-icon';
+		image.src = reaction.icon;
+		image.alt = reaction.label;
+		return image;
+	}
+	return text('md-thread-reaction-label', reaction.label);
 }
 
 const relativeTimeFormat = new Intl.RelativeTimeFormat(undefined, { numeric: 'always' });

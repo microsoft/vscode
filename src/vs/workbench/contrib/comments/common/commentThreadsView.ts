@@ -30,11 +30,28 @@ export interface ICommentThreadsViewThread {
 export interface ICommentThreadsViewComment {
 	readonly id: string;
 	readonly body: string;
+	/** The body rendered to sanitized HTML by the workbench's Markdown renderer, as the comment widget shows it. */
+	readonly renderedBody: string;
+	/** Opens a link of {@link renderedBody}, given as the action's text. */
+	readonly openLinkActionId: string;
 	readonly author: string;
 	readonly authorIcon: UriComponents | undefined;
 	readonly timestamp: string | undefined;
 	readonly actions: readonly ICommentThreadsViewAction[];
 	readonly editActions: readonly ICommentThreadsViewAction[] | undefined;
+	/** The reactions that someone gave. */
+	readonly reactions: readonly ICommentThreadsViewReaction[];
+	/** The reactions that can be given, for a reaction picker. Empty when the comment can't be reacted to. */
+	readonly reactionPicker: readonly ICommentThreadsViewReaction[];
+}
+
+export interface ICommentThreadsViewReaction {
+	readonly label: string;
+	readonly icon: UriComponents | undefined;
+	readonly count: number;
+	readonly hasReacted: boolean;
+	/** Toggles the reaction, or `undefined` when it can't be toggled. */
+	readonly toggleActionId: string | undefined;
 }
 
 export interface ICommentThreadsViewAction {

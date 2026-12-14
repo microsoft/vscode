@@ -692,7 +692,6 @@ class Editor extends Disposable {
 			view,
 			this.#scrollHost,
 			(actionId, text) => this.#host.runCommentAction({ actionId, text }),
-			href => this.#send('openLink', this.#host.openLink({ href })),
 		));
 		this._register(autorun(reader => commentThreadsView.setThreads(this.#commentThreads.read(reader))));
 		// The "add a comment" input is only shown while a comment controller takes new comments on the document.

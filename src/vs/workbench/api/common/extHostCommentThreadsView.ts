@@ -6,7 +6,7 @@
 import type * as vscode from 'vscode';
 import { Emitter } from '../../../base/common/event.js';
 import { URI } from '../../../base/common/uri.js';
-import { ICommentThreadsViewAction, ICommentThreadsViewSnapshot } from '../../contrib/comments/common/commentThreadsView.js';
+import { ICommentThreadsViewAction, ICommentThreadsViewReaction, ICommentThreadsViewSnapshot } from '../../contrib/comments/common/commentThreadsView.js';
 import { ExtHostCommentThreadsViewShape, IMainContext, MainContext, MainThreadCommentThreadsViewShape } from './extHost.protocol.js';
 import * as typeConvert from './extHostTypeConverters.js';
 
@@ -39,11 +39,15 @@ class ExtHostCommentThreadsViewInstance implements vscode.CommentThreadsView {
 			comments: thread.comments.map(comment => Object.freeze<vscode.CommentThreadsViewComment>({
 				id: comment.id,
 				body: comment.body,
+				renderedBody: comment.renderedBody,
+				openLinkActionId: comment.openLinkActionId,
 				author: comment.author,
 				authorIcon: comment.authorIcon && URI.revive(comment.authorIcon),
 				timestamp: comment.timestamp,
 				actions: comment.actions.map(toAction),
 				editActions: comment.editActions?.map(toAction),
+				reactions: comment.reactions.map(toReaction),
+				reactionPicker: comment.reactionPicker.map(toReaction),
 			})),
 			actions: thread.actions.map(toAction),
 			replyActions: thread.replyActions.map(toAction),
@@ -74,6 +78,10 @@ class ExtHostCommentThreadsViewInstance implements vscode.CommentThreadsView {
 
 function toAction(action: ICommentThreadsViewAction): vscode.CommentThreadsViewAction {
 	return Object.freeze({ ...action });
+}
+
+function toReaction(reaction: ICommentThreadsViewReaction): vscode.CommentThreadsViewReaction {
+	return Object.freeze({ ...reaction, icon: reaction.icon && URI.revive(reaction.icon) });
 }
 
 export class ExtHostCommentThreadsView implements ExtHostCommentThreadsViewShape {
