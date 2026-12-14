@@ -992,6 +992,28 @@ suite('Mission Control inventory', () => {
 		});
 	}));
 
+	test('a cold connection times out when its list stalls after the environments return', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const context = fixture();
+		const response = new DeferredPromise<readonly IMissionControlEnvironment[]>();
+		const listed = context.setList(response.p);
+		const failed = assert.rejects(context.service.connect('remote', CancellationToken.None), /timed out.*owning application/);
+		await listed;
+		const lookup = new DeferredPromise<void>();
+		context.setAccountLookup(lookup.p);
+		await response.complete([host('remote')]);
+		await timeout(60_000);
+		await failed;
+		context.setAccountLookup(undefined);
+		await lookup.complete();
+		assert.deepStrictEqual({ connects: context.calls.connects, events: context.events.map(event => event.data?.outcome) }, { connects: [], events: ['timeout'] });
+	}));
+
+	test('cold connections to two environments share one list', async () => {
+		const context = fixture();
+		const outcomes = await Promise.all(['remote', 'other'].map(id => context.service.connect(id, CancellationToken.None).then(() => 'connected', (error: unknown) => error instanceof MissionControlConnectBlockedError ? error.reason : String(error))));
+		assert.deepStrictEqual({ lists: context.calls.lists, outcomes }, { lists: 1, outcomes: ['connected', 'notFound'] });
+	});
+
 	for (const { name, reason, block } of [
 		{ name: 'host policy disabled', reason: 'policyDisabled', block: context => context.hostPolicy.set('disabled', undefined) },
 		{ name: 'host requires SSO', reason: 'requireSSOUnsatisfied', block: context => context.hostPolicy.set('requireSSOUnsatisfied', undefined) },
