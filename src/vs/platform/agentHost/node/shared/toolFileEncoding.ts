@@ -5,7 +5,7 @@
 
 import { SequencerByKey } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
-import { ResourceMap } from '../../../../base/common/map.js';
+import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../files/common/files.js';
 import { ILogService } from '../../../log/common/log.js';
@@ -71,9 +71,13 @@ export class ToolFileEncodingTranscoder {
 	}
 
 	release(resource: URI): Promise<void> {
+		return this._release(resource, false);
+	}
+
+	private _release(resource: URI, all: boolean): Promise<void> {
 		return this._sequencer.queue(resource.toString(), async () => {
 			const use = this._files.get(resource);
-			if (!use || --use.uses > 0) {
+			if (!use || (!all && --use.uses > 0)) {
 				return;
 			}
 			this._files.delete(resource);
@@ -98,12 +102,13 @@ export class ToolFileEncodingTranscoder {
 		});
 	}
 
-	/** Writes every converted file back in its encoding, for when tools stopped without being released. */
+	/**
+	 * Writes every converted file back in its encoding, for when tools stopped without being released.
+	 * Files that an {@link acquire} still being queued converts are written back after it.
+	 */
 	async releaseAll(): Promise<void> {
-		await Promise.all([...this._files.entries()].map(async ([resource, use]) => {
-			use.uses = 1;
-			await this.release(resource);
-		}));
+		const resources = new ResourceSet([...this._files.keys(), ...[...this._sequencer.keys()].map(key => URI.parse(key))]);
+		await Promise.all([...resources].map(resource => this._release(resource, true)));
 	}
 
 	private async _transcodeToUtf8(resource: URI): Promise<ITranscodedFile | undefined> {

@@ -117,6 +117,22 @@ suite('ToolFileEncodingTranscoder', () => {
 		assert.strictEqual(await read(file), '76 61 6c 6f 72 20 3d 20 32 0a 61 f1 6f 0a');
 	});
 
+	test('releaseAll writes back files that tools still hold, also one an acquire still being queued converts', async () => {
+		const held = URI.file('/repo/held.txt');
+		const queued = URI.file('/repo/queued.txt');
+		await fileService.writeFile(held, windows1252);
+		await fileService.writeFile(queued, windows1252);
+		const transcoder = new ToolFileEncodingTranscoder(() => 'windows1252', fileService, new NullLogService());
+
+		await transcoder.acquire(held);
+		await transcoder.acquire(held);
+		const acquire = transcoder.acquire(queued);
+		await transcoder.releaseAll();
+		await acquire;
+
+		assert.deepStrictEqual([await read(held), await read(queued)], [hex(windows1252), hex(windows1252)]);
+	});
+
 	test('leaves files alone that it cannot convert back exactly, and every file when the encoding is UTF-8', async () => {
 		const undefinedInWindows1252 = URI.file('/repo/undefined.txt');
 		const binary = URI.file('/repo/image.bin');
