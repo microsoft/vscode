@@ -529,7 +529,10 @@ suite('chatSessionObserver', () => {
 		input.setValue('if ready:\n    ');
 		const indented = (await provide())?.insertText;
 		input.setValue('if ready:\n');
-		assert.deepStrictEqual([indented, (await provide())?.insertText], ['if ready:\n    deploy()\n    notify()', 'if ready:\n    deploy()\n    notify()']);
+		const unindented = (await provide())?.insertText;
+		// Typed with other case and spacing, the indent typed so far is kept once.
+		input.setValue('If  ready:\n  ');
+		assert.deepStrictEqual([indented, unindented, (await provide())?.insertText], ['if ready:\n    deploy()\n    notify()', 'if ready:\n    deploy()\n    notify()', 'If  ready:\n    deploy()\n    notify()']);
 	});
 
 	test('input suggestions: a send after Tab took the suggestion names it while the composer starts from it, also once it is withdrawn; one without a take names none', async () => {

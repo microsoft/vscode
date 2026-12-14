@@ -81,7 +81,10 @@ function completion(current: string, text: string): string {
 		const typed = norm(current);
 		for (let end = 0; end <= text.length; end++) {
 			if (norm(text.slice(0, end)) === typed) {
-				return current + text.slice(end);
+				// Spaces and line breaks the typing ends in, matching the suggestion's there, are not repeated.
+				const start = text.slice(0, end).trimEnd().length;
+				const run = current.slice(current.trimEnd().length);
+				return current + text.slice(text.startsWith(run, start) ? start + run.length : end);
 			}
 		}
 	}
