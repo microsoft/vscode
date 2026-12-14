@@ -1,8 +1,8 @@
-# Entrar na Action Platform
+# Sign in to Action Platform
 
-1. Execute **Action Platform: Entrar** ou clique no item da barra de status.
-2. Informe a URL do servidor da plataforma, se `actionPlatform.serverUrl` estiver vazio.
-3. O navegador abre a página de confirmação e o código vai para a área de transferência. Confirme o código.
-4. O editor emite um token com o escopo de `actionPlatform.tokenScope` e mostra conta, organização e servidor na barra de status.
+1. Run **Action Platform: Sign in** or click the status bar item.
+2. Enter the platform server URL, if `actionPlatform.serverUrl` is empty.
+3. The browser opens the confirmation page and the code is copied to the clipboard. Confirm the code.
+4. The editor issues a token with the scope from `actionPlatform.tokenScope` and shows account, organization and server in the status bar.
 
-Quando o token expira ou é revogado, a sessão é removida e o editor pede um novo login.
+When the token expires or is revoked, the session is removed and the editor asks you to sign in again.

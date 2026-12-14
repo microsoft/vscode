@@ -1,9 +1,9 @@
 # platform.toml
 
-O manifesto do app fica na raiz do repositório. Snippets: `ap-project`, `ap-scope`, `ap-target`, `ap-protection`.
+The app manifest lives at the repository root. Snippets: `ap-project`, `ap-scope`, `ap-target`, `ap-protection`.
 
-Validação: com a extensão Even Better TOML, o schema é associado a `platform.toml` automaticamente. Também é possível declarar no topo do arquivo:
+Validation: with the Even Better TOML extension, the schema is associated with `platform.toml` automatically. You can also declare it at the top of the file:
 
 ```toml
-#:schema <caminho para schemas/platform.schema.json>
+#:schema <path to schemas/platform.schema.json>
 ```

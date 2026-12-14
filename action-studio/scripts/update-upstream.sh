@@ -9,19 +9,19 @@ JSON="action-studio/upstream.json"
 BRANCH="action-studio"
 
 if ! [[ "$NEW_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "Uso: $0 <nova-tag> (estavel, ex: 1.100.0)" >&2
+  echo "Usage: $0 <new-tag> (stable, e.g. 1.100.0)" >&2
   exit 1
 fi
 
 OLD_TAG="$(sed -n 's/.*"tag"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$JSON")"
 
 if [ -z "$OLD_TAG" ] || [ "$OLD_TAG" = "__TAG__" ]; then
-  echo "Tag atual invalida em $JSON" >&2
+  echo "Invalid current tag in $JSON" >&2
   exit 1
 fi
 
 if [ "$OLD_TAG" = "$NEW_TAG" ]; then
-  echo "Ja esta em $NEW_TAG" >&2
+  echo "Already at $NEW_TAG" >&2
   exit 1
 fi
 
@@ -33,7 +33,7 @@ git fetch upstream --tags
 
 for t in "$OLD_TAG" "$NEW_TAG"; do
   if ! git rev-parse -q --verify "refs/tags/$t^{commit}" >/dev/null; then
-    echo "Tag $t nao existe" >&2
+    echo "Tag $t does not exist" >&2
     exit 1
   fi
 done
@@ -43,13 +43,13 @@ git checkout "$BRANCH"
 if ! git rebase --onto "$NEW_TAG" "$OLD_TAG" "$BRANCH"; then
   cat >&2 <<MSG
 
-Conflito no rebase para $NEW_TAG.
-1. Resolva os conflitos e rode: git add <arquivos>
-2. Rode: git rebase --continue
-3. Depois atualize $JSON com a tag $NEW_TAG e faca commit:
+Rebase conflict onto $NEW_TAG.
+1. Resolve the conflicts and run: git add <files>
+2. Run: git rebase --continue
+3. Then update $JSON with tag $NEW_TAG and commit:
    ./action-studio/scripts/update-upstream.sh $NEW_TAG
-   (ou edite o JSON manualmente se o rebase ja terminou)
-Para desistir: git rebase --abort
+   (or edit the JSON manually if the rebase already finished)
+To give up: git rebase --abort
 MSG
   exit 1
 fi
@@ -58,4 +58,4 @@ printf '{"tag": "%s"}\n' "$NEW_TAG" > "$JSON"
 git add "$JSON"
 git commit -m "tooling: upstream ${NEW_TAG}"
 
-echo "Rebase concluido em $NEW_TAG"
+echo "Rebase finished at $NEW_TAG"

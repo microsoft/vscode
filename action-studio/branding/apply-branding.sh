@@ -11,9 +11,9 @@ copy_if_present() {
   if [ -f "$src" ]; then
     mkdir -p "$(dirname "$dest")"
     cp "$src" "$dest"
-    echo "copiado: $dest"
+    echo "copied: $dest"
   else
-    echo "ausente: $src"
+    echo "missing: $src"
   fi
 }
 

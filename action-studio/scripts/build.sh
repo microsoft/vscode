@@ -11,13 +11,13 @@ detect_target() {
     Darwin) os=darwin ;;
     Linux) os=linux ;;
     MINGW* | MSYS* | CYGWIN*) os=win32 ;;
-    *) echo "SO nao suportado: $(uname -s)" >&2; exit 1 ;;
+    *) echo "Unsupported OS: $(uname -s)" >&2; exit 1 ;;
   esac
 
   case "$(uname -m)" in
     arm64 | aarch64) arch=arm64 ;;
     x86_64 | amd64) arch=x64 ;;
-    *) echo "Arquitetura nao suportada: $(uname -m)" >&2; exit 1 ;;
+    *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
   esac
 
   echo "${os}-${arch}"
@@ -33,7 +33,7 @@ load_node() {
     fnm install
     fnm use
   else
-    echo "nvm ou fnm nao encontrado" >&2
+    echo "nvm or fnm not found" >&2
     exit 1
   fi
 }
@@ -42,7 +42,7 @@ TARGET="${1:-$(detect_target)}"
 
 case "$TARGET" in
   darwin-arm64 | darwin-x64 | linux-x64 | linux-arm64 | win32-x64 | win32-arm64) ;;
-  *) echo "Alvo invalido: $TARGET" >&2; exit 1 ;;
+  *) echo "Invalid target: $TARGET" >&2; exit 1 ;;
 esac
 
 load_node

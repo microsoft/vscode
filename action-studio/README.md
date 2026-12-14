@@ -1,41 +1,41 @@
 # Action Studio
 
-Fork customizado do VS Code mantido pela Action Platform. Mudancas nos arquivos do upstream sao minimas; o codigo proprio fica em `action-studio/` e `extensions/action-platform/`.
+Custom VS Code fork maintained by Action Platform. Changes to upstream files are minimal; our own code lives in `action-studio/` and `extensions/action-platform/`.
 
-## Estrategia de branches
+## Branch strategy
 
-- `main`: espelho do upstream (`microsoft/vscode`). Nunca recebe commits nossos.
-- `action-studio`: todo o nosso trabalho, rebaseado sobre cada nova tag estavel do VS Code.
-- A tag base atual fica em `action-studio/upstream.json`.
-- Patches sobre o upstream estao listados em `action-studio/PATCHES.md`.
+- `main`: mirror of upstream (`microsoft/vscode`). Never receives our commits.
+- `action-studio`: all our work, rebased onto each new stable VS Code tag.
+- The current base tag is in `action-studio/upstream.json`.
+- Patches on top of upstream are listed in `action-studio/PATCHES.md`.
 
 ## Build
 
 ```bash
-./action-studio/scripts/build.sh              # plataforma atual
-./action-studio/scripts/build.sh linux-x64    # alvo explicito
+./action-studio/scripts/build.sh              # current platform
+./action-studio/scripts/build.sh linux-x64    # explicit target
 ```
 
-Alvos: `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `win32-x64`, `win32-arm64`. O script carrega o Node de `.nvmrc` (nvm ou fnm), ativa o pnpm via corepack, roda `pnpm install --frozen-lockfile` e `pnpm run gulp vscode-<alvo>-min`.
+Targets: `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `win32-x64`, `win32-arm64`. The script loads Node from `.nvmrc` (nvm or fnm), enables pnpm via corepack, runs `pnpm install --frozen-lockfile` and `pnpm run gulp vscode-<target>-min`.
 
-## Atualizar o upstream
+## Update upstream
 
 ```bash
-./action-studio/scripts/update-upstream.sh <nova-tag>
+./action-studio/scripts/update-upstream.sh <new-tag>
 ```
 
-A tag deve ser estavel (`X.Y.Z`). O script busca as tags do upstream, roda `git rebase --onto <nova-tag> <tag-antiga> action-studio` e atualiza `upstream.json`. Em caso de conflito ele para e mostra os passos: resolver, `git rebase --continue` e rodar o script de novo para atualizar o JSON. Depois, revise `PATCHES.md`.
+The tag must be stable (`X.Y.Z`). The script fetches the upstream tags, runs `git rebase --onto <new-tag> <old-tag> action-studio` and updates `upstream.json`. On conflict it stops and shows the steps: resolve, `git rebase --continue` and run the script again to update the JSON. Then review `PATCHES.md`.
 
-## Desenvolver a extensao da plataforma
+## Develop the platform extension
 
-A extensao embutida fica em `extensions/action-platform/`.
+The bundled extension lives in `extensions/action-platform/`.
 
 ```bash
 ./action-studio/scripts/dev.sh
 ```
 
-O script roda `pnpm run watch` em segundo plano e abre o editor com `./scripts/code.sh`; o watch e encerrado ao sair. Recarregue a janela (`Developer: Reload Window`) para ver as mudancas.
+The script runs `pnpm run watch` in the background and opens the editor with `./scripts/code.sh`; the watch stops on exit. Reload the window (`Developer: Reload Window`) to see changes.
 
 ## Branding
 
-Veja `action-studio/branding/README.md`.
+See `action-studio/branding/README.md`.
