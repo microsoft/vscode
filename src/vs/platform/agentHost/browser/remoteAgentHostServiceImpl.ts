@@ -941,7 +941,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			if (!isCurrentEntry()) {
 				return;
 			}
-			this._logService.warn(`[RemoteAgentHost] Connection closed: ${address}`);
+			this._logService.warn(`[RemoteAgentHost] Connection closed: ${address} (reason: ${reason ?? AgentHostTransportFailureReason.Unknown})`);
 			observer?.('reconnecting');
 			entry.connected = false;
 			entry.status = RemoteAgentHostConnectionStatus.disconnectedBecause(reason ?? AgentHostTransportFailureReason.Unknown);

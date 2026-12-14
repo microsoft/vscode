@@ -1376,16 +1376,17 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 					: data.toString();
 			this._onDidRelayMessage.fire({ connectionId, data: message });
 		});
-		const close = () => {
+		const close = (source: string) => {
 			if (this._connections.get(connectionId) === relay) {
+				this._logService.info(`${LOG_PREFIX} Relay ${connectionId} closed: ${source}.`);
 				this._connections.deleteAndDispose(connectionId);
 				this._connectionStores.deleteAndDispose(connectionId);
 				this._onDidRelayClose.fire(connectionId);
 				this._onDidCloseConnection.fire(connectionId);
 			}
 		};
-		webSocket.once('close', close);
-		child.once('close', close);
+		webSocket.once('close', (code: number, reason: Buffer | undefined) => close(`the Agent Host WebSocket closed (code ${code}${reason?.length ? `, ${reason.toString()}` : ''})`));
+		child.once('close', (code: number | null, signal: NodeJS.Signals | null) => close(`the relay process exited (${signal ? `signal ${signal}` : `code ${code}`})`));
 		return relay;
 	}
 
@@ -1914,12 +1915,15 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			.filter(([, workspace]) => workspace === workspaceKey)
 			.map(([connectionId]) => connectionId);
 		await Promise.all(connectionIds.map(connectionId => this.disconnect(connectionId)));
+		const operationLabel = operation === 'rm' ? 'removal' : 'stop';
+		this._logService.info(`${LOG_PREFIX} Requesting container ${operationLabel} for ${workspaceKey} (container ${containerId}, ${engine}).`);
 		const args = operation === 'rm' ? ['rm', '--force', containerId] : ['stop', containerId];
 		const result = await this._runDocker(args, CancellationToken.None, engine);
 		const missing = missingContainerPattern.test(result.stderr);
 		if (result.code !== 0 && !missing) {
 			throw new Error(localize('devContainerAgentHost.containerLifecycleFailed', "Docker failed to {0} Dev Container '{1}' (exit {2}): {3}", operation === 'rm' ? 'remove' : 'stop', containerId, result.code, result.stderr.trim()));
 		}
+		this._logService.info(`${LOG_PREFIX} Completed container ${operationLabel} for ${workspaceKey} (container ${containerId}${missing ? ', which no longer existed' : ''}).`);
 		if (operation === 'rm' || missing) {
 			this._containers.delete(workspaceKey);
 		}

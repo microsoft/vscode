@@ -4463,8 +4463,8 @@ suite('RemoteAgentHostSessionsProvider', () => {
 				configurationService: new TestConfigurationService({ [DevContainerIdleTimeoutSettingId]: 0 }),
 				devContainerLifecycle: {
 					connect: async () => { },
-					stop: async () => { operations.push('stop'); return true; },
-					remove: async () => { operations.push('remove'); return true; },
+					stop: async reason => { operations.push(`stop:${reason}`); return true; },
+					remove: async reason => { operations.push(`remove:${reason}`); return true; },
 				},
 			});
 			await timeout(10 * 60 * 1000);
@@ -4475,7 +4475,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			} else {
 				await provider.deleteSession(session.sessionId);
 			}
-			assert.deepStrictEqual({ operationsWhileIdle, operations }, { operationsWhileIdle: [], operations: [action === 'archive' ? 'stop' : 'remove'] });
+			assert.deepStrictEqual({ operationsWhileIdle, operations }, { operationsWhileIdle: [], operations: [action === 'archive' ? 'stop:archive' : 'remove:delete'] });
 		}));
 	}
 
@@ -4584,14 +4584,20 @@ suite('RemoteAgentHostSessionsProvider', () => {
 
 	test('stops a Dev Container after all sessions have been idle for five minutes', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const lifecycleCalls: string[] = [];
+		const logs: string[] = [];
+		const logService = new class extends NullLogService {
+			override trace(message: string): void { logs.push(`trace: ${message}`); }
+			override info(message: string): void { logs.push(`info: ${message}`); }
+		}();
 		const provider = createProvider(disposables, connection, {
+			logService,
 			devContainerLifecycle: {
 				connect: async () => { lifecycleCalls.push('connect'); },
-				stop: async () => {
-					lifecycleCalls.push('stop');
+				stop: async reason => {
+					lifecycleCalls.push(`stop:${reason}`);
 					return true;
 				},
-				remove: async () => { lifecycleCalls.push('remove'); return true; },
+				remove: async reason => { lifecycleCalls.push(`remove:${reason}`); return true; },
 			},
 		});
 		await timeout(0);
@@ -4619,11 +4625,17 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			lifecycleCalls,
 			status: session.status.get(),
 			statuses: provider.getSessions().map(candidate => candidate.status.get()),
+			logs: logs.filter(line => line.includes('Dev Container')),
 		}, {
 			callsBeforeDeadline: [],
-			lifecycleCalls: ['stop'],
+			lifecycleCalls: ['stop:idle'],
 			status: SessionStatus.Completed,
 			statuses: [SessionStatus.Completed, SessionStatus.Completed],
+			logs: [
+				`trace: [${provider.id}] Dev Container is idle; stopping it after 300s without an active session.`,
+				`trace: [${provider.id}] Dev Container is idle; stopping it after 300s without an active session.`,
+				`info: [${provider.id}] Stopping the Dev Container after 300s without an active session (idle timeout 300s).`,
+			],
 		});
 	}));
 

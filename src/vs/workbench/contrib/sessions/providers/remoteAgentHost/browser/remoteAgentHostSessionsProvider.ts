@@ -55,7 +55,7 @@ import { IChatSessionsService } from '../../../../chat/common/chatSessionsServic
 import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
 import { IAgentHostAutoConnect, IAgentHostConnectProgress, IAgentHostConnectionLabels, IAgentHostGroup, IAgentHostPredecessor, IAgentHostSuccessor, LocalAgentHostRegistration } from '../../../common/agentHostSessionsProvider.js';
 import { buildAgentHostSessionWorkspace } from '../../../common/agentHostSessionWorkspace.js';
-import { DevContainerIdleTimeoutSettingId, getDevContainerConfigurationUris } from '../../../common/devContainerAgentHostService.js';
+import { DevContainerIdleTimeoutSettingId, DevContainerStopReason, getDevContainerConfigurationUris } from '../../../common/devContainerAgentHostService.js';
 import { IGitHubInfo, IChat, isActiveSessionStatus, ISession, ISessionEnvironment, SessionStatus, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, SESSION_WORKSPACE_GROUP_REMOTE } from '../../../../../services/sessions/common/session.js';
 import { IFocusedSessionHostService, ISessionHostService } from '../../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsRecentWorkspacesService } from '../../../browser/sessionsRecentWorkspacesService.js';
@@ -174,8 +174,8 @@ export interface IRemoteAgentHostSessionsProviderConfig {
 	/** Controls the stopped/removed container while this runtime provider remains registered. */
 	readonly devContainerLifecycle?: {
 		connect(): Promise<void>;
-		stop(): Promise<boolean>;
-		remove(): Promise<boolean>;
+		stop(reason: DevContainerStopReason): Promise<boolean>;
+		remove(reason: DevContainerStopReason): Promise<boolean>;
 	};
 	/** Resolves the source host that owns this container's detached worktree handles. Defaults to the local host. */
 	readonly resolveDevContainerWorktreeConnection?: () => Promise<IAgentConnection>;
@@ -554,7 +554,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				}
 				this._devContainerIdleScheduler.cancel();
 				// Stop rather than remove: the container holds the archived session's Agent Host state.
-				if (await devContainerLifecycle.stop()) {
+				if (await devContainerLifecycle.stop('archive')) {
 					await this._setDetachedWorktreeArchived(sessionId, true);
 				} else {
 					this._devContainerIdleSince = undefined;
@@ -581,7 +581,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				// TODO: Reconcile experimental worktree rollback without removing a mount still used by another session.
 				if (!this._hasUnarchivedDevContainerSession(sessionId)) {
 					this._devContainerIdleScheduler.cancel();
-					if (await this._devContainerLifecycle.stop()) {
+					if (await this._devContainerLifecycle.stop('unarchiveFailed')) {
 						await this._setDetachedWorktreeArchived(sessionId, true);
 					}
 				}
@@ -760,6 +760,9 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		} else {
 			this._devContainerIdleSince = undefined;
 		}
+		if (previousIdleSince === undefined && this._devContainerIdleSince !== undefined) {
+			this._logService.trace(`[${this.id}] Dev Container is idle; stopping it after ${idleTimeoutMs / 1000}s without an active session.`);
+		}
 		if (!this._devContainerIdleCheckRunning && (!this._devContainerIdleScheduler.isScheduled() || previousIdleSince !== this._devContainerIdleSince)) {
 			const delay = this._devContainerIdleSince === undefined
 				? DEV_CONTAINER_IDLE_POLL_INTERVAL_MS
@@ -794,8 +797,10 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			if (this._devContainerLifecycle && idleTimeoutMs > 0 && this._isDevContainerIdle()
 				&& this._devContainerIdleSince !== undefined
 				&& Date.now() - this._devContainerIdleSince >= idleTimeoutMs) {
+				const idleSeconds = Math.round((Date.now() - this._devContainerIdleSince) / 1000);
 				this._devContainerIdleSince = undefined;
-				stopped = await this._devContainerLifecycle.stop();
+				this._logService.info(`[${this.id}] Stopping the Dev Container after ${idleSeconds}s without an active session (idle timeout ${idleTimeoutMs / 1000}s).`);
+				stopped = await this._devContainerLifecycle.stop('idle');
 			}
 		} finally {
 			this._devContainerIdleCheckRunning = false;
@@ -840,10 +845,10 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			try {
 				this._devContainerIdleScheduler.cancel();
 				if (this.getKnownSessions().every(session => this._isEmptyDevContainerDraft(session))) {
-					canDeleteDetachedWorktrees = await this._devContainerLifecycle.remove();
+					canDeleteDetachedWorktrees = await this._devContainerLifecycle.remove('delete');
 				} else {
 					// Only archived sessions remain; keep their Agent Host state in the stopped container.
-					canDeleteDetachedWorktrees = await this._devContainerLifecycle.stop();
+					canDeleteDetachedWorktrees = await this._devContainerLifecycle.stop('delete');
 					if (!canDeleteDetachedWorktrees) {
 						this._devContainerIdleSince = undefined;
 						this._scheduleDevContainerStopIfIdle();
