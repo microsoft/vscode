@@ -32,6 +32,7 @@ import { ILanguageModelsService } from '../../../chat/common/languageModels.js';
 import { getSessionTypeAvailability, getSessionTypePickerAvailability, getSessionTypeUnavailableDescription, getSessionTypeUnavailableHover, SessionTypeAvailability } from '../../../chat/browser/agentSessions/sessionTypeAvailability.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { markOnboardingTarget } from '../../../onboarding/browser/spotlight/onboardingTarget.js';
+import { isAcpAgentHostSessionType } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { reportNewChatPickerClosed } from '../newChatPickerTelemetry.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { registerPickerKeybindingPresentation } from './newChatPickerKeybinding.js';
@@ -831,7 +832,8 @@ export class SessionTypePicker extends Disposable {
 			optionIdAfter: pick.sessionTypeId,
 			optionLabelBefore: beforeLabel,
 			optionLabelAfter: afterLabel,
-			isPII: false,
+			// A configured ACP agent's id and label are typed by the user.
+			isPII: isAcpAgentHostSessionType(pick.sessionTypeId) || (beforeId !== undefined && isAcpAgentHostSessionType(beforeId)),
 		});
 
 		// Persist the explicit selection regardless of whether the visible

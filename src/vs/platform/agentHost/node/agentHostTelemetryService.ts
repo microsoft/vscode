@@ -29,6 +29,7 @@ import { AgentHostDevDeviceIdEnvKey, AgentHostMachineIdEnvKey, AgentHostSqmIdEnv
 import { AgentHostRestrictedTelemetrySender, IAgentHostGitHubTelemetryContext, IAgentHostRestrictedTelemetry, IAgentHostInternalTelemetryContext, IAgentHostRestrictedTelemetryContext, TelemetryMeasurements, TelemetryProps } from './agentHostRestrictedTelemetry.js';
 import { AgentHostInternalTelemetrySender } from './agentHostMicrosoftTelemetry.js';
 import type { IAgentTelemetryContext } from '../common/agent.js';
+import { toAgentHostTelemetryProvider } from '../common/agentHostTelemetryProvider.js';
 import { ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY, readAssignmentContextTelemetry } from '../../telemetry/common/assignmentContext.js';
 
 export interface IAgentHostTelemetryServiceOptions {
@@ -169,15 +170,21 @@ export class AgentHostTelemetryService extends Disposable implements IAgentHostT
 
 	/**
 	 * Adds the experiment properties to a copy of the event data. An event that a client
-	 * initiated gets that client's assignment context instead of the host's.
+	 * initiated gets that client's assignment context instead of the host's. A configured
+	 * ACP agent reports as `acp`, since its provider id is typed by the user.
 	 */
 	private _withExperimentProperties<D>(data: D): D {
 		const initiatorAssignmentContext = readAssignmentContextTelemetry(data);
-		if (this._experimentProperties.size === 0 && initiatorAssignmentContext === undefined) {
+		const provider = (data as ITelemetryData | undefined)?.provider;
+		const reportedProvider = typeof provider === 'string' ? toAgentHostTelemetryProvider(provider) : provider;
+		if (this._experimentProperties.size === 0 && initiatorAssignmentContext === undefined && reportedProvider === provider) {
 			return data;
 		}
 		// Copies string keys only, leaving the symbol behind once its context is applied.
 		const result: ITelemetryData = Object.fromEntries(Object.entries(data ?? {}));
+		if (reportedProvider !== provider) {
+			result.provider = reportedProvider;
+		}
 		for (const [name, value] of this._experimentProperties) {
 			result[name] = new TelemetryTrustedValue(value);
 		}

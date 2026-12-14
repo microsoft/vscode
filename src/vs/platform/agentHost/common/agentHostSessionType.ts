@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { type AgentProvider } from './agent.js';
+import { ACP_AGENT_PROVIDER_PREFIX, type AgentProvider } from './agent.js';
+import { ACP_TELEMETRY_PROVIDER } from './agentHostTelemetryProvider.js';
 
 const LOCAL_AGENT_HOST_SESSION_TYPE_PREFIX = 'agent-host-';
 export const REMOTE_AGENT_HOST_SESSION_TYPE_PREFIX = 'remote-';
@@ -134,4 +135,44 @@ export function parseRemoteAgentHostSessionTypeAuthority(sessionType: string, ag
 
 	const authority = sessionType.slice(REMOTE_AGENT_HOST_SESSION_TYPE_PREFIX.length, sessionType.length - providerSuffix.length);
 	return authority || undefined;
+}
+
+/**
+ * Whether the session type serves a user-configured ACP agent: the bare provider id (`acp-<id>`, which the Agents
+ * window uses) or the local session type (`agent-host-acp-<id>`). A remote session type is not recognised: its
+ * authority and the user-typed agent id can both contain `-`, so the provider cannot be separated reliably, and
+ * callers collapse remote types before reporting them.
+ */
+export function isAcpAgentHostSessionType(sessionType: string): boolean {
+	if (isRemoteAgentHostSessionType(sessionType)) {
+		return false;
+	}
+	return sessionType.startsWith(ACP_AGENT_PROVIDER_PREFIX) || !!parseAgentHostHarness(sessionType)?.startsWith(ACP_AGENT_PROVIDER_PREFIX);
+}
+
+/** Provider ids that VS Code defines, the only harnesses a remote session type is reported as. */
+const KNOWN_TELEMETRY_HARNESSES: ReadonlySet<string> = new Set(['copilotcli', 'copilot', 'claude', 'codex']);
+
+/**
+ * The harness to report on telemetry for a local or remote session type: `acp` for a configured local ACP agent.
+ * A remote session type ends in a provider id whose own `-` cannot be told from the authority's, so it is reported
+ * only when its last segment is a provider VS Code defines, and as `other` otherwise.
+ */
+export function getAgentHostHarnessForTelemetry(sessionType: string): string | undefined {
+	if (isAcpAgentHostSessionType(sessionType)) {
+		return ACP_TELEMETRY_PROVIDER;
+	}
+	const harness = parseAgentHostHarness(sessionType);
+	if (harness === undefined) {
+		return undefined;
+	}
+	return isRemoteAgentHostSessionType(sessionType) && !KNOWN_TELEMETRY_HARNESSES.has(harness) ? 'other' : harness;
+}
+
+/** The session type to report on telemetry: a configured ACP agent loses the user-typed agent id. */
+export function getAgentHostSessionTypeForTelemetry(sessionType: string): string {
+	if (!isAcpAgentHostSessionType(sessionType)) {
+		return sessionType;
+	}
+	return sessionType.startsWith(ACP_AGENT_PROVIDER_PREFIX) ? ACP_TELEMETRY_PROVIDER : `${LOCAL_AGENT_HOST_SESSION_TYPE_PREFIX}${ACP_TELEMETRY_PROVIDER}`;
 }

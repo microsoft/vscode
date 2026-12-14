@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { findRemoteAgentHostSessionTypeAuthority, isCopilotAgentHostProvider, isCopilotAgentHostSessionType, isRemoteAgentHostSessionType, parseAgentHostHarness, parseRemoteAgentHostHarness, parseRemoteAgentHostSessionTypeAuthority, remoteAgentHostSessionTypeAuthorityPrefix, remoteAgentHostSessionTypeId } from '../../common/agentHostSessionType.js';
+import { findRemoteAgentHostSessionTypeAuthority, getAgentHostHarnessForTelemetry, getAgentHostSessionTypeForTelemetry, isAcpAgentHostSessionType, isCopilotAgentHostProvider, isCopilotAgentHostSessionType, isRemoteAgentHostSessionType, parseAgentHostHarness, parseRemoteAgentHostHarness, parseRemoteAgentHostSessionTypeAuthority, remoteAgentHostSessionTypeAuthorityPrefix, remoteAgentHostSessionTypeId } from '../../common/agentHostSessionType.js';
 
 suite('agentHostSessionType', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -107,5 +107,20 @@ suite('agentHostSessionType', () => {
 			undefined,
 			undefined,
 		]);
+	});
+
+	test('reports configured ACP agents as their family and leaves other session types untouched', () => {
+		const types = ['acp-CANARY', 'agent-host-acp-CANARY', 'remote-host.example-1234-acp-CANARY', 'remote-my-acp-box-claude', 'agent-host-copilotcli', 'remote-host.example-1234-claude', 'copilotcli', 'copilot-cloud'];
+		assert.deepStrictEqual({
+			isAcp: types.map(isAcpAgentHostSessionType),
+			harness: types.map(getAgentHostHarnessForTelemetry),
+			sessionType: types.map(getAgentHostSessionTypeForTelemetry),
+		}, {
+			// A remote type's provider cannot be separated from its authority, so a configured agent behind one is `other`, and
+			// no authority is misread as ACP.
+			isAcp: [true, true, false, false, false, false, false, false],
+			harness: ['acp', 'acp', 'other', 'claude', 'copilotcli', 'claude', undefined, undefined],
+			sessionType: ['acp', 'agent-host-acp', 'remote-host.example-1234-acp-CANARY', 'remote-my-acp-box-claude', 'agent-host-copilotcli', 'remote-host.example-1234-claude', 'copilotcli', 'copilot-cloud'],
+		});
 	});
 });

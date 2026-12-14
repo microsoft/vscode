@@ -132,6 +132,18 @@ suite('SessionsLifecycleTracker', () => {
 		assert.strictEqual(tracker.isTracked(session.sessionId), true);
 	});
 
+	test('finalize does not report the user-typed id of a configured ACP agent as the provider type', () => {
+		const acp = createSession('s-acp', { sessionType: 'acp-CANARY' });
+		const builtIn = createSession('s-claude', { sessionType: 'claude' });
+		tracker.recordNewChatRequestSent(acp);
+		tracker.recordNewChatRequestSent(builtIn);
+
+		assert.deepStrictEqual([
+			tracker.finalize(acp.sessionId, 'archived', acp)?.providerType,
+			tracker.finalize(builtIn.sessionId, 'archived', builtIn)?.providerType,
+		], ['acp', 'claude']);
+	});
+
 	test('finalize emits summary and removes tracking entry', () => {
 		const session = createSession('s1', { providerId: 'agenthost-example.internal:1234' });
 		tracker.recordNewChatRequestSent(session);

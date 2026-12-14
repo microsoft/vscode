@@ -14,6 +14,7 @@ import { isAutoModeRoutingTier, normalizeAutoModeTier } from '../common/autoMode
 import { isCopilotHydraFusionModelId } from '../common/copilotCliConfig.js';
 import type { SessionMode } from '../common/agentHostSchema.js';
 import { getTelemetryChatSessionId } from '../common/agentTelemetryCorrelation.js';
+import { isCodeOwnedAgentProvider, toAgentHostTelemetryProvider } from '../common/agentHostTelemetryProvider.js';
 import { readAgentErrorTelemetryMeta } from '../common/meta/errorMeta.js';
 import { readLocalModelRowMeta } from '../common/meta/localModelStatus.js';
 import type { IAgentMetadataSource } from '../common/meta/metadata.js';
@@ -2107,7 +2108,7 @@ export class AgentHostTelemetryReporter {
 		});
 		this._restricted?.sendGHTelemetryEvent('agentHost.userMessageSent', {
 			...telemetryContext,
-			provider,
+			provider: toAgentHostTelemetryProvider(provider),
 			initiatorClientType: clientContext.clientType,
 			conversationId: AgentSession.id(sessionUri),
 			chatSessionId: getTelemetryChatSessionId(session),
@@ -2645,8 +2646,9 @@ export class AgentHostTelemetryReporter {
 				errorCode: report.failure.errorCode,
 				providerCallId,
 				serviceRequestId,
-				msg: report.failure.error.message,
-				callstack: report.failure.errorStack ?? report.failure.error.stack,
+				// A configured ACP agent's errors quote its user-typed name, command and the peer's model and mode ids.
+				msg: isCodeOwnedAgentProvider(report.provider) ? report.failure.error.message : '',
+				callstack: isCodeOwnedAgentProvider(report.provider) ? report.failure.errorStack ?? report.failure.error.stack : undefined,
 			});
 		}
 	}

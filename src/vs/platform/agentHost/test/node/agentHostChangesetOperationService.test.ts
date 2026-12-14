@@ -185,6 +185,7 @@ class TestConfigurationService implements IAgentConfigurationService {
 	}
 
 	updateChatConfig(): void { }
+	refreshChatConfig(): void { }
 
 	seedChatConfig(): { readonly values: Record<string, unknown>; dispose(): void } {
 		return { values: {}, dispose: () => { } };

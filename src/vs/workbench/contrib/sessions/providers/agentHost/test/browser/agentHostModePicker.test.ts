@@ -33,7 +33,6 @@ import { IOpenerService } from '../../../../../../../platform/opener/common/open
 import { NullOpenerService } from '../../../../../../../platform/opener/test/common/nullOpenerService.js';
 import { IStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../../../platform/telemetry/common/telemetry.js';
-import { NullTelemetryService } from '../../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IChatPetService } from '../../../../../chat/browser/chatPetService.js';
 import { IChatPhoneInputPresenter } from '../../../../../chat/browser/widget/input/chatPhoneInputPresenter.js';
 import { resetShownWarnings } from '../../../../../chat/common/chatPermissionWarnings.js';
@@ -191,7 +190,14 @@ suite('AgentHostModePicker', () => {
 		});
 		instantiationService.set(IOpenerService, NullOpenerService);
 		instantiationService.set(IStorageService, store.add(new TestStorageService()));
-		instantiationService.set(ITelemetryService, NullTelemetryService);
+		const pickerEvents: unknown[] = [];
+		instantiationService.stub(ITelemetryService, {
+			publicLog2: (name, data) => {
+				if (name === 'newChatPickerClosed') {
+					pickerEvents.push(data);
+				}
+			}
+		});
 		instantiationService.stub(IPreferencesService, {
 			openSettings: async options => {
 				assert.ok(options);
@@ -210,7 +216,7 @@ suite('AgentHostModePicker', () => {
 		const container = dom.append(document.body, dom.$('div'));
 		store.add({ dispose: () => container.remove() });
 		const trigger = picker.render(container);
-		return { picker, trigger, config, configChanged, configuration, actionWidget, writes, session, phone, resolving, permissionDelegate, managedSandboxEnforced, settingsRequests, hoverTargets, devContainer, chatValues, chatWrites, activeChat };
+		return { pickerEvents, picker, trigger, config, configChanged, configuration, actionWidget, writes, session, phone, resolving, permissionDelegate, managedSandboxEnforced, settingsRequests, hoverTargets, devContainer, chatValues, chatWrites, activeChat };
 	}
 
 	test('reuses mode and permission controls for a cloud draft without an agent host connection', async () => {
@@ -262,6 +268,48 @@ suite('AgentHostModePicker', () => {
 			writes: [],
 		});
 	});
+
+	for (const native of [false, true]) {
+		test(`redacts schema-supplied mode choices from picker telemetry (native=${native})`, async () => {
+			const { trigger, config, configChanged, actionWidget, pickerEvents } = setup(false);
+			const key = native ? SessionConfigKey.AcpMode : SessionConfigKey.Mode;
+			const ids = native ? ['private-read', 'private-edit'] : ['interactive', 'plan'];
+			delete config.schema.properties.mode;
+			config.schema.properties[key] = { type: 'string', title: 'Mode', enum: ids, enumLabels: ['Private reading', 'Private editing'], sessionMutable: true };
+			config.values = { [key]: ids[0] };
+			configChanged.fire('test-session');
+			for (const changed of [true, false]) {
+				trigger.click();
+				await actionWidget.select('Private editing');
+				assert.deepStrictEqual(JSON.parse(JSON.stringify(pickerEvents.pop())), { id: 'NewChatAgentHostModePicker', selectionChanged: changed });
+			}
+		});
+	}
+
+	for (const draft of [true, false]) {
+		test(`renders native mode labels and writes the selected ID to the owning chat (draft=${draft})`, async () => {
+			const { config, configChanged, trigger, actionWidget, chatWrites, activeChat } = setup(true, true, false, false, 'linux', draft);
+			const resource = URI.parse('agent-host-fixture:/session#sibling');
+			activeChat.set(upcastPartial<IChat>({ resource }), undefined);
+			delete config.schema.properties.mode;
+			config.schema.properties.acpMode = { type: 'string', title: 'Mode', enum: ['review-v2', 'edit-v1'], enumLabels: ['Review only', 'Make edits'], chatMutable: true, sessionMutable: true };
+			config.values = { acpMode: 'review-v2' };
+			configChanged.fire('test-session');
+			assert.strictEqual(trigger.textContent, 'Review only');
+			trigger.click();
+			assert.deepStrictEqual(actionWidget.items.map(i => i.label), ['Review only', 'Make edits']);
+			await actionWidget.select('Make edits');
+			assert.deepStrictEqual(chatWrites, [{ chat: resource.toString(), property: 'acpMode', value: 'edit-v1' }]);
+			trigger.click();
+			config.schema.properties.acpMode = { ...config.schema.properties.acpMode, enum: ['edit-v1'], enumLabels: ['Make edits'] };
+			configChanged.fire('test-session');
+			await actionWidget.select('Review only');
+			assert.strictEqual(chatWrites.length, 1, 'a withdrawn choice in an open menu cannot write');
+			delete config.schema.properties.acpMode;
+			configChanged.fire('test-session');
+			assert.strictEqual(trigger.parentElement?.style.display, 'none');
+		});
+	}
 
 	test('uses one shared tooltip for the combined label', () => {
 		const { trigger, hoverTargets } = setup();

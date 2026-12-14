@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { StringSHA1 } from '../../../../base/common/hash.js';
-import { isRemoteAgentHostSessionType, parseRemoteAgentHostHarness } from '../../../../platform/agentHost/common/agentHostSessionType.js';
+import { getAgentHostHarnessForTelemetry, getAgentHostSessionTypeForTelemetry, isAcpAgentHostSessionType, isRemoteAgentHostSessionType } from '../../../../platform/agentHost/common/agentHostSessionType.js';
 import { ITelemetryService, normalizeModelRouterTelemetryId } from '../../../../platform/telemetry/common/telemetry.js';
 import { reportSessionArtifactOpen, SessionArtifactOpenSource } from '../../../common/sessionArtifactOpenTelemetry.js';
 import { LOCAL_AGENT_HOST_PROVIDER_ID, REMOTE_AGENT_HOST_PROVIDER_PREFIX } from './agentHostSessionsProvider.js';
@@ -32,7 +32,9 @@ export function getSessionsTelemetryEnvironmentId(environmentId: string): string
 
 /** Removes the remote connection authority from an agent session type identifier. */
 export function getSessionsTelemetryAgentId(sessionTypeId: string): string {
-	return parseRemoteAgentHostHarness(sessionTypeId) ?? sessionTypeId;
+	return isRemoteAgentHostSessionType(sessionTypeId)
+		? getAgentHostHarnessForTelemetry(sessionTypeId) ?? sessionTypeId
+		: getAgentHostSessionTypeForTelemetry(sessionTypeId);
 }
 
 /**
@@ -42,6 +44,10 @@ export function getSessionsTelemetryAgentId(sessionTypeId: string): string {
  * routers are reported as `modelRouter`.
  */
 export function getSessionsTelemetryModelId(sessionTypeId: string, modelId: string | undefined): string | undefined {
+	if (isAcpAgentHostSessionType(sessionTypeId)) {
+		// A configured peer supplies its own model ids, which can name a private deployment.
+		return undefined;
+	}
 	if (!modelId || !isRemoteAgentHostSessionType(sessionTypeId)) {
 		return normalizeModelRouterTelemetryId(modelId);
 	}

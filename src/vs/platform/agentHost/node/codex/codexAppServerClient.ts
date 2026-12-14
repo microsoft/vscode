@@ -3,17 +3,19 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { Readable, Writable } from 'stream';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, type IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { hasKey } from '../../../../base/common/types.js';
+import type { IAgentHostTraceContext } from '../../common/otel/agentHostOTelService.js';
+import { JsonRpcError, JsonRpcErrorCode, JsonRpcResponseError, type ServerRequestHandlerResult, type IStdioTransport as ICodexAppServerTransport } from '../shared/stdioJsonRpc.js';
 import type { ClientNotification } from './protocol/generated/ClientNotification.js';
 import type { ClientRequest } from './protocol/generated/ClientRequest.js';
 import type { RequestId } from './protocol/generated/RequestId.js';
 import type { ServerNotification } from './protocol/generated/ServerNotification.js';
 import type { ServerRequest } from './protocol/generated/ServerRequest.js';
-import type { IAgentHostTraceContext } from '../../common/otel/agentHostOTelService.js';
+
+export { JsonRpcError, JsonRpcErrorCode, JsonRpcResponseError, transportFromChildProcess, type ServerRequestHandlerResult, type IStdioTransport as ICodexAppServerTransport } from '../shared/stdioJsonRpc.js';
 
 // #region Wire types
 //
@@ -41,41 +43,6 @@ type WireMessage = ClientNotification | ClientRequest | ServerNotification | Ser
 
 // #endregion
 
-/**
- * Standard JSON-RPC error codes.
- *
- * @see https://www.jsonrpc.org/specification#error_object
- */
-export const enum JsonRpcErrorCode {
-	ParseError = -32700,
-	InvalidRequest = -32600,
-	MethodNotFound = -32601,
-	InvalidParams = -32602,
-	InternalError = -32603,
-}
-
-/**
- * Error thrown when a remote request responds with an `error` envelope.
- */
-export class JsonRpcError extends Error {
-	constructor(
-		readonly code: number,
-		message: string,
-		readonly data?: unknown,
-	) {
-		super(message);
-		this.name = 'JsonRpcError';
-	}
-}
-
-/**
- * A {@link JsonRpcError} that the Codex server actually returned in a
- * response envelope, so the request is known to have been answered and
- * rejected. Transport failures (exit, write failure) reject with a plain
- * {@link JsonRpcError} instead because the server's outcome is unknown.
- */
-export class JsonRpcResponseError extends JsonRpcError { }
-
 // #region Typed method projections
 //
 // Extract `<method>` → `params` / `result` for each direction. The
@@ -102,30 +69,6 @@ export type ServerNotificationParams<M extends ServerNotificationMethod> = Param
 // can name the response type explicitly, defaulting to `unknown`.
 
 // #endregion
-
-/**
- * Result of a server→client request. Either a successful result payload
- * or a JSON-RPC error envelope. Implementations of
- * {@link ICodexAppServerClient.onRequest} return one of these.
- */
-export type ServerRequestHandlerResult<R = unknown> =
-	| { readonly result: R; readonly error?: undefined }
-	| { readonly result?: undefined; readonly error: { readonly code: number; readonly message: string; readonly data?: unknown } };
-
-/**
- * Subset of `ChildProcessWithoutNullStreams` we actually use, so callers
- * can pass either a real child process or an in-memory pair for tests.
- */
-export interface ICodexAppServerTransport {
-	readonly stdin: Writable;
-	readonly stdout: Readable;
-	/** Force termination. Used as the 2 s grace force-kill fallback. */
-	kill(signal?: NodeJS.Signals): boolean;
-	/** Fires when the underlying process exits. */
-	readonly onExit: Event<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>;
-	/** Registers a one-shot exit listener that may outlive client disposal. */
-	onExitOnce(listener: (e: { readonly code: number | null; readonly signal: NodeJS.Signals | null }) => void): void;
-}
 
 /**
  * Generic JSON-RPC client over a {@link ICodexAppServerTransport}.
@@ -480,24 +423,4 @@ export class CodexAppServerClient extends Disposable implements ICodexAppServerC
 	private _log(level: 'info' | 'warn' | 'error', message: string): void {
 		this._onLog?.(level, message);
 	}
-}
-
-/**
- * Wrap a {@link import('node:child_process').ChildProcessWithoutNullStreams}
- * into an {@link ICodexAppServerTransport}. Tests use a fake transport
- * built around `node:stream`'s `PassThrough` or similar.
- */
-export function transportFromChildProcess(
-	child: { stdin: Writable | null; stdout: Readable | null; kill: (signal?: NodeJS.Signals) => boolean; on: (event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void) => unknown; once: (event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void) => unknown; removeListener: (event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void) => unknown },
-): ICodexAppServerTransport {
-	if (!child.stdin || !child.stdout) {
-		throw new Error('Child process has no stdio pair');
-	}
-	return {
-		stdin: child.stdin,
-		stdout: child.stdout,
-		kill: signal => child.kill(signal),
-		onExit: Event.fromNodeEventEmitter(child, 'exit', (code: number | null, signal: NodeJS.Signals | null) => ({ code, signal })),
-		onExitOnce: listener => child.once('exit', (code, signal) => listener({ code, signal })),
-	};
 }

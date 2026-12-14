@@ -8,11 +8,16 @@ import { Disposable, type IDisposable, toDisposable } from '../../../base/common
 import { equals } from '../../../base/common/objects.js';
 import { type IObservable, observableValue } from '../../../base/common/observable.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
-import type { AgentProvider } from '../common/agent.js';
+import { ACP_AGENT_PROVIDER_PREFIX, type AgentProvider } from '../common/agent.js';
 import type { IAgentHostManagedSettingsPermissions } from '../common/agentHostManagedSettings.js';
 import { intersectManagedDomainBoundaries } from '../common/agentHostManagedRules.js';
 
 export const IAgentHostManagedSettingsService = createDecorator<IAgentHostManagedSettingsService>('agentHostManagedSettingsService');
+
+/** Policy names the ACP family; provider IDs identify individually configured peers. */
+export function harnessPolicyId(provider: AgentProvider): AgentProvider {
+	return provider.startsWith(ACP_AGENT_PROVIDER_PREFIX) ? 'acp' : provider;
+}
 
 type ManagedPolicySource = () => Promise<{
 	readonly deniedHarnesses: ReadonlySet<AgentProvider>;

@@ -3,16 +3,18 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ThrottlerByKey } from '../../../../../../base/common/async.js';
+import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { IAgentHostService, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { ActionType } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
+import { ActionType, type ChatConfigChangedAction, type SessionConfigChangedAction } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { getSessionChatResource, StateComponents, type ChatConfigState, type ChatState, type RootState, type SessionConfigState, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ResolveSessionConfigResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { readChatSandboxState, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
-import { getChatConfigChain, getChatConfigWriteTarget, getEffectiveChatConfig, isChatConfigProperty, mergeChatConfigChain, splitChatConfigPatch } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
+import { getChatConfigChain, getChatConfigWriteTarget, getEffectiveChatConfig, isChatConfigProperty, mergeChatConfigChain, readChatConfigRevision, splitChatConfigPatch, validateChatConfigWrite, withInheritedSessionConfig } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ChatProvidersConfigKey } from '../../../../../../platform/agentHost/common/agentHostChatProviders.js';
 import { isAutoApprovePolicyRestricted, normalizeSessionConfigValue } from '../../../common/agentHostConfigPolicy.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
@@ -77,8 +79,9 @@ export function hostPublishesCompleteChatConfig(rootState: RootState | Error | u
  * host publishes it: complete values, or an overlay on its session's (see
  * {@link hostPublishesCompleteChatConfig}).
  */
-export function getAgentHostEffectiveChatConfig(session: SessionConfigState, chat: ChatConfigState | undefined, completeValues: boolean): SessionConfigState {
-	return getEffectiveChatConfig(session, chat, completeValues);
+export function getAgentHostEffectiveChatConfig(session: SessionConfigState, chat: ChatConfigState | undefined, completeValues: boolean, sameAgent = false): SessionConfigState {
+	const config = getEffectiveChatConfig(session, chat, completeValues);
+	return sameAgent && chat?.schema ? withInheritedSessionConfig(config, session) : config;
 }
 
 /**
@@ -95,10 +98,14 @@ export function getAgentHostChatConfig(state: SessionState, backendChat: string 
 		const chatState = readChat(member);
 		return chatState && !(chatState instanceof Error) ? chatState.config : undefined;
 	}));
-	if (getAgentHostChatOwnAgent(state, backendChat) !== undefined && !chat?.schema) {
+	const sameAgent = getAgentHostChatOwnAgent(state, backendChat) === undefined;
+	if (!sameAgent && !chat?.schema) {
 		return undefined;
 	}
-	return state.config && getAgentHostEffectiveChatConfig(state.config, chat, completeValues);
+	if (state.config) {
+		return getAgentHostEffectiveChatConfig(state.config, chat, completeValues, sameAgent);
+	}
+	return chat?.schema ? { schema: chat.schema, values: chat.values } : undefined;
 }
 
 /**
@@ -119,8 +126,13 @@ export function hostAppliesSessionConfigToDefaultChat(rootState: RootState | Err
 	return hostPublishesCompleteChatConfig(rootState);
 }
 
+interface IAgentHostConfigChange {
+	readonly channel: string;
+	readonly action: ChatConfigChangedAction | SessionConfigChangedAction;
+}
+
 /**
- * Sends a config change for a chat: the properties the session's schema lets a
+ * Routes a config change for a chat: the properties the session's schema lets a
  * chat set go to the chat (for a subagent, to its nearest spawning chat that is
  * not one, as the host does), everything else to its session, in that order.
  * The session's config is its default chat's: on a host that applies session
@@ -134,18 +146,26 @@ export function hostAppliesSessionConfigToDefaultChat(rootState: RootState | Err
  * dependency between them (validation of either reads only the effective
  * values already applied), and pickers send one property at a time.
  */
-export function dispatchAgentHostConfigChange(connection: Pick<IAgentConnection, 'dispatch' | 'rootState'>, backendSession: URI, backendChat: string | undefined, state: SessionState | undefined, partial: Record<string, unknown>, chatConfig?: SessionConfigState): void {
+export function getAgentHostConfigChanges(root: RootState | Error | undefined, backendSession: URI, backendChat: string | undefined, state: SessionState | undefined, partial: Record<string, unknown>, chatConfig?: SessionConfigState): IAgentHostConfigChange[] {
+	const changes: IAgentHostConfigChange[] = [];
 	const target = backendChat !== undefined ? getChatConfigWriteTarget(state?.chats, backendChat) : undefined;
+	if (target !== undefined && chatConfig) {
+		for (const [key, value] of Object.entries(partial)) {
+			if (isChatConfigProperty(chatConfig.schema, key)) {
+				validateChatConfigWrite(chatConfig.schema, chatConfig.values, key, value);
+			}
+		}
+	}
 	if (state && getAgentHostChatOwnAgent(state, backendChat) !== undefined) {
 		// A chat on another agent than its session's sets only its agent's chat-settable properties; nothing reaches the session.
 		const own = Object.fromEntries(Object.entries(partial).filter(([key]) => isChatConfigProperty(chatConfig?.schema, key)));
 		if (target !== undefined && Object.keys(own).length > 0) {
-			connection.dispatch(target, { type: ActionType.ChatConfigChanged, config: own });
+			changes.push({ channel: target, action: { type: ActionType.ChatConfigChanged, config: own } });
 		}
-		return;
+		return changes;
 	}
-	const { chat, session } = target !== undefined ? splitChatConfigPatch(state?.config?.schema, partial) : { chat: {}, session: partial };
-	if (target !== undefined && target === state?.defaultChat && hostAppliesSessionConfigToDefaultChat(connection.rootState.value)) {
+	const { chat, session } = target !== undefined ? splitChatConfigPatch(chatConfig?.schema ?? state?.config?.schema, partial) : { chat: {}, session: partial };
+	if (target !== undefined && target === state?.defaultChat && hostAppliesSessionConfigToDefaultChat(root)) {
 		// What the session may set too goes to the session, which the host applies to its default chat.
 		for (const key of Object.keys(chat)) {
 			if (state.config?.schema.properties[key]?.sessionMutable) {
@@ -155,10 +175,25 @@ export function dispatchAgentHostConfigChange(connection: Pick<IAgentConnection,
 		}
 	}
 	if (target !== undefined && Object.keys(chat).length > 0) {
-		connection.dispatch(target, { type: ActionType.ChatConfigChanged, config: chat });
+		changes.push({ channel: target, action: { type: ActionType.ChatConfigChanged, config: chat } });
+	}
+	// A key owned by the default chat but absent from a sibling's own schema is not a session-wide setting.
+	if (target !== undefined && target !== state?.defaultChat && chatConfig) {
+		for (const key of Object.keys(session)) {
+			if (isChatConfigProperty(state?.config?.schema, key)) {
+				delete session[key];
+			}
+		}
 	}
 	if (Object.keys(session).length > 0) {
-		connection.dispatch(backendSession.toString(), { type: ActionType.SessionConfigChanged, config: session });
+		changes.push({ channel: backendSession.toString(), action: { type: ActionType.SessionConfigChanged, config: session } });
+	}
+	return changes;
+}
+
+export function dispatchAgentHostConfigChange(connection: Pick<IAgentConnection, 'dispatch' | 'rootState'>, backendSession: URI, backendChat: string | undefined, state: SessionState | undefined, partial: Record<string, unknown>, chatConfig?: SessionConfigState): void {
+	for (const { channel, action } of getAgentHostConfigChanges(connection.rootState.value, backendSession, backendChat, state, partial, chatConfig)) {
+		connection.dispatch(channel, action);
 	}
 }
 
@@ -230,4 +265,43 @@ export async function applyAgentHostSessionConfigChange(
 	const nextConfig = { ...(state ? currentConfig?.values : undefined), ...partial };
 	void provisionalService.refreshResolvedConfig(sessionResource, provider, workingDirectory, nextConfig);
 	return true;
+}
+
+/**
+ * Answers the host's hint that a chat's negotiated configuration schema changed: a chat's snapshot carries its schema, but
+ * the values update that follows carries none. A refresh already in flight can read a snapshot older than the change, so
+ * a hint that arrives meanwhile is followed by one more refresh.
+ */
+export class ChatConfigHintRefresher extends Disposable {
+
+	/** The revision each resource last refreshed to successfully, or is refreshing to; a failed refresh clears it so the hint can retry. */
+	private readonly _refreshed = new Map<string, string>();
+	private readonly _refreshes = this._register(new ThrottlerByKey<string>());
+
+	constructor(
+		private readonly _refresh: (resource: URI) => Promise<void>,
+		private readonly _onError: (error: unknown) => void,
+	) {
+		super();
+	}
+
+	/** Refreshes the session and the hinted chat when `meta` carries a revision they have not refreshed to. */
+	handleSessionMeta(session: string, meta: Record<string, unknown> | undefined): void {
+		const hint = readChatConfigRevision(meta);
+		if (!hint) {
+			return;
+		}
+		for (const resource of [session, hint.chat]) {
+			if (this._refreshed.get(resource) === hint.revision) {
+				continue;
+			}
+			this._refreshed.set(resource, hint.revision);
+			this._refreshes.queue(resource, () => this._refresh(URI.parse(resource))).catch(error => {
+				if (this._refreshed.get(resource) === hint.revision) {
+					this._refreshed.delete(resource);
+				}
+				this._onError(error);
+			});
+		}
+	}
 }

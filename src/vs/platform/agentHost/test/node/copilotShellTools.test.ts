@@ -146,6 +146,7 @@ suite('CopilotShellTools', () => {
 			getChatConfigValues: target => sessionValues.get(target.session),
 			getChatConfigState: () => undefined,
 			getChatOwnConfigValues: () => ({}),
+			refreshChatConfig: () => { },
 			updateChatConfig: (target, config) => service.updateSessionConfig(target.session, config),
 			seedChatConfig: () => ({ values: {}, dispose: () => { } }),
 			completeChatConfigs: () => { },

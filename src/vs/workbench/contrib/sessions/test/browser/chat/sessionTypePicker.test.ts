@@ -139,6 +139,7 @@ class TestSessionTypePicker extends SessionTypePicker {
 }
 
 interface ITestPickerServices {
+	readonly telemetryService?: ITelemetryService;
 	readonly chatSessionsService?: IChatSessionsService;
 	readonly chatEntitlementService?: IChatEntitlementService;
 	readonly providers?: readonly ISessionsProvider[];
@@ -165,7 +166,7 @@ function createPicker(
 		}
 	}());
 	instantiationService.stub(IStorageService, storage);
-	instantiationService.stub(ITelemetryService, NullTelemetryService);
+	instantiationService.stub(ITelemetryService, services.telemetryService ?? NullTelemetryService);
 	instantiationService.stub(IChatSessionsService, services.chatSessionsService ?? {
 		supportsAutoModelForSessionType: () => false,
 		requiresCustomModelsForSessionType: () => false,
@@ -234,6 +235,23 @@ suite('SessionTypePicker', () => {
 			}, { label: 'Copilot', icon: true, pick: { providerId: 'cloud', sessionTypeId: id } });
 		});
 	}
+
+	test('does not report the id or label of a configured ACP agent when it is picked', () => {
+		const events: Record<string, unknown>[] = [];
+		const telemetryService = upcastPartial<ITelemetryService>({ publicLog2: (name: string, data?: unknown) => { events.push({ eventName: name, ...data as object }); } });
+		management.setSessionTypes([sessionType('local', 'acp-CANARY', 'CANARY agent'), sessionType('local', 'claude', 'Claude')]);
+		const picker = createPicker(disposables, session, management, storage, undefined, undefined, ['local'], { telemetryService });
+		picker.setFolderSource(constObservable(folder));
+		picker.pick({ providerId: 'local', sessionTypeId: 'acp-CANARY' });
+		picker.pick({ providerId: 'local', sessionTypeId: 'claude' });
+		const picked = events.filter(event => event.eventName === 'newChatPickerClosed');
+		assert.deepStrictEqual({
+			count: picked.length,
+			acpIds: [picked[0].optionIdAfter, picked[0].optionLabelAfter],
+			acpIsRedacted: JSON.stringify(picked[0]).includes('CANARY'),
+			afterAcpIds: [picked[1].optionIdBefore, picked[1].optionIdAfter],
+		}, { count: 2, acpIds: [undefined, undefined], acpIsRedacted: false, afterAcpIds: [undefined, undefined] });
+	});
 
 	test('filters Automation targets to available hosts without affecting ordinary session choices', () => {
 		management.setSessionTypes([
