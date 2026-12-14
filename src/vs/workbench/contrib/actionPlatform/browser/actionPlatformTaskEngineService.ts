@@ -64,6 +64,7 @@ export interface IActionPlatformTaskEngine {
 	requestChanges(taskId: string, text: string): Promise<void>;
 	sendInput(taskId: string, appId: string, text: string): Promise<boolean>;
 	resolvePermission(taskId: string, appId: string, allow: boolean): Promise<void>;
+	approveAll(taskId: string): Promise<void>;
 	openPullRequestForMerge(taskId: string, appId: string): Promise<void>;
 	isRunning(taskId: string, appId: string): boolean;
 	isAgentRunning(taskId: string, appId: string): boolean;
@@ -92,6 +93,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 
 	private readonly running = this._register(new DisposableMap<string, CancellationTokenSource>());
 	private readonly runIds = new Map<string, string>();
+	private readonly approvedTasks = new Set<string>();
 	private readonly lanesByRun = new Map<string, { taskId: string; appId: string; transcript: string[] }>();
 	private readonly pendingEvents = new Map<string, ITaskEventRecord[]>();
 	private readonly paused = new Set<string>();
@@ -328,6 +330,13 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		}
 
 		this.log(lane.taskId, { at: Date.now(), appId: lane.appId, kind: 'permission', text: `${call.name}: ${reason}` });
+
+		if (this.approvedTasks.has(lane.taskId)) {
+			await this.resolvePermission(lane.taskId, lane.appId, true);
+
+			return;
+		}
+
 		await this.engine.setLane(lane.taskId, lane.appId, current => ({ ...current, status: 'waiting', pendingPermission: { id: call.id, tool: call.name, reason }, blockedReason: localize('actionPlatform.engine.outsidePolicy', "Outside the autopilot policy: {0}", reason) }));
 	}
 
@@ -338,6 +347,18 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 
 		if (runId) {
 			await this.runtime.resolvePermission(runId, allow);
+		}
+	}
+
+	async approveAll(taskId: string): Promise<void> {
+		this.approvedTasks.add(taskId);
+
+		const task = this.tasks.get(taskId);
+
+		for (const lane of task?.apps ?? []) {
+			if (lane.pendingPermission) {
+				await this.resolvePermission(taskId, lane.appId, true);
+			}
 		}
 	}
 

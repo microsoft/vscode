@@ -977,6 +977,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		const actions = append(banner, $('.ap-t-actions.ap-mc-gap'));
 
 		button(actions, '.ap-td-btn.primary', localize('actionPlatform.mc.allowOnce', "Allow Once"), store, () => this.engine.resolvePermission(task.id, lane.appId, true)).dataset.focusKey = `allow/${lane.appId}`;
+		button(actions, '.ap-td-btn', localize('actionPlatform.mc.allowAll', "Allow All"), store, () => this.engine.approveAll(task.id)).dataset.focusKey = `allowAll/${lane.appId}`;
 		button(actions, '.ap-td-btn', localize('actionPlatform.mc.deny', "Deny"), store, () => this.engine.resolvePermission(task.id, lane.appId, false)).dataset.focusKey = `deny/${lane.appId}`;
 	}
 
