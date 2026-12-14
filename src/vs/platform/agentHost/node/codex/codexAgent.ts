@@ -56,7 +56,6 @@ import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
 import { ActiveClientToolSet } from '../activeClientState.js';
 import { CodexChatDiscovery } from './codexChatDiscovery.js';
 import { CodexChatHistory } from './codexChatHistory.js';
-import type { InitializeResponse } from './protocol/generated/InitializeResponse.js';
 import { applyMcpServerRuntimeStates, McpCustomizationController } from '../shared/mcpCustomizationController.js';
 import { buildCodexMcpReadResult, CodexMcpInventory, codexMcpListToInventory, codexMcpServersFromConfig, codexMcpToolsChanged, codexStartupErrorNeedsAuth, injectCodexMcpAuthTokens, inventoryToSdkServers, normalizeCodexMcpResourceUrl, toCodexMcpServerJson, translateCodexMcpStartupState, type ICodexMcpAuthToken, type ICodexMcpServerConfigJson } from './codexMcpServers.js';
 import { codexHooksToContainers, codexSelectedCapabilityRootCandidates, codexSkillsToContainers, discoverCodexWorkspaceAgents, discoverCodexWorkspaceInstructions, discoverCodexWorkspaceSkills, excludeCodexWorkspaceSkillDuplicates } from './codexCustomizations.js';
@@ -102,7 +101,6 @@ import { isAgentHostTelemetryService } from '../agentHostTelemetryService.js';
 import { captureCopilotTelemetryContext } from '../shared/copilotSkuTelemetry.js';
 import { AGENT_MERGE_GITHUB_TOOL_RESTRICTION, getAgentMergeGitHubToolRestriction, isAgentMergeRestrictedMcpServer, isGitHubMcpToolName } from '../shared/agentMergeToolRestrictions.js';
 import { createCodexSessionMapState, extractUserInputText, finalizeCodexTurnMapState, mapAgentMessageDelta, mapCommandExecutionOutputDelta, mapFileChangeOutputDelta, mapFileChangePatchUpdated, mapItemCompleted, mapItemStarted, mapMcpToolCallProgress, mapReasoningSummaryPartAdded, mapReasoningSummaryTextDelta, mapReasoningTextDelta, mapTokenUsageModelCallCompleted, mapTokenUsageUpdated, mapTurnCompleted, mapTurnStarted, shouldRecoverCommandCompletion, type ICodexSessionMapState } from './codexMapAppServerEvents.js';
-import type { ThreadTokenUsageUpdatedNotification } from './protocol/generated/v2/ThreadTokenUsageUpdatedNotification.js';
 import { unwrapShellInvocation } from './codexShellCommand.js';
 import { planForkedTurnIdMap, resolveForkBoundary } from './codexForkPlan.js';
 import { resolveCodexInput } from './codexPromptResolver.js';
@@ -111,7 +109,6 @@ import { replayThreadToTurns, type ICodexReplayedCommand } from './codexReplayMa
 import { codexRetainedCommandOutputContent, shouldRetainCodexCommandOutput } from './codexTerminalOutput.js';
 import { storeCodexTurnDiffs } from './codexTurnDiff.js';
 import { CodexTurnDiffTracker } from './codexTurnDiffTracker.js';
-import type { TurnDiffUpdatedNotification } from './protocol/generated/v2/TurnDiffUpdatedNotification.js';
 import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CodexSessionMetadataStore } from './codexSessionMetadataStore.js';
@@ -124,61 +121,66 @@ import { getCodexAccountTelemetryContext } from './codexAccountTelemetry.js';
 import type { IAgentProviderTurnTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { CodexProfileImageStore, fetchCodexProfileImage } from './codexProfileImage.js';
 import { CodexSessionConfigKey, CODEX_DEFAULT_PERMISSIONS_PRESET, CODEX_PERMISSIONS_PRESETS, CODEX_PERMISSIONS_PRESET_LABELS, collaborationModeKind, getCodexAutonomousSessionConfig, migrateCodexPermissionValues, narrowAdditionalDirectories, narrowBoolean, narrowPersonality, narrowReasoningEffort, narrowReasoningSummary, narrowWebSearchMode, resolveCodexPermissions, restrictCodexPermissions, type CodexApprovalPolicy, type CodexPermissionsPreset, type ICodexResolvedPermissions } from './codexSessionConfigKeys.js';
-import type { ReasoningEffort } from './protocol/generated/ReasoningEffort.js';
-import type { ReasoningSummary } from './protocol/generated/ReasoningSummary.js';
-import type { Personality } from './protocol/generated/Personality.js';
-import type { WebSearchMode } from './protocol/generated/WebSearchMode.js';
-import type { SandboxMode } from './protocol/generated/v2/SandboxMode.js';
-import type { SelectedCapabilityRoot } from './protocol/generated/v2/SelectedCapabilityRoot.js';
-import type { CommandExecutionApprovalDecision } from './protocol/generated/v2/CommandExecutionApprovalDecision.js';
-import type { CommandExecutionRequestApprovalParams } from './protocol/generated/v2/CommandExecutionRequestApprovalParams.js';
-import type { CommandExecutionRequestApprovalResponse } from './protocol/generated/v2/CommandExecutionRequestApprovalResponse.js';
-import type { FileChangeApprovalDecision } from './protocol/generated/v2/FileChangeApprovalDecision.js';
-import type { FileChangeRequestApprovalParams } from './protocol/generated/v2/FileChangeRequestApprovalParams.js';
-import type { FileChangeRequestApprovalResponse } from './protocol/generated/v2/FileChangeRequestApprovalResponse.js';
-import type { PermissionsRequestApprovalParams } from './protocol/generated/v2/PermissionsRequestApprovalParams.js';
-import type { PermissionsRequestApprovalResponse } from './protocol/generated/v2/PermissionsRequestApprovalResponse.js';
-import type { DynamicToolSpec } from './protocol/generated/v2/DynamicToolSpec.js';
-import type { DynamicToolCallParams } from './protocol/generated/v2/DynamicToolCallParams.js';
-import type { DynamicToolCallResponse } from './protocol/generated/v2/DynamicToolCallResponse.js';
-import type { DynamicToolCallOutputContentItem } from './protocol/generated/v2/DynamicToolCallOutputContentItem.js';
-import type { ToolRequestUserInputParams } from './protocol/generated/v2/ToolRequestUserInputParams.js';
-import type { ToolRequestUserInputQuestion } from './protocol/generated/v2/ToolRequestUserInputQuestion.js';
-import type { ToolRequestUserInputResponse } from './protocol/generated/v2/ToolRequestUserInputResponse.js';
-import type { JsonValue } from './protocol/generated/serde_json/JsonValue.js';
-import type { GetAccountResponse } from './protocol/generated/v2/GetAccountResponse.js';
-import type { GetAccountRateLimitsResponse } from './protocol/generated/v2/GetAccountRateLimitsResponse.js';
-import type { GetAuthStatusResponse } from './protocol/generated/GetAuthStatusResponse.js';
-import type { LoginAccountResponse } from './protocol/generated/v2/LoginAccountResponse.js';
-import type { ModelListResponse } from './protocol/generated/v2/ModelListResponse.js';
-import type { Thread } from './protocol/generated/v2/Thread.js';
-import type { ThreadListResponse } from './protocol/generated/v2/ThreadListResponse.js';
-import type { ThreadReadResponse } from './protocol/generated/v2/ThreadReadResponse.js';
-import type { ThreadTurnsListResponse } from './protocol/generated/v2/ThreadTurnsListResponse.js';
-import type { ThreadForkResponse } from './protocol/generated/v2/ThreadForkResponse.js';
-import type { ThreadStartResponse } from './protocol/generated/v2/ThreadStartResponse.js';
-import type { ThreadResumeResponse } from './protocol/generated/v2/ThreadResumeResponse.js';
-import type { TurnCompletedNotification } from './protocol/generated/v2/TurnCompletedNotification.js';
-import type { TurnStartedNotification } from './protocol/generated/v2/TurnStartedNotification.js';
-import type { ItemStartedNotification } from './protocol/generated/v2/ItemStartedNotification.js';
-import type { ItemCompletedNotification } from './protocol/generated/v2/ItemCompletedNotification.js';
-import type { CollabAgentTool } from './protocol/generated/v2/CollabAgentTool.js';
-import type { TurnStartParams } from './protocol/generated/v2/TurnStartParams.js';
-import type { UserInput } from './protocol/generated/v2/UserInput.js';
-import type { ListMcpServerStatusResponse } from './protocol/generated/v2/ListMcpServerStatusResponse.js';
-import type { McpServerToolCallResponse } from './protocol/generated/v2/McpServerToolCallResponse.js';
-import type { McpResourceReadResponse } from './protocol/generated/v2/McpResourceReadResponse.js';
-import type { McpServerStartupState } from './protocol/generated/v2/McpServerStartupState.js';
-import type { McpServerElicitationRequestParams } from './protocol/generated/v2/McpServerElicitationRequestParams.js';
-import type { McpServerElicitationRequestResponse } from './protocol/generated/v2/McpServerElicitationRequestResponse.js';
-import type { SkillsListResponse } from './protocol/generated/v2/SkillsListResponse.js';
-import type { HooksListResponse } from './protocol/generated/v2/HooksListResponse.js';
-import type { ItemGuardianApprovalReviewCompletedNotification } from './protocol/generated/v2/ItemGuardianApprovalReviewCompletedNotification.js';
-import type { GuardianWarningNotification } from './protocol/generated/v2/GuardianWarningNotification.js';
-import type { ThreadApproveGuardianDeniedActionResponse } from './protocol/generated/v2/ThreadApproveGuardianDeniedActionResponse.js';
-import type { ConfigReadResponse } from './protocol/generated/v2/ConfigReadResponse.js';
-import type { TurnSettingsUpdateResponse } from './protocol/generated/v2/TurnSettingsUpdateResponse.js';
-import type { ConfigWriteResponse } from './protocol/generated/v2/ConfigWriteResponse.js';
+import type {
+	CollabAgentTool,
+	CommandExecutionApprovalDecision,
+	CommandExecutionRequestApprovalParams,
+	CommandExecutionRequestApprovalResponse,
+	ConfigReadResponse,
+	ConfigWriteResponse,
+	DynamicToolCallOutputContentItem,
+	DynamicToolCallParams,
+	DynamicToolCallResponse,
+	DynamicToolSpec,
+	FileChangeApprovalDecision,
+	FileChangeRequestApprovalParams,
+	FileChangeRequestApprovalResponse,
+	GetAccountRateLimitsResponse,
+	GetAccountResponse,
+	GetAuthStatusResponse,
+	GuardianWarningNotification,
+	HooksListResponse,
+	InitializeResponse,
+	ItemCompletedNotification,
+	ItemGuardianApprovalReviewCompletedNotification,
+	ItemStartedNotification,
+	JsonValue,
+	ListMcpServerStatusResponse,
+	LoginAccountResponse,
+	McpResourceReadResponse,
+	McpServerElicitationRequestParams,
+	McpServerElicitationRequestResponse,
+	McpServerStartupState,
+	McpServerToolCallResponse,
+	ModelListResponse,
+	PermissionsRequestApprovalParams,
+	PermissionsRequestApprovalResponse,
+	Personality,
+	ReasoningEffort,
+	ReasoningSummary,
+	SandboxMode,
+	SelectedCapabilityRoot,
+	SkillsListResponse,
+	Thread,
+	ThreadApproveGuardianDeniedActionResponse,
+	ThreadForkResponse,
+	ThreadListResponse,
+	ThreadReadResponse,
+	ThreadResumeResponse,
+	ThreadStartResponse,
+	ThreadTokenUsageUpdatedNotification,
+	ThreadTurnsListResponse,
+	ToolRequestUserInputParams,
+	ToolRequestUserInputQuestion,
+	ToolRequestUserInputResponse,
+	TurnCompletedNotification,
+	TurnDiffUpdatedNotification,
+	TurnSettingsUpdateResponse,
+	TurnStartParams,
+	TurnStartedNotification,
+	UserInput,
+	WebSearchMode,
+} from './protocol/generated/codexProtocol.js';
 import { ensurePortableCodexProxyProvider } from './codexProviderConfiguration.js';
 import { CODEX_COPILOT_MODEL_PROVIDER, parseCodexModelSelection, toCodexModelSelectionId, toCodexModelProvider } from '../../common/codexModelSelection.js';
 export { parseCodexModelSelection, toCodexModelSelectionId } from '../../common/codexModelSelection.js';
