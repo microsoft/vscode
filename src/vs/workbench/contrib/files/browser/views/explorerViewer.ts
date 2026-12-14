@@ -41,6 +41,8 @@ import { IWorkspaceFolderCreationData } from '../../../../../platform/workspaces
 import { findValidPasteFileTarget } from '../fileActions.js';
 import { FuzzyScore, createMatches } from '../../../../../base/common/filters.js';
 import { Emitter, Event, EventMultiplexer } from '../../../../../base/common/event.js';
+import { WeakCachedFunction } from '../../../../../base/common/cache.js';
+import { IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { IAsyncDataTreeViewState, IAsyncFindProvider, IAsyncFindResult, IAsyncFindToggles, ITreeCompressionDelegate } from '../../../../../base/browser/ui/tree/asyncDataTree.js';
 import { ICompressibleTreeRenderer } from '../../../../../base/browser/ui/tree/objectTree.js';
 import { ICompressedTreeNode } from '../../../../../base/browser/ui/tree/compressedObjectTreeModel.js';
@@ -712,6 +714,10 @@ export interface ICompressedNavigationController {
 	updateCollapsed(collapsed: boolean): void;
 }
 
+function getDecoratedAriaLabel(name: string, decoration: string | undefined): string {
+	return decoration ? localize('explorerDecoratedAriaLabel', "{0}, {1}", name, decoration) : name;
+}
+
 export class CompressedNavigationController implements ICompressedNavigationController, IDisposable {
 
 	static ID = 0;
@@ -741,8 +747,8 @@ export class CompressedNavigationController implements ICompressedNavigationCont
 		this._labels = Array.from(templateData.container.querySelectorAll('.label-name'));
 		let parents = '';
 		for (let i = 0; i < this.labels.length; i++) {
-			const ariaLabel = parents.length ? `${this.items[i].name}, compact, ${parents}` : this.items[i].name;
-			this.labels[i].setAttribute('aria-label', ariaLabel);
+			const ariaLabel = parents.length ? localize('explorerCompactAriaLabel', "{0}, compact, {1}", this.items[i].name, parents) : this.items[i].name;
+			this.labels[i].setAttribute('aria-label', getDecoratedAriaLabel(ariaLabel, templateData.label.decorationAriaLabel));
 			this.labels[i].setAttribute('aria-level', `${this.depth + i}`);
 			parents = parents.length ? `${this.items[i].name} ${parents}` : this.items[i].name;
 		}
@@ -825,6 +831,8 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 	private config: IFilesConfiguration;
 	private configListener: IDisposable;
 	private compressedNavigationControllers = new Map<ExplorerItem, CompressedNavigationController[]>();
+	// The list requests the row's accessible name before its resource label is rendered.
+	private readonly decorationAriaLabels = new WeakCachedFunction((_: ExplorerItem) => observableValue<string | undefined>(this, undefined));
 
 	private _onDidChangeActiveDescendant = new EventMultiplexer<void>();
 	readonly onDidChangeActiveDescendant = this._onDidChangeActiveDescendant.event;
@@ -873,6 +881,10 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		const templateDisposables = new DisposableStore();
 		const label = templateDisposables.add(this.labels.create(container, { supportHighlights: true }));
 		templateDisposables.add(label.onDidRender(() => {
+			if (templateData.currentContext) {
+				this.decorationAriaLabels.get(templateData.currentContext).set(label.decorationAriaLabel, undefined);
+			}
+
 			// schedule this on the next animation frame to avoid rendering reentry
 			DOM.scheduleAtNextAnimationFrame(DOM.getWindow(templateData.container), () => {
 				try {
@@ -898,8 +910,6 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 
 	renderElement(node: ITreeNode<ExplorerItem, FuzzyScore>, index: number, templateData: IFileTemplateData): void {
 		const stat = node.element;
-		templateData.currentContext = stat;
-
 		const editableData = this.explorerService.getEditableData(stat);
 
 		templateData.label.element.classList.remove('compressed');
@@ -920,8 +930,6 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 
 	renderCompressedElements(node: ITreeNode<ICompressedTreeNode<ExplorerItem>, FuzzyScore>, index: number, templateData: IFileTemplateData): void {
 		const stat = node.element.elements[node.element.elements.length - 1];
-		templateData.currentContext = stat;
-
 		const editable = node.element.elements.filter(e => this.explorerService.isEditable(e));
 		const editableData = editable.length === 0 ? undefined : this.explorerService.getEditableData(editable[0]);
 
@@ -986,6 +994,7 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 	}
 
 	private renderStat(stat: ExplorerItem, label: string | string[], domId: string | undefined, filterData: FuzzyScore | undefined, templateData: IFileTemplateData): void {
+		templateData.currentContext = stat;
 		templateData.label.element.style.display = 'flex';
 		const extraClasses = ['explorer-item'];
 		if (this.explorerService.isCut(stat)) {
@@ -1115,8 +1124,9 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 
 	// IAccessibilityProvider
 
-	getAriaLabel(element: ExplorerItem): string {
-		return element.isRoot ? this.getRootLabel(element) : element.name;
+	getAriaLabel(element: ExplorerItem): IObservable<string> {
+		const name = element.isRoot ? this.getRootLabel(element) : element.name;
+		return this.decorationAriaLabels.get(element).map(decoration => getDecoratedAriaLabel(name, decoration));
 	}
 
 	private getRootLabel(stat: ExplorerItem): string {
