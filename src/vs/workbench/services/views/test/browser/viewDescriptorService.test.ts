@@ -493,6 +493,8 @@ suite('ViewDescriptorService', () => {
 
 		testObject.whenExtensionsRegistered();
 		assert.deepStrictEqual(sidebarViews.allViewDescriptors.map(v => v.id), ['view1', 'view2', 'view3']);
+		// A window that shares the locations of the profile drops the location
+		assert.deepStrictEqual(JSON.parse(storageService.get('views.customizations', StorageScope.PROFILE)!).viewLocations, {});
 	});
 
 	test('orphan view containers', async function () {
@@ -888,6 +890,83 @@ suite('ViewDescriptorService', () => {
 		ViewContainersRegistry.deregisterViewContainer(extensionContainer);
 
 		assert.deepStrictEqual(registered, { sideBarContainer: [], extensionContainer: ['view1'], moves: [] });
+	});
+
+	test('a window that starts with its own view locations keeps the locations of views whose view container it does not have, which are in their default view container, also of a view that is registered later, as the view container of a named layout can be of an extension that is disabled', function () {
+		const storageService = instantiationService.get(IStorageService);
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2'].map(id => ({ id, ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true }));
+		const inMissing: IViewLocationCustomizations = { viewContainerLocations: {}, viewLocations: { view1: `${viewContainerIdPrefix}-missing-${generateUuid()}`, view2: `${viewContainerIdPrefix}-missing-${generateUuid()}` } };
+		storageService.store('views.customizations', JSON.stringify(inMissing), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		ViewsRegistry.registerViews([viewDescriptors[0]], sidebarContainer);
+		const testObject = aViewDescriptorService();
+
+		testObject.whenExtensionsRegistered();
+		ViewsRegistry.registerViews([viewDescriptors[1]], sidebarContainer);
+
+		assert.deepStrictEqual({
+			views: testObject.getViewContainerModel(sidebarContainer).allViewDescriptors.map(view => view.id),
+			containers: viewDescriptors.map(view => testObject.getViewContainerByViewId(view.id)?.id),
+			window: JSON.parse(storageService.get('views.customizations', StorageScope.WORKSPACE)!),
+		}, { views: ['view1', 'view2'], containers: [sidebarContainer.id, sidebarContainer.id], window: inMissing });
+	});
+
+	test('a view that is in its default view container as the window does not have its own moves along when its default view container changes, keeping its location', function () {
+		const viewDescriptor: IViewDescriptor = { id: 'view1', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true };
+		ViewsRegistry.registerViews([viewDescriptor], sidebarContainer);
+		const testObject = aViewDescriptorService();
+		testObject.whenExtensionsRegistered();
+		const inMissing: IViewLocationCustomizations = { viewContainerLocations: {}, viewLocations: { view1: `${viewContainerIdPrefix}-missing-${generateUuid()}` } };
+		testObject.setWindowViewLocationCustomizations(inMissing);
+
+		ViewsRegistry.moveViews([viewDescriptor], panelContainer);
+		// Saving the locations, as when the user disables the badges of a view container, keeps the location of the view
+		testObject.setViewContainerBadgeEnablementState(sidebarContainer.id, false);
+
+		assert.deepStrictEqual({
+			container: testObject.getViewContainerByViewId('view1')?.id,
+			sideBarContainerViews: testObject.getViewContainerModel(sidebarContainer).allViewDescriptors.map(view => view.id),
+			panelContainerViews: testObject.getViewContainerModel(panelContainer).allViewDescriptors.map(view => view.id),
+			locations: testObject.getViewLocationCustomizations(),
+		}, { container: panelContainer.id, sideBarContainerViews: [], panelContainerViews: ['view1'], locations: inMissing });
+	});
+
+	test('the user moving a view that is in its default view container as the window does not have its own drops its location, as does resetting the view locations', function () {
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2'].map(id => ({ id, ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true }));
+		ViewsRegistry.registerViews(viewDescriptors, sidebarContainer);
+		const testObject = aViewDescriptorService();
+		testObject.whenExtensionsRegistered();
+		const missing = `${viewContainerIdPrefix}-missing-${generateUuid()}`;
+		testObject.setWindowViewLocationCustomizations({ viewContainerLocations: {}, viewLocations: { view1: missing, view2: missing } });
+
+		testObject.moveViewsToContainer([viewDescriptors[0]], panelContainer);
+		const moved = testObject.getViewLocationCustomizations();
+		testObject.reset();
+
+		assert.deepStrictEqual({ moved, reset: testObject.getViewLocationCustomizations() }, {
+			moved: { viewContainerLocations: {}, viewLocations: { view1: panelContainer.id, view2: missing } },
+			reset: { viewContainerLocations: {}, viewLocations: {} },
+		});
+	});
+
+	test('a window with its own view locations keeps the badge enablement and the state of the views of a view container of its own that it removes as the user moves the last view out of it, as the profile or another named layout can still have it', function () {
+		const storageService = instantiationService.get(IStorageService);
+		const viewDescriptor: IViewDescriptor = { id: 'view1', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true };
+		ViewsRegistry.registerViews([viewDescriptor], sidebarContainer);
+		const testObject = aViewDescriptorService();
+		testObject.whenExtensionsRegistered();
+		testObject.setWindowViewLocationCustomizations({ viewContainerLocations: {}, viewLocations: {} });
+		testObject.moveViewToLocation(viewDescriptor, ViewContainerLocation.Panel);
+		const generated = testObject.getViewContainerByViewId('view1')!;
+		testObject.setViewContainerBadgeEnablementState(generated.id, false);
+
+		testObject.moveViewsToContainer([viewDescriptor], sidebarContainer);
+
+		assert.deepStrictEqual({
+			generated: testObject.getViewContainerById(generated.id),
+			viewsState: !!storageService.get(getViewsStateStorageId(generated.storageId!), StorageScope.PROFILE),
+			profileBadges: JSON.parse(storageService.get('views.customizations', StorageScope.PROFILE)!).viewContainerBadgeEnablementStates,
+			locations: testObject.getViewLocationCustomizations(),
+		}, { generated: null, viewsState: true, profileBadges: { [generated.id]: false }, locations: { viewContainerLocations: {}, viewLocations: {} } });
 	});
 
 });

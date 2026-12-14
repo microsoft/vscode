@@ -81,10 +81,17 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 	private readonly isSessionsWindow: boolean;
 
 	/**
-	 * Whether a view whose custom view container the window does not have, such as one of an extension that is not installed, is in its
-	 * default view container, as it is once extensions are registered. Before, it is in no view container, until its own is registered.
+	 * Whether extensions are registered, from when on a view whose view container the window does not have, such as one of an extension
+	 * that is not installed, is in its default view container. Before, it is in no view container, until its own is registered.
 	 */
 	private orphanViewsInDefaultContainers = false;
+
+	/**
+	 * The locations of views whose view container the window does not have once extensions are registered. Such a view is in its default
+	 * view container, as a view without a location is, while the window keeps its location apart and saves it with the others, so that the
+	 * view moves into its view container once the window has it.
+	 */
+	private unavailableViewLocations = new Map<string, string>();
 
 	constructor(
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
@@ -168,29 +175,18 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		this.storageService.remove('views.cachedViewPositions', StorageScope.PROFILE);
 	}
 
-	/**
-	 * @param defaultViewContainer the view container that the views are registered in, which a view whose view container the window does
-	 * not have is in once extensions are registered.
-	 */
-	private registerGroupedViews(groupedViews: Map<string, IViewDescriptor[]>, defaultViewContainer: ViewContainer): void {
+	private registerGroupedViews(groupedViews: Map<string, IViewDescriptor[]>): void {
 		for (const [containerId, views] of groupedViews.entries()) {
 			const viewContainer = this.getViewContainerById(containerId);
 
 			// The container has not been registered yet
 			if (!viewContainer || !this.viewContainerModels.has(viewContainer)) {
 				// Register if the container is a genarated container
-				const viewContainerLocation = this.isGeneratedContainerId(containerId) ? this.viewContainersCustomLocations.get(containerId) : undefined;
-				if (viewContainerLocation !== undefined) {
-					this.registerGeneratedViewContainer(viewContainerLocation, containerId);
-				}
-				// Once extensions are registered, a view whose view container the window does not have goes into its default one, as at
-				// startup, also when it is registered later, such as when its extension is updated. Unlike at startup, it keeps its location.
-				else if (!viewContainer && this.orphanViewsInDefaultContainers && this.viewContainerModels.has(defaultViewContainer)) {
-					const defaultViewContainerViews = this.getViewContainerModel(defaultViewContainer).allViewDescriptors;
-					const orphanViews = views.filter(view => !defaultViewContainerViews.some(({ id }) => id === view.id));
-					this.addViews(defaultViewContainer, orphanViews);
-					// addViews drops the location of a view that it adds to its default view container
-					orphanViews.forEach(view => this.viewDescriptorsCustomLocations.set(view.id, containerId));
+				if (this.isGeneratedContainerId(containerId)) {
+					const viewContainerLocation = this.viewContainersCustomLocations.get(containerId);
+					if (viewContainerLocation !== undefined) {
+						this.registerGeneratedViewContainer(viewContainerLocation, containerId);
+					}
 				}
 				// Registration of the container handles registration of its views
 				continue;
@@ -204,20 +200,12 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		}
 	}
 
-	/**
-	 * @param defaultViewContainer the view container that the views are registered in, which a view whose view container the window does
-	 * not have is in once extensions are registered.
-	 */
-	private deregisterGroupedViews(groupedViews: Map<string, IViewDescriptor[]>, defaultViewContainer: ViewContainer): void {
+	private deregisterGroupedViews(groupedViews: Map<string, IViewDescriptor[]>): void {
 		for (const [viewContainerId, views] of groupedViews.entries()) {
 			const viewContainer = this.getViewContainerById(viewContainerId);
 
 			// The container has not been registered yet
 			if (!viewContainer || !this.viewContainerModels.has(viewContainer)) {
-				if (this.orphanViewsInDefaultContainers && this.viewContainerModels.has(defaultViewContainer)) {
-					const defaultViewContainerViews = this.getViewContainerModel(defaultViewContainer).allViewDescriptors;
-					this.removeViews(defaultViewContainer, views.filter(view => defaultViewContainerViews.some(({ id }) => id === view.id)));
-				}
 				continue;
 			}
 
@@ -226,9 +214,12 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 	}
 
 	private moveOrphanViewsToDefaultLocation(): void {
+		// A window with its own locations, such as those of a named layout, keeps those of the views whose view container it does not have,
+		// while a window that shares the locations of the profile drops them for the views that are registered
+		const keepLocations = this.hasWindowViewLocations();
 		for (const [viewId, containerId] of this.viewDescriptorsCustomLocations.entries()) {
-			// check if the view container exists
-			if (this.getViewContainerById(containerId)) {
+			// check if the view container exists, or is a generated one, which is registered with its views
+			if (this.getViewContainerById(containerId) || (this.isGeneratedContainerId(containerId) && this.viewContainersCustomLocations.has(containerId))) {
 				continue;
 			}
 
@@ -237,6 +228,14 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 			const viewDescriptor = this.getViewDescriptorById(viewId);
 			if (viewContainer && viewDescriptor) {
 				this.addViews(viewContainer, [viewDescriptor]);
+				if (keepLocations) {
+					this.unavailableViewLocations.set(viewId, containerId);
+				}
+			}
+			// A view that is registered later is in its default view container, and its location is kept
+			else {
+				this.viewDescriptorsCustomLocations.delete(viewId);
+				this.unavailableViewLocations.set(viewId, containerId);
 			}
 		}
 	}
@@ -273,7 +272,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 				// Once they are grouped, try registering them which occurs
 				// if the container has already been registered within this service
 				// or we can generate the container from the source view id
-				this.registerGroupedViews(regroupedViews, viewContainer);
+				this.registerGroupedViews(regroupedViews);
 
 				views.forEach(viewDescriptor => this.getOrCreateMovableViewContextKey(viewDescriptor).set(!!viewDescriptor.canMoveView));
 			});
@@ -287,7 +286,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 	private onDidDeregisterViews(views: IViewDescriptor[], viewContainer: ViewContainer): void {
 		// When views are registered, we need to regroup them based on the customizations
 		const regroupedViews = this.regroupViews(viewContainer.id, views);
-		this.deregisterGroupedViews(regroupedViews, viewContainer);
+		this.deregisterGroupedViews(regroupedViews);
 		this.contextKeyService.bufferChangeEvents(() => {
 			views.forEach(viewDescriptor => this.getOrCreateMovableViewContextKey(viewDescriptor).set(false));
 		});
@@ -333,11 +332,10 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		}
 
 		const containerId = this.viewDescriptorsCustomLocations.get(viewId);
-		if (!containerId) {
-			return this.getDefaultContainerById(viewId);
-		}
 
-		return this.getViewContainerById(containerId) ?? (this.orphanViewsInDefaultContainers ? this.getDefaultContainerById(viewId) : null);
+		return containerId ?
+			this.getViewContainerById(containerId) :
+			this.getDefaultContainerById(viewId);
 	}
 
 	getViewContainerLocation(viewContainer: ViewContainer): ViewContainerLocation {
@@ -431,6 +429,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 
 		if (from && to && from !== to) {
 			// Move views
+			views.forEach(view => this.unavailableViewLocations.delete(view.id));
 			this.moveViewsWithoutSaving(views, from, to, visibilityState);
 			this.cleanUpGeneratedViewContainer(from.id);
 
@@ -465,6 +464,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 
 		this.viewContainersCustomLocations.clear();
 		this.viewDescriptorsCustomLocations.clear();
+		this.unavailableViewLocations.clear();
 		this.saveViewCustomizations();
 	}
 
@@ -590,6 +590,13 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		}
 
 		this.viewContainersCustomLocations.delete(viewContainerId);
+
+		// A window with its own locations does not know whether the profile or another named layout still has the view container, so it
+		// keeps the state that it shares with them: the badge enablement and the state of its views
+		if (this.hasWindowViewLocations()) {
+			return;
+		}
+
 		this.viewContainerBadgeEnablementStates.delete(viewContainerId);
 
 		// Clean up caches of container
@@ -654,18 +661,30 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 			}
 		}
 
+		// Once extensions are registered, a view whose view container the window does not have, such as one of an extension that is not
+		// installed, is in its default view container, as if the locations did not have it, and the window keeps its location apart
+		const newUnavailableViewLocations = new Map<string, string>();
+		if (this.orphanViewsInDefaultContainers) {
+			for (const [viewId, viewContainerId] of newViewDescriptorCustomizations) {
+				if (!this.getViewContainerById(viewContainerId)) {
+					newViewDescriptorCustomizations.delete(viewId);
+					newUnavailableViewLocations.set(viewId, viewContainerId);
+				}
+			}
+		}
+
 		const viewsToRemove: { views: IViewDescriptor[]; from: ViewContainer }[] = [];
 		for (const [viewId, viewContainerId] of newViewDescriptorCustomizations.entries()) {
 			const viewDescriptor = this.getViewDescriptorById(viewId);
 			if (viewDescriptor) {
 				const prevViewContainer = this.getViewContainerByViewId(viewId);
-				// A view whose view container the window does not have, such as one of an extension that is not installed, goes where it is
-				// when the window starts: into its default view container once extensions are registered, and before, into none until its
-				// own is registered. Its location stays as it is
-				const newViewContainer = this.getViewContainerById(viewContainerId) ?? (this.orphanViewsInDefaultContainers ? this.getDefaultContainerById(viewId) : null);
+				const newViewContainer = this.getViewContainerById(viewContainerId);
 				if (prevViewContainer && newViewContainer && newViewContainer !== prevViewContainer) {
 					viewsToMove.push({ views: [viewDescriptor], from: prevViewContainer, to: newViewContainer });
-				} else if (prevViewContainer && !newViewContainer) {
+				}
+				// Before extensions are registered, a view whose view container the window does not have is in none, until its own is
+				// registered, as when the window starts
+				else if (prevViewContainer && !newViewContainer) {
 					viewsToRemove.push({ views: [viewDescriptor], from: prevViewContainer });
 				}
 			}
@@ -718,6 +737,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 
 		this.viewContainersCustomLocations = newViewContainerCustomizations;
 		this.viewDescriptorsCustomLocations = newViewDescriptorCustomizations;
+		this.unavailableViewLocations = newUnavailableViewLocations;
 
 		// A generated view container that the locations no longer have has no views left, as another window or the window's own locations
 		// moved them out of it. It keeps the state of its views, which it has again when locations that have it apply again
@@ -758,6 +778,11 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 					continue;
 				}
 			}
+			viewCustomizations.viewLocations[viewId] = viewContainerId;
+		}
+
+		// The locations of views whose view container the window does not have
+		for (const [viewId, viewContainerId] of this.unavailableViewLocations) {
 			viewCustomizations.viewLocations[viewId] = viewContainerId;
 		}
 
@@ -816,7 +841,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		if (this.isSessionsWindow) {
 			return;
 		}
-		if (this.storageService.get(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, StorageScope.WORKSPACE) === undefined) {
+		if (!this.hasWindowViewLocations()) {
 			this.storageService.store(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, value, StorageScope.PROFILE, StorageTarget.USER);
 			return;
 		}
@@ -834,6 +859,14 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 			this.storageService.store(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, JSON.stringify(updatedProfileViewCustomizations), StorageScope.PROFILE, StorageTarget.USER);
 		}
 		this.storageService.store(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, JSON.stringify(toViewLocationCustomizations(viewCustomizations)), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+	}
+
+	/**
+	 * Whether the window has its own locations, which it keeps for its workspace instead of sharing those of the profile (see
+	 * {@link setWindowViewLocationCustomizations}).
+	 */
+	private hasWindowViewLocations(): boolean {
+		return !this.isSessionsWindow && this.storageService.get(ViewDescriptorService.VIEWS_CUSTOMIZATIONS, StorageScope.WORKSPACE) !== undefined;
 	}
 
 	getViewLocationCustomizations(): IViewLocationCustomizations {
@@ -908,6 +941,15 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 			// Potentially, this is registering something that was handled by another container
 			// addViews() handles this by filtering views that are already registered
 			this.onDidRegisterViews([{ views: this.viewsRegistry.getViews(viewContainer), viewContainer }]);
+
+			// A view whose location is this view container, which the window did not have once extensions were registered, gets its location
+			// back, and moves from its default view container below
+			for (const [viewId, viewContainerId] of this.unavailableViewLocations) {
+				if (viewContainerId === viewContainer.id) {
+					this.unavailableViewLocations.delete(viewId);
+					this.viewDescriptorsCustomLocations.set(viewId, viewContainerId);
+				}
+			}
 
 			// Add views that were registered prior to this view container
 			const viewsToRegister = this.getViewsByContainer(viewContainer).filter(view => this.getDefaultContainerById(view.id) !== viewContainer);
