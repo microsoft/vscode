@@ -49,7 +49,7 @@ class TestGitService extends TestAgentHostGitService {
 	emptyTree: string | undefined = 'empty-tree';
 
 	override async getRepositoryRoot(workingDirectory: URI): Promise<URI | undefined> { return this.repositoryRoots.get(workingDirectory.toString()) ?? this.repositoryRoot; }
-	async getSubmoduleRoot(): Promise<URI | undefined> { return this.submoduleRoot; }
+	override async getSubmoduleRoot(): Promise<URI | undefined> { return this.submoduleRoot; }
 	override async hasUncommittedChanges(): Promise<boolean> { return true; }
 	override async restore(workingDirectory: URI, paths: readonly string[], options?: { readonly staged?: boolean; readonly ref?: string }): Promise<void> {
 		this.restoreCalls.push({ workingDirectory: workingDirectory.toString(), paths, options });

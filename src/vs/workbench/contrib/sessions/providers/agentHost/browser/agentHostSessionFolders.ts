@@ -8,30 +8,29 @@ import { constObservable } from '../../../../../../base/common/observable.js';
 import { basename, extUriBiasedIgnorePathCase, IExtUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { WORKSPACE_SUFFIX } from '../../../../../../platform/workspace/common/workspace.js';
+import type { IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { readChangesetFolderFailures } from '../../../../../../platform/agentHost/common/meta/agentChangesetFolderFailuresMeta.js';
 import { readSessionNonRepositoryFolders } from '../../../../../../platform/agentHost/common/meta/agentSessionNonRepositoryFoldersMeta.js';
 import { readSessionRepositories } from '../../../../../../platform/agentHost/common/meta/agentSessionRepositoriesMeta.js';
-import { readFolderScopeGitState, readSessionMultiRootMetadata, readWorkingDirectoryKey, readWorkingDirectoryScopeId, withSessionMultiRootMetadata, type ISessionGitState, type SessionMeta } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { readFolderScopeGitState, readSessionGitData, readSessionMultiRootMetadata, readWorkingDirectoryKey, readWorkingDirectoryScopeId, withSessionMultiRootMetadata, type ISessionGitState, type SessionMeta } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ISessionChangesetFolderFailure, ISessionFolder, ISessionGitRepository, ISessionRepository, ISessionWorkspace, ISessionWorkspaceConfig, SessionRepositoryKind } from '../../../../../services/sessions/common/session.js';
 import { withFolderGitState } from '../../../common/agentHostSessionWorkspace.js';
-
-/** Maps a URI between the client's and the host's URI space, with the owning connection's mapper. */
-export type AgentHostUriSpaceMapper = (uri: URI) => URI;
+import { getRequestedSessionFolders, isDefaultFolderIndex } from '../../../common/sessionFolders.js';
 
 /**
  * The workspace configuration a session records in its `multiRoot` metadata, in the client's URI space. The metadata
  * records only the workspace file: the workspace is named after it and takes the session's current folders. Its own
  * name and folders are in the file, which the workspaces service reads.
  *
- * @param toClient Maps a host URI into the client's URI space.
+ * @param uris Maps the workspace file between the host's and the client's URI space.
  * @param sessionFolders The session's folders, in the client's URI space.
  */
-export function readSessionWorkspaceConfig(meta: SessionMeta | undefined, toClient: AgentHostUriSpaceMapper, sessionFolders: readonly URI[]): ISessionWorkspaceConfig | undefined {
+export function readSessionWorkspaceConfig(meta: SessionMeta | undefined, uris: IAgentHostResourceUriMapper, sessionFolders: readonly URI[]): ISessionWorkspaceConfig | undefined {
 	const multiRoot = readSessionMultiRootMetadata(meta);
 	if (!multiRoot) {
 		return undefined;
 	}
-	const uri = toClient(URI.parse(multiRoot.workspaceFile));
+	const uri = uris.fromAgentHost(URI.parse(multiRoot.workspaceFile));
 	if (!sessionFolders.length) {
 		return undefined;
 	}
@@ -44,26 +43,46 @@ export function readSessionWorkspaceConfig(meta: SessionMeta | undefined, toClie
  * Returns `meta` with the session's workspace configuration recorded as its `multiRoot` metadata: its workspace file, in
  * the host's URI space.
  *
- * @param toHost Maps a client URI into the host's URI space.
+ * @param uris Maps the workspace file between the client's and the host's URI space.
  */
-export function withSessionWorkspaceConfig(meta: Record<string, unknown> | undefined, config: ISessionWorkspaceConfig, toHost: AgentHostUriSpaceMapper): Record<string, unknown> | undefined {
+export function withSessionWorkspaceConfig(meta: Record<string, unknown> | undefined, config: ISessionWorkspaceConfig, uris: IAgentHostResourceUriMapper): Record<string, unknown> | undefined {
 	return withSessionMultiRootMetadata(meta, {
-		workspaceFile: toHost(config.uri).toString(),
+		workspaceFile: uris.toAgentHost(config.uri).toString(),
 	});
 }
 
 /**
- * The folders a session is created in, the default folder first: `folders` when they start with the default folder,
- * else the workspace configuration's folders when it starts with it, else the default folder alone.
+ * The folders a session is created in, each once: those requested (see {@link getRequestedSessionFolders}), of which
+ * `folders` and the workspace configuration's count only when they start with the default folder.
  */
 export function getSessionWorkingDirectories(defaultFolder: URI, workspaceConfig: ISessionWorkspaceConfig | undefined, folders: readonly URI[] | undefined): readonly URI[] {
-	if (folders?.length && extUriBiasedIgnorePathCase.isEqual(folders[0], defaultFolder)) {
-		return distinct(folders, folder => extUriBiasedIgnorePathCase.getComparisonKey(folder));
-	}
-	if (workspaceConfig?.folders.length && extUriBiasedIgnorePathCase.isEqual(workspaceConfig.folders[0], defaultFolder)) {
-		return distinct(workspaceConfig.folders, folder => extUriBiasedIgnorePathCase.getComparisonKey(folder));
-	}
-	return [defaultFolder];
+	const startingWithDefaultFolder = (candidate: readonly URI[] | undefined) => candidate?.length && extUriBiasedIgnorePathCase.isEqual(candidate[0], defaultFolder) ? candidate : undefined;
+	const requested = getRequestedSessionFolders(defaultFolder, startingWithDefaultFolder(folders), startingWithDefaultFolder(workspaceConfig?.folders));
+	return distinct(requested, folder => extUriBiasedIgnorePathCase.getComparisonKey(folder));
+}
+
+/**
+ * Whether the host records the folders of a session on their own: the Git state of a folder's scope, the repositories
+ * found in its folders, or the folders in no repository. Such a host serves the scope of each.
+ */
+export function recordsSessionFolderScopes(meta: SessionMeta | undefined): boolean {
+	return readSessionGitData(meta).size > 0 || readSessionRepositories(meta) !== undefined || readSessionNonRepositoryFolders(meta).length > 0;
+}
+
+/**
+ * The scope, in the client's URI space, of the repository at `repositoryRoot` when it is one of the repositories of a
+ * session of several folders or repositories; else `undefined`. A session of one folder and one repository has no
+ * scope of its own for it: its changes are its chats'. The scope of a folder's own repository is the folder, which can
+ * be below the repository's root; that of a repository found in a folder is its root.
+ */
+export function getRepositoryScope(workspace: ISessionWorkspace | undefined, repositoryRoot: URI, extUri: IExtUri): URI | undefined {
+	// Without repository records, which a host has only for repositories found in folders, each folder is its own repository
+	const scopes = workspace?.repositories?.map(repository => ({ root: repository.root, scope: repository.kind === SessionRepositoryKind.Nested ? repository.root : repository.folder }))
+		?? workspace?.folders.map(folder => ({ root: folder.workingDirectory, scope: folder.workingDirectory }))
+		?? [];
+	// As the Changes list them: a session of several folders, also with one in no repository, or of several repositories
+	const isSeveral = scopes.length > 1 || (workspace?.folders.length ?? 0) > 1;
+	return isSeveral ? scopes.find(candidate => extUri.isEqual(candidate.root, repositoryRoot))?.scope : undefined;
 }
 
 /**
@@ -72,19 +91,19 @@ export function getSessionWorkingDirectories(defaultFolder: URI, workspaceConfig
  * also those nested in a session's only folder. A folder the host has not read yet keeps what the workspace had; the
  * workspace lists no repositories once the host no longer records them.
  *
- * @param toHost Maps a client URI into the host's URI space, for the host's records keyed by working directory.
- * @param toClient Maps a host URI into the client's URI space.
+ * @param uris Maps folders into the host's URI space, for the host's records keyed by working directory, and
+ * repository roots back into the client's.
  * @param extUri Compares repository roots in the client's URI space, as their file system compares paths.
  */
-export function withSessionFolderState(workspace: ISessionWorkspace | undefined, meta: SessionMeta | undefined, toHost: AgentHostUriSpaceMapper, toClient: AgentHostUriSpaceMapper, extUri: IExtUri): ISessionWorkspace | undefined {
+export function withSessionFolderState(workspace: ISessionWorkspace | undefined, meta: SessionMeta | undefined, uris: IAgentHostResourceUriMapper, extUri: IExtUri): ISessionWorkspace | undefined {
 	if (!workspace) {
 		return workspace;
 	}
-	const hostDirectory = (folder: URI) => toHost(folder).toString();
+	const hostDirectory = (folder: URI) => uris.toAgentHost(folder).toString();
 	const folderKey = (folder: URI) => readWorkingDirectoryKey(meta, hostDirectory(folder));
 	const nonRepositoryFolders = new Set(readSessionNonRepositoryFolders(meta));
 	const folders = workspace.folders.map((folder, index): ISessionFolder => {
-		if (index === 0) {
+		if (isDefaultFolderIndex(index)) {
 			return folder;
 		}
 		const gitState = readFolderScopeGitState(meta, readWorkingDirectoryScopeId(meta, [hostDirectory(folder.workingDirectory)]));
@@ -96,7 +115,7 @@ export function withSessionFolderState(workspace: ISessionWorkspace | undefined,
 		}
 		return folder;
 	});
-	const repositories = readFolderRepositories(folders, meta, folderKey, toClient, extUri, root => readFolderScopeGitState(meta, readWorkingDirectoryScopeId(meta, [hostDirectory(root)])));
+	const repositories = readFolderRepositories(folders, meta, folderKey, uris, extUri, root => readFolderScopeGitState(meta, readWorkingDirectoryScopeId(meta, [hostDirectory(root)])));
 	if (!repositories && !workspace.repositories && folders.every((folder, index) => folder === workspace.folders[index])) {
 		return workspace;
 	}
@@ -105,7 +124,7 @@ export function withSessionFolderState(workspace: ISessionWorkspace | undefined,
 }
 
 /** The repositories the host found for each folder, in folder order; `undefined` when it has not said. */
-function readFolderRepositories(folders: readonly ISessionFolder[], meta: SessionMeta | undefined, folderKey: (folder: URI) => string, toClient: AgentHostUriSpaceMapper, extUri: IExtUri, rootGitState: (root: URI) => ISessionGitState | undefined): ISessionRepository[] | undefined {
+function readFolderRepositories(folders: readonly ISessionFolder[], meta: SessionMeta | undefined, folderKey: (folder: URI) => string, uris: IAgentHostResourceUriMapper, extUri: IExtUri, rootGitState: (root: URI) => ISessionGitState | undefined): ISessionRepository[] | undefined {
 	const repositories = readSessionRepositories(meta);
 	if (!repositories) {
 		return undefined;
@@ -114,7 +133,7 @@ function readFolderRepositories(folders: readonly ISessionFolder[], meta: Sessio
 	const roots = new Set<string>();
 	for (const folder of folders) {
 		for (const entry of repositories[folderKey(folder.workingDirectory)] ?? []) {
-			const root = toClient(URI.parse(entry.root));
+			const root = uris.fromAgentHost(URI.parse(entry.root));
 			// Two folders in one repository share it: list it once, under the first
 			const rootKey = extUri.getComparisonKey(root);
 			if (roots.has(rootKey)) {
@@ -138,9 +157,9 @@ function readFolderRepositories(folders: readonly ISessionFolder[], meta: Sessio
  * The folders a changeset could not compute the changes of, which the host records in the session's metadata by
  * changeset URI, in the client's URI space.
  */
-export function readSessionChangesetFolderFailures(meta: SessionMeta | undefined, changeset: string, toClient: AgentHostUriSpaceMapper): readonly ISessionChangesetFolderFailure[] {
+export function readSessionChangesetFolderFailures(meta: SessionMeta | undefined, changeset: string, uris: IAgentHostResourceUriMapper): readonly ISessionChangesetFolderFailure[] {
 	return (readChangesetFolderFailures(meta)[changeset] ?? []).map(failure => ({
-		workingDirectory: toClient(URI.parse(failure.folder)),
+		workingDirectory: uris.fromAgentHost(URI.parse(failure.folder)),
 		message: failure.message,
 		...(failure.detail !== undefined ? { detail: failure.detail } : {}),
 	}));

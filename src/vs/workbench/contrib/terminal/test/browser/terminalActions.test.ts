@@ -32,13 +32,15 @@ import { TerminalLocation, TerminalIcon } from '../../../../../platform/terminal
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { IConfigurationResolverService } from '../../../../services/configurationResolver/common/configurationResolver.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { AppearanceEditorInput } from '../../../../browser/appearanceCustomization/appearanceEditor.js';
 import { ITerminalServicesCollection, WorkspaceFolderCwdPair, createNewTerminal, shrinkWorkspaceFolderCwdPairs, getTerminalAppearanceOptions, ITerminalAppearanceCustomization, registerTerminalAppearanceActions, TerminalAppearanceCustomization, TerminalAppearanceMenuModality } from '../../browser/terminalActions.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService, NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
-import { AppearanceCustomization, mixedAppearanceValue } from '../../../../browser/appearanceCustomization/appearanceCustomization.js';
+import { mixedAppearanceValue } from '../../../../browser/appearanceCustomization/appearanceCustomization.js';
 import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { getEditorTabContextMenuAdapter } from '../../../../browser/parts/editor/editorTabContextMenu.js';
 import { ITerminalConfigurationService, ITerminalEditingService, ITerminalEditorService, ITerminalGroupService, ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
@@ -99,11 +101,11 @@ suite('terminalActions', () => {
 				combinedTab: ids(withTerminalAppearanceActions([item(TerminalCommandId.ChangeColorActiveTab), item(TerminalCommandId.ChangeIconActiveTab), item(TerminalCommandId.RenameActiveTab)], [appearance])),
 				combinedEditor: ids(withTerminalAppearanceActions([item('contributed'), new Separator(), item(TerminalCommandId.ChangeColor), item(TerminalCommandId.ChangeIcon), item(TerminalCommandId.Rename)], [appearance])),
 			}, {
-				tab: ['color', 'icon', TerminalCommandId.RenameActiveTab],
-				editor: ['contributed', '---', 'color', 'icon', TerminalCommandId.Rename, TerminalCommandId.MoveToTerminalPanel],
+				tab: ['color', 'icon'],
+				editor: ['contributed', '---', 'color', 'icon', TerminalCommandId.MoveToTerminalPanel],
 				separated: ['color', 'icon', '---', TerminalCommandId.Kill],
-				combinedTab: ['appearance', TerminalCommandId.RenameActiveTab],
-				combinedEditor: ['contributed', '---', 'appearance', TerminalCommandId.Rename],
+				combinedTab: ['appearance'],
+				combinedEditor: ['contributed', '---', 'appearance'],
 			});
 		});
 
@@ -136,7 +138,7 @@ suite('terminalActions', () => {
 			customization.enabled = false;
 			const withoutAppearanceItems = adapter.adapt({ editor: editorFor(createTerminal(Codicon.tools, undefined, 4)), actions, tab: $('div.tab'), anchor: $('div.anchor'), fromKeyboard: false });
 			deepStrictEqual({ pointerIds, calls, withoutInstance, withoutAppearanceItems }, {
-				pointerIds: ['contributed', '---', 'color', 'icon', TerminalCommandId.Rename],
+				pointerIds: ['contributed', '---', 'color', 'icon'],
 				calls: ['2 pointerContext tab undefined', 'dispose color', 'dispose icon', '3 keyboardContext tab {"x":10,"y":20}', 'dispose color', 'dispose icon'],
 				withoutInstance: undefined,
 				withoutAppearanceItems: undefined,
@@ -299,12 +301,16 @@ suite('terminalActions', () => {
 				override publicLog2(name?: string, data?: object): void { events.push({ name, data }); }
 			});
 			store.add(instantiationService.createInstance(TerminalAppearanceMenuModality));
-			sinon.stub(AppearanceCustomization.prototype, 'show').callsFake(options => {
-				options.onClose({
-					hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100,
-					interactionCount: 2, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false, layout: 'combined',
-				});
-				return store.add(toDisposable(() => { }));
+			instantiationService.stub(IEditorService, {
+				openEditor: async input => {
+					if (!(input instanceof AppearanceEditorInput)) { throw new Error('Expected appearance editor'); }
+					store.add(input);
+					input.options.appearance.onClose({
+						hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100,
+						interactionCount: 2, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false,
+					});
+					return undefined;
+				}
 			});
 			const customization = store.add(instantiationService.createInstance(TerminalAppearanceCustomization));
 			const terminal = new class extends mock<ITerminalInstance>() {
@@ -337,7 +343,7 @@ suite('terminalActions', () => {
 			customization.show([terminal], undefined, true);
 			deepStrictEqual(events, ['keyboardContext', 'pointerContext', 'pointerContext', 'command', 'pointerContext'].map(entryPoint => ({
 				name: 'appearanceCustomizationDismissed',
-				data: { surface: 'terminalEditor', entryPoint, layout: 'combined', durationMs: 100, hadChanges: false },
+				data: { surface: 'terminalEditor', entryPoint, durationMs: 100, hadChanges: false },
 			})));
 		});
 
@@ -347,9 +353,13 @@ suite('terminalActions', () => {
 			instantiationService.stub(INotificationService, {});
 			instantiationService.stub(ITelemetryService, NullTelemetryService);
 			const focusTargets: string[] = [];
-			sinon.stub(AppearanceCustomization.prototype, 'show').callsFake(options => {
-				focusTargets.push(options.focusTarget?.className ?? 'none');
-				return store.add(toDisposable(() => { }));
+			instantiationService.stub(IEditorService, {
+				openEditor: async input => {
+					if (!(input instanceof AppearanceEditorInput)) { throw new Error('Expected appearance editor'); }
+					store.add(input);
+					focusTargets.push(input.options.appearance.focusTarget.className);
+					return undefined;
+				}
 			});
 			const container = mainWindow.document.body.appendChild($('div'));
 			store.add(toDisposable(() => container.remove()));
@@ -371,7 +381,7 @@ suite('terminalActions', () => {
 			deepStrictEqual(focusTargets, ['terminal-input', 'tab', 'tab']);
 		});
 
-		test('context menu rows report only menus in which the rows were used', () => {
+		test('terminal Appearance is a command that opens the persistent dialog only when invoked', async () => {
 			const instantiationService = store.add(new TestInstantiationService());
 			const events: { name: string | undefined; data: object | undefined }[] = [];
 			instantiationService.stub(IConfigurationService, new TestConfigurationService());
@@ -379,21 +389,65 @@ suite('terminalActions', () => {
 			instantiationService.stub(ITelemetryService, new class extends NullTelemetryServiceShape {
 				override publicLog2(name?: string, data?: object): void { events.push({ name, data }); }
 			});
-			const summary = { hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100, interactionCount: 1, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false, layout: 'combined' } as const;
-			const closes = [summary, { ...summary, interactionCount: 2, pointerInteractionCount: 1 }];
-			sinon.stub(AppearanceCustomization.prototype, 'createMenuActions').callsFake(getOptions => {
-				getOptions().onClose(closes.shift()!);
-				return [];
+
+			const summary = { hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100, interactionCount: 1, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false } as const;
+			const opened: string[] = [];
+			instantiationService.stub(IEditorService, {
+				openEditor: async input => {
+					if (!(input instanceof AppearanceEditorInput)) { throw new Error('Expected appearance editor'); }
+					store.add(input);
+					opened.push(input.options.appearance.focusTarget.className);
+					input.options.appearance.onClose(summary);
+					return undefined;
+				}
 			});
 			const customization = store.add(instantiationService.createInstance(TerminalAppearanceCustomization));
 			const terminal = createTerminal(Codicon.terminal);
 			(terminal as { target?: TerminalLocation }).target = TerminalLocation.Panel;
-			customization.createMenuActions([terminal], $('div'), 'pointerContext');
-			customization.createMenuActions([terminal], $('div'), 'keyboardContext');
-			deepStrictEqual(events, [{
-				name: 'appearanceCustomizationDismissed',
-				data: { surface: 'terminalPanel', entryPoint: 'keyboardContext', layout: 'combined', durationMs: 100, hadChanges: false },
-			}]);
+			const [pointer] = customization.createMenuActions([terminal], $('div.pointer-tab'), 'pointerContext').map(action => store.add(action));
+			const [keyboard] = customization.createMenuActions([terminal], $('div.keyboard-tab'), 'keyboardContext').map(action => store.add(action));
+			const beforeRun = [...opened];
+			await keyboard.run();
+			deepStrictEqual({ beforeRun, opened, labels: [pointer.label, keyboard.label], flyout: keyboard instanceof MenuContentAction, events }, {
+				beforeRun: [], opened: ['keyboard-tab'], labels: ['Edit Tab...', 'Edit Tab...'], flyout: false,
+				events: [{
+					name: 'appearanceCustomizationDismissed',
+					data: { surface: 'terminalPanel', entryPoint: 'keyboardContext', durationMs: 100, hadChanges: false },
+				}],
+			});
+		});
+
+		test('saving the shared editor preserves untouched names and mixed appearance', async () => {
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(IConfigurationService, new TestConfigurationService());
+			instantiationService.stub(INotificationService, {});
+			instantiationService.stub(ITelemetryService, NullTelemetryService);
+			let editor: AppearanceEditorInput | undefined;
+			instantiationService.stub(IEditorService, {
+				openEditor: async input => {
+					if (!(input instanceof AppearanceEditorInput)) { throw new Error('Expected appearance editor'); }
+					store.add(input);
+					editor = input;
+					return undefined;
+				}
+			});
+			const terminals = [createTerminal(Codicon.tools, 'terminal.ansiRed'), createTerminal(Codicon.debug, 'terminal.ansiBlue')];
+			const renames: (string | undefined)[] = [];
+			for (const terminal of terminals) {
+				terminal.rename = async name => { renames.push(name); };
+			}
+			const customization = store.add(instantiationService.createInstance(TerminalAppearanceCustomization));
+			const action = store.add(customization.createMenuActions(terminals, $('div'), 'keyboardContext')[0]);
+			await action.run();
+			const options = editor!.options;
+			await options.save({ name: 'Build', icon: mixedAppearanceValue, color: 'terminal.ansiBrightYellow', submitting: false, canSubmit: true }, false);
+			const afterColor = terminals.map(terminal => ({ icon: terminal.icon, color: terminal.color }));
+			await options.save({ name: '', icon: undefined, color: undefined, submitting: false, canSubmit: true }, true);
+			deepStrictEqual({ afterColor, renames, reset: terminals.map(terminal => ({ icon: terminal.icon, color: terminal.color })) }, {
+				afterColor: [{ icon: Codicon.tools, color: 'terminal.ansiBrightYellow' }, { icon: Codicon.debug, color: 'terminal.ansiBrightYellow' }],
+				renames: [undefined, undefined],
+				reset: [{ icon: undefined, color: undefined }, { icon: undefined, color: undefined }],
+			});
 		});
 	});
 

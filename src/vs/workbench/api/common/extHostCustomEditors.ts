@@ -24,6 +24,7 @@ import { Cache } from './cache.js';
 import * as extHostProtocol from './extHost.protocol.js';
 import * as extHostTypes from './extHostTypes.js';
 import { checkProposedApiEnabled, isProposedApiEnabled } from '../../services/extensions/common/extensions.js';
+import { ICustomEditorOutlineSymbol } from '../../contrib/customEditor/common/customEditor.js';
 
 interface CustomTextEditorNavigationEntry {
 	readonly viewType: string;
@@ -175,6 +176,7 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 
 	private readonly _documents = new CustomDocumentStore();
 	private readonly _navigation = new Map<extHostProtocol.WebviewHandle, CustomTextEditorNavigationEntry>();
+	private readonly _outlines = new Map<extHostProtocol.WebviewHandle, { readonly viewType: string; readonly reveal: (version: number, id: number, preserveFocus: boolean) => Thenable<void> | void; readonly disposables: DisposableStore }>();
 
 	constructor(
 		mainContext: extHostProtocol.IMainContext,
@@ -194,6 +196,9 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 	): vscode.Disposable {
 		if (isCustomTextEditorProvider(provider) && provider.resolveCustomTextEditorNavigation) {
 			checkProposedApiEnabled(extension, 'customTextEditorNavigation');
+		}
+		if (!isCustomTextEditorProvider(provider) && provider.resolveCustomEditorOutline) {
+			checkProposedApiEnabled(extension, 'customEditorOutline');
 		}
 		const disposables = new DisposableStore();
 		if (isCustomTextEditorProvider(provider)) {
@@ -221,6 +226,7 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 			}
 
 			this._proxy.$registerCustomEditorProvider(toExtensionData(extension), viewType, options.webviewOptions || {}, {
+				supportsOutline: !!provider.resolveCustomEditorOutline,
 				supportsInlineDiff: supportsCustomEditorDiffs && isCustomEditorProviderWithInlineDiffCapability(provider),
 				supportsSideBySideDiff: supportsCustomEditorDiffs && isCustomEditorProviderWithSideBySideDiffCapability(provider),
 			}, !!options.supportsMultipleEditorsPerDocument, shouldSerializeBuffersForPostMessage(extension));
@@ -230,6 +236,11 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 			for (const [handle, entry] of this._navigation) {
 				if (entry.viewType === viewType) {
 					this.$disposeCustomTextEditorNavigation(handle);
+				}
+			}
+			for (const outline of this._outlines.values()) {
+				if (outline.viewType === viewType) {
+					outline.disposables.dispose();
 				}
 			}
 		}));
@@ -400,6 +411,57 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 		const entry = this._navigation.get(handle);
 		entry?.states.delete(stateId);
 		entry?.pendingStates.delete(stateId);
+	}
+
+	async $resolveCustomEditorOutline(handle: extHostProtocol.WebviewHandle, viewType: string, resource: UriComponents, token: CancellationToken): Promise<boolean> {
+		const provider = this._editorProviders.get(viewType);
+		const panel = this._extHostWebviewPanels.getWebviewPanel(handle);
+		if (provider?.type !== CustomEditorType.Custom || !panel) {
+			return false;
+		}
+		const { document } = this.getCustomDocumentEntry(viewType, URI.revive(resource));
+		const outline = await provider.provider.resolveCustomEditorOutline?.(document, panel, token);
+		if (!outline || this._extHostWebviewPanels.getWebviewPanel(handle) !== panel || this._editorProviders.get(viewType) !== provider) {
+			return false;
+		}
+		// The version of the symbols that the main thread has, and the symbols by their ids, which are their positions in document order
+		let version = 0;
+		let symbols: vscode.CustomEditorOutlineSymbol[] = [];
+		let source: readonly vscode.CustomEditorOutlineSymbol[] | undefined;
+		let active = -1;
+		const update = () => {
+			let converted: ICustomEditorOutlineSymbol[] | undefined;
+			if (outline.symbols !== source) {
+				source = outline.symbols;
+				version++;
+				symbols = [];
+				const convert = (symbol: vscode.CustomEditorOutlineSymbol): ICustomEditorOutlineSymbol => ({
+					id: symbols.push(symbol) - 1,
+					name: symbol.name,
+					detail: symbol.detail,
+					kind: typeConverters.SymbolKind.from(symbol.kind),
+					children: symbol.children?.length ? symbol.children.map(convert) : undefined,
+				});
+				converted = outline.symbols.map(convert);
+			}
+			const newActive = outline.activeSymbol ? symbols.indexOf(outline.activeSymbol) : -1;
+			if (converted || newActive !== active) {
+				active = newActive;
+				this._proxy.$onDidChangeCustomEditorOutline(handle, version, converted, active);
+			}
+		};
+		const disposables = new DisposableStore();
+		disposables.add(outline.onDidChange(update));
+		disposables.add(panel.onDidDispose(() => disposables.dispose()));
+		disposables.add(toDisposable(() => this._outlines.delete(handle)));
+		// The ids of another version may be of other symbols
+		this._outlines.set(handle, { viewType, disposables, reveal: (symbolsVersion, id, preserveFocus) => symbolsVersion === version && symbols[id] ? outline.revealSymbol(symbols[id], { preserveFocus }) : undefined });
+		update();
+		return true;
+	}
+
+	async $revealCustomEditorOutlineSymbol(handle: extHostProtocol.WebviewHandle, version: number, id: number, preserveFocus: boolean): Promise<void> {
+		await this._outlines.get(handle)?.reveal(version, id, preserveFocus);
 	}
 
 	async $resolveCustomEditorInlineDiff(

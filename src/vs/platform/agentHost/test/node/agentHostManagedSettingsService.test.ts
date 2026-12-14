@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { runOnChange } from '../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { AgentHostManagedSettingsService } from '../../node/agentHostManagedSettingsService.js';
 
@@ -16,15 +17,15 @@ suite('AgentHostManagedSettingsService', () => {
 
 		service.setClientPermissions('client-1', { disableBypassPermissionsMode: 'disable' });
 		service.setClientPermissions('client-2', { ask: ['Shell'], deny: ['Write(**)'] });
-		const combined = service.permissions;
+		const combined = service.policy.get().permissions;
 		service.removeClient('client-1');
-		const afterFirstRemoval = service.permissions;
+		const afterFirstRemoval = service.policy.get().permissions;
 		service.removeClient('client-2');
 
 		assert.deepStrictEqual({
 			combined,
 			afterFirstRemoval,
-			afterAllRemoved: service.permissions,
+			afterAllRemoved: service.policy.get().permissions,
 		}, {
 			combined: {
 				disableBypassPermissionsMode: 'disable',
@@ -39,10 +40,10 @@ suite('AgentHostManagedSettingsService', () => {
 		});
 	});
 
-	test('only fires when the effective aggregate changes', () => {
+	test('only publishes when the effective aggregate changes', () => {
 		const service = store.add(new AgentHostManagedSettingsService());
 		let changes = 0;
-		store.add(service.onDidChange(() => changes++));
+		store.add(runOnChange(service.policy, () => changes++));
 
 		service.setClientPermissions('client-1', { ask: ['Shell'] });
 		service.setClientPermissions('client-2', { ask: ['Shell'] });
@@ -56,15 +57,15 @@ suite('AgentHostManagedSettingsService', () => {
 		const service = store.add(new AgentHostManagedSettingsService());
 		service.setClientPermissions('a', { limitTo: ['Domain(*.example.com)'] });
 		service.setClientPermissions('b', { limitTo: ['Domain(api.example.com)', 'Domain(other.example)'] });
-		const overlapping = service.permissions;
+		const overlapping = service.policy.get().permissions;
 		service.setClientPermissions('b', { limitTo: ['Domain(other.example)'] });
-		const disjoint = service.permissions;
+		const disjoint = service.policy.get().permissions;
 		service.removeClient('b');
-		const remaining = service.permissions;
+		const remaining = service.policy.get().permissions;
 		service.setClientPermissions('a', { limitTo: [] });
-		const empty = service.permissions;
+		const empty = service.policy.get().permissions;
 		service.removeClient('a');
-		assert.deepStrictEqual({ overlapping, disjoint, remaining, empty, removed: service.permissions }, {
+		assert.deepStrictEqual({ overlapping, disjoint, remaining, empty, removed: service.policy.get().permissions }, {
 			overlapping: { limitTo: ['Domain(api.example.com)'] },
 			disjoint: { limitTo: [] },
 			remaining: { limitTo: ['Domain(*.example.com)'] },

@@ -10,17 +10,23 @@ import { equals } from '../../../../base/common/objects.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../platform/storage/common/storage.js';
+import { createFileSystemProviderError, FileSystemProviderErrorCode } from '../../../../platform/files/common/files.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../common/views.js';
+import { IWorkbenchConfigurationService } from '../../../services/configuration/common/configuration.js';
+import { parseLayoutSettings } from '../../../services/configuration/common/configurationModels.js';
 import { EditorGroupLayout, GroupLayoutArgument, GroupOrientation, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IPartsLayoutState, IWorkbenchLayoutService, Position } from '../../../services/layout/browser/layoutService.js';
 import { IPaneCompositePartService, IPinnedViewContainerState } from '../../../services/panecomposite/browser/panecomposite.js';
+import { getLayoutSettingsResource, ILayoutSettingsStore } from './layoutSettingsFileSystemProvider.js';
 import { DEFAULT_NAMED_LAYOUT_ID, INamedLayout, INamedLayoutsService, NAMED_LAYOUTS_ENABLED_SETTING } from './namedLayouts.js';
 
 /**
  * The prefix of the keys that store the named layouts in the application storage, so that all profiles have the same layouts, which are
- * not synced. A layout stores its name and each part of its state under its own key, `<prefix><id>.name` and for example `<prefix><id>.sideBar`.
+ * not synced. A layout stores its name, its settings and each part of its state under its own key, `<prefix><id>.name`, `<prefix><id>.settings`
+ * and for example `<prefix><id>.sideBar`.
  */
 const LAYOUT_STORAGE_KEY_PREFIX = 'workbench.namedLayouts.layout.';
 const LAYOUT_NAME_STORAGE_KEY_SUFFIX = '.name';
@@ -133,10 +139,11 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 		@IEditorGroupsService private readonly editorGroupService: IEditorGroupsService,
 		@IStorageService private readonly storageService: IStorageService,
-		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IWorkbenchConfigurationService private readonly configurationService: IWorkbenchConfigurationService,
 		@IViewDescriptorService private readonly viewDescriptorService: IViewDescriptorService,
 		@IPaneCompositePartService private readonly paneCompositePartService: IPaneCompositePartService,
 		@IExtensionService extensionService: IExtensionService,
+		@ILogService private readonly logService: ILogService,
 	) {
 		super();
 
@@ -147,6 +154,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			// The active layout was deleted in another window: the window keeps its arrangement as its default layout
 			this.storeActiveLayoutId();
 		}
+		this.applyLayoutSettings();
 
 		// The `Restored` phase can start before slow editors restored, while editors still open into groups that applying a layout could merge
 		this.whenRestored = Promise.all([this.layoutService.whenRestored, extensionService.whenInstalledExtensionsRegistered()]).then(() => {
@@ -185,13 +193,19 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		this._register(this.paneCompositePartService.onDidChangePinnedViewContainers(location => this.onDidChangePinnedViewContainers(location)));
 
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(NAMED_LAYOUTS_ENABLED_SETTING) && this.baseline) {
-				this.onDidChangeEnablement();
+			if (e.affectsConfiguration(NAMED_LAYOUTS_ENABLED_SETTING)) {
+				if (this.baseline) {
+					this.onDidChangeEnablement();
+				} else {
+					// The window still restores: it has the settings of the active layout already, and gets its pinned view containers once restored
+					this.applyLayoutSettings();
+				}
 			}
 		}));
 
-		this._register(this.storageService.onWillSaveState(e => {
-			if (e.reason === WillSaveStateReason.SHUTDOWN && this.isEnabled()) {
+		// Storage also asks to save state periodically while the window is idle, so that changes are kept when the window does not close normally
+		this._register(this.storageService.onWillSaveState(() => {
+			if (this.isEnabled()) {
 				this.saveActiveLayout();
 			}
 		}));
@@ -221,6 +235,11 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 
 			const layout: INamedLayout = { id: generateUuid(), name: toLayoutName(name) };
 			this.storeLayoutState(layout.id, state);
+			// A layout created from a named layout looks the same, also in the settings that the named layout defines
+			const settings = this.activeLayoutId !== DEFAULT_NAMED_LAYOUT_ID ? this.storageService.get(layoutStorageKey(this.activeLayoutId, 'settings'), StorageScope.APPLICATION) : undefined;
+			if (settings !== undefined) {
+				this.storageService.store(layoutStorageKey(layout.id, 'settings'), settings, StorageScope.APPLICATION, StorageTarget.MACHINE);
+			}
 			// Other windows list a layout once it has a name, so the name is stored last
 			this.storageService.store(layoutStorageKey(layout.id, 'name'), layout.name, StorageScope.APPLICATION, StorageTarget.MACHINE);
 			this.storedLayouts = this.readStoredLayouts();
@@ -281,6 +300,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 
 			this.storageService.store(layoutStorageKey(layout.id, 'name'), toLayoutName(name), StorageScope.APPLICATION, StorageTarget.MACHINE);
 			this.storedLayouts = this.readStoredLayouts();
+			this.applyLayoutSettings();
 			this._onDidChangeLayouts.fire();
 
 			return true;
@@ -303,7 +323,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			}
 
 			// Other windows stop listing a layout once it has no name, so the name is removed first
-			for (const key of ['name', ...NAMED_LAYOUT_STATE_KEYS] as const) {
+			for (const key of ['name', ...NAMED_LAYOUT_STATE_KEYS, 'settings'] as const) {
 				this.storageService.remove(layoutStorageKey(layout.id, key), StorageScope.APPLICATION);
 			}
 			this.storedLayouts = this.readStoredLayouts();
@@ -319,6 +339,9 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		if (!this.storedLayouts.some(layout => layout.id === this.activeLayoutId) && this.activeLayoutId !== DEFAULT_NAMED_LAYOUT_ID) {
 			// The active layout was deleted in another window: the window keeps its arrangement as its default layout
 			this.setActiveLayout(DEFAULT_NAMED_LAYOUT_ID);
+		} else {
+			// Another window can have renamed the active layout or changed its settings
+			this.applyLayoutSettings();
 		}
 		if (!equals(layouts, this.layouts)) {
 			this._onDidChangeLayouts.fire();
@@ -380,10 +403,11 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	/**
-	 * While named layouts are disabled, the window shares the pinned view containers of the profile. Once they are enabled again, it has
-	 * those of the active named layout again, as they are stored.
+	 * While named layouts are disabled, the window shares the pinned view containers of the profile and has no layout settings. Once they
+	 * are enabled again, it has those of the active named layout again, as they are stored.
 	 */
 	private onDidChangeEnablement(): void {
+		this.applyLayoutSettings();
 		if (!this.baseline || !this.isEnabled() || this.activeLayoutId === DEFAULT_NAMED_LAYOUT_ID) {
 			this.updateWindowPinnedViewContainers();
 			return;
@@ -505,9 +529,17 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	private setActiveLayout(id: string): void {
 		this.activeLayoutId = id;
 		this.storeActiveLayoutId();
+		this.applyLayoutSettings();
 		this.updateWindowPinnedViewContainers();
 		this.baseline = this.captureBaseline();
 		this._onDidChangeActiveLayout.fire(this.activeLayout);
+	}
+
+	/**
+	 * Gives the window the settings of the active named layout, or none while the default layout is active or named layouts are disabled.
+	 */
+	private applyLayoutSettings(): void {
+		applyNamedLayoutSettings(this.configurationService, this.storageService, this.logService, this.isEnabled() ? this.activeLayoutId : undefined);
 	}
 
 	/**
@@ -761,12 +793,71 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 }
 
-function layoutStorageKey(id: string, key: NamedLayoutStateKey | 'name'): string {
+function layoutStorageKey(id: string, key: NamedLayoutStateKey | 'name' | 'settings'): string {
 	return `${LAYOUT_STORAGE_KEY_PREFIX}${id}.${key}`;
 }
 
 function hasStoredLayout(storageService: IStorageService, id: string): boolean {
 	return id !== DEFAULT_NAMED_LAYOUT_ID && !!storageService.get(layoutStorageKey(id, 'name'), StorageScope.APPLICATION)?.trim();
+}
+
+/**
+ * Returns the named layout that is active in the window, `undefined` while the default layout is active or named layouts are disabled.
+ */
+function getActiveNamedLayoutId(storageService: IStorageService, configurationService: IConfigurationService): string | undefined {
+	const activeLayoutId = storageService.get(ACTIVE_LAYOUT_STORAGE_KEY, StorageScope.WORKSPACE);
+	return configurationService.getValue(NAMED_LAYOUTS_ENABLED_SETTING) === true && activeLayoutId && hasStoredLayout(storageService, activeLayoutId) ? activeLayoutId : undefined;
+}
+
+/**
+ * Stores the settings of each named layout with the layout, under its own key, as the content of its settings file.
+ * A layout that has no settings stored has none.
+ */
+export class NamedLayoutSettingsStore implements ILayoutSettingsStore {
+
+	constructor(private readonly storageService: IStorageService) { }
+
+	getSettings(layoutId: string): string | undefined {
+		return hasStoredLayout(this.storageService, layoutId) ? this.storageService.get(layoutStorageKey(layoutId, 'settings'), StorageScope.APPLICATION, '{}') : undefined;
+	}
+
+	setSettings(layoutId: string, content: string): void {
+		if (!hasStoredLayout(this.storageService, layoutId)) {
+			throw createFileSystemProviderError(localize('unknownLayoutSettings', "The layout does not exist."), FileSystemProviderErrorCode.FileNotFound);
+		}
+		this.storageService.store(layoutStorageKey(layoutId, 'settings'), content, StorageScope.APPLICATION, StorageTarget.MACHINE);
+	}
+
+	/**
+	 * Whether the given key of the application storage stores the name or the settings of a named layout.
+	 */
+	static isSettingsStorageKey(key: string): boolean {
+		return key.startsWith(LAYOUT_STORAGE_KEY_PREFIX) && (key.endsWith(LAYOUT_NAME_STORAGE_KEY_SUFFIX) || key.endsWith('.settings'));
+	}
+}
+
+/**
+ * Gives the window the settings of the given named layout, which take precedence over user and workspace settings in this window,
+ * or none without a named layout.
+ */
+function applyNamedLayoutSettings(configurationService: IWorkbenchConfigurationService, storageService: IStorageService, logService: ILogService, layoutId: string | undefined): void {
+	const name = layoutId && hasStoredLayout(storageService, layoutId) ? storageService.get(layoutStorageKey(layoutId, 'name'), StorageScope.APPLICATION)!.trim() : undefined;
+	if (!layoutId || !name) {
+		configurationService.setLayoutSettings(undefined);
+		return;
+	}
+
+	const resource = getLayoutSettingsResource(layoutId);
+	const content = storageService.get(layoutStorageKey(layoutId, 'settings'), StorageScope.APPLICATION, '{}');
+	configurationService.setLayoutSettings({ name, resource }, parseLayoutSettings(content, resource.toString(), logService));
+}
+
+/**
+ * Gives a window that starts with a named layout active the settings of the layout, before the workbench renders, so that it does not
+ * show the settings without the layout first. The named layouts service is created only after the window restored.
+ */
+export function applyNamedLayoutSettingsAtStartup(configurationService: IWorkbenchConfigurationService, storageService: IStorageService, logService: ILogService): void {
+	applyNamedLayoutSettings(configurationService, storageService, logService, getActiveNamedLayoutId(storageService, configurationService));
 }
 
 /**
@@ -776,8 +867,7 @@ function hasStoredLayout(storageService: IStorageService, id: string): boolean {
  * layouts service is created.
  */
 export function shareProfilePinnedViewContainersUnlessNamedLayoutActive(storageService: IStorageService, configurationService: IConfigurationService, paneCompositePartService: IPaneCompositePartService): void {
-	const activeLayoutId = storageService.get(ACTIVE_LAYOUT_STORAGE_KEY, StorageScope.WORKSPACE);
-	if (configurationService.getValue(NAMED_LAYOUTS_ENABLED_SETTING) === true && activeLayoutId && hasStoredLayout(storageService, activeLayoutId)) {
+	if (getActiveNamedLayoutId(storageService, configurationService)) {
 		return;
 	}
 

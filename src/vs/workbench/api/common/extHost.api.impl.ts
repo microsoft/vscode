@@ -471,11 +471,12 @@ export function createApiFactoryAndRegisterActors(accessor: ServicesAccessor): I
 				ExtHostTelemetryLogger.validateSender(sender);
 				return extHostTelemetry.instantiateLogger(extension, sender, options);
 			},
-			async openExternal(uri: URI, options?: { allowContributedOpeners?: boolean | string; openToSide?: boolean }) {
+			async openExternal(uri: URI, options?: { allowContributedOpeners?: boolean | string; openToSide?: boolean; openInModal?: boolean }) {
 				return extHostWindow.openUri(uri, {
 					allowTunneling: initData.remote.isRemote ?? (initData.remote.authority ? await extHostTunnelService.hasTunnelProvider() : false),
 					allowContributedOpeners: options?.allowContributedOpeners,
 					openToSide: options?.openToSide,
+					openInModal: options?.openInModal,
 				});
 			},
 			async asExternalUri(uri: URI) {

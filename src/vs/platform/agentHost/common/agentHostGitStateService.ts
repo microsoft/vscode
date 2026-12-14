@@ -128,8 +128,10 @@ export interface IAgentHostGitStateService {
 	 * folder changeset owner URI resolves to.
 	 * @param sessionKey The session, chat channel or folder changeset owner URI whose folder's GitHub state to set.
 	 * @param state The GitHub state to set.
+	 * @param options.requirePersisted Rejects unless the state was written to the session's persisted state, which
+	 * otherwise only logs a failed write.
 	 */
-	setSessionGitHubState(sessionKey: string, state: ISessionGitHubState): Promise<void>;
+	setSessionGitHubState(sessionKey: string, state: ISessionGitHubState, options?: { readonly requirePersisted?: boolean }): Promise<void>;
 
 	/** Records a successful direct merge and its resulting target-branch HEAD. */
 	recordSessionMerge(sessionKey: string, commit: string): Promise<void>;

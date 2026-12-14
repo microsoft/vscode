@@ -616,9 +616,24 @@ suite('Copilot PermissionPicker', () => {
 				label: 'Sandbox', itemLabel: 'Sandbox', toggleLabel: 'Sandbox',
 				info: false, checked: requestedOn || managed, disabled: managed, permissionHover: undefined, hides: 0, writes: [],
 			});
+			const sandboxRow = row();
+			const toggle = sandboxRow.querySelector<HTMLButtonElement>('[role="switch"]')!;
+			toggle.click();
 			if (managed) {
-				row().querySelector<HTMLButtonElement>('.monaco-switch')!.click();
 				assert.deepStrictEqual(writes, [], 'Fallback must not permit changing managed sandboxing');
+			} else {
+				const state = () => ({ name: sandboxRow.ariaLabel, checked: toggle.ariaChecked });
+				const afterClick = state();
+				widget!.focus();
+				for (let i = 0; i < visibleItems.length && !widget!.getFocusedElement()?.standaloneToggle; i++) {
+					widget!.focusNext();
+				}
+				widget!.acceptSelected();
+				const on = { name: 'Sandbox, on', checked: 'true' };
+				const off = { name: 'Sandbox, off', checked: 'false' };
+				assert.deepStrictEqual({ afterClick, afterAccept: state(), writes }, {
+					afterClick: requestedOn ? off : on, afterAccept: requestedOn ? on : off, writes: [!requestedOn, requestedOn],
+				});
 			}
 			onHide!();
 		});

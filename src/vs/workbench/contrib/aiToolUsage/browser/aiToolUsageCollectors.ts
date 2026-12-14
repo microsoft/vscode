@@ -129,7 +129,9 @@ export class ScmCollector implements IAiToolSnapshotCollector {
 			return undefined;
 		}
 		try {
-			return await this._commandService.executeCommand<string>('_git.getAuthorEmail', rootUri.fsPath);
+			// Pass the URI, not its `fsPath`: the `fsPath` of a remote repository follows
+			// this window's platform, e.g. `\home\me\repo` in a Windows window.
+			return await this._commandService.executeCommand<string>('_git.getAuthorEmail', rootUri);
 		} catch {
 			return undefined;
 		}

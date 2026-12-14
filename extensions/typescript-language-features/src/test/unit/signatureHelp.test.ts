@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import type * as vscode from 'vscode';
 import { SignatureHelpState } from '../../languageFeatures/signatureHelpState';
 

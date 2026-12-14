@@ -9,6 +9,7 @@ import { createSchema, migrateLegacyAutopilotConfig, schemaProperty } from './ag
 import { KNOWN_MODE_VALUES, SessionConfigKey } from './sessionConfigKeys.js';
 
 export const AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY = 'automationsEnabled';
+export const AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY = 'githubEnvironmentAutomationsEnabled';
 export const AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY = 'automationsRunInBackground';
 export const CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING = 'chat.automations.runInBackground';
 
@@ -18,7 +19,8 @@ export const automationBackgroundConfigurationProperties = {
 		default: false,
 		scope: ConfigurationScope.MACHINE,
 		tags: ['experimental'],
-		description: localize('chat.automations.runInBackground', "Allows scheduled automations to run in the background on supported Agent Hosts, using cached authentication when available. Disabling does not stop connected automations or manual runs."),
+		description: localize('chat.automations.runInBackground', "Keeps supported Agent Host servers running while scheduled automation work remains, even without a connected client. Disabling restores normal idle shutdown without stopping connected automations or manual runs."),
+		experiment: { mode: 'auto' },
 		agentHost: { key: AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY },
 	},
 } satisfies Record<string, IConfigurationPropertySchema>;
@@ -30,10 +32,18 @@ export const automationRootConfigSchema = createSchema({
 		description: localize('agentHost.automationsEnabled.description', "Whether this Agent Host may run automations."),
 		default: false,
 	}),
+	// Written only by this machine's own client; relay clients cannot change read-only root keys.
+	[AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.githubEnvironmentAutomationsEnabled', "GitHub Environments Automations"),
+		description: localize('agentHost.githubEnvironmentAutomationsEnabled.description', "Whether clients connected through GitHub Environments may manage automations on this Agent Host."),
+		default: false,
+		readOnly: true,
+	}),
 	[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.automationsRunInBackground', "Run Automations in Background"),
-		description: localize('agentHost.automationsRunInBackground.description', "Whether this Agent Host can restart for scheduled automations and reuse cached authentication without a connected client."),
+		description: localize('agentHost.automationsRunInBackground.description', "Whether scheduled automation work keeps this Agent Host server running without a connected client."),
 		default: false,
 	}),
 });

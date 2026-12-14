@@ -405,12 +405,13 @@ suite.skip('AgentHostChangesetService', () => {
 				diff: { added: 1, removed: 0 },
 			}];
 			const computeCalls: { workingDirectory: string; sessionUri: string; baseBranch: string | undefined }[] = [];
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async (wd: URI, opts: { sessionUri: string; baseBranch?: string }) => {
 					computeCalls.push({ workingDirectory: wd.toString(), sessionUri: opts.sessionUri, baseBranch: opts.baseBranch });
 					return gitDiffs;
 				},
-			} as unknown as IAgentHostGitService;
+			};
 
 			const localChangesets = disposables.add(new TestAgentHostChangesetService(
 				localStateManager, new NullLogService(), sessionDataService, stubGit, NULL_CHECKPOINT_SERVICE, disposables.add(new AgentConfigurationService(localStateManager, new NullLogService())), createOperationService(), createSubscriptionService(buildUncommittedChangesetUri(sessionUri.toString())), NULL_REVIEW_SERVICE, NullTelemetryService));
@@ -482,12 +483,13 @@ suite.skip('AgentHostChangesetService', () => {
 			const sessionDataService = createSessionDataService(sessionDb);
 			const localStateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 			const computeCalls: { baseBranch: string | undefined }[] = [];
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async (_wd: URI, opts: { sessionUri: string; baseBranch?: string }) => {
 					computeCalls.push({ baseBranch: opts.baseBranch });
 					return [];
 				},
-			} as unknown as IAgentHostGitService;
+			};
 			const localChangesets = disposables.add(new TestAgentHostChangesetService(
 				localStateManager, new NullLogService(), sessionDataService, stubGit, NULL_CHECKPOINT_SERVICE, disposables.add(new AgentConfigurationService(localStateManager, new NullLogService())), createOperationService(), createSubscriptionService(buildUncommittedChangesetUri(sessionUri.toString())), NULL_REVIEW_SERVICE, NullTelemetryService));
 			const sessionStr = sessionUri.toString();
@@ -517,12 +519,13 @@ suite.skip('AgentHostChangesetService', () => {
 			const sessionDataService = createSessionDataService(sessionDb);
 			const localStateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 			const computeCalls: { baseBranch: string | undefined }[] = [];
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async (_wd: URI, opts: { sessionUri: string; baseBranch?: string }) => {
 					computeCalls.push({ baseBranch: opts.baseBranch });
 					return [];
 				},
-			} as unknown as IAgentHostGitService;
+			};
 			const localChangesets = disposables.add(new TestAgentHostChangesetService(
 				localStateManager, new NullLogService(), sessionDataService, stubGit, NULL_CHECKPOINT_SERVICE, disposables.add(new AgentConfigurationService(localStateManager, new NullLogService())), createOperationService(), createSubscriptionService(), NULL_REVIEW_SERVICE, NullTelemetryService));
 			const sessionStr = sessionUri.toString();
@@ -551,9 +554,10 @@ suite.skip('AgentHostChangesetService', () => {
 			const sessionDataService = createSessionDataService(sessionDb);
 			const localStateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async () => undefined,
-			} as unknown as IAgentHostGitService;
+			};
 
 			const localChangesets = disposables.add(new TestAgentHostChangesetService(
 				localStateManager, new NullLogService(), sessionDataService, stubGit, NULL_CHECKPOINT_SERVICE, disposables.add(new AgentConfigurationService(localStateManager, new NullLogService())), createOperationService(), createSubscriptionService(), NULL_REVIEW_SERVICE, NullTelemetryService));
@@ -612,9 +616,10 @@ suite.skip('AgentHostChangesetService', () => {
 				{ after: { uri: 'file:///wd/a.ts', content: { uri: 'file:///wd/a.ts' } }, diff: { added: 1, removed: 0 } },
 				{ after: { uri: 'file:///wd/b.ts', content: { uri: 'file:///wd/b.ts' } }, diff: { added: 2, removed: 1 } },
 			];
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async () => gitDiffs,
-			} as unknown as IAgentHostGitService;
+			};
 
 			const localChangesets = disposables.add(new TestAgentHostChangesetService(
 				localStateManager, new NullLogService(), sessionDataService, stubGit, NULL_CHECKPOINT_SERVICE, disposables.add(new AgentConfigurationService(localStateManager, new NullLogService())), createOperationService(), createSubscriptionService(), NULL_REVIEW_SERVICE, NullTelemetryService));
@@ -687,9 +692,10 @@ suite.skip('AgentHostChangesetService', () => {
 		});
 
 		test('git throws: state goes Error with original message', async () => {
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async () => { throw new Error('git command failed'); },
-			} as unknown as IAgentHostGitService;
+			};
 			const localStateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 			const localChangesets = disposables.add(new TestAgentHostChangesetService(
 				localStateManager, new NullLogService(), createNullSessionDataService(), stubGit, NULL_CHECKPOINT_SERVICE, disposables.add(new AgentConfigurationService(localStateManager, new NullLogService())), createOperationService(), createSubscriptionService(buildUncommittedChangesetUri(sessionUri.toString())), NULL_REVIEW_SERVICE, NullTelemetryService));
@@ -728,10 +734,10 @@ suite.skip('AgentHostChangesetService', () => {
 		function createDeferringService(subscriptions: Iterable<string> = []): { service: AgentHostChangesetService; localStateManager: AgentHostStateManager; computes: string[]; subscriptions: Set<string> } {
 			const localStateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 			const computes: string[] = [];
-			const stubGit = {
+			const stubGit: IAgentHostGitService = {
+				...createNoopGitService(),
 				computeSessionFileDiffs: async () => { computes.push('session'); return []; },
-				computeUncommittedFileDiffs: async () => { computes.push('uncommitted'); return []; },
-			} as unknown as IAgentHostGitService;
+			};
 			const subscriptionService = createSubscriptionService(...subscriptions);
 			const service = disposables.add(new TestAgentHostChangesetService(
 				localStateManager,

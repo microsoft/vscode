@@ -83,7 +83,27 @@ minimumReleaseAgeExclude:
   - vscode-*-languageservice
   - vscode-textmate
 strictDepBuilds: true
-sideEffectsCache: false
+# Reuse dependency builds (native modules) across installs and worktrees on a machine. The pnpmfile
+# hooks turn it off in CI (createNativeBuildHooks in build/npm/pnpm/nativeBuildEnv.ts); turn it off
+# locally with PNPM_CONFIG_SIDE_EFFECTS_CACHE=false. Without `key`, pnpm keys a dependency build only by
+# platform, CPU architecture and the Node.js major that runs pnpm, so a build for Electron (this
+# root) could be reused where Node.js 24 (remote) or the running Node.js (build) needs one. `env`
+# lists the variables of the native build (set from `nativeBuild` in package.json by
+# .pnpmfile.mjs; see build/npm/pnpm/nativeBuildEnv.ts) and VSCODE_NATIVE_BUILD_INPUTS, a hash of
+# the headers that build/npm/preinstall.ts overlays on the Electron headers. The builds target
+# Electron, not the Node.js that runs pnpm, so its version stays out of the key.
+sideEffectsCache:
+  key:
+    env:
+      - npm_config_runtime
+      - npm_config_target
+      - npm_config_disturl
+      - npm_config_ms_build_id
+      - npm_config_build_from_source
+      - npm_config_force_process_config
+      - npm_config_arch
+      - VSCODE_NATIVE_BUILD_INPUTS
+    excludeNodeVersion: true
 verifyDepsBeforeRun: false
 # Every pnpm command in the repository runs with the pnpm version that `packageManager` in
 # package.json pins: another pnpm downloads it (once, into $PNPM_HOME) and runs the command with

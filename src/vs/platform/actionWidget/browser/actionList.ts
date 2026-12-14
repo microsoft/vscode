@@ -26,6 +26,7 @@ import { ResolvedKeybinding } from '../../../base/common/keybindings.js';
 import { KeyCode } from '../../../base/common/keyCodes.js';
 import { AnchorPosition, layout as layoutAlongAxis, LayoutAnchorPosition } from '../../../base/common/layout.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { IObservable } from '../../../base/common/observable.js';
 import { OS } from '../../../base/common/platform.js';
 import { ScrollbarVisibility } from '../../../base/common/scrollable.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
@@ -131,6 +132,8 @@ export interface IActionListItemInlineToggle {
 	readonly label: string;
 	/** Current checked state of the switch. */
 	readonly checked: boolean;
+	/** Live checked state for the standalone row's accessible name, if it can change in place. */
+	readonly checkedObservable?: IObservable<boolean>;
 	/** Invoked when the user flips the switch. */
 	readonly onChange: (checked: boolean) => void | Promise<void>;
 	/** Optional accessible/hover title for the switch. Defaults to {@link label}. */
@@ -764,6 +767,17 @@ export type IActionListCloseAnimation = IContextViewCloseAnimation;
  */
 export interface IActionListOptions {
 	/**
+	 * Visible heading for presentations that show one, such as the phone
+	 * action sheet. The desktop popup does not render it.
+	 */
+	readonly title?: string;
+
+	/**
+	 * Short explanation shown under {@link title} where it is rendered.
+	 */
+	readonly description?: string;
+
+	/**
 	 * When true, shows a filter input.
 	 */
 	readonly showFilter?: boolean;
@@ -1192,6 +1206,31 @@ export class ActionListWidget<T> extends Disposable {
 			accessibilityProvider: {
 				getAriaLabel: element => {
 					if (element.kind === ActionListItemKind.Action) {
+						const withSubmenuHint = (label: string) => element.submenuActions?.length
+							? localize('actionList.submenuHint', "{0}, use right arrow to access options", label)
+							: label;
+						const standaloneToggle = element.standaloneToggle;
+						if (standaloneToggle) {
+							let name = stripNewlines(standaloneToggle.label);
+							if (element.badge) {
+								name = element.badgeBeforeLabel
+									? stripNewlines(element.badge) + ', ' + name
+									: name + ', ' + stripNewlines(element.badge);
+							}
+							const getLabel = (checked: boolean) => {
+								let label = checked
+									? localize('actionList.standaloneToggle.on', "{0}, on", name)
+									: localize('actionList.standaloneToggle.off', "{0}, off", name);
+								if (standaloneToggle.disabled && standaloneToggle.title) {
+									label = localize('actionList.standaloneToggle.disabledReason', "{0}, {1}", label, stripNewlines(standaloneToggle.title));
+								}
+								if (element.ariaDescription) {
+									label = label + ', ' + stripNewlines(element.ariaDescription);
+								}
+								return withSubmenuHint(label);
+							};
+							return standaloneToggle.checkedObservable?.map(getLabel) ?? getLabel(standaloneToggle.checked);
+						}
 						let label = element.label ? stripNewlines(element?.label) : '';
 						if (element.badge) {
 							label = element.badgeBeforeLabel
@@ -1219,23 +1258,13 @@ export class ActionListWidget<T> extends Disposable {
 						if (element.group?.title) {
 							label = label + ', ' + element.group.title;
 						}
-						const toggleConfig = element.standaloneToggle ?? element.inlineToggle;
+						const toggleConfig = element.inlineToggle;
 						if (toggleConfig) {
-							label = element.standaloneToggle
-								? (toggleConfig.checked
-									? localize('actionList.standaloneToggle.on', "{0}, on", toggleConfig.label)
-									: localize('actionList.standaloneToggle.off', "{0}, off", toggleConfig.label))
-								: label + ', ' + (toggleConfig.checked
-									? localize('actionList.inlineToggle.on', "{0}, on", toggleConfig.label)
-									: localize('actionList.inlineToggle.off', "{0}, off", toggleConfig.label));
+							label = label + ', ' + (toggleConfig.checked
+								? localize('actionList.inlineToggle.on', "{0}, on", toggleConfig.label)
+								: localize('actionList.inlineToggle.off', "{0}, off", toggleConfig.label));
 						}
-						if (element.standaloneToggle?.disabled && element.standaloneToggle.title) {
-							label = localize('actionList.standaloneToggle.disabledReason', "{0}, {1}", label, stripNewlines(element.standaloneToggle.title));
-						}
-						if (element.submenuActions?.length) {
-							label = localize('actionList.submenuHint', "{0}, use right arrow to access options", label);
-						}
-						return label;
+						return withSubmenuHint(label);
 					}
 					return null;
 				},

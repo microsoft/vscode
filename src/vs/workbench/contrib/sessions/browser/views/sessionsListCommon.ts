@@ -156,6 +156,8 @@ export interface ISessionSectionWorkspace {
 	readonly color?: string;
 	/** Whether the workspaces service knows the workspace, which it can edit and remove, rather than only its folder. */
 	readonly known: boolean;
+	/** Whether {@link uri} is a session's default folder rather than a `.code-workspace` file: unknown, it shows as a folder. */
+	readonly folder?: true;
 }
 
 /** A GitHub repository that sessions work in, whichever environment they run in. */

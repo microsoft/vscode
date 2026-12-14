@@ -21,7 +21,7 @@ import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { ActionListItemKind, IActionListDelegate, IActionListItem, IActionListOptions } from '../../../../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../../../../platform/actionWidget/browser/actionWidget.js';
 import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID } from '../../../../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
-import { checkoutOperationDirtyWorkingTreeErrorData } from '../../../../../../../platform/agentHost/common/meta/agentCheckoutOperationMeta.js';
+import { checkoutOperationDirtyWorkingTreeErrorData, checkoutOperationMeta } from '../../../../../../../platform/agentHost/common/meta/agentCheckoutOperationMeta.js';
 import { SessionConfigKey } from '../../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { ResolveSessionConfigResult, SessionConfigPropertySchema, SessionConfigValueItem } from '../../../../../../../platform/agentHost/common/state/protocol/commands.js';
@@ -159,8 +159,8 @@ function makeMultiFolderWorkspace(repositories: readonly (string | undefined)[],
 	};
 }
 
-/** {@link makeRepoConfig} with the host's Worktree Folders property. */
-function makeWorktreeFoldersConfig(isolation: 'folder' | 'worktree', worktreeFolders: 'primary' | 'all' = 'primary'): ResolveSessionConfigResult {
+/** {@link makeRepoConfig} with the host's Worktree Folders property, and its Worktree Folder Branches one when `folderBranches`. */
+function makeWorktreeFoldersConfig(isolation: 'folder' | 'worktree', worktreeFolders: 'primary' | 'all' = 'primary', folderBranches = false): ResolveSessionConfigResult {
 	const config = makeRepoConfig('main', isolation);
 	return {
 		schema: {
@@ -172,6 +172,9 @@ function makeWorktreeFoldersConfig(isolation: 'folder' | 'worktree', worktreeFol
 					enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'],
 					default: 'primary', sessionMutable: false,
 				},
+				...(folderBranches ? {
+					[SessionConfigKey.WorktreeFolderBranches]: { title: 'Worktree Folder Branches', type: 'object', additionalProperties: { title: 'Branch', type: 'string' }, sessionMutable: false },
+				} : {}),
 			},
 		},
 		values: { ...config.values, [SessionConfigKey.WorktreeFolders]: worktreeFolders },
@@ -220,7 +223,7 @@ function makeNoGitConfig(): ResolveSessionConfigResult {
  * provider (not the picker) owns the seeded schema, so a picker recreated by a
  * toolbar rebuild still reads the seeded chips from here.
  */
-class FakeProvider implements Pick<IAgentHostSessionsProvider, 'id' | 'onDidChangeSessionConfig' | 'getSessionConfig' | 'getCreateSessionConfig' | 'isSessionConfigResolving' | 'setSessionConfigValue' | 'trackSessionConfigOperation' | 'getSessionConfigCompletions' | 'isDevContainerEnabled'> {
+class FakeProvider implements Pick<IAgentHostSessionsProvider, 'id' | 'onDidChangeSessionConfig' | 'getSessionConfig' | 'getCreateSessionConfig' | 'isSessionConfigResolving' | 'setSessionConfigValue' | 'trackSessionConfigOperation' | 'getSessionConfigCompletions' | 'getWorktreeFolderBranch' | 'setWorktreeFolderBranch' | 'isDevContainerEnabled'> {
 	readonly id = LOCAL_AGENT_HOST_PROVIDER_ID;
 	readonly environment = { id: 'local', label: 'This Computer' };
 	readonly onDidChangeSessionConfig: Event<string>;
@@ -262,8 +265,17 @@ class FakeProvider implements Pick<IAgentHostSessionsProvider, 'id' | 'onDidChan
 	trackSessionConfigOperation(_sessionId: string, operation: Promise<void>): void {
 		this.trackedOperations.push(operation);
 	}
-	async getSessionConfigCompletions(_sessionId: string, property: string, query?: string): Promise<readonly SessionConfigValueItem[]> {
+	getWorktreeFolderBranch(_sessionId: string, folder: URI): string | undefined {
+		return (this.config.values[SessionConfigKey.WorktreeFolderBranches] as Record<string, string> | undefined)?.[folder.toString()];
+	}
+	async setWorktreeFolderBranch(sessionId: string, chat: URI, folder: URI, branch: string): Promise<void> {
+		await this.setSessionConfigValue(sessionId, chat, SessionConfigKey.WorktreeFolderBranches, { ...this.config.values[SessionConfigKey.WorktreeFolderBranches] as Record<string, string> | undefined, [folder.toString()]: branch });
+	}
+	/** The folders `getSessionConfigCompletions` was asked for the branches of, `undefined` for the default folder. */
+	readonly completionFolders: (string | undefined)[] = [];
+	async getSessionConfigCompletions(_sessionId: string, property: string, query?: string, workingDirectory?: URI): Promise<readonly SessionConfigValueItem[]> {
 		this.completionQueries.push(query);
+		this.completionFolders.push(workingDirectory?.path);
 		await this.completionBarrier?.p;
 		return property === SessionConfigKey.Branch || !query
 			? this.completions
@@ -590,7 +602,7 @@ suite('Agent Host Session Config Picker', () => {
 		});
 	});
 
-	test('malformed VS approval schema uses generic UI rather than a second Copilot control', () => {
+	test('malformed VS approval schema does not render a control or fall back to Copilot approvals', () => {
 		const services = setupServices(store);
 		services.provider.config = {
 			schema: {
@@ -602,51 +614,21 @@ suite('Agent Host Session Config Picker', () => {
 			values: { autoApprove: 'custom', approvalMode: 'allow-all' },
 		};
 		const { container } = renderPicker(store, services);
-		assert.deepStrictEqual(Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]')).map(element => element.dataset.sessionConfigProperty), ['autoApprove']);
+		assert.strictEqual(container.querySelector('[data-session-config-property]'), null);
 	});
 
 	for (const isNew of [true, false]) {
-		test(`hides CLI bootstrap controls without changing ${isNew ? 'draft' : 'running'} session configuration`, () => {
+		test(`does not render unrecognized host options or change ${isNew ? 'draft' : 'running'} session configuration`, () => {
 			const services = setupServices(store);
 			services.provider.isNew = isNew;
 			services.provider.config = {
 				schema: {
 					type: 'object', properties: {
-						remoteSession: { type: 'string', title: 'Remote session', enum: ['off', 'export', 'on'], sessionMutable: false },
-						enableManagedSettings: { type: 'boolean', title: 'Enable managed settings', sessionMutable: false },
-						enableSessionStore: { type: 'boolean', title: 'Enable session store', sessionMutable: false },
-						imageGeneration: { type: 'boolean', title: 'Image generation', default: false, sessionMutable: false },
-						allowTranscriptRecovery: { type: 'boolean', title: 'Allow transcript recovery', default: true, sessionMutable: false },
 						customToggle: { type: 'boolean', title: 'Custom toggle', sessionMutable: true },
-					}
-				},
-				values: { remoteSession: 'on', enableManagedSettings: true, enableSessionStore: false, imageGeneration: false, allowTranscriptRecovery: true, customToggle: true },
-			};
-			const originalConfig = structuredClone(services.provider.config);
-			const { container } = renderPicker(store, services);
-
-			assert.deepStrictEqual({
-				properties: Array.from(container.querySelectorAll<HTMLElement>('[data-session-config-property]')).map(element => element.dataset.sessionConfigProperty),
-				config: services.provider.config,
-				writes: services.provider.setSessionConfigValueArguments,
-			}, {
-				properties: ['customToggle'],
-				config: originalConfig,
-				writes: [],
-			});
-		});
-
-		test(`hides the input request timeout picker without changing ${isNew ? 'draft' : 'running'} session configuration`, () => {
-			const services = setupServices(store);
-			services.provider.isNew = isNew;
-			services.provider.config = {
-				schema: {
-					type: 'object', properties: {
-						inputRequestTimeout: { type: 'string', title: 'Question timeout', enum: ['5m', '4h', 'none'], default: '5m', sessionMutable: true },
 						customChoice: { type: 'string', title: 'Custom choice', enum: ['first', 'second'], sessionMutable: true },
 					}
 				},
-				values: { inputRequestTimeout: '4h', customChoice: 'first' },
+				values: { customToggle: true, customChoice: 'first' },
 			};
 			const originalConfig = structuredClone(services.provider.config);
 			const { container } = renderPicker(store, services);
@@ -656,7 +638,7 @@ suite('Agent Host Session Config Picker', () => {
 				config: services.provider.config,
 				writes: services.provider.setSessionConfigValueArguments,
 			}, {
-				properties: ['customChoice'],
+				properties: [],
 				config: originalConfig,
 				writes: [],
 			});
@@ -788,13 +770,221 @@ suite('Agent Host Session Config Picker', () => {
 		assert.deepStrictEqual(offers, [
 			{
 				values: ['folder', 'worktree', 'worktree:allFolders'],
-				descriptions: ['Works in the existing folders', 'Creates a separate copy of the first folder; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
+				descriptions: ['Works in the existing folders', 'Creates a separate copy of repo; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
 				label: 'New Worktree',
 			},
 			notOffered,
 			notOffered,
 			notOffered,
 			notOffered,
+		]);
+	});
+
+	test('names the default folder\'s repository in the base branch chip of a session of several Git repositories', async () => {
+		const services = setupServices(store);
+		const hovers = new Map<HTMLElement, unknown>();
+		services.instantiationService.stub(IHoverService, {
+			...NullHoverService,
+			setupManagedHover: (delegate, target, content, options) => {
+				hovers.set(target, content);
+				return NullHoverService.setupManagedHover(delegate, target, content, options);
+			},
+		});
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		const config = makeWorktreeFoldersConfig('worktree');
+		services.provider.config = { ...config, schema: { ...config.schema, properties: { ...config.schema.properties, [SessionConfigKey.Branch]: { ...config.schema.properties[SessionConfigKey.Branch], description: 'The branch to start from' } } } };
+		const { container } = renderPicker(store, services);
+		const chips = [];
+		for (const workspace of [
+			makeMultiFolderWorkspace(['/repo', '/other']),
+			// Set as Default makes the other repository's folder the first
+			makeMultiFolderWorkspace(['/other', '/repo']),
+			makeWorkspace(undefined),
+		]) {
+			services.workspaceObs.set(workspace, undefined);
+			const trigger = branchSlot(container)!.querySelector<HTMLElement>('.action-label')!;
+			const hover = hovers.get(trigger);
+			isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+			await timeout(0);
+			chips.push({
+				repository: branchSlot(container)!.querySelector('.action-label > .sessions-chat-repository-icon + .sessions-chat-repository > .sessions-chat-repository-name')?.textContent,
+				label: branchLabel(container),
+				ariaLabel: trigger.getAttribute('aria-label'),
+				hover: typeof hover === 'function' ? hover() : hover,
+				worktreeDescription: services.actionWidget.items.find(item => item.item?.value === 'worktree')?.item?.description,
+			});
+		}
+		assert.deepStrictEqual(chips, [
+			{ repository: 'repo', label: 'main', ariaLabel: 'Base Branch (repo): main', hover: 'The branch to start from (repo)', worktreeDescription: 'Creates a separate copy of repo; uses the other folders as they are' },
+			{ repository: 'other', label: 'main', ariaLabel: 'Base Branch (other): main', hover: 'The branch to start from (other)', worktreeDescription: 'Creates a separate copy of other; uses the other folders as they are' },
+			{ repository: undefined, label: 'main', ariaLabel: 'Base Branch: main', hover: 'The branch to start from', worktreeDescription: 'Creates a separate copy for this session' },
+		]);
+	});
+
+	test('lists the repositories of a session of several, and checks a branch out in a repository other than the default', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		const workspace = makeMultiFolderWorkspace(['/repo', '/other']);
+		// The other repository has uncommitted changes on its checked-out branch
+		services.workspaceObs.set({ ...workspace, repositories: workspace.repositories!.map((repository, index) => ({ ...repository, gitRepository: { ...workspace.folders[index].gitRepository!, branchName: index === 0 ? 'main' : 'dev', uncommittedChanges: index === 0 ? undefined : 2 } })) }, undefined);
+		// Branch: the session works in every repository as it is, so each one's branch is picked
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		services.provider.completions = [{ value: 'dev', label: 'dev' }, { value: 'feature', label: 'feature' }];
+		const checkouts: { root: string; operationId: string; meta: Record<string, unknown> | undefined }[] = [];
+		const otherUncommitted = new class extends mock<ISessionChangeset>() {
+			override readonly id = UNCOMMITTED_CHANGES_CHANGESET_ID;
+			override readonly operations = constObservable([{ id: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, label: 'Checkout', scopes: [SessionChangesetOperationScope.Changeset], status: SessionChangesetOperationStatus.Idle }]);
+			override async invokeOperation(operationId: string, _target?: ISessionChangesetOperationTarget, meta?: Record<string, unknown>): Promise<void> {
+				checkouts.push({ root: '/other', operationId, meta });
+			}
+		}();
+		Object.assign(services.activeSession, { getRepositoryChangeset: (root: URI, changesetId: string) => root.path === '/other' && changesetId === UNCOMMITTED_CHANGES_CHANGESET_ID ? otherUncommitted : undefined });
+		const { container } = renderPicker(store, services);
+		const rows = () => services.actionWidget.items.map(item => item.kind === ActionListItemKind.Separator ? '|' : `${item.label}${item.description ? ` (${typeof item.description === 'string' ? item.description : item.description.value})` : ''}`);
+		const select = async (label: string) => {
+			const item = services.actionWidget.items.find(item => item.label === label);
+			assert.ok(item, `No row ${label}: ${rows().join(', ')}`);
+			await services.actionWidget.delegate!.onSelect(item.item!);
+			await timeout(0);
+		};
+		branchSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const repositories = rows();
+		const ariaDescriptions = services.actionWidget.items.map(item => item.ariaDescription);
+		await select('other');
+		const otherBranches = rows();
+		await select('feature');
+		branchSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		await select('other');
+		await select('All Repositories');
+		const back = rows();
+		await select('repo');
+		const defaultBranches = rows();
+		assert.deepStrictEqual({ repositories, ariaDescriptions, otherBranches, back, defaultBranches, folders: services.provider.completionFolders, checkouts, writes: services.provider.setSessionConfigValueArguments }, {
+			repositories: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch-changes) dev $(chevron-right))'],
+			ariaDescriptions: ['main', 'dev, 2 uncommitted files'],
+			otherBranches: ['All Repositories', '|', 'dev', '|', 'feature'],
+			back: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch-changes) dev $(chevron-right))'],
+			defaultBranches: ['All Repositories', '|', 'main', '|', 'dev'],
+			folders: ['/folder1', '/folder1'],
+			checkouts: [{ root: '/other', operationId: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, meta: checkoutOperationMeta('feature') }],
+			writes: [],
+		});
+	});
+
+	test('the base branch chip tells the branch another repository checks out without re-rendering', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		const withBranches = (other: string) => {
+			const workspace = makeMultiFolderWorkspace(['/repo', '/other']);
+			return { ...workspace, repositories: workspace.repositories!.map((repository, index) => ({ ...repository, gitRepository: { ...workspace.folders[index].gitRepository!, branchName: index === 0 ? 'main' : other } })) };
+		};
+		services.workspaceObs.set(withBranches('dev'), undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		const { container } = renderPicker(store, services);
+		const trigger = branchSlot(container)!.querySelector<HTMLElement>('.action-label')!;
+		const before = trigger.getAttribute('aria-label');
+		// The other repository checks out another branch, as after a pick in its branch list
+		services.workspaceObs.set(withBranches('feature'), undefined);
+		assert.deepStrictEqual({
+			before,
+			after: trigger.getAttribute('aria-label'),
+			sameTrigger: branchSlot(container)!.querySelector('.action-label') === trigger,
+			// The badge follows the repository name, before the branch
+			chip: [...trigger.querySelectorAll('.sessions-chat-repository-name, .sessions-chat-repository-count, .sessions-chat-dropdown-label')].map(element => element.textContent),
+		}, {
+			before: 'Base Branch (repo, 1 other repository): main, other: dev',
+			after: 'Base Branch (repo, 1 other repository): main, other: feature',
+			sameTrigger: true,
+			chip: ['repo', '+1', 'main'],
+		});
+	});
+
+	for (const { worktreeFolders, listsRepositories } of [{ worktreeFolders: 'primary', listsRepositories: false }, { worktreeFolders: 'all', listsRepositories: true }] as const) {
+		test(`with New Worktree for ${worktreeFolders === 'all' ? 'all folders' : 'the default folder'}, the base branch picker ${listsRepositories ? 'lists the repositories' : 'opens the default repository\'s branches'}`, async () => {
+			const services = setupServices(store);
+			await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+			services.workspaceObs.set(makeMultiFolderWorkspace(['/repo', '/other']), undefined);
+			services.provider.config = makeWorktreeFoldersConfig('worktree', worktreeFolders);
+			const { container } = renderPicker(store, services);
+			const badge = branchSlot(container)!.querySelector('.sessions-chat-repository-count')?.textContent;
+			branchSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+			await timeout(0);
+			assert.deepStrictEqual({ badge, items: services.actionWidget.items.filter(item => item.kind !== ActionListItemKind.Separator).map(item => item.label) }, listsRepositories
+				? { badge: '+1', items: ['repo', 'other'] }
+				: { badge: undefined, items: ['main', 'dev'] });
+		});
+	}
+
+	for (const advertised of [true, false]) {
+		test(`with New Worktree for all folders, another repository ${advertised ? 'starts from its default remote branch unless one is picked for it, which checks nothing out' : 'keeps the branch checked out in it when the host does not take a branch for it'}`, async () => {
+			const services = setupServices(store);
+			await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+			const workspace = makeMultiFolderWorkspace(['/repo', '/other']);
+			// The other repository has another branch checked out than its default one
+			services.workspaceObs.set({ ...workspace, repositories: workspace.repositories!.map((repository, index) => ({ ...repository, gitRepository: { ...workspace.folders[index].gitRepository!, branchName: index === 0 ? 'main' : 'dev', defaultBranchName: 'main', defaultRemoteBranchName: 'origin/main' } })) }, undefined);
+			services.provider.config = makeWorktreeFoldersConfig('worktree', 'all', advertised);
+			services.provider.completions = [{ value: 'dev', label: 'dev' }, { value: 'feature', label: 'feature' }];
+			const checkouts: string[] = [];
+			Object.assign(services.activeSession, { getRepositoryChangeset: () => checkouts.push('asked') && undefined });
+			const { container } = renderPicker(store, services);
+			const trigger = () => branchSlot(container)!.querySelector<HTMLElement>('.action-label')!;
+			const rows = () => services.actionWidget.items.filter(item => item.kind !== ActionListItemKind.Separator).map(item => `${item.label}${item.description ? ` (${typeof item.description === 'string' ? item.description : item.description.value})` : ''}`);
+			const select = async (label: string) => {
+				await services.actionWidget.delegate!.onSelect(services.actionWidget.items.find(item => item.label === label)!.item!);
+				await timeout(10);
+			};
+			const before = trigger().getAttribute('aria-label');
+			trigger().click();
+			await timeout(0);
+			const repositories = rows();
+			await select('other');
+			const otherBranches = { rows: rows(), focused: services.actionWidget.focusedItem?.label };
+			await select('feature');
+			trigger().click();
+			await timeout(0);
+			assert.deepStrictEqual({ before, repositories, otherBranches, after: trigger().getAttribute('aria-label'), repositoriesAfter: rows(), branches: services.provider.config.values[SessionConfigKey.WorktreeFolderBranches], checkouts }, advertised ? {
+				before: 'Base Branch (repo, 1 other repository): main, other: origin/main',
+				repositories: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch) origin/main $(chevron-right))'],
+				otherBranches: { rows: ['All Repositories', 'dev', 'origin/main', 'feature'], focused: 'origin/main' },
+				after: 'Base Branch (repo, 1 other repository): main, other: feature',
+				repositoriesAfter: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch) feature $(chevron-right))'],
+				branches: { 'file:///folder1': 'feature' },
+				checkouts: [],
+			} : {
+				// The pick checks the branch out instead, which this test's session cannot
+				before: 'Base Branch (repo, 1 other repository): main, other: dev',
+				repositories: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch) dev $(chevron-right))'],
+				otherBranches: { rows: ['All Repositories', 'dev', 'feature'], focused: 'dev' },
+				after: 'Base Branch (repo, 1 other repository): main, other: dev',
+				repositoriesAfter: ['repo ($(git-branch) main $(chevron-right))', 'other ($(git-branch) dev $(chevron-right))'],
+				branches: undefined,
+				checkouts: ['asked'],
+			});
+		});
+	}
+
+	test('the base branch picker of a session of one repository opens its branches', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		const { container } = renderPicker(store, services);
+		const pickers: { repository: string | null | undefined; badge: string | null | undefined; items: (string | undefined)[] }[] = [];
+		// One folder, then two folders of the same repository
+		for (const workspace of [makeMultiFolderWorkspace(['/repo']), makeMultiFolderWorkspace(['/repo', '/repo'])]) {
+			services.workspaceObs.set(workspace, undefined);
+			await timeout(0);
+			const trigger = branchSlot(container)!.querySelector<HTMLElement>('.action-label')!;
+			const repository = trigger.querySelector('.sessions-chat-repository-name')?.textContent;
+			const badge = trigger.querySelector('.sessions-chat-repository-count')?.textContent;
+			trigger.click();
+			await timeout(0);
+			pickers.push({ repository, badge, items: services.actionWidget.items.filter(item => item.kind !== ActionListItemKind.Separator).map(item => item.label) });
+		}
+		assert.deepStrictEqual(pickers, [
+			{ repository: undefined, badge: undefined, items: ['main', 'dev'] },
+			{ repository: undefined, badge: undefined, items: ['main', 'dev'] },
 		]);
 	});
 
@@ -889,7 +1079,7 @@ suite('Agent Host Session Config Picker', () => {
 			label: container.textContent,
 		}, {
 			offered: ['Folder (checked)', 'Worktree', 'New Worktree for All Folders', 'main (checked)', 'dev'],
-			descriptions: ['Works in the existing folders', 'Creates a separate copy of the first folder; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
+			descriptions: ['Works in the existing folders', 'Creates a separate copy of repo; uses the other folders as they are', 'Creates a separate copy of each Git folder for this session'],
 			// Only the isolation rows wrap their descriptions; the branch rows keep theirs on one line
 			wrapped: [true, true, true, false, false],
 			writes: ['isolation=worktree', 'worktreeFolders=all'],
@@ -1173,12 +1363,12 @@ suite('Agent Host Session Config Picker', () => {
 		assert.deepStrictEqual(localEntries, entries);
 	});
 
-	test('offers a quick chat of a new session the host options that need no workspace', () => {
+	test('does not offer workspace controls to a quick chat', () => {
 		const services = setupServices(store);
 		const repository = makeRepoConfig('main');
 		services.provider.config = {
 			...repository,
-			schema: { ...repository.schema, properties: { ...repository.schema.properties, runner: { title: 'Runner', description: '', type: 'string', enum: ['*', 'm1'], enumLabels: ['Any runner', 'm1'] } } },
+			schema: { ...repository.schema, properties: { ...repository.schema.properties, checkoutBranch: { title: 'Check Out Branch', type: 'string', enumDynamic: true } } },
 		};
 		services.instantiationService.stub(IActionViewItemService, new class extends mock<IActionViewItemService>() {
 			override readonly onDidChange = Event.None;
@@ -1204,7 +1394,7 @@ suite('Agent Host Session Config Picker', () => {
 				.map(item => typeof item.command.title === 'string' ? item.command.title : item.command.title.value);
 		};
 
-		assert.deepStrictEqual({ workspace: shown(false), quickChat: shown(true) }, { workspace: ['Isolation', 'Base Branch', 'Runner'], quickChat: ['Runner'] });
+		assert.deepStrictEqual({ workspace: shown(false), quickChat: shown(true) }, { workspace: ['Isolation', 'Base Branch', 'Check Out Branch'], quickChat: [] });
 	});
 
 	test('repository pickers keep their menu action so the composer can identify them', async () => {
@@ -1303,19 +1493,17 @@ suite('Agent Host Session Config Picker', () => {
 	test('keeps the repository action bar active only while the branch picker is open', async () => {
 		const services = setupServices(store);
 		services.provider.config = makeRepoConfig('main');
-		services.provider.config.schema.properties.other = {
-			title: 'Other', description: '', type: 'string',
+		services.provider.config.schema.properties.checkoutBranch = {
+			title: 'Check Out Branch', type: 'string',
 			enum: ['one', 'two'],
 		};
-		services.provider.config.values.other = 'one';
+		services.provider.config.values.checkoutBranch = 'one';
 		const { container } = renderPicker(store, services);
 		const repositoryConfigContainer = document.createElement('div');
 		repositoryConfigContainer.classList.add('new-chat-repo-config-container');
 		repositoryConfigContainer.appendChild(container);
 		const trigger = branchSlot(container)!.querySelector<HTMLElement>('a.action-label')!;
-		const otherTrigger = Array.from(container.querySelectorAll<HTMLElement>('.sessions-chat-picker-slot'))
-			.at(-1)!
-			.querySelector<HTMLElement>('a.action-label')!;
+		const otherTrigger = container.querySelector<HTMLElement>('[data-session-config-property="checkoutBranch"] a.action-label')!;
 
 		const beforeOpen = {
 			expanded: trigger.getAttribute('aria-expanded'),
@@ -1576,47 +1764,6 @@ suite('Agent Host Session Config Picker', () => {
 		}, {
 			ariaLabel: 'Approval Mode: Assisted, Read-Only',
 			warning: true,
-		});
-	});
-
-	test('generic approval choices announce their badges without losing accessible descriptions', async () => {
-		const services = setupServices(store);
-		services.provider.config = {
-			schema: {
-				type: 'object',
-				properties: {
-					autoApprove: {
-						title: 'Approvals',
-						type: 'string',
-						enum: ['default', 'assisted', 'custom'],
-						enumLabels: ['Manual permissions', 'Assisted permissions', 'Custom permissions'],
-					},
-				},
-			},
-			values: { autoApprove: 'default' },
-		};
-		const picker = store.add(services.instantiationService.createInstance(AlwaysRenderConfigPicker, testChatSourceOf(services.sessionObs), { property: SessionConfigKey.AutoApprove }));
-		const container = document.createElement('div');
-		picker.render(container);
-		container.querySelector<HTMLElement>('.action-label')!.click();
-		await new Promise(resolve => setTimeout(resolve));
-
-		const getAriaLabel = services.actionWidget.accessibilityProvider?.getAriaLabel;
-		assert.ok(getAriaLabel);
-		const assisted = services.actionWidget.items.find(item => item.item?.value === 'assisted');
-		assert.ok(assisted);
-		assert.deepStrictEqual({
-			choices: services.actionWidget.items.map(item => ({ label: getAriaLabel(item), badge: item.badge })),
-			withDescription: getAriaLabel({ ...assisted, ariaDescription: 'Evaluates risk before running tools' }),
-			descriptionOnly: getAriaLabel({ ...assisted, badge: undefined, ariaDescription: 'Evaluates risk before running tools' }),
-		}, {
-			choices: [
-				{ label: 'Manual permissions', badge: undefined },
-				{ label: 'Assisted permissions, Recommended', badge: 'Recommended' },
-				{ label: 'Custom permissions', badge: undefined },
-			],
-			withDescription: 'Assisted permissions, Recommended, Evaluates risk before running tools',
-			descriptionOnly: 'Assisted permissions, Evaluates risk before running tools',
 		});
 	});
 

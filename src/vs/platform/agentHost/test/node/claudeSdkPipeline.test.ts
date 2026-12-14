@@ -303,53 +303,6 @@ suite('ClaudeSdkPipeline', () => {
 
 	teardown(() => sinon.restore());
 
-	suite('reloadPlugins', () => {
-
-		test('forwards to the SDK Query', async () => {
-			let reloadCallCount = 0;
-			class WarmWithReload extends FakeWarmQuery {
-				override query(_prompt: string | AsyncIterable<SDKUserMessage>): Query {
-					this.queryCallCount++;
-					const q = new ImmediatelyDoneQuery();
-					(q as unknown as { reloadPlugins: () => Promise<{ commands: { name: string }[] }> }).reloadPlugins =
-						async () => { reloadCallCount++; return { commands: [] }; };
-					return q;
-				}
-			}
-			const controller = new AbortController();
-			const warm = new WarmWithReload();
-			const fileService = createInMemoryFileService(disposables, Schemas.file);
-			const db = new TestSessionDatabase();
-			const dbRef: IReference<ISessionDatabase> = { object: db, dispose: () => { } };
-			const services = new ServiceCollection(
-				[ILogService, new NullLogService()],
-				[IFileService, fileService],
-				[ISessionDataService, createSessionDataService(db)],
-				[IDiffComputeService, createZeroDiffComputeService()],
-			);
-			const inst: IInstantiationService = disposables.add(new InstantiationService(services));
-			const subagents = disposables.add(new SubagentRegistry());
-			const pipeline = disposables.add(inst.createInstance(
-				ClaudeSdkPipeline,
-				'sess-2',
-				URI.parse(buildDefaultChatUri('claude:/sess-2')),
-				fixedChatOwnerRef(URI.parse('claude:/sess-2')),
-				URI.parse('claude:/sess-2'),
-				warm,
-				controller,
-				dbRef,
-				subagents,
-				undefined,
-			));
-			// Bind the query by issuing a send (iterator closes immediately).
-			pipeline.send(makePrompt('p1'), 'turn-A').catch(() => { /* expected */ });
-			await Promise.resolve();
-
-			await pipeline.reloadPlugins();
-			assert.strictEqual(reloadCallCount, 1);
-		});
-	});
-
 	suite('initial state', () => {
 
 		test('isResumed starts false and isAborted starts false', () => {

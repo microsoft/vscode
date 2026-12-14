@@ -5743,6 +5743,56 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 }
 
+.interactive-item-container.suggested-request {
+	.value > .rendered-markdown {
+		border: 1px dashed var(--vscode-focusBorder);
+		color: var(--vscode-descriptionForeground);
+	}
+
+	.suggested-request-header {
+		display: flex;
+		align-items: center;
+		gap: var(--vscode-spacing-size40);
+		font-size: var(--vscode-chat-font-size-body-xs);
+	}
+
+	.suggested-request-actions {
+		margin-inline-start: auto;
+	}
+
+	.suggested-request-warning {
+		color: var(--vscode-editorWarning-foreground);
+		font-size: 12px;
+	}
+
+	.suggested-request-text {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+}
+
+.interactive-item-container.suggested-request .suggested-request-header > .codicon-sparkle,
+.interactive-item-container .chat-request-steered-by-assistant > .codicon-sparkle {
+	color: var(--vscode-focusBorder);
+	font-size: 12px;
+}
+
+.interactive-item-container .chat-request-steered-by-assistant {
+	align-self: flex-end;
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	margin-block-end: var(--vscode-spacing-size20);
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
+	font-size: var(--vscode-fontSize-label2);
+	color: var(--vscode-descriptionForeground);
+}
+
+/* The editor's own placeholder yields to ghost text in the empty input, as the placeholder decoration does. */
+.monaco-editor.chat-input-ghost-text .editorPlaceholder {
+	visibility: hidden;
+}
+
 /* Outline removal except for HC themes */
 .monaco-workbench:not(.hc-black):not(.hc-light) .interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-list-rows > .monaco-list-row.focused.response {
 	outline: none !important;

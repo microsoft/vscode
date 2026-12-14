@@ -11,7 +11,7 @@ import { ExtensionIdentifier } from '../../../platform/extensions/common/extensi
 import { createDecorator } from '../../../platform/instantiation/common/instantiation.js';
 import { IExtHostExtensionService } from './extHostExtensionService.js';
 import { IExtHostRpcService } from './extHostRpcService.js';
-import { ExtHostGitExtensionShape, GitBranchDto, GitChangeDto, GitCommitOptionsDto, GitDiffChangeDto, GitRefDto, GitRefQueryDto, GitRefTypeDto, GitRepositoryStateDto, GitUpstreamRefDto, MainContext, MainThreadGitExtensionShape } from './extHost.protocol.js';
+import { ExtHostGitExtensionShape, GitBranchDto, GitChangeDto, GitCommitOptionsDto, GitRefDto, GitRefQueryDto, GitRefTypeDto, GitRepositoryStateDto, GitUpstreamRefDto, MainContext, MainThreadGitExtensionShape } from './extHost.protocol.js';
 import { ResourceMap } from '../../../base/common/map.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
 
@@ -82,11 +82,6 @@ function toGitChangeDto(change: Change): GitChangeDto {
 	}
 }
 
-interface DiffChange extends Change {
-	readonly insertions: number;
-	readonly deletions: number;
-}
-
 interface Repository {
 	readonly rootUri: vscode.Uri;
 	readonly state: RepositoryState;
@@ -94,8 +89,6 @@ interface Repository {
 	status(): Promise<void>;
 	getBranchBase(name: string): Promise<Branch | undefined>;
 	getRefs(query: GitRefQuery, token?: vscode.CancellationToken): Promise<GitRef[]>;
-	diffBetweenWithStats(ref1: string, ref2: string, path?: string): Promise<DiffChange[]>;
-	diffBetweenWithStats2(ref: string, path?: string): Promise<DiffChange[]>;
 	isBranchProtected(branch?: Branch): boolean;
 	add(paths: string[]): Promise<void>;
 	commit(message: string, opts?: { noVerify?: boolean; signCommit?: boolean }): Promise<void>;
@@ -299,42 +292,6 @@ export class ExtHostGitExtensionService extends Disposable implements IExtHostGi
 		this._repositoryStateChangeListeners.set(handle, repository.state.onDidChange(() => {
 			this._proxy.$onDidChangeRepository(handle);
 		}));
-	}
-
-	async $diffBetweenWithStats(handle: number, ref1: string, ref2: string, path?: string): Promise<GitDiffChangeDto[]> {
-		const repository = this._repositories.get(handle);
-		if (!repository) {
-			return [];
-		}
-
-		try {
-			const changes = await repository.diffBetweenWithStats(ref1, ref2, path);
-			return changes.map(c => ({
-				...toGitChangeDto(c),
-				insertions: c.insertions,
-				deletions: c.deletions,
-			}));
-		} catch {
-			return [];
-		}
-	}
-
-	async $diffBetweenWithStats2(handle: number, ref: string, path?: string): Promise<GitDiffChangeDto[]> {
-		const repository = this._repositories.get(handle);
-		if (!repository) {
-			return [];
-		}
-
-		try {
-			const changes = await repository.diffBetweenWithStats2(ref, path);
-			return changes.map(c => ({
-				...toGitChangeDto(c),
-				insertions: c.insertions,
-				deletions: c.deletions,
-			}));
-		} catch {
-			return [];
-		}
 	}
 
 	async $commitFiles(handle: number, files: UriComponents[], message: string, options?: GitCommitOptionsDto): Promise<void> {

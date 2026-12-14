@@ -82,6 +82,10 @@ class MockLanguageModelsService implements ILanguageModelsService {
 		return this.vendors.map(v => ({ ...v, isDefault: v.vendor === 'copilot' }));
 	}
 
+	getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined {
+		return this.getVendors().find(v => v.vendor === vendor);
+	}
+
 	getLanguageModelIds(): string[] {
 		return Array.from(this.models.keys());
 	}
