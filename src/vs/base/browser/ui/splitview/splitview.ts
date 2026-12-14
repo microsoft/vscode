@@ -939,7 +939,9 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		for (let i = 0; i < this.viewItems.length; i++) {
 			const item = this.viewItems[i];
 
+			// A view can change its priority, such as the chat part filling the editor area
 			if (item.priority !== LayoutPriority.Low) {
+				item.squeezed = undefined;
 				continue;
 			}
 

@@ -656,6 +656,35 @@ suite('Splitview', () => {
 		});
 	});
 
+	test('several squeezed low priority views get back their sizes in the reverse order of squeezing them (#224933)', () => {
+		const sideBar = store.add(new TestView(100, Number.POSITIVE_INFINITY, LayoutPriority.Low));
+		const editor = store.add(new TestView(200, Number.POSITIVE_INFINITY, LayoutPriority.High));
+		const auxiliaryBar = store.add(new TestView(100, Number.POSITIVE_INFINITY, LayoutPriority.Low));
+		const splitview = store.add(new SplitView(container, { proportionalLayout: false }));
+		splitview.layout(1000);
+
+		splitview.addView(sideBar, 300);
+		splitview.addView(editor, 400);
+		splitview.addView(auxiliaryBar, 300);
+
+		// `addView` distributes in index order, so set the starting sizes
+		splitview.resizeView(0, 300);
+		splitview.resizeView(2, 300);
+
+		const sizes = () => [sideBar.size, editor.size, auxiliaryBar.size];
+		const initial = sizes();
+		const layouts: { [size: number]: number[] } = {};
+		for (const size of [500, 600, 800, 1000]) {
+			splitview.layout(size);
+			layouts[size] = sizes();
+		}
+
+		assert.deepStrictEqual({ initial, layouts }, {
+			initial: [300, 400, 300],
+			layouts: { 500: [100, 200, 200], 600: [100, 200, 300], 800: [300, 200, 300], 1000: [300, 400, 300] }
+		});
+	});
+
 	test('view changing its size constraints while a sibling is toggled does not squeeze that sibling (#334167)', () => {
 
 		// Mirrors the workbench with the side bar on the right: the activity bar reports its new fixed width from within the visibility change of the side bar
