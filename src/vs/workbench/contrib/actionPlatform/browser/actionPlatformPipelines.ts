@@ -116,7 +116,14 @@ export class ActionPlatformPipelinesService extends Disposable implements IActio
 	}
 
 	currentApp(): IWorkspaceApp | undefined {
-		const resource = this.editorService.activeEditor?.resource;
+		const active = this.editorService.activeEditor;
+		const shown = active && 'appKey' in active && typeof active.appKey === 'string' ? this.workspaces.apps().find(app => app.key === active.appKey) : undefined;
+
+		if (shown) {
+			return shown;
+		}
+
+		const resource = active?.resource;
 		const folder = resource ? this.contextService.getWorkspaceFolder(resource) : undefined;
 		const folders = folder ? [folder.uri] : this.contextService.getWorkspace().folders.map(f => f.uri);
 
