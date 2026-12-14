@@ -94,7 +94,7 @@ export interface IOpenedMainWindow extends IOpenedWindow {
 	readonly workspace?: IAnyWorkspaceIdentifier;
 	readonly dirty: boolean;
 	readonly iconPath?: URI;
-	/** When the window was last focused, in milliseconds since the epoch. Not known on every platform. */
+	/** When the window was last focused, in milliseconds since the epoch. Only reported on desktop, not on web. */
 	readonly lastFocusTime?: number;
 }
 
