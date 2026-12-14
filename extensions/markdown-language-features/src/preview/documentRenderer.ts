@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type MarkdownIt from 'markdown-it';
 import * as vscode from 'vscode';
 import * as uri from 'vscode-uri';
 import { ILogger } from '../logging';
@@ -138,13 +139,12 @@ export class MdDocumentRenderer {
 		lineChanges?: MarkdownPreviewLineChanges,
 	): Promise<MarkdownContentProviderOutput> {
 		const innerChanges = lineChanges?.innerChanges;
-
-		// If there are inner changes, inject invisible marker text into the source text
-		// before rendering. The webview uses the CSS Custom Highlight API to create
-		// highlights between each marker pair, which works across HTML tag boundaries.
-		const input: vscode.TextDocument | string = innerChanges?.length
-			? injectInnerChangeMarkers(markdownDocument.getText(), innerChanges)
-			: markdownDocument;
+		let input: vscode.TextDocument | string = markdownDocument;
+		if (innerChanges?.length) {
+			// The webview uses the CSS Custom Highlight API to highlight between each pair of markers.
+			const tokens = await this.#engine.tokenize(markdownDocument);
+			input = injectInnerChangeMarkers(markdownDocument.getText(), innerChanges, tokens);
+		}
 
 		const rendered = await this.#engine.render(input, resourceProvider);
 		// The webview sets `dir="auto"` on the root after parsing: parsing content under a `dir="auto"`
@@ -280,10 +280,70 @@ export class MdDocumentRenderer {
 }
 
 /**
+ * Uses the original block parse to locate text without changing the recognition of block syntax.
+ */
+function getInnerChangeContentColumns(lines: readonly string[], tokens: readonly MarkdownIt.Token[]): Map<number, readonly [start: number, end: number]> {
+	const columns = new Map<number, readonly [start: number, end: number]>();
+	const listItemStarts = new Set<number>();
+	const atxHeadingLines = new Set<number>();
+	const noContent = [0, 0] as const;
+	for (const { type, map, content, markup } of tokens) {
+		if (!map) {
+			continue;
+		}
+		const [startLine, endLine] = map;
+		switch (type) {
+			case 'fence':
+			case 'code_block':
+			case 'hr':
+				// Code renderers escape HTML spans, and these delimiters have no rendered text.
+				for (let line = startLine; line < endLine; line++) {
+					columns.set(line, noContent);
+				}
+				break;
+			case 'heading_open':
+				if (markup === '=' || markup === '-') {
+					columns.set(endLine - 1, noContent);
+				} else if (markup.startsWith('#')) {
+					atxHeadingLines.add(startLine);
+				}
+				break;
+			case 'blockquote_open':
+				for (let line = startLine; line < endLine; line++) {
+					if (/^[> \t]*$/.test(lines[line])) {
+						columns.set(line, noContent);
+					}
+				}
+				break;
+			case 'list_item_open':
+				listItemStarts.add(startLine);
+				columns.set(startLine, noContent);
+				break;
+			case 'inline': {
+				const contentLines = content.split('\n');
+				for (let line = startLine; line < endLine; line++) {
+					let lineContent = contentLines[line - startLine]?.trim() ?? '';
+					if (listItemStarts.has(line)) {
+						lineContent = lineContent.replace(/^\[[ xX]\](?:[ \t]+|$)/, '');
+					}
+					const sourceLine = atxHeadingLines.has(line) ? lines[line].replace(/[ \t]+#+[ \t]*$/, '') : lines[line];
+					// The text can also occur in a block prefix, as in `1. 1`.
+					const start = lineContent ? sourceLine.lastIndexOf(lineContent) : -1;
+					columns.set(line, start < 0 ? noContent : [start, start + lineContent.length]);
+				}
+				break;
+			}
+		}
+	}
+	return columns;
+}
+
+/**
  * Injects empty marker `<span>` elements into the markdown source text at inner change positions.
  */
-function injectInnerChangeMarkers(text: string, innerChanges: readonly MarkdownPreviewInnerChange[]): string {
-	const lines = text.split('\n');
+function injectInnerChangeMarkers(text: string, innerChanges: readonly MarkdownPreviewInnerChange[], tokens: readonly MarkdownIt.Token[]): string {
+	const lines = text.split(/\r\n?|\n/);
+	const contentColumns = getInnerChangeContentColumns(lines, tokens);
 
 	// Group inner changes by line
 	const changesByLine = new Map<number, { index: number; change: MarkdownPreviewInnerChange }[]>();
@@ -303,13 +363,17 @@ function injectInnerChangeMarkers(text: string, innerChanges: readonly MarkdownP
 		}
 
 		let line = lines[lineNum];
+		if (/^[ \t]*$/.test(line)) {
+			continue;
+		}
+		const [contentStart, contentEnd] = contentColumns.get(lineNum) ?? [0, line.length];
 
 		// Sort by startColumn descending so that insertions don't shift earlier positions
 		changes.sort((a, b) => b.change.startColumn - a.change.startColumn);
 
 		for (const { index, change } of changes) {
-			const start = Math.min(change.startColumn, line.length);
-			const end = Math.min(change.endColumn, line.length);
+			const start = Math.max(change.startColumn, contentStart);
+			const end = Math.min(change.endColumn, contentEnd);
 			if (start >= end) {
 				continue;
 			}
