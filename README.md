@@ -15,6 +15,8 @@ Action Studio is Visual Studio Code with the Action Platform built into the core
 - Pipeline and pull request status of the current app branch in the status bar.
 - Deployments, releases and context per app, read-only, in the Action Platform view.
 - Completion and warnings for `platform.toml` files.
+- Tasks that run local agents (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI) in git worktrees, from an issue or a description, through tests, quality checks, commit, draft pull request, CI with automatic retries, automatic review and an optional deploy.
+- Mission control: a task page with the pipeline per app, live structured log, token usage and cost, and a review queue.
 - No Copilot and no Microsoft online services in the product configuration.
 
 ## Feature tour
@@ -55,12 +57,19 @@ The Action Platform view in the Activity Bar lists, for each app, its deployment
 
 Files named `platform.toml` get key and section completion and warnings for unknown sections, unknown keys and `[x]` versus `[[x]]` mix-ups. Value types and TOML syntax are not checked.
 
+### Tasks and agents
+
+A task is a description (or an existing issue picked on the New Task page) sent to one or more apps. For each app the engine creates a worktree and a branch, runs the agent, runs the tests and the quality checks of the project, commits, pushes a draft pull request, follows CI and gives the agent up to `actionPlatform.tasks.maxRetries` attempts to fix failures, runs an automatic review of the pull request and, when configured, merges and deploys it. Every stage is visible on the task page with its input and output.
+
+The main settings are `actionPlatform.tasks.maxRetries`, `qualityChecks`, `autoReview`, `autoDeploy` with `deployScope`, `actionPlatform.agents.permissionPolicy` and `actionPlatform.tasks.autonomous`, which turns on the no-questions mode: agents never ask permission, quality checks and review are on, and the pull request is merged and deployed to the deploy scope when one is set.
+
+Token accounting is provider neutral: uncached input, output, cache read and write, requests and cost are counted once per message. See `docs/architecture/token-optimization.md` for what is measured and what is not.
+
 ## Roadmap
 
-- App page with Pipelines, Deployments, Releases and Context tabs (in development).
-- Tasks.
-- Local agents with any provider.
-- Worktrees visible in the Explorer and in Source Control.
+- Stable release and signed builds for macOS arm64, Windows and Linux.
+- Registering Action Studio as an app in the platform (tracked with the platform dependencies issue).
+- Context Engine: output optimizer, execution guard, context ranking, memory, checkpoints, routing, budgets and dashboard, described in `docs/architecture/`.
 
 ## Install
 
