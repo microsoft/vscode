@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CommentModeController, EditorController, EditorModel, EditorView, GutterMarker, OffsetRange, Selection, StringEdit, StringReplacement, StringValue, commands, findNodeOffsetById, vscodeHostKeyboardProfile, vscodeLocalKeyboardProfile, type CodeBlockAstNode, type InsertAction, type LinkPresentationKind } from '@vscode/markdown-editor';
+import { CommentModeController, CommentThreadsView, EditorController, EditorModel, EditorView, GutterMarker, OffsetRange, Selection, StringEdit, StringReplacement, StringValue, commands, findNodeOffsetById, vscodeHostKeyboardProfile, vscodeLocalKeyboardProfile, type CodeBlockAstNode, type CommentThread, type CommentThreadComment, type InsertAction, type LinkPresentationKind } from '@vscode/markdown-editor';
 import type { IframeEmbeddedEditorHostTransport, IframeEmbeddedEditorProvider, ResolvedIframeEmbeddedEditor } from '@vscode/markdown-editor/web-editors';
 import { Disposable, autorun, observableValue, transaction } from '@vscode/observables';
 import { HubRpcConnection } from '@vscode/hubrpc';
@@ -11,6 +11,7 @@ import 'katex/dist/katex.min.css';
 import '@vscode/markdown-editor/editor.css';
 import '@vscode/markdown-editor/themes/vscode-default.css';
 import '@vscode/markdown-editor/commentInput.css';
+import '@vscode/markdown-editor/commentThreads.css';
 import './markdownEditor.css';
 import { WebviewSyntaxHighlighter } from './syntaxHighlighter';
 import { WebviewLinkPresentationProvider } from './linkPresentationProvider';
@@ -23,10 +24,14 @@ import { RenameController } from './renameController';
 import { CompletionController } from './completionController';
 import { DiagnosticsController } from './diagnosticsController';
 import { ImagePasteController } from './imagePasteController';
-import { CommentThreadsView, type CommentThread } from './commentThreads';
 import { createTaskProgressProvider, isTaskProgressLabels } from './taskProgress/taskProgressProvider';
 import { codeBlockEditorTheme } from './codeBlockEditorTheme';
 import type { MarkdownEditorInitialState } from '../src/preview/webviewInitialState';
+
+/** A comment thread of the workbench; its comments keep the action that opens their links. */
+interface WorkbenchCommentThread extends CommentThread {
+	readonly comments: readonly (CommentThreadComment & { readonly openLinkActionId: string })[];
+}
 
 interface VsCodeApi {
 	postMessage(message: unknown): void;
@@ -137,7 +142,7 @@ class Editor extends Disposable {
 	#pendingPaste = false;
 	readonly #scrollHost: HTMLElement;
 
-	readonly #commentThreads = observableValue<readonly CommentThread[]>('commentThreads', []);
+	readonly #commentThreads = observableValue<readonly WorkbenchCommentThread[]>('commentThreads', []);
 	#commentThreadsView: CommentThreadsView | undefined;
 	/** Whether a comment controller of the workbench takes new comments on this document. */
 	readonly #canCreateCommentThread = observableValue<boolean>('canCreateCommentThread', false);
@@ -232,9 +237,10 @@ class Editor extends Disposable {
 			},
 			comments: ({ version, threads, canCreateThread }) => {
 				transaction(tx => {
-					this.#commentThreads.set(threads.map(({ start, endExclusive, ...thread }) => ({
+					this.#commentThreads.set(threads.map(({ start, endExclusive, comments, ...thread }) => ({
 						...thread,
 						range: this.#rangeFromHost(version, start, endExclusive),
+						comments: comments.map(({ renderedBody, ...comment }) => ({ ...comment, html: renderedBody })),
 					})), tx);
 					this.#canCreateCommentThread.set(canCreateThread, tx);
 				});
@@ -688,12 +694,19 @@ class Editor extends Disposable {
 
 		// Comment threads of all comment controllers of the workbench (agent feedback, pull request reviews, ...),
 		// shown like the floating comment widget of the code editor. Their actions run in the workbench.
-		const commentThreadsView = this.#commentThreadsView = this._register(new CommentThreadsView(
-			view,
-			this.#scrollHost,
-			(actionId, text) => this.#host.runCommentAction({ actionId, text }),
-		));
-		this._register(autorun(reader => commentThreadsView.setThreads(this.#commentThreads.read(reader))));
+		this.#commentThreadsView = this._register(new CommentThreadsView(view, {
+			threads: this.#commentThreads,
+			host: {
+				runAction: (actionId, text) => this.#host.runCommentAction({ actionId, text }),
+				openLink: (thread, comment, href) => {
+					const actionId = this.#commentThreads.get().find(t => t.id === thread.id)?.comments.find(c => c.id === comment.id)?.openLinkActionId;
+					if (actionId) {
+						void this.#host.runCommentAction({ actionId, text: href });
+					}
+				},
+			},
+			layoutHost: this.#scrollHost,
+		}));
 		// The "add a comment" input is only shown while a comment controller takes new comments on the document.
 		let commentController: CommentModeController | undefined;
 		this._register(autorun((reader) => {
