@@ -9,7 +9,7 @@ import { IWorktreeEntry } from '../../../../platform/actionPlatformRequest/commo
 import { IAgentUsage, IToolCall } from './actionPlatformAgents.js';
 import { buildBriefing, estimateTokens, IBriefingNote, memorySection, parseContextUpdates } from './actionPlatformBriefing.js';
 import { ITaskDefaults } from './actionPlatformDefaults.js';
-import { buildDeployPrompt, buildReviewPrompt, parseDeployResult, parseReviewResult } from './actionPlatformAutomation.js';
+import { buildReviewPrompt, parseReleaseVersion, parseReviewResult } from './actionPlatformAutomation.js';
 import { CiState, ciStateOf, IActionPlatformPipelineRun, latestRunFor } from './actionPlatformPipelines.js';
 import { budgetStatus } from './contextEngine/budgets.js';
 import { createCheckpoint, ICheckpointPort, restoreCheckpoint } from './contextEngine/checkpoints.js';
@@ -136,6 +136,12 @@ export interface IEnginePullRequest {
 	readonly draft: boolean;
 }
 
+export interface IEngineCli {
+	appRef(task: ITask, appId: string): string;
+	run(cwd: string, argv: readonly string[], timeoutMs: number): Promise<{ readonly code: number; readonly output: string }>;
+	pullRequestMerged(task: ITask, appId: string, number: number): Promise<boolean>;
+}
+
 export interface IEnginePlatform {
 	canWrite(): Promise<boolean>;
 	createIssue(task: ITask, appId: string, request: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }>;
@@ -200,6 +206,7 @@ export interface IEnginePorts {
 	readonly platform: IEnginePlatform;
 	readonly agent: IEngineAgent;
 	readonly tests: IEngineTests;
+	readonly cli: IEngineCli;
 	readonly store: IEngineStore;
 	readonly checkpoints?: ICheckpointPort;
 	app(task: ITask, lane: ITaskApp): IEngineApp | undefined;
@@ -257,7 +264,7 @@ export class TaskEngine {
 
 	async runLane(taskId: string, appId: string, token: CancellationToken): Promise<ITaskApp> {
 		try {
-			await this.setLane(taskId, appId, lane => ({ ...lane, status: 'running', blockedReason: undefined, stage: lane.stage === LaneStage.Draft ? LaneStage.Issue : lane.stage }));
+			await this.setLane(taskId, appId, lane => ({ ...lane, status: 'running', blockedReason: undefined, stage: lane.stage === LaneStage.Draft ? LaneStage.Issue : (lane.stage as string) === 'deploy' ? LaneStage.ReleaseDev : lane.stage }));
 
 			while (!token.isCancellationRequested) {
 				const lane = this.lane(taskId, appId);
@@ -394,10 +401,18 @@ export class TaskEngine {
 				return this.ciStage(taskId, appId, token);
 			case LaneStage.AutoReview:
 				return this.autoReviewStage(taskId, appId, token);
-			case LaneStage.Deploy:
-				return this.deployStage(taskId, appId, token);
+			case LaneStage.ReleaseDev:
+				return this.releaseStage(taskId, appId, LaneStage.ReleaseDev, LaneStage.DeployDev, token);
+			case LaneStage.DeployDev:
+				return this.deployStage(taskId, appId, LaneStage.DeployDev, LaneStage.Merge, token);
+			case LaneStage.Merge:
+				return this.mergeStage(taskId, appId, token);
+			case LaneStage.ReleaseProd:
+				return this.releaseStage(taskId, appId, LaneStage.ReleaseProd, LaneStage.DeployProd, token);
+			case LaneStage.DeployProd:
+				return this.deployStage(taskId, appId, LaneStage.DeployProd, LaneStage.Merged, token);
 			default:
-				return Promise.resolve(this.deploys() ? LaneStage.Deploy : LaneStage.Review);
+				return Promise.resolve(this.deploys() ? LaneStage.ReleaseDev : LaneStage.Review);
 		}
 	}
 
@@ -867,27 +882,87 @@ export class TaskEngine {
 		return after !== head || result?.verdict === 'fixed' ? LaneStage.Tests : LaneStage.Review;
 	}
 
-	private async deployStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {
-		const defaults = this.ports.defaults();
-		const lane = this.lane(taskId, appId);
+	private async cli(taskId: string, appId: string, stage: LaneStage, cwd: string, argv: readonly string[], token: CancellationToken, timeoutMs = 10 * 60_000): Promise<string> {
+		const task = this.task(taskId);
+		const full = ['action-platform', ...argv, '--app', this.ports.cli.appRef(task, appId)];
 
-		const prompt = buildDeployPrompt({ branch: lane.branch!, pullRequest: lane.pullRequest?.number, scope: defaults.deployScope || undefined, app: lane.appName });
+		await this.record(taskId, appId, stage, { input: full.join(' ') });
 
-		await this.record(taskId, appId, LaneStage.Deploy, { input: prompt });
-		await this.record(taskId, appId, LaneStage.Agent, { status: 'running' });
-		await this.agentStage(taskId, appId, prompt, token);
-		await this.record(taskId, appId, LaneStage.Agent, { status: 'done' });
+		const result = await this.ports.cli.run(cwd, full, timeoutMs);
+		const output = result.output.trim();
 
-		const output = this.lastAgentOutput(taskId, appId);
-		const result = parseDeployResult(output);
-
-		await this.record(taskId, appId, LaneStage.Deploy, { output: result ? `${result.verdict}${result.summary ? `: ${result.summary}` : ''}` : output.slice(-2000) });
-
-		if (result?.verdict !== 'done') {
-			throw new TaskEngineError('platform', `The delivery did not finish: ${result?.summary || 'the agent did not report a result'}`, true);
+		if (token.isCancellationRequested) {
+			throw new TaskEngineError('user', 'Stopped');
 		}
 
-		return LaneStage.Merged;
+		if (result.code !== 0) {
+			throw new TaskEngineError('platform', `${full.slice(0, 3).join(' ')} failed with exit code ${result.code}: ${output.split('\n').slice(-12).join('\n').slice(0, 1500)}`);
+		}
+
+		return output;
+	}
+
+	private releaseVersion(lane: ITaskApp, stage: LaneStage): string | undefined {
+		return lane.stages?.filter(record => record.stage === stage && record.status === 'done' && record.output).pop()?.output;
+	}
+
+	private async releaseStage(taskId: string, appId: string, stage: LaneStage, next: LaneStage, token: CancellationToken): Promise<LaneStage> {
+		const lane = this.lane(taskId, appId);
+		const production = stage === LaneStage.ReleaseProd;
+		const cwd = production ? this.app(taskId, appId).repo : lane.worktreePath!;
+
+		if (production) {
+			await this.gitCall(() => this.ports.git.fetch(cwd, this.app(taskId, appId).defaultBranch));
+		}
+
+		const output = await this.cli(taskId, appId, stage, cwd, ['releases', 'create', ...production ? ['--stable'] : ['--rc'], '--yes'], token);
+		const version = parseReleaseVersion(output);
+
+		if (!version) {
+			throw new TaskEngineError('platform', `The release was cut but its version was not printed: ${output.slice(-500)}`);
+		}
+
+		await this.cli(taskId, appId, stage, cwd, ['releases', 'notes', version.replace(/^v/, ''), '--yes'], token).catch(() => undefined);
+		await this.record(taskId, appId, stage, { output: version });
+
+		return next;
+	}
+
+	private async deployStage(taskId: string, appId: string, stage: LaneStage, next: LaneStage, token: CancellationToken): Promise<LaneStage> {
+		const lane = this.lane(taskId, appId);
+		const production = stage === LaneStage.DeployProd;
+		const version = this.releaseVersion(lane, production ? LaneStage.ReleaseProd : LaneStage.ReleaseDev);
+
+		if (!version) {
+			throw new TaskEngineError('platform', 'There is no release to deploy: the release stage did not finish.');
+		}
+
+		const scope = production ? 'prod' : this.ports.defaults().deployScope;
+		const cwd = production ? this.app(taskId, appId).repo : lane.worktreePath!;
+		const reason = `${this.task(taskId).id} ${production ? 'production' : 'test'} delivery of ${lane.branch ?? 'the task branch'}`;
+
+		await this.cli(taskId, appId, stage, cwd, ['deployments', 'create', '--version', version, ...scope ? ['--scope', scope] : [], '--reason', reason, '--yes'], token);
+		await this.cli(taskId, appId, stage, cwd, ['deployments', 'wait', '--timeout', '1200'], token, 25 * 60_000);
+		await this.record(taskId, appId, stage, { output: `${version}${scope ? ` to ${scope}` : ''}` });
+
+		return next;
+	}
+
+	private async mergeStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {
+		const lane = this.lane(taskId, appId);
+		const pullRequest = lane.pullRequest ?? await this.ensurePullRequest(taskId, appId);
+
+		if (!pullRequest) {
+			throw new TaskEngineError('platform', 'There is no pull request to merge.');
+		}
+
+		if (!await this.ports.cli.pullRequestMerged(this.task(taskId), appId, pullRequest.number).catch(() => false)) {
+			await this.cli(taskId, appId, LaneStage.Merge, lane.worktreePath!, ['merge', String(pullRequest.number), '--yes'], token);
+		}
+
+		await this.record(taskId, appId, LaneStage.Merge, { output: `#${pullRequest.number}` });
+
+		return LaneStage.ReleaseProd;
 	}
 
 	private lastAgentOutput(taskId: string, appId: string): string {

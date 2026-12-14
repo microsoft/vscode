@@ -25,7 +25,7 @@ interface IScenario {
 	readonly autoReview?: boolean;
 	readonly reviews?: string[];
 	readonly quality?: { readonly commands: string[][]; readonly codes: number[] };
-	readonly deploy?: { readonly scope: string; readonly result: string };
+	readonly deploy?: { readonly scope: string; readonly failOn?: string };
 	readonly testOutput?: string;
 	readonly tokenBudget?: number;
 	readonly guardStopped?: string;
@@ -90,17 +90,24 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 			contextNotes: async () => [{ id: 'n', title: 'Note', body: 'Body' }],
 			gitflowRules: async () => undefined,
 		},
+		cli: {
+			appRef: (_task, appId) => appId,
+			run: async (_cwd, argv) => {
+				const key = argv[1] === 'releases' || argv[1] === 'deployments' ? `${argv[1]} ${argv[2]}` : argv[1];
+
+				calls.push(`cli ${key}`);
+
+				return { code: scenario.deploy?.failOn === key ? 1 : 0, output: key === 'releases create' ? (argv.includes('--stable') ? 'tag v1.0.0' : 'tag v1.0.0-rc.1') : 'ok' };
+			},
+			pullRequestMerged: async () => false,
+		},
 		agent: {
 			run: async request => {
 				prompts.push(request.prompt);
-				calls.push(`agent ${request.lane.appId}${request.resumeSessionId ? ' resume' : ''}${request.prompt.startsWith('# Automatic review') ? ' review' : request.prompt.startsWith('# Deliver') ? ' deliver' : ''}`);
+				calls.push(`agent ${request.lane.appId}${request.resumeSessionId ? ' resume' : ''}${request.prompt.startsWith('# Automatic review') ? ' review' : ''}`);
 
 				if (request.prompt.startsWith('# Automatic review')) {
 					return { ...agentRun, resultText: scenario.reviews?.shift() ?? 'REVIEW_RESULT: PASS' };
-				}
-
-				if (request.prompt.startsWith('# Deliver')) {
-					return { ...agentRun, resultText: scenario.deploy?.result ?? 'DEPLOY_RESULT: DONE ok' };
 				}
 
 				if (scenario.cancelOnAgent) {
@@ -359,20 +366,20 @@ suite('ActionPlatform task engine', () => {
 		]);
 	});
 
-	test('automatic deploy merges and deploys after the review, and blocks when the agent reports a refusal', async () => {
-		const ok = harness(makeTask(), { autoReview: true, deploy: { scope: 'dev', result: 'DEPLOY_RESULT: DONE deployed to dev' } });
-		const refused = harness(makeTask(), { deploy: { scope: 'dev', result: 'DEPLOY_RESULT: BLOCKED merge refused' } });
-		const off = harness(makeTask());
+	test('automatic delivery releases and deploys to dev, merges, then releases and deploys to production, and stops at the failing step', async () => {
+		const ok = harness(makeTask(), { autoReview: true, deploy: { scope: 'dev' } });
+		const refused = harness(makeTask(), { deploy: { scope: 'dev', failOn: 'merge' } });
+		const off = harness(makeTask(), { deploy: undefined });
 
 		for (const h of [ok, refused, off]) {
 			await h.engine.runLane('T-1', 'api', CancellationToken.None);
 			h.engine.dispose();
 		}
 
-		assert.deepStrictEqual([ok, refused, off].map(h => [laneSummary(h.task)[0].stage, laneSummary(h.task)[0].status, laneSummary(h.task)[0].reason, h.calls.filter(call => call.endsWith('deliver')).length]), [
-			[LaneStage.Merged, 'done', undefined, 1],
-			[LaneStage.Deploy, 'blocked', 'The delivery did not finish: merge refused', 1],
-			[LaneStage.Review, 'done', undefined, 0],
+		assert.deepStrictEqual([ok, refused, off].map(h => [laneSummary(h.task)[0].stage, h.calls.filter(call => call.startsWith('cli'))]), [
+			[LaneStage.Merged, ['cli releases create', 'cli releases notes', 'cli deployments create', 'cli deployments wait', 'cli merge', 'cli releases create', 'cli releases notes', 'cli deployments create', 'cli deployments wait']],
+			[LaneStage.Merge, ['cli releases create', 'cli releases notes', 'cli deployments create', 'cli deployments wait', 'cli merge', 'cli merge', 'cli merge', 'cli merge', 'cli merge', 'cli merge', 'cli merge']],
+			[LaneStage.Review, []],
 		]);
 	});
 

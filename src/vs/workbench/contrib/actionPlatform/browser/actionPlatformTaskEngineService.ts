@@ -176,6 +176,25 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 				installCommand: worktree => this.installCommand(worktree),
 				run: (worktree, argv) => this.platform.runCommand({ cwd: worktree, argv, timeoutMs: 30 * 60_000 }),
 			},
+			cli: {
+				appRef: (task, appId) => this.registryId(task, appId),
+				run: async (cwd, argv, timeoutMs) => {
+					const result = await this.platform.runCommand({ cwd, argv: [...argv], timeoutMs });
+
+					return { code: result.code ?? 1, output: result.output };
+				},
+				pullRequestMerged: async (task, appId, number) => {
+					const entry = this.workspaces.apps().find(candidate => candidate.app.id === appId && candidate.project.id === task.projectId);
+
+					if (!entry || !this.workspaces.isCloned(entry)) {
+						return false;
+					}
+
+					const state = await this.platform.runCommand({ cwd: entry.folder.fsPath, argv: ['gh', 'pr', 'view', String(number), '--json', 'state', '--jq', '.state'], timeoutMs: 30_000 });
+
+					return state.code === 0 && state.output.trim() === 'MERGED';
+				},
+			},
 			store: {
 				get: id => this.tasks.get(id),
 				update: (id, change) => this.tasks.update(id, change),
@@ -616,7 +635,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		const defaults = this.detection.defaults();
 
 		if (defaults.autoDeploy) {
-			await this.engine.setLane(taskId, appId, lane => ({ ...lane, stage: LaneStage.Deploy, status: 'queued', attempt: 0 }));
+			await this.engine.setLane(taskId, appId, lane => ({ ...lane, stage: LaneStage.ReleaseDev, status: 'queued', attempt: 0 }));
 			this.startLane(taskId, appId);
 
 			return;

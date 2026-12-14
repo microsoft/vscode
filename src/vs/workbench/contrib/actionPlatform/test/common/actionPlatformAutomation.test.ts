@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { buildDeployPrompt, buildReviewPrompt, detectQualityCommands, parseDeployResult, parseReviewResult } from '../../common/actionPlatformAutomation.js';
+import { buildReviewPrompt, detectQualityCommands, parseReleaseVersion, parseReviewResult } from '../../common/actionPlatformAutomation.js';
 
 suite('ActionPlatform automation', () => {
 
@@ -41,25 +41,19 @@ suite('ActionPlatform automation', () => {
 		]);
 	});
 
-	test('deploy result is read from the last result line', () => {
+	test('release version is read from the last version in the output', () => {
 		assert.deepStrictEqual([
-			parseDeployResult('DEPLOY_RESULT: DONE deployed to dev'),
-			parseDeployResult('DEPLOY_RESULT: BLOCKED merge refused'),
-			parseDeployResult('merged'),
-		], [
-			{ verdict: 'done', summary: 'deployed to dev' },
-			{ verdict: 'blocked', summary: 'merge refused' },
-			undefined,
-		]);
+			parseReleaseVersion('Created tag v1.2.3-rc.4\nrelease v1.2.3-rc.4 published'),
+			parseReleaseVersion('bumped 0.106.6 to 0.106.7'),
+			parseReleaseVersion('nothing to do'),
+		], ['v1.2.3-rc.4', 'v0.106.7', undefined]);
 	});
 
 	test('prompts name the target and the contract line', () => {
 		const review = buildReviewPrompt({ base: 'develop', branch: 'feature/1-x', pullRequest: 7 });
-		const deploy = buildDeployPrompt({ branch: 'feature/1-x', pullRequest: 7, scope: 'dev', app: 'api' });
 
 		assert.deepStrictEqual([
 			review.includes('pull request #7') && review.includes('git diff develop...HEAD') && review.includes('REVIEW_RESULT: PASS'),
-			deploy.includes('pull request #7') && deploy.includes('scope `dev`') && deploy.includes('DEPLOY_RESULT: DONE'),
-		], [true, true]);
+		], [true]);
 	});
 });

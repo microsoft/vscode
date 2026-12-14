@@ -34,7 +34,11 @@ export function stageLabel(stage: LaneStage): string {
 		case LaneStage.PullRequest: return localize('actionPlatform.mc.stage.pullRequest', "Pull Request");
 		case LaneStage.Ci: return localize('actionPlatform.mc.stage.ci', "CI");
 		case LaneStage.AutoReview: return localize('actionPlatform.mc.stage.autoReview', "Auto Review");
-		case LaneStage.Deploy: return localize('actionPlatform.mc.stage.deploy', "Deploy");
+		case LaneStage.ReleaseDev: return localize('actionPlatform.mc.stage.releaseDev', "Release Dev");
+		case LaneStage.DeployDev: return localize('actionPlatform.mc.stage.deployDev', "Deploy Dev");
+		case LaneStage.Merge: return localize('actionPlatform.mc.stage.merge', "Merge");
+		case LaneStage.ReleaseProd: return localize('actionPlatform.mc.stage.releaseProd', "Release Prod");
+		case LaneStage.DeployProd: return localize('actionPlatform.mc.stage.deployProd', "Deploy Prod");
 		case LaneStage.Review: return localize('actionPlatform.mc.stage.review', "Review");
 		case LaneStage.Merged: return localize('actionPlatform.mc.stage.merged', "Merged");
 	}
