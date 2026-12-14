@@ -91,6 +91,8 @@ suite('AgentFeedbackAttachmentContribution', () => {
 				return { dispose: () => { listener = undefined; } };
 			};
 			override getFeedback(): readonly IAgentFeedback[] { return [feedback]; }
+			override getChatChanges(): readonly [] { return []; }
+			override isFeedbackFileDeleted(): boolean { return false; }
 		};
 		const widgetService = new class extends mock<IChatWidgetService>() {
 			override getWidgetBySessionResource(_sessionResource: URI): IChatWidget | undefined {
