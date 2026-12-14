@@ -309,8 +309,8 @@ export interface IAgentConfigurationService {
 	getChatAttachmentScopes(target: IAgentChatConfigurationTarget): readonly ProtocolURI[];
 	/** Records or transfers applied enablement and errors; enablement can be unknown before the first successful update. */
 	setChatSandboxEnabled(target: IAgentChatConfigurationTarget, enabled: boolean | undefined, error?: ISessionSandboxState['error']): void;
-	/** Reports a background conflict without changing the last confirmed enablement or the requested selection. */
-	reportChatSandboxConflict(target: IAgentChatConfigurationTarget, message: string): void;
+	/** Reports a conflict without changing the selection. A reopened runtime cannot confirm the previous runtime's enablement. */
+	reportChatSandboxConflict(target: IAgentChatConfigurationTarget, message: string, resetConfirmedEnablement?: boolean): void;
 	/**
 	 * Reports that a chat's runtime failed to apply the sandbox selection it read
 	 * as `values` and rolls the selection back where it was set (the chat's own
@@ -1187,12 +1187,13 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 		this._stateManager.setSessionMeta(target.session, meta);
 	}
 
-	reportChatSandboxConflict(target: IAgentChatConfigurationTarget, message: string): void {
+	reportChatSandboxConflict(target: IAgentChatConfigurationTarget, message: string, resetConfirmedEnablement = false): void {
 		const previous = this._readChatSandboxState(target);
-		if (previous?.error && hasKey(previous.error, { id: true }) && previous.error.message === message) {
+		if (previous?.error && hasKey(previous.error, { id: true }) && previous.error.message === message
+			&& (!resetConfirmedEnablement || previous.enabled === undefined)) {
 			return;
 		}
-		this._writeChatSandboxState(target, { ...previous, error: { id: generateUuid(), message } });
+		this._writeChatSandboxState(target, { ...previous, ...(resetConfirmedEnablement ? { enabled: undefined } : {}), error: { id: generateUuid(), message } });
 	}
 
 	/**

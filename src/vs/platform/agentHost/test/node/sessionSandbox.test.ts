@@ -470,7 +470,7 @@ suite('Session sandbox configuration', () => {
 			readonlyPaths: [],
 			deniedPaths: ['/shared-denied', '/managed-denied'],
 		});
-		const read = () => sessions.map(session => buildSandboxConfigForSdk('linux', getSessionSandboxConfig(configuration, { session: session, chat: buildDefaultChatUri(session) }))?.userPolicy?.filesystem);
+		const read = () => sessions.map(session => buildSandboxConfigForSdk('linux', getSessionSandboxConfig(configuration, { session, chat: buildDefaultChatUri(session) }, 'linux'))?.userPolicy?.filesystem);
 		const resolved = read();
 		configuration.setSessionSandboxPolicy(owner, { enabled: true });
 		assert.deepStrictEqual({
@@ -492,6 +492,25 @@ suite('Session sandbox configuration', () => {
 				readonlyPaths: ['/local-read'],
 				deniedPaths: ['/local-denied', '/shared-denied'],
 			},
+		});
+	});
+
+	test('preserves managed path spelling on Windows without losing local denials or granting denied paths', () => {
+		const { configuration, create } = setupSession();
+		const session = create('windows', { sandboxEnabled: 'on' });
+		configuration.updateRootConfig({ sandbox: { [AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/private', 'C:/local'] } } });
+		const policy = {
+			enabled: true,
+			readwritePaths: ['/workspaces/project', 'C:/shared', 'C:/local'],
+			readonlyPaths: ['/Users/shared', 'C:/read'],
+			deniedPaths: ['/private', 'C:/secret'],
+		};
+		configuration.setSessionSandboxPolicy(session, policy);
+		const effective = getSessionSandboxConfig(configuration, { session, chat: buildDefaultChatUri(session) }, 'win32');
+		assert.deepStrictEqual(buildSandboxConfigForSdk('win32', effective, ['C:/extra'], policy)?.userPolicy?.filesystem, {
+			deniedPaths: ['\\private', 'C:\\local', '/private', 'C:/secret'],
+			readonlyPaths: ['/Users/shared', 'C:/read'],
+			readwritePaths: ['/workspaces/project', 'C:/shared'],
 		});
 	});
 
@@ -1479,7 +1498,7 @@ suite('Session sandbox configuration', () => {
 				[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/private'] },
 			}
 		});
-		const effective = getSessionSandboxConfig(configuration, { session: owner, chat: buildDefaultChatUri(owner) });
+		const effective = getSessionSandboxConfig(configuration, { session: owner, chat: buildDefaultChatUri(owner) }, 'linux');
 		const sdk = buildSandboxConfigForSdk('linux', effective);
 		assert.deepStrictEqual({
 			host: effective?.enabled,

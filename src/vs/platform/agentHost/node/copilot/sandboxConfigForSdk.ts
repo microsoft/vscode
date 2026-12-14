@@ -149,10 +149,9 @@ export function buildSandboxConfigForSdk(
 	const os = toOperatingSystem(platform);
 	const { denied, readonly, readwrite } = resolveUserPaths(sandbox, os, getExtensionSandboxDefaults(platform, extensionHome), managedPolicy, additionalWorkingDirectories);
 	// User denies win over host-generated read grants; existing read/write grants are preserved.
-	for (const path of managedPolicy?.readonlyPaths !== undefined ? [] : extraReadonlyPaths ?? []) {
-		const p = normalizeSandboxFileSystemPath(path, os);
-		if (!denied.has(p) && !readonly.has(p) && !readwrite.has(p)) {
-			readonly.add(p);
+	if (managedPolicy?.readonlyPaths === undefined && extraReadonlyPaths?.length) {
+		for (const path of excludeConfiguredPaths(extraReadonlyPaths.map(path => normalizeSandboxFileSystemPath(path, os)), [...denied, ...readonly, ...readwrite], os)) {
+			readonly.add(path);
 		}
 	}
 	for (const path of partitionAttachedPaths(os, sandbox, { denied, readonly, readwrite }, managedPolicy, attachedPaths).granted) {
@@ -163,6 +162,7 @@ export function buildSandboxConfigForSdk(
 	const allowLocalNetwork = sandbox?.[AgentHostSandboxKey.AllowLocalNetwork];
 	const allowedHosts = sandbox?.[AgentHostSandboxKey.AllowedNetworkDomains];
 	const blockedHosts = sandbox?.[AgentHostSandboxKey.DeniedNetworkDomains];
+	const hasHostRules = allowedHosts?.length || blockedHosts?.length || managedPolicy?.allowedHosts !== undefined || managedPolicy?.blockedHosts !== undefined;
 	const allowBypass = sandbox?.[AgentHostSandboxKey.AllowUnsandboxedCommands];
 	const sandboxMcpServers = sandbox?.[AgentHostSandboxKey.SandboxMcpServers];
 	const sandboxLspServers = sandbox?.[AgentHostSandboxKey.SandboxLspServers];
@@ -188,11 +188,11 @@ export function buildSandboxConfigForSdk(
 					...(readwrite.size ? { readwritePaths: [...readwrite] } : {}),
 				},
 			} : {}),
-			...(typeof allowNetwork === 'boolean' || allowLocalNetwork !== undefined || allowedHosts?.length || blockedHosts?.length ? {
+			...(typeof allowNetwork === 'boolean' || allowLocalNetwork !== undefined || hasHostRules ? {
 				network: {
 					...(typeof allowNetwork === 'boolean' ? { allowOutbound: allowNetwork } : {}),
 					...(allowLocalNetwork !== undefined ? { allowLocalNetwork } : {}),
-					...(allowedHosts?.length || blockedHosts?.length ? {
+					...(hasHostRules ? {
 						allowedHosts: [...(allowedHosts ?? [])],
 						blockedHosts: [...(blockedHosts ?? [])],
 					} : {}),
@@ -276,6 +276,12 @@ function getExtensionSandboxDefaults(platform: NodeJS.Platform, extensionHome: U
 	return extensionHome ? [toSandboxFileSystemPath(getCopilotExtensionDataDirectory(extensionHome), platform)] : [];
 }
 
+/** Compare using host separators, but keep the original spelling for the runtime's managed policy check. */
+function excludeConfiguredPaths(paths: readonly string[] | undefined, excluded: Iterable<string>, os: OperatingSystem): Set<string> {
+	const keys = new Set(Array.from(excluded, path => normalizeSandboxFileSystemPath(path, os)));
+	return new Set(paths?.filter(path => !keys.has(normalizeSandboxFileSystemPath(path, os))));
+}
+
 function resolveUserPaths(
 	sandbox: ISandboxConfigValue | undefined,
 	os: OperatingSystem,
@@ -284,21 +290,9 @@ function resolveUserPaths(
 	additionalWorkingDirectories?: readonly string[],
 ): IResolvedUserPaths {
 	const fs = sandbox?.[AgentHostSandboxKey.UserConfiguredPaths];
-	const denied = new Set((fs?.deniedPaths ?? []).map(path => normalizeSandboxFileSystemPath(path, os)));
-	const readonly = new Set<string>();
-	const readwrite = new Set<string>();
-	for (const path of fs?.readonlyPaths ?? []) {
-		const p = normalizeSandboxFileSystemPath(path, os);
-		if (!denied.has(p)) {
-			readonly.add(p);
-		}
-	}
-	for (const path of fs?.readwritePaths ?? []) {
-		const p = normalizeSandboxFileSystemPath(path, os);
-		if (!denied.has(p) && !readonly.has(p)) {
-			readwrite.add(p);
-		}
-	}
+	const denied = new Set(fs?.deniedPaths);
+	const readonly = excludeConfiguredPaths(fs?.readonlyPaths, denied, os);
+	const readwrite = excludeConfiguredPaths(fs?.readwritePaths, [...denied, ...readonly], os);
 	if (managedPolicy?.readwritePaths === undefined) {
 		for (const path of extensionReadwritePaths) {
 			const p = normalizeSandboxFileSystemPath(path, os);
@@ -373,6 +367,7 @@ function normalizePathForPlatform(path: string, os: OperatingSystem): string {
 /** Normalizes a path for comparison under `os`, expanding a leading `~` to the Agent Host user's home. */
 function normalizeComparablePath(value: string, os: OperatingSystem): string {
 	const separator = os === OperatingSystem.Windows ? '\\' : '/';
+	value = normalizeSandboxFileSystemPath(value, os);
 	const expanded = value === '~' || value.startsWith(`~${separator}`) ? normalizeSandboxFileSystemPath(homedir(), os) + value.slice(1) : value;
 	const result = normalizePathForPlatform(expanded, os);
 	return os === OperatingSystem.Linux ? result : result.toLowerCase();

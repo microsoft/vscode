@@ -1095,6 +1095,37 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 		}, { commands: ['disable session'], state: { enabled: false } });
 	});
 
+	test('resume rejects a managed policy conflict for an explicit pending sandbox selection', async () => {
+		const error = Object.assign(new Error('Managed sandbox conflict'), { data: { code: 'managed_sandbox_policy_conflict' } });
+		const fixture = setup('resume', true, true, false, undefined, error);
+		await fixture.sandbox.applyConfig(true, 'on');
+
+		await assert.rejects(() => fixture.launcher.launch(fixture.plan, fixture.runtime), error);
+		assert.strictEqual(fixture.disconnected, true);
+	});
+
+	test('a resume conflict cannot carry sandbox confirmation across runtime instances', async () => {
+		const error = Object.assign(new Error('Managed sandbox conflict'), { data: { code: 'managed_sandbox_policy_conflict' } });
+		const fixture = setup('resume', true, true, false, undefined, error);
+		const target = { session: fixture.owner, chat: buildDefaultChatUri(fixture.owner) };
+		fixture.configuration.setChatSandboxEnabled(target, false);
+		store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
+		const snapshot = async () => ({
+			confirmed: fixture.configuration.getChatSandboxEnabled(target),
+			selection: fixture.configuration.getChatConfigValues(target)?.sandboxEnabled,
+			message: fixture.sandboxState?.error?.message,
+			requiresContainment: fixture.sandbox.requiresContainment(),
+			shellSandboxed: await fixture.sandbox.isShellSandboxedByDefault(),
+		});
+		const conflict = await snapshot();
+		fixture.sandboxUpdateError = undefined;
+		await fixture.sandbox.applyConfig();
+		assert.deepStrictEqual([conflict, await snapshot()], [
+			{ confirmed: undefined, selection: 'on', message: error.message, requiresContainment: true, shellSandboxed: false },
+			{ confirmed: true, selection: 'on', message: undefined, requiresContainment: true, shellSandboxed: true },
+		]);
+	});
+
 	test('sandbox config changes during launch apply to the launched session before attachment', async () => {
 		const fixture = setup('create', true, true, true);
 		const started = new DeferredPromise<void>();
@@ -1204,25 +1235,26 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			assert.deepStrictEqual({ opened, updates: fixture.updates.filter(update => update.sandboxConfig).map(update => update.sandboxConfig) }, { opened: fixture.sandbox.getLaunchConfig(), updates: [opened] });
 		});
 
-		test(`${kind} reopens without the open-time sandbox config when managed policy rejects it`, async () => {
-			const fixture = setup(kind);
+		test(`${kind} reopens without the sandbox config and keeps the session if managed policy rejects the update too`, async () => {
+			const error = Object.assign(new Error('Managed sandbox conflict'), { data: { code: 'managed_sandbox_policy_conflict' } });
+			const fixture = setup(kind, true, true, false, undefined, error, undefined, undefined, { allowedHosts: ['example.com'] });
 			fixture.configuration.updateSessionConfig(fixture.owner, { sandboxEnabled: 'on' });
 			const client = fixture.plan.client;
-			const attempts: boolean[] = [];
-			const reject = <T>(config: CreateSessionOptions | ResumeSessionOptions | undefined, open: () => Promise<T>): Promise<T> => {
+			const attempts: Array<[string, boolean]> = [];
+			const reject = <T>(method: 'create' | 'resume', config: CreateSessionOptions | ResumeSessionOptions | undefined, open: () => Promise<T>): Promise<T> => {
 				const sandboxConfig = config?.permissions?.sandbox;
-				attempts.push(sandboxConfig !== undefined);
-				return sandboxConfig
-					? Promise.reject(Object.assign(new Error('conflict'), { data: { code: 'managed_sandbox_policy_conflict' } }))
-					: open();
+				attempts.push([method, sandboxConfig !== undefined]);
+				return sandboxConfig ? Promise.reject(error) : open();
 			};
 			const { createSession, resumeSession } = client;
-			client.createSession = config => reject(config, () => createSession.call(client, config));
-			client.resumeSession = (id, config) => reject(config, () => resumeSession.call(client, id, config));
+			client.createSession = config => reject('create', config, () => createSession.call(client, config));
+			client.resumeSession = (id, config) => reject('resume', config, () => resumeSession.call(client, id, config));
 
 			store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
 
-			assert.deepStrictEqual(attempts, [true, false]);
+			assert.deepStrictEqual({ attempts, disconnected: fixture.disconnected, conflict: fixture.sandboxState?.error?.message }, {
+				attempts: [[kind, true], [kind, false]], disconnected: false, conflict: error.message,
+			});
 		});
 
 		test(`${kind} applies application and attachment read roots at launch and does not resend them at the first turn`, async () => {
@@ -1488,6 +1520,7 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
 			assert.deepStrictEqual(fixture.updates.filter(update => update.sandboxConfig).map(update => update.sandboxConfig?.userPolicy?.network), [{
 				allowOutbound: true,
+				allowedHosts: [], blockedHosts: [],
 			}]);
 		});
 
@@ -1518,7 +1551,7 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			['message', new Error('Sandbox configuration update violates managed policy. Contact your administrator for more information.')],
 			['wrapped message', new Error('Request session.options.update failed with message: Sandbox configuration update violates managed policy. Contact your administrator for more information.')],
 		] as const) {
-			test(`${kind} tolerates a ${format} sandbox conflict without publishing the rejected state`, async () => {
+			test(`${kind} reports a ${format} sandbox conflict without disconnecting or publishing the rejected state`, async () => {
 				const fixture = setup(kind, true, false, false, undefined, error);
 				fixture.configuration.setChatSandboxEnabled({ session: fixture.owner, chat: buildDefaultChatUri(fixture.owner) }, true);
 
@@ -1527,6 +1560,7 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 				assert.deepStrictEqual({
 					disconnected: fixture.disconnected,
 					published: fixture.sandboxState?.enabled,
+					requiresContainment: fixture.sandbox.requiresContainment(),
 					conflict: fixture.sandboxState?.error?.message,
 					broadcast: fixture.sandboxState?.error !== undefined && hasKey(fixture.sandboxState.error, { id: true }),
 					applied: fixture.updates.filter(update => update.sandboxConfig),
@@ -1534,7 +1568,8 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 					loggedSuccess: fixture.logService.infos.some(message => message.includes('Applied SDK sandboxConfig')),
 				}, {
 					disconnected: false,
-					published: true,
+					published: kind === 'resume' ? undefined : true,
+					requiresContainment: true,
 					conflict: error.message,
 					broadcast: true,
 					applied: [],
