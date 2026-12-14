@@ -9,12 +9,14 @@ import sinon from 'sinon';
 import { AgentHostProtocolClient } from '../../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
 import { withSessionInitiator } from '../../../../../../platform/agentHost/common/meta/agentSessionInitiatorMeta.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, ImmortalReference, toDisposable, type IReference } from '../../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../../base/common/network.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -49,6 +51,9 @@ import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from 
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ChatConfiguration } from '../../../../../../workbench/contrib/chat/common/constants.js';
 import { IDialogService, IFileDialogService, type IOpenDialogOptions } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { FileService } from '../../../../../../platform/files/common/fileService.js';
+import { IFileService } from '../../../../../../platform/files/common/files.js';
+import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
@@ -91,6 +96,7 @@ import { IAgentHostMcpAppToolsService } from '../../../../../../workbench/contri
 import { IAgentHostSessionWorkingDirectoryResolver } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { IRemoteAgentHostAuthenticationService, RemoteAgentHostAuthenticationService } from '../../../../../../workbench/contrib/chat/browser/remoteAgentHost/remoteAgentHostAuthentication.js';
 import { AgentHostSessionAdapter, CopilotCLISessionType } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/baseAgentHostSessionsProvider.js';
+import { AgentHostArtifactIntegrations } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostArtifactIntegrations.js';
 import { IObservable, autorun, constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { ISessionsManagementService, WorkspaceNotTrustedError } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionsService } from '../../../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -350,15 +356,17 @@ function createSession(id: string, opts?: { session?: URI; provider?: string; su
 	};
 }
 
-function createProvider(disposables: DisposableStore, connection: MockAgentConnection, overrides?: { fileDialogService?: IFileDialogService; address?: string; preferenceKey?: string; connectionName?: string | undefined; chatService?: IChatService; sendRequest?: (resource: URI, message: string, options?: IChatSendRequestOptions) => Promise<ChatSendResult>; onDidAcceptRequest?: Event<IChatRequestAcceptedEvent>; openSession?: boolean; storageService?: IStorageService; localAgentHostService?: IAgentHostService; remoteAgentHostService?: IRemoteAgentHostService; noConnection?: boolean; connectOnDemand?: () => Promise<void>; isWebPlatform?: boolean; workspaceTrusted?: boolean; setUrisTrust?: (uris: URI[], trusted: boolean) => Promise<void>; configurationService?: IConfigurationService; composerService?: INewSessionComposerService; omitHostFromWorkspaceLabel?: boolean; workspaceTypeIcon?: ThemeIcon; sessionSchemeAlias?: IAgentHostSessionSchemeAlias; defaultChangesetKind?: IRemoteAgentHostSessionsProviderConfig['defaultChangesetKind']; sessionResolutionPolicies?: Array<{ authority: string; policy: IAgentHostSessionResolutionPolicy }>; devContainerWorktreeScope?: string; devContainerLifecycle?: IRemoteAgentHostSessionsProviderConfig['devContainerLifecycle']; devContainerSourceWorkspace?: URI; resolveDevContainerWorktreeConnection?: IRemoteAgentHostSessionsProviderConfig['resolveDevContainerWorktreeConnection']; readOnlyWhenDisconnected?: boolean; ctor?: typeof RemoteAgentHostSessionsProvider; labelService?: ILabelService; logService?: ILogService; defaultDirectory?: string; activeSession?: IObservable<ITestSessionWithChat | undefined>; deleteSessionsOnDemand?: IRemoteAgentHostSessionsProviderConfig['deleteSessionsOnDemand']; telemetryService?: ITelemetryService; workingDirectoryResolver?: IAgentHostSessionWorkingDirectoryResolver; notificationService?: Pick<INotificationService, 'error' | 'info'> }, configOverrides: Partial<IRemoteAgentHostSessionsProviderConfig> = {}): RemoteAgentHostSessionsProvider {
+function createProvider(disposables: DisposableStore, connection: MockAgentConnection, overrides?: { fileService?: IFileService; fileDialogService?: IFileDialogService; address?: string; preferenceKey?: string; connectionName?: string | undefined; chatService?: IChatService; sendRequest?: (resource: URI, message: string, options?: IChatSendRequestOptions) => Promise<ChatSendResult>; onDidAcceptRequest?: Event<IChatRequestAcceptedEvent>; openSession?: boolean; storageService?: IStorageService; localAgentHostService?: IAgentHostService; remoteAgentHostService?: IRemoteAgentHostService; noConnection?: boolean; connectOnDemand?: () => Promise<void>; isWebPlatform?: boolean; workspaceTrusted?: boolean; setUrisTrust?: (uris: URI[], trusted: boolean) => Promise<void>; configurationService?: IConfigurationService; composerService?: INewSessionComposerService; omitHostFromWorkspaceLabel?: boolean; workspaceTypeIcon?: ThemeIcon; sessionSchemeAlias?: IAgentHostSessionSchemeAlias; defaultChangesetKind?: IRemoteAgentHostSessionsProviderConfig['defaultChangesetKind']; sessionResolutionPolicies?: Array<{ authority: string; policy: IAgentHostSessionResolutionPolicy }>; devContainerWorktreeScope?: string; devContainerLifecycle?: IRemoteAgentHostSessionsProviderConfig['devContainerLifecycle']; devContainerSourceWorkspace?: URI; resolveDevContainerWorktreeConnection?: IRemoteAgentHostSessionsProviderConfig['resolveDevContainerWorktreeConnection']; readOnlyWhenDisconnected?: boolean; ctor?: typeof RemoteAgentHostSessionsProvider; labelService?: ILabelService; logService?: ILogService; defaultDirectory?: string; activeSession?: IObservable<ITestSessionWithChat | undefined>; deleteSessionsOnDemand?: IRemoteAgentHostSessionsProviderConfig['deleteSessionsOnDemand']; telemetryService?: ITelemetryService; workingDirectoryResolver?: IAgentHostSessionWorkingDirectoryResolver; notificationService?: Pick<INotificationService, 'error' | 'info'> }, configOverrides: Partial<IRemoteAgentHostSessionsProviderConfig> = {}): RemoteAgentHostSessionsProvider {
 	const instantiationService = disposables.add(new TestInstantiationService());
 
 	instantiationService.stub(IRemoteAgentHostAuthenticationService, new RemoteAgentHostAuthenticationService());
+	instantiationService.stubInstance(AgentHostArtifactIntegrations, { setConnection: () => { }, dispose: () => { } });
 	instantiationService.stub(INewSessionComposerService, overrides?.composerService ?? disposables.add(new NewSessionComposerService()));
 	instantiationService.stub(IAgentHostSessionWorkingDirectoryResolver, overrides?.workingDirectoryResolver ?? new class extends mock<IAgentHostSessionWorkingDirectoryResolver>() {
 		override registerResolver() { return Disposable.None; }
 	}());
 	instantiationService.stub(IFileDialogService, overrides?.fileDialogService ?? {});
+	instantiationService.stub(IFileService, overrides?.fileService ?? {});
 	instantiationService.stub(IDialogService, { confirm: async () => ({ confirmed: true }) });
 	instantiationService.stub(IConfigurationService, overrides?.configurationService ?? new TestConfigurationService({
 		[DevContainerIdleTimeoutSettingId]: 300, [ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]: true,
@@ -2618,6 +2626,44 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual(statuses, [SessionStatus.InProgress, SessionStatus.Error, SessionStatus.InProgress]);
 	});
 
+	test('marks disconnected sessions done and restores them across reloads until the host lists them again', async () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		const options = { storageService, noConnection: true, connectOnDemand: async () => assert.fail('unexpected connect') };
+		const provider = createProvider(disposables, connection, options);
+		const first = createSession('one', { session: URI.parse('ahp-session:/one'), provider: 'codex', status: ProtocolSessionStatus.Idle });
+		const second = createSession('two', { status: ProtocolSessionStatus.Idle });
+		provider.seedSessions([first, second]);
+		const ids = provider.getSessions().map(session => session.sessionId);
+		await provider.archiveSessions(ids);
+		await storageService.flush();
+		provider.dispose();
+
+		const restored = createProvider(disposables, connection, options);
+		const archived = () => restored.getSessions().filter(session => session.isArchived.get()).map(session => session.sessionId).sort();
+		const afterReload = archived();
+		await restored.unarchiveSession(ids[0]);
+		const afterRestore = archived();
+		connection.addSession(first);
+		connection.addSession(second);
+		restored.setConnection(connection);
+		await timeout(0);
+		assert.deepStrictEqual({ afterReload, afterRestore, afterReconnect: archived(), dispatched: connection.dispatchedActions }, {
+			afterReload: [...ids].sort(), afterRestore: [ids[1]], afterReconnect: [], dispatched: [],
+		});
+	});
+
+	test('updates the cached archive flag without dispatching to an unavailable transport', async () => {
+		const unavailable = disposables.add(new class extends MockAgentConnection {
+			override readonly connectionAvailable = constObservable(false);
+		}());
+		unavailable.addSession(createSession('offline'));
+		const provider = createProvider(disposables, unavailable);
+		await timeout(0);
+		const session = provider.getSessions()[0];
+		await provider.archiveSession(session.sessionId);
+		assert.deepStrictEqual({ archived: session.isArchived.get(), dispatched: unavailable.dispatchedActions }, { archived: true, dispatched: [] });
+	});
+
 	test('resolves a cached session without connecting during restore and prepares it on demand', async () => {
 		let connectCalls = 0;
 		const connectionHolder: { provider?: RemoteAgentHostSessionsProvider } = {};
@@ -4255,6 +4301,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const archiveState: { provider?: RemoteAgentHostSessionsProvider } = {};
 		const archiveProvider = createProvider(disposables, archiveConnection, {
 			localAgentHostService,
+			devContainerSourceWorkspace: URI.file('/worktree'),
 			devContainerLifecycle: {
 				connect: async () => {
 					delegated.push('connect-container');
@@ -4721,6 +4768,82 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			lifecycleCalls: ['stop', 'connect', 'stop'],
 		});
 	}));
+
+	test('persists and restores a missing local Dev Container session without starting the container', async () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		const fileService = disposables.add(new FileService(new NullLogService()));
+		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+		const options = {
+			storageService, fileService, devContainerSourceWorkspace: URI.file('/removed'),
+			devContainerLifecycle: {
+				connect: async () => assert.fail('unexpected connect'),
+				stop: async () => assert.fail('unexpected stop'),
+				remove: async () => assert.fail('unexpected remove'),
+			},
+		};
+		connection.addSession(createSession('missing', { summary: 'Missing', status: ProtocolSessionStatus.Idle }));
+		connection.addSession(createSession('sibling', { summary: 'Sibling', status: ProtocolSessionStatus.Idle }));
+		const provider = createProvider(disposables, connection, options);
+		await timeout(0);
+		provider.clearConnection();
+		const sessionId = provider.getSessions().find(s => s.title.get() === 'Missing')!.sessionId;
+		await provider.archiveSession(sessionId);
+		await storageService.flush();
+		provider.dispose();
+
+		const restored = createProvider(disposables, connection, { ...options, noConnection: true });
+		const states = () => Object.fromEntries(restored.getSessions().map(s => [s.title.get(), s.isArchived.get()]));
+		const afterReload = states();
+		await restored.unarchiveSession(sessionId);
+		const afterRestore = states();
+		await restored.archiveSession(sessionId);
+		restored.setConnection(connection);
+		await timeout(0);
+
+		assert.deepStrictEqual({ afterReload, afterRestore, afterReconnect: states() }, {
+			afterReload: { Missing: true, Sibling: false },
+			afterRestore: { Missing: false, Sibling: false },
+			afterReconnect: { Missing: false, Sibling: false },
+		});
+	});
+
+	for (const config of ['.devcontainer/devcontainer.json', '.devcontainer.json']) {
+		test(`does not archive locally when ${config} exists but the Dev Container cannot start`, async () => {
+			const fileService = disposables.add(new FileService(new NullLogService()));
+			disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+			await fileService.writeFile(URI.file(`/project/${config}`), VSBuffer.fromString('{}'));
+			const provider = createProvider(disposables, connection, {
+				fileService, devContainerSourceWorkspace: URI.file('/project'),
+				devContainerLifecycle: {
+					connect: async () => { throw new Error('Docker unavailable'); },
+					stop: async () => assert.fail('unexpected stop'),
+					remove: async () => assert.fail('unexpected remove'),
+				},
+			});
+			fireSessionAdded(connection, 'offline');
+			provider.clearConnection();
+			const session = provider.getSessions()[0];
+			await assert.rejects(provider.archiveSession(session.sessionId), /Docker unavailable/);
+			assert.strictEqual(session.isArchived.get(), false);
+		});
+	}
+
+	test('does not mistake an inaccessible Dev Container configuration for a missing one', async () => {
+		const provider = createProvider(disposables, connection, {
+			fileService: upcastPartial<IFileService>({ stat: async () => { throw new Error('Access denied'); } }),
+			devContainerSourceWorkspace: URI.file('/project'),
+			devContainerLifecycle: {
+				connect: async () => assert.fail('unexpected connect'),
+				stop: async () => assert.fail('unexpected stop'),
+				remove: async () => assert.fail('unexpected remove'),
+			},
+		});
+		fireSessionAdded(connection, 'inaccessible');
+		provider.clearConnection();
+		const session = provider.getSessions()[0];
+		await assert.rejects(provider.archiveSession(session.sessionId), /Access denied/);
+		assert.strictEqual(session.isArchived.get(), false);
+	});
 
 	test('keeps archived session state by stopping instead of removing the Dev Container', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		connection.echoDispatchedActions = true;
@@ -8004,7 +8127,7 @@ suite('CloudSandboxSessionsProvider archiving', () => {
 			const task = provider.getSessions().find(session => session instanceof AgentHostSessionAdapter && session.agentProvider === 'copilot');
 			assert.ok(other && task);
 
-			await assert.rejects(provider.archiveSession(other.sessionId), /Connect to the environment/);
+			await provider.archiveSession(other.sessionId);
 			await provider.archiveSession(task.sessionId);
 			const archived = task.isArchived.get();
 			provider.setSessionArchived('sandbox-session', false);
@@ -8015,7 +8138,7 @@ suite('CloudSandboxSessionsProvider archiving', () => {
 				unarchived: task.isArchived.get(),
 				otherArchived: other.isArchived.get(),
 				hostActions: connection.dispatchedActions,
-			}, { taskArchives: [true], archived: true, unarchived: false, otherArchived: false, hostActions: [] });
+			}, { taskArchives: [true], archived: true, unarchived: false, otherArchived: true, hostActions: [] });
 		});
 	}
 
@@ -8220,12 +8343,14 @@ suite('CloudSandboxSessionsProvider archiving', () => {
 		assert.deepStrictEqual({ archived, unarchived: session.isArchived.get() }, { archived: true, unarchived: false });
 	}));
 
-	test('rejects offline mutations for sessions without an owning task', async () => {
+	test('uses the remote session cache offline for sessions without an owning task', async () => {
 		const provider = createSandboxProvider();
 		provider.seedSessions([createSession('additional-session')]);
 		const session = provider.getSessions()[0];
-		await assert.rejects(provider.archiveSession(session.sessionId), /Connect to the environment/);
-		assert.strictEqual(session.isArchived.get(), false);
+		await provider.archiveSession(session.sessionId);
+		const archived = session.isArchived.get();
+		await provider.unarchiveSession(session.sessionId);
+		assert.deepStrictEqual({ archived, restored: !session.isArchived.get() }, { archived: true, restored: true });
 	});
 
 	test('routes a live conversation through AHP after discovery removes its task ownership', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
