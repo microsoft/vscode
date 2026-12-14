@@ -193,18 +193,19 @@ export class FileEditTracker extends Disposable {
 		edits.completing++;
 		try {
 			const snapshot = await pending.before;
-			const after = snapshot && await this._readFileSnapshot(filePath);
+			// An edit that started before others of the file completed runs after them, so it starts from what the last of them wrote.
+			const getBefore = () => edits.lastAfter && edits.completions > pending.completionsBefore ? edits.lastAfter : snapshot;
+			const after = getBefore() && await this._readFileSnapshot(filePath);
 			if (this._store.isDisposed) {
 				return;
 			}
-			if (!snapshot || !after) {
+			const before = getBefore();
+			if (!before || !after) {
 				// What the edit changed is unknown, so it is taken in its turn without being recorded.
 				this._runningEdits.delete(pending.lease);
 				edits.completed.push({ change: undefined, toolInput: pending.toolInput, mode: pending.mode, lease: pending.lease });
 				return;
 			}
-			// An edit that started before others of the file completed runs after them, so it starts from what the last of them wrote.
-			const before = edits.lastAfter && edits.completions > pending.completionsBefore ? edits.lastAfter : snapshot;
 			edits.completions++;
 			edits.lastAfter = edits.pending.length ? after : undefined;
 			edits.completed.push({

@@ -485,7 +485,9 @@ suite('AgentHostSnapshotController', () => {
 			beforeURI: beforeB, afterURI: afterB,
 		}));
 		await controller.restoreSnapshot('req-1', undefined);
-		assert.strictEqual(contentMap.get(file), 'v0');
+		const restored = contentMap.get(file);
+		await controller.redoInteraction();
+		assert.deepStrictEqual({ restored, redone: contentMap.get(file) }, { restored: 'v0', redone: 'v2' });
 	});
 
 	test('hasEditsInRequest reflects added tool call edits', () => {

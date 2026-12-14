@@ -741,42 +741,40 @@ suite('FileEditTracker', () => {
 		});
 	}
 
-	test('records the next edit of a batch after one whose file could not be read', async () => {
-		const resource = URI.file('/workspace/batch-unreadable.txt');
-		await fileService.writeFile(resource, VSBuffer.fromString('existing'));
-		const read = stub(fileService, 'readFile').callThrough();
-		read.onCall(0).rejects(new FileOperationError('denied', FileOperationResult.FILE_PERMISSION_DENIED));
-		try {
-			await tracker.trackEditStart(resource.fsPath, undefined, 'first');
-			await tracker.trackEditStart(resource.fsPath, undefined, 'second');
-			await fileService.writeFile(resource, VSBuffer.fromString('first'));
-			await tracker.completeEdit(resource.fsPath, 'first');
-			await fileService.writeFile(resource, VSBuffer.fromString('second'));
-			await tracker.completeEdit(resource.fsPath, 'second');
-			const editingBeforeTaken = fileEditCoordinator.isEditing(resource);
-			const first = await tracker.takeCompletedEdit('turn-1', 'first', resource.fsPath, '', 'first', undefined, false);
-			const second = await tracker.takeCompletedEdit('turn-1', 'second', resource.fsPath, '', 'second', undefined, false);
-			const content = await db.readFileEditContent('second', resource.fsPath);
+	for (const [unreadable, expected] of [['first', ['second: existing -> second']], ['second', ['first: existing -> first', 'second: first -> second']]] as const) {
+		test(`records the edits of a batch whose starting content is known when the file could not be read before the ${unreadable} one`, async () => {
+			const resource = URI.file('/workspace/batch-unreadable.txt');
+			await fileService.writeFile(resource, VSBuffer.fromString('existing'));
+			const read = stub(fileService, 'readFile').callThrough();
+			read.onCall(unreadable === 'first' ? 0 : 1).rejects(new FileOperationError('denied', FileOperationResult.FILE_PERMISSION_DENIED));
+			try {
+				await tracker.trackEditStart(resource.fsPath, undefined, 'first');
+				await tracker.trackEditStart(resource.fsPath, undefined, 'second');
+				for (const edit of ['first', 'second']) {
+					await fileService.writeFile(resource, VSBuffer.fromString(edit));
+					await tracker.completeEdit(resource.fsPath, edit);
+				}
+				const editingBeforeTaken = fileEditCoordinator.isEditing(resource);
+				const reported: string[] = [];
+				for (const edit of ['first', 'second']) {
+					if (await tracker.takeCompletedEdit('turn-1', edit, resource.fsPath, '', edit, undefined, false)) {
+						reported.push(edit);
+					}
+				}
+				const persisted: string[] = [];
+				for (const record of await db.getAllFileEdits()) {
+					const content = await db.readFileEditContent(record.toolCallId, record.filePath);
+					persisted.push(`${record.toolCallId}: ${VSBuffer.wrap(content!.beforeContent!)} -> ${VSBuffer.wrap(content!.afterContent!)}`);
+				}
 
-			assert.deepStrictEqual({
-				editingBeforeTaken,
-				first,
-				second: normalizeFileEdit(JSON.parse(JSON.stringify(second)))?.kind,
-				persisted: (await db.getAllFileEdits()).map(record => `${record.toolCallId} ${record.kind}`),
-				change: `${VSBuffer.wrap(content!.beforeContent!)} -> ${VSBuffer.wrap(content!.afterContent!)}`,
-				editing: fileEditCoordinator.isEditing(resource),
-			}, {
-				editingBeforeTaken: true,
-				first: undefined,
-				second: 'edit',
-				persisted: ['second edit'],
-				change: 'existing -> second',
-				editing: false,
-			});
-		} finally {
-			read.restore();
-		}
-	});
+				assert.deepStrictEqual({ editingBeforeTaken, reported, persisted, editing: fileEditCoordinator.isEditing(resource) }, {
+					editingBeforeTaken: true, reported: expected.map(edit => edit.split(':')[0]), persisted: expected, editing: false,
+				});
+			} finally {
+				read.restore();
+			}
+		});
+	}
 
 	test('before and after content can be read from database', async () => {
 		await fileService.writeFile(URI.file('/workspace/file.ts'), VSBuffer.fromString('original'));
