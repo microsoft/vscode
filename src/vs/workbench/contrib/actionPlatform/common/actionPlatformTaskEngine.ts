@@ -9,6 +9,7 @@ import { IWorktreeEntry } from '../../../../platform/actionPlatformRequest/commo
 import { IAgentUsage, IToolCall } from './actionPlatformAgents.js';
 import { buildBriefing, IBriefingNote, parseContextUpdates } from './actionPlatformBriefing.js';
 import { ITaskDefaults } from './actionPlatformDefaults.js';
+import { buildDeployPrompt, buildReviewPrompt, parseDeployResult, parseReviewResult } from './actionPlatformAutomation.js';
 import { CiState, ciStateOf, IActionPlatformPipelineRun, latestRunFor } from './actionPlatformPipelines.js';
 import { IStageRecord, ITask, ITaskApp, LaneStage, LaneStatus, TaskErrorKind } from './actionPlatformTasks.js';
 
@@ -153,6 +154,7 @@ export interface IEngineAgent {
 
 export interface IEngineTests {
 	command(worktree: string): Promise<readonly string[] | undefined>;
+	qualityCommands(worktree: string): Promise<readonly (readonly string[])[]>;
 	run(worktree: string, argv: readonly string[]): Promise<{ readonly code: number | null; readonly output: string }>;
 }
 
@@ -185,6 +187,7 @@ export interface ILaneChange {
 }
 
 const MAX_AGENT_LAUNCHES = 6;
+const MAX_REVIEW_ROUNDS = 3;
 const CI_MAX_WAIT = 2 * 60 * 60_000;
 
 export class TaskEngine {
@@ -208,7 +211,9 @@ export class TaskEngine {
 			while (!token.isCancellationRequested) {
 				const lane = this.lane(taskId, appId);
 
-				if (lane.stage === LaneStage.Review || lane.stage === LaneStage.Merged) {
+				const deliver = lane.stage === LaneStage.Review && this.deploys();
+
+				if ((lane.stage === LaneStage.Review && !deliver) || lane.stage === LaneStage.Merged) {
 					return this.setLane(taskId, appId, current => ({ ...current, status: 'done' }));
 				}
 
@@ -248,15 +253,27 @@ export class TaskEngine {
 				return this.agentStage(taskId, appId, undefined, token).then(() => LaneStage.Tests);
 			case LaneStage.Tests:
 				return this.testsStage(taskId, appId, token);
+			case LaneStage.Quality:
+				return this.qualityStage(taskId, appId, token);
 			case LaneStage.Commit:
 				return this.commitStage(taskId, appId, token);
 			case LaneStage.Push:
 				return this.pushStage(taskId, appId).then(() => LaneStage.Ci);
 			case LaneStage.Ci:
 				return this.ciStage(taskId, appId, token);
+			case LaneStage.AutoReview:
+				return this.autoReviewStage(taskId, appId, token);
+			case LaneStage.Deploy:
+				return this.deployStage(taskId, appId, token);
 			default:
-				return Promise.resolve(LaneStage.Review);
+				return Promise.resolve(this.deploys() ? LaneStage.Deploy : LaneStage.Review);
 		}
+	}
+
+	private deploys(): boolean {
+		const defaults = this.ports.defaults();
+
+		return defaults.autoDeploy && !!defaults.deployScope;
 	}
 
 	private task(taskId: string): ITask {
@@ -483,7 +500,7 @@ export class TaskEngine {
 		if (!command) {
 			await this.record(taskId, appId, LaneStage.Tests, { output: 'No test command found; tests are left to CI.' });
 
-			return LaneStage.Commit;
+			return LaneStage.Quality;
 		}
 
 		const result = await this.ports.tests.run(worktree, command);
@@ -492,12 +509,117 @@ export class TaskEngine {
 		await this.record(taskId, appId, LaneStage.Tests, { input: command.join(' '), output });
 
 		if (result.code === 0) {
-			return LaneStage.Commit;
+			return LaneStage.Quality;
 		}
 
 		await this.record(taskId, appId, LaneStage.Tests, { status: 'failed', error: { kind: 'tests', message: `${command.join(' ')} exited with ${result.code}` } });
 
 		return this.retryOrBlock(taskId, appId, 'tests', `The tests failed (\`${command.join(' ')}\`). Fix the code, run the tests again and commit.\n\n\`\`\`\n${output}\n\`\`\``, token);
+	}
+
+	private async qualityStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {
+		const worktree = this.lane(taskId, appId).worktreePath!;
+		const commands = this.ports.defaults().qualityChecks ? await this.ports.tests.qualityCommands(worktree) : [];
+
+		if (!commands.length) {
+			await this.record(taskId, appId, LaneStage.Quality, { output: 'No quality checks found for this app.' });
+
+			return LaneStage.Commit;
+		}
+
+		const report: string[] = [];
+
+		for (const command of commands) {
+			if (token.isCancellationRequested) {
+				throw new TaskEngineError('user', 'Stopped');
+			}
+
+			const result = await this.ports.tests.run(worktree, command);
+			const output = result.output.split('\n').slice(-200).join('\n');
+
+			report.push(`$ ${command.join(' ')} -> ${result.code === 0 ? 'ok' : `exit ${result.code}`}`);
+
+			await this.record(taskId, appId, LaneStage.Quality, { input: commands.map(entry => entry.join(' ')).join('\n'), output: report.join('\n') });
+
+			if (result.code !== 0) {
+				await this.record(taskId, appId, LaneStage.Quality, { status: 'failed', error: { kind: 'tests', message: `${command.join(' ')} exited with ${result.code}` } });
+
+				return this.retryOrBlock(taskId, appId, 'tests', `The quality check \`${command.join(' ')}\` failed. Fix every reported problem, run the check again and commit.\n\n\`\`\`\n${output}\n\`\`\``, token);
+			}
+		}
+
+		return LaneStage.Commit;
+	}
+
+	private async autoReviewStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {
+		const lane = this.lane(taskId, appId);
+		const rounds = (lane.stages ?? []).filter(record => record.stage === LaneStage.AutoReview && record.status === 'done').length;
+
+		if (rounds >= MAX_REVIEW_ROUNDS) {
+			return LaneStage.Review;
+		}
+
+		const app = this.app(taskId, appId);
+		const base = this.bases.get(app.repo) ?? this.ports.defaults().baseBranch;
+		const prompt = buildReviewPrompt({ base, branch: lane.branch!, pullRequest: lane.pullRequest?.number, issue: this.task(taskId).issue?.number });
+		const head = (await this.gitCall(() => this.ports.git.log(app.repo, lane.worktreePath!, base)))[0]?.sha;
+
+		await this.record(taskId, appId, LaneStage.AutoReview, { input: prompt });
+		await this.record(taskId, appId, LaneStage.Agent, { status: 'running' });
+		await this.agentStage(taskId, appId, prompt, token);
+		await this.record(taskId, appId, LaneStage.Agent, { status: 'done' });
+
+		const output = this.lastAgentOutput(taskId, appId);
+		const result = parseReviewResult(output);
+
+		await this.record(taskId, appId, LaneStage.AutoReview, { output: result ? `${result.verdict}${result.summary ? `: ${result.summary}` : ''}` : output.slice(-2000) });
+
+		if (result?.verdict === 'blocked') {
+			throw new TaskEngineError('agent', `The automatic review needs a decision: ${result.summary || 'see the review output'}`, true);
+		}
+
+		const after = (await this.gitCall(() => this.ports.git.log(app.repo, lane.worktreePath!, base)))[0]?.sha;
+
+		return after !== head || result?.verdict === 'fixed' ? LaneStage.Tests : LaneStage.Review;
+	}
+
+	private async deployStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {
+		const defaults = this.ports.defaults();
+		const lane = this.lane(taskId, appId);
+
+		if (!defaults.autoDeploy || !defaults.deployScope) {
+			return LaneStage.Review;
+		}
+
+		const prompt = buildDeployPrompt({ branch: lane.branch!, pullRequest: lane.pullRequest?.number, scope: defaults.deployScope, app: lane.appName });
+
+		await this.record(taskId, appId, LaneStage.Deploy, { input: prompt });
+		await this.record(taskId, appId, LaneStage.Agent, { status: 'running' });
+		await this.agentStage(taskId, appId, prompt, token);
+		await this.record(taskId, appId, LaneStage.Agent, { status: 'done' });
+
+		const output = this.lastAgentOutput(taskId, appId);
+		const result = parseDeployResult(output);
+
+		await this.record(taskId, appId, LaneStage.Deploy, { output: result ? `${result.verdict}${result.summary ? `: ${result.summary}` : ''}` : output.slice(-2000) });
+
+		if (result?.verdict !== 'done') {
+			throw new TaskEngineError('platform', `The delivery did not finish: ${result?.summary || 'the agent did not report a result'}`, true);
+		}
+
+		return LaneStage.Merged;
+	}
+
+	private lastAgentOutput(taskId: string, appId: string): string {
+		const records = this.lane(taskId, appId).stages ?? [];
+
+		for (let i = records.length - 1; i >= 0; i--) {
+			if (records[i].stage === LaneStage.Agent && records[i].output) {
+				return records[i].output!;
+			}
+		}
+
+		return '';
 	}
 
 	private async commitStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {
@@ -592,7 +714,7 @@ export class TaskEngine {
 			}
 
 			if (state === CiState.Success) {
-				return LaneStage.Review;
+				return this.ports.defaults().autoReview ? LaneStage.AutoReview : LaneStage.Review;
 			}
 
 			if (run && (state === CiState.Failure || state === CiState.Cancelled)) {

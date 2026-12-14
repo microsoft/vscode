@@ -42,8 +42,8 @@ suite('ActionPlatform mission control', () => {
 			counters: missionCounters([value]),
 			retry: [retryInfo(api, 2), retryInfo(web, 2)],
 		}, {
-			api: ['done', 'done', 'done', 'running', 'pending', 'pending', 'pending', 'pending'],
-			task: ['done', 'done', 'done', 'running', 'pending', 'pending', 'pending', 'pending'],
+			api: ['done', 'done', 'done', 'running', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending'],
+			task: ['done', 'done', 'done', 'running', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending'],
 			counters: { running: 1, waiting: 0, review: 1, blocked: 0, failed: 0, worktrees: 2, inputTokens: 100, outputTokens: 50, cost: 0 },
 			retry: [{ attempt: 1, max: 2 }, undefined],
 		});
@@ -134,10 +134,10 @@ suite('ActionPlatform mission control', () => {
 			filtered: [filterLanes([failed, running, waiting], 'failed', undefined), filterLanes([failed, running, waiting], undefined, LaneStage.Tests)].map(lanes => lanes.map(entry => entry.appId)),
 			error: laneError(failed),
 		}, {
-			failed: ['done', 'skipped', 'done', 'skipped', 'skipped', 'failed', 'pending', 'pending'],
+			failed: ['done', 'skipped', 'done', 'skipped', 'skipped', 'skipped', 'failed', 'pending', 'pending', 'pending', 'pending'],
 			duration: 6,
 			waiting: 'waiting',
-			both: ['done 2/2', 'done 1/2 mixed', 'done 2/2', 'running 0/2 mixed', 'pending 0/2 mixed', 'failed 0/2 mixed', 'pending 0/2', 'pending 0/2'],
+			both: ['done 2/2', 'done 1/2 mixed', 'done 2/2', 'running 0/2 mixed', 'pending 0/2 mixed', 'pending 0/2 mixed', 'failed 0/2 mixed', 'pending 0/2', 'pending 0/2', 'pending 0/2', 'pending 0/2'],
 			single: 'done 1/1',
 			none: 'pending',
 			filtered: [['api'], ['web']],

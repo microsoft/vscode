@@ -22,6 +22,7 @@ import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { AgentEvent, IToolCall } from '../common/actionPlatformAgents.js';
 import { IActionPlatformContextEntries } from '../common/actionPlatformContextEntries.js';
+import { detectQualityCommands } from '../common/actionPlatformAutomation.js';
 import { IActionPlatformPipelines } from '../common/actionPlatformPipelines.js';
 import {
 	detectTestCommand,
@@ -168,6 +169,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			},
 			tests: {
 				command: worktree => this.testCommand(worktree),
+				qualityCommands: worktree => this.qualityCommands(worktree),
 				run: (worktree, argv) => this.platform.runCommand({ cwd: worktree, argv, timeoutMs: 30 * 60_000 }),
 			},
 			store: {
@@ -217,6 +219,27 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		if (!content.split('\n').includes(entry)) {
 			await this.fileService.writeFile(file, VSBuffer.fromString(`${content}${content && !content.endsWith('\n') ? '\n' : ''}${entry}\n`));
 		}
+	}
+
+	private async qualityCommands(worktree: string): Promise<string[][]> {
+		const root = URI.file(worktree);
+		const read = async (name: string) => {
+			try {
+				return (await this.fileService.readFile(joinPath(root, name))).value.toString();
+			} catch {
+				return undefined;
+			}
+		};
+		const exists = async (name: string) => this.fileService.exists(joinPath(root, name));
+		const lockfiles = (await Promise.all(['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb'].map(async name => await exists(name) ? name : undefined))).filter((name): name is string => !!name);
+
+		return detectQualityCommands({
+			packageJson: await read('package.json'),
+			lockfiles,
+			goMod: await exists('go.mod'),
+			cargo: await exists('Cargo.toml'),
+			makefile: await read('Makefile'),
+		});
 	}
 
 	private async testCommand(worktree: string): Promise<string[] | undefined> {

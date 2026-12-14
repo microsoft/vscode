@@ -19,6 +19,10 @@ interface IScenario {
 	readonly existingPullRequest?: boolean;
 	readonly commits?: string[];
 	readonly cancelOnAgent?: CancellationTokenSource;
+	readonly autoReview?: boolean;
+	readonly reviews?: string[];
+	readonly quality?: { readonly commands: string[][]; readonly codes: number[] };
+	readonly deploy?: { readonly scope: string; readonly result: string };
 }
 
 function makeTask(apps = ['api']): ITask {
@@ -72,7 +76,15 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 		},
 		agent: {
 			run: async request => {
-				calls.push(`agent ${request.lane.appId}${request.resumeSessionId ? ' resume' : ''}`);
+				calls.push(`agent ${request.lane.appId}${request.resumeSessionId ? ' resume' : ''}${request.prompt.startsWith('# Automatic review') ? ' review' : request.prompt.startsWith('# Deliver') ? ' deliver' : ''}`);
+
+				if (request.prompt.startsWith('# Automatic review')) {
+					return { ...agentRun, resultText: scenario.reviews?.shift() ?? 'REVIEW_RESULT: PASS' };
+				}
+
+				if (request.prompt.startsWith('# Deliver')) {
+					return { ...agentRun, resultText: scenario.deploy?.result ?? 'DEPLOY_RESULT: DONE ok' };
+				}
 
 				if (scenario.cancelOnAgent) {
 					scenario.cancelOnAgent.cancel();
@@ -86,7 +98,16 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 		},
 		tests: {
 			command: async () => ['pnpm', 'test'],
-			run: async () => {
+			qualityCommands: async () => scenario.quality?.commands ?? [],
+			run: async (_worktree, argv) => {
+				if (argv[1] === 'run') {
+					const quality = scenario.quality!.codes.length > 1 ? scenario.quality!.codes.shift()! : scenario.quality!.codes[0];
+
+					calls.push(`quality ${argv.join(' ')} ${quality}`);
+
+					return { code: quality, output: quality ? 'lint error' : 'ok' };
+				}
+
 				const code = tests.length > 1 ? tests.shift()! : tests[0];
 
 				calls.push(`tests ${code}`);
@@ -105,7 +126,7 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 			},
 		},
 		app: (_task, lane) => ({ repo: `/root/o/p/${lane.appName}`, defaultBranch: 'develop' }),
-		defaults: () => resolveDefaults(key => RECOMMENDED_SETTINGS[key as ActionPlatformTaskSettings], [{ id: 'claude', installed: true }]),
+		defaults: () => resolveDefaults(key => key === ActionPlatformTaskSettings.AutoReview ? scenario.autoReview === true : key === ActionPlatformTaskSettings.AutoDeploy ? !!scenario.deploy : key === ActionPlatformTaskSettings.DeployScope ? scenario.deploy?.scope : RECOMMENDED_SETTINGS[key as ActionPlatformTaskSettings], [{ id: 'claude', installed: true }]),
 		sleep: async () => undefined,
 	};
 
@@ -155,7 +176,7 @@ suite('ActionPlatform task engine', () => {
 				'tests 0',
 				'push api feature/12-add-a-health-endpoint draft=true',
 			],
-			lanes: [{ stage: LaneStage.Review, status: 'done', attempt: 0, reason: undefined, pr: 7, stages: ['issue:done', 'worktree:done', 'agent:done', 'tests:done', 'commit:done', 'push:done', 'ci:done'] }],
+			lanes: [{ stage: LaneStage.Review, status: 'done', attempt: 0, reason: undefined, pr: 7, stages: ['issue:done', 'worktree:done', 'agent:done', 'tests:done', 'quality:done', 'commit:done', 'push:done', 'ci:done'] }],
 			state: TaskState.ReadyForReview,
 			branch: 'feature/12-add-a-health-endpoint',
 			updates: 1,
@@ -180,6 +201,54 @@ suite('ActionPlatform task engine', () => {
 			['done', 1, 2],
 			['blocked', 2, 3, 'Tests still failing after 2 automatic retries', TaskState.Blocked],
 			false,
+		]);
+	});
+
+	test('quality checks run before the commit and a failure goes back to the agent', async () => {
+		const clean = harness(makeTask(), { quality: { commands: [['pnpm', 'run', 'lint']], codes: [0] } });
+		const failing = harness(makeTask(), { quality: { commands: [['pnpm', 'run', 'lint']], codes: [1, 0] } });
+
+		await clean.engine.runLane('T-1', 'api', CancellationToken.None);
+		await failing.engine.runLane('T-1', 'api', CancellationToken.None);
+		[clean, failing].forEach(h => h.engine.dispose());
+
+		assert.deepStrictEqual([clean, failing].map(h => [laneSummary(h.task)[0].status, laneSummary(h.task)[0].attempt, h.calls.filter(call => call.startsWith('quality')), h.calls.filter(call => call.startsWith('agent')).length]), [
+			['done', 0, ['quality pnpm run lint 0'], 1],
+			['done', 1, ['quality pnpm run lint 1', 'quality pnpm run lint 0'], 2],
+		]);
+	});
+
+	test('the automatic review passes, or fixes and runs the pipeline again, or blocks', async () => {
+		const pass = harness(makeTask(), { autoReview: true });
+		const fixed = harness(makeTask(), { autoReview: true, reviews: ['REVIEW_RESULT: FIXED null check added'] });
+		const blocked = harness(makeTask(), { autoReview: true, reviews: ['REVIEW_RESULT: BLOCKED needs a product decision'] });
+
+		for (const h of [pass, fixed, blocked]) {
+			await h.engine.runLane('T-1', 'api', CancellationToken.None);
+			h.engine.dispose();
+		}
+
+		assert.deepStrictEqual([pass, fixed, blocked].map(h => [laneSummary(h.task)[0].stage, laneSummary(h.task)[0].status, laneSummary(h.task)[0].reason, h.calls.filter(call => call.endsWith('review')).length, h.calls.filter(call => call.startsWith('push')).length]), [
+			[LaneStage.Review, 'done', undefined, 1, 1],
+			[LaneStage.Review, 'done', undefined, 2, 2],
+			[LaneStage.AutoReview, 'blocked', 'The automatic review needs a decision: needs a product decision', 1, 1],
+		]);
+	});
+
+	test('automatic deploy merges and deploys after the review, and blocks when the agent reports a refusal', async () => {
+		const ok = harness(makeTask(), { autoReview: true, deploy: { scope: 'dev', result: 'DEPLOY_RESULT: DONE deployed to dev' } });
+		const refused = harness(makeTask(), { deploy: { scope: 'dev', result: 'DEPLOY_RESULT: BLOCKED merge refused' } });
+		const off = harness(makeTask());
+
+		for (const h of [ok, refused, off]) {
+			await h.engine.runLane('T-1', 'api', CancellationToken.None);
+			h.engine.dispose();
+		}
+
+		assert.deepStrictEqual([ok, refused, off].map(h => [laneSummary(h.task)[0].stage, laneSummary(h.task)[0].status, laneSummary(h.task)[0].reason, h.calls.filter(call => call.endsWith('deliver')).length]), [
+			[LaneStage.Merged, 'done', undefined, 1],
+			[LaneStage.Deploy, 'blocked', 'The delivery did not finish: merge refused', 1],
+			[LaneStage.Review, 'done', undefined, 0],
 		]);
 	});
 

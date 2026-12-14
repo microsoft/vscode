@@ -29,14 +29,17 @@ export const enum LaneStage {
 	Worktree = 'worktree',
 	Agent = 'agent',
 	Tests = 'tests',
+	Quality = 'quality',
 	Commit = 'commit',
 	Push = 'push',
 	Ci = 'ci',
+	AutoReview = 'autoReview',
 	Review = 'review',
+	Deploy = 'deploy',
 	Merged = 'merged',
 }
 
-export const LANE_STAGES: readonly LaneStage[] = [LaneStage.Issue, LaneStage.Worktree, LaneStage.Agent, LaneStage.Tests, LaneStage.Commit, LaneStage.Push, LaneStage.Ci, LaneStage.Review];
+export const LANE_STAGES: readonly LaneStage[] = [LaneStage.Issue, LaneStage.Worktree, LaneStage.Agent, LaneStage.Tests, LaneStage.Quality, LaneStage.Commit, LaneStage.Push, LaneStage.Ci, LaneStage.AutoReview, LaneStage.Review, LaneStage.Deploy];
 
 export type LaneStatus = 'idle' | 'queued' | 'running' | 'waiting' | 'blocked' | 'failed' | 'stopped' | 'done';
 

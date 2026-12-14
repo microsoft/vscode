@@ -17,6 +17,10 @@ export const enum ActionPlatformTaskSettings {
 	WorktreeFolder = 'actionPlatform.tasks.worktreeFolder',
 	MaxRetries = 'actionPlatform.tasks.maxRetries',
 	CiPollInterval = 'actionPlatform.tasks.ciPollInterval',
+	QualityChecks = 'actionPlatform.tasks.qualityChecks',
+	AutoReview = 'actionPlatform.tasks.autoReview',
+	AutoDeploy = 'actionPlatform.tasks.autoDeploy',
+	DeployScope = 'actionPlatform.tasks.deployScope',
 	DefaultProvider = 'actionPlatform.agents.defaultProvider',
 	Models = 'actionPlatform.agents.models',
 	MaxParallel = 'actionPlatform.agents.maxParallel',
@@ -45,6 +49,10 @@ export interface ITaskDefaults {
 	readonly worktreeFolder: string;
 	readonly maxRetries: number;
 	readonly ciPollInterval: number;
+	readonly qualityChecks: boolean;
+	readonly autoReview: boolean;
+	readonly autoDeploy: boolean;
+	readonly deployScope: string;
 	readonly permissionPolicy: PermissionPolicy;
 	readonly timeoutMinutes: number;
 	readonly briefingTokenBudget: number;
@@ -63,6 +71,10 @@ export const RECOMMENDED_SETTINGS: Readonly<Record<ActionPlatformTaskSettings, u
 	[ActionPlatformTaskSettings.WorktreeFolder]: '.worktrees',
 	[ActionPlatformTaskSettings.MaxRetries]: 2,
 	[ActionPlatformTaskSettings.CiPollInterval]: 20,
+	[ActionPlatformTaskSettings.QualityChecks]: true,
+	[ActionPlatformTaskSettings.AutoReview]: true,
+	[ActionPlatformTaskSettings.AutoDeploy]: false,
+	[ActionPlatformTaskSettings.DeployScope]: '',
 	[ActionPlatformTaskSettings.DefaultProvider]: '',
 	[ActionPlatformTaskSettings.Models]: {},
 	[ActionPlatformTaskSettings.MaxParallel]: 3,
@@ -132,6 +144,10 @@ export function resolveDefaults(read: SettingsReader, clis: readonly ICliDetecti
 		worktreeFolder: asString(read(ActionPlatformTaskSettings.WorktreeFolder), '.worktrees'),
 		maxRetries: asNumber(read(ActionPlatformTaskSettings.MaxRetries), 2, 0, 5),
 		ciPollInterval: asNumber(read(ActionPlatformTaskSettings.CiPollInterval), 20, 5, 600),
+		qualityChecks: read(ActionPlatformTaskSettings.QualityChecks) !== false,
+		autoReview: read(ActionPlatformTaskSettings.AutoReview) !== false,
+		autoDeploy: read(ActionPlatformTaskSettings.AutoDeploy) === true,
+		deployScope: asString(read(ActionPlatformTaskSettings.DeployScope), ''),
 		permissionPolicy: policy === 'strict' || policy === 'allowAll' ? policy : 'recommended',
 		timeoutMinutes: asNumber(read(ActionPlatformTaskSettings.TimeoutMinutes), 60, 1, 24 * 60),
 		briefingTokenBudget: asNumber(read(ActionPlatformTaskSettings.BriefingTokenBudget), 12000, 500, 200000),
