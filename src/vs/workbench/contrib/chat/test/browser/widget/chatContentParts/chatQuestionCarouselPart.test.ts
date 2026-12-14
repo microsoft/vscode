@@ -2872,8 +2872,22 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.deepStrictEqual({ submitted: submittedAnswers?.get('q1'), reported: s.reported, questions: s.questions }, {
 				submitted: 'private-password',
 				reported: [{ kind: 'answer', selected: ['Vitest', 'Reminders'], text: 'a weekly review\nPersonal' }],
-				questions: [[{ selected: [], words: '' }, { selected: ['Vitest'], words: '' }, { selected: ['Reminders'], words: 'a weekly review' }, { selected: [], words: 'Personal' }]],
+				questions: [[
+					{ selected: [], words: '', options: undefined },
+					{ selected: ['Vitest'], words: '', options: ['Mocha', 'Vitest'] },
+					{ selected: ['Reminders'], words: 'a weekly review', options: ['Subtasks', 'Reminders'] },
+					{ selected: [], words: 'Personal', options: undefined },
+				]],
 			});
+		});
+
+		test('stars and selects the option the suggestion names exactly, not an earlier one that adds a description to it', () => {
+			const s = stubSuggestions({ selectedOptions: ['Yes'] });
+			createWidget(createPendingCarousel([{
+				id: 'q1', type: 'singleSelect', title: 'Deploy now?',
+				options: [{ id: 'a', label: 'Yes - but only locally', value: 'local' }, { id: 'b', label: 'Yes', value: 'yes' }],
+			}]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			assert.deepStrictEqual(items().map(i => [i.classList.contains('chat-question-list-item-suggested'), i.getAttribute('aria-selected')]), [[false, 'false'], [true, 'true']]);
 		});
 
 		test('a suggestion that comes while the carousel is collapsed is reported shown once it is expanded', () => {

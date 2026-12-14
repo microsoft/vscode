@@ -328,6 +328,18 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.slice(1).map(s => s.fromSuggestion?.id), [undefined, 'c3']);
 	});
 
+	test('answer surfaces: a pick goes with the suggestion only when it is the option the suggestion names', () => {
+		const session = URI.parse('agent-host-copilotcli:/s10');
+		const { service, submissions } = suggestionHarness(session);
+		const answer = (id: string, options: string[]) => {
+			service.setSuggestion(session, { id, answer: { questionId: id, selectedOptions: ['Yes'] } });
+			store.add(service.claimAnswerSurface(session, 'answer', id)).submit(['Yes - but only locally'], '', [{ selected: ['Yes - but only locally'], words: '', options }]);
+		};
+		answer('exact', ['Yes - but only locally', 'Yes']);
+		answer('described', ['Yes - but only locally', 'No']);
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, 'described']);
+	});
+
 	test('answer surfaces: suggested feedback taken in with Tab and then rewritten still links the decision', () => {
 		const session = URI.parse('agent-host-codex:/s3');
 		const { service, states, submissions } = suggestionHarness(session);

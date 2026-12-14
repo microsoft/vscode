@@ -19,7 +19,7 @@ import { ITextModel } from '../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { InlineCompletionsController } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
-import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, NextActionPredictionEnabledSettingId, suggestedAnswerForQuestion } from '../../common/sessionObserver/chatSessionObserver.js';
+import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, NextActionPredictionEnabledSettingId, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { chatInputInlineCompletionsSetting } from '../widget/input/editor/chatInputInlineSuggestions.js';
@@ -84,14 +84,14 @@ function startsFrom(text: string, suggestion: string): boolean {
 	return !!typed.trim() && (suggested.startsWith(typed) || typed.split(' ')[0] === suggested.split(' ')[0]);
 }
 
-function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string }[]): boolean {
-	const uses = (q: IChatInputSuggestionQuestionAnswer | undefined, picked: readonly string[], typed: string) =>
-		!!q?.selectedOptions?.some(p => picked.some(s => s === p || s.startsWith(`${p} - `))) || (!!q?.freeform?.trim() && typed.includes(q.freeform.trim()));
+function answerUsesSuggestion(e: IEntry, selected: readonly string[], words: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly string[] }[]): boolean {
+	const uses = (q: IChatInputSuggestionQuestionAnswer | undefined, picked: readonly string[], typed: string, options = picked) =>
+		suggestedOptionLabels(q?.selectedOptions, options).some(l => picked.includes(l)) || (!!q?.freeform?.trim() && typed.includes(q.freeform.trim()));
 	const suggested = e.suggestion.answer;
 	// Several questions are compared one by one: a pick or words one suggestion gives another question aren't its.
 	return !!e.accepted || (suggested?.questions && questions
-		? suggested.questions.some((q, i) => !!questions[i] && uses(q, questions[i].selected, questions[i].words))
-		: [suggested, ...suggested?.questions ?? []].some(q => uses(q, selected, words)));
+		? suggested.questions.some((q, i) => !!questions[i] && uses(q, questions[i].selected, questions[i].words, questions[i].options))
+		: [suggested, ...suggested?.questions ?? []].some(q => uses(q, selected, words, questions?.length === 1 ? questions[0].options : undefined)));
 }
 
 type AnswerKind = 'answer' | 'planDecision';

@@ -55,6 +55,11 @@ export function suggestedAnswerForQuestion(answer: IChatInputSuggestion['answer'
 	return { selectedOptions: answer.selectedOptions, ...(count <= 1 ? { freeform: answer.freeform } : {}) };
 }
 
+/** The option each suggested pick names: the one equal to it, or else the first that is it with a description. */
+export function suggestedOptionLabels(picks: readonly string[] | undefined, labels: readonly string[]): string[] {
+	return (picks ?? []).flatMap(p => labels.find(l => l === p) ?? labels.find(l => l.startsWith(`${p} - `)) ?? []);
+}
+
 export type ChatInputSuggestionState = 'shown' | 'accepted' | 'rejected';
 
 export interface IChatInputSuggestionEvent {
@@ -76,7 +81,7 @@ export interface IChatInputAnswerSurface extends IDisposable {
 	readonly onDidChangeAnswer: Event<void>;
 	reportInteraction(state: 'shown' | 'accepted'): void;
 	/** With each question's own answer, in order, when there are several. */
-	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string }[]): void;
+	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string; readonly options?: readonly string[] }[]): void;
 	/** Offers the question at `index` of the carousel's `count` its suggested words in the answer box of `model`. */
 	bindAnswerBox(model: ITextModel, index: number, count: number): IDisposable;
 	/** Tells that question `index`'s answer box has focus, or with `focused` false that it lost it or went away, which clears the focus only while it is still that question's. */
