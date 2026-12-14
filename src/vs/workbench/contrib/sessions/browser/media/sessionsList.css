@@ -523,7 +523,7 @@
 		}
 	}
 
-	.monaco-list-row:is(:hover, .hovered):not(.external-application-badge-hovered),
+	.monaco-list-row:is(:hover, .hovered),
 	.monaco-list-row.focused:not(.selected),
 	.monaco-list:focus-within .monaco-list-row.focused,
 	.session-item.archive-onboarding:not(.renaming) {
