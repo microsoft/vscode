@@ -40,6 +40,10 @@ Each adapter converts its native fields with `normalizeUsage`. A provider that i
 
 The headline number in the UI is `inputTokens + outputTokens`. The tooltip shows input (not cached), output, cache read, cache write, requests and the estimated cost when known.
 
+## Context engine modules
+
+Pure, provider-agnostic modules now live in `common/contextEngine/`, each with unit tests and a page here: [output optimizer](output-optimizer.md), [execution guard](execution-guard.md), [context engine](context-engine.md), [task memory](memory.md), [checkpoints](checkpoints.md), [model router](router.md), [budgets](budgets.md) and [usage dashboard model](usage-dashboard.md). None of them is wired into the task engine, the agent runtime or the UI yet.
+
 ## Not built yet
 
-The rest of the planned architecture is not implemented: output optimizer, execution guard, context engine and ranking, project memory, checkpoints, model router, native agent runtime for API providers, budgets and the usage dashboard. Nothing in this document claims a measured saving. Savings need a benchmark on recorded runs before they are reported.
+Wiring of the modules above, persistence implementations for memory and checkpoints, the native agent runtime for API providers and the dashboard UI. Nothing in this document claims a measured saving. Savings are only measured by the included benchmark helper on given input and are not yet validated on real runs.
