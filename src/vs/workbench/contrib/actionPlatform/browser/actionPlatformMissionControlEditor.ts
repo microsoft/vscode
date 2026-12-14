@@ -339,6 +339,10 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 		sub.textContent = `${task.id} \u00b7 ${stateLabel(task.state)}`;
 
+		if (!task.issue && task.createIssue === false) {
+			append(sub, $('span')).textContent = ` \u00b7 ${localize('actionPlatform.mc.noIssue', "No issue")}`;
+		}
+
 		if (task.issue) {
 			const link = append(sub, $('a.ap-mc-link'));
 

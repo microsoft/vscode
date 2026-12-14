@@ -62,8 +62,9 @@ export function slugify(text: string, max = 50): string {
 	return cut || 'task';
 }
 
-export function branchName(pattern: string, issue: number, title: string, taken: readonly string[] = []): string {
-	const base = pattern.replace('{issue}', String(issue)).replace('{slug}', slugify(title));
+export function branchName(pattern: string, issue: number | undefined, title: string, taken: readonly string[] = []): string {
+	const withIssue = issue === undefined ? pattern.replace(/\{issue\}[-_/]?/, '') : pattern.replace('{issue}', String(issue));
+	const base = withIssue.replace('{slug}', slugify(title));
 	let name = base;
 	let index = 2;
 
@@ -321,7 +322,7 @@ export class TaskEngine {
 		const work = (async () => {
 			const task = this.task(taskId);
 
-			if (task.issue) {
+			if (task.issue || task.createIssue === false) {
 				return;
 			}
 
@@ -347,13 +348,14 @@ export class TaskEngine {
 		const app = this.app(taskId, appId);
 		const defaults = this.ports.defaults();
 
-		if (!task.issue) {
+		if (!task.issue && task.createIssue !== false) {
 			throw new TaskEngineError('platform', 'The issue was not created');
 		}
 
 		const folder = defaults.worktreeFolder.replace(/^[\\/]+|[\\/]+$/g, '');
-		const branch = lane.branch ?? branchName(defaults.branchPattern, task.issue.number, task.title);
-		const path = lane.worktreePath ?? `${app.repo.replace(/[\\/]+$/, '')}/${folder}/${task.issue.number}-${slugify(task.title)}`;
+		const branch = lane.branch ?? (task.issue ? branchName(defaults.branchPattern, task.issue.number, task.title) : branchName(defaults.branchPatternNoIssue, undefined, task.title));
+		const name = task.issue ? `${task.issue.number}-${slugify(task.title)}` : slugify(task.title);
+		const path = lane.worktreePath ?? `${app.repo.replace(/[\\/]+$/, '')}/${folder}/${name}`;
 		const existing = (await this.gitCall(() => this.ports.git.worktreeList(app.repo))).find(entry => entry.path === path);
 
 		await this.gitCall(() => this.ports.git.addExclude(app.repo, `/${folder}/`));

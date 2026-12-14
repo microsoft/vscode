@@ -67,6 +67,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		[ActionPlatformTaskSettings.BriefingTokenBudget]: { type: 'number', default: 12000, minimum: 500, scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.briefingTokenBudget', "Estimated tokens above which a briefing shows a warning.") },
 		[ActionPlatformTaskSettings.OutputMaxLines]: { type: 'number', default: 10000, minimum: 100, scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.outputMaxLines', "Maximum raw output lines kept per agent run.") },
 		[ActionPlatformTaskSettings.FollowMode]: { type: 'boolean', default: false, scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.followMode', "Open files as agents edit them.") },
+		[ActionPlatformTaskSettings.CreateIssue]: { type: 'boolean', default: true, scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.tasks.createIssue', "Create a platform issue for each new task. Each task can override it.") },
+		[ActionPlatformTaskSettings.BranchPatternNoIssue]: { type: 'string', default: 'feature/{slug}', scope: ConfigurationScope.APPLICATION, markdownDescription: localize('actionPlatform.tasks.branchPatternNoIssue', "Name of task branches when the task has no issue. `{slug}` comes from the task title.") },
 		[ActionPlatformTaskSettings.AddWorktreesToWorkspace]: { type: 'boolean', default: true, scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.addWorktreesToWorkspace', "Add task worktrees to the workspace.") },
 		[ActionPlatformTaskSettings.FollowMaxPreviewTabs]: { type: 'number', default: 3, minimum: 1, scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.followMaxPreviewTabs', "Preview tabs opened by follow mode.") },
 		[ActionPlatformTaskSettings.WatcherExcludes]: { type: 'array', items: { type: 'string' }, default: ['node_modules', '.git', 'dist', 'build', 'out'], scope: ConfigurationScope.APPLICATION, description: localize('actionPlatform.agents.watcherExcludes', "Folders ignored when watching task worktrees.") },
@@ -340,6 +342,8 @@ export class ActionPlatformQuickSetupEditor extends EditorPane {
 		field(localize('actionPlatform.setup.provider', "Provider"), ActionPlatformTaskSettings.DefaultProvider, this.configurationService.getValue<string>(ActionPlatformTaskSettings.DefaultProvider) ?? '', ['', ...AGENT_CLIS]);
 		field(localize('actionPlatform.setup.parallel', "Run up to"), ActionPlatformTaskSettings.MaxParallel, defaults.maxParallel);
 		field(localize('actionPlatform.setup.branchPattern', "Branch pattern"), ActionPlatformTaskSettings.BranchPattern, defaults.branchPattern);
+		field(localize('actionPlatform.setup.createIssue', "Create platform issue"), ActionPlatformTaskSettings.CreateIssue, defaults.createIssue);
+		field(localize('actionPlatform.setup.branchPatternNoIssue', "Branch pattern without issue"), ActionPlatformTaskSettings.BranchPatternNoIssue, defaults.branchPatternNoIssue);
 		field(localize('actionPlatform.setup.baseBranch', "Base branch"), ActionPlatformTaskSettings.BaseBranch, defaults.baseBranch);
 		field(localize('actionPlatform.setup.retries', "Retries"), ActionPlatformTaskSettings.MaxRetries, defaults.maxRetries);
 		field(localize('actionPlatform.setup.policy', "Permission policy"), ActionPlatformTaskSettings.PermissionPolicy, defaults.permissionPolicy, ['recommended', 'strict']);

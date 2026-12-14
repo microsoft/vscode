@@ -103,6 +103,7 @@ export interface ITask {
 	readonly updatedAt: number;
 	readonly createdBy: string;
 	readonly issue?: { readonly number: number; readonly url: string };
+	readonly createIssue?: boolean;
 	readonly defaultsSnapshot: Partial<ITaskDefaults>;
 	readonly archived: boolean;
 }
@@ -359,10 +360,10 @@ export interface IReadyToSend {
 	readonly agents: number;
 }
 
-export function readyToSend(task: Pick<ITask, 'apps' | 'issue'>): IReadyToSend {
+export function readyToSend(task: Pick<ITask, 'apps' | 'issue' | 'createIssue'>): IReadyToSend {
 	const count = task.apps.length;
 
-	return { issues: task.issue ? 0 : 1, worktrees: count, branches: count, agents: count };
+	return { issues: task.issue || task.createIssue === false ? 0 : 1, worktrees: count, branches: count, agents: count };
 }
 
 export function laneUsage(task: ITask): { inputTokens: number; outputTokens: number } {

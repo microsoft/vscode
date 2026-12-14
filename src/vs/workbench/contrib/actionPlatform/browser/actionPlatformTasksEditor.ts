@@ -147,6 +147,7 @@ interface IDraftForm {
 	apps: Set<string>;
 	appSearch: string;
 	provider: AgentCliId;
+	createIssue: boolean;
 }
 
 const PAGE_SIZE = 25;
@@ -231,6 +232,7 @@ export class ActionPlatformTasksEditor extends EditorPane {
 			apps: new Set(preselected),
 			appSearch: '',
 			provider: this.detection.defaults().provider ?? 'claude',
+			createIssue: this.detection.defaults().createIssue,
 		};
 		this.render();
 		this.focusTargets.get('description')?.focus();
@@ -401,7 +403,18 @@ export class ActionPlatformTasksEditor extends EditorPane {
 
 		store.add(addDisposableListener(agent, EventType.CHANGE, () => form.provider = agent.value as AgentCliId));
 
+		const issue = this.button(row, '.ap-t-chip', localize('actionPlatform.tasks.createIssueToggle', "Create Platform Issue"), store, () => {
+			form.createIssue = !form.createIssue;
+			this.render();
+		}, 'createIssue');
+
+		issue.setAttribute('aria-pressed', String(form.createIssue));
+
 		const end = append(row, $('.ap-t-actions.ap-t-end'));
+
+		if (!form.createIssue) {
+			append(card, $('div.ap-t-muted.ap-t-gap')).textContent = localize('actionPlatform.tasks.noIssueWarning', "The platform git-flow check expects an issue number in the branch name.");
+		}
 
 		this.button(end, '.ap-t-btn', localize('actionPlatform.tasks.cancel', "Cancel"), store, () => {
 			this.form = undefined;
@@ -494,7 +507,7 @@ export class ActionPlatformTasksEditor extends EditorPane {
 			let id = form.editing;
 
 			if (form.editing) {
-				await this.tasksService.update(form.editing, task => ({ ...task, description: form.description.trim(), title: form.title.trim() || task.title, apps: lanes }));
+				await this.tasksService.update(form.editing, task => ({ ...task, description: form.description.trim(), title: form.title.trim() || task.title, apps: lanes, createIssue: task.issue ? task.createIssue : form.createIssue }));
 			} else {
 				const session = await this.platform.session();
 				const task = await this.tasksService.create({
@@ -504,7 +517,8 @@ export class ActionPlatformTasksEditor extends EditorPane {
 					projectId: apps[0]?.project.id ?? '',
 					apps: lanes,
 					createdBy: session?.account.label ?? 'local',
-					defaults
+					defaults,
+					createIssue: form.createIssue,
 				});
 
 				id = task.id;
@@ -682,7 +696,7 @@ export class ActionPlatformTasksEditor extends EditorPane {
 
 		append(head, $('h2')).textContent = task.title;
 		append(head, $(`span.ap-t-status.${stateClass(task.state)}`)).textContent = stateLabel(task.state);
-		append(card, $('.ap-t-muted.ap-t-mono')).textContent = [task.id, task.issue ? `#${task.issue.number}` : undefined, readOnly ? localize('actionPlatform.tasks.readOnlyNote', "read-only") : undefined, fromNow(task.createdAt, true)].filter(Boolean).join(' · ');
+		append(card, $('.ap-t-muted.ap-t-mono')).textContent = [task.id, task.issue ? `#${task.issue.number}` : task.createIssue === false ? localize('actionPlatform.tasks.noIssue', "No issue") : undefined, readOnly ? localize('actionPlatform.tasks.readOnlyNote', "read-only") : undefined, fromNow(task.createdAt, true)].filter(Boolean).join(' \u00b7 ');
 		append(card, $('p.ap-t-description')).textContent = task.description;
 
 		if (task.state === TaskState.Draft && task.apps.length) {
@@ -703,7 +717,7 @@ export class ActionPlatformTasksEditor extends EditorPane {
 				lane.status,
 				lane.pullRequest ? `PR #${lane.pullRequest.number}` : undefined,
 				lane.ci ? `CI ${lane.ci.status}` : undefined,
-			].filter(Boolean).join(' · ');
+			].filter(Boolean).join(' \u00b7 ');
 
 			if (lane.blockedReason) {
 				append(row, $('.ap-t-muted')).textContent = lane.blockedReason;
@@ -725,7 +739,7 @@ export class ActionPlatformTasksEditor extends EditorPane {
 
 			send.disabled = !this.signedIn || !task.apps.length;
 			this.button(actions, '.ap-t-btn', localize('actionPlatform.tasks.edit', "Edit"), store, () => {
-				this.form = { editing: task.id, description: task.description, title: task.title, showTitle: true, apps: new Set(task.apps.map(app => app.appKey ?? '')), appSearch: '', provider: task.apps[0]?.provider ?? this.detection.defaults().provider ?? 'claude' };
+				this.form = { editing: task.id, description: task.description, title: task.title, showTitle: true, apps: new Set(task.apps.map(app => app.appKey ?? '')), appSearch: '', provider: task.apps[0]?.provider ?? this.detection.defaults().provider ?? 'claude', createIssue: task.createIssue !== false };
 				this.render();
 				this.focusTargets.get('description')?.focus();
 			});
@@ -819,7 +833,7 @@ class TasksDataProvider implements ITreeViewDataProvider {
 		return sortTasks(this.tasks.list({ filter: 'all', search: '' }), 'updated').filter(task => task.state === TaskState.Running || task.state === TaskState.Waiting).map(task => ({
 			handle: task.id,
 			label: { label: task.title },
-			description: `${task.id} · ${stateLabel(task.state)}`,
+			description: `${task.id} \u00b7 ${stateLabel(task.state)}`,
 			themeIcon: task.state === TaskState.Running ? Codicon.loading : task.state === TaskState.Waiting ? Codicon.bell : task.state === TaskState.ReadyForReview ? Codicon.gitPullRequestDraft : Codicon.circleOutline,
 			collapsibleState: TreeItemCollapsibleState.None,
 			command: { id: ActionPlatformTaskCommands.Open, title: '', arguments: [task.id] }
