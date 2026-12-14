@@ -1033,10 +1033,12 @@ suite('IndexTreeModel', () => {
 		});
 
 		const model = new IndexTreeModel<number>('test', -1);
-		model.splice([0], 0, [{ element: 0, children: children(
-			{ element: 1, children: children({ element: 2 }, { element: 3 }) },
-			{ element: 4 }
-		) }]);
+		model.splice([0], 0, [{
+			element: 0, children: children(
+				{ element: 1, children: children({ element: 2 }, { element: 3 }) },
+				{ element: 4 }
+			)
+		}]);
 
 		assert.deepStrictEqual(toElements(model.getNode([0])), { e: 0, children: [{ e: 1, children: [2, 3] }, 4] });
 	});
