@@ -73,7 +73,8 @@ export interface IChatRequestSubmission {
 	readonly requestId?: string;
 	readonly text: string;
 	readonly kind: 'send' | 'steer' | 'queue' | 'answer' | 'planDecision';
-	readonly fromSuggestion?: { readonly id: string };
+	/** The suggestion the request uses: `identical` when it is exactly the suggestion's words, which the user didn't take. */
+	readonly fromSuggestion?: { readonly id: string; readonly identical?: true };
 }
 
 export interface IChatInputAnswerSurface extends IDisposable {

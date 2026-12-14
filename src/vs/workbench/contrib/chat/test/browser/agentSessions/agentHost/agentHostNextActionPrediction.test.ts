@@ -389,6 +389,15 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'accepted' }, { suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }]);
 		});
 
+		test('exactly the suggestion\'s words, untaken, are reported applied only: an answer at once, a message through its take', () => {
+			const { resource, feeder, reports, suggestions, push } = setup();
+			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ text: 'Blue' }] } })]);
+			suggestions.submit.fire({ session: resource, requestId: 'ahp-1', text: 'Blue', kind: 'answer', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, identical: true } });
+			push([suggestion('r')]);
+			suggestions.submit.fire({ session: resource, text: 'text r', kind: 'send', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, identical: true } });
+			assert.deepStrictEqual({ reports, take: feeder.attributionFor(resource, 'text r') }, { reports: [{ suggestionId: 'q', action: 'applied', requestId: 'ahp-1' }], take: { id: 'r', identical: true } });
+		});
+
 		test('an answer from a suggestion the runtime withdrew after its surface showed it is still reported accepted, then applied', () => {
 			const { resource, reports, suggestions, push } = setup();
 			push([suggestion('q', { text: '', answers: { request: 'user_input', requestId: 'ahp-1', fields: [{ selectedOptions: ['Blue'] }] } })]);

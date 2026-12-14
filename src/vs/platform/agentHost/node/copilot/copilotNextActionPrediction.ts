@@ -379,7 +379,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (taken?.steer) {
 			void this._reportInteraction({ suggestionId: taken.id, action: 'dismissed' });
 		}
-		if (take) {
+		// A message that is exactly the suggestion's words, untaken, only applies it: `sent` reports that.
+		if (take && !take.identical) {
 			void this._reportInteraction({ suggestionId: take.id, action: 'accepted' });
 		}
 	}

@@ -383,6 +383,19 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['v']);
 	});
 
+	test('answer surfaces: untaken words go with the suggestion only when they are exactly its words, and then as identical', () => {
+		const session = URI.parse('agent-host-copilotcli:/s15');
+		const { service, submissions } = suggestionHarness(session);
+		const answer = (id: string, words: string) => {
+			service.setSuggestion(session, { id, answer: { questionId: id, freeform: 'Use the  staging database' } });
+			store.add(service.claimAnswerSurface(session, 'answer', id)).submit([], words, [{ selected: [], words }]);
+		};
+		answer('exact', ' Use the staging\ndatabase ');
+		answer('longer', 'Use the staging database first');
+		answer('case', 'use the staging database');
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [{ id: 'exact', identical: true }, undefined, undefined]);
+	});
+
 	test('answer surfaces: an answer goes with the suggestion whose words were taken only while it starts from them', async () => {
 		const session = URI.parse('agent-host-codex:/s3');
 		const { service, submissions, provide, provider, answerBox } = suggestionHarness(session);
@@ -538,7 +551,7 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual([indented, unindented, loose, (await provide())?.insertText], ['if ready:\n    deploy()\n    notify()', 'if ready:\n    deploy()\n    notify()', 'If  ready:\n    deploy()\n    notify()', 'if ready:\r\n    deploy()\n    notify()']);
 	});
 
-	test('input suggestions: a send after Tab took the suggestion names it while the composer starts from it, also once it is withdrawn; one without a take names none', async () => {
+	test('input suggestions: a send after Tab took the suggestion names it while the composer starts from it, also once it is withdrawn; one without a take names it only as exactly its words', async () => {
 		const session = URI.parse('copilotcli:/s8');
 		const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-8' })));
 		const widget = {
@@ -579,7 +592,17 @@ suite('chatSessionObserver', () => {
 		model.setValue('');
 		model.setValue('Commit it.');
 		send();
-		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, 'r2', undefined, undefined]);
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [{ id: 'r1', identical: true }, { id: 'r2' }, { id: 'r3', identical: true }, { id: 'r4', identical: true }]);
+	});
+
+	test('input suggestions: an untaken send goes with the reply only when it is exactly its words, and then as identical', () => {
+		const session = URI.parse('agent-host-copilotcli:/s16');
+		const { service, accepted, submissions } = suggestionHarness(session);
+		for (const text of ['Run the  tests,\nthen commit.', 'run the tests, then commit.']) {
+			service.setSuggestion(session, { id: 'r', text: 'Run the tests, then commit.' });
+			accepted.fire({ chatSessionResource: session, text, isNewSession: false, fromInput: true });
+		}
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion), [{ id: 'r', identical: true }, undefined]);
 	});
 
 	test('input suggestions: switching sessions or sending drops the ghost text the input still holds', async () => {
