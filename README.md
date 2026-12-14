@@ -1,76 +1,122 @@
-# Visual Studio Code - Open Source ("Code - OSS")
-[![Feature Requests](https://img.shields.io/github/issues/microsoft/vscode/feature-request.svg)](https://github.com/microsoft/vscode/issues?q=is%3Aopen+is%3Aissue+label%3Afeature-request+sort%3Areactions-%2B1-desc)
-[![Bugs](https://img.shields.io/github/issues/microsoft/vscode/bug.svg)](https://github.com/microsoft/vscode/issues?utf8=✓&q=is%3Aissue+is%3Aopen+label%3Abug)
+# Action Studio
 
-## The Repository
+A native VS Code fork for the Action Platform.
 
-This repository ("`Code - OSS`") is where we (Microsoft) develop the [Visual Studio Code](https://code.visualstudio.com) product together with the community. Not only do we work on code and issues here, but we also publish our [roadmap](https://github.com/microsoft/vscode/wiki/Roadmap), [monthly iteration plans](https://github.com/microsoft/vscode/wiki/Iteration-Plans), and our [endgame plans](https://github.com/microsoft/vscode/wiki/Running-the-Endgame). This source code is available to everyone under the standard [MIT license](https://github.com/microsoft/vscode/blob/main/LICENSE.txt).
+Action Studio is Visual Studio Code with the Action Platform built into the core: sign in, see every organization, project and app you have access to, clone and sync them into named project workspaces, and follow pipelines and pull requests from the status bar.
 
-## Visual Studio Code
+![Action Platform Workspaces page](docs/images/02-workspaces-page.png)
 
-<p align="center">
-  <img alt="VS Code in action" src="https://github.com/user-attachments/assets/56af271c-949d-454c-a3ea-16188c063414">
-</p>
+## What you get
 
-[Visual Studio Code](https://code.visualstudio.com) is a distribution of the `Code - OSS` repository with Microsoft-specific customizations released under a traditional [Microsoft product license](https://code.visualstudio.com/License/).
+- Sign in to Action Platform Cloud or a self-hosted server with the device flow, an API token or your existing CLI login.
+- A Workspaces page with your organizations, projects and apps, their git branch and sync state.
+- Clone and fast-forward sync of apps into `<root>/<organization>/<project>/<app>`.
+- One saved workspace per project, named `<organization> · <project>`, plus an Open All Projects workspace per organization.
+- Pipeline and pull request status of the current app branch in the status bar.
+- Deployments, releases and context per app, read-only, in the Action Platform view.
+- Completion and warnings for `platform.toml` files.
+- No Copilot and no Microsoft online services in the product configuration.
 
-[Visual Studio Code](https://code.visualstudio.com) combines the simplicity of a code editor with what developers need for their core edit-build-debug cycle. It provides comprehensive code editing, navigation, and understanding support along with lightweight debugging, a rich extensibility model, and lightweight integration with existing tools.
+## Feature tour
 
-Visual Studio Code is updated monthly with new features and bug fixes. You can download it for Windows, macOS, and Linux on the [Visual Studio Code website](https://code.visualstudio.com/Download). To get the latest releases every day, install the [Insiders build](https://code.visualstudio.com/insiders).
+### Sign in
 
-## Contributing
+![Sign-in card](docs/images/01-sign-in-card.png)
 
-There are many ways in which you can participate in this project, for example:
+On first launch a sign-in card offers three ways in:
 
-* [Submit bugs and feature requests](https://github.com/microsoft/vscode/issues), and help us verify them as they are checked in
-* Review [source code changes](https://github.com/microsoft/vscode/pulls)
-* Review the [documentation](https://github.com/microsoft/vscode-docs) and make pull requests for anything from typos to new content.
+- **Device flow**: Sign in with Action Platform opens the browser and copies a one-time code to the clipboard. The issued token is stored in the OS keychain.
+- **Token**: paste an API token created in the web app.
+- **Existing CLI login**: when the `action-platform` CLI is already logged in on the machine, its credentials can be reused.
 
-If you are interested in fixing issues and contributing directly to the codebase, please see the document [How to Contribute](https://github.com/microsoft/vscode/wiki/How-to-Contribute), which covers the following:
+A self-hosted server is set with Use a self-hosted server or the `actionPlatform.serverUrl` setting. Plain `http` is accepted only for `localhost` and `127.0.0.1`.
 
-* [How to build and run from source](https://github.com/microsoft/vscode/wiki/How-to-Contribute)
-* [The development workflow, including debugging and running tests](https://github.com/microsoft/vscode/wiki/How-to-Contribute#debugging)
-* [Coding guidelines](https://github.com/microsoft/vscode/wiki/Coding-Guidelines)
-* [Submitting pull requests](https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests)
-* [Finding an issue to work on](https://github.com/microsoft/vscode/wiki/How-to-Contribute#where-to-contribute)
-* [Contributing to translations](https://aka.ms/vscodeloc)
+### Workspaces
 
-## Feedback
+The Workspaces page (`Action Platform: Open Workspaces`) lists the organizations you belong to on the left and the projects and apps of the selected organization on the right. Each app shows its branch, its sync state (Synced, Behind, Not cloned, Syncing) and the last sync time. Filter by state, search by name, select apps and Sync them in one step, or Clone and Open a single app.
 
-* Ask a question on [Stack Overflow](https://stackoverflow.com/questions/tagged/vscode)
-* [Request a new feature](CONTRIBUTING.md)
-* Upvote [popular feature requests](https://github.com/microsoft/vscode/issues?q=is%3Aopen+is%3Aissue+label%3Afeature-request+sort%3Areactions-%2B1-desc)
-* [File an issue](https://github.com/microsoft/vscode/issues)
-* Connect with the extension author community on [GitHub Discussions](https://github.com/microsoft/vscode-discussions/discussions) or [Slack](https://aka.ms/vscode-dev-community)
-* Follow [@code](https://x.com/code) and let us know what you think!
+### Named project workspaces
 
-See our [wiki](https://github.com/microsoft/vscode/wiki/Feedback-Channels) for a description of each of these channels and information on some other available community-driven channels.
+![Project workspace in the Explorer](docs/images/03-project-workspace.png)
 
-## Related Projects
+Each project is saved as `<organization> · <project>.code-workspace` in its folder and regenerated after clone, pull and refresh. Open Project opens it with every cloned app of the project as a root folder. Open All Projects writes and opens one workspace per organization.
 
-Many of the core components and extensions to VS Code live in their own repositories on GitHub. For example, the [node debug adapter](https://github.com/microsoft/vscode-node-debug) and the [mono debug adapter](https://github.com/microsoft/vscode-mono-debug) repositories are separate from each other. For a complete list, please visit the [Related Projects](https://github.com/microsoft/vscode/wiki/Related-Projects) page on our [wiki](https://github.com/microsoft/vscode/wiki).
+### Pipelines and pull requests in the status bar
 
-## Bundled Extensions
+![Pipeline actions from the status bar](docs/images/04-status-bar-pipelines.png)
 
-VS Code includes a set of built-in extensions located in the [extensions](extensions) folder, including grammars and snippets for many languages. Extensions that provide rich language support (inline suggestions, Go to Definition) for a language have the suffix `language-features`. For example, the `json` extension provides coloring for `JSON` and the `json-language-features` extension provides rich language support for `JSON`.
+The status bar shows the current app, its branch, the state of the latest pipeline run on that branch (running, passed, failed, cancelled) and the open pull request. Clicking the item offers Open Run Log, Open Pipeline, Rerun Pipeline, Open Pull Request and Refresh Pipeline Status. Polling backs off while nothing changes.
 
-## Development Container
+### Deployments, releases and context
 
-This repository includes a Visual Studio Code Dev Containers / GitHub Codespaces development container.
+The Action Platform view in the Activity Bar lists, for each app, its deployments per scope (version and status), its latest releases (notes open as Markdown) and its context entries. These nodes are read-only; nothing is deployed or released from the editor.
 
-* For [Dev Containers](https://aka.ms/vscode-remote/download/containers), use the **Dev Containers: Clone Repository in Container Volume...** command, which creates a Docker volume for better disk I/O on macOS and Windows.
-  * If you already have VS Code and Docker installed, you can also click [here](https://vscode.dev/redirect?url=vscode://ms-vscode-remote.remote-containers/cloneInVolume?url=https://github.com/microsoft/vscode) to get started. This will cause VS Code to automatically install the Dev Containers extension if needed, clone the source code into a container volume, and spin up a dev container for use.
+### platform.toml
 
-* For Codespaces, install the [GitHub Codespaces](https://marketplace.visualstudio.com/items?itemName=GitHub.codespaces) extension in VS Code, and use the **Codespaces: Create New Codespace** command.
+Files named `platform.toml` get key and section completion and warnings for unknown sections, unknown keys and `[x]` versus `[[x]]` mix-ups. Value types and TOML syntax are not checked.
 
-Docker / the Codespace should have at least **4 cores and 6 GB of RAM (8 GB recommended)** to run a full build. See the [development container README](.devcontainer/README.md) for more information.
+## Roadmap
 
-## Code of Conduct
+- App page with Pipelines, Deployments, Releases and Context tabs (in development).
+- Tasks.
+- Local agents with any provider.
+- Worktrees visible in the Explorer and in Source Control.
 
-This project has adopted the [Microsoft Open Source Code of Conduct](https://opensource.microsoft.com/codeofconduct/). For more information, see the [Code of Conduct FAQ](https://opensource.microsoft.com/codeofconduct/faq/) or contact [opencode@microsoft.com](mailto:opencode@microsoft.com) with any additional questions or comments.
+## Install
 
-## License
+Download the latest build from [Releases](https://github.com/actionplatform/action-studio/releases).
 
-Copyright (c) Microsoft Corporation. All rights reserved.
+Current builds are macOS Intel (`darwin-x64`) and are not signed or notarized, so macOS blocks the first launch. Either right-click Action Studio in Applications and choose Open, or remove the quarantine flag:
 
-Licensed under the [MIT](LICENSE.txt) license.
+```bash
+xattr -dr com.apple.quarantine "/Applications/Action Studio.app"
+```
+
+## Build from source
+
+Requirements: git, Node from `.nvmrc` (loaded by the scripts through nvm or fnm) and pnpm through corepack (`corepack enable`).
+
+```bash
+./action-studio/scripts/build.sh              # current platform
+./action-studio/scripts/build.sh darwin-x64   # explicit target
+```
+
+Targets: `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `win32-x64`, `win32-arm64`. The script runs `pnpm install --frozen-lockfile` and `pnpm run gulp vscode-<target>-min`.
+
+To develop:
+
+```bash
+./action-studio/scripts/dev.sh
+```
+
+It runs `pnpm run watch` in the background and opens the editor with `./scripts/code.sh`. Reload the window to pick up changes.
+
+## How this fork is maintained
+
+- `main` mirrors upstream `microsoft/vscode` and never receives our commits.
+- All work happens on the `action-studio` branch, rebased onto each stable VS Code tag. The current base is in `action-studio/upstream.json`.
+- One commit per customization. Every commit that touches an upstream file is listed in [action-studio/PATCHES.md](action-studio/PATCHES.md) with the files and the conflict risk.
+- Our code lives in `action-studio/`, `src/vs/workbench/contrib/actionPlatform/` and `src/vs/platform/actionPlatformRequest/`.
+- `./action-studio/scripts/update-upstream.sh <tag>` rebases onto a new stable tag and updates `upstream.json`.
+
+More detail in [action-studio/README.md](action-studio/README.md).
+
+## Configuration
+
+| Setting | Default | Description |
+|---|---|---|
+| `actionPlatform.serverUrl` | `""` | Action Platform server URL. When empty, it is asked for at sign-in. |
+| `actionPlatform.organization` | `""` | Organization id or slug sent as `X-Organization`, for tokens that reach every organization. |
+| `actionPlatform.tokenScope` | `read,write,release,admin` | Scopes of the token issued at sign-in. `read` is always included. |
+| `actionPlatform.workspaceRoot` | `~/ActionStudio` | Folder where apps are cloned, as `<root>/<organization>/<project>/<app>`. |
+| `actionPlatform.sync.onOpen` | `true` | Fast-forward pull every cloned app when the window opens. |
+| `actionPlatform.sync.newApps` | `false` | Select and clone apps that appear on the platform after the first load. |
+| `actionPlatform.sync.refreshInterval` | `5` | Minutes between refreshes of the organizations, projects and apps list. |
+| `actionPlatform.workspace.multiRoot` | `true` | Open cloned apps in the saved workspace of their project. |
+| `actionPlatform.workspace.includeArchived` | `false` | Show apps archived on the platform. |
+
+## License and upstream
+
+Action Studio is based on [Visual Studio Code - Open Source](https://github.com/microsoft/vscode) and is distributed under the MIT License; see [LICENSE.txt](LICENSE.txt).
+
+Action Studio is not an official Microsoft product. Visual Studio Code is a trademark of Microsoft Corporation.
