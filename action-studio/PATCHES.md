@@ -9,6 +9,7 @@ Every commit on the `action-studio` branch that changes VS Code files must be li
 | `platform: extensao embutida action-platform` | Bundle `extensions/action-platform/` into the build | `build/gulpfile.extensions.ts`, `build/npm/dirs.ts`, `pnpm-workspace.yaml`, `pnpm-lock.yaml` | Medium-low |
 | `branding: remover Copilot e servicos Microsoft` | Remove Copilot and Microsoft service endpoints and permissions from product.json | `product.json` | Medium |
 | `platform: native Action Platform sign-in` | Native Action Platform sign-in in `src/vs/workbench/contrib/actionPlatform/`: auth provider, commands, status bar, settings, walkthrough | `src/vs/workbench/workbench.common.main.ts` (one import line), `build/lib/i18n.resources.json` (translation project entry required by hygiene) | Low |
+| `platform: Action Platform default look` | Default colors, fonts and CSS matching the Action Platform web UI, from `src/vs/workbench/contrib/actionPlatform/browser/` | None | None |
 
 ## Maintenance
 

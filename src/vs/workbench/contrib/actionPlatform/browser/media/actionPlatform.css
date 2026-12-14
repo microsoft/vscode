@@ -1,0 +1,82 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+body .monaco-workbench.mac,
+body .monaco-workbench.windows,
+body .monaco-workbench.linux {
+	font-family: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+
+.monaco-workbench .monaco-button {
+	border-radius: 6px;
+	font-weight: 500;
+}
+
+.monaco-workbench .monaco-button-dropdown > .monaco-button:first-child {
+	border-radius: 6px 0 0 6px;
+}
+
+.monaco-workbench .monaco-button-dropdown > .monaco-button:last-child {
+	border-radius: 0 6px 6px 0;
+}
+
+.monaco-workbench .monaco-inputbox,
+.monaco-workbench .monaco-select-box,
+.monaco-workbench .suggest-input-container {
+	border-radius: 6px;
+}
+
+.monaco-workbench .quick-input-widget,
+.monaco-workbench .monaco-menu-container .monaco-scrollable-element,
+.monaco-workbench .notification-toast,
+.monaco-workbench .notifications-center,
+.monaco-workbench .editor-widget,
+.monaco-workbench .suggest-widget {
+	border-radius: 8px;
+}
+
+.monaco-workbench .monaco-menu-container .monaco-scrollable-element,
+.monaco-workbench .quick-input-widget {
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4) !important;
+}
+
+.monaco-workbench .monaco-hover,
+.monaco-workbench .workbench-hover {
+	border-radius: 6px;
+}
+
+.monaco-workbench .monaco-menu .monaco-action-bar.vertical .action-menu-item,
+.monaco-workbench .quick-input-list .monaco-list-row {
+	border-radius: 6px;
+}
+
+.monaco-workbench .monaco-pane-view .pane > .pane-header > .title,
+.monaco-workbench .composite.title .title-label h2 {
+	font-size: 11px;
+	font-weight: 500;
+	letter-spacing: 0.025em;
+	text-transform: uppercase;
+}
+
+.monaco-workbench .monaco-count-badge,
+.monaco-workbench .activity-item .badge .badge-content {
+	border-radius: 999px;
+	font-weight: 500;
+}
+
+.monaco-workbench .tabs-container > .tab {
+	font-size: 13px;
+}
+
+.monaco-workbench .monaco-breadcrumbs .monaco-breadcrumb-item {
+	font-size: 13px;
+}
+
+.monaco-workbench .keybinding-label > .monaco-keybinding-key,
+.monaco-workbench .monaco-keybinding > .monaco-keybinding-key {
+	border-radius: 6px;
+	font-family: "Geist Mono", "SF Mono", Menlo, Consolas, monospace;
+	font-size: 11px;
+}

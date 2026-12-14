@@ -28,6 +28,7 @@ import {
 	ActionPlatformSettings,
 } from '../common/actionPlatform.js';
 import { ActionPlatformAuthenticationProvider, IActionPlatformSession } from './actionPlatformAuthenticationProvider.js';
+import './actionPlatformLook.js';
 
 const SignedInContext = new RawContextKey<boolean>('actionPlatform.signedIn', false, localize('actionPlatform.signedInContext', "Whether the user is signed in to Action Platform"));
 
