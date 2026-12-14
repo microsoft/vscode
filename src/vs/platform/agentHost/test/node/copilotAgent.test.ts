@@ -739,7 +739,7 @@ type CopilotAgentDiscovery = Pick<CopilotClient['rpc']['agents'], 'discover' | '
 type CopilotInstructionDiscovery = Pick<CopilotClient['rpc']['instructions'], 'discover' | 'getDiscoveryPaths'>;
 type CopilotSkillDiscovery = Pick<CopilotClient['rpc']['skills'], 'discover' | 'getDiscoveryPaths'>;
 
-function reportManagedSettings(config: Parameters<CopilotClient['resumeSession']>[1]): void {
+function reportManagedSettings(config: CreateSessionOptions | ResumeSessionOptions | undefined): void {
 	config?.events?.onEvent?.({
 		id: 'policy', parentId: null, timestamp: '2026-01-01T00:00:00Z',
 		type: 'session.managed_settings_resolved', ephemeral: true,
@@ -20510,7 +20510,7 @@ suite('CopilotAgent', () => {
 					const allowContinue = new DeferredPromise<void>();
 					let launchAttempt = 0;
 
-					const handleLaunch = async (config: Parameters<CopilotClient['resumeSession']>[1]) => {
+					const handleLaunch = async (config: CreateSessionOptions | ResumeSessionOptions | undefined) => {
 						const attempt = ++launchAttempt;
 						reportManagedSettings(config);
 						launchTelemetryFlags.push(config?.github?.telemetryEnabled);
@@ -21048,7 +21048,7 @@ suite('CopilotAgent', () => {
 					const sessionDataService = disposables.add(new TestSessionDataService());
 					const client = new StopCountingClient([sdkSession(sessionId, workingDirectory)]);
 					const sdk = new MockCopilotSession(sessionId);
-					let capturedConfig: Parameters<ITestCopilotClient['resumeSession']>[1] | undefined;
+					let capturedConfig: CreateSessionOptions | ResumeSessionOptions | undefined;
 					client.createSession = async config => {
 						capturedConfig = config;
 						return sdk as unknown as CopilotSession;

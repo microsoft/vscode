@@ -4445,6 +4445,34 @@ suite('AgentHostChatContribution', () => {
 			});
 		}));
 
+		test('a requested suggestion goes to the host after the text the user just typed', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const asked: (string | undefined)[][] = [];
+			// A runtime from before it dropped `outcome` still sends it with the suggestion.
+			const outcomes = [{ outcome: 'produced' as const, suggestionId: 's' }, { reason: 'declined' }];
+			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables, {
+				nextActionPrediction: {
+					suggest: () => {
+						asked.push(agentHostService.dispatchedActions.flatMap(({ action }) => action.type === ActionType.ChatDraftChanged ? [action.draft?.text] : []));
+						return Promise.resolve(outcomes[asked.length - 1]);
+					},
+					showRequested: () => true,
+				},
+			});
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/requested-suggestion' });
+			const { inputModel } = createDraftInputModel({ attachments: [], mode: { id: 'agent', kind: ChatModeKind.Agent }, selectedModel: undefined, inputText: '', selections: [], contrib: {} });
+			chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+				sessionResource, inputModel, getRequests: () => [upcastPartial<IChatRequestModel>({ id: 'req-1' })], startEditingSession: () => { }, onDidChangePendingRequests: Event.None, getPendingRequests: () => [],
+			}));
+			const { turnPromise, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			fire(chatTurnComplete(turnId!, 1000));
+			await turnPromise;
+			agentHostService.dispatchedActions.length = 0;
+			inputModel.setState({ inputText: 'run the' });
+			const produced = await sessionHandler.requestInputSuggestion(sessionResource);
+			const abstained = await sessionHandler.requestInputSuggestion(sessionResource);
+			assert.deepStrictEqual({ produced, abstained, asked }, { produced: true, abstained: false, asked: [['run the'], ['run the']] });
+		}));
+
 		test('restores paused location and distinct debug variables in synchronized drafts', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables);
 			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/debug-location-draft' });

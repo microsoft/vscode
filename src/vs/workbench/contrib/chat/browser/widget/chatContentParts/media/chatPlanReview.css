@@ -235,7 +235,6 @@
 	font-size: var(--vscode-chat-font-size-body-s);
 	box-sizing: border-box;
 	overflow-y: hidden;
-	align-content: center;
 }
 
 .interactive-session .chat-plan-review-container .chat-plan-review-feedback-textarea:focus {
