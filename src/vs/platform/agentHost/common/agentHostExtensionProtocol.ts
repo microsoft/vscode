@@ -46,6 +46,7 @@ import { AgentHostPluginManagementCapability, AgentHostSessionMcpEnablementCapab
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
+import { AgentHostSecondaryAssignmentContextMetaKey, SecondaryAssignmentContextChangedNotification, type ISecondaryAssignmentContextChangedParams } from './meta/agentHostSecondaryAssignmentContextMeta.js';
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 
 export { supportsAgentHostArtifactRemoval } from './meta/agentHostArtifactRemovalMeta.js';
@@ -296,6 +297,8 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostScheduledChatExistingConversationCapabilityMetaKey]?: true;
 	/** Present when this direct client may ask the host's decision model with {@link AskDecisionsExtensionMethod}. */
 	readonly [AgentHostDecisionsCapabilityMetaKey]?: true;
+	/** Present when the host has observed a valid CAPI secondary experiment assignment context. */
+	readonly [AgentHostSecondaryAssignmentContextMetaKey]?: string;
 }
 
 /** Standard AHP initialize response with typed VS Code-specific capability metadata. */
@@ -622,6 +625,7 @@ export interface IAgentHostExtensionNotificationMap {
 	[DevContainerConnectFailureNotification]: ValidatorType<typeof devContainerConnectFailureValidator>;
 	[ClientForwardingDataNotification]: ValidatorType<typeof clientForwardingDataParamsValidator>;
 	[ClientForwardingCloseNotification]: ValidatorType<typeof clientForwardingCloseParamsValidator>;
+	[SecondaryAssignmentContextChangedNotification]: ISecondaryAssignmentContextChangedParams;
 }
 
 export interface IAgentHostWorkspaceTrustRequest {

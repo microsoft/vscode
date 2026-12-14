@@ -67,6 +67,7 @@ import { ITelemetryService, TelemetryConfiguration, TelemetryLevel, TELEMETRY_SE
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import type { IAssignmentService } from '../../../assignment/common/assignment.js';
 import { AgentHostClientAssignmentContextMetaKey, ClientAssignmentContextChangedNotification } from '../../common/meta/agentHostClientAssignmentContextMeta.js';
+import { AgentHostSecondaryAssignmentContextMetaKey, SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, SecondaryAssignmentContextChangedNotification } from '../../common/meta/agentHostSecondaryAssignmentContextMeta.js';
 import { AgentHostArtifactIntegrationsConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostWorkspaceTrustConfigKey, DISABLE_REPO_INFO_TELEMETRY_SETTING_ID, ELIGIBLE_FOR_AUTO_APPROVAL_SETTING_ID, GLOBAL_AUTO_APPROVE_SETTING_ID, telemetryLevelToAgentHostConfigValue, TERMINAL_AUTO_APPROVE_ENABLED_SETTING_ID, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
 import { AgentSandboxSettingId } from '../../../sandbox/common/settings.js';
 import { AgentHostConfigurationSyncScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../configuration/common/configurationRegistry.js';
@@ -143,11 +144,14 @@ class TestClientIdentityTelemetryService implements ITelemetryService {
 	readonly devDeviceId = 'client-dev-device-id';
 	readonly firstSessionDate = '2026-08-14';
 	readonly sendErrorTelemetry = true;
+	readonly experimentProperties: { readonly name: string; readonly value: string }[] = [];
 	publicLog(): void { }
 	publicLog2(): void { }
 	publicLogError(): void { }
 	publicLogError2(): void { }
-	setExperimentProperty(): void { }
+	setExperimentProperty(name: string, value: string): void {
+		this.experimentProperties.push({ name, value });
+	}
 	setCommonProperty(): void { }
 }
 
@@ -10209,6 +10213,51 @@ suite('AgentHostProtocolClient', () => {
 				reconnectMeta: 'exp-a:1',
 				notification: { assignmentContext: 'exp-a:2' },
 				sentBeforeQueuedAction: true,
+			});
+		});
+
+		test('registers validated secondary assignment context from initialize, notifications, and reconnect', async () => {
+			const telemetry = new TestClientIdentityTelemetryService();
+			const { client, transports } = createFactoryClient(createPermissionService(), undefined, telemetry, immediateReconnectPolicy);
+
+			await completeHandshake(transports[0], client.connect(), { [AgentHostSecondaryAssignmentContextMetaKey]: 'secondary:1;flight:a' });
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: 'secondary:2' } });
+			// Invalid payloads are ignored without registering a trusted telemetry property.
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: '' } });
+			transports[0].fireExtensionNotification({ jsonrpc: '2.0', method: SecondaryAssignmentContextChangedNotification, params: { assignmentContext: 'bad value with spaces' } });
+
+			transports[0].fireClose();
+			await waitForReconnecting(client);
+			const replacement = await waitForTransport(transports, 1);
+			replacement.connectDeferred.complete();
+			const reconnect = await waitForRequest(replacement, 'reconnect');
+			replacement.fireMessage({
+				jsonrpc: '2.0',
+				id: reconnect.id,
+				result: {
+					type: ReconnectResultType.Replay,
+					actions: [],
+					missing: [],
+					_meta: { [AgentHostSecondaryAssignmentContextMetaKey]: 'secondary:3;flight:b' },
+				},
+			});
+			await waitForConnectedWithin(client);
+
+			// Malformed _meta on initialize is also ignored.
+			const invalidTelemetry = new TestClientIdentityTelemetryService();
+			const invalid = createFactoryClient(createPermissionService(), undefined, invalidTelemetry, immediateReconnectPolicy);
+			await completeHandshake(invalid.transports[0], invalid.client.connect(), { [AgentHostSecondaryAssignmentContextMetaKey]: 'not valid' });
+
+			assert.deepStrictEqual({
+				experimentProperties: telemetry.experimentProperties,
+				invalidExperimentProperties: invalidTelemetry.experimentProperties,
+			}, {
+				experimentProperties: [
+					{ name: SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, value: 'secondary:1;flight:a' },
+					{ name: SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, value: 'secondary:2' },
+					{ name: SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, value: 'secondary:3;flight:b' },
+				],
+				invalidExperimentProperties: [],
 			});
 		});
 

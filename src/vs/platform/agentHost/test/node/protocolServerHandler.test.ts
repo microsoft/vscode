@@ -91,6 +91,7 @@ import { NullAgentHostClientForwardingService, type IAgentHostClientForwardingSe
 import { ClientForwardingCloseNotification, ClientForwardingDataNotification, OpenClientForwardingExtensionMethod } from '../../common/clientForwardingProtocol.js';
 import { AgentHostClientForwardingCapabilityMetaKey } from '../../common/meta/agentHostClientForwardingMeta.js';
 import { AgentHostClientAssignmentContextMetaKey, ClientAssignmentContextChangedNotification } from '../../common/meta/agentHostClientAssignmentContextMeta.js';
+import { AgentHostSecondaryAssignmentContextMetaKey, SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, SecondaryAssignmentContextChangedNotification } from '../../common/meta/agentHostSecondaryAssignmentContextMeta.js';
 import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../../common/meta/agentHostClientRecentFoldersMeta.js';
 import { getAgentHostGitHubEnvironmentStatus, type IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { getAgentHostDevTunnelStatus, type IAgentHostDevTunnelStatus } from '../../common/meta/agentHostDevTunnelMeta.js';
@@ -12672,6 +12673,63 @@ suite('ProtocolServerHandler', () => {
 				['hostEvent', undefined, 'host:1'],
 			],
 			eventsWithSymbols: 0,
+		});
+	});
+
+	test('propagates secondary assignment context updates and replays current value on initialize and reconnect', async () => {
+		const secondaryNotifications = (transport: MockProtocolTransport) => transport.sent.flatMap(message => {
+			const notification = message as { method?: string; params?: unknown };
+			return !isJsonRpcResponse(message) && notification.method === SecondaryAssignmentContextChangedNotification
+				? [notification.params]
+				: [];
+		});
+
+		const clientA = connectClient('client-a', undefined, agentsWindowAgentHostClientInfo);
+		const unauthenticatedRelay = new MockProtocolTransport(AgentHostTransportKind.WebSocket);
+		unauthenticatedRelay.relayAuthenticated = false;
+		server.simulateConnection(unauthenticatedRelay);
+		unauthenticatedRelay.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'relay-unauth' }));
+
+		// Initial connect before any context exists has no meta entry.
+		assert.strictEqual((findResponse(clientA.sent, 1) as { readonly result: InitializeResult }).result._meta?.[AgentHostSecondaryAssignmentContextMetaKey], undefined);
+
+		// Valid update broadcasts to authenticated client only; duplicates, invalid values, and other properties do not broadcast.
+		agentHostTelemetryService.setExperimentProperty('abexp.assignmentcontext', 'primary:1');
+		agentHostTelemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, 'not valid context');
+		agentHostTelemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, 'secondary:1;flight:a');
+		agentHostTelemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, 'secondary:1;flight:a');
+
+		// New client connecting afterwards receives the latest valid value in initialize _meta.
+		const clientB = connectClient('client-b', undefined, editorWindowAgentHostClientInfo);
+		const unauthenticatedLate = new MockProtocolTransport(AgentHostTransportKind.WebSocket);
+		unauthenticatedLate.relayAuthenticated = false;
+		server.simulateConnection(unauthenticatedLate);
+		unauthenticatedLate.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'relay-unauth-2' }));
+
+		// Client A disconnects, value updates while disconnected, then Client A reconnects and receives the latest value in reconnect _meta.
+		clientA.simulateClose();
+		agentHostTelemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, 'secondary:2;flight:b');
+
+		const clientAReconnect = new MockProtocolTransport(AgentHostTransportKind.WebSocket);
+		server.simulateConnection(clientAReconnect);
+		const reconnected = waitForResponse(clientAReconnect, 2);
+		clientAReconnect.simulateMessage(request(2, 'reconnect', { clientId: 'client-a', lastSeenServerSeq: 0, subscriptions: [] }));
+		const reconnectResult = (await reconnected as { readonly result: { readonly _meta?: Record<string, unknown> } }).result;
+
+		assert.deepStrictEqual({
+			clientANotifications: secondaryNotifications(clientA),
+			clientBInitMeta: (findResponse(clientB.sent, 1) as { readonly result: InitializeResult }).result._meta?.[AgentHostSecondaryAssignmentContextMetaKey],
+			clientBNotifications: secondaryNotifications(clientB),
+			clientAReconnectMeta: reconnectResult._meta?.[AgentHostSecondaryAssignmentContextMetaKey],
+			unauthNotifications: secondaryNotifications(unauthenticatedRelay),
+			unauthLateInitMeta: (findResponse(unauthenticatedLate.sent, 1) as { readonly result: InitializeResult }).result._meta?.[AgentHostSecondaryAssignmentContextMetaKey],
+		}, {
+			clientANotifications: [{ assignmentContext: 'secondary:1;flight:a' }],
+			clientBInitMeta: 'secondary:1;flight:a',
+			clientBNotifications: [{ assignmentContext: 'secondary:2;flight:b' }],
+			clientAReconnectMeta: 'secondary:2;flight:b',
+			unauthNotifications: [],
+			unauthLateInitMeta: undefined,
 		});
 	});
 

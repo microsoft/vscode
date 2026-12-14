@@ -48,6 +48,7 @@ import { AgentHostClientProxyCapabilityMetaKey, servesAgentHostClientProxy } fro
 import { AgentHostClientForwardingCapabilityMetaKey } from '../common/meta/agentHostClientForwardingMeta.js';
 import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../common/meta/agentHostClientRecentFoldersMeta.js';
 import { ClientAssignmentContextChangedNotification, servesAgentHostClientAssignmentContext, type IClientAssignmentContextChangedParams } from '../common/meta/agentHostClientAssignmentContextMeta.js';
+import { readAgentHostSecondaryAssignmentContext, readSecondaryAssignmentContextChangedParams, SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, SecondaryAssignmentContextChangedNotification } from '../common/meta/agentHostSecondaryAssignmentContextMeta.js';
 import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator, ClientForwardingDataNotification, clientForwardingDataParamsValidator, ClientGitConfigExtensionMethod, ClientGitCredentialExtensionMethod, clientGitCredentialParamsValidator, ClientGpgKeysExtensionMethod, DescribeClientForwardingExtensionMethod, OpenClientForwardingExtensionMethod, openClientForwardingParamsValidator, type IAgentHostClientForwardingProvider, type IClientForwardingConnection } from '../common/clientForwardingProtocol.js';
 import { AgentHostMultipleChatProvidersMetaKey } from '../common/meta/agentHostMultipleChatProvidersMeta.js';
 import { localize } from '../../../nls.js';
@@ -1359,11 +1360,12 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			const restoreAuthentication = freshInitialize || !!this._resolveInitialAuthentication || !!this._resolveAdvertisedAuthentication || this._authentication.size > 0 || this._authenticationRestorePending;
 			if (!freshInitialize) {
 				this._authenticationHandshake = result;
-				// Status notifications are not replayed, so take the status the reconnect result reports.
+				// Status notifications are not replayed, so take the status and secondary assignment context the reconnect result reports.
 				transaction(tx => {
 					this._gitHubEnvironment.set(getAgentHostGitHubEnvironmentStatus(result), tx);
 					this._devTunnel.set(getAgentHostDevTunnelStatus(result), tx);
 				});
+				this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(result));
 			}
 			this._applyReconnectResult(result, freshInitialize, restoreAuthentication);
 			if (result.type === ReconnectResultType.Snapshot && resumeChat && !result.snapshots.some(s => s.resource === resumeChat.toString())) {
@@ -1860,6 +1862,13 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._sendExtensionNotification(ClientAssignmentContextChangedNotification, { assignmentContext }, this._canSendHandshakeConfig);
 	}
 
+	private _applySecondaryAssignmentContext(assignmentContext: string | undefined): void {
+		if (!assignmentContext) {
+			return;
+		}
+		this._telemetryService.setExperimentProperty(SECONDARY_ASSIGNMENT_CONTEXT_PROPERTY, assignmentContext);
+	}
+
 	private _applyInitializeResult(result: IAgentHostExtensionInitializeResult, forwardClientConfig = true): Promise<void> | undefined {
 		this._authenticationHandshake = result;
 		transaction(tx => {
@@ -1867,6 +1876,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			this._gitHubEnvironment.set(getAgentHostGitHubEnvironmentStatus(result), tx);
 			this._devTunnel.set(getAgentHostDevTunnelStatus(result), tx);
 		});
+		this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(result));
 		this._startRelayKeepAlive(result._meta);
 		this._serverSeq = result.serverSeq;
 		if (result.defaultDirectory) {
@@ -3982,6 +3992,15 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				this._devTunnel.set(content, undefined);
 			} else {
 				this._logService.error(`[RemoteAgentHostProtocol] Invalid Dev Tunnel status from ${this._address}: ${error?.message}`);
+			}
+			return;
+		}
+		if (notification.method === SecondaryAssignmentContextChangedNotification) {
+			const assignmentContext = readSecondaryAssignmentContextChangedParams(notification.params);
+			if (assignmentContext) {
+				this._applySecondaryAssignmentContext(assignmentContext);
+			} else {
+				this._logService.warn(`[AgentHostProtocolClient] Ignoring invalid secondary assignment context from ${this._address}`);
 			}
 			return;
 		}
