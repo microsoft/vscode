@@ -534,7 +534,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		this.storeLayoutState(this.activeLayoutId, {
 			...withChanges(stored, changes, current),
 			...withPinnedViewContainerChanges(stored, registeredBaseline, changes),
-			...(changes.viewLocations ? { viewLocations: mergeViewLocations(stored.viewLocations, baseline.viewLocations, changes.viewLocations) } : {}),
+			...(changes.viewLocations ? { viewLocations: mergeViewLocations(stored.viewLocations, baseline.viewLocations, changes.viewLocations, id => !!this.viewDescriptorService.getViewContainerById(id)) } : {}),
 		});
 		const bars = this.captureBarPinnedViewContainers();
 		this.baseline = {
@@ -766,6 +766,10 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		const current = this.captureState();
 		this.applyState(current.editorGroups ? getChangedParts({ editorGroups: state.editorGroups }, current) : {});
 
+		// The view locations apply before the parts compare, as they create the view containers that a window created for views moved
+		// into a part of their own, which a part can show
+		this.applyState(getChangedParts({ viewLocations: state.viewLocations }, this.captureState()));
+
 		const withoutMissingViewContainer = <T extends { readonly viewContainerId?: string }>(part: T): Omit<T, 'viewContainerId'> => {
 			if (!part.viewContainerId || this.viewDescriptorService.getViewContainerById(part.viewContainerId)) {
 				return part;
@@ -780,7 +784,6 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			sideBarPinnedViewContainers: state.sideBarPinnedViewContainers,
 			panelPinnedViewContainers: state.panelPinnedViewContainers,
 			auxiliaryBarPinnedViewContainers: state.auxiliaryBarPinnedViewContainers,
-			viewLocations: state.viewLocations,
 		}, this.captureState()));
 	}
 
@@ -1250,9 +1253,13 @@ function mergePinnedViewContainers(stored: readonly IPinnedViewContainerState[] 
 /**
  * Returns stored view locations with the view containers and views that a window moved since its baseline, so that what another window
  * moved of the others stays, also the view containers and views that the window does not have, as for the values of a part. A view
- * container or a view that the window moved back to where it is by default is removed from them.
+ * container or a view that the window moved back to where it is by default is removed from them. A view container that the window no
+ * longer has keeps its location while a view of the stored locations is still in it: the window removes a view container that it
+ * created for views moved into a part of their own once the user moves the last of them out, while another window can have moved
+ * another view into it, and without its location, no window could create it again.
+ * @param hasViewContainer whether the window has a view container.
  */
-function mergeViewLocations(stored: IViewLocationCustomizations | undefined, baseline: IViewLocationCustomizations | undefined, current: IViewLocationCustomizations): IViewLocationCustomizations {
+function mergeViewLocations(stored: IViewLocationCustomizations | undefined, baseline: IViewLocationCustomizations | undefined, current: IViewLocationCustomizations, hasViewContainer: (id: string) => boolean): IViewLocationCustomizations {
 	if (!stored || !baseline) {
 		return current;
 	}
@@ -1271,10 +1278,14 @@ function mergeViewLocations(stored: IViewLocationCustomizations | undefined, bas
 		}
 		return Object.fromEntries(result);
 	};
-	return {
-		viewContainerLocations: merge(stored.viewContainerLocations, baseline.viewContainerLocations, current.viewContainerLocations),
-		viewLocations: merge(stored.viewLocations, baseline.viewLocations, current.viewLocations),
-	};
+	const viewContainerLocations = merge(stored.viewContainerLocations, baseline.viewContainerLocations, current.viewContainerLocations);
+	const viewLocations = merge(stored.viewLocations, baseline.viewLocations, current.viewLocations);
+	for (const viewContainerId of new Set(Object.values(viewLocations))) {
+		if (!Object.hasOwn(viewContainerLocations, viewContainerId) && Object.hasOwn(stored.viewContainerLocations, viewContainerId) && !hasViewContainer(viewContainerId)) {
+			viewContainerLocations[viewContainerId] = stored.viewContainerLocations[viewContainerId];
+		}
+	}
+	return { viewContainerLocations, viewLocations };
 }
 
 /**
