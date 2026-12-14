@@ -85,6 +85,30 @@ suite('Floating panel edge scrollbar', () => {
 		assert.deepStrictEqual({ handled: down.defaultPrevented, before, moved: after > before }, { handled: true, before: 0, moved: true });
 	});
 
+	test('drags the scrollbar from the outer gutter with a fractional card border', () => {
+		const { root, part, scrollable, scrollableNode } = createFixture();
+		root.style.width = '250px';
+		root.style.zoom = '1.5';
+		root.style.transform = 'scale(1.5)';
+		root.style.transformOrigin = 'top left';
+		part.style.borderWidth = '0.666667px';
+		const track = scrollableNode.querySelector<HTMLElement>('.scrollbar.vertical');
+		assert.ok(track);
+		const partBounds = part.getBoundingClientRect();
+		const oldContentRight = partBounds.left + (part.clientLeft + part.clientWidth) * partBounds.width / part.offsetWidth;
+		assert.ok(Math.abs(oldContentRight - track.getBoundingClientRect().right) > 1);
+		const bounds = root.getBoundingClientRect();
+		const x = bounds.right - 0.5;
+		const y = bounds.top + 20;
+		const down = pointerDown(x, y);
+		const before = scrollable.getScrollPosition().scrollTop;
+		assert.ok(down.target);
+		pointer(down.target, 'pointermove', x, y + 50);
+		const after = scrollable.getScrollPosition().scrollTop;
+		pointer(down.target, 'pointerup', x, y + 50);
+		assert.deepStrictEqual({ handled: down.defaultPrevented, before, moved: after > before }, { handled: true, before: 0, moved: true });
+	});
+
 	test('drags the bottom of a thumb with scrollbar arrows without jumping', () => {
 		const { root, scrollable, scrollableNode } = createFixture(true);
 		const slider = scrollableNode.querySelector<HTMLElement>('.scrollbar.vertical > .slider');
