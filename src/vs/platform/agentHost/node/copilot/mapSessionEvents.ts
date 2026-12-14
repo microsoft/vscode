@@ -362,6 +362,8 @@ export interface IMapSessionEventsOptions {
 	readonly interruptedTurnError?: ErrorInfo;
 	readonly resolveSkill?: SkillToolCallResolver;
 	readonly resolveSubagentChatUri?: (toolCallId: string) => string;
+	/** Shows Copilot Fusion passes inline (`chat.experimental.fusionInlinePasses.enabled`), each with its saved final output, instead of as child chats. */
+	readonly fusionInlinePasses?: boolean;
 }
 
 function newTurnBuilder(id: string, text: string, options?: { attachments?: MessageAttachment[]; model?: ModelSelection; agent?: AgentSelection; origin?: MessageKind; startedAt?: string }): ITurnBuilder {
@@ -535,14 +537,14 @@ export async function mapSessionEvents(
 	const toolTitlesByCallId = new Map<string, string>();
 	const toolIntentionsByCallId = new Map<string, string>();
 	const resolveAgentName: ToolAgentNameResolver = agentId => agentDisplayNamesById.get(agentId);
-	// Durable phase outcomes identify the phase tiles that own the committed phase conversation.
+	// Durable phase outcomes identify the phase tiles that own the committed phase conversation. Passes shown inline keep their work in the response.
 	const fusionPhaseToolCallIds = new Set<string>();
 	const resolveFusionPhaseToolCallId = (agentId: string | undefined, fusion: { readonly fusionId: string; readonly phaseId?: string } | null | undefined): string | undefined => {
 		const toolCallId = !agentId && fusion?.phaseId ? getFusionPhaseToolCallId(fusion.fusionId, fusion.phaseId) : undefined;
 		return toolCallId && fusionPhaseToolCallIds.has(toolCallId) ? toolCallId : undefined;
 	};
 	for (const event of events) {
-		if ((event.type === 'assistant.fusion_phase_completed' || event.type === 'assistant.fusion_phase_failed') && !event.agentId && getFusionPhasePresentation(event.data.phaseKind) === 'childChat') {
+		if ((event.type === 'assistant.fusion_phase_completed' || event.type === 'assistant.fusion_phase_failed') && !event.agentId && !options?.fusionInlinePasses && getFusionPhasePresentation(event.data.phaseKind) === 'childChat') {
 			fusionPhaseToolCallIds.add(getFusionPhaseToolCallId(event.data.fusionId, event.data.phaseId));
 		}
 	}
@@ -695,7 +697,7 @@ export async function mapSessionEvents(
 	const pendingSubagentAutoModeResolved = new Map<string, Extract<SessionEvent, { type: 'session.auto_mode_resolved' }>['data']>();
 	const subagentModels = new Map<string, string>();
 	const subagentConfigurations = new Map<string, IAgentRuntimeModelConfiguration>();
-	const fusionReplay = new FusionReplayState(events);
+	const fusionReplay = new FusionReplayState(events, { inlinePasses: options?.fusionInlinePasses });
 	const automaticAnswers = new AutomaticAnswers();
 
 	const recordSubagentModel = (parentToolCallId: string | undefined, model: string | undefined, configuration?: IAgentRuntimeModelConfiguration): void => {
@@ -824,7 +826,8 @@ export async function mapSessionEvents(
 			if (parentBuilder && fusionReplay.drain(parentBuilder.responseParts)) {
 				touch(parentBuilder);
 			}
-			if (e.type === 'assistant.fusion_phase_completed' && !e.agentId && e.data.conversationScope === 'review') {
+			// A pass shown inline carries its review under its own row; otherwise the review is its child chat.
+			if (e.type === 'assistant.fusion_phase_completed' && !e.agentId && e.data.conversationScope === 'review' && !options?.fusionInlinePasses) {
 				const content = formatFusionReviewContent(e.data.content);
 				if (content !== undefined) {
 					ensureSubagentBuilder(getFusionPhaseToolCallId(e.data.fusionId, e.data.phaseId)).responseParts.push({ kind: ResponsePartKind.Markdown, id: generateUuid(), content });
@@ -1208,7 +1211,7 @@ export async function mapSessionEvents(
 						subagentTurnStates.set(parentToolCallId, TurnState.Cancelled);
 					}
 				} else if (!e.agentId) {
-					fusionReplay.interrupt(e.timestamp);
+					fusionReplay.interrupt(e.timestamp, e.id);
 					if (parentBuilder) {
 						fusionReplay.drain(parentBuilder.responseParts);
 					}
@@ -1250,7 +1253,7 @@ export async function mapSessionEvents(
 		flushSubagent(parentToolCallId);
 	}
 
-	return { turns: linkFusionPhaseChats(withImportedToolCalls(withImportedTurnDurations(turns, importedTurnDurations), importedToolCalls), subagentTurns, sessionUriStr), subagentTurnsByToolCallId: subagentTurns };
+	return { turns: linkFusionPhaseChats(withImportedToolCalls(withImportedTurnDurations(turns, importedTurnDurations), importedToolCalls), addFusionPassChats(turns, subagentTurns, options?.logService), sessionUriStr), subagentTurnsByToolCallId: subagentTurns };
 
 	function appendFallbackToolRequests(builder: ITurnBuilder, toolRequests: readonly AssistantMessageToolRequest[], parentToolCallId: string | undefined): void {
 		for (const request of toolRequests) {
@@ -1414,6 +1417,29 @@ function sdkAttachmentToProtocol(
 		default:
 			return undefined;
 	}
+}
+
+/**
+ * A pass shown inline (`chat.experimental.fusionInlinePasses.enabled`) kept a chat of its own with its final output
+ * while it ran, so a run rebuilt from history gives each pass that has saved output the same chat, which opens read-only.
+ */
+function addFusionPassChats(turns: readonly Turn[], subagentTurns: Map<string, Turn[]>, logService: ILogService | undefined): Map<string, Turn[]> {
+	for (const turn of turns) {
+		for (const part of turn.responseParts) {
+			if (part.kind !== ResponsePartKind.ToolCall || part.toolCall.status !== ToolCallStatus.Completed || subagentTurns.has(part.toolCall.toolCallId)) {
+				continue;
+			}
+			const phase = readToolCallMeta(part.toolCall).fusionPhase;
+			const output = phase?.presentation === 'pass' ? phase.output?.trim() : undefined;
+			if (!output) {
+				continue;
+			}
+			const builder = newTurnBuilder(generateUuid(), '', { origin: MessageKind.Tool, startedAt: turn.startedAt });
+			builder.responseParts.push({ kind: ResponsePartKind.Markdown, id: generateUuid(), content: output });
+			subagentTurns.set(part.toolCall.toolCallId, [finalizeTurn(builder, TurnState.Complete, logService)]);
+		}
+	}
+	return subagentTurns;
 }
 
 /** Marks restored phase tiles that own a conversation so their child chats are discovered like subagents. */

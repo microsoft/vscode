@@ -1128,6 +1128,8 @@
 		"--chat-conversation-label-left",
 		"--chat-conversation-rail-left",
 		"--chat-current-response-min-height",
+		"--chat-fusion-pass-indent",
+		"--chat-fusion-pass-rail-left",
 		"--chat-list-scroll-alignment",
 		"--chat-persistent-hook-width",
 		"--chat-persistent-icon-left",

@@ -17,6 +17,7 @@ import { createCopilotSdkPathMapper, toCopilotWorkspace } from '../../node/copil
 import { createStaticContextBlockedError } from '../../node/copilot/copilotSdkChatError.js';
 import { toSessionEvents, type ISessionEvent } from './copilotTestEvents.js';
 import { fusionMainPassTestData as mainPass, fusionTestData as fusion, fusionTestEvent as event } from './copilotFusionTestEvents.js';
+import { getFusionPhaseToolCallId } from '../../node/copilot/copilotFusionProgress.js';
 import { AgentSystemNotificationKind, readAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri.js';
 import { buildMcpResourceUri, buildToolResultResourceUri, parseMcpResourceUri, parseToolResultResourceUri } from '../../common/mcpResourceUri.js';
@@ -164,6 +165,53 @@ suite('mapSessionEvents — history replay', () => {
 			completed: { ...fusion.completed, fusionId, turnId, commitId: `commit-${index}`, finalSourcePhaseId: phaseId },
 		};
 	}
+
+	test('restores Fusion passes shown inline with the committed answer under the pass it came from', async () => {
+		const provisional = { fusionId: 'fusion-1', phaseId: 'phase-0', syntheticModel: 'hydrafusion', policy: 'standard', pattern: 'cascade' };
+		const main = { ...fusion.phaseCompleted, phaseId: 'phase-0', phaseKind: 'primary' as const, content: 'Fixed both bugs.' };
+		const review = { ...fusion.phaseCompleted, phaseId: 'phase-1', phaseKind: 'judge' as const, conversationScope: 'review' as const, verdict: 'accept', content: JSON.stringify({ score: 5, rationale: 'Complete.' }) };
+		const { turns, subagentTurnsByToolCallId } = await mapSessionEvents(session, undefined, [
+			...toSessionEvents([{ type: 'user.message', id: 'user-1', data: { content: 'Fix the retries.' } }]),
+			event('session.fusion_resolved', fusion.resolved),
+			event('assistant.fusion_phase_completed', main),
+			event('assistant.fusion_phase_completed', review),
+			event('assistant.message', { messageId: 'final', content: 'Fixed both bugs.', fusion: { ...provisional, commitId: 'commit-1' } }),
+			event('session.fusion_completed', { ...fusion.completed, finalSourcePhaseId: 'phase-0' }),
+		], { fusionInlinePasses: true });
+		const rows = turns[0].responseParts.map(part => part.kind === ResponsePartKind.ToolCall ? readToolCallMeta(part.toolCall).fusionPhase : undefined);
+		const reviewChat = subagentTurnsByToolCallId.get(getFusionPhaseToolCallId('fusion-1', 'phase-1'))?.flatMap(turn => turn.responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content.split('\n')[0] : part.kind));
+		assert.deepStrictEqual({
+			parts: fusionParts(turns[0].responseParts),
+			outputs: rows.map(row => row && { kind: row.phaseKind, output: row.output?.split('\n')[0], saved: row.outputSaved }),
+			childChats: subagentTurnsByToolCallId.size,
+			reviewChat,
+		}, {
+			parts: ['selected', 'succeeded', 'Fixed both bugs.', 'succeeded'],
+			outputs: [undefined, { kind: 'primary', output: undefined, saved: undefined }, undefined, { kind: 'judge', output: '**Approved** \u00b7 Score: 5/5', saved: undefined }],
+			// The answer's text is in the response; the review keeps its read-only chat with its verdict.
+			childChats: 1,
+			reviewChat: ['**Approved** \u00b7 Score: 5/5'],
+		});
+	});
+
+	test('restores a pass stopped mid-run as Stopped, as it showed live, when passes show inline', async () => {
+		const draft = { ...fusion.phaseFailed, phaseId: 'phase-0', phaseKind: 'draft' as const, status: 'cancelled' as const, reason: 'cancelled', durationMs: 12000 };
+		const events = [
+			...toSessionEvents([{ type: 'user.message', id: 'user-1', data: { content: 'Compare the strategies.' } }]),
+			event('session.fusion_resolved', { ...fusion.resolved, pattern: 'critique' }),
+			event('abort', { reason: 'user_initiated' }, { timestamp: '2026-09-18T12:00:12Z' }),
+			// The runtime records the pass a stop cancelled just after the stop.
+			event('assistant.fusion_phase_failed', draft, { timestamp: '2026-09-18T12:00:12.050Z' }),
+		];
+		const shown = async (fusionInlinePasses: boolean) => (await mapSessionEvents(session, undefined, events, { fusionInlinePasses })).turns[0].responseParts.map(part => {
+			const phase = part.kind === ResponsePartKind.ToolCall ? readToolCallMeta(part.toolCall).fusionPhase : undefined;
+			return phase ? `${phase.phaseKind} ${phase.status} ${phase.duration}` : part.kind === ResponsePartKind.SystemNotification ? `notice ${readAgentSystemNotificationMeta(part).fusionStatus}` : part.kind;
+		});
+		assert.deepStrictEqual({ inline: await shown(true), pills: await shown(false) }, {
+			inline: ['notice selected', 'draft cancelled 11950'],
+			pills: ['notice selected', 'notice cancelled'],
+		});
+	});
 
 	test('restores durable Fusion milestones once without private or provisional content', async () => {
 		const provisional = { fusionId: 'fusion-1', phaseId: 'phase-1', syntheticModel: 'hydrafusion', policy: 'max', pattern: 'cascade' };

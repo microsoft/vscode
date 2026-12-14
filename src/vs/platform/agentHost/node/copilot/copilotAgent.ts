@@ -10957,6 +10957,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 					logService: this._logService,
 					resolveSubagentChatUri: toolCallId => subagentChatUri(context.ownerRef.getSubagentChatUriFormat(), context.ownerSession.toString(), context.chatKey, toolCallId),
 					workingDirectory: metadata.workingDirectory,
+					fusionInlinePasses: this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.FusionInlinePasses) === true,
 					clientToolNames: new Set(this._activeClients.get(context.ownerSession)?.toolSet.merged().map(tool => tool.name) ?? []),
 					model: backing?.model ?? metadata.model,
 					agent: backing?.agent ?? metadata.agent,

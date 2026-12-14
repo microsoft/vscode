@@ -3466,7 +3466,8 @@ export class CopilotAgentSession extends Disposable {
 
 	private _fusionPhaseContentParentToolCallId(phaseToolCallId: string): string | undefined {
 		const phase = this._fusionPhases.get(phaseToolCallId);
-		if (phase === undefined || phase.presentation === 'inline') {
+		// An inline phase and a pass stream into the response; only a phase with a pill gets a chat of its own.
+		if (phase === undefined || phase.presentation !== 'childChat') {
 			return undefined;
 		}
 		this._openFusionPhaseChat(phaseToolCallId, phase.label);
@@ -9321,6 +9322,7 @@ export class CopilotAgentSession extends Disposable {
 				resolveSubagentChatUri: toolCallId => this._subagentChatUri(toolCallId),
 				workingDirectory: this._workingDirectory,
 				clientToolNames: this._clientToolNames,
+				fusionInlinePasses: this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.FusionInlinePasses) === true,
 				resolveSkill: (name, origin) => this._mcpCustomizations.skillForInvocation(name, origin),
 				model: this._launchPlan.kind === 'create'
 					? this._launchPlan.model
@@ -12698,7 +12700,9 @@ export class CopilotAgentSession extends Disposable {
 			if (!call) {
 				return;
 			}
-			const isInlinePhase = this._fusionPhases.get(phaseToolCallId)?.presentation === 'inline';
+			const presentation = this._fusionPhases.get(phaseToolCallId)?.presentation;
+			// An inline phase or a pass already streamed what it showed into the response, so its committed copy is not shown again.
+			const isInlinePhase = presentation === 'inline' || presentation === 'pass';
 			for (const chunk of call.messages) {
 				if ((call.hasToolWork || isInlinePhase) && this._shownProvisionalFusionMessageIds.has(chunk.data.messageId)) {
 					this._logService.trace(`[Copilot:${sessionId}] Ignoring committed Fusion message already shown: ${chunk.data.messageId}`);
@@ -15534,7 +15538,7 @@ export class CopilotAgentSession extends Disposable {
 				this._fusionPhases.set(toolCall.toolCallId, { label: toolCall.displayName, presentation });
 			}
 		}
-		if (update.phase?.presentation === 'childChat') {
+		if (update.phase && update.phase.presentation !== 'inline') {
 			const { toolCall, isNew } = update.phase;
 			if (isNew) {
 				this._beginToolCallRound(undefined);
@@ -15649,7 +15653,7 @@ export class CopilotAgentSession extends Disposable {
 	private _finishFusionPhaseReasoning(phaseToolCallId: string): void {
 		const streamed = this._streamedFusionPhaseOutput.get(phaseToolCallId);
 		this._streamedFusionPhaseOutput.delete(phaseToolCallId);
-		if (this._fusionPhases.get(phaseToolCallId)?.presentation !== 'inline') {
+		if (this._fusionPhases.get(phaseToolCallId)?.presentation === 'childChat') {
 			this._reasoningTiming.finish(phaseToolCallId);
 		} else if (streamed?.hasReasoning) {
 			this._reasoningTiming.finish(undefined);
@@ -15841,6 +15845,7 @@ export class CopilotAgentSession extends Disposable {
 		if (this._shouldDropLateRootTurnEvent(event.type, true)) {
 			return;
 		}
+		this._fusionProgress.setInlinePasses(this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.FusionInlinePasses) === true);
 		const update = this._fusionProgress.accept(event);
 		if (update) {
 			this._emitFusionProgress(update);
@@ -15853,6 +15858,28 @@ export class CopilotAgentSession extends Disposable {
 		if (update?.phase && event.type === 'assistant.fusion_phase_completed' && event.data.conversationScope === 'review') {
 			this._emitFusionReviewContent(event.data);
 		}
+		if (update?.phase?.presentation === 'pass' && (event.type === 'assistant.fusion_phase_completed' || event.type === 'assistant.fusion_phase_failed')) {
+			this._emitFusionPassChat(event, update.phase.toolCall);
+		}
+	}
+
+	/**
+	 * A pass shown inline (`chat.experimental.fusionInlinePasses.enabled`) still gets a chat of its own once it ends,
+	 * holding its final output, so the reader can open it as a read-only chat beside the response.
+	 */
+	private _emitFusionPassChat(event: CopilotFusionPhaseEvent, toolCall: NonNullable<ICopilotFusionProgressUpdate['phase']>['toolCall']): void {
+		const registered = this._fusionPhases.get(toolCall.toolCallId);
+		const savedOutput = readToolCallMeta(toolCall).fusionPhase?.output?.trim();
+		const output = savedOutput || (event.type === 'assistant.fusion_phase_completed' && event.data.conversationScope !== 'review' ? event.data.content?.trim() : undefined);
+		if (!registered || !output) {
+			return;
+		}
+		this._openFusionPhaseChat(toolCall.toolCallId, registered.label);
+		this._emitAction({
+			type: ActionType.ChatResponsePart,
+			turnId: this._turnId,
+			part: { kind: ResponsePartKind.Markdown, id: generateUuid(), content: output },
+		}, toolCall.toolCallId);
 	}
 
 	/**

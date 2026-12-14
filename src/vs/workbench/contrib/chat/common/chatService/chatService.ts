@@ -1389,6 +1389,8 @@ export interface IChatSubagentToolInvocationData {
 	/** Reuse the compact pill for a phase summary without a child-chat navigation target. */
 	presentation?: 'phase';
 	phaseStatus?: AgentFusionPhaseStatus;
+	/** Set when a Copilot Fusion phase shows as an inline pass row (`chat.experimental.fusionInlinePasses.enabled`), not a pill. */
+	fusionPass?: IChatFusionPassData;
 	/** Content-free phase activity, not a tool name or a model-authored summary. */
 	activityDescription?: string;
 	/** Whether the child has reported a turn; false defers its entry, while undefined preserves legacy publication. */
@@ -1429,6 +1431,25 @@ export interface IChatSubagentToolInvocationData {
 /** Phase status is authoritative; ordinary subagents retain their independently observed activity. */
 export function getSubagentIsActive(data: Pick<IChatSubagentToolInvocationData, 'presentation' | 'phaseStatus' | 'isActive'>): boolean | undefined {
 	return data.presentation === 'phase' ? data.phaseStatus === 'running' : data.isActive;
+}
+
+/** A Copilot Fusion pass shown as a row with its output inline in the response. */
+export interface IChatFusionPassData {
+	readonly fusionId: string;
+	readonly phaseId: string;
+	/** The runtime's kind of pass, such as `primary`, `judge`, `repair`, `draft`, `critic`, `revision` or `follow_up`. */
+	readonly phaseKind?: string;
+	readonly pattern?: string;
+	/** A `review` pass ran in an isolated conversation, so its only output is its verdict. */
+	readonly scope?: 'root' | 'review';
+	readonly verdict?: 'approved' | 'changesRequested';
+	readonly score?: number;
+	readonly failureReason?: string;
+	/** The AI credits the pass used. */
+	readonly credits?: number;
+	/** Markdown the row shows as its own output: a review's verdict, or the pass's saved final output after a reload. */
+	readonly output?: string;
+	readonly outputSaved?: boolean;
 }
 
 /**

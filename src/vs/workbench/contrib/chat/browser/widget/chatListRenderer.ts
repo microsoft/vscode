@@ -65,7 +65,10 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatProgressResponseContent, IChatTextEditGroup } from '../../common/model/chatModel.js';
 import { chatSubcommandLeader, IParsedChatRequest } from '../../common/requestParser/chatParserTypes.js';
 import { TerminalToolId } from '../../common/tools/terminalToolIds.js';
-import { ChatAgentVoteDirection, ChatErrorLevel, ChatRequestQueueKind, ElicitationState, IChatConfirmation, IChatContentReference, IChatDisabledClaudeHooksPart, IChatElicitationRequest, IChatElicitationRequestSerialized, IChatExtensionsContent, IChatExternalEdit, IChatFollowup, IChatHookPart, IChatMarkdownContent, IChatMcpServersStarting, IChatMcpServersStartingSerialized, IChatMultiDiffData, IChatMultiDiffDataSerialized, IChatPlanReview, IChatPlanReviewResult, IChatPullRequestContent, IChatQuestionAnswerValue, IChatQuestionAnswers, IChatQuestionCarousel, IChatService, IChatTask, IChatTaskSerialized, IChatThinkingPart, IChatToolInvocation, IChatToolInvocationSerialized, IChatTreeData, IChatUndoStop, IChatUsageModelTotal, isChatFollowup } from '../../common/chatService/chatService.js';
+import { ChatAgentVoteDirection, ChatErrorLevel, ChatRequestQueueKind, ElicitationState, IChatConfirmation, IChatContentReference, IChatDisabledClaudeHooksPart, IChatElicitationRequest, IChatElicitationRequestSerialized, IChatExtensionsContent, IChatExternalEdit, IChatFollowup, IChatHookPart, IChatMarkdownContent, IChatMcpServersStarting, IChatMcpServersStartingSerialized, IChatMultiDiffData, IChatMultiDiffDataSerialized, IChatPlanReview, IChatPlanReviewResult, IChatPullRequestContent, IChatQuestionAnswerValue, IChatQuestionAnswers, IChatQuestionCarousel, IChatService, IChatTask, IChatTaskSerialized, IChatThinkingPart, IChatToolInvocation, IChatToolInvocationSerialized, IChatTreeData, IChatUndoStop, IChatUsageModelTotal, isChatFollowup, formatCopilotCredits, formatCopilotCreditsLabel } from '../../common/chatService/chatService.js';
+import { getFusionPassCreditRows, type IFusionPassCreditRow } from '../../common/chatFusionPasses.js';
+import { ILanguageModelsService } from '../../common/languageModels.js';
+import { getModelProviderLogo } from './input/modelPicker/modelProviderIcons.js';
 import { ChatPlanReviewData } from '../../common/model/chatProgressTypes/chatPlanReviewData.js';
 import { ChatQuestionCarouselData, maskPasswordAnswers } from '../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { localChatSessionType } from '../../common/chatSessionsService.js';
@@ -133,6 +136,8 @@ import { ChatThinkingTitleController } from './chatThinkingTitleController.js';
 import { ChatLayoutTrace, ChatLayoutTraceMethod } from './chatLayoutTrace.js';
 import { aggregateChatEditDiffs, ChatEditStatsButton } from './chatContentParts/chatEditStatsButton.js';
 import { ChatSubagentContentPart } from './chatContentParts/chatSubagentContentPart.js';
+import { ChatFusionPassContentPart, fusionPassRowOwnsOutput, getFusionPassCreditInputs, getFusionPassStepRole, isFusionPassToolInvocation } from './chatContentParts/chatFusionPassContentPart.js';
+import { createModelProviderLogo } from './chatContentParts/chatModelProviderLogo.js';
 import { ChatTreeContentPart, TreePool } from './chatContentParts/chatTreeContentPart.js';
 import { ChatWorkspaceEditContentPart } from './chatContentParts/chatWorkspaceEditContentPart.js';
 import { ChatExternalEditContentPart } from './chatContentParts/chatExternalEditContentPart.js';
@@ -326,6 +331,10 @@ export function getFinalResponseStartIndex(content: ReadonlyArray<IChatRendererC
 	let hasRoutingNotice = false;
 	while (gapStartIndex > 0) {
 		const previous = content[gapStartIndex - 1];
+		// A Copilot Fusion pass row is a step of its own, so an answer never reaches past it.
+		if (isFusionPassToolInvocation(previous)) {
+			break;
+		}
 		if (previous.kind === 'toolInvocation' || previous.kind === 'toolInvocationSerialized') {
 			toolCount++;
 		} else if (previous.kind === 'autoModeResolution') {
@@ -456,6 +465,30 @@ export function moveResponseOutcomeToolsAfterFinalResponse(content: ReadonlyArra
 	return reordered;
 }
 
+/**
+ * Once a Copilot Fusion run has ended, a review that came after its answer, such as the review that approved it,
+ * is one of the run's steps, so it moves to just before the whole answer. Only reviews move: a review's verdict is
+ * the row's own output, while any other pass owns the transcript after its row, which must stay under it.
+ */
+export function moveFusionPassRowsBeforeFinalResponse(content: ReadonlyArray<IChatRendererContent>): IChatRendererContent[] {
+	const finalResponseStartIndex = getFinalResponseStartIndex(content);
+	if (finalResponseStartIndex === undefined) {
+		return [...content];
+	}
+	let finalResponseEndIndex = finalResponseStartIndex;
+	while (content[finalResponseEndIndex]?.kind === 'markdownContent') {
+		finalResponseEndIndex++;
+	}
+	const trailingReviews = new Set<IChatRendererContent>(content.slice(finalResponseEndIndex).filter(part => isFusionPassToolInvocation(part) && part.toolSpecificData.fusionPass.scope === 'review'));
+	if (!trailingReviews.size) {
+		return [...content];
+	}
+	const reordered = content.filter(part => !trailingReviews.has(part));
+	// The answer can reach back past a single tool call, which the completed response disclosure keeps with it.
+	reordered.splice(getFinalResponseStartIndex(content, true) ?? finalResponseStartIndex, 0, ...trailingReviews);
+	return reordered;
+}
+
 export function formatCompletedResponseDisclosureLabel(stepCount: number, elapsedMs: number | undefined): string {
 	const elapsed = formatChatResponseElapsedTime(elapsedMs);
 	if (stepCount === 1) {
@@ -470,8 +503,19 @@ export function formatCompletedResponseDisclosureLabel(stepCount: number, elapse
 
 export function getVisibleCompletedResponseItemCount(nodes: ReadonlyArray<Node>): number {
 	let visibleItemCount = 0;
+	let followsPassWithOutput = false;
 	for (const node of nodes) {
 		if (dom.isHTMLElement(node) && (node.hidden || node.style.display === 'none')) {
+			continue;
+		}
+		// A Copilot Fusion pass is one step: its output belongs to its row.
+		const passRole = dom.isHTMLElement(node) ? getFusionPassStepRole(node, followsPassWithOutput) : undefined;
+		if (passRole === 'passRow') {
+			visibleItemCount++;
+			followsPassWithOutput = fusionPassRowOwnsOutput(node as HTMLElement);
+			continue;
+		}
+		if (passRole === 'passOutput') {
 			continue;
 		}
 		if (dom.isHTMLElement(node) && node.classList.contains('chat-tool-chain') && !node.classList.contains('chat-tool-chain-collapsible')) {
@@ -487,17 +531,28 @@ export function getVisibleCompletedResponseItemCount(nodes: ReadonlyArray<Node>)
 }
 
 /**
+ * The AI credits of a Copilot Fusion response shown inline, per step and model, with the total they add up to.
+ */
+export interface IResponseFusionPassCredits {
+	readonly rows: readonly IFusionPassCreditRow[];
+	readonly total: number;
+	/** Whether each model is led by its provider's logo, as `chat.modelLogos.enabled` says. */
+	readonly showModelLogos?: boolean;
+}
+
+/**
  * Response details shown when hovering the response footer's model and credits
  * stat. Provider call-level token reports are aggregated by model for the whole
- * turn.
+ * turn. A Copilot Fusion response shown inline lists its AI credits per step and
+ * model first, then the total.
  *
  * Returns `undefined` when the provider reported no totals, in which case no
  * hover should be shown at all. The result doubles as managed-hover content and
  * carries a footer label with exact counts but no completion time, since the
  * verbose footer already includes it in its accessible name.
  */
-export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTotal[] | undefined, completedAt?: number): { readonly markdown: MarkdownString; readonly markdownNotSupportedFallback: string; readonly footerAriaLabel: string } | undefined {
-	if (!modelTotals?.length) {
+export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTotal[] | undefined, completedAt?: number, fusionPassCredits?: IResponseFusionPassCredits): { readonly markdown: MarkdownString; readonly markdownNotSupportedFallback: string; readonly footerAriaLabel: string } | undefined {
+	if (!modelTotals?.length && !fusionPassCredits?.rows.length) {
 		return undefined;
 	}
 
@@ -516,7 +571,24 @@ export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTo
 		markdown.appendMarkdown(`${escapeMarkdownSyntaxTokens(completed)}\n\n`);
 	}
 
-	for (const total of modelTotals) {
+	if (fusionPassCredits?.rows.length) {
+		markdown.supportThemeIcons = true;
+		const escapeCell = (text: string) => escapeMarkdownSyntaxTokens(text).replace(/\|/g, '\\|');
+		markdown.appendMarkdown(`| ${escapeCell(localize('chat.responseTokenStats.fusionStep', "Step"))} | ${escapeCell(localize('chat.responseTokenStats.fusionModel', "Model"))} | ${escapeCell(localize('chat.responseTokenStats.fusionCredits', "AI credits"))} |\n|:--|:--|--:|\n`);
+		for (const row of fusionPassCredits.rows) {
+			const logo = fusionPassCredits.showModelLogos === false ? undefined
+				: row.isRouting ? Codicon.copilot : getModelProviderLogo(row.modelName, row.model || undefined, undefined);
+			const icon = logo ? `$(${logo.id}) ` : '';
+			const credits = formatCopilotCredits(row.credits);
+			markdown.appendMarkdown(`| ${escapeCell(row.label)} | ${icon}${escapeCell(row.modelName)} | ${escapeCell(credits)} |\n`);
+			tokenDetailsAriaParts.push(localize('chat.responseTokenStats.fusionRow', "{0}, {1}: {2}", row.label, row.modelName, formatCopilotCreditsLabel(row.credits)));
+		}
+		const total = localize('chat.responseTokenStats.fusionTotal', "AI credits: {0}", formatCopilotCredits(fusionPassCredits.total));
+		markdown.appendMarkdown(`\n**${escapeMarkdownSyntaxTokens(total)}**\n\n`);
+		tokenDetailsAriaParts.push(total);
+	}
+
+	for (const total of modelTotals ?? []) {
 		const model = localize('chat.responseTokenStats.model', "Model: {0}", total.model);
 		const input = formatInputTokens(formatTokenCount(total.inputTokens));
 		markdown.appendMarkdown(`${escapeMarkdownSyntaxTokens(model)}\n\n`);
@@ -540,6 +612,31 @@ export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTo
 	const footerAriaLabel = [title, ...tokenDetailsAriaParts].join('. ');
 	const markdownNotSupportedFallback = [title, completed, ...tokenDetailsAriaParts].filter(value => value !== undefined).join('. ');
 	return { markdown, markdownNotSupportedFallback, footerAriaLabel };
+}
+
+/**
+ * The response details a Copilot Fusion response's footer opens: one row per step and model, with the provider's
+ * logo and the AI credits, then the total the rows add up to.
+ */
+export function renderFusionPassCreditsWidget(credits: IResponseFusionPassCredits): HTMLElement {
+	const widget = $('.chat-fusion-credits');
+	dom.append(widget, $('span.chat-fusion-credits-title', undefined, localize('chat.responseTokenStats.title', "Response details")));
+	dom.append(widget, $('span.chat-fusion-credits-column', undefined, localize('chat.responseTokenStats.fusionCredits', "AI credits")));
+	for (const row of credits.rows) {
+		dom.append(widget, $('span.chat-fusion-credits-step', undefined, row.label));
+		const model = dom.append(widget, $('span.chat-fusion-credits-model'));
+		const logo = credits.showModelLogos === false ? undefined
+			: row.isRouting ? Codicon.copilot : getModelProviderLogo(row.modelName, row.model || undefined, undefined);
+		if (logo) {
+			model.appendChild(createModelProviderLogo(logo));
+		}
+		dom.append(model, $('span.chat-fusion-credits-model-name', undefined, row.modelName));
+		dom.append(widget, $('span.chat-fusion-credits-amount', undefined, formatCopilotCredits(row.credits)));
+	}
+	dom.append(widget, $('.chat-fusion-credits-divider', { 'aria-hidden': 'true' }));
+	dom.append(widget, $('span.chat-fusion-credits-total-label', undefined, localize('chat.responseTokenStats.fusionTotalLabel', "Total")));
+	dom.append(widget, $('span.chat-fusion-credits-total', undefined, formatCopilotCredits(credits.total)));
+	return widget;
 }
 
 export function shouldCollapseCompletedResponsePart(part: IChatRendererContent): boolean {
@@ -2223,12 +2320,14 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				renderChatResponseDetails(templateData.footerDetailsContainer, undefined, undefined, undefined, false);
 			}
 			const details = isResponseVM(element) && !rendersInlineSystemNotificationTiming ? element.result?.details : undefined;
+			// A Copilot Fusion response shown inline lists the AI credits of each step and model.
+			const fusionPassCredits = isResponseVM(element) && !rendersInlineSystemNotificationTiming ? this.getFusionPassCredits(element) : undefined;
 			// Providers report usage asynchronously, often after the footer has already
 			// rendered, so the breakdown is recomputed on every render pass. Sessions
 			// whose provider reports no totals get no hover rather than an empty one.
 			const tokenStats = isResponseVM(element)
 				&& !rendersInlineSystemNotificationTiming
-				? formatResponseTokenStats(element.model.usage?.modelTotals, element.model.completionTimestamp)
+				? formatResponseTokenStats(element.model.usage?.modelTotals, element.model.completionTimestamp, fusionPassCredits)
 				: undefined;
 			const responseStats = this.configService.getValue<ChatResponseStats>(ChatConfiguration.ResponseStats);
 			const workingTime = isResponseVM(element) && !rendersInlineSystemNotificationTiming && element.isComplete
@@ -2252,12 +2351,15 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			// would re-key the hover service's target map and leave the container
 			// unregistered for `workbench.action.showHover`.
 			const tokenStatsHover = templateData.responseTokenStatsHover;
-			if (!tokenStats) {
+			// A Copilot Fusion response's footer opens the AI credits of its steps instead of the token counts.
+			const hoverContent = fusionPassCredits ? renderFusionPassCreditsWidget(fusionPassCredits) : tokenStats;
+			templateData.footerDetailsContainer.classList.toggle('chat-response-details-fusion-credits', !!fusionPassCredits);
+			if (!hoverContent) {
 				tokenStatsHover.clear();
 			} else if (tokenStatsHover.value) {
-				tokenStatsHover.value.update(tokenStats);
+				tokenStatsHover.value.update(hoverContent);
 			} else {
-				tokenStatsHover.value = this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), templateData.footerDetailsContainer, tokenStats);
+				tokenStatsHover.value = this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), templateData.footerDetailsContainer, hoverContent);
 			}
 			if (!completedAtElement) {
 				responseTimingListeners.clear();
@@ -2822,7 +2924,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			// The part will hide itself if the list is empty.
 			content.push({ kind: 'references', references: element.contentReferences });
 			const responseContent = annotateSpecialMarkdownContent(element.response.value);
-			content.push(...(element.isComplete ? moveResponseOutcomeToolsAfterFinalResponse(responseContent) : responseContent));
+			content.push(...(element.isComplete ? moveFusionPassRowsBeforeFinalResponse(moveResponseOutcomeToolsAfterFinalResponse(responseContent)) : responseContent));
 			if (element.codeCitations.length) {
 				content.push({ kind: 'codeCitations', citations: element.codeCitations });
 			}
@@ -4360,6 +4462,10 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 			const renderPart = () => {
 				const newPart = this.renderChatContentPart(partToRender, templateData, context, batchedSubagentParts, retainedToolParts);
+				if (newPart?.domNode) {
+					// Lets a Copilot Fusion pass row tell its pass's output from the response's own parts that follow it.
+					newPart.domNode.dataset.chatPartKind = partToRender.kind;
+				}
 				if (newPart && rebuildThinkingGroup) {
 					const newThinkingOwner = this.getThinkingPartOwner(newPart);
 					if (newThinkingOwner) {
@@ -4543,7 +4649,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			return;
 		}
 
-		const responseContent = annotateSpecialMarkdownContent(element.response.value);
+		const responseContent = moveFusionPassRowsBeforeFinalResponse(annotateSpecialMarkdownContent(element.response.value));
 		const responseFinalStartIndex = getFinalResponseStartIndexAfterMovingResponseOutcomeTools(responseContent, true);
 		const finalResponseStartIndex = responseFinalStartIndex === undefined ? undefined : responseFinalStartIndex + 1;
 		if (finalResponseStartIndex === undefined || !isFinalResponseRendered(content, finalResponseStartIndex) || finalResponseStartIndex === 0 || !content.slice(0, finalResponseStartIndex).some(part => part.kind !== 'references' || part.references.length > 0)) {
@@ -4807,7 +4913,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		const incrementalRendering = this.configService.getValue<boolean>(ChatConfiguration.IncrementalRendering) === true;
 
 		const responseContent = annotateSpecialMarkdownContent(element.response.value);
-		const renderableResponse = element.isComplete ? moveResponseOutcomeToolsAfterFinalResponse(responseContent) : responseContent;
+		const renderableResponse = element.isComplete ? moveFusionPassRowsBeforeFinalResponse(moveResponseOutcomeToolsAfterFinalResponse(responseContent)) : responseContent;
 
 		this.traceLayout('getNextProgressiveRenderContent', () => `Want to render ${data.numWordsToRender} at ${data.rate} words/s, counting...`);
 		let numNeededWords = data.numWordsToRender;
@@ -5185,6 +5291,23 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 
 		return false;
+	}
+
+	/** The AI credits per step and model of a Copilot Fusion response shown inline, for its details. */
+	private getFusionPassCredits(element: IChatResponseViewModel): IResponseFusionPassCredits | undefined {
+		const parts = element.response.value as ReadonlyArray<IChatRendererContent>;
+		if (!parts.some(isFusionPassToolInvocation)) {
+			return undefined;
+		}
+		const languageModelsService = this.instantiationService.invokeFunction(accessor => accessor.get(ILanguageModelsService));
+		const inputs = getFusionPassCreditInputs(parts, languageModelsService, element.sessionResource);
+		const total = element.model.usage?.copilotCredits;
+		const rows = getFusionPassCreditRows(inputs, total);
+		return rows ? {
+			rows,
+			total: Math.round(rows.reduce((sum, row) => sum + row.credits, 0) * 10) / 10,
+			showModelLogos: this.configService.getValue<boolean>(ChatConfiguration.ModelLogos) !== false,
+		} : undefined;
 	}
 
 	private getSubagentPart(renderedParts: ReadonlyArray<IChatContentPart> | undefined, subAgentInvocationId?: string): ChatSubagentContentPart | undefined {
@@ -5878,6 +6001,13 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 
 		const codeBlockStartIndex = context.codeBlockStartIndex;
+
+		// A Copilot Fusion pass shown inline is a row of its own, never grouped with tools or a subagent's work.
+		if (isFusionPassToolInvocation(toolInvocation) && isResponseVM(context.element)) {
+			toolInvocation.isAttachedToThinking = false;
+			this.finalizeCurrentThinkingPart(context, templateData);
+			return this.instantiationService.createInstance(ChatFusionPassContentPart, toolInvocation, context, this.chatContentMarkdownRenderer);
+		}
 
 		// Subagent tools are grouped into their own block, so unlike a tool that joins the parent's flow
 		// they must not end the thinking part the parent keeps streaming alongside a background subagent.
@@ -7020,7 +7150,9 @@ function isSubagentToolInvocation(invocation: IChatToolInvocation | IChatToolInv
 }
 
 function isActiveSubagentToolInvocation(invocation: IChatToolInvocation | IChatToolInvocationSerialized): boolean {
+	// A Copilot Fusion pass shown inline is a step of the response, not a subagent.
 	return invocation.toolSpecificData?.kind === 'subagent'
+		&& !invocation.toolSpecificData.fusionPass
 		&& (invocation.toolSpecificData.isActive ?? !IChatToolInvocation.isComplete(invocation));
 }
 

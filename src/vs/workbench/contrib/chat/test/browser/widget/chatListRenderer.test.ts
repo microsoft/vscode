@@ -74,7 +74,7 @@ import { getCompactCodicon } from '../../../browser/chatIcons.js';
 import { IChatToolRiskAssessmentService } from '../../../browser/tools/chatToolRiskAssessmentService.js';
 import { completedToolCallToSerialized, finalizeToolInvocation, toolCallStateToInvocation, toolCallStateToPreparedInvocation, updateRunningToolSpecificData } from '../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { AcceptToolConfirmationActionId, registerChatToolActions, SkipToolConfirmationActionId } from '../../../browser/actions/chatToolActions.js';
-import { buildPlanReviewProgressContent, ChatListItemRenderer, endsWithActiveSubagentContent, endsWithCompletedQuestionInteraction, formatCompletedResponseDisclosureLabel, formatResponseTokenStats, getCompletedResponseCollapseEndIndex, getFinalResponseStartIndex, getFinalResponseStartIndexAfterMovingResponseOutcomeTools, getPersistentActivityLabel, getPersistentBackgroundActivity, getPersistentProgressState, getTrailingProgressLabel, getVisibleCompletedResponseItemCount, getWorkingProgressRelevantParts, IChatListItemTemplate, isAnchorTarget, isBlockingToolState, isFinalResponseRendered, isWaitingForMcpServers, moveResponseOutcomeToolsAfterFinalResponse, reconcileChatItemHeight, renderChatRequestTimestamp, renderChatResponseDetails, shouldCollapseCompletedResponsePart, shouldCreateGroupedThinkingPart, shouldHideChatUserIdentity, shouldPinToolInvocationToThinking, shouldRenderInitialProgressiveContentImmediately, shouldScheduleInitialHeightChange, shouldShowFileChangesSummaryForSettings, shouldShowTurnPillsSummary, shouldStartNewCollapsedThinkingGroup } from '../../../browser/widget/chatListRenderer.js';
+import { buildPlanReviewProgressContent, ChatListItemRenderer, endsWithActiveSubagentContent, endsWithCompletedQuestionInteraction, formatCompletedResponseDisclosureLabel, formatResponseTokenStats, renderFusionPassCreditsWidget, getCompletedResponseCollapseEndIndex, getFinalResponseStartIndex, getFinalResponseStartIndexAfterMovingResponseOutcomeTools, getPersistentActivityLabel, getPersistentBackgroundActivity, getPersistentProgressState, getTrailingProgressLabel, getVisibleCompletedResponseItemCount, getWorkingProgressRelevantParts, IChatListItemTemplate, isAnchorTarget, isBlockingToolState, isFinalResponseRendered, isWaitingForMcpServers, moveFusionPassRowsBeforeFinalResponse, moveResponseOutcomeToolsAfterFinalResponse, reconcileChatItemHeight, renderChatRequestTimestamp, renderChatResponseDetails, shouldCollapseCompletedResponsePart, shouldCreateGroupedThinkingPart, shouldHideChatUserIdentity, shouldPinToolInvocationToThinking, shouldRenderInitialProgressiveContentImmediately, shouldScheduleInitialHeightChange, shouldShowFileChangesSummaryForSettings, shouldShowTurnPillsSummary, shouldStartNewCollapsedThinkingGroup } from '../../../browser/widget/chatListRenderer.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetRegistry } from '../../../browser/attachments/chatAttachmentWidgetRegistry.js';
@@ -331,6 +331,36 @@ suite('ChatListRenderer', () => {
 				});
 			});
 
+			test('moves a Copilot Fusion review that came after the answer to before the whole answer, and leaves other passes with their output', async () => {
+				const tool = async (id: string, scope?: 'root' | 'review') => {
+					const invocation = new ChatToolInvocation(
+						{ invocationMessage: id, toolSpecificData: scope ? { kind: 'subagent', fusionPass: { fusionId: 'run', phaseId: id, scope } } : undefined },
+						{ id: 'test_tool', displayName: 'Test Tool', modelDescription: 'Test tool', source: ToolDataSource.Internal },
+						id, undefined, {},
+					);
+					await invocation.didExecuteTool(undefined);
+					return invocation;
+				};
+				const draft = await tool('draft', 'root');
+				const review = await tool('review', 'review');
+				const revision = await tool('revision', 'root');
+				const read = await tool('read');
+				const check = await tool('check');
+				const thinking = { kind: 'thinking', value: 'Reasoning' } as const;
+				const answer = { kind: 'markdownContent', content: new MarkdownString('Detailed answer') } as const;
+				const closing = { kind: 'markdownContent', content: new MarkdownString('Closing line') } as const;
+				assert.deepStrictEqual([
+					moveFusionPassRowsBeforeFinalResponse([draft, read, thinking, answer, review]),
+					moveFusionPassRowsBeforeFinalResponse([draft, thinking, answer, check, closing, review]),
+					// Stopped while revising, before the revision wrote any text: its row keeps its reasoning under it.
+					moveFusionPassRowsBeforeFinalResponse([draft, read, answer, review, revision, thinking]),
+				], [
+					[draft, read, thinking, review, answer],
+					[draft, thinking, review, answer, check, closing],
+					[draft, read, review, answer, revision, thinking],
+				]);
+			});
+
 			test('finds the trailing markdown response while leaving trailing adjuncts in place', () => {
 				assert.deepStrictEqual([
 					getFinalResponseStartIndex([
@@ -395,6 +425,14 @@ suite('ChatListRenderer', () => {
 				const summaries = getVisibleCompletedResponseItemCount([chain]);
 				chain.classList.remove('chat-tool-chain');
 				assert.deepStrictEqual({ tools, summaries, legacyGroups: getVisibleCompletedResponseItemCount([chain]) }, { tools: 2, summaries: 1, legacyGroups: 1 });
+			});
+
+			test('counts a Copilot Fusion pass as one step, without the output under its row', () => {
+				const pass = dom.$('.chat-thinking-box.chat-fusion-pass');
+				const passTools = dom.$('.chat-thinking-box.chat-tool-chain-collapsible.chat-fusion-pass-owned');
+				const passText = dom.$('.chat-markdown-part.chat-fusion-pass-owned');
+				const nextPass = dom.$('.chat-thinking-box.chat-fusion-pass');
+				assert.strictEqual(getVisibleCompletedResponseItemCount([pass, passTools, passText, nextPass]), 2);
 			});
 
 			test('keeps MCP apps outside completed response disclosure', () => {
@@ -989,6 +1027,58 @@ suite('ChatListRenderer', () => {
 				undefined,
 				undefined,
 			]);
+		});
+
+		test('lists a Copilot Fusion response\'s AI credits per step and model before the token usage', () => {
+			const stats = formatResponseTokenStats([
+				{ model: 'GPT-6.1 Sol', inputTokens: 40, cachedTokens: 0, outputTokens: 12 },
+			], undefined, {
+				rows: [
+					{ label: 'Answer', model: 'gpt-6.1-sol', modelName: 'GPT-6.1 Sol', credits: 9.1 },
+					{ label: 'Review', model: 'claude-opus-5.5', modelName: 'Claude | Opus', credits: 0.1 },
+					{ label: 'Routing', model: '', modelName: 'Copilot Fusion', credits: 0.2, isRouting: true },
+				],
+				total: 9.4,
+			});
+			const markdown = stats?.markdown.value ?? '';
+			assert.deepStrictEqual({
+				table: markdown.slice(markdown.indexOf('| Step'), markdown.indexOf('Model: GPT-6.1 Sol')).replace(/\$\([^)]+\) /g, ''),
+				icons: stats?.markdown.supportThemeIcons,
+				routingIcon: markdown.includes('$(copilot) Copilot Fusion'),
+				footerAriaLabel: stats?.footerAriaLabel,
+			}, {
+				table: '| Step | Model | AI credits |\n|:--|:--|--:|\n| Answer | GPT-6.1 Sol | 9.1 |\n| Review | Claude \\| Opus | 0.1 |\n| Routing | Copilot Fusion | 0.2 |\n\n**AI credits: 9.4**\n\n',
+				icons: true,
+				routingIcon: true,
+				footerAriaLabel: 'Response details. Answer, GPT-6.1 Sol: 9.1 credits. Review, Claude | Opus: 0.1 credits. Routing, Copilot Fusion: 0.2 credits. AI credits: 9.4. Model: GPT-6.1 Sol. Input tokens: 40. Output tokens: 12',
+			});
+		});
+
+		test('opens a Copilot Fusion response\'s AI credits as a table of steps that adds up to the total', () => {
+			const widget = renderFusionPassCreditsWidget({
+				rows: [
+					{ label: 'Draft', model: 'claude-opus-5.5', modelName: 'Claude Opus 5.5', credits: 19.7 },
+					{ label: 'Critique (failed)', model: 'gpt-6-luna', modelName: 'GPT-6 Luna', credits: 0.2 },
+					{ label: 'Routing', model: '', modelName: 'Copilot Fusion', credits: 0.1, isRouting: true },
+				],
+				total: 20,
+			});
+			const text = (selector: string) => [...widget.querySelectorAll(selector)].map(element => element.textContent);
+			assert.deepStrictEqual({
+				header: text('.chat-fusion-credits-title, .chat-fusion-credits-column'),
+				steps: text('.chat-fusion-credits-step'),
+				models: text('.chat-fusion-credits-model-name'),
+				credits: text('.chat-fusion-credits-amount'),
+				total: text('.chat-fusion-credits-total-label, .chat-fusion-credits-total'),
+				logos: widget.querySelectorAll('.chat-fusion-credits-model .chat-model-provider-logo').length,
+			}, {
+				header: ['Response details', 'AI credits'],
+				steps: ['Draft', 'Critique (failed)', 'Routing'],
+				models: ['Claude Opus 5.5', 'GPT-6 Luna', 'Copilot Fusion'],
+				credits: ['19.7', '0.2', '0.1'],
+				total: ['Total', '20'],
+				logos: 3,
+			});
 		});
 
 		test('folds the token usage summary into the footer accessible name without duplicating the completion time', () => {
