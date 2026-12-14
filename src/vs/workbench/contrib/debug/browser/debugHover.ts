@@ -373,6 +373,8 @@ export class DebugHoverWidget implements IContentWidget {
 			this.isUpdatingTree = true;
 			this.tree.setInput(expression).finally(() => {
 				this.isUpdatingTree = false;
+				// Content size events fired during setInput were skipped (and are latched), so lay out now
+				this.layoutTreeAndContainer();
 			});
 		}
 
