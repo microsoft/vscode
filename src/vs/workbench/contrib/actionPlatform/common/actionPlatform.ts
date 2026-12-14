@@ -25,6 +25,7 @@ export const enum ActionPlatformCommands {
 	SignIn = 'actionPlatform.signIn',
 	SignOut = 'actionPlatform.signOut',
 	SwitchAccount = 'actionPlatform.switchAccount',
+	SwitchServer = 'actionPlatform.switchServer',
 	ToggleSession = 'actionPlatform.toggleSession',
 	OpenSettings = 'actionPlatform.openSettings',
 	SignInWithToken = 'actionPlatform.signInWithToken',

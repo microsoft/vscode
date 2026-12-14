@@ -12,10 +12,11 @@ import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { ACTION_PLATFORM_DEFAULT_SCOPE } from '../../../../platform/actionPlatformRequest/common/actionPlatformCli.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
@@ -28,6 +29,7 @@ import {
 	ACTION_PLATFORM_AUTH_PROVIDER_LABEL,
 	ActionPlatformCommands,
 	ActionPlatformSettings,
+	normalizeServerUrl,
 } from '../common/actionPlatform.js';
 import { ActionPlatformAuthenticationProvider, IActionPlatformSession } from './actionPlatformAuthenticationProvider.js';
 import { IActionPlatformService } from './actionPlatformService.js';
@@ -204,12 +206,12 @@ class ActionPlatformContribution extends Disposable implements IWorkbenchContrib
 	}
 
 	private signedInTooltip(session: IActionPlatformSession): MarkdownString {
-		const tooltip = new MarkdownString(undefined, { isTrusted: { enabledCommands: [ActionPlatformCommands.SignOut] } });
+		const tooltip = new MarkdownString(undefined, { isTrusted: { enabledCommands: [ActionPlatformCommands.SignOut, ActionPlatformCommands.SwitchServer] } });
 
 		tooltip.appendMarkdown(localize('actionPlatform.tooltipTitle', "**Action Platform**"));
 		tooltip.appendMarkdown('\n\n');
 		tooltip.appendText(localize('actionPlatform.tooltipServer', "Server: {0}", session.server));
-		tooltip.appendMarkdown(`\n\n[${localize('actionPlatform.tooltipSignOut', "Sign Out")}](command:${ActionPlatformCommands.SignOut})`);
+		tooltip.appendMarkdown(`\n\n[${localize('actionPlatform.tooltipSignOut', "Sign Out")}](command:${ActionPlatformCommands.SignOut}) \u00b7 [${localize('actionPlatform.tooltipSwitchServer', "Switch Server")}](command:${ActionPlatformCommands.SwitchServer})`);
 
 		return tooltip;
 	}
@@ -320,6 +322,36 @@ registerAction2(class extends Action2 {
 		const notificationService = accessor.get(INotificationService);
 
 		await provider?.removeAllSessions();
+
+		return signIn(authenticationService, notificationService);
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({ id: ActionPlatformCommands.SwitchServer, title: localize2('actionPlatform.switchServer', "Switch Server"), category, f1: true });
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const authenticationService = accessor.get(IAuthenticationService);
+		const notificationService = accessor.get(INotificationService);
+		const configurationService = accessor.get(IConfigurationService);
+		const value = await accessor.get(IQuickInputService).input({
+			title: localize('actionPlatform.switchServerTitle', "Action Platform server"),
+			prompt: localize('actionPlatform.switchServerPrompt', "URL of the Action Platform server to sign in to"),
+			value: configurationService.getValue<string>(ActionPlatformSettings.ServerUrl) ?? '',
+			placeHolder: 'https://platform.example.com',
+			ignoreFocusLost: true,
+			validateInput: async input => normalizeServerUrl(input) ? undefined : localize('actionPlatform.switchServerInvalid', "Enter an http(s) URL.")
+		});
+		const server = normalizeServerUrl(value);
+
+		if (!server) {
+			return;
+		}
+
+		await provider?.removeAllSessions();
+		await configurationService.updateValue(ActionPlatformSettings.ServerUrl, server, ConfigurationTarget.USER);
 
 		return signIn(authenticationService, notificationService);
 	}
