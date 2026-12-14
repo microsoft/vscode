@@ -516,4 +516,6 @@ import './contrib/aiToolUsage/browser/aiToolUsage.contribution.js';
 // Opener
 import './contrib/opener/browser/opener.contribution.js';
 
+import './contrib/actionPlatform/browser/actionPlatform.contribution.js';
+
 //#endregion
