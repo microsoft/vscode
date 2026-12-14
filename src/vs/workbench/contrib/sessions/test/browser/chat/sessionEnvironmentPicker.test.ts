@@ -296,6 +296,41 @@ suite('SessionEnvironmentPicker', () => {
 		});
 	});
 
+	test('shows the selected remote\'s connection status while it is not connected', () => {
+		const instantiation = store.add(new TestInstantiationService());
+		instantiation.stub(IActionWidgetService, upcastPartial<IActionWidgetService>({ isVisible: false, hide: () => { } }));
+		instantiation.stub(IMenuService, { getMenuActions: () => [] });
+		instantiation.stub(IContextKeyService, new MockContextKeyService());
+		instantiation.stub(IKeybindingService, new MockKeybindingService());
+		instantiation.stub(IHoverService, NullHoverService);
+		instantiation.stub(ICommandService, {});
+		const configuration = new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: false });
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		instantiation.stub(IConfigurationService, configuration);
+		const connection = observableValue<RemoteAgentHostConnectionStatus>('connection', RemoteAgentHostConnectionStatus.connected);
+		const host = upcastPartial<IAgentHostSessionsProvider>({ ...provider('agenthost-remote', 'remote'), label: 'Build Box', connectionStatus: connection });
+		instantiation.stub(ISessionsProvidersService, { getProvider: <T extends ISessionsProvider>(id: string) => (id === host.id ? host : undefined) as T | undefined });
+		instantiation.stub(IRemoteAgentHostService, new NullRemoteAgentHostService());
+		instantiation.stub(IMissionControlEnvironmentService, { enabled: false, hosts: constObservable([]) });
+		instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([]) });
+		instantiation.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
+		const remote: ISessionCreationEnvironment = { id: host.id, kind: 'remote', label: 'Build Box', icon: Codicon.remote, providerIds: [host.id] };
+		const picker = store.add(instantiation.createInstance(SessionEnvironmentPicker, constObservable([local, remote]), constObservable(remote), async () => { }, () => [], () => undefined));
+		const container = dom.$('div');
+		store.add(picker.render(container));
+		const trigger = container.querySelector<HTMLElement>('[role="button"]')!;
+		const shown = [RemoteAgentHostConnectionStatus.connected, RemoteAgentHostConnectionStatus.reconnecting, RemoteAgentHostConnectionStatus.disconnected, RemoteAgentHostConnectionStatus.connected].map(status => {
+			connection.set(status, undefined);
+			return { icon: [...trigger.querySelector('.codicon')!.classList].filter(name => name.startsWith('codicon-')).join(' '), ariaLabel: trigger.getAttribute('aria-label'), text: trigger.textContent };
+		});
+		assert.deepStrictEqual(shown, [
+			{ icon: 'codicon-remote', ariaLabel: 'Environment where the agent runs: Build Box', text: 'Build Box' },
+			{ icon: 'codicon-loading codicon-modifier-spin', ariaLabel: 'Environment where the agent runs: Build Box (Reconnecting)', text: 'Build Box' },
+			{ icon: 'codicon-debug-disconnect', ariaLabel: 'Environment where the agent runs: Build Box (Disconnected)', text: 'Build Box' },
+			{ icon: 'codicon-remote', ariaLabel: 'Environment where the agent runs: Build Box', text: 'Build Box' },
+		]);
+	});
+
 	test('shows an environment\'s detail below it and in its accessible name', () => {
 		const instantiation = store.add(new TestInstantiationService());
 		let items: readonly { readonly detail?: string; readonly label?: string }[] = [];

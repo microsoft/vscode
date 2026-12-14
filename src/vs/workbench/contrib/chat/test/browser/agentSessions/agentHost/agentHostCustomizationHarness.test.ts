@@ -23,6 +23,7 @@ import { TestInstantiationService } from '../../../../../../../platform/instanti
 import { ILogService, NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { IPathService } from '../../../../../../services/path/common/pathService.js';
 import { AgentHostCustomizationHarness, findAgentHostMcpServerInstallation, IAgentHostCustomizationInstallationsOptions, IAgentHostCustomizationManagement, toMcpServer, toPluginInventory } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationHarness.js';
+import { IAgentHostClientCustomizationsService } from '../../../../browser/agentSessions/agentHost/agentHostClientCustomizationsService.js';
 import { IAgentHostCustomizationService } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { ICustomizationInventory } from '../../../../common/customizationHarness/customizationHarnessTypes.js';
 import { CustomizationMcpServerState } from '../../../../common/customizationHarness/customizationMcpServerOperations.js';
@@ -31,7 +32,7 @@ import { IRecordedCustomizationMarketplaceResource } from '../../../../common/cu
 
 type IAgentHostMcpServer = Parameters<typeof toMcpServer>[0];
 
-const inheritedPlugin: IAgentPluginInstallation = { name: 'docs', marketplace: 'awesome', enabled: true, effectiveEnabled: true, repositoryEnabled: null, team: true, version: '1.0.0', description: 'Docs' };
+const inheritedPlugin: IAgentPluginInstallation = { name: 'docs', marketplace: 'awesome', enabled: true, effectiveEnabled: true, repositoryEnabled: null, team: true, version: '1.0.0', description: 'Docs', verifiedSource: { repository: 'octo/docs', revision: 'abc123' } };
 /** Before the chat's session is ready, the runtime reports no activation for the chat. */
 const pendingPlugin: IAgentPluginInstallation = { name: 'pending', marketplace: 'awesome', enabled: true, repositoryEnabled: null };
 const directPlugin: IAgentPluginInstallation = { name: 'tool', marketplace: '', directSourceId: 'github:owner/tool', enabled: false, repositoryEnabled: true, effectiveEnabled: true };
@@ -50,6 +51,8 @@ suite('AgentHostCustomizationHarness', () => {
 				version: '1.0.0',
 				scope: 'user',
 				marketplaceId: 'awesome',
+				marketplacePlugin: 'docs',
+				repositoryUri: URI.from({ scheme: Schemas.https, authority: 'github.com', path: '/octo/docs' }),
 				enablement: { effective: true, global: true, workspace: null },
 				removable: true,
 				teamProvided: true,
@@ -64,6 +67,7 @@ suite('AgentHostCustomizationHarness', () => {
 				label: 'policy',
 				scope: 'user',
 				marketplaceId: 'corp',
+				marketplacePlugin: 'policy',
 				enablement: { effective: true, global: true, lockedReason: 'This plugin is managed by your organization.', organizationRequiredEnabled: true },
 				removable: false,
 			}, {
@@ -71,6 +75,7 @@ suite('AgentHostCustomizationHarness', () => {
 				label: 'pending',
 				scope: 'user',
 				marketplaceId: 'awesome',
+				marketplacePlugin: 'pending',
 				enablement: { effective: true, global: true, workspace: null, lockedReason: 'Plugin enablement is unavailable until this chat\'s session is ready.' },
 				removable: true,
 			}],
@@ -264,6 +269,92 @@ suite('AgentHostCustomizationHarness', () => {
 		});
 	});
 
+	test('installs a marketplace plugin by its plugin spec and resolves with it as the installed plugin\'s ID', async () => {
+		const installs: string[] = [];
+		const management = new class extends mock<IAgentHostCustomizationManagement>() {
+			override readonly onDidChange = Event.None;
+			override readonly onDidChangeMarketplaces = Event.None;
+			override async listPluginInstallations() {
+				return installs.map(spec => ({ name: spec.split('@')[0], marketplace: 'awesome' }));
+			}
+			override async installFromSource(_sessionResource: URI, source: string) {
+				installs.push(source);
+			}
+		}();
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management,
+			capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const plugins = reference.object.plugins.get()!;
+
+		const ids = [
+			await plugins.install({ kind: 'marketplace', marketplaceId: 'awesome', plugin: 'docs' }, CancellationToken.None),
+			await plugins.install({ kind: 'source', source: 'owner/tool' }, CancellationToken.None),
+		];
+		const listed = plugins.plugins.get().items.map(plugin => plugin.id);
+		reference.dispose();
+
+		assert.deepStrictEqual({ ids, installs, listed: listed.includes(ids[0]!) }, {
+			ids: ['docs@awesome', undefined],
+			installs: ['docs@awesome', 'owner/tool'],
+			listed: true,
+		});
+	});
+
+	test('lists the marketplaces again when refreshing them after listing them failed, also when the refresh fails', async () => {
+		let lists = 0;
+		const management = new class extends mock<IAgentHostCustomizationManagement>() {
+			override readonly onDidChange = Event.None;
+			override readonly onDidChangeMarketplaces = Event.None;
+			override async listPluginInstallations() {
+				return [];
+			}
+			override async list() {
+				if (lists++ === 0) {
+					throw new Error('The host is unavailable.');
+				}
+				return [{ name: 'team', source: 'team/plugins', isDefault: false, managed: false, available: true }];
+			}
+			override async refresh(): Promise<never> {
+				throw new Error('Refreshing marketplaces is unsupported.');
+			}
+		}();
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management,
+			capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const marketplaces = reference.object.marketplaces.get()!;
+
+		const failed = await waitForState(marketplaces.marketplaces, inventory => inventory.error !== undefined);
+		const refresh = await marketplaces.refresh().then(() => 'refreshed', (error: Error) => error.message);
+		const listed = marketplaces.marketplaces.get();
+		reference.dispose();
+
+		assert.deepStrictEqual({ failed: failed.error, refresh, listed: { error: listed.error, marketplaces: listed.items.map(marketplace => marketplace.id) } }, {
+			failed: 'The host is unavailable.',
+			refresh: 'Refreshing marketplaces is unsupported.',
+			listed: { error: undefined, marketplaces: ['team'] },
+		});
+	});
+
 	test('only offers the catalog installations and operations that the host advertises', async () => {
 		const calls: string[] = [];
 		const management = new class extends mock<IAgentHostCustomizationManagement>() {
@@ -325,7 +416,7 @@ suite('AgentHostCustomizationHarness', () => {
 			override readonly state = { kind: McpServerStatus.Error as const, error: { errorType: 'spawn', message: 'Failed to start.' } };
 		}();
 
-		assert.deepStrictEqual(toMcpServer(server, false), {
+		assert.deepStrictEqual(toMcpServer(server), {
 			id: 'server-id',
 			label: 'Server',
 			scope: 'workspace',
@@ -349,6 +440,7 @@ suite('AgentHostCustomizationHarness', () => {
 			override readonly state = { kind: McpServerStatus.Ready as const };
 		}();
 		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostClientCustomizationsService, new class extends mock<IAgentHostClientCustomizationsService>() { }());
 		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
 			override readonly onDidChangeCustomizations = changed.event;
 			override async whenCustomizationsReady() {
@@ -361,6 +453,9 @@ suite('AgentHostCustomizationHarness', () => {
 				return undefined;
 			}
 			override getWorkingDirectories() {
+				return [];
+			}
+			override getClientWorkingDirectoryUris() {
 				return [];
 			}
 			override setCustomizationEnablement(_sessionResource: URI, _customizationId: string, _currentEnablement: unknown, kind: CustomizationEnablementKind, enabled: boolean | null) {
@@ -391,6 +486,112 @@ suite('AgentHostCustomizationHarness', () => {
 			unavailable: false,
 			ready: [undefined, ['server-id']],
 			enablementCalls: [[CustomizationEnablementKind.Session, false]],
+		});
+	});
+
+	test('reports where an agent host MCP server applies and who supplies it, with what the catalog and the client know about it', () => {
+		const server = (overrides: Partial<IAgentHostMcpServer>): IAgentHostMcpServer => Object.assign(new class extends mock<IAgentHostMcpServer>() {
+			override readonly id = 'server-id';
+			override readonly name = 'server';
+			override readonly enabled = true;
+			override readonly status = McpServerStatus.Ready;
+			override readonly state = { kind: McpServerStatus.Ready as const };
+		}(), overrides);
+		const unreported = server({ sourceUri: URI.file('/workspace/.mcp.json') });
+		const installation = new class extends mock<IRecordedCustomizationMarketplaceResource>() {
+			override readonly resource = new class extends mock<ICustomizationMarketplaceResource>() {
+				override readonly displayName = 'Fetch';
+				override readonly icon = URI.parse('https://example.com/fetch.png');
+			}();
+		}();
+		const summarize = (mcpServer: ReturnType<typeof toMcpServer>) => ({
+			label: mcpServer.label,
+			scope: mcpServer.scope,
+			...(mcpServer.supplier ? { supplier: mcpServer.supplier } : {}),
+			...(mcpServer.pluginId ? { pluginId: mcpServer.pluginId } : {}),
+			...(mcpServer.definitionUri ? { definitionUri: mcpServer.definitionUri.path } : {}),
+			...(mcpServer.icon ? { icon: mcpServer.icon.toString() } : {}),
+			removable: mcpServer.removable,
+			effective: mcpServer.enablement.effective,
+			global: mcpServer.enablement.global,
+		});
+
+		assert.deepStrictEqual({
+			connector: summarize(toMcpServer(server({ displayName: 'Linear', connectorName: 'linear', source: 'account' }))),
+			managed: summarize(toMcpServer(server({ source: 'managed' }))),
+			builtIn: summarize(toMcpServer(server({ source: 'builtin' }))),
+			plugin: summarize(toMcpServer(server({ source: 'plugin', pluginId: 'docs@awesome', isPluginProvided: true }))),
+			inWorkspace: summarize(toMcpServer(unreported, { workingDirectories: [URI.file('/workspace')] })),
+			outsideWorkspace: summarize(toMcpServer(unreported, { workingDirectories: [URI.file('/other')] })),
+			clientBundled: summarize(toMcpServer(server({ source: 'plugin', pluginId: 'bundle', isPluginProvided: true, isClientBundled: true, sourceUri: URI.file('/bundle/.mcp.json') }), {
+				clientServer: { scope: 'workspace', definitionUri: URI.file('/workspace/.vscode/mcp.json'), supplier: { kind: 'extension', id: 'acme.tools', label: 'Acme Tools' } },
+			})),
+			fromCatalog: summarize(toMcpServer(server({ source: 'user' }), { installation })),
+		}, {
+			connector: { label: 'Linear (Connector)', scope: 'user', supplier: { kind: 'connector', id: 'linear', label: 'Linear' }, removable: false, effective: true, global: true },
+			managed: { label: 'server', scope: 'user', supplier: { kind: 'account', id: 'managed' }, removable: false, effective: true, global: true },
+			builtIn: { label: 'server', scope: 'application', removable: false, effective: true, global: true },
+			plugin: { label: 'server', scope: 'user', pluginId: 'docs@awesome', removable: false, effective: true, global: true },
+			inWorkspace: { label: 'server', scope: 'workspace', definitionUri: '/workspace/.mcp.json', removable: false, effective: true, global: true },
+			outsideWorkspace: { label: 'server', scope: 'user', definitionUri: '/workspace/.mcp.json', removable: false, effective: true, global: true },
+			clientBundled: { label: 'server', scope: 'workspace', supplier: { kind: 'extension', id: 'acme.tools', label: 'Acme Tools' }, definitionUri: '/workspace/.vscode/mcp.json', removable: false, effective: true, global: true },
+			fromCatalog: { label: 'Fetch', scope: 'user', icon: 'https://example.com/fetch.png', removable: true, effective: true, global: true },
+		});
+	});
+
+	test('changes the global enablement of a server the client bundled on the client, and its other levels on the host', async () => {
+		const clientCalls: string[] = [];
+		const bundled = new class extends mock<IAgentHostMcpServer>() {
+			override readonly id = 'session/shared';
+			override readonly name = 'shared';
+			override readonly enabled = true;
+			override readonly isClientBundled = true;
+			override readonly status = McpServerStatus.Ready;
+			override readonly state = { kind: McpServerStatus.Ready as const };
+		}();
+		const hostCalls: [CustomizationEnablementKind, boolean | null][] = [];
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostClientCustomizationsService, new class extends mock<IAgentHostClientCustomizationsService>() {
+			override getMcpServer(name: string) {
+				return {
+					scope: 'user' as const,
+					definitionUri: URI.file('/home/test/mcp.json'),
+					setEnabled: async (enabled: boolean) => { clientCalls.push(`${name} ${enabled}`); },
+				};
+			}
+		}());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override async whenCustomizationsReady() {
+				return true;
+			}
+			override getMcpServers() {
+				return [bundled];
+			}
+			override getClientWorkingDirectoryUris() {
+				return [];
+			}
+			override setCustomizationEnablement(_sessionResource: URI, _customizationId: string, _currentEnablement: unknown, kind: CustomizationEnablementKind, enabled: boolean | null) {
+				hostCalls.push([kind, enabled]);
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management: undefined,
+			capabilities: constObservable({ pluginManagement: false, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const mcpServers = reference.object.mcpServers.get()!;
+
+		await mcpServers.setEnabled('session/shared', 'global', false);
+		await mcpServers.setEnabled('session/shared', 'session', false);
+		const definitionUri = mcpServers.servers.get().items[0].definitionUri;
+		reference.dispose();
+
+		assert.deepStrictEqual({ clientCalls, hostCalls, definition: definitionUri?.path }, {
+			clientCalls: ['shared false'],
+			hostCalls: [[CustomizationEnablementKind.Session, false]],
+			definition: '/home/test/mcp.json',
 		});
 	});
 

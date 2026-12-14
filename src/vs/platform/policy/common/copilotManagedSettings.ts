@@ -89,6 +89,9 @@ export const COPILOT_ALLOW_MANAGED_HOOKS_ONLY_KEY = 'allowManagedHooksOnly';
 /** Managed-settings transport control that requires a fresh server fetch on startup. */
 export const COPILOT_FORCE_REMOTE_SETTINGS_REFRESH_KEY = 'forceRemoteSettingsRefresh';
 
+/** Managed setting that can disable GitHub environment sharing, discovery, and connections. */
+export const COPILOT_REMOTE_CONTROL_MODE_KEY = 'remoteControl.mode';
+
 /** Enterprise escape hatch for automatic Copilot harness routing in VS Code. */
 export const COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY = 'vscode.temporaryDefaultToLocalHarness';
 
@@ -270,6 +273,32 @@ export const COPILOT_MODEL_KEY = 'permissions.model';
  * `model`). Supersedes the legacy nested {@link COPILOT_MODEL_KEY} when both are present.
  */
 export const COPILOT_TOP_LEVEL_MODEL_KEY = 'model';
+
+/**
+ * Managed-settings key for how the organization's default model ({@link COPILOT_TOP_LEVEL_MODEL_KEY})
+ * ranks against the user's own preferences when a new chat starts. Read it through
+ * {@link getManagedModelDefaultMode}.
+ */
+export const COPILOT_MODEL_DEFAULT_MODE_KEY = 'modelDefaultMode';
+
+/**
+ * The {@link COPILOT_MODEL_DEFAULT_MODE_KEY} values. None is a model lock: users can still switch
+ * models within a chat.
+ *
+ * - `enforced`: new chats start on the organization's model, ahead of any personal preference.
+ * - `soft`: new chats start on the user's saved `chat.defaultModel`, else the organization's model.
+ * - `last-used`: new chats start on the user's saved `chat.defaultModel`, else the model they last
+ *   picked deliberately, else the organization's model.
+ *
+ * An absent or unrecognized value is `enforced`.
+ */
+export type ManagedModelDefaultMode = 'enforced' | 'soft' | 'last-used';
+
+/** The effective {@link ManagedModelDefaultMode}. Has no effect without an organization model. */
+export function getManagedModelDefaultMode(settings: ManagedSettingsData | undefined): ManagedModelDefaultMode {
+	const mode = settings?.[COPILOT_MODEL_DEFAULT_MODE_KEY];
+	return mode === 'soft' || mode === 'last-used' ? mode : 'enforced';
+}
 
 /**
  * Enterprise OTel managed-settings keys. These are the scalar leaves of the canonical
@@ -474,6 +503,14 @@ function normalizeModelValue(value: ManagedSettingValue | undefined): string | u
 }
 
 /**
+ * The organization's default model: the top-level {@link COPILOT_TOP_LEVEL_MODEL_KEY}, falling back to
+ * the legacy nested {@link COPILOT_MODEL_KEY} (each normalized by {@link normalizeManagedModelId}).
+ */
+export function getManagedDefaultModelId(settings: ManagedSettingsData | undefined): string | undefined {
+	return normalizeModelValue(settings?.[COPILOT_TOP_LEVEL_MODEL_KEY]) ?? normalizeModelValue(settings?.[COPILOT_MODEL_KEY]);
+}
+
+/**
  * `value` callback for the default-chat-model managed setting: resolves the top-level
  * {@link COPILOT_TOP_LEVEL_MODEL_KEY} first, falling back to the legacy nested {@link COPILOT_MODEL_KEY}
  * (each trimmed, blank treated as unset), so the top-level value wins when both are present. Memoized
@@ -482,12 +519,19 @@ function normalizeModelValue(value: ManagedSettingValue | undefined): string | u
  */
 export function managedModelValue(): (policyData: IPolicyData) => ManagedSettingValue | undefined {
 	if (!managedModelValueCallback) {
-		managedModelValueCallback = policyData => {
-			const topLevel = normalizeModelValue(policyData.managedSettings?.[COPILOT_TOP_LEVEL_MODEL_KEY]);
-			return topLevel ?? normalizeModelValue(policyData.managedSettings?.[COPILOT_MODEL_KEY]);
-		};
+		managedModelValueCallback = policyData => getManagedDefaultModelId(policyData.managedSettings);
 	}
 	return managedModelValueCallback;
+}
+
+/**
+ * `value` callback for the `chat.defaultModel` policy. Locks the setting to the organization's model
+ * only in `enforced` mode. In the other modes the setting stays editable, because the user's saved
+ * value is their personal default and outranks the organization's model; chat reads the
+ * organization's model from managed settings instead (see {@link getManagedModelDefaultMode}).
+ */
+export function managedDefaultModelPolicyValue(policyData: IPolicyData): ManagedSettingValue | undefined {
+	return getManagedModelDefaultMode(policyData.managedSettings) === 'enforced' ? managedModelValue()(policyData) : undefined;
 }
 
 /**
@@ -540,7 +584,9 @@ const DEVICE_GOVERNANCE_KEYS: ReadonlySet<string> = new Set([
 	COPILOT_DENIED_MCP_SERVERS_KEY,
 	COPILOT_ENABLED_PLUGINS_KEY,
 	COPILOT_EXTRA_MARKETPLACES_KEY,
+	COPILOT_MODEL_DEFAULT_MODE_KEY,
 	COPILOT_MODEL_KEY,
+	COPILOT_REMOTE_CONTROL_MODE_KEY,
 	COPILOT_STRICT_PLUGIN_ONLY_CUSTOMIZATION_KEY,
 	COPILOT_TOP_LEVEL_MODEL_KEY,
 	COPILOT_OTEL_CAPTURE_CONTENT_KEY,
@@ -826,7 +872,8 @@ export function pickManagedSettings(nativeMdm: ManagedSettingsData | undefined, 
 			}
 			if (existing) {
 				existing.contributions.push({ channel, value });
-				if (((key === COPILOT_SANDBOX_ENABLED_KEY || key === COPILOT_SANDBOX_MCP_SERVERS_KEY || key === COPILOT_SANDBOX_LSP_SERVERS_KEY) && value === true && existing.value !== true)
+				if ((key === COPILOT_REMOTE_CONTROL_MODE_KEY && value === 'disabled' && existing.value !== 'disabled')
+					|| ((key === COPILOT_SANDBOX_ENABLED_KEY || key === COPILOT_SANDBOX_MCP_SERVERS_KEY || key === COPILOT_SANDBOX_LSP_SERVERS_KEY) && value === true && existing.value !== true)
 					|| ((key === COPILOT_SANDBOX_ALLOW_BYPASS_KEY || key === COPILOT_SANDBOX_ALLOW_OUTBOUND_KEY || key === COPILOT_SANDBOX_ALLOW_LOCAL_NETWORK_KEY || key === COPILOT_SANDBOX_ALLOW_DEV_TOOL_ACCESS_KEY || key === COPILOT_SANDBOX_AUTH_GIT_KEY || key === COPILOT_SANDBOX_AUTH_GH_KEY) && value === false && existing.value !== false)) {
 					existing.value = value;
 					existing.source = channel;

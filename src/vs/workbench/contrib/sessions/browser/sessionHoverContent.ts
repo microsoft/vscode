@@ -5,6 +5,7 @@
 
 import * as dom from '../../../../base/browser/dom.js';
 import { IDelayedHoverOptions } from '../../../../base/browser/ui/hover/hover.js';
+import { IconLabel } from '../../../../base/browser/ui/iconLabel/iconLabel.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -17,6 +18,7 @@ import { localize } from '../../../../nls.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
+import { nativeHoverDelegate } from '../../../../platform/hover/browser/hover.js';
 import { ISessionSummaryHoverData, ISessionSummaryHoverLocation, ISessionSummaryHoverPullRequest, ISessionSummaryHoverWorkspace, SessionSummaryHoverWidget } from '../../chat/browser/agentSessions/sessionSummaryHover.js';
 import { SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID } from '../common/sessionCommands.js';
 import { UNKNOWN_SESSION_APPLICATION_ID } from '../../../services/sessions/common/sessionApplication.js';
@@ -70,6 +72,11 @@ export function appendNestedStatusHoverSection(container: HTMLElement, section: 
 		}
 	} else {
 		sectionElement.classList.add('nested-status-hover-previews');
+		const appendLabel = (button: HTMLButtonElement, text: string): HTMLElement => {
+			const label = store.add(new IconLabel(button, { hoverDelegate: nativeHoverDelegate }));
+			label.setLabel(text, undefined, { title: text, labelEscapeNewLines: true });
+			return label.element;
+		};
 		const appendButton = (run: () => void, ariaLabel?: string): HTMLButtonElement => {
 			const button = dom.append(sectionElement, dom.$<HTMLButtonElement>('button.session-summary-hover-row.session-summary-hover-link.nested-status-hover-action'));
 			button.type = 'button';
@@ -88,12 +95,12 @@ export function appendNestedStatusHoverSection(container: HTMLElement, section: 
 				previews.set(entry.resource.toString(), button);
 			}
 			appendStatus(button, entry.status, entry.isRead, entry.isArchived, entry.completedStateIcon);
-			dom.append(button, dom.$('span.session-summary-hover-text', undefined, entry.label));
+			appendLabel(button, entry.label);
 		}
 		if (section.more) {
 			const button = appendButton(section.more.run);
 			previews.set('more', button);
-			dom.append(button, dom.$('span.nested-status-hover-more', undefined, section.more.label));
+			appendLabel(button, section.more.label).classList.add('nested-status-hover-more');
 		}
 	}
 	return {

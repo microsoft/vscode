@@ -500,13 +500,14 @@ export class Git {
 		};
 
 		try {
-			const command = ['clone', url.includes(' ') ? encodeURI(url) : url, folderPath, '--progress'];
+			const command = ['clone', '--progress'];
 			if (options.recursive) {
 				command.push('--recursive');
 			}
 			if (options.ref) {
 				command.push('--branch', options.ref);
 			}
+			command.push('--', url.includes(' ') ? encodeURI(url) : url, folderPath);
 			await this.exec(options.parentPath, command, {
 				cancellationToken,
 				env: { 'GIT_HTTP_USER_AGENT': this.userAgent },

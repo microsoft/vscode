@@ -4,11 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { equals } from '../../../../../base/common/arrays.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { alert } from '../../../../../base/browser/ui/aria/aria.js';
 import { ResourceSet } from '../../../../../base/common/map.js';
-import { basename } from '../../../../../base/common/resources.js';
+import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../../../base/common/uri.js';
 import { isCodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
@@ -26,6 +27,7 @@ import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contex
 import { InputFocusedContext } from '../../../../../platform/contextkey/common/contextkeys.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { EditorActivation } from '../../../../../platform/editor/common/editor.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IChatRequestVariableEntry, isImplicitVariableEntry, isPromptFileVariableEntry, isPromptTextVariableEntry, isStringVariableEntry, isWorkspaceVariableEntry } from '../../common/attachments/chatVariableEntries.js';
@@ -33,6 +35,8 @@ import { isChatViewTitleActionContext } from '../../common/actions/chatActions.j
 import { ChatContextKeyExprs, ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { applyingChatEditsFailedContextKey, CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME, chatEditingResourceContextKey, chatEditingWidgetFileStateContextKey, decidedChatEditingResourceContextKey, hasAppliedChatEditsContextKey, hasUndecidedChatEditingResourceContextKey, IChatEditingService, IChatEditingSession, ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
 import { IChatService } from '../../common/chatService/chatService.js';
+import { isAgentHostSessionResource } from '../../common/chatSessionsService.js';
+import { IChatRequestModel } from '../../common/model/chatModel.js';
 import { isChatTreeItem, isRequestVM, isResponseVM } from '../../common/model/chatViewModel.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind } from '../../common/constants.js';
 import { CHAT_CATEGORY } from '../actions/chatActions.js';
@@ -383,22 +387,48 @@ function filterToUserAttachedContext(attachedContext: readonly IChatRequestVaria
 	);
 }
 
-function restoreRequestToMainInputIfEmpty(widget: IChatWidget | undefined, item: ChatTreeItem): IChatRequestVariableEntry[] | undefined {
-	if (!widget || !isRequestVM(item)) {
-		return undefined;
+async function restoreRequestToMainInputIfEmpty(widget: IChatWidget | undefined, item: ChatTreeItem): Promise<void> {
+	if (!isRequestVM(item)) {
+		return;
+	}
+
+	await restoreMessageToMainInput(widget, item.messageText, item.attachedContext);
+}
+
+interface IRestoredMessage {
+	readonly text: string;
+	readonly attachedContext: readonly IChatRequestVariableEntry[] | undefined;
+}
+
+/**
+ * Restores a request message and its user attachments to the main chat input when the input is
+ * empty, or when it still holds exactly `replaceable` (a message restored earlier, with its user
+ * attachments unchanged). Otherwise leaves the user's draft untouched.
+ */
+async function restoreMessageToMainInput(widget: IChatWidget | undefined, messageText: string, attachedContext: readonly IChatRequestVariableEntry[] | undefined, replaceable?: IRestoredMessage): Promise<void> {
+	if (!widget) {
+		return;
 	}
 
 	const input = widget.inputPart;
-	if (input.inputEditor.getValue() || filterToUserAttachedContext(input.attachmentModel.attachments).length) {
-		return undefined;
+	const value = input.inputEditor.getValue();
+	const inputAttachmentIds = filterToUserAttachedContext(input.attachmentModel.attachments).map(attachment => attachment.id);
+	const isEmpty = !value && !inputAttachmentIds.length;
+	const isUnchangedRestore = !!replaceable && value === replaceable.text && equals(inputAttachmentIds, filterToUserAttachedContext(replaceable.attachedContext).map(attachment => attachment.id));
+	if (!isEmpty && !isUnchangedRestore) {
+		return;
 	}
 
 	input.focus();
-	input.setValue(item.messageText, false);
-	return filterToUserAttachedContext(item.attachedContext);
+	input.setValue(messageText, false);
+	const userAttachments = filterToUserAttachedContext(attachedContext);
+	// Replacing an earlier restore must also clear the attachments that restore added.
+	if (userAttachments.length || isUnchangedRestore) {
+		await input.restoreAttachments(userAttachments);
+	}
 }
 
-async function restoreSnapshotWithConfirmationByRequestId(accessor: ServicesAccessor, sessionResource: URI, requestId: string): Promise<boolean> {
+async function restoreSnapshotWithConfirmationByRequestId(accessor: ServicesAccessor, sessionResource: URI, requestId: string, options?: { readonly keepCheckpointOnCancel?: boolean }): Promise<boolean> {
 	const configurationService = accessor.get(IConfigurationService);
 	const dialogService = accessor.get(IDialogService);
 	const chatWidgetService = accessor.get(IChatWidgetService);
@@ -455,7 +485,9 @@ async function restoreSnapshotWithConfirmationByRequestId(accessor: ServicesAcce
 		: { confirmed: true };
 
 	if (!confirmation.confirmed) {
-		widget?.viewModel?.model.setCheckpoint(undefined);
+		if (!options?.keepCheckpointOnCancel) {
+			widget?.viewModel?.model.setCheckpoint(undefined);
+		}
 		return false;
 	}
 
@@ -582,10 +614,7 @@ registerAction2(class RestoreCheckpointAction extends Action2 {
 			return;
 		}
 
-		const userAttachments = restoreRequestToMainInputIfEmpty(widget, item);
-		if (userAttachments?.length) {
-			await widget?.inputPart.restoreAttachments(userAttachments);
-		}
+		await restoreRequestToMainInputIfEmpty(widget, item);
 	}
 });
 
@@ -628,10 +657,7 @@ registerAction2(class StartOverAction extends Action2 {
 			return;
 		}
 
-		const userAttachments = restoreRequestToMainInputIfEmpty(widget, item);
-		if (userAttachments?.length) {
-			await widget?.inputPart.restoreAttachments(userAttachments);
-		}
+		await restoreRequestToMainInputIfEmpty(widget, item);
 	}
 });
 
@@ -643,8 +669,11 @@ registerAction2(class RestoreLastCheckpoint extends Action2 {
 			f1: true,
 			category: CHAT_CATEGORY,
 			icon: Codicon.discard,
+			// Omit `inChat` because the Command Palette evaluates preconditions in the active editor's
+			// context rather than a focused Chat view. The read-only/locked guards below still apply in
+			// chat editors, and `run` checks the target widget directly for sidebar chats.
 			precondition: ContextKeyExpr.and(
-				ChatContextKeys.inChatSession,
+				ChatContextKeys.enabled,
 				ContextKeyExpr.equals(`config.${ChatConfiguration.CheckpointsEnabled}`, true),
 				ContextKeyExpr.or(ChatContextKeys.lockedToCodingAgent.negate(), ChatContextKeyExprs.isAgentHostSession),
 				ChatContextKeys.readOnly.negate()
@@ -653,37 +682,91 @@ registerAction2(class RestoreLastCheckpoint extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor, ...args: unknown[]) {
-		let item = args[0] as ChatTreeItem | undefined;
+		const item = args[0];
 		const chatWidgetService = accessor.get(IChatWidgetService);
 		const chatService = accessor.get(IChatService);
+		const instantiationService = accessor.get(IInstantiationService);
 		const widget = (isChatTreeItem(item) && chatWidgetService.getWidgetBySessionResource(item.sessionResource)) || chatWidgetService.lastFocusedWidget;
-		if (!isResponseVM(item) && !isRequestVM(item)) {
-			item = widget?.getFocus();
+		const sessionResource = widget?.viewModel?.sessionResource;
+		if (!widget || !sessionResource) {
+			alert(localize('chat.restoreLastCheckpoint.noSession', 'There is no chat session to restore.'));
+			return;
 		}
-
-		const sessionResource = widget?.viewModel?.sessionResource ?? (isChatTreeItem(item) ? item.sessionResource : undefined);
-		if (!sessionResource) {
+		if (widget.isReadOnly || (widget.isLockedToCodingAgent && !isAgentHostSessionResource(sessionResource))) {
+			alert(localize('chat.restoreLastCheckpoint.unavailable', 'Checkpoints cannot be restored in this chat session.'));
 			return;
 		}
 
 		const chatModel = chatService.getSession(sessionResource);
 		if (!chatModel?.editingSession) {
-			return;
-		}
-
-		const checkpointRequest = chatModel.checkpoint;
-		if (!checkpointRequest) {
 			alert(localize('chat.restoreCheckpoint.none', 'There is no checkpoint to restore.'));
 			return;
 		}
 
-		widget?.viewModel?.model.setCheckpoint(checkpointRequest.id);
-		widget?.focusInput();
-		widget?.input.setValue(checkpointRequest.message.text, false);
+		// The command can run from the Command Palette while the target chat is hidden; never
+		// roll back a session the user cannot see.
+		if (!widget.visible && !await chatWidgetService.reveal(widget)) {
+			alert(localize('chat.restoreLastCheckpoint.noSession', 'There is no chat session to restore.'));
+			return;
+		}
+		if (widget.viewModel?.editing) {
+			// Editing a request selects it as the checkpoint without restoring any files.
+			widget.finishedEditing();
+		}
 
-		await restoreSnapshotWithConfirmationByRequestId(accessor, sessionResource, checkpointRequest.id);
+		// Step back from the earliest request that is already rolled back. The checkpoint only lives in
+		// memory, while the editing session's request disablement survives reloads and redos.
+		const requests = chatModel.getRequests();
+		const previousCheckpoint = chatModel.checkpoint;
+		const firstRolledBackIndex = requests.findIndex(isRequestRolledBack);
+		const boundaryIndex = Math.min(
+			firstRolledBackIndex === -1 ? requests.length : firstRolledBackIndex,
+			previousCheckpoint ? requests.indexOf(previousCheckpoint) : requests.length
+		);
+		if (boundaryIndex <= 0) {
+			alert(localize('chat.restoreCheckpoint.none', 'There is no checkpoint to restore.'));
+			return;
+		}
+		const checkpointRequest = requests[boundaryIndex - 1];
+		// The request at the boundary is the one a previous restore put into the input, if any.
+		const previouslyRestoredRequest = boundaryIndex < requests.length ? requests[boundaryIndex] : undefined;
+
+		chatModel.setCheckpoint(checkpointRequest.id);
+		const rollBackCheckpoint = () => {
+			// Keep the new checkpoint if the files moved (e.g. a partially failed restore) or if another
+			// action has changed the checkpoint since.
+			if (chatModel.checkpoint === checkpointRequest && !isRequestRolledBack(checkpointRequest)) {
+				chatModel.setCheckpoint(previousCheckpoint?.id);
+			}
+		};
+		let confirmed: boolean;
+		try {
+			confirmed = await instantiationService.invokeFunction(accessor => restoreSnapshotWithConfirmationByRequestId(accessor, sessionResource, checkpointRequest.id, { keepCheckpointOnCancel: true }));
+		} catch (error) {
+			rollBackCheckpoint();
+			throw error;
+		}
+		if (!confirmed) {
+			rollBackCheckpoint();
+			return;
+		}
+
+		if (!isEqual(widget.viewModel?.sessionResource, sessionResource)) {
+			return;
+		}
+		await restoreMessageToMainInput(widget, checkpointRequest.message.text, checkpointRequest.attachedContext, previouslyRestoredRequest && {
+			text: previouslyRestoredRequest.message.text,
+			attachedContext: previouslyRestoredRequest.attachedContext,
+		});
 	}
 });
+
+/**
+ * Whether the editing session has rolled back the request's edits, which hides it from the transcript.
+ */
+function isRequestRolledBack(request: IChatRequestModel): boolean {
+	return !!request.shouldBeRemovedOnSend && !request.shouldBeRemovedOnSend.afterUndoStop;
+}
 
 registerAction2(class EditAction extends Action2 {
 	constructor() {

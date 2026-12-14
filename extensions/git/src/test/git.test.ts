@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
 import { findGit, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir, stripCommitMessageComments, Repository } from '../git';
 import { RefType } from '../api/git.constants';
 import * as assert from 'assert';
@@ -26,6 +25,19 @@ suite('git', () => {
 
 		suiteTeardown(() => {
 			logger?.dispose();
+		});
+
+		test('clone treats the repository and derived destination as positional arguments', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-clone-'));
+			try {
+				await git.exec(directory, ['init', '--bare', './--example.git']);
+				await git.clone('--example.git', { parentPath: directory, recursive: true, progress: { report: () => { } } });
+
+				const origin = await git.exec(path.join(directory, '--example'), ['config', '--get', 'remote.origin.url']);
+				assert.strictEqual(path.basename(origin.stdout.trim()), '--example.git');
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true });
+			}
 		});
 
 		test('does not raise an uncaught error when git exits before reading its input', async () => {

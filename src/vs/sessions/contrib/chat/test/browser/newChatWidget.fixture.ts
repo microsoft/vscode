@@ -15,6 +15,7 @@ import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { IChatContextPickService, IChatContextValueItem } from '../../../../../workbench/contrib/chat/browser/attachments/chatContextPickService.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { extUri } from '../../../../../base/common/resources.js';
@@ -690,6 +691,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 				override readonly onDidChangeSessionTypes = Event.None;
 				override readonly onDidSendRequest = Event.None;
 				override readonly onDidEndNewSessionRequest = Event.None;
+				override readonly onDidAcceptNewSessionRequest = Event.None;
 				override readonly onDidReplaceNewDraftSession = Event.None;
 				override async configureNewSessionDraft() { }
 				override isQuickChatTargetAvailable(): boolean { return false; }
@@ -723,9 +725,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 					return (providerId === provider.id ? provider : undefined) as T | undefined;
 				}
 			}());
-			reg.defineInstance(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
-				override readonly workspaces = constObservable([]);
-			}());
+			reg.defineInstance(ISessionWorkspacesService, new TestSessionWorkspacesService());
 			reg.defineInstance(ISessionsRecentWorkspacesService, new class extends mock<ISessionsRecentWorkspacesService>() {
 				override readonly onDidChangeRecentWorkspaces = Event.None;
 				override readonly historyLoadState = constObservable('loaded' as const);

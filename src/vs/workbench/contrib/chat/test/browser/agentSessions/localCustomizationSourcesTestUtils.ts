@@ -10,6 +10,7 @@ import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { IAllowedMcpServersService } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import { IConfigurationResolverService } from '../../../../../services/configurationResolver/common/configurationResolver.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { IExtensionService } from '../../../../../services/extensions/common/extensions.js';
 import { IMcpService } from '../../../../mcp/common/mcpTypes.js';
 import { AgentHostClientCustomizationsService } from '../../../browser/agentSessions/agentHost/agentHostClientCustomizationsService.js';
 import { IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
@@ -67,6 +68,7 @@ export function createClientCustomizationsService(sources: ILocalCustomizationSo
 	readonly configurationResolverService?: IConfigurationResolverService;
 	readonly remoteAuthority?: string | null;
 	readonly allowedMcpServersService?: IAllowedMcpServersService;
+	readonly extensionService?: IExtensionService;
 } = {}): AgentHostClientCustomizationsService {
 	return new AgentHostClientCustomizationsService(
 		sources.promptsService,
@@ -85,5 +87,6 @@ export function createClientCustomizationsService(sources: ILocalCustomizationSo
 			isServerAllowed: () => true,
 			getServerPolicyVariableValues: () => [],
 		},
+		services.extensionService ?? upcastPartial<IExtensionService>({ extensions: [] }),
 	);
 }

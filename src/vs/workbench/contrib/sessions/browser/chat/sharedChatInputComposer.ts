@@ -57,7 +57,7 @@ import { IWorkbenchLayoutService } from '../../../../services/layout/browser/lay
 import { Menus } from '../menus.js';
 import { activeSessionViewBackground, activeSessionViewForeground, agentsPanelBackground, inactiveSessionViewBackground } from '../../common/theme.js';
 import { IWorkspaceSelectionSnapshot } from '../../../../services/sessions/common/workspaceSelection.js';
-import { ISessionsProvidersService, observeSessionSandboxToggle } from '../sessionsProvidersService.js';
+import { ISessionsProvidersService, observeDraftAttachmentCapabilities, observeSessionSandboxToggle } from '../sessionsProvidersService.js';
 import { ISessionHost, ISessionHostService, SessionHost, SessionHostKind } from '../../../../services/sessions/browser/sessionHost.js';
 import { IChat, ISession } from '../../../../services/sessions/common/session.js';
 import { WorkspaceNotTrustedError } from '../../common/sessionsManagement.js';
@@ -357,6 +357,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 				// The input sits flush with the composer's picker rows.
 				inputPartHorizontalPadding: 0,
 				hostModelSelection: this._createHostModelSelection(),
+				draftAttachmentCapabilities: observeDraftAttachmentCapabilities(this.options.session, this.options.sessionTypePickerOptions?.providerId, this.sessionsProvidersService),
 				deferredNotificationsEnabled: this.options.deferredNotificationsEnabled,
 				ownsDraftVoiceSession,
 				resolveVoiceTarget: () => {
@@ -1257,8 +1258,10 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		let disabledInputFocus = targetWindow.document.activeElement;
 		const canRestoreInputFocus = () => {
 			const activeElement = targetWindow.document.activeElement;
+			// The editor's own focus state lags behind the DOM and would let the input take focus back from
+			// another control the send focused, such as the workspace picker.
 			return this.options.inputVisible?.get() !== false && this.options.hostVisible?.get() !== false
-				&& (activeElement === targetWindow.document.body || activeElement === disabledInputFocus || widget.input.hasFocus());
+				&& (activeElement === targetWindow.document.body || activeElement === disabledInputFocus || dom.isAncestor(activeElement, widget.inputEditor.getDomNode()));
 		};
 		// The request is captured before it waits for its session or the host's confirmation, during which the input is read-only.
 		// It can still be replaced programmatically, such as by Run Prompt, and sending would then clear the newer draft.

@@ -156,7 +156,7 @@ export function getSessionStatusMessage(status: SessionStatus, description: IMar
 		case SessionStatus.InProgress:
 			return description ?? localize('working', "Working...");
 		case SessionStatus.NeedsInput:
-			return description ?? localize('needsInput', "Attention needed");
+			return description ?? localize('needsInput', "Needs input");
 		case SessionStatus.Error:
 			return description ?? localize('failed', "Failed");
 		default:
@@ -1362,7 +1362,8 @@ export function getUntitledSessionTitle(isQuickChat: boolean): string {
 }
 
 export interface ISessionWorkspaceBrowseOptions {
-	readonly recentFolders: readonly URI[];
+	/** Reads this target's current suggestions after authentication, without fetching session history. */
+	getRecentFolders(): readonly URI[];
 	readonly token: CancellationToken;
 }
 

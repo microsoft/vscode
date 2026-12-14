@@ -36,6 +36,7 @@ import type { AutomaticTitleGenerationStrategy } from '../agentHostSessionTitleC
 import type { IServerToolDisplay, IServerToolDisplayResult, IServerToolGroup } from './agentServerToolHost.js';
 import { captureDelegatedMessage, getDelegatedMessageAttribution, type IToolCallSource } from './delegatedMessageAttribution.js';
 import { OrchestrationLimitGate, OrchestrationLimitKind, type IOrchestrationLimitAdmission } from './orchestrationLimitGate.js';
+import { matchServerToolModels } from './serverToolModelMatching.js';
 
 /**
  * Maximum `create_session` recursion depth. A user/top-level session is depth 0;
@@ -856,8 +857,7 @@ function resolveModel(modelName: string | undefined, models: readonly IAgentMode
 		return undefined;
 	}
 	const availableModels = provider === undefined ? models : models.filter(candidate => candidate.provider === provider);
-	const idMatches = availableModels.filter(candidate => candidate.id === modelName);
-	const matches = idMatches.length > 0 ? idMatches : availableModels.filter(candidate => candidate.name === modelName);
+	const matches = matchServerToolModels(modelName, availableModels);
 	if (matches.length === 0) {
 		const providerSuffix = provider === undefined ? '' : ` for provider "${provider}"`;
 		const ids = listAvailable ? getSelectableModels(availableModels).map(model => model.id) : [];
@@ -1443,7 +1443,7 @@ export async function applyCreateSessionTool(accessor: ISessionServerToolAccesso
 		sourceSession: currentSession.toString(),
 		sourceChat: source?.toString(),
 		...(sourceTurnId !== undefined ? { sourceTurnId } : {}),
-	} : undefined);
+	} : undefined, { model: routerSelection(model) });
 	await accessor.startMessage(session, chat, captureDelegatedMessage(message, executionSource), credentials);
 	return { relationship: args.relationship, session: session.toString(), chat: chat.toString(), openLink: buildOpenSessionLinkUri(session) };
 }
@@ -1586,9 +1586,17 @@ async function createChat(accessor: ISessionServerToolAccessor, args: ICreateCha
 		sourceSession: currentSession.toString(),
 		sourceChat: source?.toString(),
 		...(sourceTurnId !== undefined ? { sourceTurnId } : {}),
-	} : undefined);
+	} : undefined, { model: routerSelection(args.model) });
 	await accessor.startMessage(args.session, chat, captureDelegatedMessage(message, executionSource), credentials);
 	return { session: args.session.toString(), chat: chat.toString(), openLink: buildOpenSessionLinkUri(args.session, getAgentHostChatId(chat)) };
+}
+
+/**
+ * The model router a new chat was requested with. The host creates the chat on its provider's default and routes per
+ * turn, so the first prompt has to carry the router for it to pick a model and remain the chat's selection.
+ */
+function routerSelection(model: ModelSelection | undefined): ModelSelection | undefined {
+	return isModelRouterModelId(model?.id) ? model : undefined;
 }
 
 /** Executes the retired `create_chat` contract for sessions that advertised it previously. */
@@ -1886,12 +1894,13 @@ function getRequiredPositiveInteger(value: unknown, field: string, toolName: str
 	return value;
 }
 
-function createAgentSessionMessage(text: string, delegation: IAgentMessageDelegationMeta | undefined, previous?: Message): Message {
+function createAgentSessionMessage(text: string, delegation: IAgentMessageDelegationMeta | undefined, options?: { previous?: Message; model?: ModelSelection }): Message {
 	return {
-		...previous,
+		...options?.previous,
 		text,
 		origin: { kind: MessageKind.Agent },
-		...(delegation ? { _meta: { ...previous?._meta, ...toAgentMessageDelegationMeta(delegation) } } : {}),
+		...(options?.model ? { model: options.model } : {}),
+		...(delegation ? { _meta: { ...options?.previous?._meta, ...toAgentMessageDelegationMeta(delegation) } } : {}),
 	};
 }
 
@@ -1967,7 +1976,7 @@ function applyPendingMessageOperation(
 	const previousVersion = getDelegatedMessageAttribution(managed.message)?.version;
 	const version = previousVersion?.messageId === args.messageId && previousVersion.revision === args.expectedRevision
 		? { messageId: args.messageId, revision } : undefined;
-	const message = createAgentSessionMessage(args.message, updatedDelegation, managed.message);
+	const message = createAgentSessionMessage(args.message, updatedDelegation, { previous: managed.message });
 	stateManager!.dispatchServerAction(args.chat.toString(), {
 		type: ActionType.ChatPendingMessageSet,
 		kind: managed.kind,

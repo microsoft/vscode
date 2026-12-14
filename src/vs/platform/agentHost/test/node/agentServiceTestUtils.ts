@@ -32,7 +32,7 @@ import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateS
 import { AgentHostFileMonitorService, IAgentHostFileMonitorService } from '../../node/agentHostFileMonitorService.js';
 import { AgentHostProxyResolver, IAgentHostProxyResolver } from '../../node/agentHostProxyResolver.js';
 import { AgentService } from '../../node/agentService.js';
-import type { IAgentHostNextWakePublisher } from '../../node/agentHostNextWake.js';
+import type { AgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
 import { IAgentSdkDownloader } from '../../node/agentSdkDownloader.js';
 import { IClaudeAgentSdkService } from '../../node/claude/claudeAgentSdkService.js';
 import type { IAgentHostCatalogReconciliationOptions } from '../../node/agentHostCatalogReconciliationService.js';
@@ -259,7 +259,6 @@ export function createTestAgentService(
 	initialTitleGenerationStrategy: AutomaticTitleGenerationStrategy = 'utility',
 	claudeSdkService?: IClaudeAgentSdkService,
 	copilotUtilityModelService?: ICopilotUtilityModelService,
-	nextWakePublisher?: IAgentHostNextWakePublisher,
 ): AgentService {
 	const effectiveFileMonitorService = fileMonitorService ?? new AgentHostFileMonitorService(fileService, logService);
 	const clientConnectionService = new AgentHostClientConnectionService();
@@ -283,7 +282,6 @@ export function createTestAgentService(
 		providerConfigurations,
 		hostLaunchKind,
 		storageResource,
-		nextWakePublisher,
 		orchestratorDatabase,
 		sessionResidencyLimit,
 		sessionReleaseRetryMs,
@@ -381,3 +379,6 @@ export function createTestAgentService(
 		throw error;
 	}
 }
+
+/** The Next Action Prediction coordinator of a test that exercises none: the built-in chat contributions need one. */
+export const nullNextActionPrediction = upcastPartial<AgentServiceNextActionPrediction>({ onDidChange: Event.None, report: () => { }, updateInput: () => { }, attribute: () => { }, restoreKept: async () => { } });

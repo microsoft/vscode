@@ -93,7 +93,7 @@ suite('SessionServerTools', () => {
 		return { directory, release, associateWithChat };
 	}
 
-	function createAccessor(overrides?: Partial<ISessionServerToolAccessor> & { onCreate?: (config: IAgentCreateSessionConfig) => void; onPrompt?: (session: URI, chat: URI, text: string, delegation?: IAgentMessageDelegationMeta, credentials?: IAgentHostCredentialSource) => void; onCreateChat?: (...args: Parameters<ISessionServerToolAccessor['createChat']>) => void; onRenameChat?: (session: URI, chat: URI, title: string) => void; onDelete?: (session: URI) => void; depths?: Map<string, number> }): ISessionServerToolAccessor {
+	function createAccessor(overrides?: Partial<ISessionServerToolAccessor> & { onCreate?: (config: IAgentCreateSessionConfig) => void; onPrompt?: (session: URI, chat: URI, text: string, delegation?: IAgentMessageDelegationMeta, credentials?: IAgentHostCredentialSource, model?: ModelSelection) => void; onCreateChat?: (...args: Parameters<ISessionServerToolAccessor['createChat']>) => void; onRenameChat?: (session: URI, chat: URI, title: string) => void; onDelete?: (session: URI) => void; depths?: Map<string, number> }): ISessionServerToolAccessor {
 		const depths = overrides?.depths ?? new Map<string, number>();
 		return {
 			getCredentialSource: overrides?.getCredentialSource ?? (() => undefined),
@@ -111,7 +111,7 @@ suite('SessionServerTools', () => {
 			getModelsForCredentials: overrides?.getModelsForCredentials ?? (async () => []),
 			getCreationDefaults: overrides?.getCreationDefaults ?? (() => undefined),
 			restoreChat: overrides?.restoreChat ?? (async () => { }),
-			startMessage: overrides?.startMessage ?? (async (session, chat, message, credentials) => { overrides?.onPrompt?.(session, chat, message.text, readAgentMessageDelegationMeta(message), credentials); }),
+			startMessage: overrides?.startMessage ?? (async (session, chat, message, credentials) => { overrides?.onPrompt?.(session, chat, message.text, readAgentMessageDelegationMeta(message), credentials, message.model); }),
 			getToolCallSource: overrides?.getToolCallSource ?? (() => undefined),
 			createChat: overrides?.createChat ?? (async (session, chat, options, credentials) => { overrides?.onCreateChat?.(session, chat, options, credentials); }),
 			prepareChatWorkingDirectory: overrides?.prepareChatWorkingDirectory ?? (async (_session, directory) => prepared(directory)),
@@ -2701,6 +2701,19 @@ suite('SessionServerTools', () => {
 				offIndependent: await createdModels('independent', requests, 'off'),
 				offCurrentSession: await createdModels('currentSession', requests, 'off'),
 			}, { independent: expected, currentSession: expected, offIndependent: expectedOff, offCurrentSession: expectedOff });
+		});
+
+		test('starts a chat requested with a model router on that router, so its first turn is routed', async () => {
+			const prompted = async (relationship: 'currentSession' | 'independent') => {
+				const models: (ModelSelection | undefined)[] = [];
+				const { accessor } = recordingAccessor({ startMessage: async (_session, _chat, message) => { models.push(message.model); } });
+				for (const model of [modelRouterModelId('daily'), 'gpt-other', undefined]) {
+					await applyCreateSessionTool(accessor, { relationship, prompt: 'p', title: 'T', ...(model !== undefined ? { model } : {}) }, source);
+				}
+				return models;
+			};
+			const expected = [{ id: modelRouterModelId('daily') }, undefined, undefined];
+			assert.deepStrictEqual({ independent: await prompted('independent'), currentSession: await prompted('currentSession') }, { independent: expected, currentSession: expected });
 		});
 
 		const explicit = (key: string) => ({ [modelConfigurationSourceKey(key)]: 'explicit' });

@@ -11,7 +11,7 @@ import { BaseActionViewItem } from '../../../../base/browser/ui/actionbar/action
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, derived } from '../../../../base/common/observable.js';
+import { autorun } from '../../../../base/common/observable.js';
 import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
@@ -21,13 +21,15 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { IAICustomizationItemsModel } from '../../chat/browser/aiCustomization/aiCustomizationItemsModel.js';
 import { ICustomizationHarnessService } from '../../chat/common/customizationHarnessService.js';
-import { readTotalCustomizationCount } from './customizationItems.js';
+import { observeCustomizationCount, readCustomizationCount, readVisibleCustomizationConfigs } from './customizationItems.js';
 import { Menus } from './menus.js';
 import { IAICustomizationMcpServerCountService } from './customizationMcpServerCount.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { IAgentHostToolSetEnablementService } from '../../chat/browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { observeVisibleSectionsBadge } from '../../chat/browser/aiCustomization/aiCustomizationSectionBadges.js';
+import { CustomizationCountWidget } from './customizationCountWidget.js';
+import { IAgentHostCustomizationService } from '../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 const $ = DOM.$;
 const CUSTOMIZATIONS_VERTICAL_PADDING = 6;
 const CUSTOMIZATIONS_COLLAPSED_STORAGE_KEY = 'agentSessions.customizationsShortcuts.collapsed';
@@ -46,6 +48,7 @@ export class AICustomizationShortcutsWidget extends Disposable {
 	private _toolbar: MenuWorkbenchToolBar | undefined;
 	private _headerElement: HTMLElement | undefined;
 	private _headerTotalCountElement: HTMLElement | undefined;
+	private _headerCountWidget: CustomizationCountWidget | undefined;
 	private _headerSuggestionBadgeElement: HTMLElement | undefined;
 	private _headerSuggestionHover: MutableDisposable<IDisposable> | undefined;
 	private _chevronElement: HTMLElement | undefined;
@@ -87,6 +90,7 @@ export class AICustomizationShortcutsWidget extends Disposable {
 		@ILanguageModelToolsService private readonly toolsService: ILanguageModelToolsService,
 		@IAgentHostToolSetEnablementService private readonly toolEnablementService: IAgentHostToolSetEnablementService,
 		@IHoverService private readonly hoverService: IHoverService,
+		@IAgentHostCustomizationService private readonly agentHostCustomizationService: IAgentHostCustomizationService,
 	) {
 		super();
 
@@ -111,6 +115,7 @@ export class AICustomizationShortcutsWidget extends Disposable {
 		this._toolbar = undefined;
 		this._headerElement = undefined;
 		this._headerTotalCountElement = undefined;
+		this._headerCountWidget = undefined;
 		this._headerSuggestionBadgeElement = undefined;
 		this._headerSuggestionHover = undefined;
 		this._renderedHeaderBadge = undefined;
@@ -134,17 +139,6 @@ export class AICustomizationShortcutsWidget extends Disposable {
 		this._setCollapsed(this._collapsed);
 	}
 
-	private _totalCount() {
-		return derived(reader => readTotalCustomizationCount(
-			reader,
-			this.itemsModel,
-			this.mcpServerCountService,
-			this.toolsService,
-			this.toolEnablementService,
-			this.harnessService,
-		));
-	}
-
 	private _render(parent: HTMLElement, options: IAICustomizationShortcutsWidgetOptions | undefined): void {
 		const container = DOM.append(parent, $('.ai-customization-toolbar'));
 		this._setRootPadding(container, CUSTOMIZATIONS_VERTICAL_PADDING, CUSTOMIZATIONS_VERTICAL_PADDING);
@@ -159,6 +153,7 @@ export class AICustomizationShortcutsWidget extends Disposable {
 		const headerLabel = DOM.append(header, $('span.ai-customization-header-label'));
 		headerLabel.textContent = localize('customizations', "Customizations");
 		this._headerTotalCountElement = DOM.append(header, $('span.ai-customization-header-total-count.hidden'));
+		this._headerCountWidget = this._renderDisposables.add(this.instantiationService.createInstance(CustomizationCountWidget, this._headerTotalCountElement));
 		this._headerSuggestionBadgeElement = DOM.append(header, $('span.ai-customization-suggestion-badge.hidden', { role: 'img' }));
 		this._headerSuggestionHover = this._renderDisposables.add(new MutableDisposable());
 
@@ -166,11 +161,17 @@ export class AICustomizationShortcutsWidget extends Disposable {
 		this._chevronElement.setAttribute('aria-hidden', 'true');
 		this._updateChevron();
 
-		const totalCount = this._totalCount();
-		this._renderDisposables.add(autorun(reader => {
-			this._headerTotalCount = totalCount.read(reader);
-			this._renderHeaderTotalCount();
-		}));
+		this._renderDisposables.add(observeCustomizationCount(
+			this.harnessService,
+			this.itemsModel,
+			this.agentHostCustomizationService,
+			reader => readVisibleCustomizationConfigs(this.harnessService, reader),
+			(config, reader) => readCustomizationCount(config, reader, this.itemsModel, this.mcpServerCountService, this.toolsService, this.toolEnablementService),
+			(count, animate) => {
+				this._headerTotalCount = count;
+				this._renderHeaderTotalCount(animate);
+			},
+		));
 		// The header shows the badge while collapsed, otherwise the item of the section with the badge shows it.
 		const sectionsBadge = this.instantiationService.invokeFunction(observeVisibleSectionsBadge);
 		this._renderDisposables.add(autorun(reader => {
@@ -320,12 +321,12 @@ export class AICustomizationShortcutsWidget extends Disposable {
 		this._chevronElement.classList.add(...ThemeIcon.asClassNameArray(this._collapsed ? Codicon.chevronRight : Codicon.chevronDown));
 	}
 
-	private _renderHeaderTotalCount(): void {
+	private _renderHeaderTotalCount(animate = false): void {
 		if (!this._headerTotalCountElement) {
 			return;
 		}
-		this._headerTotalCountElement.textContent = this._headerTotalCount > 0 ? `${this._headerTotalCount}` : '';
-		this._headerTotalCountElement.classList.toggle('hidden', !this._collapsed || this._headerTotalCount === 0);
+		this._headerCountWidget?.setCount(this._headerTotalCount, animate && this._collapsed);
+		this._headerTotalCountElement.classList.toggle('hidden', !this._collapsed);
 	}
 
 	private _renderHeaderSuggestionBadge(): void {

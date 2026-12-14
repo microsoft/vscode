@@ -2826,7 +2826,7 @@ export class ChatPetWidget extends Disposable {
 		)) : undefined;
 		const hide = actions.add(new Action(
 			'chat.pet.hide',
-			localize('chatPet.hide.action', "Hide Pet"),
+			localize('chatPet.hide.action', "Hide Blobby"),
 			undefined,
 			true,
 			() => {

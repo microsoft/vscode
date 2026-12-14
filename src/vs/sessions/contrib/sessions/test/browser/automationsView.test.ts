@@ -27,7 +27,9 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ResolvedKeybinding } from '../../../../../base/common/keybindings.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { constObservable, IObservable, ITransaction, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { isWeb } from '../../../../../base/common/platform.js';
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -39,7 +41,7 @@ import { TestAccessibilityService } from '../../../../../platform/accessibility/
 import { getEntryAddress, IRemoteAgentHostConnectionInfo, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IMissionControlEnvironmentService, IMissionControlHost } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -56,6 +58,8 @@ import { MockContextKeyService, MockKeybindingService } from '../../../../../pla
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IAutomationDescriptor, IAutomationRun, IAutomationSchedule, AutomationTarget } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { IAutomationDialogResult, IAutomationDialogService, IShowAutomationDialogOptions } from '../../../../../workbench/contrib/chat/common/automations/automationDialogService.js';
@@ -70,6 +74,9 @@ import { onboardingScenarioRegistry } from '../../../../../workbench/contrib/onb
 import { OnboardingOutcome } from '../../../../../workbench/contrib/onboarding/common/onboardingScenario.js';
 import { IOnboardingScenarioService } from '../../../../../workbench/contrib/onboarding/common/onboardingScenarioService.js';
 import { ICustomViewDescriptor, ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
+import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
+import { registerAutomationCatalogueRefresh } from '../../../automations/browser/automationCommands.js';
+import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IChat, ISession, SessionStatus, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
@@ -93,10 +100,12 @@ import { AUTOMATIONS_MODAL_SETTING, AutomationsEditorInput } from '../../../auto
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { EditorInputCapabilities } from '../../../../../workbench/common/editor.js';
-import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { workbenchInstantiationService, TestPathService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { IPathService } from '../../../../../workbench/services/path/common/pathService.js';
 import { ISessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IVoicePlaybackService } from '../../../../../workbench/contrib/chat/common/voicePlaybackService.js';
+import { IChatSessionAttentionService } from '../../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatModel, IChatRequestModel, IChatResponseModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { toPasteVariableEntry } from '../../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
@@ -920,6 +929,7 @@ suite('AutomationsCardsWidget', () => {
 			override readonly onDidChangeProviders = Event.None;
 			override getProviders() { return []; }
 		});
+		instantiationService.stub(IChatSessionAttentionService, new class extends mock<IChatSessionAttentionService>() { override readonly onDidChangeAttention = Event.None; override getAttention() { return undefined; } }());
 		instantiationService.stub(IVoicePlaybackService, new class extends mock<IVoicePlaybackService>() {
 			override readonly pendingResponseVersion = constObservable(0);
 			override hasPendingResponse() { return false; }
@@ -4317,6 +4327,38 @@ suite('AutomationsCardsWidget', () => {
 				hasCron: false,
 				hasTarget: false,
 			}],
+		});
+	});
+
+	test('Export suggests a local folder on desktop only with the Automations modal on, and the window default folder as before with it off', async () => {
+		const dialogs: { defaultUri: string | undefined; availableFileSystems: readonly string[] | undefined }[] = [];
+		let defaultFolderRequests = 0;
+		const { configurationService, dialogService, instantiationService } = setup('archive', NullHoverService);
+		instantiationService.stub(IPathService, new TestPathService(URI.file('/home/me')));
+		instantiationService.stub(IFileDialogService, new class extends mock<IFileDialogService>() {
+			// A window on a GitHub repository resolves its default folder over the network; the desktop modal doesn't wait for it.
+			override async defaultFilePath(): Promise<URI> {
+				defaultFolderRequests++;
+				return URI.from({ scheme: 'vscode-vfs', authority: 'github', path: '/microsoft/vscode' });
+			}
+
+			override async showSaveDialog(options: ISaveDialogOptions): Promise<URI | undefined> {
+				dialogs.push({ defaultUri: options.defaultUri?.toString(), availableFileSystems: options.availableFileSystems });
+				return undefined;
+			}
+		}());
+		const command = CommandsRegistry.getCommand('sessions.automations.export');
+		assert.ok(command);
+		for (const modal of [false, true]) {
+			await configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, modal);
+			await instantiationService.invokeFunction(accessor => command.handler(accessor, automation()));
+		}
+		const windowDefault = { defaultUri: 'vscode-vfs://github/microsoft/vscode/daily-review.automation.md', availableFileSystems: undefined };
+		assert.deepStrictEqual({ dialogs, defaultFolderRequests, errors: dialogService.errors }, {
+			// The web can't save on this computer, so it keeps the window's folder.
+			dialogs: [windowDefault, isWeb ? windowDefault : { defaultUri: 'file:///home/me/daily-review.automation.md', availableFileSystems: [Schemas.file] }],
+			defaultFolderRequests: isWeb ? 2 : 1,
+			errors: [],
 		});
 	});
 
@@ -8048,11 +8090,82 @@ suite('AutomationsCustomViewContribution — context key', () => {
 		});
 	});
 
+	/** The cards view's contribution and Manage Automations, with Automations on and the modal setting as given. */
+	function contributionServices(modal: boolean, { activeView, desiredView, aiDisabled = false, configured = true }: { activeView?: string; desiredView?: string; aiDisabled?: boolean; configured?: boolean } = {}) {
+		const calls: string[] = [];
+		const services = disposables.add(new TestInstantiationService());
+		const telemetryService = new TestExperimentTriggerTelemetryService();
+		services.stub(ITelemetryService, telemetryService);
+		// Unless the user chose it, the modal setting's value is its default, as an experiment sets it.
+		const configurationService = new class extends TestConfigurationService {
+			override inspect<T>(key: string): IConfigurationValue<T> {
+				const value = this.getValue(key) as T;
+				return key === AUTOMATIONS_MODAL_SETTING && !configured ? { value, defaultValue: value } : super.inspect<T>(key);
+			}
+		}({ [CHAT_AUTOMATIONS_ENABLED_SETTING]: true, [AUTOMATIONS_MODAL_SETTING]: modal, [ChatAIDisabledSettingId]: aiDisabled });
+		services.stub(IConfigurationService, configurationService);
+		const contextKeyService = new MockContextKeyService();
+		ChatAutomationsEnabledContext.bindTo(contextKeyService).set(true);
+		services.stub(IContextKeyService, contextKeyService);
+		const automationService = new FakeAutomationService();
+		services.stub(IAutomationService, automationService);
+		services.stub(IStorageService, disposables.add(new InMemoryStorageService()));
+		services.stub(IActionViewItemService, new class extends mock<IActionViewItemService>() {
+			override register() { return { dispose() { } }; }
+		}());
+		services.stub(ICustomViewService, new class extends mock<ICustomViewService>() {
+			override readonly activeCustomView = constObservable<ICustomViewDescriptor | undefined>(activeView ? upcastPartial<ICustomViewDescriptor>({ id: activeView }) : undefined);
+			override readonly desiredCustomViewId = desiredView;
+			override registerCustomView() { return toDisposable(() => { }); }
+			override showCustomView() { }
+			override hideCustomView() { calls.push('hide'); }
+		}());
+		services.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<T>(id: string): Promise<T> {
+				// The modal takes the hand-off as it opens, which skips its first refresh.
+				registerAutomationCatalogueRefresh(disposables.add(new DisposableStore()), automationService, new NullLogService(), undefined, 'modal');
+				calls.push(automationService.refreshCalls === 0 ? `${id} keeping the catalogue` : id);
+				return undefined as T;
+			}
+		}());
+		services.stub(IEditorService, new class extends mock<IEditorService>() {
+			override async openEditor() { return undefined; }
+		}());
+		return { services, configurationService, calls, automationService, triggers: telemetryService.triggers };
+	}
+
+	test('turning the modal on while the cards view shows opens the modal in its place and keeps the catalogue', async () => {
+		const turnOn = async (activeView: string | undefined, aiDisabled = false) => {
+			const { services, configurationService, calls, automationService } = contributionServices(false, { activeView, aiDisabled });
+			disposables.add(services.createInstance(AutomationsCustomViewContribution));
+			await configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, true);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				affectsConfiguration: key => key === AUTOMATIONS_MODAL_SETTING,
+				affectedKeys: new Set([AUTOMATIONS_MODAL_SETTING]),
+				change: { keys: [AUTOMATIONS_MODAL_SETTING], overrides: [] },
+				source: ConfigurationTarget.USER,
+			});
+			await timeout(0);
+			registerAutomationCatalogueRefresh(disposables.add(new DisposableStore()), automationService, new NullLogService(), undefined, 'modal');
+			return { calls, leftOver: automationService.refreshCalls };
+		};
+		assert.deepStrictEqual({
+			showing: await turnOn(AUTOMATIONS_CUSTOM_VIEW_ID),
+			elsewhere: await turnOn(undefined),
+			aiDisabled: await turnOn(AUTOMATIONS_CUSTOM_VIEW_ID, true),
+		}, {
+			showing: { calls: ['hide', 'sessionsView.manageAutomations keeping the catalogue'], leftOver: 1 },
+			elsewhere: { calls: [], leftOver: 1 },
+			aiDisabled: { calls: ['hide'], leftOver: 1 },
+		});
+	});
+
 	test('manage command opts into a required singleton modal only for ON', async () => {
 		const results: string[] = [];
 		const services = disposables.add(new TestInstantiationService());
 		const configurationService = new TestConfigurationService({ [CHAT_AUTOMATIONS_ENABLED_SETTING]: true });
 		services.stub(IConfigurationService, configurationService);
+		services.stub(ITelemetryService, NullTelemetryService);
 		services.stub(ICustomViewService, new class extends mock<ICustomViewService>() {
 			override showCustomView() { results.push('cards'); }
 			override hideCustomView() { results.push('hide'); }
@@ -8075,5 +8188,26 @@ suite('AutomationsCustomViewContribution — context key', () => {
 			requiresModal: !!(input.capabilities & EditorInputCapabilities.RequiresModal),
 			singleton: !!(input.capabilities & EditorInputCapabilities.Singleton),
 		}, { results: ['cards', 'cards', 'hide', 'modal'], requiresModal: true, singleton: true });
+	});
+
+	test('opening Automations and bringing it back at startup log the modal experiment trigger in every arm, unless the setting is the user\'s own', async () => {
+		const triggers = async (modal: boolean, configured: boolean, open: (services: TestInstantiationService) => unknown) => {
+			// The window closed with Automations open.
+			const fixture = contributionServices(modal, { desiredView: AUTOMATIONS_CUSTOM_VIEW_ID, configured });
+			await open(fixture.services);
+			return fixture.triggers;
+		};
+		const restore = (services: TestInstantiationService) => disposables.add(services.createInstance(AutomationsCustomViewContribution));
+		const command = (services: TestInstantiationService) => services.invokeFunction(accessor => CommandsRegistry.getCommand('sessionsView.manageAutomations')!.handler(accessor));
+		const result = {
+			restore: { cards: await triggers(false, false, restore), modal: await triggers(true, false, restore), configured: await triggers(true, true, restore) },
+			command: { cards: await triggers(false, false, command), modal: await triggers(true, false, command), configured: await triggers(true, true, command) },
+		};
+		disposables.add(AutomationsEditorInput.getOrCreate());
+		const trigger = ['config.chat.automations.modal'];
+		assert.deepStrictEqual(result, {
+			restore: { cards: trigger, modal: trigger, configured: [] },
+			command: { cards: trigger, modal: trigger, configured: [] },
+		});
 	});
 });

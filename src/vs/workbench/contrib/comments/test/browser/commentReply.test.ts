@@ -75,10 +75,12 @@ suite('CommentReply', () => {
 				dispose: () => { }
 			})
 		});
+		const actions: string[] = [];
 		instantiationService.stub(ICommentService, {
 			getCommentController: () => options?.commentController,
 			setActiveEditingCommentThread: () => { },
-			setActiveCommentAndThread: async () => { }
+			setActiveCommentAndThread: async () => { },
+			logCommentAction: (uniqueOwner, action, commentCount) => { actions.push(`${uniqueOwner}:${action}:${commentCount}`); },
 		});
 		instantiationService.stub(ICommandService, { executeCommand: async () => { await options?.runEditorAction?.(); } });
 		const uploadAction = instantiationService.createInstance(MenuItemAction, { id: 'test.uploadFile', title: 'Upload File' }, undefined, undefined, undefined, undefined);
@@ -109,7 +111,7 @@ suite('CommentReply', () => {
 			container.querySelector('.comment-form')!.appendChild(editorDomNode);
 		}
 
-		return { reply, container, editorDomNode, onDidChangeInput, model, thread, editor, focus, layout };
+		return { reply, container, editorDomNode, onDidChangeInput, model, thread, editor, focus, layout, actions };
 	}
 
 	/**
@@ -392,6 +394,39 @@ suite('CommentReply', () => {
 			whileRunning: { submissions: ['Draft comment'], isButtonDisabled: true, isReadOnly: true, value: 'Draft comment' },
 			afterwards: { submissions: ['Draft comment'], isButtonDisabled: true, isReadOnly: false, value: '' },
 			withNextComment: { submissions: ['Draft comment'], isButtonDisabled: false, isReadOnly: false, value: 'Next comment' },
+		});
+	});
+
+	test('logs a comment once it is submitted, with the number of comments it replies to, and not one that fails', async () => {
+		let submission = new DeferredPromise<void>();
+		const commentController = new class extends mock<ICommentController>() {
+			override readonly id = 'test';
+			override getSubmitCommentThreadLabel() {
+				return 'Submit';
+			}
+			override submitCommentThread() {
+				return submission.p;
+			}
+		};
+		const { reply, model, actions } = await createReply(true, { commentController });
+		model.setValue('A reply');
+		const submitted = reply.submitComment();
+		await timeout(0);
+		const whileSubmitting = [...actions];
+		submission.complete();
+		await submitted;
+		const afterSubmitting = [...actions];
+
+		submission = new DeferredPromise<void>();
+		model.setValue('A reply that fails');
+		const failed = reply.submitComment();
+		submission.error(new Error('Failed'));
+		await assert.rejects(failed);
+
+		assert.deepStrictEqual({ whileSubmitting, afterSubmitting, afterFailing: actions }, {
+			whileSubmitting: [],
+			afterSubmitting: ['test:submit:1'],
+			afterFailing: ['test:submit:1'],
 		});
 	});
 

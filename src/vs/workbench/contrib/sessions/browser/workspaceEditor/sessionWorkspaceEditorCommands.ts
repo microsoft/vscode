@@ -8,8 +8,19 @@ import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js
 import { SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { SessionWorkspaceActionSource } from '../../common/sessionsTelemetry.js';
 
-/** Opens the Workspace editor on a new workspace, and returns the workspace once created, else `undefined`. */
+/**
+ * Opens the Workspace editor on a new workspace, with the {@link INewSessionWorkspaceOptions} given, and returns the
+ * workspace once created, else `undefined`.
+ */
 export const NEW_SESSION_WORKSPACE_COMMAND_ID = 'sessions.workspaces.new';
+
+/** What {@link NEW_SESSION_WORKSPACE_COMMAND_ID} does with the workspace it creates. */
+export interface INewSessionWorkspaceOptions {
+	/** Where the user created the workspace, for telemetry. */
+	readonly source?: SessionWorkspaceActionSource;
+	/** Whether a new session starts in the workspace, as it does unless `false`: the workspace picker selects it itself. */
+	readonly openNewSession?: boolean;
+}
 /**
  * Opens the Workspace editor on the workspace of the given `.code-workspace` file, or one that the user picks. The
  * optional second argument, a `SessionWorkspaceActionSource`, says where it was run from, for telemetry.
