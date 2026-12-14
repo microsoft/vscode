@@ -24,6 +24,7 @@ import { TestThemeService } from '../../../../platform/theme/test/common/testThe
 import { IUndoRedoService } from '../../../../platform/undoRedo/common/undoRedo.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { createTextModel } from '../../../../editor/test/common/testTextModel.js';
+import { SymbolKind } from '../../../../editor/common/languages.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { CustomEditorDiffInput } from '../../../contrib/customEditor/browser/customEditorDiffInput.js';
 import { CustomEditorInput } from '../../../contrib/customEditor/browser/customEditorInput.js';
@@ -86,6 +87,7 @@ suite('MainThreadCustomEditors', () => {
 		capabilities?: CustomEditorProviderCapabilities;
 		textEditor?: boolean;
 		resolveNavigation?: (handle: string, token: CancellationToken) => Promise<{ selection: undefined } | undefined>;
+		resolveOutline?: (handle: string, token: CancellationToken) => Promise<boolean>;
 	}) {
 		const calls: string[] = [];
 		const handles: string[] = [];
@@ -121,6 +123,10 @@ suite('MainThreadCustomEditors', () => {
 
 			override $disposeCustomTextEditorNavigation(handle: string): void {
 				calls.push(`disposeNavigation(${handleName(handle)})`);
+			}
+
+			override $resolveCustomEditorOutline(handle: string, _viewType: string, _resource: UriComponents, token: CancellationToken) {
+				return extHost.resolveOutline?.(handle, token) ?? Promise.resolve(false);
 			}
 		};
 
@@ -372,6 +378,47 @@ suite('MainThreadCustomEditors', () => {
 		assert.strictEqual(input.navigation?.selection, selection);
 		input.dispose();
 		await timeout(0);
+	});
+
+	test('the outline of a custom editor shows while the extension resolves it, takes the updates of its panel, and goes when it fails, closes or loses its provider', async () => {
+		const pending: { handle: string; token: CancellationToken; result: DeferredPromise<boolean> }[] = [];
+		const fixture = createCustomEditors({
+			createCustomDocument: async () => ({ editable: false }), capabilities: { supportsOutline: true },
+			resolveOutline: (handle, token) => {
+				pending.push({ handle, token, result: new DeferredPromise<boolean>() });
+				return pending.at(-1)!.result.p;
+			}
+		});
+		const inputs = [1, 2, 3, 4].map(() => fixture.createInput().input);
+		const record = () => ({
+			outlines: inputs.map(input => input.outline?.symbols.map(symbol => symbol.name) ?? 'none'),
+			canceled: pending.map(({ token }) => token.isCancellationRequested),
+			outlineChanges: fixture.outlineChanges(),
+		});
+		for (const input of inputs) {
+			await input.resolve();
+		}
+		// Like the extension host, send the symbols of a panel before its outline resolves
+		fixture.customEditors.$onDidChangeCustomEditorOutline(pending[0].handle, 1, [{ id: 0, name: 'Introduction', kind: SymbolKind.String }], 0);
+		fixture.customEditors.$onDidChangeCustomEditorOutline(pending[3].handle, 1, [{ id: 0, name: 'Appendix', kind: SymbolKind.String }], 0);
+		const pendingResolution = record();
+		// The first resolves, the second fails, and the third closes while it resolves, which a late success doesn't undo
+		pending[0].result.complete(true);
+		pending[1].result.complete(false);
+		inputs[2].dispose();
+		pending[2].result.complete(true);
+		await timeout(0);
+		const resolved = record();
+		// The provider goes while the fourth resolves, and a late success doesn't bring the outlines back
+		fixture.customEditors.$unregisterEditorProvider(viewType);
+		pending[3].result.complete(true);
+		await timeout(0);
+		assert.deepStrictEqual({ pendingResolution, resolved, unregistered: record(), unexpectedErrors }, {
+			pendingResolution: { outlines: [['Introduction'], [], [], ['Appendix']], canceled: [false, false, false, false], outlineChanges: 4 },
+			resolved: { outlines: [['Introduction'], 'none', 'none', ['Appendix']], canceled: [false, true, true, false], outlineChanges: 6 },
+			unregistered: { outlines: ['none', 'none', 'none', 'none'], canceled: [true, true, true, true], outlineChanges: 8 },
+			unexpectedErrors: [],
+		});
 	});
 
 	test('custom editor pane accepts missing options when switching back to an open editor', async () => {

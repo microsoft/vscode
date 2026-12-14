@@ -59,7 +59,7 @@ import { TestLifecycleService } from '../../../../../workbench/test/common/workb
 import { SessionTypeAuthRequirement, ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionType, ISessionWorkspace, ISideChatSelection, SESSION_WORKSPACE_GROUP_REMOTE, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../../../../workbench/contrib/chat/common/languageModels.js';
 import { IAutomationSessionTemplate } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
-import { IChatMovedEvent, ISessionChatMoveDestination, type IForkChatOptions, type INestedChatWorkspace, NestedChatWorkspaceError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISendRequestOptions, ISessionModelsSnapshot, ISessionModelPickerOptions, ISessionsProvider, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, type ICreateNewChatOptions } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { IChatMovedEvent, ISessionChatMoveDestination, type IFolderBranchInfo, type IForkChatOptions, type INestedChatWorkspace, NestedChatWorkspaceError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISendRequestOptions, ISessionModelsSnapshot, ISessionModelPickerOptions, ISessionsProvider, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, type ICreateNewChatOptions } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { SessionsManagementService } from '../../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
 import { VisibleSessions } from '../../../../../workbench/services/sessions/browser/visibleSessions.js';
 import { ISessionsManagementService, IChatDeletedEvent, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, ISendRequestSentEvent, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -6422,6 +6422,30 @@ suite('SessionsManagementService', () => {
 		});
 	});
 
+	test('openNewSession asks to trust the explicit folders over the workspace configuration\'s, as given, with its saved file', async () => {
+		const [alpha, beta, gamma] = ['/alpha', '/beta', '/gamma'].map(path => URI.file(path));
+		const workspace: ISessionWorkspace = {
+			uri: alpha, label: 'alpha', icon: Codicon.folder,
+			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
+			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+		};
+		const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+		const provider = new class extends TestSessionsProvider {
+			constructor() { super(session); }
+			override resolveWorkspace(): ISessionWorkspace { return workspace; }
+		};
+		const requests: { uri: string; uris: string[] | undefined; workspaceFile: string | undefined }[] = [];
+		const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+			override async requestResourcesTrust(options: ResourceTrustRequestOptions) {
+				requests.push({ uri: options.uri.path, uris: options.uris?.map(uri => uri.path), workspaceFile: options.workspaceFile?.path });
+				return true;
+			}
+		};
+		const { view } = createSessionsManagementService(session, disposables, provider, undefined, trustRequest);
+		await view.openNewSession({ folderUri: alpha, folders: [alpha, gamma, gamma], workspaceConfig: { uri: URI.file('/ab.code-workspace'), name: 'ab', folders: [alpha, beta] } });
+		assert.deepStrictEqual(requests, [{ uri: '/alpha', uris: ['/alpha', '/gamma', '/gamma'], workspaceFile: '/ab.code-workspace' }]);
+	});
+
 	test('openNewSession with promptForTrust: false reports trustRequired without prompting when any folder or saved workspace file is untrusted', async () => {
 		const alpha = URI.file('/alpha');
 		const beta = URI.file('/beta');
@@ -10218,6 +10242,56 @@ suite('SessionsManagementService', () => {
 			const error = await service.applyNestedChatWorkspace(session, stubChat, { kind: 'scratch' }, '').then(() => undefined, e => e);
 
 			assert.strictEqual(error instanceof NestedChatWorkspaceError ? error.kind : undefined, 'notSupported');
+		});
+	});
+
+	suite('resolveFolderBranches', () => {
+
+		test('forwards to the matching provider and returns undefined when unsupported', async () => {
+			const folder = URI.file('/repo');
+			const session = stubSession({ sessionId: 'branches', providerId: 'agent-host' });
+			const calls: string[] = [];
+			const sessionType: ISessionType = { id: 'copilotcli', label: 'Copilot', icon: Codicon.copilot, authRequirement: SessionTypeAuthRequirement.None };
+			const agentHostProvider = new class extends TestSessionsProvider {
+				override readonly id = 'agent-host';
+				override readonly sessionTypes = [sessionType];
+				constructor() { super(session); }
+				override resolveWorkspace(uri: URI): ISessionWorkspace | undefined {
+					return isEqual(uri, folder) ? upcastPartial<ISessionWorkspace>({ folders: [{ root: uri, workingDirectory: uri, name: 'repo', description: undefined, gitRepository: undefined }] }) : undefined;
+				}
+				override getSessionTypes(): ISessionType[] { return [sessionType]; }
+				override async resolveFolderBranches(uri: URI, sessionTypeId: string): Promise<IFolderBranchInfo> {
+					calls.push(`${uri.toString()} ${sessionTypeId}`);
+					return { isRepository: true, headBranch: 'main', branches: ['main', 'feature/a'] };
+				}
+			};
+			const plainProvider = new class extends TestSessionsProvider {
+				override readonly id = 'plain';
+				override readonly sessionTypes = [sessionType];
+				constructor() { super(session); }
+				override resolveWorkspace(uri: URI): ISessionWorkspace | undefined {
+					return isEqual(uri, folder) ? upcastPartial<ISessionWorkspace>({ folders: [{ root: uri, workingDirectory: uri, name: 'repo', description: undefined, gitRepository: undefined }] }) : undefined;
+				}
+				override getSessionTypes(): ISessionType[] { return [sessionType]; }
+			};
+			const { service } = createSessionsManagementService(session, disposables, [agentHostProvider, plainProvider]);
+
+			const inferred = await service.resolveFolderBranches?.(folder, { sessionTypeId: 'copilotcli' }, CancellationToken.None);
+			const unsupported = await service.resolveFolderBranches?.(folder, { providerId: 'plain', sessionTypeId: 'copilotcli' }, CancellationToken.None);
+
+			assert.deepStrictEqual({
+				canResolveAgentHost: service.canResolveFolderBranches?.(folder, { providerId: 'agent-host', sessionTypeId: 'copilotcli' }),
+				canResolvePlain: service.canResolveFolderBranches?.(folder, { providerId: 'plain', sessionTypeId: 'copilotcli' }),
+				inferred,
+				unsupported,
+				calls,
+			}, {
+				canResolveAgentHost: true,
+				canResolvePlain: false,
+				inferred: { isRepository: true, headBranch: 'main', branches: ['main', 'feature/a'] },
+				unsupported: undefined,
+				calls: [`${folder.toString()} copilotcli`],
+			});
 		});
 	});
 

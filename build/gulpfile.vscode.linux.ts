@@ -31,7 +31,6 @@ const linuxPackageRevision = Math.floor(new Date().getTime() / 1000);
 function getDebPackageArch(arch: string): string {
 	switch (arch) {
 		case 'x64': return 'amd64';
-		case 'armhf': return 'armhf';
 		case 'arm64': return 'arm64';
 		default: throw new Error(`Unknown arch: ${arch}`);
 	}
@@ -153,7 +152,6 @@ function getRpmBuildPath(rpmArch: string): string {
 function getRpmPackageArch(arch: string): string {
 	switch (arch) {
 		case 'x64': return 'x86_64';
-		case 'armhf': return 'armv7hl';
 		case 'arm64': return 'aarch64';
 		default: throw new Error(`Unknown arch: ${arch}`);
 	}
@@ -250,7 +248,7 @@ function getSnapBuildPath(arch: string): string {
 	return `.build/linux/snap/${arch}/${product.applicationName}-${arch}`;
 }
 
-type LinuxPackageArchitecture = 'x64' | 'arm64' | 'armhf';
+type LinuxPackageArchitecture = 'x64' | 'arm64';
 type SnapArchitecture = 'x64' | 'arm64';
 
 const snapArchitectureConfig: Record<SnapArchitecture, {
@@ -329,7 +327,6 @@ function buildSnapPackage(arch: SnapArchitecture) {
 
 const BUILD_TARGETS: readonly { arch: LinuxPackageArchitecture }[] = [
 	{ arch: 'x64' },
-	{ arch: 'armhf' },
 	{ arch: 'arm64' },
 ];
 

@@ -98,6 +98,8 @@ export interface IAICustomizationMarketplaceOpenTarget {
 	readonly searchQuery?: string;
 	readonly connectorName?: string;
 	readonly connectorDisplayName?: string;
+	/** Starts connecting the connector named by {@link connectorName}, as its Connect button does. */
+	readonly connect?: boolean;
 	readonly preserveFocus?: boolean;
 	/** Exact registry identity for legacy MCP detail links, not a display-name search. */
 	readonly mcpServer?: { readonly name: string; readonly registryUrl?: string };

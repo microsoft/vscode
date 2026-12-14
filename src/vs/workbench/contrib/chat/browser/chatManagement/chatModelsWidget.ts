@@ -52,8 +52,8 @@ import { IJSONSchema } from '../../../../../base/common/jsonSchema.js';
 import { formatTokenCount } from '../../../../../base/common/numbers.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { CHAT_SETUP_ACTION_ID } from '../actions/chatActions.js';
-import { getAddModelsUnavailableReason } from '../../common/chatSessionsService.js';
-import { IAgentHostModelSourceStatusService } from '../agentSessions/agentHost/agentHostModelSourceStatusService.js';
+import { getAddModelsUnavailableReason, getRemoteCopilotAgentHostAuthority } from '../../common/chatSessionsService.js';
+import { getByokModelUnavailableReasonLabel, IAgentHostModelSourceStatusService, type ByokModelUnavailableReason } from '../agentSessions/agentHost/agentHostModelSourceStatusService.js';
 
 const $ = DOM.$;
 
@@ -80,9 +80,10 @@ function createModelHoverMarkdown(): MarkdownString {
 }
 
 /**
- * Builds the name, id and status summary shown at the top of a model hover.
+ * Builds the name, id and status summary shown at the top of a model hover, with why the agent host the editor lists
+ * models for doesn't have the model, if it doesn't.
  */
-export function getModelNameHoverContent(model: ILanguageModel): MarkdownString {
+export function getModelNameHoverContent(model: ILanguageModel, unavailableReason?: ByokModelUnavailableReason): MarkdownString {
 	const markdown = createModelHoverMarkdown();
 	markdown.appendMarkdown(`**${escapeModelText(model.metadata.name)}**`);
 	if (model.metadata.id !== model.metadata.version) {
@@ -97,17 +98,30 @@ export function getModelNameHoverContent(model: ILanguageModel): MarkdownString 
 		markdown.appendMarkdown(escapeModelText(model.metadata.tooltip));
 		markdown.appendText(`\n`);
 	}
+	if (unavailableReason) {
+		markdown.appendMarkdown(`$(${Codicon.warning.id})&nbsp;`);
+		markdown.appendMarkdown(escapeModelText(getUnavailableOnAgentHostMessage(unavailableReason)));
+		markdown.appendText(`\n`);
+	}
 	return markdown;
+}
+
+/** Says that the agent host the editor lists models for doesn't have a model, and why. */
+function getUnavailableOnAgentHostMessage(reason: ByokModelUnavailableReason): string {
+	return localize('models.unavailableOnAgentHost', "Not available on this agent host: {0}", getByokModelUnavailableReasonLabel(reason));
 }
 
 /**
  * Builds the screen reader label for a model row in the Language Models editor.
  */
-export function getModelAriaLabel(model: ILanguageModel): string {
+export function getModelAriaLabel(model: ILanguageModel, unavailableReason?: ByokModelUnavailableReason): string {
 	const ariaLabels = [];
 	ariaLabels.push(model.hidden
 		? localize('model.name.hidden', '{0} from {1} (hidden)', model.metadata.name, getManageModelsProviderLabel(model))
 		: localize('model.name', '{0} from {1}', model.metadata.name, getManageModelsProviderLabel(model)));
+	if (unavailableReason) {
+		ariaLabels.push(getUnavailableOnAgentHostMessage(unavailableReason));
+	}
 	const totalTokens = getModelContextWindowTotal(model.metadata);
 	if (totalTokens) {
 		ariaLabels.push(localize('model.contextSize.totalTokens', 'Context size: {0} tokens', formatTokenCount(totalTokens)));
@@ -501,12 +515,13 @@ interface IModelNameColumnTemplateData extends IModelTableColumnTemplateData {
 	readonly deprecationLink: Link;
 }
 
-class ModelNameColumnRenderer extends ModelsTableColumnRenderer<IModelNameColumnTemplateData> {
+export class ModelNameColumnRenderer extends ModelsTableColumnRenderer<IModelNameColumnTemplateData> {
 	static readonly TEMPLATE_ID = 'modelName';
 
 	readonly templateId: string = ModelNameColumnRenderer.TEMPLATE_ID;
 
 	constructor(
+		private readonly getUnavailableReason: (model: ILanguageModel) => ByokModelUnavailableReason | undefined,
 		@IHoverService private readonly hoverService: IHoverService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IProductService private readonly productService: IProductService,
@@ -598,7 +613,13 @@ class ModelNameColumnRenderer extends ModelsTableColumnRenderer<IModelNameColumn
 
 		templateData.nameLabel.set(modelEntry.metadata.name, modelNameMatches);
 
-		const markdown = getModelNameHoverContent(entry.model);
+		const unavailableReason = this.getUnavailableReason(modelEntry);
+		if (unavailableReason) {
+			templateData.sourceDescription.textContent = localize('models.unavailableOnAgentHost.description', "Unavailable: {0}", getByokModelUnavailableReasonLabel(unavailableReason));
+			templateData.sourceDescription.style.display = '';
+		}
+
+		const markdown = getModelNameHoverContent(entry.model, unavailableReason);
 
 		templateData.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(templateData.container!, () => ({
 			content: markdown,
@@ -1282,7 +1303,10 @@ export class ChatModelsWidget extends Disposable {
 		}));
 		this._register(this.chatEntitlementService.onDidChangeUsageBasedBilling(() => this.createTable()));
 		this._register(this.languageModelsService.onDidChangeLanguageModelVendors(() => this.updateAddModelsButton()));
-		this._register(this.modelSourceStatusService.onDidChange(() => this.updateAddModelsButton()));
+		this._register(this.modelSourceStatusService.onDidChange(() => {
+			this.updateAddModelsButton();
+			this.rerenderRows();
+		}));
 		this._register(this.languageModelsService.onDidChangePinnedModels(() => this.viewModel.refresh()));
 		this._register(this.contextKeyService.onDidChangeContext(e => {
 			if (e.affectsSome(new Set(['github.copilot.clientByokEnabled']))) {
@@ -1306,7 +1330,7 @@ export class ChatModelsWidget extends Disposable {
 		this.tableContainer.appendChild(this.tableScrollable.getDomNode());
 
 		const gutterColumnRenderer = this.instantiationService.createInstance(GutterColumnRenderer, this.viewModel);
-		const modelNameColumnRenderer = this.instantiationService.createInstance(ModelNameColumnRenderer);
+		const modelNameColumnRenderer = this.instantiationService.createInstance(ModelNameColumnRenderer, model => this.getUnavailableReason(model));
 		const combinedCostColumnRenderer = this.instantiationService.createInstance(CombinedCostColumnRenderer);
 		const tokenLimitsColumnRenderer = this.instantiationService.createInstance(TokenLimitsColumnRenderer);
 		const capabilitiesColumnRenderer = this.instantiationService.createInstance(CapabilitiesColumnRenderer);
@@ -1410,7 +1434,7 @@ export class ChatModelsWidget extends Disposable {
 						} else if (isStatusEntry(e)) {
 							return localize('status.ariaLabel', 'Status: {0}', e.message);
 						}
-						return getModelAriaLabel(e.model);
+						return getModelAriaLabel(e.model, this.getUnavailableReason(e.model));
 					},
 					getWidgetAriaLabel: () => localize('modelsTable.ariaLabel', 'Language Models')
 				},
@@ -1657,6 +1681,20 @@ export class ChatModelsWidget extends Disposable {
 		this.sessionType = sessionType;
 		this.viewModel.setSessionType(sessionType);
 		this.updateAddModelsButton();
+	}
+
+	/**
+	 * Why the agent host of the session type the editor lists models for doesn't have a BYOK model, while it would
+	 * serve this window's models: `undefined` for a model it has, and for a session on this machine.
+	 */
+	private getUnavailableReason(model: ILanguageModel): ByokModelUnavailableReason | undefined {
+		const authority = getRemoteCopilotAgentHostAuthority(this.sessionType, this.environmentService.remoteAuthority);
+		return authority !== undefined ? this.modelSourceStatusService.getUnavailableModels(authority).get(model.identifier) : undefined;
+	}
+
+	/** Renders the listed rows again, such as when the models the agent host has change. */
+	private rerenderRows(): void {
+		this.table.splice(0, this.table.length, this.viewModel.viewModelEntries);
 	}
 
 	public render(): void {

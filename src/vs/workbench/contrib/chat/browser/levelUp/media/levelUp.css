@@ -1,0 +1,408 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.level-up-editor {
+	display: flex;
+	color: var(--vscode-foreground);
+	background-color: var(--vscode-editor-background);
+	font-size: var(--vscode-fontSize-body1);
+}
+
+/* Topics */
+
+.level-up-editor .level-up-nav {
+	flex: 0 0 248px;
+	box-sizing: border-box;
+	padding: var(--vscode-spacing-size320) var(--vscode-spacing-size160) var(--vscode-spacing-size240) var(--vscode-spacing-size240);
+	border-right: var(--vscode-strokeThickness) solid var(--vscode-panel-border);
+	overflow-y: auto;
+}
+
+.level-up-editor .level-up-nav-title {
+	margin: 0;
+	font-size: var(--vscode-fontSize-heading2);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.level-up-editor .level-up-nav-subtitle {
+	margin: var(--vscode-spacing-size80) 0 0;
+	color: var(--vscode-descriptionForeground);
+	line-height: 1.5;
+}
+
+.level-up-editor .level-up-section {
+	margin-top: var(--vscode-spacing-size240);
+}
+
+.level-up-editor .level-up-section-title {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	margin: 0 0 var(--vscode-spacing-size60);
+	padding: 0 var(--vscode-spacing-size80);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+/* The level of a narrow editor, which shows or hides its topics */
+
+.level-up-editor .level-up-section-toggle {
+	box-sizing: border-box;
+	width: 100%;
+	margin: 0;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
+	border: none;
+	border-radius: var(--vscode-cornerRadius-medium);
+	background: none;
+	font-family: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+
+.level-up-editor .level-up-section-toggle:hover {
+	background-color: var(--vscode-list-hoverBackground);
+}
+
+.level-up-editor .level-up-section-toggle:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.level-up-editor .level-up-section.expanded .level-up-section-toggle {
+	color: var(--vscode-foreground);
+}
+
+.level-up-editor .level-up-section-toggle .codicon {
+	margin-left: auto;
+	transform: rotate(-90deg);
+	transition: transform 200ms ease-out;
+}
+
+.level-up-editor .level-up-section.expanded .level-up-section-toggle .codicon {
+	transform: none;
+}
+
+.level-up-editor .level-up-topic-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.level-up-editor .level-up-topic-button {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	box-sizing: border-box;
+	width: 100%;
+	padding: var(--vscode-spacing-size60) var(--vscode-spacing-size80);
+	border: none;
+	border-radius: var(--vscode-cornerRadius-medium);
+	background: none;
+	color: var(--vscode-foreground);
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+
+.level-up-editor .level-up-topic-button:hover {
+	background-color: var(--vscode-list-hoverBackground);
+}
+
+.level-up-editor .level-up-topic-button.selected {
+	background-color: var(--vscode-list-inactiveSelectionBackground);
+	color: var(--vscode-list-inactiveSelectionForeground, var(--vscode-foreground));
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+/* A bullet in front of each topic, indented less than the level's name so the two stay apart */
+.level-up-editor .level-up-topic-button {
+	gap: var(--vscode-spacing-size60);
+	padding-left: var(--vscode-spacing-size160);
+}
+
+.level-up-editor .level-up-topic-button::before {
+	content: '';
+	flex: none;
+	width: 6px;
+	height: 6px;
+	background: radial-gradient(circle, var(--vscode-descriptionForeground) 2px, transparent 2.5px);
+	opacity: 0.8;
+}
+
+.level-up-editor .level-up-topic-button.selected::before {
+	background: radial-gradient(circle, var(--vscode-button-background) 3px, transparent 3.5px);
+	opacity: 1;
+}
+
+.monaco-workbench.hc-black .level-up-editor .level-up-topic-button.selected::before,
+.monaco-workbench.hc-light .level-up-editor .level-up-topic-button.selected::before {
+	background: radial-gradient(circle, var(--vscode-contrastActiveBorder) 3px, transparent 3.5px);
+}
+
+.level-up-editor .level-up-topic-button:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.monaco-workbench.hc-black .level-up-editor .level-up-topic-button.selected,
+.monaco-workbench.hc-light .level-up-editor .level-up-topic-button.selected {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
+	outline-offset: -1px;
+}
+
+.monaco-workbench.hc-black .level-up-editor .level-up-topic-button:hover:not(.selected),
+.monaco-workbench.hc-light .level-up-editor .level-up-topic-button:hover:not(.selected) {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: -1px;
+}
+
+/* Levels: three steps, filled up to the level */
+
+.level-up-editor .level-up-pips {
+	display: inline-flex;
+	gap: var(--vscode-spacing-size20);
+}
+
+.level-up-editor .level-up-pip {
+	box-sizing: border-box;
+	width: 10px;
+	height: 6px;
+	border: var(--vscode-strokeThickness) solid var(--vscode-disabledForeground);
+	border-radius: var(--vscode-cornerRadius-circle);
+}
+
+.level-up-editor .level-up-pip.reached {
+	border-color: var(--vscode-button-background);
+	background-color: var(--vscode-button-background);
+}
+
+.monaco-workbench.hc-black .level-up-editor .level-up-pip.reached,
+.monaco-workbench.hc-light .level-up-editor .level-up-pip.reached {
+	border-color: var(--vscode-contrastActiveBorder);
+	background-color: var(--vscode-contrastActiveBorder);
+}
+
+/* Topic */
+
+.level-up-editor > .monaco-scrollable-element {
+	flex: 1;
+	min-width: 0;
+}
+
+.level-up-editor .level-up-main {
+	height: 100%;
+}
+
+.level-up-editor .level-up-topic {
+	box-sizing: border-box;
+	container-type: inline-size;
+	max-width: 880px;
+	margin: 0 auto;
+	padding: var(--vscode-spacing-size400) var(--vscode-spacing-size400) var(--vscode-spacing-size320);
+}
+
+.level-up-editor .level-up-text {
+	max-width: 68ch;
+	line-height: 1.6;
+}
+
+.level-up-editor .level-up-eyebrow {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.level-up-editor .level-up-title:focus:not(:focus-visible) {
+	outline: none;
+}
+
+.level-up-editor .level-up-title {
+	margin: var(--vscode-spacing-size80) 0 var(--vscode-spacing-size120);
+	font-size: var(--vscode-fontSize-heading1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.25;
+}
+
+.level-up-editor .level-up-summary {
+	margin: 0;
+}
+
+.level-up-editor .level-up-steps-title {
+	margin: var(--vscode-spacing-size240) 0 var(--vscode-spacing-size60);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.level-up-editor .level-up-steps {
+	margin: 0;
+	padding-left: var(--vscode-spacing-size200);
+}
+
+.level-up-editor .level-up-steps li + li {
+	margin-top: var(--vscode-spacing-size40);
+}
+
+.level-up-editor .level-up-tip {
+	display: flex;
+	gap: var(--vscode-spacing-size80);
+	margin: var(--vscode-spacing-size200) 0 0;
+	padding: var(--vscode-spacing-size100) var(--vscode-spacing-size120);
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-textBlockQuote-background);
+}
+
+.level-up-editor .level-up-tip .codicon {
+	flex: none;
+	margin-top: var(--vscode-spacing-size20);
+	color: var(--vscode-editorLightBulb-foreground);
+}
+
+.level-up-editor .level-up-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	margin-top: var(--vscode-spacing-size240);
+}
+
+.level-up-editor .level-up-actions .monaco-button,
+.level-up-editor .level-up-footer .monaco-button {
+	width: auto;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size160);
+}
+
+.level-up-editor .level-up-actions .monaco-button.level-up-connector-action {
+	/* A logo looks heavier than text, so the text side gets a bit more room */
+	padding-inline: var(--vscode-spacing-size100) var(--vscode-spacing-size120);
+}
+
+/* The logo of a connector, before the label of its action */
+.level-up-editor .level-up-action-icon {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+	margin-right: var(--vscode-spacing-size60);
+}
+
+.level-up-editor .level-up-action-icon[hidden] {
+	display: none;
+}
+
+.level-up-editor .level-up-action-icon img {
+	width: 16px;
+	height: 16px;
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+/* The window of the illustration (456 × 274, see WINDOW in illustrationKit.ts), below a row for its playback button (PLAYBACK_ROW_HEIGHT in levelUpIllustration.ts). */
+.level-up-editor .level-up-illustration {
+	max-width: 720px;
+	height: calc(min(100cqw, 720px) * 274 / 456 + 28px);
+	margin-top: var(--vscode-spacing-size240);
+}
+
+.level-up-editor .level-up-footer {
+	display: flex;
+	gap: var(--vscode-spacing-size80);
+	max-width: 720px;
+	margin-top: var(--vscode-spacing-size240);
+	padding-top: var(--vscode-spacing-size160);
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-panel-border);
+}
+
+.level-up-editor .level-up-footer:empty {
+	display: none;
+}
+
+.level-up-editor .level-up-footer .level-up-next {
+	margin-left: auto;
+}
+
+/* Narrow: the topics move above the content */
+
+.level-up-editor.narrow {
+	flex-direction: column;
+}
+
+.level-up-editor.narrow .level-up-nav {
+	flex: none;
+	max-height: 40%;
+	padding: var(--vscode-spacing-size160) var(--vscode-spacing-size240);
+	border-right: none;
+	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-panel-border);
+}
+
+.level-up-editor.narrow .level-up-nav-header {
+	display: none;
+}
+
+.level-up-editor.narrow .level-up-section {
+	margin-top: var(--vscode-spacing-size20);
+}
+
+.level-up-editor.narrow .level-up-section:first-child {
+	margin-top: 0;
+}
+
+/* Only the expanded level shows its topics. Its height animates from nothing to its content. */
+.level-up-editor.narrow .level-up-section-body {
+	display: grid;
+	grid-template-rows: 0fr;
+	opacity: 0;
+	visibility: hidden;
+	transition: grid-template-rows 200ms ease-out, opacity 150ms ease-out, visibility 0s linear 200ms;
+}
+
+.level-up-editor.narrow .level-up-section.expanded .level-up-section-body {
+	grid-template-rows: 1fr;
+	opacity: 1;
+	visibility: visible;
+	transition: grid-template-rows 200ms ease-out, opacity 200ms ease-in 50ms, visibility 0s;
+}
+
+.level-up-editor.narrow .level-up-section-clip {
+	min-height: 0;
+	overflow: hidden;
+}
+
+.level-up-editor.narrow .level-up-topic-list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size40);
+	padding: var(--vscode-spacing-size20) 0 var(--vscode-spacing-size80) var(--vscode-spacing-size400);
+}
+
+.monaco-workbench.monaco-reduce-motion .level-up-editor.narrow .level-up-section .level-up-section-body,
+.monaco-workbench.monaco-reduce-motion .level-up-editor .level-up-section .level-up-section-toggle .codicon {
+	transition: none;
+}
+
+.level-up-editor.narrow .level-up-topic-button {
+	width: auto;
+}
+
+.level-up-editor.narrow .level-up-topic-button {
+	padding-left: var(--vscode-spacing-size80);
+}
+
+.level-up-editor.narrow .level-up-topic-button::before {
+	display: none;
+}
+
+.level-up-editor.narrow > .monaco-scrollable-element {
+	min-height: 0;
+}
+
+.level-up-editor.narrow .level-up-topic {
+	padding: var(--vscode-spacing-size240);
+}

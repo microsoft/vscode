@@ -16,7 +16,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IChatUtilityModelService } from './chatUtilityModelService.js';
 import { ChatConfiguration } from './constants.js';
-import { ChatMessageRole, ILanguageModelsService } from './languageModels.js';
+import { ChatMessageRole } from './languageModels.js';
 import { chatSessionResourceToId } from './model/chatUri.js';
 
 export const IChatThinkingTitleService = createDecorator<IChatThinkingTitleService>('chatThinkingTitleService');
@@ -52,7 +52,6 @@ export class ChatThinkingTitleService extends Disposable implements IChatThinkin
 
 	constructor(
 		@IConfigurationService private readonly configurationService: IConfigurationService,
-		@ILanguageModelsService private readonly languageModelsService: ILanguageModelsService,
 		@IChatUtilityModelService private readonly utilityModelService: IChatUtilityModelService,
 		@IStorageService private readonly storageService: IStorageService,
 		@ILogService private readonly logService: ILogService,
@@ -90,13 +89,13 @@ export class ChatThinkingTitleService extends Disposable implements IChatThinkin
 		}
 
 		try {
-			const models = await this.languageModelsService.selectLanguageModels({ vendor: 'copilot', id: 'copilot-utility-small' });
-			if (!models.length || token.isCancellationRequested || !isRelevant()) {
+			const model = await this.utilityModelService.selectSmallModel();
+			if (!model || token.isCancellationRequested || !isRelevant()) {
 				return undefined;
 			}
 			const title = (await this.utilityModelService.sendRequest({
 				purpose: 'thinkingTitle',
-				model: models[0],
+				model,
 				background: true,
 				key,
 				isRelevant,

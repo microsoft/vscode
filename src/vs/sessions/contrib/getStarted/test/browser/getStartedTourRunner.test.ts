@@ -265,7 +265,7 @@ suite('GetStartedTourRunner', () => {
 			repeatable = scenario.repeatable;
 		});
 		assert.deepStrictEqual({ events: result.events, seenKey, repeatable }, {
-			events: ['show sessions.customView.automations', 'show sessions.customView.automations'],
+			events: ['run sessionsView.manageAutomations', 'run sessionsView.manageAutomations'],
 			seenKey: AUTOMATIONS_TOUR_SEEN_KEY,
 			repeatable: true,
 		});

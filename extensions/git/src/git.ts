@@ -457,7 +457,8 @@ export class Git {
 	}
 
 	async clone(url: string, options: ICloneOptions, cancellationToken?: CancellationToken): Promise<string> {
-		const baseFolderName = options.targetName || decodeURI(url).replace(/[\/]+$/, '').replace(/^.*[\/\\]/, '').replace(/\.git$/, '') || 'repository';
+		const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(url);
+		const baseFolderName = options.targetName || (isUrl ? decodeURI(url) : url).replace(/[\/]+$/, '').replace(/^.*[\/\\]/, '').replace(/\.git$/, '') || 'repository';
 		let folderName = baseFolderName;
 		let folderPath = path.join(options.parentPath, folderName);
 		let count = 1;
@@ -500,13 +501,15 @@ export class Git {
 		};
 
 		try {
-			const command = ['clone', url.includes(' ') ? encodeURI(url) : url, folderPath, '--progress'];
+			const command = ['clone', '--progress'];
 			if (options.recursive) {
 				command.push('--recursive');
 			}
 			if (options.ref) {
 				command.push('--branch', options.ref);
 			}
+			const source = isUrl && url.includes(' ') ? encodeURI(url) : url;
+			command.push('--', source, folderPath);
 			await this.exec(options.parentPath, command, {
 				cancellationToken,
 				env: { 'GIT_HTTP_USER_AGENT': this.userAgent },
@@ -1127,7 +1130,7 @@ export function getWorktreePathFromGitdir(worktreeGitDirPath: string, gitdirCont
 	return path.isAbsolute(worktreePath) ? worktreePath : path.resolve(worktreeGitDirPath, worktreePath);
 }
 
-const stashRegex = new RegExp(String.raw`(${OBJECT_ID})\n(.*)\nstash@{(\d+)}\n(WIP\s)?on\s([^:]+):\s(.*)\n(\d+)\n(\d+)(?:\x00)`, 'gmi');
+const stashRegex = new RegExp(String.raw`(${OBJECT_ID})\n(.*)\nstash@{(\d+)}\n(?:(WIP\s)?on\s([^:\n]+):\s)?(.*)\n(\d+)\n(\d+)(?:\x00)`, 'gmi');
 
 function parseGitStashes(raw: string): Stash[] {
 	const result: Stash[] = [];
@@ -1145,7 +1148,7 @@ function parseGitStashes(raw: string): Stash[] {
 			hash,
 			parents: parents.split(' '),
 			index: parseInt(index),
-			branchName: branchName.trim(),
+			branchName: branchName?.trim(),
 			description: wip ? `WIP (${description.trim()})` : description.trim(),
 			authorDate: authorDate ? new Date(Number(authorDate) * 1000) : undefined,
 			commitDate: commitDate ? new Date(Number(commitDate) * 1000) : undefined,
@@ -2458,7 +2461,7 @@ export class Repository {
 
 		const limiter = new Limiter<IExecutionResult<string>>(5);
 		const promises: Promise<IExecutionResult<string>>[] = [];
-		const args = ['clean', '-f', '-q'];
+		const args = ['--literal-pathspecs', 'clean', '-f', '-q'];
 
 		for (const paths of groups) {
 			for (const chunk of splitInChunks(paths.map(p => this.sanitizeRelativePath(p)), MAX_CLI_LENGTH)) {
