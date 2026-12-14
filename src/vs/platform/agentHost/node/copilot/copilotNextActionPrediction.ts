@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { CopilotSession, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionSnapshot as NextActionPredictionChangedData, NextActionPredictionUpdateInputRequest, NextActionSuggestion, SessionEventPayload } from '@microsoft/copilot-sdk';
-import { raceTimeout } from '../../../../base/common/async.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
@@ -15,8 +14,8 @@ import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } fro
 import { withNextActionPredictionSteer, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { AgentSystemNotificationKind, toAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { MessageKind, ResponsePartKind, type Message, type ResponsePart } from '../../common/state/sessionState.js';
-import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
-import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionSuggestion, IAgentHostNextActionSuggestionAnswerRequest } from '../../common/agentHostNextActionPrediction.js';
+import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, AgentHostNextActionPredictionSuggestRepliesConfigKey, AgentHostNextActionPredictionSuggestSteersConfigKey, AgentHostNextActionPredictionSuggestRedraftsConfigKey, AgentHostNextActionPredictionSuggestAnswersConfigKey, AgentHostNextActionPredictionSuggestPlanReviewsConfigKey } from '../../common/agentHostSchema.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSuggestOutcome, IAgentHostNextActionReportedSession, IAgentHostNextActionSuggestion, IAgentHostNextActionSuggestionAnswerRequest } from '../../common/agentHostNextActionPrediction.js';
 
 /** A root `user.message` that is a steer Next Action Prediction applied: the runtime's only agent-authored `autopilot` message. */
 export function isNextActionPredictionSteer(event: { readonly type: string; readonly agentId?: string; readonly data?: unknown }): boolean {
@@ -49,8 +48,8 @@ export function withoutAutomaticAnswerNote(text: string): string {
 }
 
 /**
- * Labels the answers Next Action Prediction gave as the assistant's, by their tool result's note, with the answer their
- * record holds. Its actor, host automation, is other host automation's too.
+ * Labels the answers Next Action Prediction gave as the assistant's, by their tool result's `predicted` marker, with the
+ * answer their record holds. Its actor, host automation, is other host automation's too.
  */
 export class AutomaticAnswers {
 	private readonly _answers = new Map<string, string>();
@@ -65,7 +64,7 @@ export class AutomaticAnswers {
 	completed(e: SessionEventPayload<'tool.execution_complete'>): ResponsePart | undefined {
 		const answer = this._answers.get(e.data.toolCallId);
 		this._answers.delete(e.data.toolCallId);
-		return answer !== undefined && e.data.result?.content.endsWith(automaticAnswerNote) ? {
+		return answer !== undefined && (e.data.toolTelemetry?.properties as Record<string, unknown> | undefined)?.predicted === 'true' ? {
 			kind: ResponsePartKind.SystemNotification,
 			content: localize('copilot.answeredByAssistant', "Answered by your assistant: {0}", answer),
 			_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.AutomaticAnswer }),
@@ -73,21 +72,25 @@ export class AutomaticAnswers {
 	}
 }
 
-export const ATTRIBUTION_REPORT_TIMEOUT_MS = 1000;
-
 const nextActionPredictionOptionSettings = [
-	{ key: AgentHostNextActionPredictionEnabledConfigKey, option: 'enabled' },
-	{ key: AgentHostNextActionPredictionWorkIqConfigKey, option: 'workIq' },
-	{ key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, option: 'answerQuestions' },
-	{ key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, option: 'applySteers' },
-] as const satisfies readonly { readonly key: string; readonly option: keyof NextActionPredictionOptions }[];
+	{ key: AgentHostNextActionPredictionEnabledConfigKey, option: 'enabled', default: false },
+	{ key: AgentHostNextActionPredictionWorkIqConfigKey, option: 'workIq', default: false },
+	{ key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, option: 'answerQuestions', default: false },
+	{ key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, option: 'applySteers', default: false },
+	// Each kind of automatic suggestion is on unless the user turned it off, as in the runtime.
+	{ key: AgentHostNextActionPredictionSuggestRepliesConfigKey, option: 'suggestReplies', default: true },
+	{ key: AgentHostNextActionPredictionSuggestSteersConfigKey, option: 'suggestSteers', default: true },
+	{ key: AgentHostNextActionPredictionSuggestRedraftsConfigKey, option: 'suggestRedrafts', default: true },
+	{ key: AgentHostNextActionPredictionSuggestAnswersConfigKey, option: 'suggestAnswers', default: true },
+	{ key: AgentHostNextActionPredictionSuggestPlanReviewsConfigKey, option: 'suggestPlanReviews', default: true },
+] as const satisfies readonly { readonly key: string; readonly option: keyof NextActionPredictionOptions; readonly default: boolean }[];
 
 export type NextActionPredictionOptionConfigKey = typeof nextActionPredictionOptionSettings[number]['key'];
 
 export function nextActionPredictionOptions(configured: (key: NextActionPredictionOptionConfigKey) => unknown): NextActionPredictionOptions {
 	const options: NextActionPredictionOptions = {};
-	for (const { key, option } of nextActionPredictionOptionSettings) {
-		options[option] = configured(key) === true;
+	for (const { key, option, default: fallback } of nextActionPredictionOptionSettings) {
+		options[option] = (configured(key) ?? fallback) === true;
 	}
 	return options;
 }
@@ -97,9 +100,9 @@ export function nextActionPredictionOptionsUpdate(applied: NextActionPredictionO
 		return now;
 	}
 	const update: NextActionPredictionOptions = {};
-	for (const { option } of nextActionPredictionOptionSettings) {
-		if ((applied[option] ?? false) !== (now[option] ?? false)) {
-			update[option] = now[option] ?? false;
+	for (const { option, default: fallback } of nextActionPredictionOptionSettings) {
+		if ((applied[option] ?? fallback) !== (now[option] ?? fallback)) {
+			update[option] = now[option] ?? fallback;
 		}
 	}
 	return Object.keys(update).length ? update : undefined;
@@ -166,6 +169,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	private readonly _answeredWith = new Map<string, string>();
 	private readonly _sentFrom = new Map<string, string>();
+	/** The text of each suggestion lately offered, which an `applied` report carries: the runtime may no longer hold it. */
+	private readonly _texts = new Map<string, string>();
 	/** The latest `user.message` ids: a send's event can come before its id. */
 	private readonly _recorded: string[] = [];
 	private _taken: { readonly id: string; readonly steer: boolean } | undefined;
@@ -180,6 +185,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private readonly _presence = new Map<string, IPresenceEntry>();
 	private readonly _inputs = new Map<string, ITrackedInput>();
 	private _lastVersion = 0;
+	/** The runtime's answers to the inputs sent: it may handle a later call first, so a request for a suggestion waits for them all. */
+	private _inputSent: Promise<unknown> = Promise.resolve();
 	private _reportedSessions = false;
 	private _readSessions: (() => Promise<readonly IAgentHostNextActionReportedSession[]>) | undefined;
 	private _sessionsRead = 0;
@@ -193,6 +200,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		onChanged: Event<NextActionPredictionChangedData>,
 		private _shareClientData: boolean,
 		private readonly _logService: ILogService,
+		/** The session's pending options updates, such as the one that turns Next Action Prediction on. */
+		private readonly _optionsApplied: () => Promise<unknown> = () => Promise.resolve(),
 	) {
 		super();
 		this._register(onChanged(data => {
@@ -237,7 +246,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._snapshot.epoch = released.epoch;
 		this._snapshot.revision = released.revision;
 		this._kept = released.suggestions;
-		this._taken = taken;
+		this._taken = taken ?? released.suggestions.filter(s => s.taken).map(s => ({ id: s.id, steer: false }))[0];
 	}
 
 	private _moveOn(): void {
@@ -271,7 +280,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (this._snapshot.suggestions.length) {
 			this._kept = [];
 		}
-		this._onDidChange.fire(this.snapshot());
+		const change = this.snapshot();
+		change.suggestions.forEach(s => setBounded(this._texts, s.id, s.text));
+		this._onDidChange.fire(change);
 	}
 
 	snapshot(): IAgentNextActionPredictionChange {
@@ -280,7 +291,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			chat: this.chat.toString(),
 			epoch: Math.max(0, this._snapshot.epoch),
 			revision: Math.max(0, this._snapshot.revision),
-			suggestions: this._kept.length ? [...this._kept] : this._snapshot.suggestions.map(s => this._projectSuggestion(s)),
+			suggestions: (this._kept.length ? this._kept : this._snapshot.suggestions.map(s => this._projectSuggestion(s))).map(s => s.id === this._taken?.id ? { ...s, taken: true } : s),
 			served: this.served,
 			...(notifier ? { notifier } : {}),
 		};
@@ -342,25 +353,35 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
+	async suggest(): Promise<IAgentHostNextActionPredictionSuggestOutcome> {
+		try {
+			await Promise.all([this._inputSent, this._optionsApplied()]);
+			return await this._rpc.nextActionPrediction.suggest();
+		} catch (error) {
+			this._logService.warn('[NAP] suggest failed', error);
+			return { reason: 'failed' };
+		}
+	}
+
 	private _reportInteraction(request: NextActionPredictionReportInteractionRequest): Promise<unknown> {
-		return this._rpc.nextActionPrediction.reportInteraction(request)
+		const suggestedText = request.action === 'applied' ? this._texts.get(request.suggestionId) : undefined;
+		return this._rpc.nextActionPrediction.reportInteraction(suggestedText !== undefined ? { ...request, suggestedText } : request)
 			.catch(error => this._logService.trace(`[NAP] report ${request.action} dropped`, error));
 	}
 
-	beforeSend(take: INextActionSuggestionTake | undefined): Promise<void> | undefined {
+	/** Reports a take before its send, which doesn't wait for it: the runtime credits an accept that comes after the send. */
+	beforeSend(take: INextActionSuggestionTake | undefined): void {
 		const taken = this._taken;
 		this._taken = undefined;
 		if (take && take.id === taken?.id) {
-			return undefined;
+			return;
 		}
-		const reports: Promise<unknown>[] = [];
 		if (taken?.steer) {
-			reports.push(this._reportInteraction({ suggestionId: taken.id, action: 'dismissed' }));
+			void this._reportInteraction({ suggestionId: taken.id, action: 'dismissed' });
 		}
 		if (take) {
-			reports.push(this._reportInteraction({ suggestionId: take.id, action: 'accepted' }));
+			void this._reportInteraction({ suggestionId: take.id, action: 'accepted' });
 		}
-		return reports.length ? raceTimeout(Promise.all(reports), ATTRIBUTION_REPORT_TIMEOUT_MS).then(() => undefined) : undefined;
 	}
 
 	sent(take: INextActionSuggestionTake | undefined, messageId: string): void {
@@ -466,8 +487,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		} else {
 			this._inputs.delete(inputId);
 		}
-		void this._rpc.nextActionPrediction.updateInput(request)
+		const sent = this._rpc.nextActionPrediction.updateInput(request)
 			.catch(error => this._logService.trace('[NAP] updateInput dropped', error));
+		this._inputSent = this._inputSent.then(() => sent);
 	}
 
 	settleRequest(runtimeRequestId: string | undefined): void {
@@ -617,6 +639,10 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		setBounded(this._takes, turnId, take);
 	}
 
+	async suggest(chat: URI): Promise<IAgentHostNextActionPredictionSuggestOutcome> {
+		return await this._bridges.get(chat)?.suggest() ?? { reason: 'ineligible' };
+	}
+
 	takeFor(turnId: string): INextActionSuggestionTake | undefined {
 		const take = this._takes.get(turnId);
 		this._takes.delete(turnId);
@@ -649,6 +675,10 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 			const released = this._released.get(chat);
 			if (released && report.action === 'dismissed' && released.suggestions.some(s => s.id === report.suggestionId)) {
 				const change = { ...released, suggestions: [] };
+				this._released.set(chat, change);
+				this._onDidChange.fire(change);
+			} else if (released && report.action === 'accepted' && released.suggestions.some(s => s.id === report.suggestionId && !s.taken)) {
+				const change = { ...released, suggestions: released.suggestions.map(s => s.id === report.suggestionId ? { ...s, taken: true } : s) };
 				this._released.set(chat, change);
 				this._onDidChange.fire(change);
 			}
