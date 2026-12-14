@@ -5,7 +5,7 @@
 
 import { $, append } from '../../../../base/browser/dom.js';
 import { localize } from '../../../../nls.js';
-import { IReadinessRow, ITimelineEntry, ITimelineSource, latestReleaseTag, readinessChecks, releaseTimeline, TimelineKind, Tone } from '../common/actionPlatformApp.js';
+import { IReadinessRow, ITimelineEntry, ITimelineSource, latestReleaseTag, paginate, readinessChecks, releaseTimeline, TimelineKind, Tone } from '../common/actionPlatformApp.js';
 import { IActionPlatformRelease } from '../common/actionPlatformDelivery.js';
 import { AppTab, AppUi, badge, ILoadable, IPollResult, renderLoadState, sectionLabel, stamp } from './actionPlatformAppParts.js';
 
@@ -35,12 +35,15 @@ function timelineText(entry: ITimelineEntry): string {
 	}
 }
 
+const RELEASES_PER_PAGE = 12;
+
 export class AppReleasesTab extends AppTab {
 
 	readonly id = 'releases';
 
 	private list: ILoadable<IReleaseList> = { loading: false };
 	private selected: string | undefined;
+	private page = 0;
 	private detail: ILoadable<IReleaseDetail> = { loading: false };
 
 	label(): string {
@@ -120,7 +123,11 @@ export class AppReleasesTab extends AppTab {
 
 		const latest = latestReleaseTag(this.releases);
 
-		for (const release of this.releases) {
+		const view = paginate(this.releases, this.page, RELEASES_PER_PAGE);
+
+		this.page = view.page;
+
+		for (const release of view.items) {
 			const selected = release.tag === this.selected;
 			const item = ui.button(listCard, `.ap-app-item${selected ? '.selected' : ''}`, `release:${release.tag}`, '', () => this.select(release));
 			const title = append(item, $('span.ap-app-item-title'));
@@ -143,6 +150,11 @@ export class AppReleasesTab extends AppTab {
 			append(item, $('span.ap-app-item-meta')).textContent = [release.version ? `v${release.version.replace(/^v/, '')}` : undefined, day(release.published_at), release.author].filter(Boolean).join(' · ');
 		}
 
+		ui.pager(listCard, 'releases', view.page, view.pages, page => {
+			this.page = page;
+			this.host.render();
+		});
+
 		const current = this.current;
 
 		if (current) {
@@ -160,7 +172,13 @@ export class AppReleasesTab extends AppTab {
 		const notes = append(card, $('div'));
 
 		sectionLabel(notes, localize('actionPlatform.app.releaseNotes', "Release notes"));
-		append(notes, $('.ap-app-text')).textContent = release.body?.trim() || localize('actionPlatform.app.noNotes', "No release notes.");
+		const body = release.body?.trim();
+
+		if (body) {
+			ui.markdown(append(notes, $('.ap-app-text')), body);
+		} else {
+			append(notes, $('.ap-app-text')).textContent = localize('actionPlatform.app.noNotes', "No release notes.");
+		}
 
 		if (renderLoadState(card, this.detail, ui, 'release:retry', () => this.loadDetail(release))) {
 			const { checks, passed } = readinessChecks(this.detail.data.readiness);

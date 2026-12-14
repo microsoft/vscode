@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import {
+	paginate,
 	buildBriefing,
 	estimateTokens,
 	eventTone,
@@ -118,5 +119,19 @@ suite('ActionPlatform app page', () => {
 			readiness: { checks: [{ id: 'ci', ok: true, stage: 'prod' }, { id: 'soak', ok: false, fix: 'Wait', stage: 'prod' }], passed: 1 },
 			timeline: [['pullRequest', '#7 Add x', 'ok'], ['ciRun', '#3', 'bad'], ['released', 'v1.0.0', 'info'], ['deployment', 'prod · k8s', 'ok']],
 		});
+	});
+
+	test('paginate clamps the page and slices', () => {
+		const items = [1, 2, 3, 4, 5];
+
+		assert.deepStrictEqual(
+			[paginate(items, 0, 2), paginate(items, 2, 2), paginate(items, 9, 2), paginate([], 3, 2)],
+			[
+				{ items: [1, 2], page: 0, pages: 3 },
+				{ items: [5], page: 2, pages: 3 },
+				{ items: [5], page: 2, pages: 3 },
+				{ items: [], page: 0, pages: 1 },
+			]
+		);
 	});
 });

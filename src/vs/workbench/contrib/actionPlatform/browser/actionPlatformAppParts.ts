@@ -9,7 +9,9 @@ import { fromNow } from '../../../../base/common/date.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { localize } from '../../../../nls.js';
+import { IMarkdownRendererService } from '../../../../platform/markdown/browser/markdownRenderer.js';
 import { IScopeAccess, Tone } from '../common/actionPlatformApp.js';
 import { IWorkspaceApp } from './actionPlatformWorkspaces.js';
 
@@ -46,7 +48,32 @@ export class AppUi {
 
 	readonly focusTargets = new Map<string, HTMLElement>();
 
-	constructor(private readonly store: DisposableStore) { }
+	constructor(private readonly store: DisposableStore, private readonly markdownRenderer: IMarkdownRendererService) { }
+
+	pager(container: HTMLElement, idPrefix: string, page: number, pages: number, go: (page: number) => void): void {
+		if (pages <= 1) {
+			return;
+		}
+
+		const bar = append(container, $('.ap-app-pager'));
+		const previous = this.button(bar, '.ap-app-btn.ap-app-btn-small', `${idPrefix}:prev`, localize('actionPlatform.app.previousPage', "Previous"), () => go(page - 1));
+
+		append(bar, $('span.ap-app-faint.ap-app-small')).textContent = localize('actionPlatform.app.pageOf', "Page {0} of {1}", page + 1, pages);
+
+		const next = this.button(bar, '.ap-app-btn.ap-app-btn-small', `${idPrefix}:next`, localize('actionPlatform.app.nextPage', "Next"), () => go(page + 1));
+
+		this.block(previous, page <= 0 ? localize('actionPlatform.app.firstPage', "First page") : undefined);
+		this.block(next, page >= pages - 1 ? localize('actionPlatform.app.lastPage', "Last page") : undefined);
+	}
+
+	markdown(container: HTMLElement, text: string): HTMLElement {
+		const rendered = this.store.add(this.markdownRenderer.render(new MarkdownString(text)));
+
+		rendered.element.classList.add('ap-app-markdown');
+		container.appendChild(rendered.element);
+
+		return rendered.element;
+	}
 
 	button(container: HTMLElement, selector: string, focusId: string, label: string, run: () => void): HTMLButtonElement {
 		const button = append(container, $<HTMLButtonElement>(`button${selector}`));
