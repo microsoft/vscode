@@ -308,6 +308,18 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(focus().slice(count + 2), [['composer', false, undefined]]);
 	});
 
+	test('a composer line that is a slash command or a shell line is sent unfocused, without its text, also once presence changes', () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.updatePresence('w', sharingPresence);
+		const sent = () => session.inputs.map(i => [i.focused, i.text, i.length]);
+		for (const text of ['/compact', '  !ls -la', 'tidy up', '/clear']) {
+			bridge.updateInput('w', { kind: 'composer', text });
+		}
+		bridge.updatePresence('w', sharingPresence);
+		assert.deepStrictEqual(sent(), [[false, undefined, 8], [false, undefined, 9], [true, 'tidy up', 7], [false, undefined, 6]]);
+	});
+
 	test('an answer box\'s unsent text is read as an answer\'s text: words and numbers, never a pick', () => {
 		const draft = (value: Parameters<typeof answerText>[0]) => answerText(value);
 		assert.deepStrictEqual([

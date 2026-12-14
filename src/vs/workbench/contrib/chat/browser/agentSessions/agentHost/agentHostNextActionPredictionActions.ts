@@ -76,8 +76,9 @@ registerAction2(class SuggestNextMessageAction extends Action2 {
 		if (getActiveElement()?.closest('.monaco-toolbar')) {
 			widget.focusInput();
 		}
-		// Only for the input the user is in, or a question the chat shows: the runtime reads no other words, and shows its suggestion nowhere else.
-		if (!widget.visible || !(widget.inputEditor.hasTextFocus() || accessor.get(IChatInputSuggestionService).hasAnswerSurface(session))) {
+		// Only for the input the user is in, or a question the chat shows: the runtime reads no other words, nor a slash command or a
+		// shell line, and shows its suggestion nowhere else.
+		if (!widget.visible || !((widget.inputEditor.hasTextFocus() && !/^\s*[/!]/.test(widget.getInput())) || accessor.get(IChatInputSuggestionService).hasAnswerSurface(session))) {
 			return;
 		}
 		const suggested = await accessor.get(IProgressService).withProgress({ location: ProgressLocation.Window, title: localize('nextActionPrediction.suggesting', "Asking for a suggestion...") }, () => sessions.requestInputSuggestion(session));

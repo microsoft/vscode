@@ -707,7 +707,7 @@ suite('chatSessionObserver', () => {
 		const statuses: string[] = [];
 		const input = document.createElement('div');
 		const instantiation = store.add(new TestInstantiationService());
-		instantiation.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: upcastPartial<IChatWidget>({ visible: true, viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: URI.parse('agent-host-copilot:/s') }), inputEditor: upcastPartial<IChatWidget['inputEditor']>({ getDomNode: () => input, hasTextFocus: () => true }) }) }));
+		instantiation.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: upcastPartial<IChatWidget>({ visible: true, viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: URI.parse('agent-host-copilot:/s') }), getInput: () => '', inputEditor: upcastPartial<IChatWidget['inputEditor']>({ getDomNode: () => input, hasTextFocus: () => true }) }) }));
 		instantiation.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ requestInputSuggestion: async resource => results[asked.push(resource.toString()) - 1] }));
 		// By the input, where the user is: the Agents window has no status bar.
 		instantiation.stub(IHoverService, upcastPartial<IHoverService>({ showInstantHover: options => { statuses.push(`${options.content} @${options.target === input ? 'input' : 'elsewhere'}`); return undefined; } }));
@@ -720,7 +720,7 @@ suite('chatSessionObserver', () => {
 
 	test('Suggest Next Message from a chat\'s sparkle asks that chat, not the one focused last', async () => {
 		const asked: string[] = [];
-		const widget = (path: string) => upcastPartial<IChatWidget>({ visible: true, viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: URI.parse(`agent-host-copilot:/${path}`) }), inputEditor: upcastPartial<IChatWidget['inputEditor']>({ hasTextFocus: () => true }) });
+		const widget = (path: string) => upcastPartial<IChatWidget>({ visible: true, viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: URI.parse(`agent-host-copilot:/${path}`) }), getInput: () => '', inputEditor: upcastPartial<IChatWidget['inputEditor']>({ hasTextFocus: () => true }) });
 		const instantiation = store.add(new TestInstantiationService());
 		instantiation.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: widget('focused') }));
 		instantiation.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ requestInputSuggestion: async resource => { asked.push(resource.path); return true; } }));
@@ -730,19 +730,19 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(asked, ['/clicked']);
 	});
 
-	test('Suggest Next Message asks only from the chat\'s input the user is in, or for a question the chat shows', async () => {
+	test('Suggest Next Message asks only from the chat\'s input the user is in, unless it holds a slash command or a shell line, or for a question the chat shows', async () => {
 		const asked: string[] = [];
-		const widget = (path: string, visible: boolean, focused: boolean) => upcastPartial<IChatWidget>({ visible, viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: URI.parse(`agent-host-copilot:/${path}`) }), inputEditor: upcastPartial<IChatWidget['inputEditor']>({ hasTextFocus: () => focused }) });
+		const widget = (path: string, visible: boolean, focused: boolean, input = '') => upcastPartial<IChatWidget>({ visible, viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: URI.parse(`agent-host-copilot:/${path}`) }), getInput: () => input, inputEditor: upcastPartial<IChatWidget['inputEditor']>({ hasTextFocus: () => focused }) });
 		const instantiation = store.add(new TestInstantiationService());
 		instantiation.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({}));
 		instantiation.stub(IChatInputSuggestionService, upcastPartial<IChatInputSuggestionService>({ hasAnswerSurface: session => session.path.startsWith('/question') }));
 		instantiation.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ requestInputSuggestion: async resource => { asked.push(resource.path); return true; } }));
 		instantiation.stub(IHoverService, upcastPartial<IHoverService>({}));
 		instantiation.stub(IProgressService, upcastPartial<IProgressService>({ withProgress: ((_options: unknown, task: (progress: unknown) => Promise<unknown>) => task({ report: () => { } })) as IProgressService['withProgress'] }));
-		for (const w of [widget('typing', true, true), widget('question', true, false), widget('elsewhere', true, false), widget('question-hidden', false, false)]) {
+		for (const w of [widget('typing', true, true), widget('question', true, false), widget('elsewhere', true, false), widget('question-hidden', false, false), widget('command', true, true, ' /compact'), widget('shell', true, true, '!ls'), widget('question-shell', true, true, '!ls')]) {
 			await instantiation.invokeFunction(accessor => CommandsRegistry.getCommand(NextActionPredictionSuggestCommandId)!.handler(accessor, { widget: w }));
 		}
-		assert.deepStrictEqual(asked, ['/typing', '/question']);
+		assert.deepStrictEqual(asked, ['/typing', '/question', '/question-shell']);
 	});
 
 	test('Suggest Next Message has its key and its sparkle in Copilot chats with a session only', () => {

@@ -432,7 +432,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 		for (const tracked of [...this._inputs.values()]) {
 			if (tracked.clientId === clientId) {
-				const focused = this._focused(clientId, tracked.box);
+				const focused = this._focused(clientId, tracked.box, tracked.text);
 				if (focused !== tracked.focused) {
 					this._sendInput(clientId, tracked.box, tracked.text, focused);
 				}
@@ -440,13 +440,14 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
-	private _focused(clientId: string, box: IAnswerBox | undefined): boolean {
+	private _focused(clientId: string, box: IAnswerBox | undefined, text: string): boolean {
 		const presence = this._presence.get(clientId)?.presence;
 		if (!presence?.clientFocused) {
 			return false;
 		}
 		if (!box) {
-			return presence.inputFocused;
+			// A slash command or a shell line is never read for a prediction, as in the CLI: it counts as unfocused.
+			return presence.inputFocused && !/^\s*[/!]/.test(text);
 		}
 		const answer = presence.focusedAnswer;
 		const runtimeRequestId = answer && this._ahpToRuntime.get(answer.requestId);
@@ -459,13 +460,13 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			return;
 		}
 		if (input.kind === 'composer') {
-			this._sendInput(clientId, undefined, input.text, this._focused(clientId, undefined));
+			this._sendInput(clientId, undefined, input.text, this._focused(clientId, undefined, input.text));
 			return;
 		}
 		const runtimeRequestId = this._ahpToRuntime.get(input.requestId);
 		if (runtimeRequestId) {
 			const box = { requestId: runtimeRequestId, questionId: input.questionId };
-			this._sendInput(clientId, box, input.text, this._focused(clientId, box));
+			this._sendInput(clientId, box, input.text, this._focused(clientId, box, input.text));
 		}
 	}
 
