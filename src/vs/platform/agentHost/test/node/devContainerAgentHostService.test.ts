@@ -19,6 +19,7 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { isLinux, isWindows } from '../../../../base/common/platform.js';
 import { getCaseInsensitive } from '../../../../base/common/objects.js';
+import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
@@ -2758,7 +2759,8 @@ suite('Dev Container Agent Host Main Service', () => {
 	});
 
 	test('stops and removes the container after disconnecting its relay', async () => {
-		const service = store.add(new TestDevContainerAgentHostMainService());
+		const log = new TestLogService();
+		const service = store.add(new TestDevContainerAgentHostMainService('', false, undefined, process.env, true, [], new Set(), '/tmp', log));
 		await service.connect({
 			connectionId: 'connection',
 			workspaceFolder: '/workspace',
@@ -2779,16 +2781,24 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 		await service.removeContainer('/workspace');
 
+		const workspaceKey = extUriBiasedIgnorePathCase.getComparisonKey(URI.file('/workspace'));
 		assert.deepStrictEqual({
 			relayDisposed: service.relay.disposed,
 			dockerOperations: service.dockerCommands.map(command => command[0]),
 			sessionChecksUseMarker: service.dockerCommands
 				.filter(command => command[0] === 'exec')
 				.every(command => command.at(-1)?.includes(VSCODE_REMOTE_CONTAINERS_SESSION_ENV)),
+			lifecycleLogs: log.infoMessages.filter(message => / container (stop|removal) /.test(message)),
 		}, {
 			relayDisposed: true,
 			dockerOperations: ['context', 'exec', 'stop', 'context', 'exec', 'rm'],
 			sessionChecksUseMarker: true,
+			lifecycleLogs: [
+				`[DevContainerAgentHost] Requesting container stop for ${workspaceKey} (container container-id, docker).`,
+				`[DevContainerAgentHost] Completed container stop for ${workspaceKey} (container container-id).`,
+				`[DevContainerAgentHost] Requesting container removal for ${workspaceKey} (container container-id, docker).`,
+				`[DevContainerAgentHost] Completed container removal for ${workspaceKey} (container container-id).`,
+			],
 		});
 	});
 

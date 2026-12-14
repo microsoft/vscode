@@ -25,6 +25,17 @@ export const DevContainerSamplesEnabledSettingId = 'chat.agentHost.devContainer.
 
 export const DevContainerIdleTimeoutSettingId = 'chat.agentHost.devContainer.idleTimeout';
 
+/** Why the Agents window stops or removes a Dev Container. */
+export type DevContainerStopReason =
+	/** No session was active for the idle timeout ({@link DevContainerIdleTimeoutSettingId}). */
+	| 'idle'
+	/** The last unarchived session was archived. */
+	| 'archive'
+	/** Unarchiving the only session failed, so the container is stopped again. */
+	| 'unarchiveFailed'
+	/** All unarchived sessions were deleted. */
+	| 'delete';
+
 /** Hidden experimental setting that enables combining Dev Container execution with a new worktree. */
 export const DevContainerWorktreeEnabledSettingId = 'chat.agentHost.devContainer.worktree.enabled';
 
