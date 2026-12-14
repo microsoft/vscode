@@ -652,6 +652,22 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 			}
 		}
 
+		// Before extensions are registered, a view whose view container the window does not have is in none. It goes into the view container
+		// that the locations put it in once the window has it, or into its default one when they no longer move it
+		const viewsToAdd: { views: IViewDescriptor[]; to: ViewContainer }[] = [];
+		if (!this.orphanViewsInDefaultContainers) {
+			for (const [viewId, viewContainerId] of this.viewDescriptorsCustomLocations) {
+				const viewDescriptor = this.getViewDescriptorById(viewId);
+				if (viewDescriptor && !this.getViewContainerById(viewContainerId)) {
+					const newViewContainerId = newViewDescriptorCustomizations.get(viewId);
+					const to = newViewContainerId ? this.getViewContainerById(newViewContainerId) : this.getDefaultContainerById(viewId);
+					if (to) {
+						viewsToAdd.push({ views: [viewDescriptor], to });
+					}
+				}
+			}
+		}
+
 		// If a value is not present in the cache, it must be reset to default
 		for (const viewContainer of this.viewContainers) {
 			const viewContainerModel = this.getViewContainerModel(viewContainer);
@@ -676,6 +692,9 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		}
 		for (const { views, from } of viewsToRemove) {
 			this.removeViews(from, views);
+		}
+		for (const { views, to } of viewsToAdd) {
+			this.addViews(to, views.filter(view => !this.getViewContainerModel(to).allViewDescriptors.includes(view)));
 		}
 
 		this.viewContainersCustomLocations = newViewContainerCustomizations;

@@ -767,7 +767,7 @@ suite('ViewDescriptorService', () => {
 		});
 	});
 
-	test('a view whose view container the window does not have, as locations that apply put it into one of an extension that is not installed, is where it is when the window starts, in no view container before extensions are registered and in its default one after, and moves where the next locations put it', function () {
+	test('a view whose view container the window does not have, as locations that apply put it into one of an extension that is not installed, is where it is when the window starts, in no view container before extensions are registered and in its default one after, and moves where the next locations put it, also from no view container', function () {
 		ViewsRegistry.registerViews([{ id: 'view1', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true }], sidebarContainer);
 		const testObject = aViewDescriptorService();
 		const missing = `${viewContainerIdPrefix}-missing-${generateUuid()}`;
@@ -782,6 +782,12 @@ suite('ViewDescriptorService', () => {
 
 		testObject.setWindowViewLocationCustomizations(inMissing);
 		const beforeExtensions = state();
+		testObject.setWindowViewLocationCustomizations(inGenerated);
+		const intoGeneratedBeforeExtensions = state();
+		testObject.setWindowViewLocationCustomizations(inMissing);
+		testObject.setWindowViewLocationCustomizations(undefined);
+		const sharedBeforeExtensions = state();
+		testObject.setWindowViewLocationCustomizations(inMissing);
 		testObject.whenExtensionsRegistered();
 		const afterExtensions = state();
 		testObject.setWindowViewLocationCustomizations(inGenerated);
@@ -790,8 +796,10 @@ suite('ViewDescriptorService', () => {
 		const outOfGenerated = { ...state(), locations: testObject.getViewLocationCustomizations() };
 		testObject.setWindowViewLocationCustomizations(undefined);
 
-		assert.deepStrictEqual({ beforeExtensions, afterExtensions, intoGenerated, outOfGenerated, shared: state() }, {
+		assert.deepStrictEqual({ beforeExtensions, intoGeneratedBeforeExtensions, sharedBeforeExtensions, afterExtensions, intoGenerated, outOfGenerated, shared: state() }, {
 			beforeExtensions: { container: null, sideBarContainerViews: [], generatedViews: null },
+			intoGeneratedBeforeExtensions: { container: generated, sideBarContainerViews: [], generatedViews: ['view1'] },
+			sharedBeforeExtensions: { container: sidebarContainer.id, sideBarContainerViews: ['view1'], generatedViews: null },
 			afterExtensions: { container: sidebarContainer.id, sideBarContainerViews: ['view1'], generatedViews: null },
 			intoGenerated: { container: generated, sideBarContainerViews: [], generatedViews: ['view1'] },
 			outOfGenerated: { container: sidebarContainer.id, sideBarContainerViews: ['view1'], generatedViews: null, locations: inMissing },
