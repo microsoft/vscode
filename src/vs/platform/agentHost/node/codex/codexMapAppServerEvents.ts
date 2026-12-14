@@ -619,6 +619,7 @@ export function mapItemStarted(
 				turnId: params.turnId,
 				toolName: CodexItemToolName.Shell,
 				output: '',
+				meta: toToolCallMeta({ toolKind: 'terminal', language: getShellCommandPresentation(params.item.command ?? '').language }),
 			});
 			return [];
 		}
