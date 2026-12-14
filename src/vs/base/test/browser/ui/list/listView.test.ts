@@ -268,6 +268,42 @@ suite('ListView', function () {
 		]);
 	});
 
+	test('tracks horizontal scroll offset for viewport-anchored content', function () {
+		const element = document.createElement('div');
+		element.style.height = '100px';
+		element.style.width = '100px';
+		document.body.appendChild(element);
+		store.add(toDisposable(() => element.remove()));
+
+		const delegate: IListVirtualDelegate<number> = {
+			getHeight() { return 20; },
+			getTemplateId() { return 'template'; }
+		};
+		const renderer: IListRenderer<number, HTMLElement> = {
+			templateId: 'template',
+			renderTemplate(container) {
+				Object.defineProperty(container, 'offsetWidth', { configurable: true, get: () => 300 });
+				return container;
+			},
+			renderElement() { },
+			disposeTemplate() { }
+		};
+		const listView = store.add(new ListView<number>(element, delegate, [renderer], { horizontalScrolling: true }));
+		listView.layout(100, 100);
+		listView.splice(0, 0, [1]);
+		listView.updateOptions({ horizontalScrolling: false });
+		listView.updateOptions({ horizontalScrolling: true });
+		listView.setScrollLeft(50);
+
+		assert.deepStrictEqual({
+			scrollLeft: listView.getScrollLeft(),
+			cssOffset: element.querySelector<HTMLElement>('.monaco-list')!.style.getPropertyValue('--list-scroll-left-offset')
+		}, {
+			scrollLeft: 50,
+			cssOffset: '50px'
+		});
+	});
+
 	test('batches dynamic height measurements', function () {
 		const element = document.createElement('div');
 		element.style.height = '100px';

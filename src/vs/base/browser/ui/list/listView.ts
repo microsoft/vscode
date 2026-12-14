@@ -379,6 +379,7 @@ export class ListView<T> implements IListView<T> {
 			this.scrollableElement.setScrollDimensions({ width: this.renderWidth, scrollWidth: this.renderWidth });
 			this.rowsContainer.style.width = '';
 			this.domNode.style.removeProperty('--list-scroll-right-offset');
+			this.domNode.style.removeProperty('--list-scroll-left-offset');
 		}
 	}
 
@@ -1023,6 +1024,7 @@ export class ListView<T> implements IListView<T> {
 			this.rowsContainer.style.width = `${Math.max(scrollWidth, this.renderWidth)}px`;
 			const rightOffset = Math.max(0, scrollWidth - (renderLeft ?? 0) - this.renderWidth);
 			this.domNode.style.setProperty('--list-scroll-right-offset', `${Math.max(rightOffset - 12, 0)}px`);
+			this.domNode.style.setProperty('--list-scroll-left-offset', `${renderLeft ?? 0}px`);
 		}
 
 		this.lastRenderTop = renderTop;

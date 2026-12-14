@@ -250,6 +250,8 @@
 .debug-pane .debug-call-stack .load-all,
 .debug-pane .debug-call-stack .show-more {
 	max-width: 100cqw;
+	position: relative;
+	left: var(--list-scroll-left-offset, 0px);
 }
 
 .debug-pane .debug-call-stack .show-more {
