@@ -7,6 +7,7 @@ import { timeout } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { localize } from '../../../../nls.js';
+import { ACTION_PLATFORM_DEFAULT_SCOPE, parseTokenScope } from '../../../../platform/actionPlatformRequest/common/actionPlatformCli.js';
 
 export const ACTION_PLATFORM_AUTH_PROVIDER_ID = 'actionplatform';
 export const ACTION_PLATFORM_AUTH_PROVIDER_LABEL = 'Action Platform';
@@ -26,6 +27,8 @@ export const enum ActionPlatformCommands {
 	SwitchAccount = 'actionPlatform.switchAccount',
 	ToggleSession = 'actionPlatform.toggleSession',
 	OpenSettings = 'actionPlatform.openSettings',
+	SignInWithToken = 'actionPlatform.signInWithToken',
+	ShowWelcome = 'actionPlatform.showWelcome',
 }
 
 export type ActionPlatformTokenScope = 'read' | 'write' | 'release' | 'admin';
@@ -61,6 +64,7 @@ export interface IActionPlatformOrganization {
 export interface IActionPlatformMe {
 	readonly user: { readonly id: string; readonly name?: string | null; readonly email?: string | null };
 	readonly organization: IActionPlatformOrganization | null;
+	readonly scope?: string[];
 }
 
 export class ActionPlatformApiError extends Error {
@@ -112,10 +116,8 @@ export function normalizeServerUrl(value: string | undefined): string | undefine
 	}
 }
 
-export function tokenScopesFor(level: string | undefined): ActionPlatformTokenScope[] {
-	const index = Math.max(0, ACTION_PLATFORM_TOKEN_SCOPES.indexOf(level as ActionPlatformTokenScope));
-
-	return ACTION_PLATFORM_TOKEN_SCOPES.slice(0, index + 1);
+export function tokenScopesFor(value: string | undefined): ActionPlatformTokenScope[] {
+	return parseTokenScope(value?.trim() ? value : ACTION_PLATFORM_DEFAULT_SCOPE) as ActionPlatformTokenScope[];
 }
 
 export function resolveVerificationUri(server: string, start: IActionPlatformDeviceCode): string {

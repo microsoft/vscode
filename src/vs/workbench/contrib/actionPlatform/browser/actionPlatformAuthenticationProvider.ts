@@ -4,7 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationError } from '../../../../base/common/errors.js';
+import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { isWeb } from '../../../../base/common/platform.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { ACTION_PLATFORM_REQUEST_CHANNEL, ActionPlatformKeyringResult } from '../../../../platform/actionPlatformRequest/common/actionPlatformRequest.js';
+import { IActionPlatformCliCredentials, looksLikeApiToken } from '../../../../platform/actionPlatformRequest/common/actionPlatformCli.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -16,7 +23,7 @@ import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
-import { asText, IRequestService } from '../../../../platform/request/common/request.js';
+import { IRequestService } from '../../../../platform/request/common/request.js';
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { AuthenticationSession, AuthenticationSessionsChangeEvent, IAuthenticationProvider } from '../../../services/authentication/common/authentication.js';
@@ -24,7 +31,6 @@ import {
 	ACTION_PLATFORM_AUTH_PROVIDER_ID,
 	ACTION_PLATFORM_AUTH_PROVIDER_LABEL,
 	ACTION_PLATFORM_CLIENT_ID,
-	ACTION_PLATFORM_CLIENT_NAME,
 	ActionPlatformApiError,
 	ActionPlatformCommands,
 	ActionPlatformSettings,
@@ -38,6 +44,7 @@ import {
 	resolveVerificationUri,
 	tokenScopesFor,
 } from '../common/actionPlatform.js';
+import { ChannelActionPlatformTransport, hostOf, IActionPlatformRequestInit, IActionPlatformTransport, RequestServiceActionPlatformTransport, sendActionPlatformRequest } from '../common/actionPlatformHttp.js';
 
 const SESSIONS_SECRET_KEY = 'actionPlatform.sessions';
 
@@ -45,11 +52,9 @@ export interface IActionPlatformSession extends AuthenticationSession {
 	readonly server: string;
 }
 
-interface IRequestInit {
-	readonly method?: string;
-	readonly body?: unknown;
-	readonly accessToken?: string;
-	readonly organization?: string;
+export interface IActionPlatformSignInResult {
+	readonly session: IActionPlatformSession;
+	readonly me: IActionPlatformMe;
 }
 
 export class ActionPlatformAuthenticationProvider extends Disposable implements IAuthenticationProvider {
@@ -62,9 +67,11 @@ export class ActionPlatformAuthenticationProvider extends Disposable implements 
 	readonly onDidChangeSessions = this._onDidChangeSessions.event;
 
 	private sessionsPromise: Promise<IActionPlatformSession[]>;
+	private readonly transport: IActionPlatformTransport;
 
 	constructor(
-		@IRequestService private readonly requestService: IRequestService,
+		@IRequestService requestService: IRequestService,
+		@IInstantiationService instantiationService: IInstantiationService,
 		@ISecretStorageService private readonly secretStorageService: ISecretStorageService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
@@ -76,6 +83,7 @@ export class ActionPlatformAuthenticationProvider extends Disposable implements 
 		@IProductService private readonly productService: IProductService,
 	) {
 		super();
+		this.transport = createTransport(instantiationService, requestService);
 		this.sessionsPromise = this.readSessions();
 		this._register(this.secretStorageService.onDidChangeSecret(key => {
 			if (key === SESSIONS_SECRET_KEY) {
@@ -96,51 +104,100 @@ export class ActionPlatformAuthenticationProvider extends Disposable implements 
 
 	async createSession(): Promise<IActionPlatformSession> {
 		const server = await this.resolveServer();
+		const cts = new CancellationTokenSource();
+		const done = new DeferredPromise<void>();
+
+		try {
+			const { session } = await this.signInWithDeviceFlow(server, async (userCode, verificationUri) => {
+				await this.clipboardService.writeText(userCode);
+				await this.openerService.open(URI.parse(verificationUri), { openExternal: true });
+				this.progressService.withProgress({
+					location: ProgressLocation.Notification,
+					title: localize('actionPlatform.confirmCode', "Confirm code {0} in the browser (copied to clipboard)", userCode),
+					cancellable: true
+				}, () => done.p, () => cts.cancel());
+			}, cts.token);
+
+			return session;
+		} finally {
+			done.complete();
+			cts.dispose();
+		}
+	}
+
+	async signInWithDeviceFlow(server: string, onCode: (userCode: string, verificationUri: string) => Promise<void>, token: CancellationToken): Promise<IActionPlatformSignInResult> {
 		const scopes = tokenScopesFor(this.configurationService.getValue<string>(ActionPlatformSettings.TokenScope));
 		const start = await this.request<IActionPlatformDeviceCode>(server, '/api/auth/device/code', {
 			method: 'POST',
 			body: { client_id: ACTION_PLATFORM_CLIENT_ID, scope: scopes.join(' ') }
-		}, CancellationToken.None);
+		}, token);
 
-		await this.clipboardService.writeText(start.user_code);
-		await this.openerService.open(URI.parse(resolveVerificationUri(server, start)), { openExternal: true });
+		await onCode(start.user_code, resolveVerificationUri(server, start));
 
-		const cts = new CancellationTokenSource();
+		const access = await pollDeviceToken(start, t => this.request<IActionPlatformDeviceToken>(server, '/api/auth/device/token', {
+			method: 'POST',
+			body: { grant_type: DEVICE_CODE_GRANT_TYPE, device_code: start.device_code, client_id: ACTION_PLATFORM_CLIENT_ID }
+		}, t), token);
+		const issued = await this.request<IActionPlatformIssuedToken>(server, '/api/auth/tokens', {
+			method: 'POST',
+			accessToken: access.access_token,
+			body: { name: await this.deviceName(), scope: (access.scope || scopes.join(' ')).replace(/,/g, ' ') }
+		}, token);
+
+		return this.completeSignIn(server, issued.id, issued.token, issued.scope, token);
+	}
+
+	async signInWithToken(server: string, accessToken: string, token: CancellationToken): Promise<IActionPlatformSignInResult> {
+		const trimmed = accessToken.trim();
+
+		if (!looksLikeApiToken(trimmed)) {
+			throw new Error(localize('actionPlatform.notAToken', "That is not an API token. Copy the whole token the web app shows."));
+		}
 
 		try {
-			const issued = await this.progressService.withProgress({
-				location: ProgressLocation.Notification,
-				title: localize('actionPlatform.confirmCode', "Confirm code {0} in the browser (copied to clipboard)", start.user_code),
-				cancellable: true
-			}, async () => {
-				const access = await pollDeviceToken(start, token => this.request<IActionPlatformDeviceToken>(server, '/api/auth/device/token', {
-					method: 'POST',
-					body: { grant_type: DEVICE_CODE_GRANT_TYPE, device_code: start.device_code, client_id: ACTION_PLATFORM_CLIENT_ID }
-				}, token), cts.token);
+			return await this.completeSignIn(server, `token-${generateUuid()}`, trimmed, undefined, token);
+		} catch (err) {
+			if (err instanceof ActionPlatformApiError && err.status === 401) {
+				throw new Error(localize('actionPlatform.tokenRefused', "{0} refused the token: it is invalid, expired or revoked.", hostOf(server)));
+			}
 
-				return this.request<IActionPlatformIssuedToken>(server, '/api/auth/tokens', {
-					method: 'POST',
-					accessToken: access.access_token,
-					body: { name: this.productService.nameLong, scope: (access.scope || scopes.join(' ')).replace(/,/g, ' ') }
-				}, cts.token);
-			}, () => cts.cancel());
-			const me = await this.request<IActionPlatformMe>(server, '/api/v1/me', { accessToken: issued.token, organization: this.organization }, cts.token);
-			const session: IActionPlatformSession = {
-				id: issued.id,
-				accessToken: issued.token,
-				account: { id: me.user.id, label: me.user.email || me.user.name || me.user.id },
-				scopes: issued.scope,
-				server
-			};
-			const previous = await this.sessionsPromise;
-
-			await this.storeSessions([session]);
-			this._onDidChangeSessions.fire({ added: [session], removed: previous, changed: [] });
-
-			return session;
-		} finally {
-			cts.dispose();
+			throw err;
 		}
+	}
+
+	cliCredentials(): Promise<IActionPlatformCliCredentials | undefined> {
+		return this.transport.cliCredentials();
+	}
+
+	cliKeyringToken(): Promise<ActionPlatformKeyringResult> {
+		return this.transport.cliKeyringToken();
+	}
+
+	fetchMeWithToken(server: string, accessToken: string, token: CancellationToken): Promise<IActionPlatformMe> {
+		return this.request<IActionPlatformMe>(server, '/api/v1/me', { accessToken, organization: this.organization }, token);
+	}
+
+	private async completeSignIn(server: string, id: string, accessToken: string, scopes: string[] | undefined, token: CancellationToken): Promise<IActionPlatformSignInResult> {
+		const me = await this.fetchMeWithToken(server, accessToken, token);
+		const session: IActionPlatformSession = {
+			id,
+			accessToken,
+			account: { id: me.user.id, label: me.user.email || me.user.name || me.user.id },
+			scopes: scopes ?? me.scope ?? [],
+			server
+		};
+		const previous = await this.sessionsPromise;
+
+		await this.storeSessions([session]);
+		this._onDidChangeSessions.fire({ added: [session], removed: previous, changed: [] });
+
+		return { session, me };
+	}
+
+	private async deviceName(): Promise<string> {
+		const host = await this.transport.deviceName().catch(() => undefined);
+
+		return host ? localize('actionPlatform.deviceName', "{0} on {1}", this.productService.nameLong, host) : this.productService.nameLong;
 	}
 
 	async removeSession(sessionId: string): Promise<void> {
@@ -213,40 +270,8 @@ export class ActionPlatformAuthenticationProvider extends Disposable implements 
 		return server;
 	}
 
-	private async request<T>(server: string, path: string, init: IRequestInit, token: CancellationToken): Promise<T> {
-		const headers: Record<string, string> = {
-			'Accept': 'application/json',
-			'x-action-platform-client': ACTION_PLATFORM_CLIENT_NAME
-		};
-
-		if (init.accessToken) {
-			headers.Authorization = `Bearer ${init.accessToken}`;
-		}
-
-		if (init.organization) {
-			headers['X-Organization'] = init.organization;
-		}
-
-		if (init.body !== undefined) {
-			headers['Content-Type'] = 'application/json';
-		}
-
-		const context = await this.requestService.request({
-			type: init.method ?? 'GET',
-			url: `${server}/${path.replace(/^\/+/, '')}`,
-			headers,
-			data: init.body === undefined ? undefined : JSON.stringify(init.body),
-			callSite: 'actionPlatform.authentication'
-		}, token);
-		const text = await asText(context);
-		const data = text ? safeParse(text) : undefined;
-		const status = context.res.statusCode ?? 0;
-
-		if (status < 200 || status >= 300) {
-			throw ActionPlatformApiError.from(status, data);
-		}
-
-		return data as T;
+	private request<T>(server: string, path: string, init: IActionPlatformRequestInit, token: CancellationToken): Promise<T> {
+		return sendActionPlatformRequest<T>(this.transport, server, path, init, token);
 	}
 
 	private async reloadSessions(): Promise<void> {
@@ -270,7 +295,7 @@ export class ActionPlatformAuthenticationProvider extends Disposable implements 
 			return [];
 		}
 
-		const parsed = safeParse(raw);
+		const parsed = parseJson(raw);
 
 		return Array.isArray(parsed) ? parsed.filter(isSession) : [];
 	}
@@ -286,16 +311,30 @@ export class ActionPlatformAuthenticationProvider extends Disposable implements 
 	}
 }
 
-function safeParse(text: string): unknown {
-	try {
-		return JSON.parse(text);
-	} catch {
-		return text;
+function createTransport(instantiationService: IInstantiationService, requestService: IRequestService): IActionPlatformTransport {
+	if (!isWeb) {
+		try {
+			const channel = instantiationService.invokeFunction(accessor => accessor.get(IMainProcessService)).getChannel(ACTION_PLATFORM_REQUEST_CHANNEL);
+
+			return new ChannelActionPlatformTransport(channel);
+		} catch {
+			return new RequestServiceActionPlatformTransport(requestService);
+		}
 	}
+
+	return new RequestServiceActionPlatformTransport(requestService);
 }
 
 function isSession(value: unknown): value is IActionPlatformSession {
 	const candidate = value as Partial<IActionPlatformSession> | null;
 
 	return !!candidate && typeof candidate.id === 'string' && typeof candidate.accessToken === 'string' && typeof candidate.server === 'string' && !!candidate.account;
+}
+
+function parseJson(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
+	}
 }

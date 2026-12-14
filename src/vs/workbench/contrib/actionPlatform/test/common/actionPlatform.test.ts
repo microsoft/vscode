@@ -76,8 +76,8 @@ suite('ActionPlatform device flow', () => {
 
 	test('normalizes server urls and token scopes', () => {
 		assert.deepStrictEqual(
-			[normalizeServerUrl(' https://cloud.example.io/ '), normalizeServerUrl('ftp://x'), normalizeServerUrl(''), tokenScopesFor('write'), tokenScopesFor('unknown')],
-			['https://cloud.example.io', undefined, undefined, ['read', 'write'], ['read']]
+			[normalizeServerUrl(' https://cloud.example.io/ '), normalizeServerUrl('ftp://x'), normalizeServerUrl(''), tokenScopesFor('write'), tokenScopesFor('')],
+			['https://cloud.example.io', undefined, undefined, ['read', 'write'], ['read', 'write', 'release', 'admin']]
 		);
 	});
 });

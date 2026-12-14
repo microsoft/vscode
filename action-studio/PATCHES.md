@@ -9,6 +9,7 @@ Every commit on the `action-studio` branch that changes VS Code files must be li
 | `branding: remover Copilot e servicos Microsoft` | Remove Copilot and Microsoft service endpoints and permissions from product.json | `product.json` | Medium |
 | `platform: native Action Platform sign-in` | Native Action Platform sign-in in `src/vs/workbench/contrib/actionPlatform/`: auth provider, commands, status bar, settings, walkthrough | `src/vs/workbench/workbench.common.main.ts` (one import line), `build/lib/i18n.resources.json` (translation project entry required by hygiene) | Low |
 | `platform: Action Platform default look` | Default colors, fonts and CSS matching the Action Platform web UI, from `src/vs/workbench/contrib/actionPlatform/browser/` | None | None |
+| `platform: route Action Platform requests through the main process` | Action Platform HTTP calls and read-only CLI credential lookup run in the Electron main process (no CORS) through the new `actionPlatformRequest` channel in `src/vs/platform/actionPlatformRequest/` | `src/vs/code/electron-main/app.ts` (two import lines and one `registerChannel` line in `initChannels`) | Low-medium |
 
 ## Maintenance
 

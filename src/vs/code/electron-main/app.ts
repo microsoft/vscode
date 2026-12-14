@@ -28,6 +28,8 @@ import { Client as MessagePortClient } from '../../base/parts/ipc/electron-main/
 import { Server as NodeIPCServer } from '../../base/parts/ipc/node/ipc.net.js';
 import { IProxyAuthService, ProxyAuthService } from '../../platform/native/electron-main/auth.js';
 import { localize } from '../../nls.js';
+import { ACTION_PLATFORM_REQUEST_CHANNEL } from '../../platform/actionPlatformRequest/common/actionPlatformRequest.js';
+import { ActionPlatformRequestChannel } from '../../platform/actionPlatformRequest/electron-main/actionPlatformRequestChannel.js';
 import { IBackupMainService } from '../../platform/backup/electron-main/backup.js';
 import { BackupMainService } from '../../platform/backup/electron-main/backupMainService.js';
 import { IConfigurationService } from '../../platform/configuration/common/configuration.js';
@@ -1423,6 +1425,7 @@ export class CodeApplication extends Disposable {
 		// User Data Profiles
 		const userDataProfilesService = ProxyChannel.fromService(accessor.get(IUserDataProfilesMainService), disposables);
 		mainProcessElectronServer.registerChannel('userDataProfiles', userDataProfilesService);
+		mainProcessElectronServer.registerChannel(ACTION_PLATFORM_REQUEST_CHANNEL, new ActionPlatformRequestChannel());
 		sharedProcessClient.then(client => client.registerChannel('userDataProfiles', userDataProfilesService));
 
 		// Update
