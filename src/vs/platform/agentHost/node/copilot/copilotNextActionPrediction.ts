@@ -674,6 +674,10 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 				const change = { ...released, suggestions: [] };
 				this._released.set(chat, change);
 				this._onDidChange.fire(change);
+			} else if (released && report.action === 'accepted' && released.suggestions.some(s => s.id === report.suggestionId && !s.taken)) {
+				const change = { ...released, suggestions: released.suggestions.map(s => s.id === report.suggestionId ? { ...s, taken: true } : s) };
+				this._released.set(chat, change);
+				this._onDidChange.fire(change);
 			}
 		}
 	}

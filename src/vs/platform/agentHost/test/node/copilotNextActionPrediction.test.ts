@@ -458,6 +458,22 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual([live, kept.suggestions, resumed.bridge.snapshot().suggestions], [['r'], [taken], [taken]]);
 	});
 
+	test('a kept reply the user takes while its chat is released is marked taken, also in what the host keeps', () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const { bridge, changed } = createBridge(new FakeSession());
+		bridge.start();
+		const registration = hub.register(bridge);
+		changed.fire({ epoch: 2, revision: 3, suggestions: [suggestion('r')] });
+		registration.dispose();
+		const published: IAgentNextActionPredictionChange[] = [];
+		store.add(hub.onDidChange(c => published.push(c)));
+		hub.report(CHAT, { suggestionId: 'r', action: 'accepted' });
+		hub.report(CHAT, { suggestionId: 'r', action: 'accepted' });
+		const taken = [{ id: 'r', kind: 'reply', text: 'text r', taken: true }];
+		assert.deepStrictEqual([published.map(c => [c.kept, c.suggestions]), hub.snapshots().map(c => c.suggestions)], [[[true, taken]], [taken]]);
+	});
+
 	test('a kept reply restored while Next Action Prediction is off waits until it is turned on, unless its chat resumes first', () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());
