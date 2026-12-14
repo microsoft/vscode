@@ -399,6 +399,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 				this.setDecorationsScheduler.schedule();
 			}
 		}));
+		this.toDispose.push(this.debugService.getAdapterManager().onDidChangeBreakpointSupport(() => this.setDecorationsScheduler.schedule()));
 		this.toDispose.push(this.debugService.onDidChangeState(() => {
 			// We need to update breakpoint decorations when state changes since the top stack frame and breakpoint decoration might change
 			if (!this.setDecorationsScheduler.isScheduled()) {

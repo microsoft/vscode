@@ -1072,6 +1072,7 @@ export enum DebuggerString {
 export interface IAdapterManager {
 
 	readonly onDidRegisterDebugger: Event<void>;
+	readonly onDidChangeBreakpointSupport: Event<void>;
 
 	hasEnabledDebuggers(): boolean;
 	getDebugAdapterDescriptor(session: IDebugSession): Promise<IAdapterDescriptor | undefined>;
