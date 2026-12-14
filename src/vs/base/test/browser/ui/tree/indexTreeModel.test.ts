@@ -1015,6 +1015,71 @@ suite('IndexTreeModel', () => {
 		disposable.dispose();
 	});
 
+	test('uses the original next method for the whole child iterator at every depth', () => {
+		const children = (...elements: ITreeElement<number>[]): Iterable<ITreeElement<number>> => ({
+			[Symbol.iterator]() {
+				const items = elements.values();
+				let read = false;
+				return {
+					get next() {
+						if (read) {
+							throw new Error('next was read twice');
+						}
+						read = true;
+						return () => items.next();
+					}
+				};
+			}
+		});
+
+		const model = new IndexTreeModel<number>('test', -1);
+		model.splice([0], 0, [{ element: 0, children: children(
+			{ element: 1, children: children({ element: 2 }, { element: 3 }) },
+			{ element: 4 }
+		) }]);
+
+		assert.deepStrictEqual(toElements(model.getNode([0])), { e: 0, children: [{ e: 1, children: [2, 3] }, 4] });
+	});
+
+	test('closes only the outer iterators when reading a child iterator result throws', () => {
+		for (const property of ['done', 'value']) {
+			for (const failAt of [0, 1]) {
+				const closed: string[] = [];
+				const failure = new Error(`${property} failed at ${failAt}`);
+				const inner: Iterable<ITreeElement<number>> = {
+					[Symbol.iterator]() {
+						const items = [{ element: 2 }, { element: 3 }].values();
+						let index = 0;
+						return {
+							next: () => {
+								const result = items.next();
+								if (index++ === failAt) {
+									Object.defineProperty(result, property, { get: () => { throw failure; } });
+								}
+								return result;
+							},
+							return: () => {
+								closed.push('inner');
+								return { done: true, value: undefined };
+							}
+						};
+					}
+				};
+				function* outer(): Iterable<ITreeElement<number>> {
+					try {
+						yield { element: 1, children: inner };
+					} finally {
+						closed.push('outer');
+					}
+				}
+
+				const model = new IndexTreeModel<number>('test', -1);
+				assert.throws(() => model.splice([0], 0, [{ element: 0, children: outer() }]), new RegExp(failure.message));
+				assert.deepStrictEqual(closed, ['outer'], failure.message);
+			}
+		}
+	});
+
 	test('closes the child iterators in progress when creating a node throws', () => {
 		const closed: number[] = [];
 		const children = function* (level: number): Iterable<ITreeElement<number>> {
@@ -1195,6 +1260,20 @@ suite('IndexTreeModel', () => {
 			{ collapsible: [false, true], collapsedA: false, rootMadeCollapsible: false, rows: ['a', 'aa', 'b', 'ba'] },
 		]);
 	});
+
+	test('accepts the end of a child list only as a splice position', () => withSmartSplice(options => {
+		const model = new IndexTreeModel<number>('test', -1);
+		model.splice([0], 0, [{ element: 0, children: [{ element: 1 }] }], options);
+
+		const end = [0, 1];
+		assert.strictEqual(model.has(end), false);
+		assert.throws(() => model.getNode(end), /Invalid tree location/);
+		assert.throws(() => model.getListIndex(end), /Invalid tree location/);
+		assert.throws(() => model.splice([...end, 0], 0, [{ element: 2 }], options), /Invalid tree location/);
+
+		model.splice(end, 0, [{ element: 2 }], options);
+		assert.deepStrictEqual({ exists: model.has(end), element: model.getNode(end).element, index: model.getListIndex(end) }, { exists: true, element: 2, index: 2 });
+	}));
 
 	test('looks up nodes by their location, and rejects invalid locations', () => {
 		const model = new IndexTreeModel<string>('test', 'root');

@@ -339,7 +339,7 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 	}
 
 	has(location: number[]): boolean {
-		return this.hasTreeNode(location);
+		return this.findTreeNode(location) !== undefined;
 	}
 
 	getListIndex(location: number[]): number {
@@ -516,14 +516,17 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 	): IIndexTreeNode<T, TFilterData> {
 		const node = this._createSingleTreeNode(treeElement, parent, parentVisibility, revealed, treeListElements);
 		const children = treeElement.children?.[Symbol.iterator]();
-		const next = children?.next();
 
-		if (children && next && !next.done) {
-			this._createTreeNodeDescendants(node, revealed, children, next.value, treeListElements, onDidCreateNode);
-		} else {
-			this._finishCreatedTreeNode(node, revealed, 1, 0, treeListElements, onDidCreateNode);
+		if (children) {
+			const next = children.next;
+			const first = next.call(children);
+			if (!first.done) {
+				this._createTreeNodeDescendants(node, revealed, children, next, first.value, treeListElements, onDidCreateNode);
+				return node;
+			}
 		}
 
+		this._finishCreatedTreeNode(node, revealed, 1, 0, treeListElements, onDidCreateNode);
 		return node;
 	}
 
@@ -534,6 +537,7 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 		node: IIndexTreeNode<T, TFilterData>,
 		revealed: boolean,
 		children: Iterator<ITreeElement<T>>,
+		next: Iterator<ITreeElement<T>>['next'],
 		firstChild: ITreeElement<T>,
 		treeListElements: ITreeNode<T, TFilterData>[],
 		onDidCreateNode?: (node: ITreeNode<T, TFilterData>) => void
@@ -543,6 +547,7 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 			readonly revealed: boolean;
 			readonly childRevealed: boolean;
 			readonly children: Iterator<ITreeElement<T>>;
+			readonly next: Iterator<ITreeElement<T>>['next'];
 			renderNodeCount: number;
 			visibleChildrenCount: number;
 		}
@@ -550,9 +555,9 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 		// Iterative depth-first traversal, so that deeply nested trees don't overflow the call stack. Only the nodes whose
 		// children are being created have a frame, so that creating leaves, which most nodes are, doesn't allocate one.
 		// Each iteration creates `treeElement` as a child of the node of the frame on top of the stack.
-		const stack: ICreateTreeNodeFrame[] = [{ node, revealed, childRevealed: revealed && node.visibility !== TreeVisibility.Hidden && !node.collapsed, children, renderNodeCount: 1, visibleChildrenCount: 0 }];
+		const stack: ICreateTreeNodeFrame[] = [{ node, revealed, childRevealed: revealed && node.visibility !== TreeVisibility.Hidden && !node.collapsed, children, next, renderNodeCount: 1, visibleChildrenCount: 0 }];
 		let treeElement = firstChild;
-		let failedIterator: Iterator<ITreeElement<T>> | undefined;
+		let advancing = false;
 
 		try {
 			while (true) {
@@ -560,13 +565,15 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 				const childRevealed = parentFrame.childRevealed;
 				let child = this._createSingleTreeNode(treeElement, parentFrame.node, parentFrame.node.visibility, childRevealed, treeListElements);
 				const grandchildren = treeElement.children?.[Symbol.iterator]();
-				let next = grandchildren?.next();
-
-				if (grandchildren && next && !next.done) {
-					const grandchildRevealed = childRevealed && child.visibility !== TreeVisibility.Hidden && !child.collapsed;
-					stack.push({ node: child, revealed: childRevealed, childRevealed: grandchildRevealed, children: grandchildren, renderNodeCount: 1, visibleChildrenCount: 0 });
-					treeElement = next.value;
-					continue;
+				if (grandchildren) {
+					const next = grandchildren.next;
+					const first = next.call(grandchildren);
+					if (!first.done) {
+						treeElement = first.value;
+						const grandchildRevealed = childRevealed && child.visibility !== TreeVisibility.Hidden && !child.collapsed;
+						stack.push({ node: child, revealed: childRevealed, childRevealed: grandchildRevealed, children: grandchildren, next, renderNodeCount: 1, visibleChildrenCount: 0 });
+						continue;
+					}
 				}
 
 				// `child` has no children. Finish it, and then each ancestor that it, or a finished ancestor, was the last child of.
@@ -581,14 +588,14 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 						child.visibleChildIndex = frame.visibleChildrenCount++;
 					}
 
-					failedIterator = frame.children;
-					next = frame.children.next();
-					failedIterator = undefined;
-
-					if (!next.done) {
-						treeElement = next.value;
+					advancing = true;
+					const result = frame.next.call(frame.children);
+					if (!result.done) {
+						treeElement = result.value;
+						advancing = false;
 						break;
 					}
+					advancing = false;
 
 					stack.pop();
 					this._finishCreatedTreeNode(frame.node, frame.revealed, frame.renderNodeCount, frame.visibleChildrenCount, treeListElements, onDidCreateNode);
@@ -601,17 +608,16 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 				}
 			}
 		} catch (error) {
-			// Like `for...of`, close the child iterators still in progress, deepest first,
-			// except one whose `next()` threw, and keep the original error
-			for (let i = stack.length - 1; i >= 0; i--) {
-				const children = stack[i].children;
+			// Like `for...of`, don't close the iterator if advancing it or reading its result threw.
+			if (advancing) {
+				stack.pop();
+			}
 
-				if (children !== failedIterator) {
-					try {
-						children.return?.();
-					} catch {
-						// ignore, the original error wins
-					}
+			for (let i = stack.length - 1; i >= 0; i--) {
+				try {
+					stack[i].children.return?.();
+				} catch {
+					// Keep the original error and continue closing the remaining iterators.
 				}
 			}
 
@@ -878,30 +884,24 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 	}
 
 	// cheap
-	private hasTreeNode(location: number[]): boolean {
-		let node: IIndexTreeNode<T, TFilterData> | undefined = this.root;
+	private findTreeNode(location: number[]): IIndexTreeNode<T, TFilterData> | undefined {
+		let node = this.root;
 
 		for (const index of location ?? []) {
-			if (!node || index < 0 || index > node.children.length) {
-				return false;
-			}
-
 			node = node.children[index];
+			if (!node) {
+				return undefined;
+			}
 		}
 
-		return true;
+		return node;
 	}
 
 	// cheap
 	private getTreeNode(location: number[]): IIndexTreeNode<T, TFilterData> {
-		let node = this.root;
-
-		for (const index of location ?? []) {
-			if (!node || index < 0 || index > node.children.length) {
-				throw new TreeError(this.user, 'Invalid tree location');
-			}
-
-			node = node.children[index];
+		const node = this.findTreeNode(location);
+		if (!node) {
+			throw new TreeError(this.user, 'Invalid tree location');
 		}
 
 		return node;
@@ -914,13 +914,10 @@ export class IndexTreeModel<T extends Exclude<unknown, undefined>, TFilterData =
 		}
 
 		const { parentNode, listIndex, revealed, visible } = this.getParentNodeWithListIndex(location);
-		const index = location[location.length - 1];
-
-		if (index < 0 || index > parentNode.children.length) {
+		const node = parentNode.children[location[location.length - 1]];
+		if (!node) {
 			throw new TreeError(this.user, 'Invalid tree location');
 		}
-
-		const node = parentNode.children[index];
 
 		return { node, listIndex, revealed, visible: visible && node.visible };
 	}
