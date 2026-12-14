@@ -11,7 +11,6 @@ import { promisify } from 'util';
 import { memoize } from '../../../base/common/decorators.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
-import { LRUCache } from '../../../base/common/map.js';
 import { matchesSomeScheme, Schemas } from '../../../base/common/network.js';
 import { dirname, isAbsolute, join, posix, resolve, win32 } from '../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../base/common/platform.js';
@@ -61,6 +60,7 @@ import { AgentHostEditorUpdate, AgentsWindowInvitationState, IAgentHostEditorSta
 import { IApplicationStorageMainService } from '../../storage/electron-main/storageMainService.js';
 import { isOnBatteryPower, isPowerSaveBlockerStarted, onDidChangeOnBatteryPower, startPowerSaveBlocker, stopPowerSaveBlocker } from './power.js';
 import { MouseMoveForwarder } from './mouseMoveForwarder.js';
+import { WindowAttention } from './windowAttention.js';
 import { isValidAssignmentContext } from '../../telemetry/common/assignmentContext.js';
 
 /**
@@ -606,28 +606,17 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 		}
 	}
 
-	private readonly acknowledgedWindowAttention = new LRUCache<string, number>(100);
+	private readonly windowAttention = new WindowAttention();
 
 	async focusWindow(windowId: number | undefined, options?: INativeHostOptions & IWindowFocusOptions): Promise<void> {
-		// Another window may have handled this event while the sender was waiting to notify.
-		if (options?.mode === FocusMode.Notify && options.notifyKey && options.notifyTimestamp !== undefined) {
-			const acknowledged = this.acknowledgedWindowAttention.get(options.notifyKey);
-			if (acknowledged !== undefined && options.notifyTimestamp < acknowledged) {
-				return;
-			}
-		}
 		const window = this.windowById(options?.targetWindowId, windowId);
-		window?.focus(options);
+		if (window) {
+			this.windowAttention.focus(window, options);
+		}
 	}
 
 	async clearWindowAttention(_windowId: number | undefined, keys: readonly string[]): Promise<void> {
-		const now = Date.now();
-		for (const key of keys) {
-			this.acknowledgedWindowAttention.set(key, now);
-		}
-		for (const window of [...this.windowsMainService.getWindows(), ...this.auxiliaryWindowsMainService.getWindows()]) {
-			window.clearWindowAttention(keys);
-		}
+		this.windowAttention.clear([...this.windowsMainService.getWindows(), ...this.auxiliaryWindowsMainService.getWindows()], keys);
 	}
 
 	async setMinimumSize(windowId: number | undefined, width: number | undefined, height: number | undefined): Promise<void> {

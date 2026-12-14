@@ -23,6 +23,7 @@ import { IWindowState, WindowMode } from '../../../window/electron-main/window.j
 import { URI } from '../../../../base/common/uri.js';
 import { NativeParsedArgs } from '../../../environment/common/argv.js';
 import { FocusMode } from '../../../native/common/native.js';
+import { WindowAttention } from '../../../native/electron-main/windowAttention.js';
 import { release } from 'os';
 import { BaseWindow } from '../../electron-main/windowImpl.js';
 import { defaultBrowserWindowOptions, getAuxiliaryWindowRestoreMode, getClaimedAuxiliaryWindowMode, isBackgroundThrottlingAllowed, isHiddenWindowMode } from '../../electron-main/windows.js';
@@ -337,22 +338,35 @@ suite('BaseWindow - window visibility and focus', () => {
 	}
 
 	test('acknowledging a shared notification preserves other attention and allows repeat notifications', () => {
+		const attention = new WindowAttention();
 		const editor = createWindow(false).window;
 		const agents = createWindow(false).window;
 		for (const window of [editor, agents]) {
-			window.focus({ mode: FocusMode.Notify, notifyKey: 'shared' });
+			attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared' });
 		}
-		agents.focus({ mode: FocusMode.Notify, notifyKey: 'other' });
-		for (const window of [editor, agents]) {
-			window.clearWindowAttention(['shared']);
-		}
+		attention.focus(agents, { mode: FocusMode.Notify, notifyKey: 'other' });
+		attention.clear([editor, agents], ['shared']);
 		const afterShared = [editor.notifying, agents.notifying];
-		agents.clearWindowAttention(['other']);
+		attention.clear([editor, agents], ['other']);
 		const afterOther = agents.notifying;
-		agents.focus({ mode: FocusMode.Notify, notifyKey: 'shared' });
+		attention.focus(agents, { mode: FocusMode.Notify, notifyKey: 'shared' });
 		assert.deepStrictEqual({ afterShared, afterOther, repeated: agents.notifying }, {
 			afterShared: [false, true], afterOther: false, repeated: true
 		});
+	});
+
+	test('ignores delayed attention only for the acknowledged event', () => {
+		const attention = new WindowAttention();
+		const { window } = createWindow(false);
+		const before = Date.now() - 1000;
+		attention.clear([window], ['shared']);
+		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyTimestamp: before });
+		const delayed = window.notifying;
+		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'other', notifyTimestamp: before });
+		const unrelated = window.notifying;
+		attention.clear([window], ['other']);
+		attention.focus(window, { mode: FocusMode.Notify, notifyKey: 'shared', notifyTimestamp: Date.now() });
+		assert.deepStrictEqual({ delayed, unrelated, repeated: window.notifying }, { delayed: false, unrelated: true, repeated: true });
 	});
 
 	test('an unkeyed attention request survives a chat acknowledgment', () => {
