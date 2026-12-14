@@ -5,7 +5,7 @@
 
 import * as nls from '../../../../../nls.js';
 import assert from 'assert';
-import { IViewsRegistry, IViewDescriptor, IViewContainersRegistry, Extensions as ViewContainerExtensions, ViewContainerLocation, ViewContainer, ViewContainerLocationToString } from '../../../../common/views.js';
+import { IViewsRegistry, IViewDescriptor, IViewContainersRegistry, Extensions as ViewContainerExtensions, ViewContainerLocation, ViewContainer, ViewContainerLocationToString, ViewVisibilityState } from '../../../../common/views.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -13,7 +13,7 @@ import { SyncDescriptor } from '../../../../../platform/instantiation/common/des
 import { ViewDescriptorService } from '../../browser/viewDescriptorService.js';
 import { assertReturnsDefined } from '../../../../../base/common/types.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
-import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { compare } from '../../../../../base/common/strings.js';
@@ -137,6 +137,41 @@ suite('ViewDescriptorService', () => {
 		assert.notStrictEqual(sidebarViews.activeViewDescriptors.indexOf(viewDescriptors[2]), -1, `Sidebar should have ${viewDescriptors[2].name.value}`);
 		assert.notStrictEqual(panelViews.activeViewDescriptors.indexOf(viewDescriptors[0]), -1, `Panel should have ${viewDescriptors[0].name.value}`);
 		assert.notStrictEqual(panelViews.activeViewDescriptors.indexOf(viewDescriptors[1]), -1, `Panel should have ${viewDescriptors[1].name.value}`);
+	});
+
+	test('move views preserving visibility keeps hidden views hidden', async function () {
+		const testObject = aViewDescriptorService();
+		const contextKeyService = instantiationService.get(IContextKeyService);
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2', 'view3', 'view4'].map(id => ({
+			id,
+			ctorDescriptor: null!,
+			name: { value: id, original: id },
+			canMoveView: true,
+			canToggleVisibility: true,
+			when: id === 'view4' ? ContextKeyExpr.has('view4Active') : undefined
+		}));
+
+		ViewsRegistry.registerViews(viewDescriptors, sidebarContainer);
+		const sidebarViews = testObject.getViewContainerModel(sidebarContainer);
+		sidebarViews.setVisible('view2', false);
+		sidebarViews.setVisible('view3', false);
+
+		testObject.moveViewsToContainer(viewDescriptors, panelContainer, ViewVisibilityState.Preserve);
+
+		const panelViews = testObject.getViewContainerModel(panelContainer);
+		const visibleBeforeActivation = panelViews.visibleViewDescriptors.map(v => v.id);
+		contextKeyService.createKey('view4Active', true);
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		assert.deepStrictEqual({
+			all: panelViews.allViewDescriptors.map(v => v.id),
+			visibleBeforeActivation,
+			visibleAfterActivation: panelViews.visibleViewDescriptors.map(v => v.id)
+		}, {
+			all: ['view1', 'view2', 'view3', 'view4'],
+			visibleBeforeActivation: ['view1'],
+			visibleAfterActivation: ['view1', 'view4']
+		});
 	});
 
 	test('move views to generated containers', async function () {

@@ -488,8 +488,9 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 	}
 
 	private moveViewsWithoutSaving(views: IViewDescriptor[], from: ViewContainer, to: ViewContainer, visibilityState: ViewVisibilityState = ViewVisibilityState.Expand): void {
+		const previousVisibility = visibilityState === ViewVisibilityState.Preserve ? this.getViewsVisibility(from, views) : undefined;
 		this.removeViews(from, views);
-		this.addViews(to, views, visibilityState);
+		this.addViews(to, views, visibilityState, previousVisibility);
 
 		const oldLocation = this.getViewContainerLocation(from);
 		const newLocation = this.getViewContainerLocation(to);
@@ -922,7 +923,14 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 		});
 	}
 
-	private addViews(container: ViewContainer, views: IViewDescriptor[], visibilityState: ViewVisibilityState = ViewVisibilityState.Default): void {
+	private getViewsVisibility(container: ViewContainer, views: IViewDescriptor[]): Map<string, boolean> {
+		// Only active views report their real visibility; inactive views (`when` is false) keep the default
+		const viewContainerModel = this.getViewContainerModel(container);
+		const activeViews = new Set(viewContainerModel.activeViewDescriptors);
+		return new Map(views.filter(view => activeViews.has(view)).map(view => [view.id, viewContainerModel.isVisible(view.id)]));
+	}
+
+	private addViews(container: ViewContainer, views: IViewDescriptor[], visibilityState: ViewVisibilityState = ViewVisibilityState.Default, previousVisibility?: Map<string, boolean>): void {
 		this.contextKeyService.bufferChangeEvents(() => {
 			views.forEach(view => {
 				const isDefaultContainer = this.getDefaultContainerById(view.id) === container;
@@ -939,7 +947,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 			return {
 				viewDescriptor: view,
 				collapsed: visibilityState === ViewVisibilityState.Default ? undefined : false,
-				visible: visibilityState === ViewVisibilityState.Default ? undefined : true
+				visible: visibilityState === ViewVisibilityState.Default ? undefined : previousVisibility?.get(view.id) ?? true
 			};
 		}));
 	}

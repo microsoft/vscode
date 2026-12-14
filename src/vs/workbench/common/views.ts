@@ -606,7 +606,11 @@ export const IViewDescriptorService = createDecorator<IViewDescriptorService>('v
 
 export enum ViewVisibilityState {
 	Default = 0,
-	Expand = 1
+	Expand = 1,
+	/**
+	 * Keep the visibility the active views had in their previous container and expand them.
+	 */
+	Preserve = 2
 }
 
 export interface IViewDescriptorService {
