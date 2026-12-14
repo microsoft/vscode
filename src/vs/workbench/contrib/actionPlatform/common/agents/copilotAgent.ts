@@ -29,16 +29,19 @@ export class CopilotAgent implements IAgentProvider {
 	}
 
 	buildLaunch(options: IAgentLaunchOptions): IAgentLaunch {
+		const allowAll = options.policy === 'allowAll';
 		const args = [
 			'--prompt', options.prompt,
-			'--allow-tool', 'write',
-			'--allow-tool', 'shell(git add)',
-			'--allow-tool', 'shell(git commit)',
-			'--deny-tool', 'shell(git push)',
+			...(allowAll ? ['--allow-all-tools'] : [
+				'--allow-tool', 'write',
+				'--allow-tool', 'shell(git add)',
+				'--allow-tool', 'shell(git commit)',
+				'--deny-tool', 'shell(git push)',
+			]),
 			'--additional-mcp-config', `@${options.mcpConfigPath ?? COPILOT_MCP_CONFIG}`,
 		];
 
-		if (options.testCommand?.length) {
+		if (!allowAll && options.testCommand?.length) {
 			args.push('--allow-tool', `shell(${options.testCommand.slice(0, 2).join(' ')})`);
 		}
 

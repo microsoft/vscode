@@ -85,7 +85,7 @@ export class CodexAgent implements IAgentProvider {
 		args.push(
 			'--json',
 			'--skip-git-repo-check',
-			'--sandbox', 'workspace-write',
+			...(options.policy === 'allowAll' ? ['--dangerously-bypass-approvals-and-sandbox'] : ['--sandbox', 'workspace-write']),
 			'-c', 'mcp_servers.action-platform.command="action-platform"',
 			'-c', 'mcp_servers.action-platform.args=["mcp","--remote"]',
 		);

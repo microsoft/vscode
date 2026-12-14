@@ -64,7 +64,7 @@ export class GeminiAgent implements IAgentProvider {
 	}
 
 	buildLaunch(options: IAgentLaunchOptions): IAgentLaunch {
-		const args = ['--output-format', 'stream-json', '--approval-mode', 'auto_edit'];
+		const args = ['--output-format', 'stream-json', ...(options.policy === 'allowAll' ? ['--yolo'] : ['--approval-mode', 'auto_edit'])];
 
 		if (options.model) {
 			args.push('--model', options.model);

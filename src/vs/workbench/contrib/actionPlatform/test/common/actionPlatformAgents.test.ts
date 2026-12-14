@@ -147,4 +147,30 @@ suite('ActionPlatform agents', () => {
 
 		assert.deepStrictEqual([decisions, args[args.indexOf('--permission-mode') + 1], args.includes('--disallowedTools')], [[true, true, true, true], 'bypassPermissions', false]);
 	});
+
+	test('launch argv per provider and policy', () => {
+		const argv = (id: 'codex' | 'gemini' | 'copilot', policy: 'allowAll' | 'recommended' | 'strict') => agentProvider(id).buildLaunch({ worktree: WT, prompt: 'Brief', policy, testCommand: ['pnpm', 'test'] }).args.filter(arg => !arg.includes(',') && arg !== 'Brief');
+		const result = (['codex', 'gemini', 'copilot'] as const).map(id => ({ id, allowAll: argv(id, 'allowAll'), recommended: argv(id, 'recommended'), strict: argv(id, 'strict') }));
+
+		assert.deepStrictEqual(result, [
+			{
+				id: 'codex',
+				allowAll: ['exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', '-c', 'mcp_servers.action-platform.command="action-platform"', '-c', '--cd', WT, '-'],
+				recommended: ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', '-c', 'mcp_servers.action-platform.command="action-platform"', '-c', '--cd', WT, '-'],
+				strict: ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', '-c', 'mcp_servers.action-platform.command="action-platform"', '-c', '--cd', WT, '-'],
+			},
+			{
+				id: 'gemini',
+				allowAll: ['--output-format', 'stream-json', '--yolo', '--prompt'],
+				recommended: ['--output-format', 'stream-json', '--approval-mode', 'auto_edit', '--prompt'],
+				strict: ['--output-format', 'stream-json', '--approval-mode', 'auto_edit', '--prompt'],
+			},
+			{
+				id: 'copilot',
+				allowAll: ['--prompt', '--allow-all-tools', '--additional-mcp-config', '@.action-studio/copilot-mcp.json'],
+				recommended: ['--prompt', '--allow-tool', 'write', '--allow-tool', 'shell(git add)', '--allow-tool', 'shell(git commit)', '--deny-tool', 'shell(git push)', '--additional-mcp-config', '@.action-studio/copilot-mcp.json', '--allow-tool', 'shell(pnpm test)'],
+				strict: ['--prompt', '--allow-tool', 'write', '--allow-tool', 'shell(git add)', '--allow-tool', 'shell(git commit)', '--deny-tool', 'shell(git push)', '--additional-mcp-config', '@.action-studio/copilot-mcp.json', '--allow-tool', 'shell(pnpm test)'],
+			},
+		]);
+	});
 });
