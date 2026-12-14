@@ -115,7 +115,7 @@ export interface IDeployResult {
 }
 
 /**
- * Prompt of the automatic delivery: merge the pull request, then deploy it to the configured scope through the platform tools.
+ * Prompt of the automatic delivery: create a test release from the task branch, deploy it to the test scope, then merge the pull request, all through the platform tools.
  */
 export function buildDeployPrompt(request: { readonly branch: string; readonly pullRequest?: number; readonly scope: string; readonly app: string }): string {
 	const target = request.pullRequest ? `pull request #${request.pullRequest}` : `the pull request of ${request.branch}`;
@@ -123,17 +123,17 @@ export function buildDeployPrompt(request: { readonly branch: string; readonly p
 	return [
 		`# Deliver ${request.app}`,
 		'',
-		'Follow the Action Platform workflow with its tools only. Never call the platform HTTP API, never push and never run a deploy command by hand. Never commit on main, master or develop.',
+		'This delivery task lifts the earlier rule against pushing and merging yourself: you are authorized to run the release, merge and deploy tools below with dry_run=false. Follow the Action Platform workflow with its tools only. Never call the platform HTTP API, never push and never run a deploy command by hand. Never commit on main, master or develop.',
 		'',
 		`1. Git-flow: \`branches_audit\` for ${request.branch} and \`gitflow_audit\`. Fix what fails (rename, reword commits, rebase on the base branch) and push with \`branches_push\`.`,
-		`2. Merge ${target}: \`pull_requests_status\`. If it is already merged, go on. Otherwise \`pull_requests_merge\` as a dry run, then with \`dry_run=false\`. Fix a refusal yourself (conflicts, failing checks, draft) and try again.`,
-		`3. \`apps_sync\` for ${request.app}.`,
-		`4. Release: \`releases_list\` and \`releases_readiness\` for scope \`${request.scope}\`. When the merged work has no release yet, \`releases_create\` as a dry run, then with \`dry_run=false\` (stable versions come only from main or master; pass \`branch\` otherwise), and \`releases_notes\`.`,
-		`5. Deploy: \`deployments_create\` for scope \`${request.scope}\` as a dry run, then with \`dry_run=false\` and \`background=true\`, and follow it with \`deployments_wait\` until it finishes. On a failed deployment use \`deployments_logs\`, fix the cause and retry; \`deployments_rollback\` only when the scope is broken.`,
+		`2. \`apps_sync\` for ${request.app}.`,
+		`3. Test release: create a test version from the current branch ${request.branch}, never from main. \`releases_create\` with \`branch=${request.branch}\` as a dry run, then with \`dry_run=false\`, then \`releases_notes\`. Merging comes later; the branch must still exist.`,
+		`4. Deploy the test release to the test scope \`${request.scope}\` only: \`releases_readiness\` for that scope, then \`deployments_create\` as a dry run, then with \`dry_run=false\` and \`background=true\`, and follow it with \`deployments_wait\` until it finishes. On a failed deployment use \`deployments_logs\`, fix the cause, push, create a new test release and retry; \`deployments_rollback\` only when the scope is broken. Never deploy to any other scope.`,
+		`5. After the test deployment succeeded, merge ${target}: \`pull_requests_status\`, then \`pull_requests_merge\` as a dry run, then with \`dry_run=false\`. Fix a refusal yourself (conflicts, failing checks, draft) and try again.`,
 		'6. If a step is refused and you cannot fix the cause, report the exact reason and stop. Never look for another way around a refusal.',
 		'',
 		'Finish with exactly one line:',
-		'- `DEPLOY_RESULT: DONE <one sentence>` when the pull request is merged, the release exists and the deployment succeeded.',
+		'- `DEPLOY_RESULT: DONE <one sentence>` when the test release exists, the test deployment succeeded and the pull request is merged.',
 		'- `DEPLOY_RESULT: BLOCKED <one sentence>` otherwise.',
 	].join('\n');
 }

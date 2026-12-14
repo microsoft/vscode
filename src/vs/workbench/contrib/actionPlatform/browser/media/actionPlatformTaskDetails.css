@@ -1371,3 +1371,51 @@
 .action-platform-tasks.ap-td .ap-ansi-bright-magenta { color: var(--vscode-terminal-ansiBrightMagenta); }
 .action-platform-tasks.ap-td .ap-ansi-bright-cyan { color: var(--vscode-terminal-ansiBrightCyan, var(--ap-info)); }
 .action-platform-tasks.ap-td .ap-ansi-bright-white { color: var(--vscode-terminal-ansiBrightWhite); }
+
+.action-platform-tasks.ap-td .ap-td-rounds {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.action-platform-tasks.ap-td .ap-td-round-title {
+	padding: 4px 4px 0;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--vscode-foreground);
+}
+
+.action-platform-tasks.ap-td .ap-td-round-title.closed {
+	color: var(--ap-muted);
+}
+
+.action-platform-tasks.ap-td .ap-td-stepper.closed {
+	opacity: 0.7;
+}
+
+@container ap-td (min-width: 1100px) {
+	.action-platform-tasks.ap-td .ap-td-page {
+		flex-direction: row;
+		overflow-y: hidden;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-main {
+		flex: 1 1 0;
+		min-height: 0;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-detail,
+	.action-platform-tasks.ap-td .ap-td-detail.ap-td-sized {
+		flex: 0 0 46%;
+		min-height: 0;
+		min-width: 0;
+	}
+
+	.action-platform-tasks.ap-td.ap-td-logs-max .ap-td-detail.ap-td-sized {
+		flex: 1 1 0;
+	}
+
+	.action-platform-tasks.ap-td .ap-td-resizer {
+		display: none;
+	}
+}

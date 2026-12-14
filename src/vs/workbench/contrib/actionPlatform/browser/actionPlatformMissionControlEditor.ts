@@ -58,6 +58,7 @@ import {
 	LaneAction,
 	laneError,
 	laneStepState,
+	taskRounds,
 	LIVE_FILTERS,
 	LiveFilter,
 	matchesLiveFilter,
@@ -814,15 +815,35 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 	}
 
 	private renderPipeline(container: HTMLElement, task: ITask, store: DisposableStore): void {
-		const stepper = append(container, $('.ap-td-stepper'));
-		const many = task.apps.length > 1;
+		const rounds = taskRounds(task);
+		const wrapper = append(container, $('.ap-td-rounds'));
+
+		rounds.forEach((round, roundIndex) => {
+			const closed = roundIndex < rounds.length - 1;
+
+			if (rounds.length > 1) {
+				const title = append(wrapper, $(`.ap-td-round-title${closed ? '.closed' : ''}`));
+
+				title.textContent = !round.from || !round.to
+					? localize('actionPlatform.mc.round.first', "Round {0}", roundIndex + 1)
+					: round.from.failed
+						? localize('actionPlatform.mc.round.afterFailure', "Round {0} \u00b7 back to {1} after {2} failed", roundIndex + 1, stageLabel(round.to), stageLabel(round.from.stage))
+						: localize('actionPlatform.mc.round.afterChanges', "Round {0} \u00b7 back to {1} after changes were requested", roundIndex + 1, stageLabel(round.to));
+			}
+
+			this.renderRound(wrapper, round.apps, task.apps.length > 1, roundIndex, closed, store);
+		});
+	}
+
+	private renderRound(container: HTMLElement, apps: readonly ITaskApp[], many: boolean, roundIndex: number, closed: boolean, store: DisposableStore): void {
+		const stepper = append(container, $(`.ap-td-stepper${closed ? '.closed' : ''}`));
 
 		stepper.setAttribute('role', 'list');
 		stepper.setAttribute('aria-label', localize('actionPlatform.mc.pipeline', "Task pipeline"));
 
 		for (const stage of LANE_STAGES) {
-			const view = aggregateStep(task.apps, stage);
-			const active = this.stageFilter === stage;
+			const view = aggregateStep(apps, stage);
+			const active = this.stageFilter === stage && !closed;
 			const step = append(stepper, $(`.ap-td-step.${view.state}${active ? '.active' : ''}`));
 			const control = button(step, '.ap-td-step-button', '', store, () => {
 				this.stageFilter = active ? undefined : stage;
@@ -855,7 +876,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 			control.title = `${stageLabel(stage)}: ${details.join(' \u00b7 ')}`;
 			control.setAttribute('aria-label', control.title);
 			control.setAttribute('aria-pressed', String(active));
-			control.dataset.focusKey = `step/${stage}`;
+			control.dataset.focusKey = `step/${roundIndex}/${stage}`;
 		}
 	}
 

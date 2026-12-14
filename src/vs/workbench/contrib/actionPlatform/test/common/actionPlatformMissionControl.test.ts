@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { aggregateStep, canRunLaneAction, classifyError, compactTokens, filterLanes, inspectStage, isNearBottom, LaneAction, laneError, laneStageState, laneStepState, matchesLiveFilter, missionCounters, parseDiffStat, redactSecrets, retryInfo, shortenPath, splitContextUpdates, taskStageState } from '../../common/actionPlatformMissionControl.js';
+import { aggregateStep, canRunLaneAction, classifyError, compactTokens, filterLanes, inspectStage, isNearBottom, LaneAction, laneError, laneRounds, laneStageState, laneStepState, matchesLiveFilter, missionCounters, parseDiffStat, redactSecrets, retryInfo, shortenPath, splitContextUpdates, taskStageState } from '../../common/actionPlatformMissionControl.js';
 import { deriveTaskState, draftLane, ITask, ITaskApp, LANE_STAGES, LaneStage, LaneStatus, TASK_SCHEMA_VERSION, TaskState } from '../../common/actionPlatformTasks.js';
 
 function lane(appId: string, stage: LaneStage, status: LaneStatus, extra: Partial<ITaskApp> = {}): ITaskApp {
@@ -46,6 +46,40 @@ suite('ActionPlatform mission control', () => {
 			task: ['done', 'done', 'done', 'running', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending'],
 			counters: { running: 1, waiting: 0, review: 1, blocked: 0, failed: 0, worktrees: 2, inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheCreationTokens: 0, requests: 0, cost: 0 },
 			retry: [{ attempt: 1, max: 2 }, undefined],
+		});
+	});
+
+	test('going back to an earlier stage starts a new round and keeps the earlier steps', () => {
+		const record = (stage: LaneStage, status: 'done' | 'failed', at: number) => ({ stage, status, startedAt: at, finishedAt: at + 1 });
+		const value = lane('api', LaneStage.Tests, 'running', {
+			stages: [
+				record(LaneStage.Agent, 'done', 1),
+				record(LaneStage.Tests, 'done', 3),
+				record(LaneStage.Quality, 'done', 5),
+				record(LaneStage.Commit, 'done', 7),
+				record(LaneStage.Push, 'done', 9),
+				record(LaneStage.PullRequest, 'done', 11),
+				record(LaneStage.Ci, 'done', 13),
+				record(LaneStage.AutoReview, 'done', 15),
+				record(LaneStage.Review, 'done', 17),
+				record(LaneStage.Agent, 'done', 19),
+				{ stage: LaneStage.Tests, status: 'running', startedAt: 21 },
+			],
+		});
+		const rounds = laneRounds(value);
+
+		assert.deepStrictEqual({
+			count: rounds.length,
+			origin: [rounds[1].from, rounds[1].to],
+			first: [LaneStage.Agent, LaneStage.Review, LaneStage.Deploy].map(stage => laneStepState(rounds[0].lane, stage).state),
+			second: [LaneStage.Agent, LaneStage.Tests, LaneStage.Quality].map(stage => laneStepState(rounds[1].lane, stage).state),
+			single: laneRounds(lane('api', LaneStage.Tests, 'running')).length,
+		}, {
+			count: 2,
+			origin: [{ stage: LaneStage.Review, failed: false }, LaneStage.Agent],
+			first: ['done', 'done', 'skipped'],
+			second: ['done', 'running', 'pending'],
+			single: 1,
 		});
 	});
 

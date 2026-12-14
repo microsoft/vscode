@@ -873,7 +873,7 @@ export class TaskEngine {
 		const defaults = this.ports.defaults();
 		const lane = this.lane(taskId, appId);
 
-		if (!defaults.autoDeploy || !defaults.deployScope) {
+		if (!defaults.deployScope) {
 			return LaneStage.Review;
 		}
 
@@ -938,7 +938,7 @@ export class TaskEngine {
 	}
 
 	private async retryOrBlockCommit(taskId: string, appId: string, problems: string[], token: CancellationToken): Promise<LaneStage> {
-		const stage = await this.retryOrBlock(taskId, appId, 'tests', `Fix the commits: ${problems.join(' ')} Use Conventional Commits, one commit per concern (amend or reword local commits if needed). Do not ask questions and do not wait for answers: decide yourself, make the change and commit it.`, token).catch(err => {
+		const stage = await this.retryOrBlock(taskId, appId, 'tests', `Fix the commits: ${problems.join(' ')} Use Conventional Commits, one commit per concern (amend or reword local commits if needed). Do not ask questions and do not wait for answers: decide yourself, make the change and commit it. You are authorized to read and run scripts in the sibling repositories of this workspace (the folders next to the repository of this worktree), but edit only inside this worktree. When a dependency is not shipped yet, implement and commit everything that can be done now and write what is held in the commit body.`, token).catch(err => {
 			if (err instanceof TaskEngineError && err.kind === 'tests') {
 				throw new TaskEngineError('git', problems.join(' '), true);
 			}

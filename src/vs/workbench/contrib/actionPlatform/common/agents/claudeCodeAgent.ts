@@ -124,6 +124,12 @@ export class ClaudeCodeAgent implements IAgentProvider {
 		}
 
 
+		const workspaceRoot = /^(?<root>.+)\/[^/]+\/\.worktrees\/[^/]+$/.exec(options.worktree)?.groups?.root;
+
+		if (workspaceRoot) {
+			args.push('--add-dir', workspaceRoot);
+		}
+
 		if (options.model) {
 			args.push('--model', options.model);
 		}

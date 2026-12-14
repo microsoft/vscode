@@ -405,6 +405,83 @@ export function aggregateStep(lanes: readonly ITaskApp[], stage: LaneStage): IAg
 	return { stage, state, at, duration, done, total: views.length, mixed };
 }
 
+export interface ILaneRound {
+	readonly lane: ITaskApp;
+	readonly from?: { readonly stage: LaneStage; readonly failed: boolean };
+	readonly to?: LaneStage;
+}
+
+/**
+ * Splits a lane into rounds. Every time the pipeline goes back to an earlier stage, a new round starts, so the earlier steps keep the state they had and are never reset.
+ */
+export function laneRounds(lane: ITaskApp): readonly ILaneRound[] {
+	const groups: IStageRecord[][] = [];
+	let last = -1;
+
+	for (const record of lane.stages ?? []) {
+		const index = LANE_STAGES.indexOf(record.stage);
+
+		if (index < 0) {
+			continue;
+		}
+
+		if (!groups.length || index < last) {
+			groups.push([]);
+		}
+
+		groups[groups.length - 1].push(record);
+		last = index;
+	}
+
+	if (groups.length < 2) {
+		return [{ lane }];
+	}
+
+	return groups.map((records, index) => {
+		if (index === groups.length - 1) {
+			return { lane: { ...lane, stages: records }, ...roundOrigin(groups, index) };
+		}
+
+		const tail = records[records.length - 1];
+		const closed: ITaskApp = tail.stage === LaneStage.Review
+			? { ...lane, stage: LaneStage.Merged, status: 'done', stages: records }
+			: { ...lane, stage: tail.stage, status: tail.status === 'failed' ? 'failed' : 'done', stages: records };
+
+		return { lane: closed, ...roundOrigin(groups, index) };
+	});
+}
+
+function roundOrigin(groups: readonly (readonly IStageRecord[])[], index: number): Pick<ILaneRound, 'from' | 'to'> {
+	if (index === 0) {
+		return {};
+	}
+
+	const previous = groups[index - 1];
+	const tail = previous[previous.length - 1];
+
+	return { from: { stage: tail.stage, failed: tail.status === 'failed' }, to: groups[index][0].stage };
+}
+
+export interface ITaskRound {
+	readonly apps: readonly ITaskApp[];
+	readonly from?: { readonly stage: LaneStage; readonly failed: boolean };
+	readonly to?: LaneStage;
+}
+
+/**
+ * Rounds of a task across its lanes; a task that never went back has exactly one round with its own lanes.
+ */
+export function taskRounds(task: Pick<ITask, 'apps'>): readonly ITaskRound[] {
+	const perLane = task.apps.map(lane => laneRounds(lane));
+	const count = Math.max(1, ...perLane.map(rounds => rounds.length));
+
+	return Array.from({ length: count }, (_, index) => {
+		const entries = perLane.map(rounds => rounds[index]).filter((entry): entry is ILaneRound => !!entry);
+
+		return { apps: entries.map(entry => entry.lane), from: entries.find(entry => entry.from)?.from, to: entries.find(entry => entry.to)?.to };
+	});
+}
+
 export type MetricKey = 'running' | 'waiting' | 'review' | 'blocked' | 'failed';
 
 /**
