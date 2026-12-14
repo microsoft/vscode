@@ -405,3 +405,5 @@ export function pageOf<T>(items: readonly T[], page: number, size: number): { re
 
 	return { items: items.slice(current * size, current * size + size), page: current, pages };
 }
+
+export const ACTION_PLATFORM_NEW_TASK_COMMAND = 'actionPlatform.newTask';

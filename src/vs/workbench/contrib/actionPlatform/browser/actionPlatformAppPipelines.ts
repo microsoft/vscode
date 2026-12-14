@@ -316,6 +316,17 @@ export class AppPipelinesTab extends AppTab {
 			: localize('actionPlatform.app.logGone', "No log available. The platform may no longer have it.");
 	}
 
+	private fixDescription(run: IActionPlatformPipelineRun): string {
+		const failures = (this.tests.data?.report?.failures ?? []).slice(0, 10).map(failure => failure.class_name ? `${failure.class_name} > ${failure.name}` : failure.name);
+		const lines = [localize('actionPlatform.app.fixRun', "Fix the failing CI run {0} #{1} on {2}.", run.name || run.job, run.number, branchRef(run.branch) ?? '-')];
+
+		if (failures.length) {
+			lines.push(localize('actionPlatform.app.fixTests', "Failing tests: {0}.", failures.join(', ')));
+		}
+
+		return lines.join('\n');
+	}
+
 	private renderActions(container: HTMLElement, run: IActionPlatformPipelineRun, failed: boolean, ui: AppUi): void {
 		const bar = append(container, $('.ap-app-row'));
 		const actions: [RunAction, string][] = [
@@ -344,6 +355,10 @@ export class AppPipelinesTab extends AppTab {
 		const open = ui.button(bar, '.ap-app-btn', 'run:openPrompt', localize('actionPlatform.app.openPrompt', "Open prompt in editor"), () => this.openPrompt(run));
 
 		ui.block(open, noPrompt);
+
+		if (failed) {
+			ui.button(bar, '.ap-app-btn', 'run:fixWithAgent', localize('actionPlatform.app.fixWithAgent', "Fix with Agent"), () => this.host.newTask(this.fixDescription(run)));
+		}
 
 		if (this.confirm) {
 			this.renderConfirm(container, run, this.confirm, ui);

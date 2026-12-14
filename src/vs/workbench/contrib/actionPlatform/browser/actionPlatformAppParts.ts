@@ -30,6 +30,7 @@ export interface IAppPageHost {
 	openWeb(page: string): Promise<void>;
 	copy(text: string): Promise<void>;
 	openDocument(path: string, content: string, languageId: string): Promise<void>;
+	newTask(description?: string): Promise<void>;
 }
 
 export interface IPollResult {

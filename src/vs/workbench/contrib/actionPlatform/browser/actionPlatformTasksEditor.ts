@@ -47,6 +47,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { AGENT_CLIS, AgentCliId } from '../../../../platform/actionPlatformRequest/common/actionPlatformAgentProcess.js';
 import {
+	ACTION_PLATFORM_NEW_TASK_COMMAND,
 	canRunAction,
 	draftLane,
 	ITask,
@@ -68,7 +69,7 @@ import { IActionPlatformWorkspaces, IWorkspaceApp } from './actionPlatformWorksp
 
 export const enum ActionPlatformTaskCommands {
 	OpenTasks = 'actionPlatform.openTasks',
-	NewTask = 'actionPlatform.newTask',
+	NewTask = ACTION_PLATFORM_NEW_TASK_COMMAND,
 	Send = 'actionPlatform.tasks.send',
 	Stop = 'actionPlatform.tasks.stop',
 	Retry = 'actionPlatform.tasks.retry',
@@ -902,9 +903,10 @@ registerAction2(class extends Action2 {
 		super({ id: ActionPlatformTaskCommands.NewTask, title: localize2('actionPlatform.newTask', "New Task"), category, f1: true });
 	}
 
-	async run(accessor: ServicesAccessor): Promise<void> {
+	async run(accessor: ServicesAccessor, options?: INewTaskOptions): Promise<void> {
 		const pane = await openTasksEditor(accessor.get(IEditorService));
+		const value = options && typeof options === 'object' ? options : {};
 
-		pane?.showNewTask();
+		pane?.showNewTask({ appKey: typeof value.appKey === 'string' ? value.appKey : undefined, description: typeof value.description === 'string' ? value.description : undefined });
 	}
 });
