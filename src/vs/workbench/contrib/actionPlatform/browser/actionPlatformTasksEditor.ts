@@ -45,6 +45,7 @@ import {
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
+import { IActivityService, NumberBadge } from '../../../services/activity/common/activity.js';
 import { AGENT_CLIS, AgentCliId } from '../../../../platform/actionPlatformRequest/common/actionPlatformAgentProcess.js';
 import {
 	ACTION_PLATFORM_NEW_TASK_COMMAND,
@@ -850,6 +851,7 @@ class ActionPlatformTasksContribution extends Disposable implements IWorkbenchCo
 		@IActionPlatformTasksService tasks: IActionPlatformTasksService,
 		@IEditorService editorService: IEditorService,
 		@IViewsService viewsService: IViewsService,
+		@IActivityService activityService: IActivityService,
 	) {
 		super();
 
@@ -864,6 +866,16 @@ class ActionPlatformTasksContribution extends Disposable implements IWorkbenchCo
 
 		treeView.dataProvider = new TasksDataProvider(tasks);
 		this._register(tasks.onDidChangeTasks(() => treeView.refresh()));
+
+		const badge = this._register(new MutableDisposable());
+		const updateBadge = () => {
+			const waiting = tasks.tasks.filter(task => !task.archived).reduce((count, task) => count + task.apps.filter(lane => lane.status === 'waiting').length, 0);
+
+			badge.value = waiting ? activityService.showViewContainerActivity(TASKS_VIEW_CONTAINER_ID, { badge: new NumberBadge(waiting, count => localize('actionPlatform.tasks.waitingBadge', "{0} lanes waiting for you", count)) }) : undefined;
+		};
+
+		this._register(tasks.onDidChangeTasks(updateBadge));
+		tasks.ready.then(updateBadge);
 
 		// eslint-disable-next-line local/code-no-dangerous-type-assertions
 		Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry).registerViews([<ITreeViewDescriptor>{

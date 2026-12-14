@@ -315,7 +315,7 @@ class ActionPlatformWorktreesWorkbench extends Disposable implements IWorkbenchC
 			name: localize('actionPlatform.worktrees.statusName', "Agents Working"),
 			text,
 			ariaLabel: label,
-			command: 'workbench.view.scm'
+			command: 'actionPlatform.openMissionControl'
 		};
 
 		if (this.statusEntry.value) {

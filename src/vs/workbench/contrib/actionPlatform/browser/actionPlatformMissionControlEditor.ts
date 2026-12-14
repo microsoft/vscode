@@ -55,6 +55,7 @@ import {
 } from '../common/actionPlatformMissionControl.js';
 import { ITask, ITaskApp, LANE_STAGES, LaneStage, readyToSend, TaskState } from '../common/actionPlatformTasks.js';
 import { IActionPlatformContextUpdates } from './actionPlatformContextUpdates.js';
+import { IActionPlatformEventBus } from './actionPlatformEventBus.js';
 import { button, formatElapsed, laneElapsed, laneStatusClass, laneStatusLabel, laneUsageLabel, renderCounters, stageLabel, stageStateLabel } from './actionPlatformMissionControlParts.js';
 import { IActionPlatformAgentDetection } from './actionPlatformQuickSetup.js';
 import { IActionPlatformService } from './actionPlatformService.js';
@@ -181,6 +182,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		@IActionPlatformTasksService private readonly tasksService: IActionPlatformTasksService,
 		@IActionPlatformTaskEngine private readonly engine: IActionPlatformTaskEngine,
 		@IActionPlatformContextUpdates private readonly contextUpdates: IActionPlatformContextUpdates,
+		@IActionPlatformEventBus private readonly bus: IActionPlatformEventBus,
 		@IActionPlatformService private readonly platform: IActionPlatformService,
 		@IActionPlatformAgentDetection private readonly detection: IActionPlatformAgentDetection,
 		@IEditorService private readonly editorService: IEditorService,
@@ -664,6 +666,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 			this.drafts.delete('review');
 			area.blur();
+			this.bus.emit({ taskId: task.id, kind: 'input', text, source: 'you' });
 			await this.engine.requestChanges(task.id, text);
 		});
 	}
@@ -925,6 +928,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 				return;
 			}
 
+			this.bus.emit({ taskId: task.id, appId: lane.appId, kind: 'input', text, source: 'you' });
 			this.drafts.delete(key);
 			area.value = '';
 			this.pendingLive.push({ at: Date.now(), appId: lane.appId, kind: 'input', text });
