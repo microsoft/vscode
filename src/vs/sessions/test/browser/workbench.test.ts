@@ -33,6 +33,8 @@ import { ContentPart } from '../../../workbench/browser/parts/editor/contentPart
 import { addAuxiliaryWindowContainers, ISidePaneState, ISidePaneToggleEvent, Workbench } from '../../browser/workbench.js';
 import { AgentWorkbenchLayout } from '../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { DesktopWorkbench, DockedEditorSizeMemento } from '../../browser/desktopWorkbench.js';
+import { SessionsLayoutPolicy } from '../../browser/layoutPolicy.js';
+import { MobileWorkbench } from '../../browser/mobile/mobileWorkbench.js';
 import { AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
 import { SessionActivityBarColumn } from '../../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
 import { MenuActivityBar, MenuActivityBarSize } from '../../../workbench/browser/parts/activitybar/menuActivityBar.js';
@@ -2398,6 +2400,35 @@ suite('Sessions - Workbench', () => {
 		revealEditorOnOpen.call(harness, { groupId: 99, editor: { typeId: 'workbench.editors.files.fileEditorInput' } });
 
 		assert.deepStrictEqual(setEditorHiddenCalls, []);
+	});
+
+	test('closing the last phone editor restores the whole chat column before the keyboard is dismissed', () => {
+		const host = createHost({ partVisibility: { sidebar: false, auxiliaryBar: false }, editorGroupService: { mainPart: { groups: [] } } }) as IGridDescriptorTestHarness;
+		Object.setPrototypeOf(host, MobileWorkbench.prototype);
+		host.layoutPolicy = store.add(new SessionsLayoutPolicy('phone'));
+		const views = new Map<Parts, TestPartView>();
+		const grid = store.add(SerializableGrid.deserialize(createDesktopGridDescriptor.call(host, 390, 796), {
+			fromJSON: ({ type }: { type: Parts }) => {
+				const view = store.add(new TestPartView(type));
+				views.set(type, view);
+				return view;
+			},
+		}, { proportionalLayout: false }));
+		const sessions = views.get(Parts.SESSIONS_PART)!;
+		const editor = views.get(Parts.EDITOR_PART)!;
+		Object.assign(host, { sessionsPartView: sessions, editorPartView: editor, workbenchGrid: grid });
+		const visibleColumn = () => [sessions, editor].filter(view => grid.isViewVisible(view)).map(view => [view.part, view.left, view.width]);
+		grid.layout(390, 796);
+		const before = visibleColumn();
+		host.setEditorHidden(false, true);
+		// If both 300px columns participate in this keyboard resize, the nested grid
+		// will still be 600px wide when the file closes, until the next layout.
+		grid.layout(390, 480);
+		const editing = visibleColumn();
+		handleDidCloseEditor.call(host);
+		assert.deepStrictEqual({ before, editing, afterClose: visibleColumn() }, {
+			before: [[Parts.SESSIONS_PART, 0, 390]], editing: [[Parts.EDITOR_PART, 0, 390]], afterClose: [[Parts.SESSIONS_PART, 0, 390]],
+		});
 	});
 
 	test('[Scenario 5] base revealEditorOnOpen does not reveal while editor-part auto-visibility is suppressed', () => {
