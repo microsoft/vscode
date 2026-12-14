@@ -12,6 +12,7 @@ import {
 	draftLane,
 	filterCounts,
 	filterTasks,
+	findTaskForIssue,
 	generateTitle,
 	groupTasks,
 	ITask,
@@ -60,6 +61,22 @@ suite('ActionPlatform tasks', () => {
 		assert.deepStrictEqual(cases.map(([apps, archived]) => deriveTaskState({ apps, archived })), [
 			TaskState.Draft, TaskState.Draft, TaskState.Waiting, TaskState.Running, TaskState.ReadyForReview, TaskState.ReadyForReview, TaskState.Done, TaskState.Blocked, TaskState.Failed, TaskState.Blocked, TaskState.Archived
 		]);
+	});
+
+	test('an open task for the same issue is found', () => {
+		const issue = { number: 7, url: 'https://github.com/o/r/issues/7' };
+		const tasks = [
+			task('T-1', [lane(LaneStage.Agent, 'running')], { issue }),
+			task('T-2', [lane(LaneStage.Merged, 'done')], { issue: { number: 8, url: 'https://github.com/o/r/issues/8' } }),
+			task('T-3', [lane(LaneStage.Agent, 'running')], { issue: { number: 9, url: 'https://github.com/o/r/issues/9' }, archived: true }),
+		];
+
+		assert.deepStrictEqual([
+			findTaskForIssue(tasks, 'https://GitHub.com/o/r/issues/7 ')?.id,
+			findTaskForIssue(tasks, 'https://github.com/o/r/issues/8')?.id,
+			findTaskForIssue(tasks, 'https://github.com/o/r/issues/9')?.id,
+			findTaskForIssue(tasks, ''),
+		], ['T-1', undefined, undefined, undefined]);
 	});
 
 	test('migrations from v1 and future versions', () => {

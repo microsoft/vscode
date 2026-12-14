@@ -33,7 +33,7 @@ import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { AGENT_CLIS, AgentCliId } from '../../../../platform/actionPlatformRequest/common/actionPlatformAgentProcess.js';
-import { draftLane } from '../common/actionPlatformTasks.js';
+import { draftLane, findTaskForIssue } from '../common/actionPlatformTasks.js';
 import { groupAppsByProject, selectionState } from '../common/actionPlatformTaskList.js';
 import { IActionPlatformAgentDetection } from './actionPlatformQuickSetup.js';
 import { IActionPlatformService } from './actionPlatformService.js';
@@ -279,6 +279,16 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 		}
 
 		return !!(form.title.trim() || form.description.trim());
+	}
+
+	private async confirmDuplicateIssue(taskId: string, issue: number): Promise<boolean> {
+		const { confirmed } = await this.dialogService.confirm({
+			message: localize('actionPlatform.newTask.confirmDuplicateIssue', "{0} already works on issue #{1}. Start another task on it?", taskId, issue),
+			detail: localize('actionPlatform.newTask.confirmDuplicateIssueDetail', "Two tasks on the same issue share the same branch and worktree and can overwrite each other."),
+			primaryButton: localize({ key: 'actionPlatform.newTask.startAnyway', comment: ['&& denotes a mnemonic'] }, "&&Start Anyway"),
+		});
+
+		return confirmed;
 	}
 
 	private async confirmDiscard(): Promise<boolean> {
@@ -738,6 +748,12 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 			this.showError(localize('actionPlatform.newTask.descriptionRequired', "Describe the outcome first."));
 			this.description?.focus();
 
+			return;
+		}
+
+		const duplicate = form.issue && !form.editing ? findTaskForIssue(this.tasksService.tasks, form.issue.url) : undefined;
+
+		if (duplicate && !await this.confirmDuplicateIssue(duplicate.id, form.issue?.number ?? 0)) {
 			return;
 		}
 

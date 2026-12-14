@@ -111,6 +111,15 @@ export interface ITask {
 	readonly archived: boolean;
 }
 
+/**
+ * The open task that already works on the issue with this url, if any.
+ */
+export function findTaskForIssue(tasks: readonly ITask[], issueUrl: string): ITask | undefined {
+	const wanted = issueUrl.trim().toLowerCase();
+
+	return wanted ? tasks.find(task => task.issue?.url.trim().toLowerCase() === wanted && task.state !== TaskState.Archived && task.state !== TaskState.Done) : undefined;
+}
+
 export function deriveTaskState(task: Pick<ITask, 'archived' | 'apps'>): TaskState {
 	if (task.archived) {
 		return TaskState.Archived;
