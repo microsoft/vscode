@@ -135,7 +135,8 @@ import { AgentHostWorktreeDiskUsageCapabilityMetaKey } from '../common/meta/agen
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { type IAgentHostConnectionChannel, type IAgentHostConnectionChannelAction, type IAgentHostConnectionChannelProvider } from '../common/agentHostConnectionChannel.js';
 import { AgentHostConnectionChannelsMetaKey } from '../common/meta/agentHostConnectionChannelsMeta.js';
-import { NextActionPredictionChannelScheme, NextActionPredictionSuggestCapability } from '../common/agentHostNextActionPrediction.js';
+import { NextActionPredictionChannelScheme } from '../common/agentHostNextActionPrediction.js';
+import { NextActionPredictionSuggestCapability } from '../common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
 import { parseMcpServerLogsChannel } from '../common/otlp/mcpServerLogsChannel.js';
 import {

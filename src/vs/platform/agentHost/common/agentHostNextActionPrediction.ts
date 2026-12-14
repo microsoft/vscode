@@ -5,6 +5,7 @@
 
 import { vArray, vBoolean, vEnum, vLiteral, vNumber, vObj, vOptionalProp, vString, type ValidatorType } from '../../../base/common/validation.js';
 import { servesAgentHostConnectionChannel } from './meta/agentHostConnectionChannelsMeta.js';
+import { supportsNextActionPredictionSuggest } from './meta/agentNextActionPredictionMeta.js';
 
 const answerFieldValidator = vObj({
 	field: vOptionalProp(vString()),
@@ -112,11 +113,9 @@ export function supportsAgentHostNextActionPrediction(result: { readonly _meta?:
 	return servesAgentHostConnectionChannel(result, NextActionPredictionChannelScheme);
 }
 
-/** `InitializeResult._meta` key of a host whose `x-vscode-nap:` channels settle a `SuggestionRequested`. */
-export const NextActionPredictionSuggestCapability = 'vscode.nextActionPrediction.suggest';
-
+/** Whether the host's `x-vscode-nap:` channels settle a `SuggestionRequested`. */
 export function supportsRequestedNextActionSuggestions(result: { readonly _meta?: Readonly<Record<string, unknown>> } | undefined): boolean {
-	return supportsAgentHostNextActionPrediction(result) && result?._meta?.[NextActionPredictionSuggestCapability] === true;
+	return supportsAgentHostNextActionPrediction(result) && supportsNextActionPredictionSuggest(result);
 }
 
 export function nextActionPredictionChannel(chat: string): string {
