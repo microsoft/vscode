@@ -361,3 +361,16 @@ export function releaseTimeline(source: ITimelineSource): ITimelineEntry[] {
 
 	return entries.sort((a, b) => a.at.localeCompare(b.at));
 }
+
+export interface IPage<T> {
+	readonly items: readonly T[];
+	readonly page: number;
+	readonly pages: number;
+}
+
+export function paginate<T>(items: readonly T[], page: number, size: number): IPage<T> {
+	const pages = Math.max(1, Math.ceil(items.length / size));
+	const current = Math.min(Math.max(0, page), pages - 1);
+
+	return { items: items.slice(current * size, (current + 1) * size), page: current, pages };
+}

@@ -635,3 +635,58 @@
 	font-size: 12px;
 	color: var(--ap-faint);
 }
+
+.action-platform-app .ap-app-text:has(.ap-app-markdown) {
+	white-space: normal;
+}
+
+.action-platform-app .ap-app-markdown h1,
+.action-platform-app .ap-app-markdown h2,
+.action-platform-app .ap-app-markdown h3 {
+	margin: 14px 0 6px;
+	font-weight: 600;
+	color: var(--ap-text);
+}
+
+.action-platform-app .ap-app-markdown h2 {
+	font-size: 16px;
+}
+
+.action-platform-app .ap-app-markdown h3 {
+	font-size: 14px;
+}
+
+.action-platform-app .ap-app-markdown p {
+	margin: 6px 0;
+}
+
+.action-platform-app .ap-app-markdown ul,
+.action-platform-app .ap-app-markdown ol {
+	margin: 4px 0 8px;
+	padding-left: 20px;
+}
+
+.action-platform-app .ap-app-markdown code {
+	font-family: var(--ap-mono);
+	font-size: 12px;
+	background: var(--ap-selected);
+	border-radius: 4px;
+	padding: 1px 5px;
+}
+
+.action-platform-app .ap-app-pager {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 10px 14px;
+	border-top: 1px solid var(--ap-border);
+}
+
+.action-platform-app .ap-app-item-name {
+	color: var(--ap-body);
+	font-size: 13px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}

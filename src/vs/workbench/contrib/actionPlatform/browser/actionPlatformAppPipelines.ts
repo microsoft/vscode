@@ -16,6 +16,7 @@ import {
 	ILogState,
 	lineCount,
 	mergeLogChunk,
+	paginate,
 	RunAction,
 	RunActionBlock,
 	runActionBlock,
@@ -42,12 +43,15 @@ function branchRef(branch: string | null | undefined): string | undefined {
 	return branch?.replace(/^refs\/heads\//, '').replace(/^origin\//, '') || undefined;
 }
 
+const RUNS_PER_PAGE = 12;
+
 export class AppPipelinesTab extends AppTab {
 
 	readonly id = 'pipelines';
 
 	private runs: ILoadable<IActionPlatformPipelines> = { loading: false };
 	private selected: string | undefined;
+	private page = 0;
 	private detail: ILoadable<IActionPlatformRunDetail> = { loading: false };
 	private tests: ILoadable<IActionPlatformTests> = { loading: false };
 	private log: ILogState | undefined;
@@ -69,7 +73,7 @@ export class AppPipelinesTab extends AppTab {
 	}
 
 	async refresh(): Promise<IPollResult> {
-		const result = await this.load(() => this.host.request<IActionPlatformPipelines>('ci/runs?limit=30'), this.runs, next => this.runs = next);
+		const result = await this.load(() => this.host.request<IActionPlatformPipelines>('ci/runs?limit=100'), this.runs, next => this.runs = next);
 		const runs = this.runs.data?.runs ?? [];
 
 		if (!this.current && runs.length) {
@@ -177,7 +181,8 @@ export class AppPipelinesTab extends AppTab {
 	}
 
 	render(container: HTMLElement, ui: AppUi): void {
-		const card = append(container, $('.ap-app-card'));
+		const split = append(container, $('.ap-app-split'));
+		const card = append(split, $('.ap-app-card'));
 
 		sectionLabel(append(card, $('.ap-app-card-head')), localize('actionPlatform.app.pipelineRuns', "Pipeline runs"));
 
@@ -197,51 +202,38 @@ export class AppPipelinesTab extends AppTab {
 			return;
 		}
 
-		const scroller = append(card, $('.ap-app-table-scroll'));
-		const table = append(scroller, $('table.ap-app-table.wide'));
-		const head = append(append(table, $('thead')), $('tr'));
-		const headings = [
-			localize('actionPlatform.app.colRun', "Run"),
-			localize('actionPlatform.app.colStatus', "Status"),
-			localize('actionPlatform.app.colName', "Name"),
-			localize('actionPlatform.app.colBranch', "Branch"),
-			localize('actionPlatform.app.colCommit', "Commit"),
-			localize('actionPlatform.app.colTrigger', "Trigger"),
-			localize('actionPlatform.app.colStarted', "Started"),
-			localize('actionPlatform.app.colDuration', "Duration"),
-		];
+		const view = paginate(runs, this.page, RUNS_PER_PAGE);
 
-		for (const heading of headings) {
-			append(head, $('th')).textContent = heading;
-		}
+		this.page = view.page;
 
-		const body = append(table, $('tbody'));
-
-		for (const run of runs) {
+		for (const run of view.items) {
 			const key = runKey(run);
-			const row = append(body, $(`tr${key === this.selected ? '.selected' : ''}`));
-			const pick = ui.button(append(row, $('td.ap-app-cell-pick')), '.ap-app-row-pick.ap-app-mono', `run:${key}`, `#${run.number}`, () => this.select(run, true));
+			const selected = key === this.selected;
+			const item = ui.button(card, `.ap-app-item${selected ? '.selected' : ''}`, `run:${key}`, '', () => this.select(run, true));
+			const title = append(item, $('span.ap-app-item-title'));
 
-			pick.setAttribute('aria-label', localize('actionPlatform.app.selectRun', "Select run {0}", run.number));
-			pick.setAttribute('aria-pressed', String(key === this.selected));
-			badge(append(row, $('td')), statusTone(run.status), runStatusLabel(run.status));
-			append(row, $('td')).textContent = run.name ?? run.job;
-			append(row, $('td.ap-app-mono.ap-app-muted')).textContent = run.branch ?? '—';
-			append(row, $('td.ap-app-mono.ap-app-info')).textContent = run.sha?.slice(0, 7) ?? '—';
-			append(row, $('td.ap-app-muted')).textContent = run.trigger ?? '—';
-			append(row, $('td.ap-app-faint')).textContent = when(run.started_at);
-			append(row, $('td.ap-app-muted')).textContent = formatDuration(run.duration_ms);
+			item.setAttribute('aria-pressed', String(selected));
+			item.setAttribute('aria-label', localize('actionPlatform.app.selectRun', "Select run {0}", run.number));
+			append(title, $('span.ap-app-mono')).textContent = `#${run.number}`;
+			badge(title, statusTone(run.status), runStatusLabel(run.status));
+			append(title, $('span.ap-app-item-name')).textContent = run.name ?? run.job;
+			append(item, $('span.ap-app-item-meta')).textContent = [run.branch, run.sha?.slice(0, 7), when(run.started_at), formatDuration(run.duration_ms)].filter(Boolean).join(' · ');
 		}
+
+		ui.pager(card, 'runs', view.page, view.pages, page => {
+			this.page = page;
+			this.host.render();
+		});
 
 		const run = this.current;
 
 		if (run) {
-			this.renderDetail(container, run, ui);
+			this.renderDetail(split, run, ui);
 		}
 	}
 
 	private renderDetail(container: HTMLElement, run: IActionPlatformPipelineRun, ui: AppUi): void {
-		const card = append(container, $('.ap-app-card.ap-app-pad.ap-app-stack'));
+		const card = append(container, $('.ap-app-card.wide.ap-app-pad.ap-app-stack'));
 		const head = append(card, $('.ap-app-row'));
 		const failed = ciStateOf(run) === CiState.Failure;
 

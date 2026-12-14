@@ -6,7 +6,7 @@
 import { $, append } from '../../../../base/browser/dom.js';
 import { disposableTimeout } from '../../../../base/common/async.js';
 import { localize } from '../../../../nls.js';
-import { durationBetween, eventTone, formatDuration, IActionPlatformMarkdown, statusTone, Tone } from '../common/actionPlatformApp.js';
+import { durationBetween, eventTone, formatDuration, IActionPlatformMarkdown, paginate, statusTone, Tone } from '../common/actionPlatformApp.js';
 import { IActionPlatformScopeSummary, scopeName } from '../common/actionPlatformDelivery.js';
 import { AppTab, AppUi, badge, ILoadable, IPollResult, renderLoadState, sectionLabel, stamp, when } from './actionPlatformAppParts.js';
 
@@ -51,12 +51,15 @@ interface IDeploymentDetail {
 	readonly events: readonly IDeploymentEvent[];
 }
 
+const SCOPES_PER_PAGE = 12;
+
 export class AppDeploymentsTab extends AppTab {
 
 	readonly id = 'deployments';
 
 	private list: ILoadable<IDeploymentList> = { loading: false };
 	private selected: string | undefined;
+	private page = 0;
 	private detail: ILoadable<IDeploymentDetail> = { loading: false };
 	private prompt: string | undefined;
 	private copied = false;
@@ -120,7 +123,8 @@ export class AppDeploymentsTab extends AppTab {
 	}
 
 	render(container: HTMLElement, ui: AppUi): void {
-		const card = append(container, $('.ap-app-card'));
+		const split = append(container, $('.ap-app-split'));
+		const card = append(split, $('.ap-app-card'));
 
 		if (!renderLoadState(card, this.list, ui, 'deployments:retry', () => this.refresh())) {
 			return;
@@ -141,45 +145,37 @@ export class AppDeploymentsTab extends AppTab {
 		}
 
 		const actors = new Map((this.list.data?.deployments ?? []).map(row => [row.id, row.actor]));
-		const scroller = append(card, $('.ap-app-table-scroll'));
-		const table = append(scroller, $('table.ap-app-table'));
-		const head = append(append(table, $('thead')), $('tr'));
+		const view = paginate(scopes, this.page, SCOPES_PER_PAGE);
 
-		for (const heading of [
-			localize('actionPlatform.app.colScope', "Scope"),
-			localize('actionPlatform.app.colVersion', "Current version"),
-			localize('actionPlatform.app.colStatus', "Status"),
-			localize('actionPlatform.app.colActor', "Actor"),
-			localize('actionPlatform.app.colTime', "Time"),
-		]) {
-			append(head, $('th')).textContent = heading;
-		}
+		this.page = view.page;
 
-		const body = append(table, $('tbody'));
-
-		for (const scope of scopes) {
+		for (const scope of view.items) {
 			const selected = scope.id === this.selected;
-			const row = append(body, $(`tr${selected ? '.selected' : ''}`));
 			const name = scopeName(scope);
-			const pick = ui.button(append(row, $('td.ap-app-cell-pick')), '.ap-app-row-pick.ap-app-strong', `deployment:${scope.id}`, name, () => this.select(scope));
+			const item = ui.button(card, `.ap-app-item${selected ? '.selected' : ''}`, `deployment:${scope.id}`, '', () => this.select(scope));
+			const title = append(item, $('span.ap-app-item-title'));
 
-			pick.setAttribute('aria-label', localize('actionPlatform.app.selectDeployment', "Select {0} deployment", name));
-			pick.setAttribute('aria-pressed', String(selected));
-			append(row, $('td.ap-app-mono')).textContent = scope.version;
-			badge(append(row, $('td')), statusTone(scope.status), scope.stale ? localize('actionPlatform.app.stale', "{0} (stale)", scope.status) : scope.status);
-			append(row, $('td.ap-app-muted')).textContent = actors.get(scope.id) ?? '—';
-			append(row, $('td.ap-app-faint.ap-app-small')).textContent = when(scope.finished_at ?? scope.started_at);
+			item.setAttribute('aria-pressed', String(selected));
+			item.setAttribute('aria-label', localize('actionPlatform.app.selectDeployment', "Select {0} deployment", name));
+			append(title, $('span.ap-app-strong')).textContent = name;
+			badge(title, statusTone(scope.status), scope.stale ? localize('actionPlatform.app.stale', "{0} (stale)", scope.status) : scope.status);
+			append(item, $('span.ap-app-item-meta')).textContent = [scope.version, actors.get(scope.id), when(scope.finished_at ?? scope.started_at)].filter(Boolean).join(' · ');
 		}
+
+		ui.pager(card, 'deployments', view.page, view.pages, page => {
+			this.page = page;
+			this.host.render();
+		});
 
 		const current = this.current;
 
 		if (current) {
-			this.renderDetail(container, current, ui);
+			this.renderDetail(split, current, ui);
 		}
 	}
 
 	private renderDetail(container: HTMLElement, scope: IDeploymentSummary, ui: AppUi): void {
-		const card = append(container, $('.ap-app-card.ap-app-pad.ap-app-stack'));
+		const card = append(container, $('.ap-app-card.wide.ap-app-pad.ap-app-stack'));
 		const head = append(card, $('.ap-app-row'));
 		const failed = statusTone(scope.status) === Tone.Bad;
 

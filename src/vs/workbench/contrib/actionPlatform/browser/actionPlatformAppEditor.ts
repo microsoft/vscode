@@ -38,6 +38,7 @@ import { ActionPlatformCommands } from '../common/actionPlatform.js';
 import { IActionPlatformMe, nextTabIndex, scopeAccess, TOKEN_SCOPES } from '../common/actionPlatformApp.js';
 import { nextPollDelay } from '../common/actionPlatformPipelines.js';
 import { IActionPlatformAppView } from '../common/actionPlatformWorkspaces.js';
+import { IMarkdownRendererService } from '../../../../platform/markdown/browser/markdownRenderer.js';
 import { AppTab, AppUi, IAppPageHost, IAppRequestOptions } from './actionPlatformAppParts.js';
 import { AppContextTab } from './actionPlatformAppContext.js';
 import { AppDeploymentsTab } from './actionPlatformAppDeployments.js';
@@ -133,6 +134,7 @@ export class ActionPlatformAppEditor extends EditorPane {
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@IOpenerService private readonly openerService: IOpenerService,
 		@ICommandService private readonly commandService: ICommandService,
+		@IMarkdownRendererService private readonly markdownRenderer: IMarkdownRendererService,
 	) {
 		super(ActionPlatformAppEditor.ID, group, telemetryService, themeService, storageService);
 	}
@@ -308,7 +310,7 @@ export class ActionPlatformAppEditor extends EditorPane {
 		const focusId = inside ? focused.dataset.focus : undefined;
 		const selection = inside && (isHTMLInputElement(focused) || isHTMLTextAreaElement(focused)) ? [focused.selectionStart, focused.selectionEnd] : undefined;
 		const store = new DisposableStore();
-		const ui = new AppUi(store);
+		const ui = new AppUi(store, this.markdownRenderer);
 
 		this.renderStore.value = store;
 		this.focusTargets = ui.focusTargets;
