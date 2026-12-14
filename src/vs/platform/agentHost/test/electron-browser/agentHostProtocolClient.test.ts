@@ -4312,6 +4312,19 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
+	test('mirrors the local proxy to a remote extension host on connect only when its server uses the host proxy', async () => {
+		const mirroredProxy = async (useHostProxy: boolean) => {
+			const transport = disposables.add(new TestProtocolTransport());
+			const trust = createWorkspaceTrustServices();
+			const configurationService = new TestConfigurationService({ 'http.proxy': 'http://127.0.0.1:8888' });
+			const client = disposables.add(new AgentHostProtocolClient('vscode-remote://ssh-remote+host', transport, { useHostProxy: () => useHostProxy }, new NullLogService(), createPermissionService(), configurationService, NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request, nullAssignmentService));
+			await connectClient(client, transport);
+			return findRootConfigValue(transport.sentMessages, 'http.proxy');
+		};
+
+		assert.deepStrictEqual({ useHostProxy: await mirroredProxy(true), remoteProxy: await mirroredProxy(false) }, { useHostProxy: 'http://127.0.0.1:8888', remoteProxy: '' });
+	});
+
 	test('forwards the repo-info telemetry debug switch on connect and change', async () => {
 		const configurationService = new TestConfigurationService({ [DISABLE_REPO_INFO_TELEMETRY_SETTING_ID]: true });
 		const { client, transport } = createClient(disposables.add(new TestProtocolTransport()), createPermissionService(), undefined, new NullLogService(), configurationService);
