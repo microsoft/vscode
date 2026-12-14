@@ -216,8 +216,8 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 	/** Renders the area above the form. Returns Save and Cancel if this presentation puts them there. */
 	protected abstract renderHeader(container: HTMLElement, controls: IAutomationDialogControls, store: DisposableStore): IAutomationDialogButtons | undefined;
 
-	/** Appends `content`, the form, to `container` in a region that scrolls when the form is taller than the surface. */
-	protected abstract renderScrollable(container: HTMLElement, content: HTMLElement, store: DisposableStore): void;
+	/** Appends `scrollable`, the region holding the form that scrolls when the form is taller than the surface, to `container`. */
+	protected abstract renderScrollable(container: HTMLElement, scrollable: HTMLElement, store: DisposableStore): void;
 
 	/** Orders the elements that Tab and Shift+Tab cycle through. */
 	protected abstract getFocusOrder(elements: IAutomationDialogFocusElements): HTMLElement[];
@@ -623,8 +623,9 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 
 				adoptButtons(this.renderHeader(container, controls, disposables));
 
-				const formPane = $('.automation-form-pane');
-				this.renderScrollable(container, formPane, disposables);
+				const scrollable = $('.automation-dialog-scrollable');
+				const formPane = DOM.append(scrollable, $('.automation-form-pane'));
+				this.renderScrollable(container, scrollable, disposables);
 				const form = DOM.append(formPane, $('.automation-form'));
 				const handle = renderForm(form, state, disposables, validation, () => revalidate(), this.instantiationService, inline?.contextKeyService ?? this.contextKeyService, this.contextViewService, this.configurationService, this.layoutService, this.logService, this.sessionsManagementService, this.workspaceTrustRequestService, initial?.prompt ?? '', initialTarget, initialSessionConfiguration, allowedProviders, providerId => this.automationService.getProviderConfiguration?.(providerId), isEdit, { service: this.automationService, hoverService: this.hoverService, existingId: existing?.id }, error => setDialogMessage('operationError', { severity: 'error', text: getErrorMessage(error) }), this.quickInputService, setRepositoryWarningVisible, setDialogMessage, () => notificationCenter?.focus(), this.chatViewFactory.inputEditorOptions, this.formPresentation);
 				getPrompt = handle.getPrompt;

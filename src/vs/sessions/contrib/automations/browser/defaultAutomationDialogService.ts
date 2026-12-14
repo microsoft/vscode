@@ -117,8 +117,7 @@ export class DefaultAutomationDialogService extends AutomationDialogService {
 		return undefined;
 	}
 
-	protected override renderScrollable(container: HTMLElement, content: HTMLElement, store: DisposableStore): void {
-		const scrollable = $('.automation-dialog-scrollable', undefined, content);
+	protected override renderScrollable(container: HTMLElement, scrollable: HTMLElement, store: DisposableStore): void {
 		const scrollbar = store.add(new DomScrollableElement(scrollable, {
 			className: 'automation-dialog-scrollbar',
 			horizontal: ScrollbarVisibility.Hidden,
@@ -135,8 +134,9 @@ export class DefaultAutomationDialogService extends AutomationDialogService {
 			scrollbar.scanDomNode();
 			scrollbar.setScrollPosition({ scrollTop });
 		}, DOM.getWindow(container)));
-		store.add(resizeObserver.observe(scrollable));
-		store.add(resizeObserver.observe(content));
+		for (const element of [scrollable, ...scrollable.children]) {
+			store.add(resizeObserver.observe(element));
+		}
 	}
 
 	protected override getFocusOrder(elements: IAutomationDialogFocusElements): HTMLElement[] {
