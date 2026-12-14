@@ -154,7 +154,7 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 				findPullRequest: async (task, appId, branch) => {
 					const result = await this.platform.request<IEnginePullRequest | { pull_request?: IEnginePullRequest } | null>(`${this.appPath(task, this.registryId(task, appId))}/pull-request?branch=${encodeURIComponent(branch)}`, { organization: task.organizationId }, CancellationToken.None).catch(() => null);
 
-					return asPullRequest(result);
+					return asPullRequest(result) ?? await this.findPullRequestWithGh(task, appId, branch);
 				},
 				push: async (task, appId, body) => asPullRequest(await this.platform.request<unknown>(`${this.appPath(task, this.registryId(task, appId))}/push`, { method: 'POST', body, organization: task.organizationId }, CancellationToken.None)),
 				ciRuns: async (task, appId, branch) => (await this.platform.request<IActionPlatformPipelines>(`${this.appPath(task, appId)}/ci/runs?branch=${encodeURIComponent(branch)}`, { organization: task.organizationId }, CancellationToken.None)).runs ?? [],
@@ -205,6 +205,28 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 		const entry = this.workspaces.apps().find(candidate => candidate.app.id === appId && candidate.project.id === task.projectId);
 
 		return entry?.app.registry_id ?? appId;
+	}
+
+	private async findPullRequestWithGh(task: ITask, appId: string, branch: string): Promise<IEnginePullRequest | undefined> {
+		const entry = this.workspaces.apps().find(candidate => candidate.app.id === appId && candidate.project.id === task.projectId);
+
+		if (!entry || !this.workspaces.isCloned(entry)) {
+			return undefined;
+		}
+
+		try {
+			const run = await this.platform.runCommand({ cwd: entry.folder.fsPath, argv: ['gh', 'pr', 'view', branch, '--json', 'number,url,isDraft'], timeoutMs: 30_000 });
+
+			if (run.code !== 0) {
+				return undefined;
+			}
+
+			const parsed = JSON.parse(run.output) as { number?: number; url?: string; isDraft?: boolean };
+
+			return typeof parsed.number === 'number' && typeof parsed.url === 'string' ? { number: parsed.number, url: parsed.url, draft: parsed.isDraft !== false } : undefined;
+		} catch {
+			return undefined;
+		}
 	}
 
 	private appPath(task: ITask, appId: string): string {
@@ -607,7 +629,9 @@ function asPullRequest(value: unknown): IEnginePullRequest | undefined {
 		return asPullRequest(nested);
 	}
 
-	return typeof record.number === 'number' && typeof record.url === 'string' ? { number: record.number, url: record.url, draft: record.draft !== false } : undefined;
+	const url = typeof record.url === 'string' ? record.url : typeof record.html_url === 'string' ? record.html_url : undefined;
+
+	return typeof record.number === 'number' && url ? { number: record.number, url, draft: record.draft !== false } : undefined;
 }
 
 export function describeEvent(event: AgentEvent): string | undefined {

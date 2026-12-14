@@ -36,6 +36,8 @@ function agentFailureMessage(resultText: string, lastLines: readonly string[], d
 	return `The agent failed: ${readable.slice(-20).join('\n') || 'the process ended without a result'}`.slice(0, 4000);
 }
 
+const HEALABLE_ERRORS: readonly TaskErrorKind[] = ['git', 'platform', 'conflict'];
+
 export class TaskEngineError extends Error {
 
 	constructor(readonly kind: TaskErrorKind, message: string, readonly blocked = false) {
@@ -266,7 +268,17 @@ export class TaskEngine {
 					return this.setLane(taskId, appId, current => ({ ...current, status: 'done' }));
 				}
 
-				const next = await this.runStage(taskId, appId, lane.stage, token);
+				let next: LaneStage;
+
+				try {
+					next = await this.runStage(taskId, appId, lane.stage, token);
+				} catch (err) {
+					if (!await this.selfHeal(taskId, appId, err, token)) {
+						throw err;
+					}
+
+					continue;
+				}
 
 				await this.setLane(taskId, appId, current => ({ ...current, stage: next }));
 			}
@@ -280,6 +292,28 @@ export class TaskEngine {
 
 			return this.setLane(taskId, appId, current => ({ ...current, status: laneStatusFor(error.kind, error.blocked), blockedReason: error.message }));
 		}
+	}
+
+	private async selfHeal(taskId: string, appId: string, err: unknown, token: CancellationToken): Promise<boolean> {
+		if (!(err instanceof TaskEngineError) || !HEALABLE_ERRORS.includes(err.kind) || (err.blocked && err.kind !== 'git') || token.isCancellationRequested) {
+			return false;
+		}
+
+		const lane = this.lane(taskId, appId);
+
+		if (!lane.worktreePath || !lane.branch || lane.attempt >= this.ports.defaults().maxRetries) {
+			return false;
+		}
+
+		const failedStage = lane.stage;
+
+		await this.record(taskId, appId, failedStage, { status: 'failed', error: { kind: err.kind, message: err.message } });
+		await this.setLane(taskId, appId, current => ({ ...current, attempt: current.attempt + 1 }));
+		await this.record(taskId, appId, LaneStage.Agent, { status: 'running' });
+		await this.agentStage(taskId, appId, `The ${failedStage} stage failed with this error:\n\n${err.message}\n\nFind the cause and fix it yourself in this worktree (repository state, branches, configuration, files). Do not ask for confirmation. When done, say what you changed.`, token);
+		await this.record(taskId, appId, LaneStage.Agent, { status: 'done' });
+
+		return true;
 	}
 
 	private async runStage(taskId: string, appId: string, stage: LaneStage, token: CancellationToken): Promise<LaneStage> {
@@ -322,7 +356,7 @@ export class TaskEngine {
 				return undefined;
 			}
 
-			const base = this.bases.get(app.repo) ?? this.ports.defaults().baseBranch;
+			const base = await this.baseOf(app);
 			const head = (await this.ports.git.log(app.repo, lane.worktreePath, base))[0]?.sha;
 
 			if (!head) {
@@ -499,7 +533,9 @@ export class TaskEngine {
 				throw new TaskEngineError('git', 'The worktree has uncommitted changes. Review them before resuming.', true);
 			}
 		} else if (await this.gitCall(() => this.ports.git.branchExists(app.repo, branch, false))) {
-			await this.gitCall(() => this.ports.git.worktreeAdd(app.repo, path, branch, this.bases.get(app.repo) ?? defaults.baseBranch, true));
+			const existingBase = await this.baseOf(app);
+
+			await this.gitCall(() => this.ports.git.worktreeAdd(app.repo, path, branch, existingBase, true));
 		} else {
 			const base = await this.baseOf(app);
 
@@ -808,7 +844,7 @@ export class TaskEngine {
 		}
 
 		const app = this.app(taskId, appId);
-		const base = this.bases.get(app.repo) ?? this.ports.defaults().baseBranch;
+		const base = await this.baseOf(app);
 		const prompt = buildReviewPrompt({ base, branch: lane.branch!, pullRequest: lane.pullRequest?.number, issue: this.task(taskId).issue?.number });
 		const head = (await this.gitCall(() => this.ports.git.log(app.repo, lane.worktreePath!, base)))[0]?.sha;
 
@@ -873,7 +909,7 @@ export class TaskEngine {
 	private async commitStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {
 		const lane = this.lane(taskId, appId);
 		const app = this.app(taskId, appId);
-		const base = this.bases.get(app.repo) ?? this.ports.defaults().baseBranch;
+		const base = await this.baseOf(app);
 		const current = await this.gitCall(() => this.ports.git.currentBranch(app.repo, lane.worktreePath!));
 
 		if (PROTECTED_BRANCHES.includes(current) || current !== lane.branch) {
@@ -919,7 +955,7 @@ export class TaskEngine {
 		const task = this.task(taskId);
 		const lane = this.lane(taskId, appId);
 		const app = this.app(taskId, appId);
-		const base = this.bases.get(app.repo) ?? this.ports.defaults().baseBranch;
+		const base = await this.baseOf(app);
 		const commits = await this.gitCall(() => this.ports.git.log(app.repo, lane.worktreePath!, base));
 		const head = commits[0]?.sha;
 		const pushed = lane.stages?.filter(record => record.stage === LaneStage.Push && record.status === 'done').pop()?.output;

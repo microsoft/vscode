@@ -498,7 +498,7 @@ suite('ActionPlatform task engine', () => {
 		h.engine.dispose();
 		twoApps.engine.dispose();
 
-		assert.deepStrictEqual([h.calls, laneSummary(h.task)[0].pr, twoApps.calls.filter(call => call === 'createIssue').length, twoApps.task.state], [[], 7, 1, TaskState.ReadyForReview]);
+		assert.deepStrictEqual([h.calls, laneSummary(h.task)[0].pr, twoApps.calls.filter(call => call === 'createIssue').length, twoApps.task.state], [['fetch develop'], 7, 1, TaskState.ReadyForReview]);
 	});
 
 	test('branch names, slugs, commit messages and test commands', () => {
