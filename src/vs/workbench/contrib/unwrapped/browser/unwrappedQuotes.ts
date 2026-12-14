@@ -19,6 +19,8 @@ export interface IUnwrappedQuote {
 	 * page, so keep them readable on their own.
 	 */
 	readonly topics: readonly string[];
+	/** Sample data: the handle is made up, so no avatar is loaded for it. */
+	readonly placeholder?: boolean;
 	/** Whether the quote is about AI, so it is left out when AI features are turned off. */
 	readonly ai?: boolean;
 }
@@ -36,57 +38,57 @@ export function unwrappedQuotes(): readonly IUnwrappedQuote[] {
 		{
 			id: 'sample-tokens', ai: true, topics: ['tokens'],
 			text: localize('unwrapped.quote.tokens', "Every token is a question someone cared enough to ask. Thank you for asking so many good ones."),
-			name: 'Sample Person A', role: pm, handle: 'sample-handle-a',
+			name: 'Sample Person A', role: pm, handle: 'sample-handle-a', placeholder: true,
 		},
 		{
 			id: 'sample-rhythm', topics: ['rhythm', 'editorRhythm'],
 			text: localize('unwrapped.quote.rhythm', "Late nights, early mornings, whatever your rhythm, we built the editor to keep up with it."),
-			name: 'Sample Person B', role: engineer, handle: 'sample-handle-b',
+			name: 'Sample Person B', role: engineer, handle: 'sample-handle-b', placeholder: true,
 		},
 		{
 			id: 'sample-longest', ai: true, topics: ['longest'],
 			text: localize('unwrapped.quote.longest', "Long turns mean big problems. We love seeing what you hand off to the agent."),
-			name: 'Sample Person C', role: engineer, handle: 'sample-handle-c',
+			name: 'Sample Person C', role: engineer, handle: 'sample-handle-c', placeholder: true,
 		},
 		{
 			id: 'sample-models', ai: true, topics: ['models'],
 			text: localize('unwrapped.quote.models', "Picking the right model for the job is a skill. You clearly have it."),
-			name: 'Sample Person D', role: pm, handle: 'sample-handle-d',
+			name: 'Sample Person D', role: pm, handle: 'sample-handle-d', placeholder: true,
 		},
 		{
 			id: 'sample-toolkit', ai: true, topics: ['toolkit'],
 			text: localize('unwrapped.quote.toolkit', "Skills and MCP servers are how you teach VS Code your way of working. Keep building your toolkit."),
-			name: 'Sample Person E', role: engineer, handle: 'sample-handle-e',
+			name: 'Sample Person E', role: engineer, handle: 'sample-handle-e', placeholder: true,
 		},
 		{
 			id: 'sample-languages', topics: ['languages', 'extensions'],
 			text: localize('unwrapped.quote.languages', "Whatever language you write, someone on the team or in the community made it feel at home."),
-			name: 'Sample Person F', role: designer, handle: 'sample-handle-f',
+			name: 'Sample Person F', role: designer, handle: 'sample-handle-f', placeholder: true,
 		},
 		{
 			id: 'sample-commits', topics: ['commits', 'github'],
 			text: localize('unwrapped.quote.commits', "Every commit is a small promise kept. Here's to all the ones you shipped this year."),
-			name: 'Sample Person G', role: engineer, handle: 'sample-handle-g',
+			name: 'Sample Person G', role: engineer, handle: 'sample-handle-g', placeholder: true,
 		},
 		{
 			id: 'sample-editor', topics: ['editor', 'projects'],
 			text: localize('unwrapped.quote.editor', "We see the editor as your workshop. Thanks for making it yours."),
-			name: 'Sample Person H', role: manager, handle: 'sample-handle-h',
+			name: 'Sample Person H', role: manager, handle: 'sample-handle-h', placeholder: true,
 		},
 		{
 			id: 'sample-thanks-1', topics: ['next'],
 			text: localize('unwrapped.quote.thanks1', "Every feature we shipped this year started with feedback from someone like you. Thank you."),
-			name: 'Sample Person I', role: pm, handle: 'sample-handle-i',
+			name: 'Sample Person I', role: pm, handle: 'sample-handle-i', placeholder: true,
 		},
 		{
 			id: 'sample-thanks-2', topics: ['finale'],
 			text: localize('unwrapped.quote.thanks2', "We read every issue you file. Keep them coming, they shape what we build next."),
-			name: 'Sample Person J', role: engineer, handle: 'sample-handle-j',
+			name: 'Sample Person J', role: engineer, handle: 'sample-handle-j', placeholder: true,
 		},
 		{
 			id: 'sample-thanks-3', topics: ['intro', 'year'],
 			text: localize('unwrapped.quote.thanks3', "Showing up is the hardest part. You did it all year, and we're glad you did it with us."),
-			name: 'Sample Person K', role: designer, handle: 'sample-handle-k',
+			name: 'Sample Person K', role: designer, handle: 'sample-handle-k', placeholder: true,
 		},
 	];
 }

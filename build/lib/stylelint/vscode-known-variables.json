@@ -1123,6 +1123,7 @@
 		"--unwrapped-card-background",
 		"--unwrapped-card-border",
 		"--unwrapped-shadow",
+		"--unwrapped-quote-shift",
 		"--dictation-mic-glow-radius",
 		"--dictation-mic-level",
 		"--chat-chain-icon-end",

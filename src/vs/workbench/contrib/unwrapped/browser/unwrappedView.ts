@@ -790,13 +790,20 @@ export class UnwrappedView extends AbstractCustomView {
 		button.element.classList.add('unwrapped-action-button');
 	}
 
+	/** Shows the quote when there is one and room for it, and centers the card and the quote as a pair. */
+	private updateQuoteVisibility(): void {
+		const shown = this.quoteRoom && this.quoteAside.classList.contains('has-quote');
+		this.quoteAside.hidden = !shown;
+		this.root.classList.toggle('with-quote', shown);
+	}
+
 	/** The page's note from the team, beside the card. Loading, empty and error states have none. */
 	private renderQuote(page: IUnwrappedPage): void {
 		const quote = this.pages[this.index] === page ? this.quotes[this.index] : undefined;
 		const aside = this.quoteAside;
 		DOM.clearNode(aside);
 		aside.classList.toggle('has-quote', !!quote);
-		aside.hidden = !quote || !this.quoteRoom;
+		this.updateQuoteVisibility();
 		if (!quote) {
 			return;
 		}
@@ -805,9 +812,23 @@ export class UnwrappedView extends AbstractCustomView {
 		DOM.append(DOM.append(figure, DOM.$('blockquote')), DOM.$('p')).textContent = quote.text;
 		const caption = DOM.append(figure, DOM.$('figcaption'));
 		caption.setAttribute('aria-label', unwrappedQuoteAttribution(quote));
-		DOM.append(caption, DOM.$('strong', { 'aria-hidden': 'true' })).textContent = quote.name;
-		DOM.append(caption, DOM.$('span', { 'aria-hidden': 'true' })).textContent = quote.role;
-		DOM.append(caption, DOM.$('span', { 'aria-hidden': 'true' })).textContent = `@${quote.handle}`;
+		const avatar = DOM.append(caption, DOM.$('.unwrapped-quote-avatar', { 'aria-hidden': 'true' }));
+		const initials = () => {
+			DOM.clearNode(avatar);
+			avatar.textContent = quote.name.split(/\s+/).filter(Boolean).map(word => word[0]).slice(0, 2).join('').toLocaleUpperCase();
+		};
+		if (quote.placeholder) {
+			initials();
+		} else {
+			const image = DOM.append(avatar, DOM.$<HTMLImageElement>('img', { alt: '' }));
+			image.referrerPolicy = 'no-referrer';
+			this.pageStore.add(DOM.addDisposableListener(image, 'error', initials));
+			image.src = `https://avatars.githubusercontent.com/${encodeURIComponent(quote.handle)}?s=96`;
+		}
+		const who = DOM.append(caption, DOM.$('.unwrapped-quote-who'));
+		DOM.append(who, DOM.$('strong', { 'aria-hidden': 'true' })).textContent = quote.name;
+		DOM.append(who, DOM.$('span', { 'aria-hidden': 'true' })).textContent = quote.role;
+		DOM.append(who, DOM.$('span', { 'aria-hidden': 'true' })).textContent = `@${quote.handle}`;
 	}
 
 	private renderBelow(page: IUnwrappedPage): void {
@@ -1436,6 +1457,7 @@ export class UnwrappedView extends AbstractCustomView {
 			localize('unwrapped.about.privacy.content', "Prompts, responses, file contents, file paths, and commit messages are never stored in or shown by the recap. Projects are shown by repository or folder name only."),
 			localize('unwrapped.about.privacy.export', "The summary image and text show totals, your top language and your coding personality. They leave out prompts, paths, account details, session titles, and the names of projects, models, skills, and MCP servers."),
 			localize('unwrapped.about.privacy.pageExport', "An image of a single page shows exactly what that page shows, which can include the names of projects, models, skills, and MCP servers."),
+			localize('unwrapped.about.privacy.avatars', "The notes from the VS Code team beside each page load their authors' profile pictures from GitHub. Nothing about you is sent."),
 		]) {
 			DOM.append(privacy, DOM.$('li')).textContent = line;
 		}
@@ -1505,13 +1527,15 @@ export class UnwrappedView extends AbstractCustomView {
 		this.frame.style.height = `${unwrappedCardHeight * scale}px`;
 		this.card.style.transform = `scale(${scale})`;
 		this.field.setScale(scale);
-		// The quote takes the space beside the stage when there is enough of it, and steps aside when there isn't.
+		// The quote takes the space beside the stage when there is enough of it. The card and the quote then move left
+		// together, so the pair is centered rather than the card alone.
 		const rootStyle = DOM.getWindow(this.root).getComputedStyle(this.root);
 		const content = width - (parseFloat(rootStyle.paddingLeft) + parseFloat(rootStyle.paddingRight) || 0);
-		const side = (content - unwrappedCardWidth * scale - 2 * (navWidth + stageGap)) / 2 - quoteGap;
+		const side = Math.min(quoteMaxWidth, content - unwrappedCardWidth * scale - 2 * (navWidth + stageGap) - quoteGap);
 		this.quoteRoom = side >= quoteMinWidth;
-		this.quoteAside.style.width = `${Math.min(quoteMaxWidth, side)}px`;
-		this.quoteAside.hidden = !this.quoteRoom || !this.quoteAside.classList.contains('has-quote');
+		this.quoteAside.style.width = `${side}px`;
+		this.root.style.setProperty('--unwrapped-quote-shift', `${Math.max(0, (side + quoteGap) / 2)}px`);
+		this.updateQuoteVisibility();
 		this.relayoutScene();
 	}
 

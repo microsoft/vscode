@@ -337,6 +337,15 @@
 	position: relative;
 }
 
+/* With a quote showing, the card, its controls and the quote move left together so the group is centered. */
+.unwrapped-view.with-quote :is(.unwrapped-stage, .unwrapped-below) {
+	left: calc(-1 * var(--unwrapped-quote-shift, 0px));
+}
+
+.unwrapped-view .unwrapped-below {
+	position: relative;
+}
+
 .unwrapped-view .unwrapped-quote {
 	position: absolute;
 	top: 50%;
@@ -369,10 +378,36 @@
 }
 
 .unwrapped-view .unwrapped-quote figcaption {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+	margin-top: var(--vscode-spacing-size160);
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-view .unwrapped-quote-avatar {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 48px;
+	height: 48px;
+	overflow: hidden;
+	border: var(--vscode-strokeThickness) solid color-mix(in srgb, var(--vscode-foreground) 14%, transparent);
+	border-radius: 50%;
+	background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
+	color: var(--vscode-foreground);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-view .unwrapped-quote-avatar img {
+	width: 100%;
+	height: 100%;
+}
+
+.unwrapped-view .unwrapped-quote-who {
 	display: grid;
 	gap: var(--vscode-spacing-size20);
-	margin-top: var(--vscode-spacing-size120);
-	color: var(--vscode-descriptionForeground);
+	min-width: 0;
 }
 
 .unwrapped-view .unwrapped-quote figcaption strong {
