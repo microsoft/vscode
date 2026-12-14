@@ -35,6 +35,18 @@ suite('ActionPlatform defaults', () => {
 		assert.deepStrictEqual([defaults.maxParallel, defaults.maxRetries, defaults.models, defaults.permissionPolicy, defaults.baseBranch], [16, 0, { claude: 'sonnet' }, 'recommended', 'develop']);
 	});
 
+	test('autonomous turns on permissions, quality, review and deploy', () => {
+		const pick = (defaults: ReturnType<typeof resolveDefaults>) => [defaults.permissionPolicy, defaults.qualityChecks, defaults.autoReview, defaults.autoDeploy];
+
+		assert.deepStrictEqual([
+			pick(resolveDefaults(read({ [ActionPlatformTaskSettings.AutoReview]: false, [ActionPlatformTaskSettings.QualityChecks]: false }), [])),
+			pick(resolveDefaults(read({ [ActionPlatformTaskSettings.Autonomous]: true, [ActionPlatformTaskSettings.AutoReview]: false, [ActionPlatformTaskSettings.QualityChecks]: false }), [])),
+		], [
+			['recommended', false, false, false],
+			['allowAll', true, true, true],
+		]);
+	});
+
 	test('reset only touches agents and tasks keys', () => {
 		const keys = resetToRecommended().map(([key]) => key);
 
