@@ -32,6 +32,7 @@ import { Part, relayoutWorkbenchParts, updateSashEndpoints } from './part.js';
 import { IStatusbarService } from '../services/statusbar/browser/statusbar.js';
 import { IFileService } from '../../platform/files/common/files.js';
 import { isCodeEditor } from '../../editor/browser/editorBrowser.js';
+import { IEditor } from '../../editor/common/editorCommon.js';
 import { coalesce } from '../../base/common/arrays.js';
 import { assertReturnsDefined } from '../../base/common/types.js';
 import { INotificationService, NotificationsFilter } from '../../platform/notification/common/notification.js';
@@ -70,6 +71,7 @@ interface ILayoutRuntimeState {
 	};
 	readonly zenMode: {
 		readonly transitionDisposables: DisposableMap<string, IDisposable>;
+		readonly editorsWithHiddenLineNumbers: DisposableMap<IEditor>;
 	};
 }
 
@@ -904,6 +906,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			},
 			zenMode: {
 				transitionDisposables: new DisposableMap(),
+				editorsWithHiddenLineNumbers: new DisposableMap(),
 			}
 		};
 
@@ -1602,20 +1605,46 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this.setZenModeActive(!this.isZenModeActive());
 		this.state.runtime.zenMode.transitionDisposables.clearAndDisposeAll();
 
-		const setLineNumbers = (lineNumbers?: LineNumbersType) => {
-			for (const editor of this.mainPartEditorService.visibleTextEditorControls) {
+		const editorsWithHiddenLineNumbers = this.state.runtime.zenMode.editorsWithHiddenLineNumbers;
+		const setLineNumbers = (lineNumbers?: LineNumbersType, editors: readonly IEditor[] = this.mainPartEditorService.visibleTextEditorControls) => {
+			for (const editor of editors) {
+				if (lineNumbers === 'off') {
+					if (!editorsWithHiddenLineNumbers.has(editor)) {
+						editorsWithHiddenLineNumbers.set(editor, editor.onDidDispose(() => editorsWithHiddenLineNumbers.deleteAndDispose(editor)));
+					}
+					editor.updateOptions({ lineNumbers });
+					continue;
+				}
+
+				editorsWithHiddenLineNumbers.deleteAndDispose(editor);
 
 				// To properly reset line numbers we need to read the configuration for each editor respecting it's uri.
-				if (!lineNumbers && isCodeEditor(editor) && editor.hasModel()) {
+				let editorLineNumbers = lineNumbers;
+				if (!editorLineNumbers && isCodeEditor(editor) && editor.hasModel()) {
 					const model = editor.getModel();
-					lineNumbers = this.configurationService.getValue('editor.lineNumbers', { resource: model.uri, overrideIdentifier: model.getLanguageId() });
+					editorLineNumbers = this.configurationService.getValue('editor.lineNumbers', { resource: model.uri, overrideIdentifier: model.getLanguageId() });
 				}
-				if (!lineNumbers) {
-					lineNumbers = this.configurationService.getValue('editor.lineNumbers');
+				if (!editorLineNumbers) {
+					editorLineNumbers = this.configurationService.getValue('editor.lineNumbers');
 				}
 
-				editor.updateOptions({ lineNumbers });
+				editor.updateOptions({ lineNumbers: editorLineNumbers });
 			}
+		};
+
+		// Editors that are hidden when line numbers get restored keep their editor
+		// control with line numbers turned off, so restore them once they are visible again
+		const restoreHiddenLineNumbersWhenVisible = () => {
+			if (editorsWithHiddenLineNumbers.size === 0) {
+				return;
+			}
+
+			this.state.runtime.zenMode.transitionDisposables.set(ZenModeSettings.HIDE_LINENUMBERS, this.mainPartEditorService.onDidVisibleEditorsChange(() => {
+				setLineNumbers(undefined, this.mainPartEditorService.visibleTextEditorControls.filter(editor => editorsWithHiddenLineNumbers.has(editor)));
+				if (editorsWithHiddenLineNumbers.size === 0) {
+					this.state.runtime.zenMode.transitionDisposables.deleteAndDispose(ZenModeSettings.HIDE_LINENUMBERS);
+				}
+			}));
 		};
 
 		// Check if zen mode transitioned to full screen and if now we are out of zen mode
@@ -1654,6 +1683,8 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			if (config.hideLineNumbers) {
 				setLineNumbers('off');
 				this.state.runtime.zenMode.transitionDisposables.set(ZenModeSettings.HIDE_LINENUMBERS, this.mainPartEditorService.onDidVisibleEditorsChange(() => setLineNumbers('off')));
+			} else {
+				restoreHiddenLineNumbersWhenVisible();
 			}
 
 			if (config.showTabs !== this.editorGroupService.partOptions.showTabs) {
@@ -1744,6 +1775,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			}
 
 			setLineNumbers();
+			restoreHiddenLineNumbersWhenVisible();
 
 			toggleMainWindowFullScreen = zenModeExitInfo.transitionedToFullScreen && this.state.runtime.mainWindowFullscreen;
 		}
