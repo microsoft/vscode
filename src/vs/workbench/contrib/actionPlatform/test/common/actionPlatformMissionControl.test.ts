@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { aggregateStep, canRunLaneAction, classifyError, filterLanes, inspectStage, isNearBottom, LaneAction, laneError, laneStageState, laneStepState, matchesLiveFilter, missionCounters, parseDiffStat, redactSecrets, retryInfo, taskStageState } from '../../common/actionPlatformMissionControl.js';
+import { aggregateStep, canRunLaneAction, classifyError, compactTokens, filterLanes, inspectStage, isNearBottom, LaneAction, laneError, laneStageState, laneStepState, matchesLiveFilter, missionCounters, parseDiffStat, redactSecrets, retryInfo, shortenPath, splitContextUpdates, taskStageState } from '../../common/actionPlatformMissionControl.js';
 import { deriveTaskState, draftLane, ITask, ITaskApp, LANE_STAGES, LaneStage, LaneStatus, TASK_SCHEMA_VERSION, TaskState } from '../../common/actionPlatformTasks.js';
 
 function lane(appId: string, stage: LaneStage, status: LaneStatus, extra: Partial<ITaskApp> = {}): ITaskApp {
@@ -44,7 +44,7 @@ suite('ActionPlatform mission control', () => {
 		}, {
 			api: ['done', 'done', 'done', 'running', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending'],
 			task: ['done', 'done', 'done', 'running', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending'],
-			counters: { running: 1, waiting: 0, review: 1, blocked: 0, failed: 0, worktrees: 2, inputTokens: 100, outputTokens: 50, cost: 0 },
+			counters: { running: 1, waiting: 0, review: 1, blocked: 0, failed: 0, worktrees: 2, inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheCreationTokens: 0, requests: 0, cost: 0 },
 			retry: [{ attempt: 1, max: 2 }, undefined],
 		});
 	});
@@ -178,5 +178,23 @@ suite('ActionPlatform mission control', () => {
 			`fatal: couldn't find remote ref develop`,
 			[true, false],
 		]);
+	});
+
+	test('tokens and paths are shown compactly', () => {
+		assert.deepStrictEqual({
+			tokens: [950, 1200, 12345, 7050000, 7500000, 12000000].map(compactTokens),
+			short: shortenPath('/Users/me/ActionStudio/stackin/stackin-core/stackin-frontend/.worktrees/1137-no-stackin-frontend', 40),
+			fits: shortenPath('/a/b', 40),
+		}, {
+			tokens: ['950', '1.2k', '12k', '7.05M', '7.5M', '12M'],
+			short: '\u2026/.worktrees/1137-no-stackin-frontend',
+			fits: '/a/b',
+		});
+	});
+
+	test('context updates are split from the message text', () => {
+		const split = splitContextUpdates('Done.\n\n```context-updates\n[{"kind":"add"}]\n```\n');
+
+		assert.deepStrictEqual([split, splitContextUpdates('plain')], [{ text: 'Done.', updates: ['[{"kind":"add"}]'] }, { text: 'plain', updates: [] }]);
 	});
 });

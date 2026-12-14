@@ -6,7 +6,7 @@
 import { $, addDisposableListener, append, EventType } from '../../../../base/browser/dom.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
-import { IMissionCounters, StageState } from '../common/actionPlatformMissionControl.js';
+import { compactTokens, IMissionCounters, StageState } from '../common/actionPlatformMissionControl.js';
 import { ITaskApp, LaneStage, LaneStatus } from '../common/actionPlatformTasks.js';
 
 export function button(container: HTMLElement, classes: string, label: string, store: DisposableStore, run: () => unknown): HTMLButtonElement {
@@ -75,7 +75,7 @@ export function laneStatusClass(status: LaneStatus): string {
 }
 
 export function formatTokens(value: number): string {
-	return value >= 1000 ? `${(value / 1000).toFixed(value >= 10000 ? 0 : 1)}k` : String(value);
+	return compactTokens(value);
 }
 
 export function formatElapsed(ms: number): string {

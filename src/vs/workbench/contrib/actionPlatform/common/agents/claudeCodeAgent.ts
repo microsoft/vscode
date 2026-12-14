@@ -7,6 +7,7 @@ import {
 	AgentEvent,
 	asRecord,
 	asString,
+	normalizeUsage,
 	CLAUDE_DISALLOWED_TOOLS,
 	claudeAllowedTools,
 	IAgentLaunch,
@@ -57,7 +58,7 @@ function mapClaudeEvent(value: Record<string, unknown>): AgentEvent[] {
 			const usage = asRecord(message.usage);
 
 			if (typeof usage.input_tokens === 'number' || typeof usage.output_tokens === 'number') {
-				events.push({ kind: 'usage', usage: { inputTokens: Number(usage.input_tokens ?? 0) + Number(usage.cache_read_input_tokens ?? 0) + Number(usage.cache_creation_input_tokens ?? 0), outputTokens: Number(usage.output_tokens ?? 0) } });
+				events.push({ kind: 'usage', usage: normalizeUsage({ input: Number(usage.input_tokens ?? 0), output: Number(usage.output_tokens ?? 0), cacheRead: Number(usage.cache_read_input_tokens ?? 0), cacheCreation: Number(usage.cache_creation_input_tokens ?? 0), messageId: typeof message.id === 'string' ? message.id : undefined }) });
 			}
 
 			break;

@@ -7,6 +7,7 @@ import {
 	AgentEvent,
 	asRecord,
 	asString,
+	normalizeUsage,
 	IAgentLaunch,
 	IAgentLaunchOptions,
 	IAgentOutputParser,
@@ -40,7 +41,7 @@ function mapGeminiEvent(value: Record<string, unknown>): AgentEvent[] {
 			const stats = asRecord(value.stats);
 
 			return [
-				{ kind: 'usage', usage: { inputTokens: Number(stats.input_tokens ?? 0), outputTokens: Number(stats.output_tokens ?? 0) } },
+				{ kind: 'usage', usage: { ...normalizeUsage({ input: Number(stats.input_tokens ?? 0), output: Number(stats.output_tokens ?? 0), cacheRead: Number(stats.cached ?? 0), inputIncludesCache: true }), requests: 1 } },
 				{ kind: 'result', text: '', isError: value.status !== 'success' },
 			];
 		}

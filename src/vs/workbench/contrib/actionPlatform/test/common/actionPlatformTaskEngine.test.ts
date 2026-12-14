@@ -180,7 +180,7 @@ suite('ActionPlatform task engine', () => {
 			state: TaskState.ReadyForReview,
 			branch: 'feature/12-add-a-health-endpoint',
 			updates: 1,
-			usage: { inputTokens: 10, outputTokens: 5, costEstimate: undefined },
+			usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0, requests: 0, costEstimate: undefined },
 		});
 	});
 

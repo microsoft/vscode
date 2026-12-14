@@ -25,7 +25,22 @@ export interface IToolCall {
 export interface IAgentUsage {
 	readonly inputTokens: number;
 	readonly outputTokens: number;
+	readonly cacheReadTokens?: number;
+	readonly cacheCreationTokens?: number;
+	readonly requests?: number;
+	readonly messageId?: string;
 	readonly costEstimate?: number;
+}
+
+/**
+ * Provider-neutral usage: inputTokens never includes cached tokens, which are reported on their own.
+ */
+export function normalizeUsage(raw: { input: number; output: number; cacheRead?: number; cacheCreation?: number; inputIncludesCache?: boolean; messageId?: string }): IAgentUsage {
+	const cacheRead = raw.cacheRead ?? 0;
+	const cacheCreation = raw.cacheCreation ?? 0;
+	const input = raw.inputIncludesCache ? Math.max(0, raw.input - cacheRead - cacheCreation) : raw.input;
+
+	return { inputTokens: input, outputTokens: raw.output, cacheReadTokens: cacheRead, cacheCreationTokens: cacheCreation, messageId: raw.messageId };
 }
 
 export type AgentEvent =
@@ -178,22 +193,56 @@ export function asString(value: unknown): string {
 }
 
 export function aggregateUsage(events: readonly AgentEvent[]): IAgentUsage {
+	const byMessage = new Map<string, IAgentUsage>();
 	let inputTokens = 0;
 	let outputTokens = 0;
+	let cacheReadTokens = 0;
+	let cacheCreationTokens = 0;
+	let requests = 0;
 	let costEstimate: number | undefined;
 
 	for (const event of events) {
-		if (event.kind === 'usage') {
-			inputTokens += event.usage.inputTokens;
-			outputTokens += event.usage.outputTokens;
+		if (event.kind !== 'usage') {
+			continue;
+		}
 
-			if (event.usage.costEstimate !== undefined) {
-				costEstimate = (costEstimate ?? 0) + event.usage.costEstimate;
-			}
+		const usage = event.usage;
+
+		if (usage.messageId) {
+			const known = byMessage.get(usage.messageId);
+
+			byMessage.set(usage.messageId, known ? {
+				inputTokens: Math.max(known.inputTokens, usage.inputTokens),
+				outputTokens: Math.max(known.outputTokens, usage.outputTokens),
+				cacheReadTokens: Math.max(known.cacheReadTokens ?? 0, usage.cacheReadTokens ?? 0),
+				cacheCreationTokens: Math.max(known.cacheCreationTokens ?? 0, usage.cacheCreationTokens ?? 0),
+			} : usage);
+
+			continue;
+		}
+
+		inputTokens += usage.inputTokens;
+		outputTokens += usage.outputTokens;
+		cacheReadTokens += usage.cacheReadTokens ?? 0;
+		cacheCreationTokens += usage.cacheCreationTokens ?? 0;
+		requests += usage.requests ?? 0;
+
+		if (usage.costEstimate !== undefined) {
+			costEstimate = (costEstimate ?? 0) + usage.costEstimate;
 		}
 	}
 
-	return costEstimate === undefined ? { inputTokens, outputTokens } : { inputTokens, outputTokens, costEstimate };
+	for (const usage of byMessage.values()) {
+		inputTokens += usage.inputTokens;
+		outputTokens += usage.outputTokens;
+		cacheReadTokens += usage.cacheReadTokens ?? 0;
+		cacheCreationTokens += usage.cacheCreationTokens ?? 0;
+		requests++;
+	}
+
+	const total: IAgentUsage = { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, requests };
+
+	return costEstimate === undefined ? total : { ...total, costEstimate };
 }
 
 export type ToolCategory = 'read' | 'edit' | 'command' | 'mcpRead' | 'mcpWrite' | 'network' | 'other';

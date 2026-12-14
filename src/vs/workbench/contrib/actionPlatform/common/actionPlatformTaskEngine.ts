@@ -440,6 +440,9 @@ export class TaskEngine {
 				usage: {
 					inputTokens: (current.usage?.inputTokens ?? 0) + result.usage.inputTokens,
 					outputTokens: (current.usage?.outputTokens ?? 0) + result.usage.outputTokens,
+					cacheReadTokens: (current.usage?.cacheReadTokens ?? 0) + (result.usage.cacheReadTokens ?? 0),
+					cacheCreationTokens: (current.usage?.cacheCreationTokens ?? 0) + (result.usage.cacheCreationTokens ?? 0),
+					requests: (current.usage?.requests ?? 0) + (result.usage.requests ?? 0),
 					costEstimate: result.usage.costEstimate === undefined ? current.usage?.costEstimate : (current.usage?.costEstimate ?? 0) + result.usage.costEstimate,
 				}
 			}));

@@ -72,7 +72,7 @@ suite('ActionPlatform agents', () => {
 		]);
 
 		assert.deepStrictEqual(events.map(event => event.kind), ['session', 'message', 'toolCall', 'fileEdit', 'usage', 'toolResult', 'raw', 'permission', 'usage', 'result']);
-		assert.deepStrictEqual(aggregateUsage(events), { inputTokens: 10, outputTokens: 5, costEstimate: 0.5 });
+		assert.deepStrictEqual(aggregateUsage(events), { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0, requests: 0, costEstimate: 0.5 });
 	});
 
 	test('codex, gemini and copilot parsers', () => {
@@ -102,8 +102,24 @@ suite('ActionPlatform agents', () => {
 			codex: ['session', 'toolCall', 'command', 'fileEdit', 'message', 'usage', 'result'],
 			gemini: ['session', 'message', 'toolCall', 'fileEdit', 'toolResult', 'usage', 'result'],
 			copilot: ['message', 'message'],
-			usage: [{ inputTokens: 7, outputTokens: 3 }, { inputTokens: 2, outputTokens: 1 }],
+			usage: [{ inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheCreationTokens: 0, requests: 1 }, { inputTokens: 2, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0, requests: 1 }],
 		});
+	});
+
+	test('usage never counts cache as input and never counts a message twice, for any provider', () => {
+		const claude = parse(agentProvider('claude'), [
+			{ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'a' }], usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200 } } },
+			{ type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 't', name: 'Read', input: {} }], usage: { input_tokens: 5, output_tokens: 9, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200 } } },
+			{ type: 'assistant', message: { id: 'm2', content: [{ type: 'text', text: 'b' }], usage: { input_tokens: 3, output_tokens: 4, cache_read_input_tokens: 1500, cache_creation_input_tokens: 0 } } },
+		]);
+		const codex = parse(agentProvider('codex'), [{ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 900, output_tokens: 50 } }]);
+		const gemini = parse(agentProvider('gemini'), [{ type: 'result', status: 'success', stats: { input_tokens: 400, cached: 300, output_tokens: 20 } }]);
+
+		assert.deepStrictEqual([aggregateUsage(claude), aggregateUsage(codex), aggregateUsage(gemini)], [
+			{ inputTokens: 8, outputTokens: 13, cacheReadTokens: 2500, cacheCreationTokens: 200, requests: 2 },
+			{ inputTokens: 100, outputTokens: 50, cacheReadTokens: 900, cacheCreationTokens: 0, requests: 1 },
+			{ inputTokens: 100, outputTokens: 20, cacheReadTokens: 300, cacheCreationTokens: 0, requests: 1 },
+		]);
 	});
 
 	test('launch building and MCP configuration per provider', () => {

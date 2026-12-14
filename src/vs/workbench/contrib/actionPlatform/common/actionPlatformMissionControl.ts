@@ -132,6 +132,9 @@ export interface IMissionCounters {
 	readonly worktrees: number;
 	readonly inputTokens: number;
 	readonly outputTokens: number;
+	readonly cacheReadTokens: number;
+	readonly cacheCreationTokens: number;
+	readonly requests: number;
 	readonly cost: number;
 }
 
@@ -159,7 +162,7 @@ export function laneBucket(lane: Pick<ITaskApp, 'stage' | 'status'>): keyof Pick
  * Lane counters and usage over every unarchived task.
  */
 export function missionCounters(tasks: readonly ITask[]): IMissionCounters {
-	const counters = { running: 0, waiting: 0, review: 0, blocked: 0, failed: 0, worktrees: 0, inputTokens: 0, outputTokens: 0, cost: 0 };
+	const counters = { running: 0, waiting: 0, review: 0, blocked: 0, failed: 0, worktrees: 0,inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, requests: 0, cost: 0 };
 
 	for (const task of tasks) {
 		if (task.archived) {
@@ -179,6 +182,9 @@ export function missionCounters(tasks: readonly ITask[]): IMissionCounters {
 
 			counters.inputTokens += lane.usage?.inputTokens ?? 0;
 			counters.outputTokens += lane.usage?.outputTokens ?? 0;
+			counters.cacheReadTokens += lane.usage?.cacheReadTokens ?? 0;
+			counters.cacheCreationTokens += lane.usage?.cacheCreationTokens ?? 0;
+			counters.requests += lane.usage?.requests ?? 0;
 			counters.cost += lane.usage?.costEstimate ?? 0;
 		}
 	}
@@ -509,4 +515,64 @@ export function laneError(lane: ITaskApp): ILaneError | undefined {
  */
 export function isNearBottom(scrollTop: number, clientHeight: number, scrollHeight: number): boolean {
 	return scrollHeight - scrollTop - clientHeight <= 24;
+}
+
+/**
+ * Token count in a compact form: 950, 12.3k, 7.05M.
+ */
+export function compactTokens(value: number): string {
+	if (value >= 1_000_000) {
+		return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 1 : 2).replace(/\.?0+$/, '')}M`;
+	}
+
+	if (value >= 1000) {
+		return `${(value / 1000).toFixed(value >= 10_000 ? 0 : 1).replace(/\.0$/, '')}k`;
+	}
+
+	return String(value);
+}
+
+/**
+ * Shortens a long path in the middle and keeps its last segments, which are the ones that tell worktrees apart.
+ */
+export function shortenPath(path: string, maxLength: number): string {
+	if (path.length <= maxLength) {
+		return path;
+	}
+
+	const segments = path.split('/').filter(Boolean);
+	let tail = '';
+
+	for (let i = segments.length - 1; i >= 0; i--) {
+		const next = `/${segments[i]}${tail}`;
+
+		if (next.length + 1 > maxLength && tail) {
+			break;
+		}
+
+		tail = next;
+	}
+
+	return tail.length + 1 > maxLength ? `…${tail.slice(-(maxLength - 1))}` : `…${tail}`;
+}
+
+export interface ISplitMessage {
+	readonly text: string;
+	readonly updates: readonly string[];
+}
+
+const CONTEXT_UPDATES_BLOCK = /```context-updates[^\n]*\n(?<body>[\s\S]*?)```/g;
+
+/**
+ * Separates the internal context-updates blocks from the text of an agent message, so they can be shown collapsed.
+ */
+export function splitContextUpdates(text: string): ISplitMessage {
+	const updates: string[] = [];
+	const rest = text.replace(CONTEXT_UPDATES_BLOCK, (_match, body: string) => {
+		updates.push(body.trim());
+
+		return '';
+	});
+
+	return { text: rest.replace(/\n{3,}/g, '\n\n').trim(), updates };
 }

@@ -84,7 +84,7 @@ export interface ITaskApp {
 	readonly attempt: number;
 	readonly pullRequest?: { readonly number: number; readonly url: string; readonly draft: boolean };
 	readonly ci?: { readonly runNumber: number; readonly status: string };
-	readonly usage?: { readonly inputTokens: number; readonly outputTokens: number; readonly costEstimate?: number };
+	readonly usage?: { readonly inputTokens: number; readonly outputTokens: number; readonly cacheReadTokens?: number; readonly cacheCreationTokens?: number; readonly requests?: number; readonly costEstimate?: number };
 	readonly blockedReason?: string;
 	readonly stages?: readonly IStageRecord[];
 	readonly briefing?: string;

@@ -7,6 +7,7 @@ import {
 	AgentEvent,
 	asRecord,
 	asString,
+	normalizeUsage,
 	IAgentLaunch,
 	IAgentLaunchOptions,
 	IAgentOutputParser,
@@ -50,7 +51,7 @@ function mapCodexEvent(value: Record<string, unknown>): AgentEvent[] {
 		case 'turn.completed': {
 			const usage = asRecord(value.usage);
 
-			return [{ kind: 'usage', usage: { inputTokens: Number(usage.input_tokens ?? 0), outputTokens: Number(usage.output_tokens ?? 0) } }, { kind: 'result', text: '', isError: false }];
+			return [{ kind: 'usage', usage: { ...normalizeUsage({ input: Number(usage.input_tokens ?? 0), output: Number(usage.output_tokens ?? 0), cacheRead: Number(usage.cached_input_tokens ?? 0), inputIncludesCache: true }), requests: 1 } }, { kind: 'result', text: '', isError: false }];
 		}
 		case 'turn.failed':
 			return [{ kind: 'result', text: asString(asRecord(value.error).message), isError: true }];

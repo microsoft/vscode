@@ -593,7 +593,7 @@ export function describeEvent(event: AgentEvent): string | undefined {
 		case 'permission':
 			return `${event.call.name}: ${event.reason}`;
 		case 'usage':
-			return `in ${event.usage.inputTokens} out ${event.usage.outputTokens}`;
+			return `in ${event.usage.inputTokens} out ${event.usage.outputTokens}${event.usage.cacheReadTokens ? ` cache read ${event.usage.cacheReadTokens}` : ''}${event.usage.cacheCreationTokens ? ` cache write ${event.usage.cacheCreationTokens}` : ''}`;
 		case 'result':
 			return `${event.isError ? 'error' : 'done'}: ${event.text.slice(0, 2000)}`;
 		case 'error':

@@ -14,7 +14,8 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { fromNow } from '../../../../base/common/date.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
-import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { MarkdownString } from '../../../../base/common/htmlContent.js';
+import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -29,6 +30,7 @@ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IMarkdownRendererService } from '../../../../platform/markdown/browser/markdownRenderer.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
@@ -63,6 +65,8 @@ import {
 	parseDiffStat,
 	redactSecrets,
 	retryInfo,
+	shortenPath,
+	splitContextUpdates,
 	StepState,
 } from '../common/actionPlatformMissionControl.js';
 import { ITask, ITaskApp, LANE_STAGES, LaneStage, LaneStatus, readyToSend, TaskState } from '../common/actionPlatformTasks.js';
@@ -94,6 +98,30 @@ type DetailTab = 'live' | 'input' | 'changes' | 'tests' | 'git' | 'context';
 const DETAIL_TABS: readonly DetailTab[] = ['live', 'input', 'changes', 'tests', 'git', 'context'];
 
 const METRICS: readonly MetricKey[] = ['running', 'waiting', 'review', 'blocked', 'failed'];
+
+const METRIC_ICONS: Readonly<Record<MetricKey, ThemeIcon>> = {
+	running: Codicon.play,
+	waiting: Codicon.account,
+	review: Codicon.layers,
+	blocked: Codicon.circleSlash,
+	failed: Codicon.error,
+};
+
+function logIcon(kind: string): ThemeIcon {
+	switch (kind) {
+		case 'message': return Codicon.comment;
+		case 'result': return Codicon.check;
+		case 'command': return Codicon.terminal;
+		case 'toolCall': return Codicon.tools;
+		case 'toolResult': return Codicon.output;
+		case 'fileEdit': return Codicon.edit;
+		case 'error': return Codicon.error;
+		case 'permission': return Codicon.shield;
+		case 'input': return Codicon.account;
+		case 'usage': return Codicon.dashboard;
+		default: return Codicon.circleSmall;
+	}
+}
 
 function tabLabel(tab: DetailTab): string {
 	switch (tab) {
@@ -313,6 +341,9 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 	private readonly liveClearedAt = new Map<string, number>();
 	private autoScroll = true;
 	private following = true;
+	private unseen = 0;
+	private logsMaximized = false;
+	private readonly logMarkdown = new Map<Element, IDisposable>();
 	private liveScrollTop: number | undefined;
 	private livePaused = false;
 	private live: ITaskEventRecord[] = [];
@@ -341,8 +372,10 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		@IHostService private readonly hostService: IHostService,
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
+		@IMarkdownRendererService private readonly markdownRenderer: IMarkdownRendererService,
 	) {
 		super(ActionPlatformMissionControlEditor.ID, group, telemetryService, themeService, storage);
+		this._register(toDisposable(() => this.disposeLogMarkdown()));
 	}
 
 	protected override createEditor(parent: HTMLElement): void {
@@ -517,6 +550,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		const sub = append(titles, $('.ap-td-sub'));
 
 		append(sub, $('span.ap-t-mono')).textContent = task.id;
+		iconButton(sub, '.ap-td-btn.icon.compact', Codicon.copy, localize('actionPlatform.mc.copyTaskId', "Copy Task ID"), store, () => this.clipboardService.writeText(task.id), false);
 
 		if (task.issue) {
 			const issue = task.issue;
@@ -540,7 +574,10 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		if (task.description.trim() && task.state !== TaskState.Draft) {
 			const description = append(titles, $(`.ap-td-desc${this.descriptionExpanded ? '.expanded' : ''}`));
 
-			description.textContent = task.description;
+			const rendered = store.add(this.markdownRenderer.render(new MarkdownString(task.description)));
+
+			rendered.element.classList.add('ap-td-markdown');
+			description.appendChild(rendered.element);
 
 			if (task.description.length > 160 || task.description.includes('\n')) {
 				const toggle = button(titles, '.ap-td-link-button', this.descriptionExpanded ? localize('actionPlatform.mc.showLess', "Show Less") : localize('actionPlatform.mc.showMore', "Show More"), store, () => {
@@ -642,8 +679,12 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 				this.render();
 			});
 
-			append(cell, $('.ap-td-metric-value')).textContent = String(value);
-			append(cell, $('.ap-td-metric-label')).textContent = metricLabel(metric);
+			append(cell, $('span.ap-td-metric-icon')).appendChild(renderIcon(METRIC_ICONS[metric]));
+
+			const text = append(cell, $('span.ap-td-metric-text'));
+
+			append(text, $('span.ap-td-metric-value')).textContent = String(value);
+			append(text, $('span.ap-td-metric-label')).textContent = metricLabel(metric);
 			cell.title = metricTooltip(metric, value);
 			cell.setAttribute('aria-pressed', String(active));
 			cell.setAttribute('aria-label', `${metricLabel(metric)}: ${value}`);
@@ -653,11 +694,20 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		const usage = append(bar, $('.ap-td-metric.usage'));
 		const tokens = formatTokens(counters.inputTokens + counters.outputTokens);
 
-		append(usage, $('.ap-td-metric-value')).textContent = tokens;
-		append(usage, $('.ap-td-metric-label')).textContent = localize('actionPlatform.mc.usageLabel', "Usage");
-		usage.title = counters.cost
-			? localize('actionPlatform.mc.usageAcrossCost', "Usage across {0} worktrees, ~${1}", counters.worktrees, counters.cost.toFixed(2))
-			: localize('actionPlatform.mc.usageAcross', "Usage across {0} worktrees", counters.worktrees);
+		append(usage, $('span.ap-td-metric-icon')).appendChild(renderIcon(Codicon.dashboard));
+
+		const usageText = append(usage, $('span.ap-td-metric-text'));
+
+		append(usageText, $('span.ap-td-metric-value')).textContent = tokens;
+		append(usageText, $('span.ap-td-metric-label')).textContent = localize('actionPlatform.mc.tokensLabel', "tokens");
+		usage.title = [
+			localize('actionPlatform.mc.usageAcross', "Usage across {0} worktrees", counters.worktrees),
+			localize('actionPlatform.mc.usageInput', "Input (not cached): {0}", counters.inputTokens.toLocaleString()),
+			localize('actionPlatform.mc.usageOutput', "Output: {0}", counters.outputTokens.toLocaleString()),
+			counters.cacheReadTokens || counters.cacheCreationTokens ? localize('actionPlatform.mc.usageCache', "Cache read: {0} \u00b7 Cache write: {1}", counters.cacheReadTokens.toLocaleString(), counters.cacheCreationTokens.toLocaleString()) : undefined,
+			counters.requests ? localize('actionPlatform.mc.usageRequests', "Requests: {0}", counters.requests) : undefined,
+			counters.cost ? localize('actionPlatform.mc.usageCost', "Estimated cost: ~${0}", counters.cost.toFixed(2)) : undefined,
+		].filter(Boolean).join('\n');
 		usage.setAttribute('aria-label', usage.title);
 	}
 
@@ -772,7 +822,6 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 			const facts = [
 				`${lane.provider}${lane.model ? ` ${lane.model}` : ''}`,
-				lane.branch,
 				elapsed !== undefined ? formatElapsed(elapsed) : undefined,
 			].filter(Boolean);
 
@@ -876,18 +925,22 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		const body = append(card, $('.ap-td-lane-body'));
 		const git = this.git.get(lane.appId);
 		const facts = append(body, $('.ap-td-facts'));
-		const fact = (icon: ThemeIcon, label: string, value: string | undefined, href?: string) => {
+		const fact = (icon: ThemeIcon, label: string, value: string | undefined, options: { href?: string; copy?: boolean; path?: boolean } = {}) => {
 			if (!value) {
 				return;
 			}
 
-			const item = append(facts, $('span.ap-td-fact'));
+			const row = append(facts, $('.ap-td-fact'));
+			const name = append(row, $('span.ap-td-fact-label'));
 
-			item.appendChild(renderIcon(icon));
-			item.title = label;
+			name.appendChild(renderIcon(icon));
+			append(name, $('span')).textContent = label;
 
-			if (href) {
-				const link = append(item, $('a.ap-td-link'));
+			const cell = append(row, $('span.ap-td-fact-value'));
+
+			if (options.href) {
+				const href = options.href;
+				const link = append(cell, $('a.ap-td-link'));
 
 				link.textContent = value;
 				link.setAttribute('href', href);
@@ -897,16 +950,31 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 					this.openerService.open(URI.parse(href));
 				}));
 			} else {
-				append(item, $('span.ap-t-mono')).textContent = value;
+				const text = append(cell, $('span.ap-t-mono'));
+
+				text.textContent = options.path ? shortenPath(value, 72) : value;
+				text.title = value;
+			}
+
+			if (options.copy) {
+				const copy = iconButton(cell, '.ap-td-btn.icon.compact.ap-td-copy', Codicon.copy, localize('actionPlatform.mc.copyValue', "Copy {0}", label), store, () => {
+					this.clipboardService.writeText(value);
+					copy.classList.add('copied');
+					copy.replaceChildren(renderIcon(Codicon.check));
+					setTimeout(() => {
+						copy.classList.remove('copied');
+						copy.replaceChildren(renderIcon(Codicon.copy));
+					}, 1200);
+				}, false);
 			}
 		};
 		const commit = git?.commits[0];
 
 		fact(Codicon.pulse, localize('actionPlatform.mc.currentStage', "Current stage"), stageLabel(lane.stage));
-		fact(Codicon.gitBranch, localize('actionPlatform.mc.branch', "Branch"), lane.branch);
-		fact(Codicon.gitPullRequest, localize('actionPlatform.mc.pullRequest', "Pull request"), lane.pullRequest ? `#${lane.pullRequest.number}${lane.pullRequest.draft ? localize('actionPlatform.mc.draftSuffix', " (draft)") : ''}` : undefined, lane.pullRequest?.url);
+		fact(Codicon.gitBranch, localize('actionPlatform.mc.branch', "Branch"), lane.branch, { copy: true });
+		fact(Codicon.gitPullRequest, localize('actionPlatform.mc.pullRequest', "Pull request"),lane.pullRequest ? `#${lane.pullRequest.number}${lane.pullRequest.draft ? localize('actionPlatform.mc.draftSuffix', " (draft)") : ''}` : undefined, { href: lane.pullRequest?.url });
 		fact(Codicon.gitCommit, localize('actionPlatform.mc.lastCommit', "Last commit"), commit ? `${commit.sha.slice(0, 8)} ${commit.subject}` : undefined);
-		fact(Codicon.folder, localize('actionPlatform.mc.worktree', "Worktree"), lane.worktreePath);
+		fact(Codicon.folder, localize('actionPlatform.mc.worktree', "Worktree"), lane.worktreePath, { copy: true, path: true });
 		fact(Codicon.diff, localize('actionPlatform.mc.changes', "Changes"), git && !git.error ? localize('actionPlatform.mc.files', "{0} files +{1} -{2}", git.files.length, git.files.reduce((sum, file) => sum + file.added, 0), git.files.reduce((sum, file) => sum + file.removed, 0)) : undefined);
 		fact(Codicon.beaker, localize('actionPlatform.mc.tab.tests', "Tests"), this.testsSummary(lane));
 		fact(Codicon.play, localize('actionPlatform.mc.ci', "CI"), lane.ci ? `#${lane.ci.runNumber} ${lane.ci.status}` : undefined);
@@ -1319,6 +1387,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		jump.hidden = true;
 		store.add(addDisposableListener(jump, EventType.CLICK, () => {
 			this.following = true;
+			this.unseen = 0;
 			jump.hidden = true;
 			log.scrollTop = log.scrollHeight;
 		}));
@@ -1327,6 +1396,7 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 			this.liveScrollTop = log.scrollTop;
 
 			if (this.following) {
+				this.unseen = 0;
 				jump.hidden = true;
 			}
 		}));
@@ -1425,6 +1495,14 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 		pause.setAttribute('aria-pressed', String(this.livePaused));
 		pause.dataset.focusKey = 'pauseOutput';
+		const maximize = iconButton(actions, `.ap-td-toggle${this.logsMaximized ? '.active' : ''}`, this.logsMaximized ? Codicon.screenNormal : Codicon.screenFull, this.logsMaximized ? localize('actionPlatform.mc.restoreLogs', "Restore Layout") : localize('actionPlatform.mc.maximizeLogs', "Maximize Logs"), store, () => {
+			this.logsMaximized = !this.logsMaximized;
+			this.root?.classList.toggle('ap-td-logs-max', this.logsMaximized);
+			this.renderLiveToolbar(task, lane);
+		}, false);
+
+		maximize.setAttribute('aria-pressed', String(this.logsMaximized));
+		maximize.dataset.focusKey = 'maximizeLogs';
 		iconButton(actions, '.ap-td-btn.icon.compact', Codicon.copy, localize('actionPlatform.mc.copyOutput', "Copy Output"), store, () => this.clipboardService.writeText(this.visibleEvents(lane.appId).map(event => `${new Date(event.at).toLocaleTimeString()} ${event.kind} ${redactSecrets(event.text)}`).join('\n')), false).dataset.focusKey = 'copyOutput';
 		iconButton(actions, '.ap-td-btn.icon.compact', Codicon.clearAll, localize('actionPlatform.mc.clearView', "Clear View"), store, () => {
 			this.liveClearedAt.set(lane.appId, Date.now());
@@ -1462,7 +1540,9 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 
 		const events = this.visibleEvents(this.selectedApp);
 
+		this.disposeLogMarkdown();
 		clearNode(view.log);
+		this.unseen = 0;
 
 		if (!events.length) {
 			append(view.log, $('.ap-td-log-empty')).textContent = localize('actionPlatform.mc.noOutputYet', "No output yet.");
@@ -1482,8 +1562,54 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 		const line = append(log, $(`.ap-td-log-line.ap-mc-log-line.${event.kind}`));
 
 		append(line, $('span.ap-td-log-time')).textContent = new Date(event.at).toLocaleTimeString();
-		append(line, $('span.ap-td-log-kind')).textContent = event.kind;
-		append(line, $('span.ap-td-log-text')).textContent = `${event.kind === 'command' ? '$ ' : ''}${redactSecrets(event.text)}`;
+
+		const icon = append(line, $('span.ap-td-log-icon'));
+		const body = append(line, $('.ap-td-log-text'));
+		const text = redactSecrets(event.text);
+
+		icon.appendChild(renderIcon(logIcon(event.kind)));
+		icon.title = event.kind;
+
+		if (event.kind === 'message' || event.kind === 'result') {
+			const split = splitContextUpdates(text);
+
+			if (split.text) {
+				const rendered = this.markdownRenderer.render(new MarkdownString(split.text));
+
+				rendered.element.classList.add('ap-td-markdown');
+				body.appendChild(rendered.element);
+				this.logMarkdown.set(line, rendered);
+			}
+
+			if (split.updates.length) {
+				const details = append(body, $('details.ap-td-log-updates'));
+
+				append(details, $('summary')).textContent = localize('actionPlatform.mc.contextUpdatesCount', "Context updates ({0})", split.updates.length);
+				append(details, $('pre')).textContent = split.updates.join('\n\n');
+			}
+
+			return;
+		}
+
+		body.textContent = `${event.kind === 'command' ? '$ ' : ''}${text}`;
+	}
+
+	private removeFirstLogLine(log: HTMLElement): void {
+		const first = log.firstElementChild;
+
+		if (first) {
+			this.logMarkdown.get(first)?.dispose();
+			this.logMarkdown.delete(first);
+			first.remove();
+		}
+	}
+
+	private disposeLogMarkdown(): void {
+		for (const entry of this.logMarkdown.values()) {
+			entry.dispose();
+		}
+
+		this.logMarkdown.clear();
 	}
 
 	private flushLive(): void {
@@ -1507,14 +1633,16 @@ export class ActionPlatformMissionControlEditor extends EditorPane {
 			}
 
 			while (view.log.childElementCount > LOG_LINES) {
-				view.log.firstElementChild?.remove();
+				this.removeFirstLogLine(view.log);
 			}
 
 			if (matching.length) {
 				if (this.autoScroll && this.following) {
 					view.log.scrollTop = view.log.scrollHeight;
 				} else {
+					this.unseen += matching.length;
 					view.jump.hidden = false;
+					(view.jump.lastElementChild as HTMLElement).textContent = localize('actionPlatform.mc.newEvents', "{0} New Events", this.unseen);
 				}
 			}
 		}

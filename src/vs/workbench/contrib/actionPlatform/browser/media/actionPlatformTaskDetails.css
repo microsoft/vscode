@@ -33,7 +33,9 @@
 .action-platform-tasks.ap-td .ap-td-page {
 	max-width: none;
 	width: 100%;
-	min-height: 100%;
+	height: 100%;
+	box-sizing: border-box;
+	overflow: hidden;
 	padding: 16px 20px;
 	display: flex;
 	flex-direction: column;
@@ -43,8 +45,15 @@
 .action-platform-tasks.ap-td .ap-td-main {
 	display: flex;
 	flex-direction: column;
+	flex: 0 1 auto;
 	gap: 12px;
 	min-width: 0;
+	min-height: 0;
+	overflow-y: auto;
+}
+
+.action-platform-tasks.ap-td.ap-td-logs-max .ap-td-main {
+	display: none;
 }
 
 .action-platform-tasks.ap-td .ap-td-faint {
@@ -179,13 +188,15 @@
 	color: var(--ap-muted);
 	font-size: 12px;
 	line-height: 18px;
-	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 	display: -webkit-box;
 	-webkit-line-clamp: 2;
 	-webkit-box-orient: vertical;
 	overflow: hidden;
-	max-width: 900px;
+}
+
+.action-platform-tasks.ap-td .ap-td-desc .ap-td-markdown p {
+	margin: 0 0 4px;
 }
 
 .action-platform-tasks.ap-td .ap-td-desc.expanded {
@@ -327,10 +338,11 @@
 
 .action-platform-tasks.ap-td .ap-td-metric {
 	display: flex;
-	flex-direction: column;
-	align-items: flex-start;
-	gap: 2px;
-	padding: 10px 16px;
+	flex-direction: row;
+	align-items: center;
+	gap: 12px;
+	min-height: 60px;
+	padding: 8px 16px;
 	border: none;
 	border-left: 1px solid var(--ap-border);
 	background: transparent;
@@ -338,6 +350,48 @@
 	text-align: left;
 	min-width: 0;
 	transition: background-color var(--ap-td-speed) ease;
+}
+
+.action-platform-tasks.ap-td .ap-td-metric-icon {
+	display: inline-flex;
+	flex-shrink: 0;
+	color: var(--ap-muted);
+	font-size: 18px;
+}
+
+.action-platform-tasks.ap-td .ap-td-metric-icon .codicon {
+	font-size: 18px;
+}
+
+.action-platform-tasks.ap-td .ap-td-metric-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-metric.running .ap-td-metric-icon {
+	color: var(--ap-warn);
+}
+
+.action-platform-tasks.ap-td .ap-td-metric.waiting .ap-td-metric-icon {
+	color: var(--ap-info);
+}
+
+.action-platform-tasks.ap-td .ap-td-metric.review .ap-td-metric-icon {
+	color: var(--ap-ok);
+}
+
+.action-platform-tasks.ap-td .ap-td-metric.blocked .ap-td-metric-icon {
+	color: var(--vscode-charts-orange, var(--ap-warn));
+}
+
+.action-platform-tasks.ap-td .ap-td-metric.failed .ap-td-metric-icon {
+	color: var(--ap-error);
+}
+
+.action-platform-tasks.ap-td .ap-td-metric.zero .ap-td-metric-icon {
+	color: var(--ap-muted);
+	opacity: 0.6;
 }
 
 .action-platform-tasks.ap-td .ap-td-metric:first-child {
@@ -355,9 +409,9 @@
 }
 
 .action-platform-tasks.ap-td .ap-td-metric-value {
-	font-size: 22px;
+	font-size: 20px;
 	font-weight: 600;
-	line-height: 28px;
+	line-height: 24px;
 	font-variant-numeric: tabular-nums;
 }
 
@@ -382,7 +436,10 @@
 	color: var(--ap-ok);
 }
 
-.action-platform-tasks.ap-td .ap-td-metric.blocked .ap-td-metric-value,
+.action-platform-tasks.ap-td .ap-td-metric.blocked .ap-td-metric-value {
+	color: var(--vscode-charts-orange, var(--ap-warn));
+}
+
 .action-platform-tasks.ap-td .ap-td-metric.failed .ap-td-metric-value {
 	color: var(--ap-error);
 }
@@ -394,8 +451,9 @@
 .action-platform-tasks.ap-td .ap-td-stepper {
 	display: grid;
 	grid-auto-flow: column;
-	grid-auto-columns: minmax(0, 1fr);
-	padding: 12px 4px 8px;
+	grid-auto-columns: minmax(84px, 1fr);
+	overflow-x: auto;
+	padding: 14px 4px 10px;
 	border: 1px solid var(--ap-border);
 	border-radius: 8px;
 }
@@ -646,26 +704,53 @@
 }
 
 .action-platform-tasks.ap-td .ap-td-facts {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 6px 16px;
-	color: var(--ap-muted);
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+	gap: 4px 24px;
 	font-size: 12px;
 }
 
 .action-platform-tasks.ap-td .ap-td-fact {
+	display: grid;
+	grid-template-columns: 96px minmax(0, 1fr);
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	min-height: 24px;
+}
+
+.action-platform-tasks.ap-td .ap-td-fact-label {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--ap-muted);
+	white-space: nowrap;
+}
+
+.action-platform-tasks.ap-td .ap-td-fact-value {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
 	min-width: 0;
-	max-width: 100%;
 }
 
-.action-platform-tasks.ap-td .ap-td-fact > span:last-child,
-.action-platform-tasks.ap-td .ap-td-fact > a {
+.action-platform-tasks.ap-td .ap-td-fact-value > .ap-t-mono,
+.action-platform-tasks.ap-td .ap-td-fact-value > a {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+	min-width: 0;
+}
+
+.action-platform-tasks.ap-td .ap-td-copy {
+	opacity: 0;
+	transition: opacity var(--ap-td-speed) ease;
+}
+
+.action-platform-tasks.ap-td .ap-td-fact:hover .ap-td-copy,
+.action-platform-tasks.ap-td .ap-td-copy:focus-visible,
+.action-platform-tasks.ap-td .ap-td-copy.copied {
+	opacity: 1;
 }
 
 .action-platform-tasks.ap-td .ap-td-last {
@@ -736,7 +821,7 @@
 
 .action-platform-tasks.ap-td .ap-td-detail {
 	flex: 1 1 0;
-	min-height: 360px;
+	min-height: 260px;
 	display: flex;
 	flex-direction: column;
 }
@@ -1143,4 +1228,78 @@
 .hc-black .action-platform-tasks.ap-td .ap-td-metric.active,
 .hc-light .action-platform-tasks.ap-td .ap-td-metric.active {
 	outline: 1px solid var(--vscode-contrastBorder);
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line {
+	align-items: flex-start;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-icon {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	width: 16px;
+	height: 18px;
+	color: var(--ap-muted);
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line.error .ap-td-log-icon {
+	color: var(--ap-error);
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line.result .ap-td-log-icon {
+	color: var(--ap-ok);
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line.message,
+.action-platform-tasks.ap-td .ap-td-log-line.result {
+	white-space: normal;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line .ap-td-log-text {
+	min-width: 0;
+	flex: 1;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line .ap-td-markdown {
+	font-family: var(--vscode-font-family);
+	font-size: 13px;
+	line-height: 1.5;
+	white-space: normal;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line .ap-td-markdown p {
+	margin: 0 0 6px;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line .ap-td-markdown :is(code, pre) {
+	font-family: var(--ap-mono);
+	font-size: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-line .ap-td-markdown :not(pre) > code {
+	padding: 1px 5px;
+	border-radius: 4px;
+	background: var(--vscode-textCodeBlock-background);
+}
+
+.action-platform-tasks.ap-td .ap-td-log-updates {
+	margin-top: 4px;
+	color: var(--ap-muted);
+	font-family: var(--vscode-font-family);
+	font-size: 12px;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-updates summary {
+	cursor: pointer;
+}
+
+.action-platform-tasks.ap-td .ap-td-log-updates pre {
+	margin: 4px 0 0;
+	padding: 6px 8px;
+	overflow: auto;
+	border: 1px solid var(--ap-border);
+	border-radius: 4px;
+	font-family: var(--ap-mono);
+	white-space: pre-wrap;
 }
