@@ -38,6 +38,8 @@ import './actionPlatformDelivery.js';
 import './actionPlatformContext.js';
 import './actionPlatformLook.js';
 import './actionPlatformQuickSetup.js';
+import './actionPlatformTasksService.js';
+import './actionPlatformTasksEditor.js';
 import { ActionPlatformWelcome } from './actionPlatformWelcome.js';
 import { shouldShowWelcome } from '../common/actionPlatformSignIn.js';
 
