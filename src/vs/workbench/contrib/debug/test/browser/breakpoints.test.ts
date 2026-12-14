@@ -15,7 +15,8 @@ import { LanguageService } from '../../../../../editor/common/services/languageS
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { createBreakpointDecorations } from '../../browser/breakpointEditorContribution.js';
 import { getBreakpointMessageAndIcon, getExpandedBodySize } from '../../browser/breakpointsView.js';
@@ -440,6 +441,73 @@ suite('Debug - Breakpoints', () => {
 
 		decorations = instantiationService.invokeFunction(accessor => createBreakpointDecorations(accessor, textModel, breakpoints, State.Running, true, false));
 		assert.strictEqual(decorations[0].options.overviewRuler, null);
+
+		textModel.dispose();
+		instantiationService.dispose();
+	});
+
+	test('function breakpoint decorations', () => {
+		const modelUri = uri.file('/myfolder/my file first.js');
+		const otherUri = uri.file('/myfolder/other file.js');
+		const textModel = createTextModel(
+			['line one', 'line two', 'line three', 'line four', 'line five'].join('\n'),
+			null,
+			undefined,
+			modelUri
+		);
+
+		const functionBreakpoint = model.addFunctionBreakpoint({ name: 'foo' }, '1');
+		const session = disposables.add(createTestSession(model));
+		// getResolvedFunctionBreakpoints only looks at active sessions returned by getSessions().
+		Object.defineProperty(session, 'state', { get: () => State.Stopped });
+		model.addSession(session);
+
+		const instantiationService = new TestInstantiationService();
+		const debugService = new MockDebugService();
+		debugService.getModel = () => model;
+		instantiationService.stub(IDebugService, debugService);
+		instantiationService.stub(ILabelService, new MockLabelService());
+		instantiationService.stub(IUriIdentityService, mockUriIdentityService);
+		instantiationService.stub(ILogService, new NullLogService());
+
+		const createFunctionDecorations = () => instantiationService
+			.invokeFunction(accessor => createBreakpointDecorations(accessor, textModel, [], State.Stopped, true, false))
+			.filter(d => d.functionBreakpoint);
+
+		// Adapter-provided location: the function resolves to a line/column in this model.
+		const data = new Map<string, DebugProtocol.Breakpoint>();
+		data.set(functionBreakpoint.getId(), { verified: true, source: { path: modelUri.fsPath }, line: 3, column: 2 });
+		model.setBreakpointSessionData(session.getId(), { supportsFunctionBreakpoints: true }, data);
+
+		let decorations = createFunctionDecorations();
+		assert.strictEqual(decorations.length, 1);
+		assert.deepStrictEqual(decorations[0].range, new Range(3, 2, 3, 3));
+		assert.strictEqual(decorations[0].functionBreakpoint, functionBreakpoint);
+		assert.ok(decorations[0].options.glyphMarginClassName?.includes('function-breakpoint-marker'));
+		// Verified breakpoint uses the regular icon (not the unverified/disabled variants).
+		assert.ok(decorations[0].options.glyphMarginClassName?.includes('codicon-debug-breakpoint'));
+		assert.ok(!decorations[0].options.glyphMarginClassName?.includes('debug-breakpoint-unverified'));
+		assert.ok(!decorations[0].options.glyphMarginClassName?.includes('debug-breakpoint-disabled'));
+
+		// Per-session verification: an unverified session resolves to the unverified icon.
+		const unverifiedData = new Map<string, DebugProtocol.Breakpoint>();
+		unverifiedData.set(functionBreakpoint.getId(), { verified: false, source: { path: modelUri.fsPath }, line: 3, column: 2 });
+		model.setBreakpointSessionData(session.getId(), { supportsFunctionBreakpoints: true }, unverifiedData);
+		decorations = createFunctionDecorations();
+		assert.strictEqual(decorations.length, 1);
+		assert.ok(decorations[0].options.glyphMarginClassName?.includes('debug-breakpoint-unverified'));
+
+		// URI filtering: resolving into another file does not decorate this model.
+		const otherData = new Map<string, DebugProtocol.Breakpoint>();
+		otherData.set(functionBreakpoint.getId(), { verified: true, source: { path: otherUri.fsPath }, line: 3, column: 2 });
+		model.setBreakpointSessionData(session.getId(), { supportsFunctionBreakpoints: true }, otherData);
+		assert.strictEqual(createFunctionDecorations().length, 0);
+
+		// Removal when session data is cleared: the decoration disappears.
+		model.setBreakpointSessionData(session.getId(), { supportsFunctionBreakpoints: true }, data);
+		assert.strictEqual(createFunctionDecorations().length, 1);
+		model.setBreakpointSessionData(session.getId(), { supportsFunctionBreakpoints: true }, undefined);
+		assert.strictEqual(createFunctionDecorations().length, 0);
 
 		textModel.dispose();
 		instantiationService.dispose();

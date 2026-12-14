@@ -15,6 +15,7 @@ import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { dispose, disposeIfDisposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import * as env from '../../../../base/common/platform.js';
+import { isEqual } from '../../../../base/common/resources.js';
 import severity from '../../../../base/common/severity.js';
 import { noBreakWhitespace } from '../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -33,13 +34,17 @@ import { IContextMenuService } from '../../../../platform/contextview/browser/co
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
 import { registerColor } from '../../../../platform/theme/common/colorRegistry.js';
 import { registerThemingParticipant, themeColorFromId } from '../../../../platform/theme/common/themeService.js';
+import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { GutterActionsRegistry } from '../../codeEditor/browser/editorLineNumberMenu.js';
 import { getBreakpointMessageAndIcon } from './breakpointsView.js';
 import { BreakpointWidget } from './breakpointWidget.js';
 import * as icons from './debugIcons.js';
-import { BREAKPOINT_EDITOR_CONTRIBUTION_ID, BreakpointWidgetContext, CONTEXT_BREAKPOINT_WIDGET_VISIBLE, DebuggerString, IBreakpoint, IBreakpointEditorContribution, IBreakpointUpdateData, IDebugConfiguration, IDebugService, IDebugSession, State } from '../common/debug.js';
+import { BREAKPOINT_EDITOR_CONTRIBUTION_ID, BreakpointWidgetContext, CONTEXT_BREAKPOINT_WIDGET_VISIBLE, DebuggerString, IBreakpoint, IBreakpointEditorContribution, IBreakpointUpdateData, IDebugConfiguration, IDebugModel, IDebugService, IDebugSession, IFunctionBreakpoint, State } from '../common/debug.js';
+import { FunctionBreakpoint } from '../common/debugModel.js';
+import { getUriFromSource } from '../common/debugSource.js';
 
 const $ = dom.$;
 
@@ -58,8 +63,51 @@ const breakpointHelperDecoration: IModelDecorationOptions = {
 	stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
 };
 
-export function createBreakpointDecorations(accessor: ServicesAccessor, model: ITextModel, breakpoints: ReadonlyArray<IBreakpoint>, state: State, breakpointsActivated: boolean, showBreakpointsInOverviewRuler: boolean): { range: Range; options: IModelDecorationOptions }[] {
-	const result: { range: Range; options: IModelDecorationOptions }[] = [];
+const functionBreakpointDecorationDescription = 'function-breakpoint-decoration';
+
+interface IResolvedFunctionBreakpoint {
+	functionBreakpoint: IFunctionBreakpoint;
+	uri: URI;
+	line: number;
+	column: number;
+	verified: boolean;
+	message?: string;
+}
+
+/**
+ * Resolves the editor locations that function breakpoints map to, based on the
+ * source/line reported by the debug adapter. Used to render the function
+ * breakpoint markers and to react to interactions with them.
+ */
+function getResolvedFunctionBreakpoints(debugModel: IDebugModel, uriIdentityService: IUriIdentityService, logService: ILogService): IResolvedFunctionBreakpoint[] {
+	const result: IResolvedFunctionBreakpoint[] = [];
+	for (const functionBreakpoint of debugModel.getFunctionBreakpoints()) {
+		for (const session of debugModel.getSessions()) {
+			const breakpoint = session.getDebugProtocolBreakpoint(functionBreakpoint.getId());
+			if (!breakpoint?.source || typeof breakpoint.line !== 'number' || breakpoint.line < 1) {
+				continue;
+			}
+			const uri = getUriFromSource(breakpoint.source, breakpoint.source.path || breakpoint.source.name || '', session.getId(), uriIdentityService, logService);
+			// Build the hover from the current session's protocol breakpoint so
+			// each glyph reflects that session's verification state/error, not the
+			// function breakpoint's aggregated session data. Keep the configured
+			// condition and hit count for context.
+			const messages: string[] = [];
+			messages.push(breakpoint.message || nls.localize('functionBreakpoint', "Function Breakpoint"));
+			if (functionBreakpoint.condition) {
+				messages.push(nls.localize('functionBreakpointCondition', "Condition: {0}", functionBreakpoint.condition));
+			}
+			if (functionBreakpoint.hitCondition) {
+				messages.push(nls.localize('functionBreakpointHitCount', "Hit Count: {0}", functionBreakpoint.hitCondition));
+			}
+			result.push({ functionBreakpoint, uri, line: breakpoint.line, column: breakpoint.column ?? 1, verified: !!breakpoint.verified, message: messages.join('\n') });
+		}
+	}
+	return result;
+}
+
+export function createBreakpointDecorations(accessor: ServicesAccessor, model: ITextModel, breakpoints: ReadonlyArray<IBreakpoint>, state: State, breakpointsActivated: boolean, showBreakpointsInOverviewRuler: boolean): { range: Range; options: IModelDecorationOptions; functionBreakpoint?: IFunctionBreakpoint; resolvedLine?: number }[] {
+	const result: { range: Range; options: IModelDecorationOptions; functionBreakpoint?: IFunctionBreakpoint; resolvedLine?: number }[] = [];
 	breakpoints.forEach((breakpoint) => {
 		if (breakpoint.lineNumber > model.getLineCount()) {
 			return;
@@ -76,6 +124,35 @@ export function createBreakpointDecorations(accessor: ServicesAccessor, model: I
 			range
 		});
 	});
+
+	const debugModel = accessor.get(IDebugService).getModel();
+	const uriIdentityService = accessor.get(IUriIdentityService);
+	const logService = accessor.get(ILogService);
+
+	for (const resolved of getResolvedFunctionBreakpoints(debugModel, uriIdentityService, logService)) {
+		const { functionBreakpoint, uri, line, column } = resolved;
+		// Only filter by uri here. The adapter line can be stale after an edit, so the
+		// final bounds check is applied in setDecorations() once the tracked range is known.
+		if (!isEqual(uri, model.uri)) {
+			continue;
+		}
+
+		const message = resolved.message;
+		const icon = !functionBreakpoint.enabled || !breakpointsActivated ? icons.breakpoint.disabled : resolved.verified ? icons.breakpoint.regular : icons.breakpoint.unverified;
+		result.push({
+			range: new Range(line, column, line, column + 1),
+			functionBreakpoint,
+			resolvedLine: line,
+			options: {
+				description: functionBreakpointDecorationDescription,
+				glyphMargin: { position: GlyphMarginLane.Right },
+				glyphMarginClassName: `${ThemeIcon.asClassName(icon)} function-breakpoint-marker`,
+				glyphMarginHoverMessage: message ? new MarkdownString().appendText(message) : undefined,
+				stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+				zIndex: 9999
+			}
+		});
+	}
 
 	return result;
 }
@@ -217,6 +294,9 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 	private ignoreDecorationsChangedEvent = false;
 	private ignoreBreakpointsChangeEvent = false;
 	private breakpointDecorations: IBreakpointDecoration[] = [];
+	private functionBreakpointDecorationIds: string[] = [];
+	private functionBreakpointDecorationMap = new Map<string, IFunctionBreakpoint>();
+	private functionBreakpointDecorationResolvedRanges = new Map<string, Range>();
 	private candidateDecorations: { decorationId: string; inlineWidget: InlineBreakpointWidget }[] = [];
 	private setDecorationsScheduler!: RunOnceScheduler;
 
@@ -280,6 +360,9 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 				return;
 			} else {
 				const breakpoints = this.debugService.getModel().getBreakpoints({ uri, lineNumber });
+				if (breakpoints.length === 0 && e.target.element?.classList.contains('function-breakpoint-marker')) {
+					return;
+				}
 
 				if (breakpoints.length) {
 					const isShiftPressed = e.event.shiftKey;
@@ -391,8 +474,11 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 			this.closeBreakpointWidget();
 			await this.setDecorations();
 		}));
-		this.toDispose.push(this.debugService.getModel().onDidChangeBreakpoints(() => {
-			if (!this.ignoreBreakpointsChangeEvent && !this.setDecorationsScheduler.isScheduled()) {
+		this.toDispose.push(this.debugService.getModel().onDidChangeBreakpoints(e => {
+			const functionBreakpointChanged = e?.added?.some(breakpoint => breakpoint instanceof FunctionBreakpoint)
+				|| e?.changed?.some(breakpoint => breakpoint instanceof FunctionBreakpoint)
+				|| e?.removed?.some(breakpoint => breakpoint instanceof FunctionBreakpoint);
+			if ((!this.ignoreBreakpointsChangeEvent || functionBreakpointChanged || e?.sessionOnly) && !this.setDecorationsScheduler.isScheduled()) {
 				this.setDecorationsScheduler.schedule();
 			}
 		}));
@@ -498,6 +584,7 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 		} return actions;
 	}
 
+
 	private marginFreeFromNonDebugDecorations(line: number): boolean {
 		const decorations = this.editor.getLineDecorations(line);
 		if (decorations) {
@@ -565,7 +652,51 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 		const model = activeCodeEditor.getModel();
 		const breakpoints = this.debugService.getModel().getBreakpoints({ uri: model.uri });
 		const debugSettings = this.configurationService.getValue<IDebugConfiguration>('debug');
-		const desiredBreakpointDecorations = this.instantiationService.invokeFunction(accessor => createBreakpointDecorations(accessor, model, breakpoints, this.debugService.state, this.debugService.getModel().areBreakpointsActivated(), debugSettings.showBreakpointsInOverviewRuler));
+		const desiredDecorations = this.instantiationService.invokeFunction(accessor => createBreakpointDecorations(accessor, model, breakpoints, this.debugService.state, this.debugService.getModel().areBreakpointsActivated(), debugSettings.showBreakpointsInOverviewRuler));
+		const desiredBreakpointDecorations = desiredDecorations.filter(decoration => decoration.options.description !== functionBreakpointDecorationDescription);
+
+		// Read adapter locations and tracked ranges after awaiting breakpoint candidates.
+		const resolveDesiredFunctionBreakpointDecorations = () => {
+			const resolvedFunctionBreakpointDecorations = this.instantiationService.invokeFunction(accessor => createBreakpointDecorations(accessor, model, [], this.debugService.state, this.debugService.getModel().areBreakpointsActivated(), debugSettings.showBreakpointsInOverviewRuler))
+				.filter(decoration => decoration.options.description === functionBreakpointDecorationDescription);
+
+			const lineCount = model.getLineCount();
+			return resolvedFunctionBreakpointDecorations.map(decoration => {
+				// resolvedRange is the raw adapter range used for comparison/caching. It is kept separate from
+				// decoration.range, which may be replaced below by the preserved tracked range.
+				const resolvedRange = decoration.range;
+				const functionBreakpoint = decoration.functionBreakpoint;
+				if (!functionBreakpoint) {
+					return { decoration, resolvedRange, preservedByTrackedRange: false };
+				}
+
+				const previousDecorationId = this.functionBreakpointDecorationIds.find(decorationId =>
+					this.functionBreakpointDecorationMap.get(decorationId) === functionBreakpoint
+					&& this.functionBreakpointDecorationResolvedRanges.get(decorationId)?.equalsRange(resolvedRange)
+				);
+				if (!previousDecorationId) {
+					return { decoration, resolvedRange, preservedByTrackedRange: false };
+				}
+
+				const trackedRange = model.getDecorationRange(previousDecorationId);
+				return trackedRange
+					? { decoration: { ...decoration, range: trackedRange }, resolvedRange, preservedByTrackedRange: true }
+					: { decoration, resolvedRange, preservedByTrackedRange: false };
+			}).filter(({ decoration, preservedByTrackedRange }) => {
+				// A tracked range already moved the marker to a valid line after an edit, so keep it even
+				// if the adapter still reports a stale line.
+				if (preservedByTrackedRange) {
+					return true;
+				}
+
+				// Otherwise drop the decoration when the function resolves past the end of the model.
+				// resolvedLine holds the original adapter line (before validateRange clamped it).
+				if (decoration.functionBreakpoint && (decoration.resolvedLine ?? decoration.range.startLineNumber) > lineCount) {
+					return false;
+				}
+				return true;
+			});
+		};
 
 		// try to set breakpoint location candidates in the same changeDecorations()
 		// call to avoid flickering, if the DA responds reasonably quickly.
@@ -581,7 +712,24 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 
 			// Set breakpoint decorations
 			activeCodeEditor.changeDecorations((changeAccessor) => {
+				// Resolve tracked ranges now, after the await, so an edit during the wait is reflected.
+				if (activeCodeEditor.getModel() !== model || model.isDisposed()) {
+					return;
+				}
+				const desiredFunctionBreakpointDecorations = resolveDesiredFunctionBreakpointDecorations();
 				const decorationIds = changeAccessor.deltaDecorations(this.breakpointDecorations.map(bpd => bpd.decorationId), desiredBreakpointDecorations);
+				this.functionBreakpointDecorationIds = changeAccessor.deltaDecorations(this.functionBreakpointDecorationIds, desiredFunctionBreakpointDecorations.map(({ decoration }) => decoration));
+				this.functionBreakpointDecorationMap.clear();
+				this.functionBreakpointDecorationResolvedRanges.clear();
+				this.functionBreakpointDecorationIds.forEach((decorationId, index) => {
+					const { decoration, resolvedRange } = desiredFunctionBreakpointDecorations[index];
+					const functionBreakpoint = decoration.functionBreakpoint;
+					if (functionBreakpoint) {
+						this.functionBreakpointDecorationMap.set(decorationId, functionBreakpoint);
+						// Cache the raw adapter range so the next refresh compares against a stable key.
+						this.functionBreakpointDecorationResolvedRanges.set(decorationId, resolvedRange);
+					}
+				});
 				this.breakpointDecorations.forEach(bpd => {
 					bpd.inlineWidget?.dispose();
 				});
@@ -684,6 +832,9 @@ export class BreakpointEditorContribution implements IBreakpointEditorContributi
 		this.breakpointWidget?.dispose();
 		this.setDecorationsScheduler.dispose();
 		this.editor.removeDecorations(this.breakpointDecorations.map(bpd => bpd.decorationId));
+		this.editor.removeDecorations(this.functionBreakpointDecorationIds);
+		this.functionBreakpointDecorationMap.clear();
+		this.functionBreakpointDecorationResolvedRanges.clear();
 		dispose(this.toDispose);
 	}
 }

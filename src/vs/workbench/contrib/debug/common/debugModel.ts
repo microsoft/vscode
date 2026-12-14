@@ -1466,6 +1466,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 	private readonly _breakpointModes = new Map<string, IBreakpointModeInternal>();
 	private breakpoints!: Breakpoint[];
 	private functionBreakpoints!: FunctionBreakpoint[];
+	private readonly breakpointsById = new Map<string, Breakpoint | FunctionBreakpoint>();
 	private exceptionBreakpoints!: ExceptionBreakpoint[];
 	private dataBreakpoints!: DataBreakpoint[];
 	private watchExpressions!: Expression[];
@@ -1482,6 +1483,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 		this._register(autorun(reader => {
 			this.breakpoints = debugStorage.breakpoints.read(reader);
 			this.functionBreakpoints = debugStorage.functionBreakpoints.read(reader);
+			this.rebuildBreakpointIndex();
 			this.exceptionBreakpoints = debugStorage.exceptionBreakpoints.read(reader);
 			this.dataBreakpoints = debugStorage.dataBreakpoints.read(reader);
 			this._onDidChangeBreakpoints.fire(undefined);
@@ -1820,6 +1822,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 		this.breakpoints = this.breakpoints.concat(newBreakpoints);
 		this.breakpointsActivated = true;
 		this.sortAndDeDup();
+		this.rebuildBreakpointIndex();
 
 		if (fireEvent) {
 			this._onDidChangeBreakpoints.fire({ added: newBreakpoints, sessionOnly: false });
@@ -1830,6 +1833,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 
 	removeBreakpoints(toRemove: IBreakpoint[]): void {
 		this.breakpoints = this.breakpoints.filter(bp => !toRemove.some(toRemove => toRemove.getId() === bp.getId()));
+		this.rebuildBreakpointIndex();
 		this._onDidChangeBreakpoints.fire({ removed: toRemove, sessionOnly: false });
 	}
 
@@ -1843,6 +1847,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 			}
 		});
 		this.sortAndDeDup();
+		this.rebuildBreakpointIndex();
 		this._onDidChangeBreakpoints.fire({ changed: updated, sessionOnly: false });
 	}
 
@@ -1904,11 +1909,17 @@ export class DebugModel extends Disposable implements IDebugModel {
 	}
 
 	getDebugProtocolBreakpoint(breakpointId: string, sessionId: string): DebugProtocol.Breakpoint | undefined {
-		const bp = this.breakpoints.find(bp => bp.getId() === breakpointId);
-		if (bp) {
-			return bp.getDebugProtocolBreakpoint(sessionId);
+		return this.breakpointsById.get(breakpointId)?.getDebugProtocolBreakpoint(sessionId);
+	}
+
+	private rebuildBreakpointIndex(): void {
+		this.breakpointsById.clear();
+		for (const breakpoint of this.breakpoints) {
+			this.breakpointsById.set(breakpoint.getId(), breakpoint);
 		}
-		return undefined;
+		for (const breakpoint of this.functionBreakpoints) {
+			this.breakpointsById.set(breakpoint.getId(), breakpoint);
+		}
 	}
 
 	getBreakpointModes(forBreakpointType: 'source' | 'exception' | 'data' | 'instruction'): DebugProtocol.BreakpointMode[] {
@@ -2013,6 +2024,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 	addFunctionBreakpoint(opts: IFunctionBreakpointOptions, id?: string): IFunctionBreakpoint {
 		const newFunctionBreakpoint = new FunctionBreakpoint(opts, id);
 		this.functionBreakpoints.push(newFunctionBreakpoint);
+		this.rebuildBreakpointIndex();
 		this._onDidChangeBreakpoints.fire({ added: [newFunctionBreakpoint], sessionOnly: false });
 
 		return newFunctionBreakpoint;
@@ -2043,6 +2055,7 @@ export class DebugModel extends Disposable implements IDebugModel {
 			removed = this.functionBreakpoints;
 			this.functionBreakpoints = [];
 		}
+		this.rebuildBreakpointIndex();
 		this._onDidChangeBreakpoints.fire({ removed, sessionOnly: false });
 	}
 

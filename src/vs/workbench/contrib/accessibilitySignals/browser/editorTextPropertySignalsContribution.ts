@@ -263,16 +263,20 @@ class BreakpointTextProperty implements TextProperty {
 	constructor(@IDebugService private readonly debugService: IDebugService) { }
 
 	createSource(editor: ICodeEditor, model: ITextModel): TextPropertySource {
-		const signal = observableSignalFromEvent('onDidChangeBreakpoints', this.debugService.getModel().onDidChangeBreakpoints);
+		const breakpointsSignal = observableSignalFromEvent('onDidChangeBreakpoints', this.debugService.getModel().onDidChangeBreakpoints);
+		// Function breakpoints are exposed only as editor decorations, which
+		// Monaco keeps in sync with edits. Observe decoration changes so the
+		// signal follows the marker to its current (tracked) line.
+		const decorationsSignal = observableSignalFromEvent('onDidChangeDecorations', model.onDidChangeDecorations);
 		const debugService = this.debugService;
 		return new TextPropertySource({
 			isPresentOnLine(lineNumber, reader): boolean {
-				signal.read(reader);
-				const breakpoints = debugService
-					.getModel()
-					.getBreakpoints({ uri: model.uri, lineNumber });
-				const hasBreakpoints = breakpoints.length > 0;
-				return hasBreakpoints;
+				breakpointsSignal.read(reader);
+				decorationsSignal.read(reader);
+				if (debugService.getModel().getBreakpoints({ uri: model.uri, lineNumber }).length > 0) {
+					return true;
+				}
+				return model.getLineDecorations(lineNumber).some(d => d.options.glyphMarginClassName?.includes('function-breakpoint-marker'));
 			}
 		});
 	}
