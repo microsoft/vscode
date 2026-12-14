@@ -116,6 +116,14 @@ background and glow, and defaults to enabled. Resource-specific changes are sent
 to the renderer without reloading the document or changing source-marker visibility.
 The webview reserves symmetric scrollbar gutters so the document remains centered.
 
+### Gutter insert actions
+
+`markdown.editor.insertActions.enabled` enables the rich editor's blank-line
+gutter **+** menu and **Ctrl+.** / **Cmd+.** / **Alt+Insert** shortcut. It defaults
+to enabled and supports resource-specific configuration. Changes update open
+editors without reloading the webview or changing document content; disabling it
+also closes an open menu and removes the extra gutter space.
+
 ### Zooming the Markdown editor
 
 `markdown.editor.zoom` sets the default zoom percentage for the rich Markdown editor (25%–400%, default 100%). **Markdown Editor: Zoom In**, **Zoom Out**, and **Reset Zoom** adjust the zoom shared across all open Markdown editors in 10-percentage-point steps without changing window zoom or the Markdown file; **Reset Zoom** returns to the configured `markdown.editor.zoom` value. Zoom rendering and scroll anchoring live in `@vscode/markdown-editor`'s `EditorView.zoomPercent`.

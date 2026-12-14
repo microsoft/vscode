@@ -53,6 +53,7 @@ import { formatTokenCount } from '../../../../../base/common/numbers.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { CHAT_SETUP_ACTION_ID } from '../actions/chatActions.js';
 import { getAddModelsUnavailableReason } from '../../common/chatSessionsService.js';
+import { IAgentHostModelSourceStatusService } from '../agentSessions/agentHost/agentHostModelSourceStatusService.js';
 
 const $ = DOM.$;
 
@@ -1128,6 +1129,7 @@ export class ChatModelsWidget extends Disposable {
 		@IExtensionsWorkbenchService private readonly extensionsWorkbenchService: IExtensionsWorkbenchService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@IDefaultAccountService private readonly defaultAccountService: IDefaultAccountService,
+		@IAgentHostModelSourceStatusService private readonly modelSourceStatusService: IAgentHostModelSourceStatusService,
 	) {
 		super();
 
@@ -1280,6 +1282,7 @@ export class ChatModelsWidget extends Disposable {
 		}));
 		this._register(this.chatEntitlementService.onDidChangeUsageBasedBilling(() => this.createTable()));
 		this._register(this.languageModelsService.onDidChangeLanguageModelVendors(() => this.updateAddModelsButton()));
+		this._register(this.modelSourceStatusService.onDidChange(() => this.updateAddModelsButton()));
 		this._register(this.languageModelsService.onDidChangePinnedModels(() => this.viewModel.refresh()));
 		this._register(this.contextKeyService.onDidChangeContext(e => {
 			if (e.affectsSome(new Set(['github.copilot.clientByokEnabled']))) {
@@ -1569,7 +1572,7 @@ export class ChatModelsWidget extends Disposable {
 	}
 
 	private updateAddModelsButton(): void {
-		const unavailableReason = getAddModelsUnavailableReason(this.sessionType, this.environmentService.remoteAuthority);
+		const unavailableReason = getAddModelsUnavailableReason(this.sessionType, this.environmentService.remoteAuthority, authority => this.modelSourceStatusService.canServe(authority));
 		if (unavailableReason) {
 			this.dropdownActions = [];
 			this.addButton.enabled = false;

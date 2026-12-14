@@ -10,10 +10,11 @@ import { KeyCode } from '../../../../../../../base/common/keyCodes.js';
 import { DisposableStore, IDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
+import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { ILinkPresentation, ILinkPresentationService } from '../../../../../../../platform/dataChannel/common/dataChannel.js';
 import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
 import { IMarkdownRenderer } from '../../../../../../../platform/markdown/browser/markdownRenderer.js';
-import { IOpenerService } from '../../../../../../../platform/opener/common/opener.js';
+import { IOpenerService, OPEN_LINKS_IN_MODAL_ON_MIDDLE_CLICK_SETTING } from '../../../../../../../platform/opener/common/opener.js';
 import { IChatSessionTargetData, IChatToolInvocation, IChatToolInvocationSerialized } from '../../../../common/chatService/chatService.js';
 import { IChatCodeBlockInfo } from '../../../chat.js';
 import { IChatContentPartRenderContext } from '../chatContentParts.js';
@@ -39,6 +40,7 @@ export class ChatSessionTargetResultPillSubPart extends BaseChatToolInvocationSu
 		@ILinkPresentationService linkPresentationService: ILinkPresentationService,
 		@IHoverService hoverService: IHoverService,
 		@IOpenerService private readonly openerService: IOpenerService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super(toolInvocation);
 
@@ -70,19 +72,39 @@ export class ChatSessionTargetResultPillSubPart extends BaseChatToolInvocationSu
 	}
 
 	private _open(options: ISessionTargetPillActivationOptions): void {
-		void this.openerService.open(URI.parse(this.data.openLink), { fromUserGesture: true, allowContributedOpeners: true, openToSide: options.openToSide });
+		const openInModal = Boolean(options.middleClick) && this.configurationService.getValue<boolean>(OPEN_LINKS_IN_MODAL_ON_MIDDLE_CLICK_SETTING);
+		const openToSide = !openInModal && options.openToSide;
+		void this.openerService.open(URI.parse(this.data.openLink), {
+			fromUserGesture: true,
+			allowContributedOpeners: true,
+			openToSide,
+			...(openInModal ? { openInModal: true } : undefined),
+		});
 	}
 }
 
 interface ISessionTargetPillActivationOptions {
 	readonly openToSide: boolean;
+	readonly middleClick?: boolean;
 }
 
 function registerSessionTargetPillActivationListeners(element: HTMLElement, onActivate: (options: ISessionTargetPillActivationOptions) => void): IDisposable {
 	const store = new DisposableStore();
+	store.add(dom.addDisposableListener(element, dom.EventType.MOUSE_DOWN, event => {
+		if (event.button === 1) {
+			event.preventDefault();
+		}
+	}));
 	store.add(dom.addDisposableListener(element, dom.EventType.CLICK, event => {
 		dom.EventHelper.stop(event, true);
 		onActivate({ openToSide: event.altKey });
+	}));
+	store.add(dom.addDisposableListener(element, dom.EventType.AUXCLICK, event => {
+		if (event.button !== 1) {
+			return;
+		}
+		dom.EventHelper.stop(event, true);
+		onActivate({ openToSide: event.altKey, middleClick: true });
 	}));
 	store.add(dom.addDisposableListener(element, dom.EventType.KEY_DOWN, event => {
 		const keyboardEvent = new StandardKeyboardEvent(event);

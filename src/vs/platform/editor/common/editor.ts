@@ -213,6 +213,7 @@ export interface IEditorOptions {
 	/**
 	 * Optional hint for editors with separate reading and editing modes (such as the
 	 * Markdown editor) to open in a specific mode without changing the user's persisted default.
+	 * Applies only when creating a new editor; reusing an already-open editor keeps its current mode.
 	 */
 	initialMode?: EditorInitialMode;
 

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { distinct } from '../../../../../../base/common/arrays.js';
 import { Emitter, Event, Relay } from '../../../../../../base/common/event.js';
 import { raceCancellationError, raceTimeout } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
@@ -24,6 +25,7 @@ import { IAgentSessionsService } from '../../../../chat/browser/agentSessions/ag
 import { AgentSessionProviders, AgentSessionTarget, markCloudTaskOpen } from '../../../../chat/browser/agentSessions/agentSessions.js';
 import { IChatService, IChatSendRequestOptions } from '../../../../chat/common/chatService/chatService.js';
 import { IChatModel, IChatResponseModel } from '../../../../chat/common/model/chatModel.js';
+import type { IChatAgentAttachmentCapabilities } from '../../../../chat/common/participants/chatAgents.js';
 import { ChatSessionStatus, IChatSessionsService, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, SessionType } from '../../../../chat/common/chatSessionsService.js';
 import { assertAutomationSessionTemplate, IAutomationSessionTemplate } from '../../../../chat/common/automations/automation.js';
 import { AutomationModelConfiguration } from '../../../browser/automationModelConfiguration.js';
@@ -60,7 +62,7 @@ import { IPullRequestIconCache } from '../../../browser/github/pullRequestIconCa
 import { arrayEquals, structuralEquals } from '../../../../../../base/common/equals.js';
 import { createChangesets } from './copilotChatSessionsChangesets.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { CloudSandboxEnabledSettingId, ICloudSandboxDraftPreparationService, isCloudSandboxEnabled } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { ICloudSandboxDraftPreparationService, isCloudSandboxEnabled } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { getWorkbenchContribution } from '../../../../../common/contributions.js';
 import { CloudSandboxAgentHostContribution, type ICloudSandboxProvisionedSession } from '../../remoteAgentHost/browser/cloudSandboxAgentHostContribution.js';
@@ -1233,7 +1235,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 		}
 
 		this._register(this.configurationService.onDidChangeConfiguration(event => {
-			const sandboxChanged = event.affectsConfiguration(CloudSandboxEnabledSettingId) || event.affectsConfiguration(RemoteAgentHostsEnabledSettingId);
+			const sandboxChanged = event.affectsConfiguration(RemoteAgentHostsEnabledSettingId);
 			if (sandboxChanged || event.affectsConfiguration(ChatAIDisabledSettingId)) {
 				this._onDidChangeSessionTypes.fire();
 				this._onDidChangeCapabilities.fire();
@@ -1793,6 +1795,14 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 
 	private _usesSandbox(session?: RemoteNewSession): boolean {
 		return !session?.isAutomationDraft && (session?.isQuickChat.get() === true || this.providerMode === 'sandbox' || isCloudSandboxEnabled(this.configurationService));
+	}
+
+	getDraftAttachmentCapabilities(sessionId: string | undefined): IChatAgentAttachmentCapabilities | undefined {
+		const draft = sessionId === undefined ? undefined : this._newSessions.get(sessionId);
+		if ((sessionId !== undefined && !draft) || !this._usesSandbox(draft)) {
+			return undefined;
+		}
+		return { supportsFileAttachments: true, supportsImageAttachments: true, supportsPromptAttachments: true };
 	}
 
 	private _getSandboxCatalog(): CloudSandboxModels {
@@ -2668,11 +2678,13 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 					return undefined;
 				}
 				checkHost();
-				const recentRepositories = options?.recentFolders.map(githubRemoteRepoLabel).filter(id => id !== undefined);
 				const getRepositories = async (query: string, requestToken: CancellationToken) => {
 					checkHost();
-					if (!query.trim() && recentRepositories?.length) {
-						return recentRepositories;
+					if (!query.trim() && options) {
+						const recentRepositories = options.getRecentFolders().map(githubRemoteRepoLabel).filter(id => id !== undefined);
+						if (recentRepositories.length) {
+							return distinct(recentRepositories, id => id.toLowerCase());
+						}
 					}
 					const repositories = await this.gitHubService.getRepositories(getGitHubRepositoryId(query.trim()) ?? query, requestToken);
 					checkHost();

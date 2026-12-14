@@ -65,6 +65,7 @@ import { IMcpService } from '../../../../../workbench/contrib/mcp/common/mcpType
 import { IChatEntitlementService, IChatSentiment } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { IChatModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { IVoicePlaybackService } from '../../../../../workbench/contrib/chat/common/voicePlaybackService.js';
+import { IChatSessionAttentionService } from '../../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
 import { IWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/common/assignmentService.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { ComponentFixtureContext, ComponentFixtureOptions, createEditorServices, defineComponentFixture, registerWorkbenchServices } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
@@ -99,6 +100,7 @@ import { buildTestSession, ITestChat, ITestChatSpec, ITestSession, ITestSessionS
 import { BlockedSessionReason, BlockedSessions } from '../../../../../workbench/contrib/sessions/browser/blockedSessions.js';
 import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { ISessionAttentionService, IInboxSessionAttention } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
+import { ISessionInboxDecisionsService } from '../../../../../workbench/contrib/sessions/common/sessionInboxDecisions.js';
 import { ISessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
 import { IScheduledChatsService } from '../../../../../workbench/contrib/sessions/browser/scheduledChatsService.js';
 import { SessionInboxAction } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
@@ -157,6 +159,8 @@ export interface ISessionsListFixtureGroup {
 	/** Fixture-local id used by row references. */
 	readonly id: string;
 	readonly name: string;
+	/** Registered icon id or emoji, stored as the production groups service stores it. */
+	readonly icon?: string;
 	readonly color?: string;
 	/** Ids of the member sessions. */
 	readonly sessions?: readonly string[];
@@ -813,6 +817,7 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 				override getProviders() { return this.providers; }
 				override getProvider<T extends ISessionsProvider>(providerId: string): T | undefined { return this.providers.find(provider => provider.id === providerId) as T | undefined; }
 			}());
+			reg.defineInstance(IChatSessionAttentionService, new class extends mock<IChatSessionAttentionService>() { override readonly onDidChangeAttention = Event.None; override getAttention() { return undefined; } }());
 			reg.defineInstance(IVoicePlaybackService, new class extends mock<IVoicePlaybackService>() {
 				override readonly pendingResponseVersion: IObservable<number> = constObservable(0);
 				override hasPendingResponse() { return false; }
@@ -859,6 +864,11 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 			reg.defineInstance(ISessionAttentionService, new class extends mock<ISessionAttentionService>() {
 				override readonly sessionAttention = constObservable(new Map(state.sessions.flatMap(spec => spec.inboxAttention ? [[spec.id, { ...spec.inboxAttention, notificationIds: [], isHistoricalCompletion: false }] as const] : [])));
 				override acquireSessionAttention() { return Disposable.None; }
+			}());
+			reg.defineInstance(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
+				override readonly decisions = constObservable(new Map());
+				override readonly hasPriorities = constObservable(undefined);
+				override readonly prioritiesHintDismissed = constObservable(false);
 			}());
 		},
 	});
@@ -1070,8 +1080,11 @@ function seedListState(instantiationService: TestInstantiationService, state: IS
 			throw new Error(`Fixture group '${group.id}' must be listed after its parent '${group.parent}'.`);
 		}
 		const created = groupsService.createGroup(group.name, (group.sessions ?? []).map(id => getSession(id).session.sessionId), parentId);
-		if (group.color !== undefined) {
-			groupsService.setGroupColor(created.id, group.color);
+		if (group.icon !== undefined || group.color !== undefined) {
+			groupsService.setGroupAppearance(created.id, {
+				...(group.icon !== undefined ? { icon: group.icon } : {}),
+				...(group.color !== undefined ? { color: group.color } : {}),
+			});
 		}
 		groupIds.set(group.id, created.id);
 		if (parentId === undefined) {

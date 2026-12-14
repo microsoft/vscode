@@ -2,7 +2,6 @@
 title: "Motion"
 kind: "foundation"
 isDraft: true
-order: 16
 references:
   - title: "WCAG 2.2: Animation from Interactions"
     url: "https://www.w3.org/WAI/WCAG22/Understanding/animation-from-interactions.html"
@@ -40,7 +39,7 @@ Use one cue per operation, an equivalent reduced response, and lightweight rende
 | Spatial continuity | [Reveal, reflow, and replacement](#transitions) preserve an origin, a destination, or a reading anchor | There is no meaningful spatial relationship, or movement would compete with navigation |
 | Attention and awareness | [A bounded arrival](#attention-and-awareness) or visibility change makes information or contextual chrome noticeable without taking focus | The information is already visible or needs a persistent status, not another emphasis |
 | Ongoing activity | [A restrained cadence](#progress) distinguishes active work from an idle state | A stable label conveys enough, another cue already leads, or motion is reduced |
-| Deliberate expression | [Complete choreography](#expression) gives a meaningful moment character | The action is routine or the effect competes with the work |
+| Deliberate expression | [Complete choreography](#expression-and-delight) gives a meaningful moment character | The action is routine or the effect competes with the work |
 
 ### Choosing no motion
 
@@ -278,8 +277,6 @@ The loop signals activity, not how close the operation is to completion. Keep th
 #### Listening activity
 
 Keep the listening boundary around the input surface rather than moving its contents. The rim communicates an active connection; reduced motion uses a still boundary.
-
-<a id="expression"></a>
 
 ### Expression and delight
 

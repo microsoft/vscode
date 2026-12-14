@@ -44,6 +44,7 @@ import '../workbench/services/search/browser/searchService.js';
 import '../workbench/services/textfile/browser/browserTextFileService.js';
 import '../workbench/services/keybinding/browser/keyboardLayoutService.js';
 import '../workbench/services/extensions/browser/extensionService.js';
+import '../workbench/services/extensions/browser/extensionLockService.js';
 import '../workbench/services/extensionManagement/browser/extensionsProfileScannerService.js';
 import '../workbench/services/extensions/browser/extensionsScannerService.js';
 import '../workbench/services/extensionManagement/browser/webExtensionsScannerService.js';
@@ -113,10 +114,12 @@ import { ISSHRemoteAgentHostService } from '../platform/agentHost/common/sshRemo
 import { NullSSHRemoteAgentHostService } from '../platform/agentHost/browser/nullSshRemoteAgentHostService.js';
 import { IWSLRemoteAgentHostService } from '../platform/agentHost/common/wslRemoteAgentHost.js';
 import { NullWSLRemoteAgentHostService } from '../platform/agentHost/browser/nullWslRemoteAgentHostService.js';
+import { ILocalGitService, NullLocalGitService } from '../platform/git/common/localGitService.js';
 import { IAgentHostService } from '../platform/agentHost/common/agentService.js';
 import { EditorRemoteAgentHostServiceClient } from '../workbench/services/agentHost/browser/editorRemoteAgentHostServiceClient.js';
 import '../workbench/services/agentHost/browser/webAgentHostEnablementService.js';
 import { BrowserAgentHostDebugLogsExportService, IAgentHostDebugLogsExportService } from '../workbench/contrib/chat/browser/actions/exportAgentHostDebugLogsAction.js';
+import { ICloudSandboxPortRelayService, NullCloudSandboxPortRelayService } from '../platform/agentHost/common/cloudSandboxPortRelay.js';
 
 registerSingleton(IWorkbenchExtensionManagementService, ExtensionManagementService, InstantiationType.Delayed);
 registerSingleton(IAccessibilityService, AccessibilityService, InstantiationType.Delayed);
@@ -139,8 +142,10 @@ registerSingleton(IMcpGalleryManifestService, WorkbenchMcpGalleryManifestService
 registerSingleton(IRemoteAgentHostService, AgentsWindowRemoteAgentHostService, InstantiationType.Delayed);
 registerSingleton(ISSHRemoteAgentHostService, NullSSHRemoteAgentHostService, InstantiationType.Delayed);
 registerSingleton(IWSLRemoteAgentHostService, NullWSLRemoteAgentHostService, InstantiationType.Delayed);
+registerSingleton(ILocalGitService, NullLocalGitService, InstantiationType.Delayed);
 registerSingleton(IAgentHostService, EditorRemoteAgentHostServiceClient, InstantiationType.Delayed);
 registerSingleton(IAgentHostDebugLogsExportService, BrowserAgentHostDebugLogsExportService, InstantiationType.Delayed);
+registerSingleton(ICloudSandboxPortRelayService, NullCloudSandboxPortRelayService, InstantiationType.Delayed);
 
 //#endregion
 
@@ -216,6 +221,7 @@ import '../workbench/contrib/remote/browser/remoteStartEntry.contribution.js';
 import '../workbench/contrib/processExplorer/browser/processExplorer.web.contribution.js';
 import '../workbench/contrib/browserView/browser/browserView.contribution.js';
 import './browser/sessions.web.contribution.js';
-import './browser/openSessionFromPageUrl.contribution.js';
+// Agents web links: /agents/cloud, /agents/env/<id> and /agents/tunnel/<name>, with an optional session
+import './contrib/providers/remoteAgentHost/browser/agentsWebLink.contribution.js';
 
 //#endregion

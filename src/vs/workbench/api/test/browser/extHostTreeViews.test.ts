@@ -8,7 +8,7 @@ import * as sinon from 'sinon';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { ExtHostTreeViews } from '../../common/extHostTreeViews.js';
 import { ExtHostCommands } from '../../common/extHostCommands.js';
-import { MainThreadTreeViewsShape, MainContext, MainThreadCommandsShape } from '../../common/extHost.protocol.js';
+import { MainThreadTreeViewsShape, MainContext, MainThreadCommandsShape, TreeChildrenGroupDto } from '../../common/extHost.protocol.js';
 import { TreeDataProvider, TreeItem, DataTransfer as ApiDataTransfer, DataTransferItem as ApiDataTransferItem, TreeDragAndDropController } from 'vscode';
 import { TestRPCProtocol } from '../common/testRPCProtocol.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -23,15 +23,25 @@ import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { TreeViewsDnDService } from '../../../../editor/common/services/treeViewsDnd.js';
 import { DataTransferItem } from '../../common/extHostTypes.js';
+import { hasKey } from '../../../../base/common/types.js';
+import { CancellationError } from '../../../../base/common/errors.js';
 
-function unBatchChildren(result: (readonly (number | ITreeItem)[])[] | undefined): readonly ITreeItem[] | undefined {
+function unBatchChildren(result: TreeChildrenGroupDto[] | undefined): readonly ITreeItem[] | undefined {
 	if (!result || result.length === 0) {
 		return undefined;
 	}
 	if (result.length > 1) {
 		throw new Error('Unexpected result length, all tests are unbatched.');
 	}
-	return result[0].slice(1) as readonly ITreeItem[];
+	const group = result[0];
+	if (hasKey(group, { message: true })) {
+		throw new Error(group.message);
+	}
+	return group.slice(1) as readonly ITreeItem[];
+}
+
+function batchHandles(result: TreeChildrenGroupDto[] | undefined) {
+	return result?.map(group => hasKey(group, { message: true }) ? group : group.map(child => typeof child === 'number' ? child : child.handle));
 }
 
 suite('ExtHostTreeView', function () {
@@ -468,6 +478,37 @@ suite('ExtHostTreeView', function () {
 		onDidChangeTreeNode.fire(getNode('a'));
 	});
 
+	test('refresh an element whose getTreeItem fails keeps its item and fetches its children again', () => runWithFakedTimers({}, async () => {
+		const onDidChange = store.add(new Emitter<string>());
+		let children = ['a'];
+		let failing = false;
+		testObject.createTreeView<string>('refreshFailureTreeProvider', {
+			treeDataProvider: {
+				getChildren: key => key ? children : ['p'],
+				getTreeItem: key => {
+					if (key === 'p' && failing) {
+						throw new Error('Expected failure');
+					}
+					return { label: key, collapsibleState: key === 'p' ? TreeItemCollapsibleState.Expanded : TreeItemCollapsibleState.None };
+				},
+				onDidChangeTreeData: onDidChange.event
+			}
+		}, extensionsDescription);
+		const [parent] = unBatchChildren(await testObject.$getChildren('refreshFailureTreeProvider'))!;
+		await testObject.$getChildren('refreshFailureTreeProvider', [parent.handle]);
+
+		failing = true;
+		children = ['b'];
+		const refreshed = Event.toPromise(target.onRefresh.event);
+		onDidChange.fire('p');
+		const itemsToRefresh = await refreshed;
+
+		assert.deepStrictEqual({
+			refreshed: Object.values(itemsToRefresh).map(item => item.handle),
+			children: unBatchChildren(await testObject.$getChildren('refreshFailureTreeProvider', [parent.handle]))?.map(child => child.handle)
+		}, { refreshed: ['0/0:p'], children: ['0/0:p/0:b'] });
+	}));
+
 	test('refresh calls are throttled on roots', () => {
 		return runWithEventMerging((resolve) => {
 			store.add(target.onRefresh.event(actuals => {
@@ -626,6 +667,56 @@ suite('ExtHostTreeView', function () {
 			.then(elements => {
 				assert.deepStrictEqual(unBatchChildren(elements)?.map(e => e.handle), ['0/0:a', '0/0:b']);
 			});
+	});
+
+	for (const failure of ['getTreeItem throws', 'registering the tree item throws'] as const) {
+		test(`a failing child only fails its own parent in a batched request: ${failure}`, async () => {
+			const children: Record<string, string[]> = { p1: ['a'], p2: ['b', 'broken'], p3: ['c'] };
+			testObject.createTreeView<string>('batchFailureTreeProvider', {
+				treeDataProvider: {
+					getChildren: key => key ? children[key] ?? [] : Object.keys(children),
+					getTreeItem: key => {
+						if (key !== 'broken') {
+							return { label: key, collapsibleState: children[key] ? TreeItemCollapsibleState.Expanded : TreeItemCollapsibleState.None };
+						}
+						if (failure === 'getTreeItem throws') {
+							throw new Error('ENOENT: broken');
+						}
+						return { get label(): string { throw new Error('ENOENT: broken'); } };
+					}
+				}
+			}, extensionsDescription);
+			const roots = unBatchChildren(await testObject.$getChildren('batchFailureTreeProvider'))!.map(root => root.handle);
+
+			const batch = await testObject.$getChildren('batchFailureTreeProvider', roots);
+			// Requesting the failed parent again fails again, instead of returning the children registered before the failure
+			const retry = await testObject.$getChildren('batchFailureTreeProvider', [roots[1]]);
+
+			assert.deepStrictEqual({ batch: batchHandles(batch), retry: batchHandles(retry) }, {
+				batch: [[0, '0/0:p1/0:a'], { index: 1, message: 'ENOENT: broken' }, [2, '0/0:p3/0:c']],
+				retry: [{ index: 0, message: 'ENOENT: broken' }]
+			});
+		});
+	}
+
+	test('a canceled children request is not reported as an error in a batched request', async () => {
+		const children: Record<string, string[]> = { p1: ['a'], p2: ['b'], p3: ['c'] };
+		testObject.createTreeView<string>('batchCancellationTreeProvider', {
+			treeDataProvider: {
+				getChildren: key => {
+					if (key === 'p2') {
+						throw new CancellationError();
+					}
+					return key ? children[key] ?? [] : Object.keys(children);
+				},
+				getTreeItem: key => ({ label: key, collapsibleState: children[key] ? TreeItemCollapsibleState.Expanded : TreeItemCollapsibleState.None })
+			}
+		}, extensionsDescription);
+		const roots = unBatchChildren(await testObject.$getChildren('batchCancellationTreeProvider'))!.map(root => root.handle);
+
+		const batch = await testObject.$getChildren('batchCancellationTreeProvider', roots);
+
+		assert.deepStrictEqual(batchHandles(batch), [[0, '0/0:p1/0:a'], [2, '0/0:p3/0:c']]);
 	});
 
 	test('dispose and re-register tree view', async () => {
@@ -881,12 +972,7 @@ suite('ExtHostTreeView', function () {
 
 	function loadCompleteTree(treeId: string, element?: string): Promise<null> {
 		return testObject.$getChildren(treeId, element ? [element] : undefined)
-			.then(elements => {
-				if (!elements || elements?.length === 0) {
-					return null;
-				}
-				return elements[0].slice(1).map(e => loadCompleteTree(treeId, (e as ITreeItem).handle));
-			})
+			.then(elements => unBatchChildren(elements)?.map(e => loadCompleteTree(treeId, e.handle)))
 			.then(() => null);
 	}
 

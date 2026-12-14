@@ -25,7 +25,7 @@ import { IChatEntitlementService } from '../../../../../services/chat/common/cha
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IRemoteAgentConnection, IRemoteAgentService } from '../../../../../services/remote/common/remoteAgentService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
-import { AgentHostModelSourceStatusService, IAgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
+import { AgentHostModelSourceStatusService, IAgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { AgentHostRemoteByokNotificationContribution } from '../../../browser/agentSessions/agentHost/agentHostRemoteByokNotification.js';
 import { ChatInputNotificationSeverity, IChatInputNotificationContext, IChatInputNotificationService, resolveChatInputNotificationBody } from '../../../browser/widget/input/chatInputNotificationService.js';
 import { ChatInputNotificationWidget } from '../../../browser/widget/input/chatInputNotificationWidget.js';
@@ -140,6 +140,10 @@ suite('AgentHostRemoteByokNotification', () => {
 			get environmentReads() { return environmentReads; },
 			getNotification,
 			isVisible: (inputContext = context()) => !!getNotification(inputContext),
+			description(inputContext = context()) {
+				const notification = getNotification(inputContext);
+				return notification && resolveChatInputNotificationBody(notification, inputContext, error => { throw error; })?.description;
+			},
 			show(inputContext = context()) {
 				const notification = getNotification(inputContext);
 				assert.ok(notification);
@@ -175,7 +179,11 @@ suite('AgentHostRemoteByokNotification', () => {
 				sentimentChanged.fire();
 			},
 			setServing(...authorities: string[]) {
-				modelSourceStatus.setServedModels(new Set(), new Set(authorities));
+				modelSourceStatus.setServedModels(new Set(), new Set(authorities), new Set(authorities));
+			},
+			/** The hosts call BYOK models directly, but none of this window's current ones. */
+			setServable(...authorities: string[]) {
+				modelSourceStatus.setServedModels(new Set(), new Set(), new Set(authorities));
 			},
 		};
 	}
@@ -322,6 +330,25 @@ suite('AgentHostRemoteByokNotification', () => {
 			],
 			refreshes: 3,
 		});
+	});
+
+	test('says the models can\'t be called directly when the session\'s host calls BYOK models directly', async () => {
+		const fixture = createFixture({ models: [createModel()], remoteAuthority: 'ssh-remote+host' });
+		await Promise.resolve();
+		const workspace = context({ sessionType: 'agent-host-copilotcli' });
+		const descriptions = () => ({ remoteHost: fixture.description(), workspace: fixture.description(workspace) });
+		const unsupported = 'Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.';
+		const unreachable = 'This agent host only uses models it can call directly, not models with settings it can\'t apply, such as model options or request headers that may carry credentials. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.';
+		const states = [descriptions()];
+		fixture.setServable('host');
+		states.push(descriptions());
+		fixture.setServable(AMBIENT_AGENT_HOST_AUTHORITY);
+		states.push(descriptions());
+		assert.deepStrictEqual(states, [
+			{ remoteHost: unsupported, workspace: unsupported },
+			{ remoteHost: unreachable, workspace: unsupported },
+			{ remoteHost: unsupported, workspace: unreachable },
+		]);
 	});
 
 	test('refreshes existing inputs when the first BYOK model is added', () => {

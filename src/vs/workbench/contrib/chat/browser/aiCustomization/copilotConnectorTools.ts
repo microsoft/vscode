@@ -8,7 +8,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../base/
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage, isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { escapeUntrustedMarkdown, MarkdownString } from '../../../../../base/common/htmlContent.js';
-import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { LRUCache } from '../../../../../base/common/map.js';
 import { waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -42,6 +42,9 @@ type ConnectorSuggestionBlocker = 'connected' | 'authenticationRequired' | 'conn
 type SuggestConnectorNotShownReason = ConnectorSuggestionBlocker | Exclude<CopilotConnectorsAvailability, 'available'> | 'unknownConnector' | 'ambiguousConnector' | 'missingReason' | 'autopilot' | 'noUserChoice';
 
 type SuggestConnectorOutcome = 'connected' | 'connectFailed' | 'connectCancelled' | 'notNow' | 'dontSuggestAgain' | 'notShown';
+
+/** What telemetry records for a suggestion: the outcome the agent received, or dismissed when a shown card got no choice. */
+type SuggestionTelemetryOutcome = SuggestConnectorOutcome | 'dismissed';
 
 const enum SuggestConnectorOption {
 	Connect = 'connect',
@@ -95,22 +98,31 @@ type InvocationDecision =
 	| Extract<SuggestionDecision, { readonly kind: 'notShown' }>
 	| { readonly kind: 'show'; readonly connector: SuggestedConnector; readonly shownAt?: number };
 
+/** A shown suggestion that waits for the user's choice. Disposing it stops watching for its dismissal. */
+interface IPendingSuggestion extends IDisposable {
+	readonly shownAt: number;
+	/** Records the suggestion as dismissed, unless it already got a choice, and stops watching it. */
+	dismiss(): void;
+}
+
 type CopilotConnectorSuggestionEvent = {
-	outcome: SuggestConnectorOutcome;
+	outcome: SuggestionTelemetryOutcome;
 	notShownReason: string | undefined;
 	connector: string;
 	connectionStatus: string;
 	durationMs: number;
+	choiceMs: number;
 };
 
 type CopilotConnectorSuggestionClassification = {
 	owner: 'benibenj';
 	comment: 'Tracks agent suggestions to connect a Copilot connector and how the user responded, to measure whether suggestions lead to connected connectors.';
-	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The user\'s choice on the suggestion, the result of connecting, or notShown when no suggestion was shown.' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The user\'s choice on the suggestion, the result of connecting, notShown when no suggestion was shown, or dismissed when a shown suggestion got no choice because its turn was stopped or ended.' };
 	notShownReason: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Bounded reason a suggestion was not shown, such as connected, declinedByUser or alreadySuggested.' };
 	connector: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Connector catalog name with the githubcopilot prefix or on the explicit allowlist, or other.' };
 	connectionStatus: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Catalog connection state of the connector when the suggestion was evaluated, or none when no connector matched.' };
-	durationMs: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Milliseconds from showing the suggestion until the user chose and any connection finished; 0 when no suggestion was shown.' };
+	durationMs: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Milliseconds from showing the suggestion until the user chose and any connection finished, or until it was dismissed; 0 when no suggestion was shown.' };
+	choiceMs: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Milliseconds from showing the suggestion until the user chose an option, before any connection started; -1 when no option was chosen.' };
 };
 
 const maxListedDescriptionLength = 200;
@@ -336,6 +348,9 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 	/** The decision each tool call was prepared with, so the invocation acts on the suggestion the user saw. */
 	private readonly decisions = new LRUCache<string, SuggestionDecision>(50);
 
+	/** Shown suggestions waiting for the user's choice, keyed by tool call. */
+	private readonly pendingSuggestions = this._register(new DisposableMap<string, IPendingSuggestion>());
+
 	/** Continuations waiting for the turn that connected a connector to end, keyed by chat session resource. */
 	private readonly continuations = this._register(new DisposableMap<string>());
 
@@ -406,6 +421,7 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 		}
 
 		const { connector } = decision;
+		this.watchForDismissal(context.toolCallId, connector, decision.shownAt, context.chatSessionResource, token);
 		const reconnect = connector.connectionStatus === 'error';
 		const reason = truncate(String(context.parameters.reason).trim(), maxReasonLength);
 		return {
@@ -440,6 +456,8 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 	}
 
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
+		// The tools service invokes the tool as soon as the user picks an option on the card.
+		const choseAt = Date.now();
 		const decision = await this.getInvocationDecision(invocation, token);
 		if (decision.kind === 'notShown') {
 			return this.finish(invocation, { outcome: 'notShown', reason: decision.reason, message: decision.message, ...toResultConnector(decision.connector) }, decision.connector, 0);
@@ -448,14 +466,15 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 		const { connector, shownAt } = decision;
 		const displayName = connector.displayName;
 		const elapsed = () => shownAt === undefined ? 0 : Date.now() - shownAt;
+		const choiceMs = shownAt === undefined ? -1 : choseAt - shownAt;
 		switch (invocation.selectedCustomButton) {
 			case SuggestConnectorOption.Connect:
 				break;
 			case SuggestConnectorOption.NotNow:
-				return this.finish(invocation, { outcome: 'notNow', ...toResultConnector(connector), message: `The user chose not to connect ${displayName} now. Continue without it and do not suggest it again in this conversation.` }, connector, elapsed());
+				return this.finish(invocation, { outcome: 'notNow', ...toResultConnector(connector), message: `The user chose not to connect ${displayName} now. Continue without it and do not suggest it again in this conversation.` }, connector, elapsed(), choiceMs);
 			case SuggestConnectorOption.DontSuggestAgain:
 				this.suggestionService.decline(connector.name);
-				return this.finish(invocation, { outcome: 'dontSuggestAgain', ...toResultConnector(connector), message: `The user asked never to be offered ${displayName} again. Continue without it and do not suggest it again.` }, connector, elapsed());
+				return this.finish(invocation, { outcome: 'dontSuggestAgain', ...toResultConnector(connector), message: `The user asked never to be offered ${displayName} again. Continue without it and do not suggest it again.` }, connector, elapsed(), choiceMs);
 			default:
 				// The suggestion was approved without a choice, for example by a hook; never connect on the user's behalf.
 				return this.finish(invocation, { outcome: 'notShown', reason: 'noUserChoice', ...toResultConnector(connector), message: `The user did not choose whether to connect ${displayName}. Continue without it.` }, connector, 0);
@@ -474,14 +493,48 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 			await this.connectorsService.connect(connector.name, token);
 		} catch (error) {
 			if (isCancellationError(error)) {
-				return this.finish(invocation, { outcome: 'connectCancelled', ...toResultConnector(connector), message: `Connecting ${displayName} was cancelled. Continue without it and do not suggest it again in this conversation.` }, connector, elapsed());
+				return this.finish(invocation, { outcome: 'connectCancelled', ...toResultConnector(connector), message: `Connecting ${displayName} was cancelled. Continue without it and do not suggest it again in this conversation.` }, connector, elapsed(), choiceMs);
 			}
-			return this.finish(invocation, { outcome: 'connectFailed', ...toResultConnector(connector), message: `Connecting ${displayName} failed: ${getErrorMessage(error)} Tell the user, and do not suggest it again in this conversation.` }, connector, elapsed());
+			return this.finish(invocation, { outcome: 'connectFailed', ...toResultConnector(connector), message: `Connecting ${displayName} failed: ${getErrorMessage(error)} Tell the user, and do not suggest it again in this conversation.` }, connector, elapsed(), choiceMs);
 		}
 		const message = this.continueWhenTurnEnds(invocation.context?.sessionResource, displayName)
 			? `${displayName} is connected. Its tools are expected once this turn ends, when the conversation continues automatically. End your turn now with one short sentence; do not continue the request yourself.`
 			: `${displayName} is connected. Its tools load after this turn ends, so finish your response and tell the user you can continue with ${displayName} once they reply.`;
-		return this.finish(invocation, { outcome: 'connected', ...toResultConnector(connector), message }, connector, elapsed());
+		return this.finish(invocation, { outcome: 'connected', ...toResultConnector(connector), message }, connector, elapsed(), choiceMs);
+	}
+
+	/**
+	 * Records a shown suggestion that gets no choice, because its tool call was cancelled or its turn ended while the
+	 * card waited, so telemetry accounts for every suggestion the user saw. A choice ends the watch.
+	 */
+	private watchForDismissal(toolCallId: string, connector: ICopilotConnector, shownAt: number, sessionResource: URI | undefined, token: CancellationToken): void {
+		const store = new DisposableStore();
+		const pending: IPendingSuggestion = {
+			shownAt,
+			dismiss: () => {
+				if (this.pendingSuggestions.get(toolCallId) === pending) {
+					this.pendingSuggestions.deleteAndDispose(toolCallId);
+					this.logSuggestion('dismissed', undefined, connector, Date.now() - shownAt, -1);
+				}
+			},
+			dispose: () => store.dispose(),
+		};
+		this.pendingSuggestions.set(toolCallId, pending);
+		store.add(token.onCancellationRequested(() => pending.dismiss()));
+		const response = sessionResource ? this.chatService.getSession(sessionResource)?.lastRequest?.response : undefined;
+		if (response?.isIncomplete.get()) {
+			const cancellation = new CancellationTokenSource();
+			store.add(toDisposable(() => cancellation.dispose(true)));
+			waitForState(response.isIncomplete, incomplete => !incomplete, undefined, cancellation.token).then(() => pending.dismiss(), () => { });
+		}
+	}
+
+	override dispose(): void {
+		// Once the tool is gone, for example because suggestions were turned off, a waiting card can't get a choice.
+		for (const pending of [...this.pendingSuggestions.values()]) {
+			pending.dismiss();
+		}
+		super.dispose();
 	}
 
 	/**
@@ -491,6 +544,8 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 	private async getInvocationDecision(invocation: IToolInvocation, token: CancellationToken): Promise<InvocationDecision> {
 		const prepared = this.decisions.get(invocation.callId);
 		this.decisions.delete(invocation.callId);
+		const shownAt = this.pendingSuggestions.get(invocation.callId)?.shownAt;
+		this.pendingSuggestions.deleteAndDispose(invocation.callId);
 		const card = invocation.toolSpecificData?.kind === 'connectorSuggestion' ? invocation.toolSpecificData : undefined;
 		if (!card) {
 			return prepared ?? this.decide(invocation.parameters, getConversation(invocation.originatingChatResource, invocation.context?.sessionResource), invocation.context?.sessionResource, token);
@@ -499,7 +554,7 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 			return prepared;
 		}
 		const connectionStatus = this.connectorsService.connectors.find(connector => connector.name === card.name)?.connectionStatus ?? 'unknown';
-		return { kind: 'show', connector: { name: card.name, displayName: card.displayName, connectionStatus } };
+		return { kind: 'show', connector: { name: card.name, displayName: card.displayName, connectionStatus }, shownAt };
 	}
 
 	/**
@@ -592,14 +647,8 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 		return isAutopilotLevel(requestLevel) || isAutopilotLevel(widget?.input.currentModeInfo.permissionLevel);
 	}
 
-	private finish(invocation: IToolInvocation, result: ISuggestConnectorResult, connector: SuggestedConnector | undefined, durationMs: number): IToolResult {
-		this.telemetryService.publicLog2<CopilotConnectorSuggestionEvent, CopilotConnectorSuggestionClassification>('copilotConnectors.suggestion', {
-			outcome: result.outcome,
-			notShownReason: result.outcome === 'notShown' ? result.reason : undefined,
-			connector: toCopilotConnectorTelemetryName(connector?.name),
-			connectionStatus: connector?.connectionStatus ?? 'none',
-			durationMs,
-		});
+	private finish(invocation: IToolInvocation, result: ISuggestConnectorResult, connector: SuggestedConnector | undefined, durationMs: number, choiceMs = -1): IToolResult {
+		this.logSuggestion(result.outcome, result.outcome === 'notShown' ? result.reason : undefined, connector, durationMs, choiceMs);
 		const output = JSON.stringify(result, undefined, 2);
 		const name = connector?.displayName;
 		return {
@@ -610,6 +659,17 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 				output: [{ type: 'embed', isText: true, mimeType: 'application/json', value: output }],
 			},
 		};
+	}
+
+	private logSuggestion(outcome: SuggestionTelemetryOutcome, notShownReason: string | undefined, connector: SuggestedConnector | undefined, durationMs: number, choiceMs: number): void {
+		this.telemetryService.publicLog2<CopilotConnectorSuggestionEvent, CopilotConnectorSuggestionClassification>('copilotConnectors.suggestion', {
+			outcome,
+			notShownReason,
+			connector: toCopilotConnectorTelemetryName(connector?.name),
+			connectionStatus: connector?.connectionStatus ?? 'none',
+			durationMs,
+			choiceMs,
+		});
 	}
 }
 

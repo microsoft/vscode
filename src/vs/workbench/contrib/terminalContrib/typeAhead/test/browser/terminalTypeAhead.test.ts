@@ -1361,7 +1361,7 @@ suite('Workbench - Terminal Typeahead', () => {
 		}
 
 		for (const ending of ['\x07', 'timeout']) {
-			test(`restores a fish repaint underneath a rejected prediction on ${ending}`, async () => {
+			test(`restores a fish repaint underneath a rejected prediction on ${ending === '\x07' ? 'BEL' : ending}`, async () => {
 				const TerminalCtor = (await importAMDNodeModule<typeof import('@xterm/xterm')>('@xterm/xterm', 'lib/xterm.js')).Terminal;
 				const control = ds.add(new TerminalCtor({ allowProposedApi: true, cols: 20, rows: 3 }));
 				await writeP(control, '$ a');

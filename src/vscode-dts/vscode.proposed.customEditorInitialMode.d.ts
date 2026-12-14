@@ -20,7 +20,8 @@ declare module 'vscode' {
 	export interface CustomTextEditorOpenContext {
 		/**
 		 * Optional hint for the initial mode of the editor requested by the opener,
-		 * without changing the user's persisted default.
+		 * without changing the user's persisted default. Passed only when initially
+		 * resolving the editor; reused open editors keep their current mode.
 		 */
 		readonly initialMode?: CustomTextEditorInitialMode;
 	}
