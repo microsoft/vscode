@@ -99,7 +99,7 @@ export class FileEditTracker extends Disposable {
 		/** The session that owns the chat, read when an edit is attributed: it can change while the chat runs. */
 		private readonly _owner: () => string,
 		private readonly _provider: string | undefined,
-		private readonly _paths: { toUri(path: string): URI; toFileServiceUri(path: string): URI } = { toUri: URI.file, toFileServiceUri: URI.file },
+		private readonly _paths: { toUri(path: string): URI; toFileServiceUri(path: string): URI; readFile?(resource: URI): Promise<{ readonly value: VSBuffer }> } = { toUri: URI.file, toFileServiceUri: URI.file },
 		@ISessionDataService private readonly _sessionDataService: ISessionDataService,
 		@IFileService private readonly _fileService: IFileService,
 		@ILogService private readonly _logService: ILogService,
@@ -419,7 +419,7 @@ export class FileEditTracker extends Disposable {
 
 	private async _readFileWithExistence(filePath: string): Promise<IFileSnapshot> {
 		try {
-			const content = await this._fileService.readFile(this._paths.toFileServiceUri(filePath));
+			const content = await (this._paths.readFile ?? (resource => this._fileService.readFile(resource)))(this._paths.toFileServiceUri(filePath));
 			return { content: content.value, existed: true };
 		} catch (err) {
 			this._logService.trace(`[FileEditTracker] Could not read file for snapshot: ${filePath}`, err);

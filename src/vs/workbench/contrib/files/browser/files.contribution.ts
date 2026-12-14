@@ -40,6 +40,7 @@ import { IUntitledDocumentTelemetryService } from '../../../services/untitled/co
 import { UntitledDocumentTelemetry } from './untitledDocumentTelemetry.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { URI } from '../../../../base/common/uri.js';
+import { AgentHostFilesEncodingConfigKey } from '../../../../platform/agentHost/common/agentHostSchema.js';
 
 class FileUriLabelContribution implements IWorkbenchContribution {
 
@@ -216,7 +217,8 @@ configurationRegistry.registerConfiguration({
 			'description': nls.localize('encoding', "The default character set encoding to use when reading and writing files. This setting can also be configured per language."),
 			'scope': ConfigurationScope.LANGUAGE_OVERRIDABLE,
 			'enumDescriptions': Object.keys(SUPPORTED_ENCODINGS).map(key => SUPPORTED_ENCODINGS[key].labelLong),
-			'enumItemLabels': Object.keys(SUPPORTED_ENCODINGS).map(key => SUPPORTED_ENCODINGS[key].labelLong)
+			'enumItemLabels': Object.keys(SUPPORTED_ENCODINGS).map(key => SUPPORTED_ENCODINGS[key].labelLong),
+			'agentHost': { key: AgentHostFilesEncodingConfigKey }
 		},
 		'files.autoGuessEncoding': {
 			'type': 'boolean',

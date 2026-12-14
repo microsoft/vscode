@@ -22,7 +22,7 @@ import { fileURLToPath } from 'url';
 import { Barrier, DeferredPromise, disposableTimeout, raceTimeout, retry, Sequencer, timeout } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
-import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
+import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -6333,6 +6333,19 @@ suite('AgentService (node dispatcher)', () => {
 
 			assert.deepStrictEqual(showBlobCalls, [{ workingDirectory: repoA.toString(), ref: 'baseSha', repoRelativePath: 'src/app.ts' }]);
 			assert.strictEqual(result.data, 'blob:src/app.ts');
+		});
+
+		test('git-blob read as Base64 returns the blob bytes, so a file in a non-UTF-8 encoding keeps them', async () => {
+			const repoA = URI.file('/workspace/repoA');
+			const gitService = createBlobGitService(new Map([[repoA.toString(), repoA]]), []);
+			const windows1252 = VSBuffer.wrap(new Uint8Array([0x73, 0x65, 0xF1, 0x61, 0x6C])); // "señal"
+			gitService.showBlob = async () => windows1252;
+			const { service: localService, session } = await createBlobSession(gitService, [repoA]);
+
+			const blobUri = URI.parse(buildGitBlobUri(session.toString(), 'baseSha', 'config.txt', '/workspace/repoA/config.txt'));
+			const result = await localService.resourceRead(blobUri, ContentEncoding.Base64);
+
+			assert.deepStrictEqual({ encoding: result.encoding, bytes: [...decodeBase64(result.data).buffer] }, { encoding: ContentEncoding.Base64, bytes: [...windows1252.buffer] });
 		});
 
 		test('git-blob of a file in a repository found inside a single folder that is not one resolves against that repository', async () => {

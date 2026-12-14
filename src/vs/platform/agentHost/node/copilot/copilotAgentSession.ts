@@ -58,7 +58,7 @@ import { readCopilotShellAttachment, readCopilotShellId, toCopilotBackgroundShel
 import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH, SESSION_SANDBOX_PATHS_CHANGED, type ISandboxPathGrant } from '../../common/sandboxPathGrant.js';
 import { getSessionPathDisplay, type ISessionPathDisplay, type ISessionPathRoot } from '../../common/sessionPathDisplay.js';
 import { getCopilotBrowserSandboxNetworkRestrictions } from './copilotSandboxPolicy.js';
-import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, platformRootSchema, platformSessionSchema, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
+import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostFilesEncodingConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, platformRootSchema, platformSessionSchema, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
 import { copilotConnectorRecoveryAction, copilotConnectorServers, reconcileCopilotConnectors, type ICopilotConnectorServer, type ICopilotConnectorServers } from './copilotConnectors.js';
 import { copilotConnectorsScope } from '../../../github/common/connectors/connectors.js';
 import { createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
@@ -136,6 +136,7 @@ import { imageGenerationToolMetaKey } from '../../common/meta/agentImageGenerati
 import { COPILOT_VIRTUAL_SESSION_STATE_PATH, copilotSdkPathToUri, createCopilotSdkPathMapper, resolveCopilotSdkPath, toCopilotWorkspace, type ICopilotSdkPathMapper } from './copilotWorkspace.js';
 import { toAgentClientUri } from '../../common/agentClientUri.js';
 import { FileEditTracker } from '../shared/fileEditTracker.js';
+import { ToolFileEncodingTranscoder } from '../shared/toolFileEncoding.js';
 import { ICopilotApiService, resolveCopilotChatTelemetryContext, type IRestrictedTelemetryContext } from '../shared/copilotApiService.js';
 import type { IAgentHostRestrictedTelemetryContext } from '../agentHostRestrictedTelemetry.js';
 import { buildChatErrorInfoFromCopilotSdkFields, createStaticContextBlockedError, isCopilotSdkHookError, STATIC_CONTEXT_BLOCKED_WARNING_TYPE } from './copilotSdkChatError.js';
@@ -1784,6 +1785,10 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _pendingSessionTakeovers = new PendingRequestRegistry<boolean>();
 	/** File edit tracker for this session. */
 	private readonly _editTracker: FileEditTracker;
+	/** Shows files in the configured `files.encoding` to the runtime's UTF-8 file tools as UTF-8. */
+	private readonly _toolFileEncodings: ToolFileEncodingTranscoder;
+	/** The files {@link _toolFileEncodings} holds for each running tool call. */
+	private readonly _toolCallEncodedFiles = new Map<string, readonly URI[]>();
 	private readonly _grepSearchNudge: CopilotGrepSearchNudge;
 	private readonly _hookToolDenials = new CopilotHookToolDenials();
 	private readonly _pendingOutputCaptures = new Set<Promise<void>>();
@@ -2938,13 +2943,15 @@ export class CopilotAgentSession extends Disposable {
 
 		// Keep the connection warm; asynchronous consumers acquire their own references.
 		this._register(this._sessionDataService.openDatabase(this._storageUri));
+		this._toolFileEncodings = this._instantiationService.createInstance(ToolFileEncodingTranscoder, () => this._configurationService.getRootValue(platformRootSchema, AgentHostFilesEncodingConfigKey));
 		this._editTracker = this._register(this._instantiationService.createInstance(
 			FileEditTracker,
 			{ storage: this._storageUri, chat: this._chatChannelUri },
 			() => this._ownerSessionUri.toString(),
 			COPILOT_CLI_AGENT_PROVIDER_ID,
-			{ toUri: path => copilotSdkPathToUri(this._pathMapper, path), toFileServiceUri: path => this._sdkFileServiceUri(path) },
+			{ toUri: path => copilotSdkPathToUri(this._pathMapper, path), toFileServiceUri: path => this._sdkFileServiceUri(path), readFile: resource => this._toolFileEncodings.readFile(resource) },
 		));
+		this._register(toDisposable(() => void this._toolFileEncodings.releaseAll()));
 		// The edit tool calls wait for the host's changes of their files (see `_handlePreToolUse`),
 		// so the user can undo changes while the agent works, and the agent is told.
 		this._register(this._fileEditCoordinator.registerCoordinatedProvider(COPILOT_CLI_AGENT_PROVIDER_ID));
@@ -12334,6 +12341,7 @@ export class CopilotAgentSession extends Disposable {
 				const mode = this._getConfiguredAgentMode();
 				await Promise.all(filePaths.map(p => this._editTracker.trackEditStart(p, mode, input.toolArgs)));
 			}
+			await this._acquireToolFileEncodings(input);
 		} catch (error) {
 			this._logService.error(error, `[Copilot:${this.sessionId}] Failed in onPreToolUse: tool=${input.toolName}`);
 			throw error;
@@ -12342,6 +12350,7 @@ export class CopilotAgentSession extends Disposable {
 
 	private async _handlePostToolUse(input: PostToolUseHookInput): Promise<PostToolUseHookOutput> {
 		try {
+			await this._releaseToolFileEncodings(input.toolCallId);
 			if (isEditTool(input.toolName, getToolCommand(input))) {
 				const filePaths = this._getEditFilePaths(input.toolArgs);
 				await Promise.all(filePaths.map(p => this._editTracker.completeEdit(p, input.toolArgs)));
@@ -12386,8 +12395,41 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	/** The agent's edit may have failed because the user undid changes it built on, so it's told. */
-	private _handlePostToolUseFailure(_input: PostToolUseFailureHookInput): PostToolUseFailureHookOutput | undefined {
+	private _handlePostToolUseFailure(input: PostToolUseFailureHookInput): PostToolUseFailureHookOutput | undefined {
+		void this._releaseToolFileEncodings(input.toolCallId);
 		return this._takeDiscardedEditNotes();
+	}
+
+	/** The local files a runtime file tool reads or writes, whose `files.encoding` it can't handle itself. */
+	private _getToolFileResources(input: PreToolUseHookInput): URI[] {
+		const command = getToolCommand(input);
+		const isViewTool = input.toolName === CopilotToolName.View || (input.toolName === CopilotToolName.StrReplaceEditor && command === 'view');
+		if (!isViewTool && !isEditTool(input.toolName, command)) {
+			return [];
+		}
+		return this._getEditFilePaths(input.toolArgs).map(path => copilotSdkPathToUri(this._pathMapper, path)).filter(resource => resource.scheme === Schemas.file);
+	}
+
+	private async _acquireToolFileEncodings(input: PreToolUseHookInput): Promise<void> {
+		const resources = this._getToolFileResources(input);
+		if (!resources.length) {
+			return;
+		}
+		await Promise.all(resources.map(resource => this._toolFileEncodings.acquire(resource)));
+		// Without an id the tool's files are released when the session goes idle.
+		if (input.toolCallId) {
+			this._toolCallEncodedFiles.set(input.toolCallId, resources);
+		}
+	}
+
+	/** Call when a tool call finished, whatever its outcome. Only the first call for a tool call releases its files. */
+	private async _releaseToolFileEncodings(toolCallId: string | undefined): Promise<void> {
+		const resources = toolCallId !== undefined ? this._toolCallEncodedFiles.get(toolCallId) : undefined;
+		if (!toolCallId || !resources) {
+			return;
+		}
+		this._toolCallEncodedFiles.delete(toolCallId);
+		await Promise.all(resources.map(resource => this._toolFileEncodings.release(resource)));
 	}
 
 	private _takeDiscardedEditNotes(): { readonly additionalContext: string } | undefined {
@@ -13470,6 +13512,8 @@ export class CopilotAgentSession extends Disposable {
 			turn?.trackToolCompletion(completion);
 		};
 		store.add(wrapper.onToolComplete(e => {
+			// Denied, rejected and timed out tool calls get no post-tool hook.
+			void this._releaseToolFileEncodings(e.data.toolCallId);
 			// Billing survives cancellation; capture ownership before display cleanup removes the tool.
 			handleMeteredToolUsage(e);
 			if (this._surfacedProvisionalFusionToolCallIds.delete(e.data.toolCallId) && !this._activeToolCalls.has(e.data.toolCallId)) {
@@ -13608,6 +13652,8 @@ export class CopilotAgentSession extends Disposable {
 			this._logService.info(`[Copilot:${sessionId}] Session idle`);
 			if (!e.agentId) {
 				this._pendingTaskCompletion = undefined;
+				this._toolCallEncodedFiles.clear();
+				void this._toolFileEncodings.releaseAll();
 			}
 			const idleFromFailedExecution = !e.agentId && !e.data.aborted && this._failedExecutionIdlePending;
 			if (!e.agentId) {
