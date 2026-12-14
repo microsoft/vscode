@@ -2865,6 +2865,26 @@ suite('Agent Host Session Config Picker', () => {
 		});
 	});
 
+	test('uncommitted files count replaces an initially populated Modified Files section on refresh', async () => {
+		const services = setupServices(store);
+		const change = (path: string): IChatSessionFileChange2 => ({ uri: URI.file(`/repo/${path}`), modifiedUri: URI.file(`/repo/${path}`), insertions: 1, deletions: 0 });
+		const suggestions = new TestWorktreeSuggestionService(WorktreeSuggestionVariant.UncommittedFilesCount, [change('old.ts'), change('README.md')]);
+		services.instantiationService.stub(IWorktreeSuggestionService, suggestions);
+		services.provider.config = makeRepoConfig('main', 'folder');
+		services.workspaceObs.set(makeWorkspace(2), undefined);
+		const { container } = renderAttachedPicker(store, services);
+		const rows = () => services.actionWidget.items.map(item => item.kind === ActionListItemKind.Separator ? `[${item.label}]` : item.label);
+
+		isolationSlot(container)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const initial = rows();
+		suggestions.setChanges([change('new.ts')]);
+		assert.deepStrictEqual({ initial, refreshed: rows() }, {
+			initial: ['Branch', 'New Worktree', '[2 Modified Files]', 'old.ts', 'README.md'],
+			refreshed: ['Branch', 'New Worktree', '[1 Modified File]', 'new.ts'],
+		});
+	});
+
 	test('uncommitted files count counts as shown only while the count shows, or once its picker lists the files', async () => {
 		const services = setupServices(store);
 		const suggestions = new TestWorktreeSuggestionService(WorktreeSuggestionVariant.Off, []);
@@ -3607,8 +3627,8 @@ suite('Agent Host Session Config Picker', () => {
 	});
 
 	test('branch picker opens during loading and applies the current filter without focusing a row', async () => {
-		const services = setupServices(store);
-		services.provider.config = makeDynamicBranchConfig('main');
+		const services = setupServices(store, { createBranchSupported: true });
+		services.provider.config = makeDynamicBranchConfig('main', 'folder');
 		services.provider.completions = ['main', 'dev'].map(value => ({ value, label: value }));
 		const barrier = services.provider.completionBarrier = new DeferredPromise<void>();
 		const { container } = renderPicker(store, services);
@@ -3625,13 +3645,15 @@ suite('Agent Host Session Config Picker', () => {
 			openedWhileLoading,
 			itemsWhileLoading,
 			items: branchRows(services.actionWidget.items),
+			alwaysVisibleActions: services.actionWidget.items.filter(item => item.showAlways).map(item => getCreateBranchAction(item.item)),
 			completionQueries: services.provider.completionQueries,
 			updates: services.actionWidget.events.filter(event => event === 'updateItems').length,
 			focusedItem: services.actionWidget.focusedItem,
 		}, {
 			openedWhileLoading: true,
-			itemsWhileLoading: ['main', 'Loading branches...'],
-			items: ['main'],
+			itemsWhileLoading: ['main', 'Loading branches...', '|', 'Create New Branch...', 'Create New Branch From...'],
+			items: ['main', '|', 'Create New Branch...', 'Create New Branch From...'],
+			alwaysVisibleActions: ['current', 'from'],
 			completionQueries: [undefined],
 			updates: 1,
 			focusedItem: undefined,

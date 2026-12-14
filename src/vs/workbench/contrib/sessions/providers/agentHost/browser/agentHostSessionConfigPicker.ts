@@ -1332,11 +1332,13 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			? [...items, ...(items.length ? [{ kind: ActionListItemKind.Separator }] : []), {
 				kind: ActionListItemKind.Action,
 				label: CREATE_BRANCH_LABEL,
+				showAlways: true,
 				group: { title: '', icon: Codicon.gitBranchCreate },
 				item: { id: CREATE_BRANCH_ACTION_ID, value: '', label: CREATE_BRANCH_LABEL, run: () => { void this._createBranch(provider, sessionId, property, branchCompletions ?? []).catch(onUnexpectedError); } },
 			}, {
 				kind: ActionListItemKind.Action,
 				label: CREATE_BRANCH_FROM_LABEL,
+				showAlways: true,
 				group: { title: '', icon: Codicon.gitBranchCreate },
 				item: { id: `${CREATE_BRANCH_ACTION_ID}:from`, value: '', label: CREATE_BRANCH_FROM_LABEL, run: () => { void this._createBranch(provider, sessionId, property, branchCompletions ?? [], true).catch(onUnexpectedError); } },
 			}]
@@ -1726,11 +1728,11 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				});
 			});
 		};
-		const buildActionItems = async (query?: string): Promise<IActionListItem<IConfigPickerItem>[]> => {
+		const buildActionItems = async (query?: string) => {
 			const waitingForBranches = branchCompletionsPromise && branchCompletions === undefined;
 			const rawItems = waitingForBranches ? [] : await this._getItems(provider, sessionId, property, schema, query, branchCompletions);
 			if (!this._isCurrentSession(provider, sessionId)) {
-				return [];
+				return { optionItems: [], actionItems: [] };
 			}
 			const { items: filteredItems, policyRestricted } = applyAutoApproveFiltering(rawItems, property, this._configurationService);
 			pickerItems = isolationRecommendation?.decorateOptions(filteredItems) ?? filteredItems;
@@ -1756,10 +1758,11 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			}
 			const optionItems = this._withCreateBranchAction(provider, sessionId, property, isBranchPicker, rows, branchCompletions);
 			const items = isolationRecommendation?.appendItems(optionItems) ?? optionItems;
-			return listsRepositories && !query ? [...this._repositoryListBackItems(provider, sessionId, property, schema, trigger), ...items] : items;
+			const actionItems = listsRepositories && !query ? [...this._repositoryListBackItems(provider, sessionId, property, schema, trigger), ...items] : items;
+			return { optionItems, actionItems };
 		};
 		const branchLoadPending = !!trackedBranchCompletionsPromise && branchCompletions === undefined && !branchCompletionError;
-		const actionItems = await buildActionItems();
+		const { optionItems, actionItems } = await buildActionItems();
 		if (!actionItems.length) {
 			return;
 		}
@@ -1773,7 +1776,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		// filters out everything is shown too, rather than the rows of the pull requests still loading.
 		const updatePullRequestItems = async () => {
 			const query = pullRequestQuery;
-			const updatedItems = await buildActionItems(query);
+			const { actionItems: updatedItems } = await buildActionItems(query);
 			if (!pickerHidden && query === pullRequestQuery) {
 				this._actionWidgetService.updateItems(updatedItems, undefined, { preserveScrollPosition: true });
 			}
@@ -1835,9 +1838,10 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				});
 			},
 			onFilter: schema.enumDynamic
-				? query => {
+				? async query => {
 					findMorePullRequests(query);
-					return isBranchPicker ? buildActionItems(query) : this._filterDelayer.trigger(() => buildActionItems(query));
+					const { actionItems } = await (isBranchPicker ? buildActionItems(query) : this._filterDelayer.trigger(() => buildActionItems(query)));
+					return actionItems;
 				}
 				: undefined,
 			onHide: () => {
@@ -1902,7 +1906,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 				pickerHidden = true;
 				pullRequestSearch?.dispose(true);
 			}),
-			isolationRecommendation?.onDidShow?.(actionItems, items => {
+			isolationRecommendation?.onDidShow?.(optionItems, items => {
 				this._actionWidgetService.updateItems(items, undefined, { preserveScrollPosition: true });
 			}) ?? Disposable.None,
 		);
