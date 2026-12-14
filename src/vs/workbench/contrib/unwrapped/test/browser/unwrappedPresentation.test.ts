@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { formatSplitShare, formatUnwrappedRankingCount, unwrappedChapters, unwrappedChapterText, unwrappedFunFacts, unwrappedNextSteps, unwrappedShareCaption, unwrappedSummary, unwrappedVerdict } from '../../browser/unwrappedPresentation.js';
-import { wrapUnwrappedText } from '../../browser/unwrappedImageExport.js';
+import { unwrappedExportFileName, wrapUnwrappedText } from '../../browser/unwrappedImageExport.js';
 import { aggregateCommits, aggregateEditorActivity, aggregateUnwrapped, parseUnwrappedUsage, rankUnwrappedUsage, recordUnwrappedUsage } from '../../common/unwrapped.js';
 
 suite('VS Code Unwrapped presentation', () => {
@@ -268,6 +268,13 @@ suite('VS Code Unwrapped presentation', () => {
 			'Not a complete usage', 'or billing record.',
 		]);
 	});
+
+	test('names a page image after its page, so a set of pages saves side by side', () => {
+		assert.deepStrictEqual([unwrappedExportFileName(2026), unwrappedExportFileName(2026, 'rhythm'), unwrappedExportFileName(2026, 'Chapter: Tokens!')], [
+			'VS-Code-Reflections-2026.png', 'VS-Code-Reflections-2026-rhythm.png', 'VS-Code-Reflections-2026-chapter-tokens.png',
+		]);
+	});
+
 	test('uses the same friendly names in headlines, rankings, and Accessible View', () => {
 		const base = { session: 'session', harness: 'harness', startedAt: timestamp, completed: true };
 		const snapshot = aggregateUnwrapped([

@@ -248,6 +248,91 @@ const blocks = new Map<string, number>([[unwrappedChars.full, 1], [unwrappedChar
 const lines = new Set<string>([unwrappedChars.horizontal, unwrappedChars.vertical, unwrappedChars.teeRight, unwrappedChars.teeLeft, unwrappedChars.arcDownRight, unwrappedChars.arcDownLeft, unwrappedChars.arcUpRight, unwrappedChars.arcUpLeft, unwrappedChars.commit]);
 
 /**
+ * Draws the characters the field paints as shapes rather than text: shade blocks as filled cells, and box-drawing lines
+ * and commits as strokes, at `x`, `y` in card pixels. Returns false for any other character.
+ */
+export function drawUnwrappedShape(context: CanvasRenderingContext2D, x: number, y: number, ch: string, color: string, alpha: number, device: number): boolean {
+	const shade = blocks.get(ch);
+	if (shade !== undefined) {
+		context.globalAlpha = alpha * shade;
+		context.fillStyle = color;
+		if (ch === unwrappedChars.square) {
+			context.fillRect(Math.round((x + 2) * device), Math.round((y + 3) * device), Math.round((unwrappedCellWidth - 4) * device), Math.round((unwrappedCellHeight - 6) * device));
+		} else if (ch === unwrappedChars.half) {
+			context.fillRect(Math.round((x + 1) * device), Math.round((y + 1) * device), Math.round((unwrappedCellWidth - 3) * device), Math.round((unwrappedCellHeight - 1) * device));
+		} else {
+			context.fillRect(Math.round((x + 0.5) * device), Math.round((y + 2) * device), Math.round((unwrappedCellWidth - 1) * device), Math.round((unwrappedCellHeight - 4) * device));
+		}
+		return true;
+	}
+	if (lines.has(ch)) {
+		drawLine(context, x, y, ch, color, alpha, device);
+		return true;
+	}
+	return false;
+}
+
+function drawLine(context: CanvasRenderingContext2D, x: number, y: number, ch: string, color: string, alpha: number, device: number): void {
+	const w = unwrappedCellWidth;
+	const h = unwrappedCellHeight;
+	const cx = (x + w / 2) * device;
+	const cy = (y + h / 2) * device;
+	const left = x * device;
+	const right = (x + w) * device;
+	const top = y * device;
+	const bottom = (y + h) * device;
+	context.globalAlpha = alpha;
+	context.fillStyle = color;
+	context.strokeStyle = color;
+	context.lineWidth = 1.5 * device;
+	context.lineCap = 'butt';
+	context.beginPath();
+	switch (ch) {
+		case unwrappedChars.commit:
+			// A commit on its lane, as in `git log --graph`: the line runs through the dot.
+			context.moveTo(cx, top);
+			context.lineTo(cx, bottom);
+			context.stroke();
+			context.beginPath();
+			context.arc(cx, cy, 3 * device, 0, Math.PI * 2);
+			context.fill();
+			return;
+		case unwrappedChars.horizontal:
+			context.moveTo(left, cy);
+			context.lineTo(right, cy);
+			break;
+		case unwrappedChars.vertical:
+			context.moveTo(cx, top);
+			context.lineTo(cx, bottom);
+			break;
+		case unwrappedChars.teeRight:
+		case unwrappedChars.teeLeft:
+			context.moveTo(cx, top);
+			context.lineTo(cx, bottom);
+			context.moveTo(cx, cy);
+			context.lineTo(ch === unwrappedChars.teeRight ? right : left, cy);
+			break;
+		case unwrappedChars.arcDownRight:
+			context.moveTo(right, cy);
+			context.quadraticCurveTo(cx, cy, cx, bottom);
+			break;
+		case unwrappedChars.arcDownLeft:
+			context.moveTo(left, cy);
+			context.quadraticCurveTo(cx, cy, cx, bottom);
+			break;
+		case unwrappedChars.arcUpRight:
+			context.moveTo(cx, top);
+			context.quadraticCurveTo(cx, cy, right, cy);
+			break;
+		case unwrappedChars.arcUpLeft:
+			context.moveTo(cx, top);
+			context.quadraticCurveTo(cx, cy, left, cy);
+			break;
+	}
+	context.stroke();
+}
+
+/**
  * The material every page is made of: a grid of monospace characters drawn on a canvas, plus bits that fly free of it.
  * Pages swap scenes, and the bits of one page fly into the next, fall away or sweep through, so loading, transitions
  * and results are one material changing state.
@@ -939,21 +1024,7 @@ export class UnwrappedField extends Disposable {
 		if (alpha <= 0.01 || !this.palette) {
 			return;
 		}
-		const shade = blocks.get(ch);
-		if (shade !== undefined) {
-			context.globalAlpha = alpha * shade;
-			context.fillStyle = this.palette[tone];
-			if (ch === unwrappedChars.square) {
-				context.fillRect(Math.round((x + 2) * device), Math.round((y + 3) * device), Math.round((unwrappedCellWidth - 4) * device), Math.round((unwrappedCellHeight - 6) * device));
-			} else if (ch === unwrappedChars.half) {
-				context.fillRect(Math.round((x + 1) * device), Math.round((y + 1) * device), Math.round((unwrappedCellWidth - 3) * device), Math.round((unwrappedCellHeight - 1) * device));
-			} else {
-				context.fillRect(Math.round((x + 0.5) * device), Math.round((y + 2) * device), Math.round((unwrappedCellWidth - 1) * device), Math.round((unwrappedCellHeight - 4) * device));
-			}
-			return;
-		}
-		if (lines.has(ch)) {
-			this.drawLine(context, x, y, ch, this.palette[tone], alpha, device);
+		if (drawUnwrappedShape(context, x, y, ch, this.palette[tone], alpha, device)) {
 			return;
 		}
 		const sprite = this.sprite(ch, tone, device);
@@ -961,66 +1032,6 @@ export class UnwrappedField extends Disposable {
 			context.globalAlpha = alpha;
 			context.drawImage(sprite, Math.round(x * device), Math.round(y * device));
 		}
-	}
-
-	private drawLine(context: CanvasRenderingContext2D, x: number, y: number, ch: string, color: string, alpha: number, device: number): void {
-		const w = unwrappedCellWidth;
-		const h = unwrappedCellHeight;
-		const cx = (x + w / 2) * device;
-		const cy = (y + h / 2) * device;
-		const left = x * device;
-		const right = (x + w) * device;
-		const top = y * device;
-		const bottom = (y + h) * device;
-		context.globalAlpha = alpha;
-		context.fillStyle = color;
-		context.strokeStyle = color;
-		context.lineWidth = 1.5 * device;
-		context.lineCap = 'butt';
-		context.beginPath();
-		switch (ch) {
-			case unwrappedChars.commit:
-				// A commit on its lane, as in `git log --graph`: the line runs through the dot.
-				context.moveTo(cx, top);
-				context.lineTo(cx, bottom);
-				context.stroke();
-				context.beginPath();
-				context.arc(cx, cy, 3 * device, 0, Math.PI * 2);
-				context.fill();
-				return;
-			case unwrappedChars.horizontal:
-				context.moveTo(left, cy);
-				context.lineTo(right, cy);
-				break;
-			case unwrappedChars.vertical:
-				context.moveTo(cx, top);
-				context.lineTo(cx, bottom);
-				break;
-			case unwrappedChars.teeRight:
-			case unwrappedChars.teeLeft:
-				context.moveTo(cx, top);
-				context.lineTo(cx, bottom);
-				context.moveTo(cx, cy);
-				context.lineTo(ch === unwrappedChars.teeRight ? right : left, cy);
-				break;
-			case unwrappedChars.arcDownRight:
-				context.moveTo(right, cy);
-				context.quadraticCurveTo(cx, cy, cx, bottom);
-				break;
-			case unwrappedChars.arcDownLeft:
-				context.moveTo(left, cy);
-				context.quadraticCurveTo(cx, cy, cx, bottom);
-				break;
-			case unwrappedChars.arcUpRight:
-				context.moveTo(cx, top);
-				context.quadraticCurveTo(cx, cy, right, cy);
-				break;
-			case unwrappedChars.arcUpLeft:
-				context.moveTo(cx, top);
-				context.quadraticCurveTo(cx, cy, left, cy);
-				break;
-		}
-		context.stroke();
 	}
 
 	/** Each character is rasterized once per color and scale, then stamped. */

@@ -10,8 +10,10 @@ import { localize } from '../../../../nls.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 
-export function unwrappedExportFileName(year: number): string {
-	return `VS-Code-Reflections-${year}.png`;
+/** The image's file name; a single page adds its id, so a set of pages saves side by side. */
+export function unwrappedExportFileName(year: number, page?: string): string {
+	const suffix = page?.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+	return suffix ? `VS-Code-Reflections-${year}-${suffix}.png` : `VS-Code-Reflections-${year}.png`;
 }
 
 /** Encodes and saves the shared image. The canvas holds only the privacy-filtered story card, never a screenshot of the workbench. */

@@ -44,7 +44,7 @@ import { aggregateUnwrapped } from '../common/unwrapped.js';
 import { IUnwrappedEffects, IUnwrappedPoint, IUnwrappedScene, IUnwrappedToy, UnwrappedField, UnwrappedPalette, UnwrappedTone, unwrappedCardHeight, unwrappedCardWidth, unwrappedCellHeight, unwrappedCellWidth, unwrappedCols, unwrappedRows } from './unwrappedField.js';
 import { IUnwrappedHistory, IUnwrappedHistoryService } from './unwrappedHistory.js';
 import { UnwrappedImageExport, unwrappedExportFileName } from './unwrappedImageExport.js';
-import { renderUnwrappedStoryImage } from './unwrappedStoryImage.js';
+import { IUnwrappedImageText, renderUnwrappedPageImage, renderUnwrappedStoryImage } from './unwrappedStoryImage.js';
 import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapterDetails, unwrappedChapters, unwrappedShareCaption, unwrappedShareHashtag } from './unwrappedPresentation.js';
 import { IUnwrappedSceneLayout, isUnwrappedRibbon, unwrappedFireworkTones, unwrappedGiftScene, UnwrappedGiftState, unwrappedTrophyTop, unwrappedVortexScene } from './unwrappedScenes.js';
 import { IUnwrappedPage, UnwrappedAccent, unwrappedStoryPages } from './unwrappedStory.js';
@@ -145,7 +145,7 @@ export class UnwrappedView extends AbstractCustomView {
 	private toyReadyAt = 0;
 	private toyEntrance: Animation | undefined;
 	private helpHintAnnounced = false;
-	private readonly viewportObserver = this._register(new MutableDisposable<DOM.DisposableResizeObserver>());
+	private readonly viewportObserver = this._register(new MutableDisposable<DisposableStore>());
 	/** What toys can do to the card and the page: shake it, or do something later unless the page changes first. */
 	private readonly effects: IUnwrappedEffects = {
 		shake: strength => this.shake(strength),
@@ -178,8 +178,9 @@ export class UnwrappedView extends AbstractCustomView {
 		const viewport = container.parentElement;
 		if (viewport?.classList.contains('custom-view-scroll-content')) {
 			// A restored view can render before the host lays it out.
-			const observer = this.viewportObserver.value = new DOM.DisposableResizeObserver('unwrappedView', () => this.layout(viewport.clientWidth, viewport.clientHeight), DOM.getWindow(viewport));
-			observer.observe(viewport);
+			const store = this.viewportObserver.value = new DisposableStore();
+			const observer = store.add(new DOM.DisposableResizeObserver('unwrappedView', () => this.layout(viewport.clientWidth, viewport.clientHeight), DOM.getWindow(viewport)));
+			store.add(observer.observe(viewport));
 		}
 		this.trackFocus(root);
 
@@ -780,6 +781,9 @@ export class UnwrappedView extends AbstractCustomView {
 			this.renderShare();
 			return;
 		}
+		if (page.kind !== 'gift' && this.state.get().kind === 'ready') {
+			this.renderPageShare(page);
+		}
 		const learnMore = page.chapter?.learnMore;
 		if (learnMore) {
 			const link = DOM.append(this.middle, DOM.$<HTMLAnchorElement>('a.unwrapped-learn-more'));
@@ -830,6 +834,127 @@ export class UnwrappedView extends AbstractCustomView {
 			void this.clipboardService.writeText(unwrappedShareCaption(history.snapshot)).then(() => status(localize('unwrapped.textCopied', "Text copied.")), error => this.notificationService.error(error));
 		}, { secondary: true });
 		this.button(this.middle, localize('unwrapped.replay', "Replay"), this.pageStore, () => this.restart(), { secondary: true });
+	}
+
+	/** Copy Image and Save Image for any story page, drawn from the page's settled artwork and the words it shows. */
+	private renderPageShare(page: IUnwrappedPage): void {
+		const state = this.state.get();
+		if (state.kind !== 'ready') {
+			return;
+		}
+		const year = state.history.snapshot.year;
+		const logo = this.shareLogo();
+		// The buttons go with the page, so the current page is this one. It is read before anything waits.
+		const exportImage = async () => {
+			const current = this.current;
+			if (current?.page !== page) {
+				throw new Error('Only the current page can be exported');
+			}
+			const scene = current.scene;
+			const text = this.pageImageText(page, current.text);
+			await logo.decode().catch(() => undefined);
+			const canvas = DOM.$<HTMLCanvasElement>('canvas');
+			renderUnwrappedPageImage(canvas, {
+				brand: this.title.get(),
+				palette: this.palette(page.accent),
+				background: this.cardBackground(),
+				logo,
+				scene,
+				text,
+			});
+			return canvas;
+		};
+		const host = DOM.append(this.middle, DOM.$('.unwrapped-page-share'));
+		this.iconButton(host, Codicon.copy, localize('unwrapped.share.copyPageImage', "Copy Page Image"), () => {
+			if (this.playing) {
+				this.setPlaying(false, false);
+			}
+			// Hand over the pending image so the write starts during the click, which some browsers require.
+			void this.clipboardService.writeImage(exportImage().then(canvas => this.imageExport.encode(canvas))).then(() => status(localize('unwrapped.imageCopied', "Image copied.")), error => this.notificationService.error(error));
+		});
+		this.iconButton(host, Codicon.save, localize('unwrapped.share.savePageImage', "Save Page Image..."), () => {
+			// The story stays on this page while the save dialog is open.
+			if (this.playing) {
+				this.setPlaying(false, false);
+			}
+			void exportImage().then(canvas => this.imageExport.save(canvas, unwrappedExportFileName(year, page.id))).catch(error => this.notificationService.error(error));
+		});
+	}
+
+	private iconButton(parent: HTMLElement, icon: ThemeIcon, label: string, action: () => void): void {
+		const button = this.pageStore.add(new Button(parent, { ...defaultButtonStyles, secondary: true, supportIcons: true, title: label, ariaLabel: label }));
+		button.label = `$(${icon.id})`;
+		button.element.classList.add('unwrapped-icon-button');
+		this.pageStore.add(button.onDidClick(action));
+	}
+
+	/**
+	 * The page's visible words, one entry per laid-out line, in card pixels. Screen-reader-only text and buttons are
+	 * left out. Numbers that count up and the reveal's scrambled title are drawn as they end.
+	 */
+	private pageImageText(page: IUnwrappedPage, root: HTMLElement): IUnwrappedImageText[] {
+		const targetWindow = DOM.getWindow(root);
+		const cardRect = this.card.getBoundingClientRect();
+		const scale = cardRect.width / unwrappedCardWidth || 1;
+		const lines: IUnwrappedImageText[] = [];
+		const walker = targetWindow.document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+		const range = targetWindow.document.createRange();
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			const parent = node.parentElement;
+			if (!parent || parent.closest('.unwrapped-sr-only, .unwrapped-action, button') || !node.textContent?.trim()) {
+				continue;
+			}
+			const style = targetWindow.getComputedStyle(parent);
+			if (style.visibility === 'hidden' || style.display === 'none') {
+				continue;
+			}
+			const shown = node.textContent;
+			// The count-up and the reveal change their text as they play; the image shows where they end.
+			const final = parent.parentElement?.classList.contains('unwrapped-value') && page.value !== undefined
+				? page.value
+				: page.kind === 'verdict' && parent.parentElement?.classList.contains('unwrapped-title') && shown.length === page.title.length ? page.title : shown;
+			const font = { fontStyle: style.fontStyle, fontWeight: style.fontWeight, fontSize: parseFloat(style.fontSize), fontFamily: style.fontFamily, color: style.color, letterSpacing: parseFloat(style.letterSpacing) || 0 };
+			const upper = (text: string) => style.textTransform === 'uppercase' ? text.toLocaleUpperCase() : text;
+			if (final !== shown && final.length !== shown.length) {
+				range.selectNodeContents(node);
+				const rect = range.getBoundingClientRect();
+				lines.push({ ...font, text: upper(final), x: (rect.left - cardRect.left) / scale, y: (rect.top + rect.height / 2 - cardRect.top) / scale });
+				continue;
+			}
+			// Wrapped text is split where the page breaks its lines.
+			let start = 0;
+			let top: number | undefined;
+			let left = 0;
+			let middle = 0;
+			const flush = (end: number) => {
+				const text = final.slice(start, end).trim();
+				if (text && top !== undefined) {
+					lines.push({ ...font, text: upper(text), x: left, y: middle });
+				}
+			};
+			for (let i = 0; i < shown.length; i++) {
+				range.setStart(node, i);
+				range.setEnd(node, i + 1);
+				const rect = range.getBoundingClientRect();
+				if (!rect.width && !rect.height) {
+					continue;
+				}
+				if (top === undefined || Math.abs(rect.top - top) > rect.height / 2) {
+					flush(i);
+					start = i;
+					top = rect.top;
+					left = (rect.left - cardRect.left) / scale;
+					middle = (rect.top + rect.height / 2 - cardRect.top) / scale;
+					if (shown[i] === ' ') {
+						start = i + 1;
+						top = undefined;
+					}
+				}
+			}
+			flush(shown.length);
+		}
+		range.detach();
+		return lines;
 	}
 
 	/** Draws the progress segments; `elapsed` starts the current one part way, when a page resumes. */
@@ -1267,7 +1392,8 @@ export class UnwrappedView extends AbstractCustomView {
 			localize('unwrapped.about.privacy.local', "Your recap is calculated on this device from history VS Code already keeps. Nothing is uploaded to build it, and it is cached only in your profile."),
 			localize('unwrapped.about.privacy.github', "GitHub stats use public activity only: pull requests and issues in public repositories, found with GitHub search. Private repositories are never counted. They are skipped when you are signed out or offline."),
 			localize('unwrapped.about.privacy.content', "Prompts, responses, file contents, file paths, and commit messages are never stored in or shown by the recap. Projects are shown by repository or folder name only."),
-			localize('unwrapped.about.privacy.export', "The shared image and text show totals, your top language and your coding personality. They leave out prompts, paths, account details, session titles, and the names of projects, models, skills, and MCP servers."),
+			localize('unwrapped.about.privacy.export', "The summary image and text show totals, your top language and your coding personality. They leave out prompts, paths, account details, session titles, and the names of projects, models, skills, and MCP servers."),
+			localize('unwrapped.about.privacy.pageExport', "An image of a single page shows exactly what that page shows, which can include the names of projects, models, skills, and MCP servers."),
 		]) {
 			DOM.append(privacy, DOM.$('li')).textContent = line;
 		}
@@ -1301,7 +1427,7 @@ export class UnwrappedView extends AbstractCustomView {
 			localize('unwrapped.help.autoplay', "Pages turn on their own every few seconds unless reduced motion or a screen reader is active. Press Space or use Pause to stop autoplay, and Play to resume it."),
 			localize('unwrapped.help.toy', "Some pages have something to play with, such as racing a ranking or flipping an hourglass, unless reduced motion is on. Press Enter or use the button at the foot of the page to play it. On the saves page, the Save keyboard shortcut plays it too."),
 			localize('unwrapped.help.view', "Read the current page, including every figure its artwork draws, in Accessible View with {0}.", '<keybinding:editor.action.accessibleView>'),
-			localize('unwrapped.help.share', "On the last page, use Copy Image or Save Image to share your year as a picture, Copy Text for a short post, or Replay to start over."),
+			localize('unwrapped.help.share', "Below each page, use Copy Page Image or Save Page Image to share that page as a picture. On the last page, use Copy Image or Save Image to share your year as a picture, Copy Text for a short post, or Replay to start over."),
 		].join('\n\n') : this.current?.page.text ?? this.root?.textContent ?? '';
 		return new AccessibleContentProvider(AccessibleViewProviderId.SessionsUnwrapped, { type }, () => content, () => {
 			if (DOM.isHTMLElement(previous) && previous.isConnected) {

@@ -642,6 +642,15 @@
 	margin: 0;
 }
 
+.unwrapped-view .unwrapped-page-share {
+	display: flex;
+	gap: var(--vscode-spacing-size40);
+}
+
+.unwrapped-view .unwrapped-controls .monaco-button.unwrapped-icon-button {
+	padding: var(--vscode-spacing-size40);
+}
+
 .unwrapped-view .unwrapped-learn-more {
 	color: var(--vscode-textLink-foreground);
 }
