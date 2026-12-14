@@ -666,7 +666,14 @@ export class DebugEditorContribution implements IDebugEditorContribution {
 	closeExceptionWidget(): void {
 		if (this.exceptionWidget) {
 			const shouldFocusEditor = this.exceptionWidget.hasFocus();
+			// Removing the zone shifts the lines below it. Keep the first visible line in place,
+			// as the editor may already be revealing another stack frame (#224676)
+			const firstVisibleLine = this.editor.getVisibleRanges()[0]?.startLineNumber;
+			const offset = firstVisibleLine ? this.editor.getScrollTop() - this.editor.getTopForLineNumber(firstVisibleLine) : 0;
 			this.exceptionWidget.dispose();
+			if (firstVisibleLine) {
+				this.editor.setScrollTop(this.editor.getTopForLineNumber(firstVisibleLine) + offset, ScrollType.Immediate);
+			}
 			this.exceptionWidget = undefined;
 			this.exceptionWidgetVisible.set(false);
 			if (shouldFocusEditor) {
