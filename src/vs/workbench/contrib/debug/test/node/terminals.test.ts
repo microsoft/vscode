@@ -42,7 +42,7 @@ suite('Debug - prepareCommand', () => {
 	test('cmd', () => {
 		assert.strictEqual(
 			prepareCommand('cmd.exe', ['^!< '], false).trim(),
-			'"^^^!^< "');
+			'"^!< "');
 		assert.strictEqual(
 			prepareCommand('cmd.exe', ['hello', 'world', '--flag=true'], false).trim(),
 			'hello world --flag=true');
@@ -51,7 +51,7 @@ suite('Debug - prepareCommand', () => {
 			'" space arg "');
 		assert.strictEqual(
 			prepareCommand('cmd.exe', ['"A>0"'], false).trim(),
-			'"""A^>0"""');
+			'"""A>0"""');
 		assert.strictEqual(
 			prepareCommand('cmd.exe', [''], false).trim(),
 			'""');
@@ -76,7 +76,16 @@ suite('Debug - prepareCommand', () => {
 	test('cmd - do not escape > and <', () => {
 		assert.strictEqual(
 			prepareCommand('cmd.exe', ['arg1', '>', '> hello.txt', '<', '<input.in'], false).trim(),
-			'arg1 > "^> hello.txt" < ^<input.in');
+			'arg1 > "> hello.txt" < ^<input.in');
+	});
+
+	test('cmd - do not ^-escape inside quotes outside of the cmd /C wrapper', () => {
+		assert.strictEqual(
+			prepareCommand('cmd.exe', ['a!', 'b! c'], false, 'D:\\!\\a b').trim(),
+			'D: && cd "D:\\!\\a b" && a^! "b! c"');
+		assert.strictEqual(
+			prepareCommand('cmd.exe', ['a!', 'b! c', '"A>0"'], false, 'D:\\!\\a b', { X: 'y' }).trim(),
+			'D: && cd "D:\\!\\a b" && cmd /C "set "X=y" && a^! "b^! c" """A^>0""" "');
 	});
 
 	test('powershell', () => {
