@@ -9,7 +9,7 @@ import { $, append } from '../../../../base/browser/dom.js';
 import { ActionsOrientation } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { toAction } from '../../../../base/common/actions.js';
+import { Separator, toAction } from '../../../../base/common/actions.js';
 import { Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { assertReturnsDefined } from '../../../../base/common/types.js';
@@ -368,5 +368,27 @@ suite('Pane composite part layout', () => {
 			{ badge: 'other', hasBadge: true, aria: 'vscode, Folder Location, other' },
 			{ badge: null, hasBadge: false, aria: null },
 		]);
+	});
+
+	test('the title context menu adds the enabled, non-duplicate context actions of a view merged with its container', () => {
+		let merged = true;
+		const containerActions = [toAction({ id: 'test.view.toggleVisibility', label: 'Test View', run: () => { } }), new Separator(), toAction({ id: 'hideSideBar', label: 'Hide Side Bar', run: () => { } })];
+		const viewActions = [toAction({ id: 'test.view.removeView', label: 'Hide View', enabled: false, run: () => { } }), toAction({ id: 'test.view.resetViewLocation', label: 'Reset Location', run: () => { } }), new Separator(), toAction({ id: 'test.view.toggleVisibility', label: 'Test View', run: () => { } })];
+		const composite: PaneComposite = Object.assign(Object.create(PaneComposite.prototype), {
+			viewPaneContainer: {
+				isViewMergedWithContainer: () => merged,
+				menuActions: { getContextMenuActions: () => containerActions.slice() },
+				panes: [{ menuActions: { getContextMenuActions: () => viewActions.slice() } }],
+			}
+		});
+		const ids = () => composite.getContextMenuActions().map(action => action.id);
+
+		const mergedIds = ids();
+		merged = false;
+
+		assert.deepStrictEqual({ merged: mergedIds, notMerged: ids() }, {
+			merged: ['test.view.toggleVisibility', Separator.ID, 'hideSideBar', Separator.ID, 'test.view.resetViewLocation'],
+			notMerged: ['test.view.toggleVisibility', Separator.ID, 'hideSideBar'],
+		});
 	});
 });
