@@ -28,17 +28,27 @@ import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/cha
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
-import { hideInlineCompletionId } from '../../../../../editor/contrib/inlineCompletions/browser/controller/commandIds.js';
 import { InlineCompletionContextKeys } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionContextKeys.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 
+/** Whether Esc is hiding a chat input's suggestion. Another editor showing its own suggestion rejects it too, but only Esc is the user dismissing it. */
+let escaping = false;
+
 // Esc hides a suggestion in a chat input as it does in any editor. The editor's own rule needs
 // `editorTextFocus`, which a chat input (a simple widget) never sets, so there Esc did nothing.
-KeybindingsRegistry.registerKeybindingRule({
-	id: hideInlineCompletionId,
+KeybindingsRegistry.registerCommandAndKeybindingRule({
+	id: 'workbench.action.chat.hideInputSuggestion',
 	weight: KeybindingWeight.EditorContrib + 90,
 	primary: KeyCode.Escape,
 	when: ContextKeyExpr.and(ChatContextKeys.inChatInput, ContextKeyExpr.or(InlineCompletionContextKeys.inlineSuggestionVisible, InlineCompletionContextKeys.inlineEditVisible)),
+	handler: accessor => {
+		escaping = true;
+		try {
+			InlineCompletionsController.getInFocusedEditorOrParent(accessor)?.model.get()?.stop('explicitCancel');
+		} finally {
+			escaping = false;
+		}
+	},
 });
 
 /** Words of a suggestion the user took into an answer, and the question of the carousel they answer. */
@@ -580,7 +590,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 		if (reason.kind === InlineCompletionEndOfLifeReasonKind.Accepted) {
 			this.onAccepted(item);
-		} else if (reason.kind === InlineCompletionEndOfLifeReasonKind.Rejected) {
+		} else if (reason.kind === InlineCompletionEndOfLifeReasonKind.Rejected && escaping) {
 			e.dismissed = true;
 			this.fire(item.session, e, 'rejected');
 			if (item.answerRequestId) {

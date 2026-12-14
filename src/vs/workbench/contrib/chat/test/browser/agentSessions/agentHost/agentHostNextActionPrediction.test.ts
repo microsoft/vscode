@@ -81,8 +81,8 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(resolved('discarded', 'too_pushy'), { suggestionId: 's', action: 'dismissed', reason: 'too_pushy' });
 			assert.deepStrictEqual(resolved('discarded'), { suggestionId: 's', action: 'dismissed' });
 			assert.deepStrictEqual(resolved('discarded', 'unknown'), { suggestionId: 's', action: 'dismissed' });
-			// A steer the user took and cleared is dismissed.
-			assert.deepStrictEqual(resolved('expired', 'cleared'), { suggestionId: 's', action: 'dismissed' });
+			// Clearing a steer the user took is no dismissal.
+			assert.strictEqual(resolved('expired', 'cleared'), undefined);
 			for (const outcome of ['steered', 'queued', 'sent', 'expired'] as const) {
 				assert.strictEqual(resolved(outcome), undefined, outcome);
 			}

@@ -88,9 +88,6 @@ export function toSuggestedRequest(s: IAgentHostNextActionSuggestion, session: U
 }
 
 export function reportForSuggestedRequestResolution(resolution: Pick<IChatSuggestedRequestResolution, 'draft' | 'outcome' | 'reason'>): IAgentHostNextActionPredictionReport | undefined {
-	if (resolution.outcome === 'expired' && resolution.reason === 'cleared') {
-		return { suggestionId: resolution.draft.id, action: 'dismissed' };
-	}
 	return resolution.outcome === 'discarded'
 		? { suggestionId: resolution.draft.id, action: 'dismissed', ...(isNextActionInteractionReason(resolution.reason) ? { reason: resolution.reason } : {}) }
 		: undefined;
