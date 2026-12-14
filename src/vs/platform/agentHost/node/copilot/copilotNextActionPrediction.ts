@@ -173,7 +173,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private readonly _texts = new Map<string, string>();
 	/** The latest `user.message` ids: a send's event can come before its id. */
 	private readonly _recorded: string[] = [];
-	private _taken: { readonly id: string; readonly steer: boolean } | undefined;
+	private _taken: { readonly id: string } | undefined;
 	get taken() {
 		return this._taken;
 	}
@@ -246,7 +246,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._snapshot.epoch = released.epoch;
 		this._snapshot.revision = released.revision;
 		this._kept = released.suggestions;
-		this._taken = taken ?? released.suggestions.filter(s => s.taken).map(s => ({ id: s.id, steer: false }))[0];
+		this._taken = taken ?? released.suggestions.filter(s => s.taken).map(s => ({ id: s.id }))[0];
 	}
 
 	private _moveOn(): void {
@@ -260,14 +260,14 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		try {
 			const { success } = await this._rpc.options.update({ execution: { nextActionPrediction } });
 			if (!success) {
-				this._logService.warn('[NAP] runtime did not apply options.update');
+				this._logService.warn('[Next Action Prediction] runtime did not apply options.update');
 			} else {
 				// Turning it on starts the runtime's prediction without the reported sessions.
 				void this._reportSessions();
 			}
 			return success;
 		} catch (error) {
-			this._logService.warn('[NAP] options.update failed', error);
+			this._logService.warn('[Next Action Prediction] options.update failed', error);
 			return false;
 		}
 	}
@@ -347,7 +347,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 		void this._reportInteraction({ suggestionId: r.suggestionId, action: r.action, ...(r.reason !== undefined ? { reason: r.reason } : {}) });
 		if (r.action === 'accepted') {
-			this._taken = { id: r.suggestionId, steer: this._snapshot.suggestions.some(s => s.id === r.suggestionId && s.kind === 'steer') };
+			this._taken = { id: r.suggestionId };
 		} else if (r.action === 'dismissed' && r.suggestionId === this._taken?.id) {
 			this._taken = undefined;
 		}
@@ -358,7 +358,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			await Promise.all([this._inputSent, this._optionsApplied()]);
 			return await this._rpc.nextActionPrediction.suggest();
 		} catch (error) {
-			this._logService.warn('[NAP] suggest failed', error);
+			this._logService.warn('[Next Action Prediction] suggest failed', error);
 			return { reason: 'failed' };
 		}
 	}
@@ -376,10 +376,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (take && take.id === taken?.id) {
 			return;
 		}
-		if (taken?.steer) {
-			void this._reportInteraction({ suggestionId: taken.id, action: 'dismissed' });
-		}
-		if (take) {
+		// A message that is exactly the suggestion's words, untaken, only applies it: `sent` reports that.
+		if (take && !take.identical) {
 			void this._reportInteraction({ suggestionId: take.id, action: 'accepted' });
 		}
 	}
@@ -432,7 +430,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 		for (const tracked of [...this._inputs.values()]) {
 			if (tracked.clientId === clientId) {
-				const focused = this._focused(clientId, tracked.box);
+				const focused = this._focused(clientId, tracked.box, tracked.text);
 				if (focused !== tracked.focused) {
 					this._sendInput(clientId, tracked.box, tracked.text, focused);
 				}
@@ -440,13 +438,14 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
-	private _focused(clientId: string, box: IAnswerBox | undefined): boolean {
+	private _focused(clientId: string, box: IAnswerBox | undefined, text: string): boolean {
 		const presence = this._presence.get(clientId)?.presence;
 		if (!presence?.clientFocused) {
 			return false;
 		}
 		if (!box) {
-			return presence.inputFocused;
+			// A slash command or a shell line is never read for a prediction, as in the CLI: it counts as unfocused.
+			return presence.inputFocused && !/^\s*[/!]/.test(text);
 		}
 		const answer = presence.focusedAnswer;
 		const runtimeRequestId = answer && this._ahpToRuntime.get(answer.requestId);
@@ -459,13 +458,13 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			return;
 		}
 		if (input.kind === 'composer') {
-			this._sendInput(clientId, undefined, input.text, this._focused(clientId, undefined));
+			this._sendInput(clientId, undefined, input.text, this._focused(clientId, undefined, input.text));
 			return;
 		}
 		const runtimeRequestId = this._ahpToRuntime.get(input.requestId);
 		if (runtimeRequestId) {
 			const box = { requestId: runtimeRequestId, questionId: input.questionId };
-			this._sendInput(clientId, box, input.text, this._focused(clientId, box));
+			this._sendInput(clientId, box, input.text, this._focused(clientId, box, input.text));
 		}
 	}
 
@@ -473,7 +472,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		const inputId = box ? answerInputId(clientId, box.requestId, box.questionId) : composerInputId(clientId);
 		// Versions only grow for the connection's life, across bridges: a relaunched session's start below the old one's would be ignored.
 		this._lastVersion = Math.max(this._lastVersion + 1, Date.now());
-		const where = box ? { requestId: box.requestId, questionId: box.questionId } : {};
+		// Only a form's fields are in its request's schema: the runtime would hide another box's words as a secret's.
+		const where = box ? { requestId: box.requestId, ...(this._runtimeToAhp.get(box.requestId)?.request === 'elicitation' ? { questionId: box.questionId } : {}) } : {};
 		const request: NextActionPredictionUpdateInputRequest = {
 			inputId,
 			version: this._lastVersion,

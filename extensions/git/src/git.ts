@@ -457,7 +457,8 @@ export class Git {
 	}
 
 	async clone(url: string, options: ICloneOptions, cancellationToken?: CancellationToken): Promise<string> {
-		const baseFolderName = options.targetName || decodeURI(url).replace(/[\/]+$/, '').replace(/^.*[\/\\]/, '').replace(/\.git$/, '') || 'repository';
+		const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(url);
+		const baseFolderName = options.targetName || (isUrl ? decodeURI(url) : url).replace(/[\/]+$/, '').replace(/^.*[\/\\]/, '').replace(/\.git$/, '') || 'repository';
 		let folderName = baseFolderName;
 		let folderPath = path.join(options.parentPath, folderName);
 		let count = 1;
@@ -507,7 +508,8 @@ export class Git {
 			if (options.ref) {
 				command.push('--branch', options.ref);
 			}
-			command.push('--', url.includes(' ') ? encodeURI(url) : url, folderPath);
+			const source = isUrl && url.includes(' ') ? encodeURI(url) : url;
+			command.push('--', source, folderPath);
 			await this.exec(options.parentPath, command, {
 				cancellationToken,
 				env: { 'GIT_HTTP_USER_AGENT': this.userAgent },

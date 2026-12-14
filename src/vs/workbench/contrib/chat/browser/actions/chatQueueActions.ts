@@ -440,7 +440,7 @@ export class ChatDiscardSuggestedRequestAction extends Action2 {
 	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
 		const t = suggestedRequestTarget(accessor, args);
 		if (t) {
-			accessor.get(IChatSuggestedRequestService).resolveSuggestedRequest(t.draft.id, 'discarded', { reason: 'escape' });
+			accessor.get(IChatSuggestedRequestService).resolveSuggestedRequest(t.draft.id, 'discarded');
 		}
 	}
 }
