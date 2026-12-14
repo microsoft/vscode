@@ -27,7 +27,7 @@ import { ISelectNoWorkspaceOptions, ISelectWorkspaceOptions, WorkspaceSelectionR
 import { AbstractChatView, IChatViewOptions, ISessionViewHostOptions } from './chatView.js';
 import { ChatGroupView, IChatGroupContext } from './chatGroupView.js';
 import { ChatDropZone, ChatGroupDropTarget, IChatGroupDropTargetDelegate } from './chatGroupDropTarget.js';
-import { DraggedSessionIdentifier, getSessionChatDragData, IDraggedSessionChat, isSessionChatDrag, SessionsDataTransfers } from '../dnd.js';
+import { DraggedSessionIdentifier, getSessionChatDragData, IDraggedSessionChat, isSessionChatDrag, isSessionChatDragOf, SessionsDataTransfers } from '../dnd.js';
 import { SESSIONS_CHAT_TABS_DEFAULT, SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode } from '../../common/sessionConfig.js';
 import { getGridBottomCornerViews, getGridEdgeInsets, NO_GRID_EDGE_INSETS, updateGridGapSashes } from '../../../../browser/parts/partGrid/partGridGap.js';
 import { ISessionPaneContent } from '../../../../services/sessions/common/sessionPane.js';
@@ -251,6 +251,15 @@ export class ChatGroupsView extends Themable {
 			&& sessionTransfer.getData(DraggedSessionIdentifier.prototype)?.some(dragged => dragged.sessionId === session.sessionId) === true;
 		const dropDelegate: IChatGroupDropTargetDelegate = {
 			canMerge: () => !this.showChatAsSessionView.get(),
+			isOnlyChatOfGroup: (groupId, event) => {
+				const resourceIds = this._groups.find(g => g.id === groupId)?.resourceIds.get();
+				if (resourceIds?.length !== 1) {
+					return false;
+				}
+				return isSessionChatDrag(event)
+					? isSessionChatDragOf(event, resourceIds[0])
+					: isMainChatDrag(event) && resourceIds[0] === session.mainChat.get().resource.toString();
+			},
 			isChatDrag: event => !content.state.isDetached
 				&& !(this.showChatAsSessionView.get() && event.dataTransfer?.types.includes(SessionsDataTransfers.DETACHED_CHAT))
 				&& (isSessionChatDrag(event, session.sessionId) || isMainChatDrag(event)),
