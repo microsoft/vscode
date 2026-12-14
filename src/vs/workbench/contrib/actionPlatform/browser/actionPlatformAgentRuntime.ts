@@ -3,10 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, disposableTimeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -95,7 +95,10 @@ interface IRun {
 	denied?: IToolCall;
 	allowed?: IToolCall;
 	finishedTurn: boolean;
+	grace?: IDisposable;
 }
+
+const EXIT_GRACE_MS = 20000;
 
 export function allowOncePattern(call: IToolCall): string {
 	if (call.name === 'Bash') {
@@ -257,6 +260,13 @@ export class ActionPlatformAgentRuntime extends Disposable implements IActionPla
 					this.platform.agentWrite({ id: runId, text: '', end: true });
 				}
 
+				run.grace?.dispose();
+				run.grace = disposableTimeout(() => {
+					if (this.runs.has(runId)) {
+						this.platform.agentSignal({ id: runId, signal: 'interrupt' });
+					}
+				}, EXIT_GRACE_MS);
+
 				break;
 		}
 	}
@@ -285,6 +295,7 @@ export class ActionPlatformAgentRuntime extends Disposable implements IActionPla
 		}
 
 		this.runs.delete(runId);
+		run.grace?.dispose();
 
 		if (error) {
 			run.lines.push(error);
