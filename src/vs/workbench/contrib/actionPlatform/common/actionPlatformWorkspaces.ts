@@ -10,6 +10,8 @@ export const enum ActionPlatformWorkspaceSettings {
 	SyncOnOpen = 'actionPlatform.sync.onOpen',
 	SyncNewApps = 'actionPlatform.sync.newApps',
 	RefreshInterval = 'actionPlatform.sync.refreshInterval',
+	MultiRoot = 'actionPlatform.workspace.multiRoot',
+	IncludeArchived = 'actionPlatform.workspace.includeArchived',
 }
 
 export const ACTION_PLATFORM_DEFAULT_ROOT = '~/ActionStudio';
@@ -26,6 +28,7 @@ export interface IActionPlatformAppInProject {
 	readonly name: string;
 	readonly registry_id?: string;
 	readonly tearing_down?: boolean;
+	readonly archived?: boolean;
 	readonly ci?: string | null;
 }
 

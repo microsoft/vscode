@@ -39,6 +39,7 @@ import { IActionPlatformService } from './actionPlatformService.js';
 
 const SELECTED_KEY = 'actionPlatform.workspaces.selected';
 const KNOWN_KEY = 'actionPlatform.workspaces.known';
+const LAST_SYNC_KEY = 'actionPlatform.workspaces.lastSync';
 
 export interface IWorkspaceApp extends IWorkspaceAppRef {
 	readonly key: string;
@@ -70,12 +71,13 @@ export interface IActionPlatformWorkspaces {
 	findByFolder(folder: URI): IWorkspaceApp | undefined;
 	status(key: string): AppSyncStatus;
 	git(key: string): IActionPlatformGitStatus | undefined;
+	lastSync(key: string): number | undefined;
 	isSelected(key: string): boolean;
 	setSelected(keys: readonly string[], selected: boolean): void;
 	refresh(fetch: boolean): Promise<void>;
-	sync(apps: readonly IWorkspaceApp[]): Promise<void>;
+	sync(apps: readonly IWorkspaceApp[], onProgress?: (done: number, total: number) => void): Promise<void>;
 	clone(app: IWorkspaceApp): Promise<void>;
-	pull(apps: readonly IWorkspaceApp[]): Promise<void>;
+	pull(apps: readonly IWorkspaceApp[], onEach?: () => void): Promise<void>;
 }
 
 export class ActionPlatformWorkspaces extends Disposable implements IActionPlatformWorkspaces {
@@ -90,6 +92,7 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 	private readonly busy = new Set<string>();
 	private readonly selected: Set<string>;
 	private readonly known: Set<string>;
+	private readonly synced: Map<string, number>;
 	private readonly loadCts = this._register(new MutableDisposable<CancellationTokenSource>());
 	private readonly timer = this._register(new IntervalTimer());
 	private _loading = false;
@@ -108,9 +111,10 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 		super();
 		this.selected = new Set(this.readList(SELECTED_KEY));
 		this.known = new Set(this.readList(KNOWN_KEY));
+		this.synced = new Map(parseTimes(this.storageService.get(LAST_SYNC_KEY, StorageScope.PROFILE)));
 		this._register(this.platform.onDidChangeSessions(() => this.refresh(false)));
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(ActionPlatformWorkspaceSettings.Root)) {
+			if (e.affectsConfiguration(ActionPlatformWorkspaceSettings.Root) || e.affectsConfiguration(ActionPlatformWorkspaceSettings.IncludeArchived)) {
 				this.refresh(false);
 			}
 
@@ -152,6 +156,10 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 
 	git(key: string): IActionPlatformGitStatus | undefined {
 		return this.gitStatus.get(key);
+	}
+
+	lastSync(key: string): number | undefined {
+		return this.synced.get(key);
 	}
 
 	isSelected(key: string): boolean {
@@ -199,9 +207,14 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 		}
 	}
 
-	async sync(apps: readonly IWorkspaceApp[]): Promise<void> {
+	async sync(apps: readonly IWorkspaceApp[], onProgress?: (done: number, total: number) => void): Promise<void> {
 		const toClone = apps.filter(app => this.status(app.key) === AppSyncStatus.NotCloned);
 		const toPull = apps.filter(app => this.status(app.key) !== AppSyncStatus.NotCloned && !this.busy.has(app.key));
+		const total = toClone.length + toPull.length;
+		let done = 0;
+		const step = () => onProgress?.(++done, total);
+
+		onProgress?.(0, total);
 
 		await this.progressService.withProgress({
 			location: ProgressLocation.Window,
@@ -209,9 +222,10 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 		}, async () => {
 			for (const app of toClone) {
 				await this.clone(app);
+				step();
 			}
 
-			await this.pull(toPull);
+			await this.pull(toPull, step);
 		});
 	}
 
@@ -230,6 +244,7 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 			);
 
 			this.gitStatus.set(app.key, await this.platform.gitClone(view.detail.url, app.folder.fsPath));
+			this.markSynced(app.key);
 		} catch (err) {
 			this.notificationService.error(localize('actionPlatform.cloneFailed', "Could not clone {0}: {1}", app.app.name, toErrorMessage(err)));
 		} finally {
@@ -237,11 +252,12 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 		}
 	}
 
-	async pull(apps: readonly IWorkspaceApp[]): Promise<void> {
+	async pull(apps: readonly IWorkspaceApp[], onEach?: () => void): Promise<void> {
 		const skipped: string[] = [];
 
 		for (const app of apps) {
 			if (this.busy.has(app.key)) {
+				onEach?.();
 				continue;
 			}
 
@@ -252,6 +268,10 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 
 				this.gitStatus.set(app.key, result.status);
 
+				if (result.outcome === 'updated' || result.outcome === 'upToDate') {
+					this.markSynced(app.key);
+				}
+
 				if (result.outcome === 'dirty') {
 					skipped.push(localize('actionPlatform.skipDirty', "{0} (local changes)", app.app.name));
 				} else if (result.outcome === 'diverged') {
@@ -261,6 +281,7 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 				skipped.push(localize('actionPlatform.skipError', "{0} ({1})", app.app.name, toErrorMessage(err)));
 			} finally {
 				this.setBusy(app.key, false);
+				onEach?.();
 			}
 		}
 
@@ -284,6 +305,7 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 		]);
 		const root = await this.rootFolder();
 		const organizations = visibleOrganizations(rows, me.organization);
+		const archived = !!this.configurationService.getValue<boolean>(ActionPlatformWorkspaceSettings.IncludeArchived);
 
 		this._organizations = await Promise.all(organizations.map(async organization => {
 			try {
@@ -294,7 +316,7 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 					projects: projects.filter(p => !p.tearing_down).map(project => ({
 						organization,
 						project,
-						apps: project.apps.filter(a => !a.tearing_down).map(app => {
+						apps: project.apps.filter(a => !a.tearing_down && (archived || !a.archived)).map(app => {
 							const ref = { organization, project, app };
 
 							return { ...ref, key: appKey(organization.id, project.id, app.id), folder: joinPath(root, ...appFolderSegments(ref)) };
@@ -364,6 +386,11 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 		return URI.file(expandRoot(this.configurationService.getValue<string>(ActionPlatformWorkspaceSettings.Root), home.fsPath));
 	}
 
+	private markSynced(key: string): void {
+		this.synced.set(key, Date.now());
+		this.storageService.store(LAST_SYNC_KEY, JSON.stringify(Object.fromEntries(this.synced)), StorageScope.PROFILE, StorageTarget.MACHINE);
+	}
+
 	private setBusy(key: string, busy: boolean): void {
 		if (busy) {
 			this.busy.add(key);
@@ -388,6 +415,20 @@ function parseList(raw: string | undefined): string[] {
 		const parsed = raw ? JSON.parse(raw) : [];
 
 		return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+	} catch {
+		return [];
+	}
+}
+
+function parseTimes(raw: string | undefined): [string, number][] {
+	try {
+		const parsed = raw ? JSON.parse(raw) : {};
+
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			return [];
+		}
+
+		return Object.entries(parsed).filter((entry): entry is [string, number] => typeof entry[1] === 'number');
 	} catch {
 		return [];
 	}

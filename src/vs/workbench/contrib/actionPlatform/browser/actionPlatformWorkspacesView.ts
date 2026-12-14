@@ -85,6 +85,18 @@ configurationRegistry.registerConfiguration({
 			minimum: 1,
 			scope: ConfigurationScope.MACHINE,
 			markdownDescription: localize('actionPlatform.refreshInterval', "Minutes between refreshes of the organizations, projects and apps list.")
+		},
+		[ActionPlatformWorkspaceSettings.MultiRoot]: {
+			type: 'boolean',
+			default: true,
+			scope: ConfigurationScope.MACHINE,
+			markdownDescription: localize('actionPlatform.multiRoot', "Open cloned apps as folders of one multi-root workspace. When off, Open replaces the folder of the current window.")
+		},
+		[ActionPlatformWorkspaceSettings.IncludeArchived]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.MACHINE,
+			markdownDescription: localize('actionPlatform.includeArchived', "Show apps that are archived on the platform.")
 		}
 	}
 });
