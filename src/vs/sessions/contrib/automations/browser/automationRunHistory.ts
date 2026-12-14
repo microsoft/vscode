@@ -652,6 +652,12 @@ export class AutomationHistorySection extends Disposable {
 			onContextMenuAction: (action, session) => this.handleSessionAction(action, session, runsBySession),
 			showMetadataWhileActive: session => runsBySession.get(session.resource.toString())?.externalResource !== undefined,
 			getCompletedStatusMessage: (session, reader) => session instanceof AutomationRunSession ? session.completedStatusMessage.read(reader) : undefined,
+			// Agents and users rename a run's session, so the row names the automation that started it instead.
+			getTitle: (session, reader) => {
+				const sessions = this.currentSessions.read(reader);
+				const run = this.currentRuns.read(reader).find(run => isEqual(sessions.get(run.id)?.resource, session.resource));
+				return run && this.getAutomationName(run, reader);
+			},
 			getAdditionalContextKeys: (session, reader) => {
 				const run = this.currentRuns.read(reader).find(run => isEqual(run.sessionResource, session.resource));
 				return [
@@ -1062,8 +1068,9 @@ export class AutomationHistorySection extends Disposable {
 		}
 	}
 
-	private getAutomationName(run: IAutomationRun): string {
-		return this.automationService.automations.get().find(automation => automation.id === run.automationId)?.name
+	private getAutomationName(run: IAutomationRun, reader?: IReader): string {
+		const automations = reader ? this.automationService.automations.read(reader) : this.automationService.automations.get();
+		return automations.find(automation => automation.id === run.automationId)?.name
 			?? this.automationService.getAutomationHistoryName?.(run.automationId)
 			?? localize('unknownAutomation', "Unknown");
 	}

@@ -162,7 +162,7 @@ export class AutomationsModalHistory extends Disposable {
 				all ? allLabel : localize('automations.modal.historyFor', "Sessions started by {0}", automation?.name ?? ''),
 				message.textContent,
 				...listed.map(run => {
-					const title = sessions.get(run.id)?.title.read(reader) ?? automations.find(candidate => candidate.id === run.automationId)?.name ?? '';
+					const title = automations.find(candidate => candidate.id === run.automationId)?.name ?? automationService.getAutomationHistoryName?.(run.automationId) ?? sessions.get(run.id)?.title.read(reader) ?? '';
 					const status = formatAutomationRunStatus(automationRunWithLocalProgress(run, chatModels, reader));
 					const started = new Date(run.startedAt).toLocaleString();
 					const rerunState = rerun?.getState(run, reader);
