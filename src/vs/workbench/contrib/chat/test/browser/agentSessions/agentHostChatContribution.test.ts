@@ -10309,6 +10309,52 @@ suite('AgentHostChatContribution', () => {
 
 	suite('workspace trust', () => {
 
+		const trustNotGrantedResult: IChatAgentResult = { errorDetails: { message: 'Your request was not sent because this workspace or folder is not trusted.', isExpectedError: true, level: ChatErrorLevel.Info } };
+
+		test('tells why the turn stopped when the trust prompt is declined or dismissed, unless the invocation was abandoned meanwhile', async () => {
+			const answerPrompt = async (answer: boolean | undefined, abandon?: 'cancel' | 'dispose') => {
+				const { sessionHandler, agentHostService, chatAgentService, instantiationService } = createContribution(disposables);
+				const records = captureFirstResponseTimings(instantiationService);
+				const decision = new DeferredPromise<boolean | undefined>();
+				const requested = new DeferredPromise<void>();
+				let prompts = 0;
+				const prompt = () => {
+					prompts++;
+					void requested.complete();
+					return decision.p;
+				};
+				const trustRequestService = instantiationService.get(IWorkspaceTrustRequestService);
+				trustRequestService.requestWorkspaceTrust = prompt;
+				trustRequestService.requestResourcesTrust = prompt;
+
+				const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: `/trust-${answer}-${abandon}` });
+				const chatSession = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+				disposables.add(toDisposable(() => chatSession.dispose()));
+				const cts = disposables.add(new CancellationTokenSource());
+				const invocation = chatAgentService.registeredAgents.get('agent-host-copilot')!.impl.invoke(makeRequest({ message: 'Hello', sessionResource }), () => { }, [], cts.token);
+				await requested.p;
+				if (abandon === 'cancel') {
+					cts.cancel();
+				} else if (abandon === 'dispose') {
+					sessionHandler.dispose();
+				}
+				await decision.complete(answer);
+				return { result: await invocation, prompts, created: agentHostService.createSessionCalls.length, outcomes: records.map(record => record.outcome) };
+			};
+
+			assert.deepStrictEqual({
+				declined: await answerPrompt(false),
+				dismissed: await answerPrompt(undefined),
+				cancelledWhileAsked: await answerPrompt(false, 'cancel'),
+				disposedWhileAsked: await answerPrompt(undefined, 'dispose'),
+			}, {
+				declined: { result: trustNotGrantedResult, prompts: 1, created: 0, outcomes: ['notDispatched'] },
+				dismissed: { result: trustNotGrantedResult, prompts: 1, created: 0, outcomes: ['notDispatched'] },
+				cancelledWhileAsked: { result: {}, prompts: 1, created: 0, outcomes: ['cancelled'] },
+				disposedWhileAsked: { result: {}, prompts: 1, created: 0, outcomes: ['notDispatched'] },
+			});
+		});
+
 		for (const workingDirectory of [undefined, URI.file('/sandbox/repo')]) {
 			test(`managed environments send without trusting the local workspace (${workingDirectory?.path ?? 'no folder'})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 				const { sessionHandler, agentHostService, chatAgentService, trustController, instantiationService } = createContribution(disposables, {
@@ -10380,7 +10426,7 @@ suite('AgentHostChatContribution', () => {
 				() => { }, [], CancellationToken.None,
 			);
 
-			assert.deepStrictEqual(result, {});
+			assert.deepStrictEqual(result, trustNotGrantedResult);
 			assert.strictEqual(agentHostService.createSessionCalls.length, 0);
 			assert.strictEqual(exported.length, 1);
 			assert.deepStrictEqual({
@@ -10470,7 +10516,7 @@ suite('AgentHostChatContribution', () => {
 				created: trusted.agentHostService.createSessionCalls.map(call => ({ workingDirectories: call.workingDirectories?.map(String), multiRoot: call._meta?.multiRoot })),
 			}, {
 				// With its saved workspace file, as an editor window trusts a workspace
-				declined: { result: {}, created: 0, prompted: [other.toString(), URI.file('/project.code-workspace').toString()] },
+				declined: { result: trustNotGrantedResult, created: 0, prompted: [other.toString(), URI.file('/project.code-workspace').toString()] },
 				created: [{ workingDirectories: [main.toString(), other.toString()], multiRoot: metadata.multiRoot }],
 			});
 		}));
@@ -10499,11 +10545,11 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual({ agentsMode: await send(true), editor: await send(false) }, {
 				// One dialog that names both folders, as a new session of the Agents window asks; it trusts the workspace file with them
 				agentsMode: {
-					result: {}, created: 0, workspaceTrustPrompts: 0,
+					result: trustNotGrantedResult, created: 0, workspaceTrustPrompts: 0,
 					resourcesTrustPrompts: [{ uris: [alpha.toString(), beta.toString()], workspaceFile: workspaceFile.toString(), pluralMessage: 'An agent session will be able to read files, run commands, and make changes in these folders.' }],
 				},
 				// Ordinary chat in Restricted Mode still asks to trust the whole workspace
-				editor: { result: {}, created: 0, workspaceTrustPrompts: 1, resourcesTrustPrompts: [] },
+				editor: { result: trustNotGrantedResult, created: 0, workspaceTrustPrompts: 1, resourcesTrustPrompts: [] },
 			});
 		}));
 
@@ -10585,7 +10631,7 @@ suite('AgentHostChatContribution', () => {
 				resourcesTrustCalls: trustController.resourcesTrustCalls,
 				workspaceTrustCalls: trustController.workspaceTrustCalls,
 			}, {
-				result: {},
+				result: trustNotGrantedResult,
 				created: 0,
 				resourcesTrustCalls: 1,
 				workspaceTrustCalls: 0,
@@ -10636,7 +10682,7 @@ suite('AgentHostChatContribution', () => {
 				resourcesTrustUris: trustController.resourcesTrustUris.map(uri => uri.toString()),
 				workspaceTrustCalls: trustController.workspaceTrustCalls,
 			}, {
-				result: {},
+				result: trustNotGrantedResult,
 				created: 0,
 				resourcesTrustUris: [untrustedFolder.toString()],
 				workspaceTrustCalls: 0,
@@ -10713,7 +10759,7 @@ suite('AgentHostChatContribution', () => {
 			);
 
 			assert.deepStrictEqual({ result, workspaceTrustCalls: trustController.workspaceTrustCalls, uris: trustController.resourcesTrustUris.map(uri => uri.toString()) }, {
-				result: {},
+				result: trustNotGrantedResult,
 				workspaceTrustCalls: 0,
 				uris: [workspaceFile.toString()],
 			});
@@ -10755,7 +10801,7 @@ suite('AgentHostChatContribution', () => {
 				requests: trustController.resourcesTrustCalls,
 				resourcesTrustUris: trustController.resourcesTrustUris.map(uri => uri.toString()),
 			}, {
-				result: {},
+				result: trustNotGrantedResult,
 				created: 0,
 				requests: 1,
 				resourcesTrustUris: [alpha.toString(), beta.toString()],
@@ -10940,7 +10986,7 @@ suite('AgentHostChatContribution', () => {
 				grantedWorktree: trustController.setUrisTrustCalls,
 				resourcesTrustUris: trustController.resourcesTrustUris.map(uri => uri.toString()),
 			}, {
-				result: {},
+				result: trustNotGrantedResult,
 				grantedWorktree: [],
 				resourcesTrustUris: [worktree.toString()],
 			});
@@ -10987,7 +11033,7 @@ suite('AgentHostChatContribution', () => {
 				grantedWorktree: trustController.setUrisTrustCalls,
 				resourcesTrustUris: trustController.resourcesTrustUris.map(uri => uri.toString()),
 			}, {
-				result: {},
+				result: trustNotGrantedResult,
 				grantedWorktree: [],
 				resourcesTrustUris: [outside.toString()],
 			});
@@ -11036,7 +11082,7 @@ suite('AgentHostChatContribution', () => {
 				grantedWorktree: trustController.setUrisTrustCalls,
 				resourcesTrustUris: trustController.resourcesTrustUris.map(uri => uri.toString()),
 			}, {
-				result: {},
+				result: trustNotGrantedResult,
 				grantedWorktree: [],
 				resourcesTrustUris: [container.toString()],
 			});

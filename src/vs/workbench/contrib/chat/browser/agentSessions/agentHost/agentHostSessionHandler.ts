@@ -2383,7 +2383,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					return {};
 				}
 				if (trustFolders !== undefined && !await this._ensureFoldersTrusted(trustFolders.folders, trustFolders.workspaceFile, () => trustInteractionRequired = true)) {
-					return {};
+					// Only an invocation that is still wanted tells why it stopped
+					if (this._isInvocationAbandoned(cancellationToken)) {
+						return {};
+					}
+					return { errorDetails: { message: localize('agentHost.workspaceTrustNotGranted', "Your request was not sent because this workspace or folder is not trusted."), isExpectedError: true, level: ChatErrorLevel.Info } };
 				}
 			}
 			if (this._isInvocationAbandoned(cancellationToken)) {
