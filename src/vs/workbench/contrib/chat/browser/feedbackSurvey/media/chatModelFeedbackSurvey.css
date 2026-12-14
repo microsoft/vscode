@@ -67,7 +67,11 @@
 
 .chat-feedback-survey-actions {
 	display: flex;
-	justify-content: flex-end;
+}
+
+.chat-feedback-survey-actions > .monaco-button {
+	width: auto;
+	overflow-wrap: anywhere;
 }
 
 .chat-feedback-survey-progress {

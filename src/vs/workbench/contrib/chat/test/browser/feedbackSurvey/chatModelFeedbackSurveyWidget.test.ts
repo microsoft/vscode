@@ -29,6 +29,12 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 			id: 'routing',
 			title: 'Right model?',
 			options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }, { id: 'maybe', label: 'Maybe' }],
+		}, {
+			kind: ChatModelFeedbackSurveyStepKind.Text,
+			id: 'comment',
+			title: 'Tell us more about your experience',
+			placeholder: 'Optional',
+			maxLength: 500,
 		}],
 	} as IChatModelFeedbackSurveyConfig;
 
@@ -48,6 +54,7 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 	}
 
 	function createWidget(options?: {
+		stepIndex?: number;
 		openTrigger?: 'manual' | 'chance';
 		isSubmitted?: boolean;
 		onGetSurvey?: () => void;
@@ -60,7 +67,7 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 				config,
 				instanceId: 'instance-1',
 				status: ChatModelFeedbackSurveyStatus.Open,
-				stepIndex: 0,
+				stepIndex: options?.stepIndex ?? 0,
 				answers: new Map<string, string>(),
 				commentDraft: '',
 				isSubmitted: options?.isSubmitted ?? false,
@@ -133,6 +140,23 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 			return Math.abs((title.top + title.bottom - button.top - button.bottom) / 2) < 0.5;
 		});
 		assert.deepStrictEqual(alignment, [true, true]);
+	});
+
+	test('keeps Submit at the leading edge without stretching as the survey widens', () => {
+		const { container } = createWidget({ stepIndex: 1 });
+		const field = container.querySelector<HTMLElement>('.chat-feedback-survey-body .monaco-inputbox')!;
+		const submit = container.querySelector<HTMLElement>('.chat-feedback-survey-actions .monaco-button')!;
+		const [narrow, wide] = [240, 800].map(width => {
+			container.style.width = `${width}px`;
+			return { field: field.getBoundingClientRect(), submit: submit.getBoundingClientRect() };
+		});
+
+		assert.ok(wide.field.width > narrow.field.width);
+		assert.deepStrictEqual({
+			alignsWithField: [narrow, wide].every(rects => rects.submit.left === rects.field.left),
+			narrowerThanField: narrow.submit.width < narrow.field.width,
+			keepsWidth: wide.submit.width === narrow.submit.width,
+		}, { alignsWithField: true, narrowerThanField: true, keepsWidth: true });
 	});
 
 	test('moves the active option with the arrow keys and answers on Enter', () => {
