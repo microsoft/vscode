@@ -28,9 +28,9 @@ import { IThemeService } from '../../../../platform/theme/common/themeService.js
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
 import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
-import { EditorExtensions, EditorInputCapabilities, IEditorFactoryRegistry, IEditorOpenContext, IEditorSerializer, IUntypedEditorInput } from '../../../common/editor.js';
+import { EditorExtensions, EditorInputCapabilities, GroupModelChangeKind, IEditorFactoryRegistry, IEditorOpenContext, IEditorSerializer, IUntypedEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
-import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { ActionPlatformCommands } from '../common/actionPlatform.js';
@@ -39,7 +39,6 @@ import {
 	AppAction,
 	appAction,
 	clonedCount,
-	initials,
 	organizationRootLabel,
 	SelectionState,
 	selectionState,
@@ -113,7 +112,6 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 	private readonly renderStore = this._register(new MutableDisposable<DisposableStore>());
 	private root: HTMLElement | undefined;
 	private session: IActionPlatformSession | undefined;
-	private organizationId: string | undefined;
 	private tab = PageTab.Projects;
 	private query = '';
 	private filter = WorkspaceFilter.All;
@@ -180,7 +178,7 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 	}
 
 	private get current(): IWorkspaceOrganization | undefined {
-		return this.organizations.find(o => o.organization.id === this.organizationId) ?? this.organizations[0];
+		return this.organizations.find(o => o.organization.id === this.workspaces.selectedOrganizationId) ?? this.organizations[0];
 	}
 
 	private render(): void {
@@ -202,10 +200,8 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 		const organization = this.current;
 
 		if (!this.session || !organization) {
-			this.renderRail(body, store);
 			this.renderEmptyMain(body, store);
 		} else {
-			this.renderRail(body, store);
 			this.renderMain(body, organization, store);
 		}
 
@@ -231,49 +227,6 @@ export class ActionPlatformWorkspacesEditor extends EditorPane {
 		}
 
 		append(strip, $('span.ap-ws-muted.ap-ws-end')).textContent = localize('actionPlatform.ws.brand', "Action Studio · Workspaces");
-	}
-
-	private renderRail(container: HTMLElement, store: DisposableStore): void {
-		const rail = append(container, $('.ap-ws-rail'));
-
-		append(rail, $('.ap-ws-label.ap-ws-rail-label')).textContent = localize('actionPlatform.ws.organizations', "Organizations");
-
-		for (const entry of this.organizations) {
-			const apps = entry.projects.flatMap(p => p.apps);
-			const pageApps = apps.map(app => this.pageApp(app));
-			const cloned = clonedCount(pageApps);
-			const active = entry === this.current;
-			const button = this.button(rail, `.ap-ws-org${active ? '.active' : ''}`, `org:${entry.organization.id}`, store, () => {
-				this.organizationId = entry.organization.id;
-				this.query = '';
-				this.filter = WorkspaceFilter.All;
-				this.render();
-			});
-
-			button.setAttribute('aria-pressed', String(active));
-			append(button, $('span.ap-ws-initials')).textContent = initials(entry.organization.name);
-
-			const text = append(button, $('span.ap-ws-org-text'));
-
-			append(text, $('span.ap-ws-org-name')).textContent = entry.organization.name;
-			append(text, $('span.ap-ws-org-summary')).textContent = entry.error ?? localize('actionPlatform.ws.clonedOf', "{0} of {1} cloned", cloned, apps.length);
-
-			if (cloned > 0) {
-				append(button, $('span.ap-ws-pill')).textContent = localize('actionPlatform.ws.workspacePill', "Workspace");
-			}
-		}
-
-		append(rail, $('.ap-ws-hint')).textContent = localize('actionPlatform.ws.hint', "Each organization becomes its own workspace folder. Switch organizations without losing your clones.");
-
-		const organization = this.current;
-
-		if (organization) {
-			const root = append(rail, $('.ap-ws-root'));
-
-			root.append(localize('actionPlatform.ws.root', "Workspace root"));
-			append(root, $('br'));
-			append(root, $('span.ap-ws-mono')).textContent = this.rootLabel(organization);
-		}
 	}
 
 	private renderEmptyMain(container: HTMLElement, store: DisposableStore): void {
@@ -637,8 +590,18 @@ class ActionPlatformWorkspacesEditorContribution extends Disposable implements I
 		@IActionPlatformService platform: IActionPlatformService,
 		@IEditorService editorService: IEditorService,
 		@IViewsService viewsService: IViewsService,
+		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 	) {
 		super();
+
+		const keepPinned = (group: IEditorGroup) => this._register(group.onDidModelChange(e => {
+			if (e.kind === GroupModelChangeKind.EDITOR_STICKY && e.editor instanceof ActionPlatformWorkspacesInput && !group.isSticky(e.editor)) {
+				group.stickEditor(e.editor);
+			}
+		}));
+
+		editorGroupsService.groups.forEach(keepPinned);
+		this._register(editorGroupsService.onDidAddGroup(keepPinned));
 
 		this._register(viewsService.onDidChangeViewContainerVisibility(e => {
 			if (e.id === ACTION_PLATFORM_VIEW_CONTAINER_ID && e.visible) {

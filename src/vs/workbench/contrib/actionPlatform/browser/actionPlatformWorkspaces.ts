@@ -79,6 +79,8 @@ export interface IActionPlatformWorkspaces {
 	readonly organizations: readonly IWorkspaceOrganization[];
 	readonly loading: boolean;
 	readonly error: string | undefined;
+	readonly selectedOrganizationId: string | undefined;
+	selectOrganization(id: string): void;
 	apps(): IWorkspaceApp[];
 	find(key: string): IWorkspaceApp | undefined;
 	findByFolder(folder: URI): IWorkspaceApp | undefined;
@@ -115,6 +117,7 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 	private _loading = false;
 	private _error: string | undefined;
 	private startupDone = false;
+	private _selectedOrganizationId: string | undefined;
 
 	constructor(
 		@IActionPlatformService private readonly platform: IActionPlatformService,
@@ -158,6 +161,15 @@ export class ActionPlatformWorkspaces extends Disposable implements IActionPlatf
 
 	get error(): string | undefined {
 		return this._error;
+	}
+
+	get selectedOrganizationId(): string | undefined {
+		return this._selectedOrganizationId;
+	}
+
+	selectOrganization(id: string): void {
+		this._selectedOrganizationId = id;
+		this._onDidChange.fire();
 	}
 
 	apps(): IWorkspaceApp[] {
