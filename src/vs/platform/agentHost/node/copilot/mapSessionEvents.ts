@@ -1253,7 +1253,7 @@ export async function mapSessionEvents(
 		flushSubagent(parentToolCallId);
 	}
 
-	return { turns: linkFusionPhaseChats(withImportedToolCalls(withImportedTurnDurations(turns, importedTurnDurations), importedToolCalls), addFusionPassChats(turns, subagentTurns, options?.logService), sessionUriStr), subagentTurnsByToolCallId: subagentTurns };
+	return { turns: linkFusionPhaseChats(withImportedToolCalls(withImportedTurnDurations(turns, importedTurnDurations), importedToolCalls), addFusionPassChats(turns, subagentTurns, fusionReplay, options?.logService), sessionUriStr), subagentTurnsByToolCallId: subagentTurns };
 
 	function appendFallbackToolRequests(builder: ITurnBuilder, toolRequests: readonly AssistantMessageToolRequest[], parentToolCallId: string | undefined): void {
 		for (const request of toolRequests) {
@@ -1420,17 +1420,17 @@ function sdkAttachmentToProtocol(
 }
 
 /**
- * A pass shown inline kept a chat of its own with its final output
- * while it ran, so a run rebuilt from history gives each pass that has saved output the same chat, which opens read-only.
+ * A pass shown inline kept a chat of its own with its final output while it ran, so a run rebuilt from history gives
+ * each pass that has saved output the same chat, which opens read-only, including the pass whose row gave it up to its answer.
  */
-function addFusionPassChats(turns: readonly Turn[], subagentTurns: Map<string, Turn[]>, logService: ILogService | undefined): Map<string, Turn[]> {
+function addFusionPassChats(turns: readonly Turn[], subagentTurns: Map<string, Turn[]>, fusionReplay: FusionReplayState, logService: ILogService | undefined): Map<string, Turn[]> {
 	for (const turn of turns) {
 		for (const part of turn.responseParts) {
 			if (part.kind !== ResponsePartKind.ToolCall || part.toolCall.status !== ToolCallStatus.Completed || subagentTurns.has(part.toolCall.toolCallId)) {
 				continue;
 			}
 			const phase = readToolCallMeta(part.toolCall).fusionPhase;
-			const output = phase?.presentation === 'pass' ? phase.output?.trim() : undefined;
+			const output = phase?.presentation === 'pass' ? (phase.output ?? fusionReplay.getCommittedPassOutput(part.toolCall.toolCallId))?.trim() : undefined;
 			if (!output) {
 				continue;
 			}

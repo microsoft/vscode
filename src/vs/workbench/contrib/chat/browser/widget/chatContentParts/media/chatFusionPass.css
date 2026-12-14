@@ -78,36 +78,12 @@
 			padding-left: var(--vscode-spacing-size80);
 		}
 
-		.chat-fusion-pass-action {
-			display: inline-flex;
-			align-items: center;
-			justify-content: center;
-			width: 22px;
-			height: 22px;
-			border-radius: var(--vscode-cornerRadius-small);
-			color: var(--vscode-descriptionForeground);
-			cursor: pointer;
-			/* Transparent rather than hidden, so the buttons stay in the tab order and the accessibility tree. */
+		.chat-fusion-pass-actions .action-item {
 			opacity: 0;
 		}
 
-		.chat-fusion-pass-action:hover {
-			color: var(--vscode-foreground);
-			background-color: var(--vscode-toolbar-hoverBackground);
-		}
-
-		.chat-fusion-pass-action:focus-visible {
+		.chat-fusion-pass-actions .action-item:focus-within {
 			opacity: 1;
-			outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-			outline-offset: calc(-1 * var(--vscode-strokeThickness));
-		}
-
-		.chat-fusion-pass-action:focus:not(:focus-visible) {
-			outline: none;
-		}
-
-		.chat-fusion-pass-action.hidden {
-			display: none;
 		}
 
 		> .monaco-button > .chat-model-provider-logo.hidden {
@@ -123,8 +99,8 @@
 		}
 	}
 
-	&:hover > .chat-used-context-label .chat-fusion-pass-action,
-	&:focus-within > .chat-used-context-label .chat-fusion-pass-action {
+	&:hover > .chat-used-context-label .chat-fusion-pass-actions .action-item,
+	&:focus-within > .chat-used-context-label .chat-fusion-pass-actions .action-item {
 		opacity: 1;
 	}
 

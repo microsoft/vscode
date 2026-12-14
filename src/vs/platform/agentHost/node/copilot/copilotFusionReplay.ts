@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { SessionEvent, SessionEventPayload } from '@microsoft/copilot-sdk';
+import { readToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
 import { ResponsePartKind, ToolCallStatus, type ResponsePart, type ToolCallResponsePart } from '../../common/state/sessionState.js';
 import { CopilotFusionProgress, getFusionPhaseToolCallId, withoutFusionPassSavedOutput, type CopilotFusionEvent, type ICopilotFusionProgressUpdate } from './copilotFusionProgress.js';
 import { CopilotFusionRequestCorrelation, getFusionEventKey, getFusionEventSdkTurnId, isSyntheticUserMessage } from './copilotFusionEventIdentity.js';
@@ -29,6 +30,8 @@ export class FusionReplayState {
 	private _commit: { readonly fusionId: string; readonly finalSourcePhaseId: string } | undefined;
 	/** The pass each stop cancelled, as it started, by the stop's event. */
 	private readonly _passesCancelledByStop = new Map<string, SessionEventPayload<'assistant.fusion_phase_started'>>();
+	/** The saved output each pass gave up under its row to the answer it committed, by row. */
+	private readonly _committedPassOutputs = new Map<string, string>();
 
 	/** Index durable request correlations before applying routing that precedes its user message. */
 	constructor(events: readonly SessionEvent[] = [], options?: { readonly inlinePasses?: boolean }) {
@@ -235,10 +238,15 @@ export class FusionReplayState {
 		return changed;
 	}
 
+	/** The saved output a pass's row gave up to the answer the pass committed, which the pass's own chat still holds. */
+	getCommittedPassOutput(toolCallId: string): string | undefined {
+		return this._committedPassOutputs.get(toolCallId);
+	}
+
 	/**
 	 * The runtime records a run's committed answer after every pass's outcome, so it is rebuilt below the last pass.
 	 * It belongs under the pass it came from, as it showed live: passes that ran after that one, such as the review
-	 * that approved it or a fix that failed, move below the answer, and the pass's saved output gives way to it.
+	 * that approved it or a fix that failed, move below the answer, and the pass's saved output gives way to it under its row.
 	 */
 	private _placeCommittedAnswer(parts: ResponsePart[], commit: { readonly fusionId: string; readonly finalSourcePhaseId: string }): boolean {
 		const answerId = getFusionPhaseToolCallId(commit.fusionId, commit.finalSourcePhaseId);
@@ -261,6 +269,10 @@ export class FusionReplayState {
 		}
 		const answerRow = parts[answerIndex] as ToolCallResponsePart;
 		if (answerRow.toolCall.status === ToolCallStatus.Completed || answerRow.toolCall.status === ToolCallStatus.Running) {
+			const phase = readToolCallMeta(answerRow.toolCall).fusionPhase;
+			if (phase?.outputSaved && phase.output) {
+				this._committedPassOutputs.set(answerRow.toolCall.toolCallId, phase.output);
+			}
 			parts[answerIndex] = { ...answerRow, toolCall: withoutFusionPassSavedOutput(answerRow.toolCall) };
 		}
 		parts.push(...answer, ...later);

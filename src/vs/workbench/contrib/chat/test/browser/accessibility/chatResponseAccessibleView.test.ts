@@ -25,7 +25,9 @@ import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { registerChatNativeComponentsRenderer } from '../../../browser/widget/chatContentParts/chatNativeComponents.js';
 import { chatNativeComponentsRenderer } from '../../../browser/widget/chatContentParts/chatNativeComponentsPart.js';
 import { ChatConfiguration } from '../../../common/constants.js';
-import { IChatAutoModeResolutionPart, IChatExtensionsContent, IChatMcpAuthenticationRequired, IChatPullRequestContent, IChatSessionTargetData, IChatSubagentToolInvocationData, IChatTerminalToolInvocationData, IChatTodoListContent, IChatToolInputInvocationData, IChatToolInvocation, IChatToolResourcesInvocationData, ToolConfirmKind } from '../../../common/chatService/chatService.js';
+import type { FusionPassStatus } from '../../../common/chatFusionPasses.js';
+import { IChatAutoModeResolutionPart, IChatExtensionsContent, IChatFusionPassData, IChatMcpAuthenticationRequired, IChatPullRequestContent, IChatSessionTargetData, IChatSubagentToolInvocationData, IChatTerminalToolInvocationData, IChatTodoListContent, IChatToolInputInvocationData, IChatToolInvocation, IChatToolResourcesInvocationData, ToolConfirmKind } from '../../../common/chatService/chatService.js';
+import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
 import { Response, type IChatResponseModel, type IResponse } from '../../../common/model/chatModel.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import type { IChatRequestViewModel, IChatResponseViewModel, IChatScheduledRequestViewModel } from '../../../common/model/chatViewModel.js';
@@ -905,6 +907,65 @@ suite('ChatResponseAccessibleView', () => {
 				withoutRenderer: ['parser.ts (/repo/src/parser.ts)', 'parser.ts (/repo/src/parser.ts)'],
 				filtered: ['parser.ts (/repo/src/parser.ts)', 'parser.ts (/repo/src/parser.ts)'],
 			});
+		});
+
+		test('reads a Copilot Fusion pass as its row does, with the verdict or saved output the row shows, in live and restored content', async () => {
+			const createPass = async (phaseId: string, phaseKind: string, phaseStatus: FusionPassStatus, model: string, fusionPass?: Partial<IChatFusionPassData>) => {
+				const invocation = new ChatToolInvocation({
+					invocationMessage: 'Copilot Fusion pass',
+					toolSpecificData: { kind: 'subagent', presentation: 'phase', phaseStatus, modelId: model, modelName: model, startedAt: 1_000, ...(phaseStatus === 'running' ? {} : { duration: 12_000 }), fusionPass: { fusionId: 'run', phaseId, phaseKind, ...fusionPass } },
+				}, {
+					id: 'hydrafusion_phase', displayName: 'Copilot Fusion pass', modelDescription: 'A Copilot Fusion pass', source: ToolDataSource.Internal,
+				}, `fusion:run:${phaseId}`, undefined, undefined);
+				if (phaseStatus !== 'running') {
+					await invocation.didExecuteTool(phaseStatus === 'succeeded' ? undefined : { content: [], toolResultError: true });
+				}
+				return invocation;
+			};
+			const running = await createPass('answer', 'primary', 'running', 'luna');
+			const review = await createPass('review', 'judge', 'succeeded', 'luna', {
+				scope: 'review', verdict: 'changesRequested', score: 3,
+				output: '**Changes requested** \u00b7 Score: 3/5\n\nThe retry loop never stops.\n\n**Issue:** `src/retry.ts`\n\nThe loop has no maximum.',
+			});
+			const draft = await createPass('draft', 'draft', 'succeeded', 'claude-opus-5.5', { scope: 'root', output: 'Use exponential backoff with jitter.', outputSaved: true });
+			const revision = await createPass('revision', 'revision', 'cancelled', 'claude-opus-5.5', { scope: 'root' });
+			const critique = await createPass('critique', 'critic', 'failed', 'luna', { scope: 'review', failureReason: 'The model returned an error' });
+			const responseItem = upcastPartial<IChatResponseViewModel>({
+				setVote: () => { },
+				sessionResource: URI.parse('agent-host-copilot:/session'),
+				response: upcastPartial<IResponse>({ value: [running, review, review.toJSON(), draft.toJSON(), revision.toJSON(), critique.toJSON()] }),
+				model: upcastPartial<IChatResponseModel>({ onDidChange: Event.None }),
+			});
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+				lastFocusedWidget: upcastPartial<IChatWidget>({ hasInputFocus: () => false, getFocus: () => responseItem }),
+			}));
+			instantiationService.stub(IStorageService, store.add(new TestStorageService()));
+			instantiationService.stub(ILanguageModelsService, upcastPartial<ILanguageModelsService>({
+				getLanguageModelIds: () => ['copilot/luna'],
+				lookupLanguageModel: () => upcastPartial<ILanguageModelChatMetadata>({ id: 'luna', name: 'GPT-6 Luna', targetChatSessionType: 'agent-host-copilot' }),
+			}));
+			const provider = instantiationService.invokeFunction(accessor => new ChatResponseAccessibleView().getProvider(accessor));
+			assert.ok(provider);
+			store.add(provider);
+			const reviewLines = [
+				'Review pass, Fusion reviewed with GPT-6 Luna, Changes requested, 12s',
+				'Changes requested \u00b7 Score: 3/5',
+				'The retry loop never stops.',
+				'Issue: src/retry.ts',
+				'The loop has no maximum.',
+			];
+
+			assert.deepStrictEqual(provider.provideContent().split('\n'), [
+				'Main pass, Fusion is responding with GPT-6 Luna',
+				...reviewLines,
+				...reviewLines,
+				'Draft pass, Fusion drafted with Claude Opus 5.5, 12s',
+				'Use exponential backoff with jitter.',
+				'Final output of this pass. Some in-progress activity may not be kept after a reload.',
+				'Revision pass, Fusion was revising with Claude Opus 5.5, Stopped, 12s',
+				'Critique pass, Fusion was reviewing the draft with GPT-6 Luna, Failed: The model returned an error, 12s',
+			]);
 		});
 
 		test('omits thinking content when disabled in storage', () => {

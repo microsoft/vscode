@@ -17,7 +17,6 @@ import { createCopilotSdkPathMapper, toCopilotWorkspace } from '../../node/copil
 import { createStaticContextBlockedError } from '../../node/copilot/copilotSdkChatError.js';
 import { toSessionEvents, type ISessionEvent } from './copilotTestEvents.js';
 import { fusionMainPassTestData as mainPass, fusionTestData as fusion, fusionTestEvent as event } from './copilotFusionTestEvents.js';
-import { getFusionPhaseToolCallId } from '../../node/copilot/copilotFusionProgress.js';
 import { AgentSystemNotificationKind, readAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri.js';
 import { buildMcpResourceUri, buildToolResultResourceUri, parseMcpResourceUri, parseToolResultResourceUri } from '../../common/mcpResourceUri.js';
@@ -179,19 +178,66 @@ suite('mapSessionEvents — history replay', () => {
 			event('session.fusion_completed', { ...fusion.completed, finalSourcePhaseId: 'phase-0' }),
 		], { fusionInlinePasses: true });
 		const rows = turns[0].responseParts.map(part => part.kind === ResponsePartKind.ToolCall ? readToolCallMeta(part.toolCall).fusionPhase : undefined);
-		const reviewChat = subagentTurnsByToolCallId.get(getFusionPhaseToolCallId('fusion-1', 'phase-1'))?.flatMap(turn => turn.responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content.split('\n')[0] : part.kind));
+		const linkedChats = turns[0].responseParts.map(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.Completed && part.toolCall.content?.some(content => content.type === ToolResultContentType.Subagent)
+			? subagentTurnsByToolCallId.get(part.toolCall.toolCallId)?.flatMap(turn => turn.responseParts.map(chatPart => chatPart.kind === ResponsePartKind.Markdown ? chatPart.content.split('\n')[0] : chatPart.kind))
+			: undefined);
 		assert.deepStrictEqual({
 			parts: fusionParts(turns[0].responseParts),
 			outputs: rows.map(row => row && { kind: row.phaseKind, output: row.output?.split('\n')[0], saved: row.outputSaved }),
+			linkedChats,
 			childChats: subagentTurnsByToolCallId.size,
-			reviewChat,
 		}, {
 			parts: ['selected', 'succeeded', 'Fixed both bugs.', 'succeeded'],
 			outputs: [undefined, { kind: 'primary', output: undefined, saved: undefined }, undefined, { kind: 'judge', output: '**Approved** \u00b7 Score: 5/5', saved: undefined }],
-			// The answer's text is in the response; the review keeps its read-only chat with its verdict.
-			childChats: 1,
-			reviewChat: ['**Approved** \u00b7 Score: 5/5'],
+			// The answer's text is in the response rather than under its row, yet each pass keeps its read-only chat, as it did live.
+			linkedChats: [undefined, ['Fixed both bugs.'], undefined, ['**Approved** \u00b7 Score: 5/5']],
+			childChats: 2,
 		});
+	});
+
+	test('keeps the read-only chat of each committed Fusion pass shown inline in every turn', async () => {
+		const events: SessionEvent[] = [];
+		for (const index of [1, 2]) {
+			const next = fusionTurnData(index);
+			events.push(
+				event('user.message', { content: `Request ${index}` }, { id: `user-${index}` }),
+				event('session.fusion_resolved', next.resolved, { id: `route-${index}` }),
+				event('assistant.fusion_phase_completed', { ...next.phaseCompleted, phaseKind: 'primary' as const, content: `Answer ${index}` }, { id: `pass-${index}` }),
+				event('assistant.message', { messageId: `answer-${index}`, content: `Answer ${index}` }, { id: `answer-${index}` }),
+				event('session.fusion_completed', next.completed, { id: `completed-${index}` }),
+				event('session.idle', {}, { id: `idle-${index}` }),
+			);
+		}
+		const { turns, subagentTurnsByToolCallId } = await mapSessionEvents(session, undefined, events, { fusionInlinePasses: true });
+		assert.deepStrictEqual(turns.map(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [{
+			output: readToolCallMeta(part.toolCall).fusionPhase?.output,
+			chat: subagentTurnsByToolCallId.get(part.toolCall.toolCallId)?.flatMap(chat => chat.responseParts.map(chatPart => chatPart.kind === ResponsePartKind.Markdown ? chatPart.content : chatPart.kind)),
+		}] : [])), [
+			[{ output: undefined, chat: ['Answer 1'] }],
+			[{ output: undefined, chat: ['Answer 2'] }],
+		]);
+	});
+
+	test('restores a later failed pass below the committed answer without its provisional output, when passes show inline', async () => {
+		const attribution = { fusionId: 'fusion-1', syntheticModel: 'hydrafusion', policy: 'standard', pattern: 'critique' };
+		const revising = { ...attribution, phaseId: 'phase-2' };
+		const { turns } = await mapSessionEvents(session, undefined, [
+			...toSessionEvents([{ type: 'user.message', id: 'user-1', data: { content: 'Compare the strategies.' } }]),
+			event('session.fusion_resolved', { ...fusion.resolved, pattern: 'critique' }),
+			event('assistant.fusion_phase_completed', { ...fusion.phaseCompleted, phaseId: 'phase-0', phaseKind: 'draft', content: 'Draft answer' }),
+			event('assistant.fusion_phase_completed', { ...fusion.phaseCompleted, phaseId: 'phase-1', phaseKind: 'critic', role: 'critic', conversationScope: 'review', content: JSON.stringify({ assessment: 'revise', feedback: 'Handle empty input.' }) }),
+			// A pass's streamed work is provisional; only the winning pass's conversation is committed, after every outcome.
+			event('assistant.message', { messageId: 'revising', content: 'Revising', toolRequests: [{ toolCallId: 'tc-revise', name: 'view', arguments: {} }], fusion: revising }, { ephemeral: true }),
+			event('tool.execution_start', { toolCallId: 'tc-revise', toolName: 'view', fusion: revising }, { ephemeral: true }),
+			event('tool.execution_complete', { toolCallId: 'tc-revise', success: true, result: { content: 'x' }, fusion: revising }, { ephemeral: true }),
+			event('assistant.fusion_phase_failed', { ...fusion.phaseFailed, phaseId: 'phase-2', phaseKind: 'revision' }),
+			event('assistant.message', { messageId: 'final', content: 'Draft answer', fusion: { ...attribution, phaseId: 'phase-0', commitId: 'commit-1' } }),
+			event('session.fusion_completed', { ...fusion.completed, pattern: 'critique', finalSourcePhaseId: 'phase-0' }),
+		], { fusionInlinePasses: true });
+		assert.deepStrictEqual(turns[0].responseParts.map(part => {
+			const phase = part.kind === ResponsePartKind.ToolCall ? readToolCallMeta(part.toolCall).fusionPhase : undefined;
+			return phase ? `${phase.phaseKind} ${phase.status}` : part.kind === ResponsePartKind.ToolCall ? part.toolCall.toolCallId : part.kind === ResponsePartKind.Markdown ? part.content : part.kind;
+		}), [ResponsePartKind.SystemNotification, 'draft succeeded', 'Draft answer', 'critic succeeded', 'revision failed']);
 	});
 
 	test('restores a pass stopped mid-run as Stopped, as it showed live, when passes show inline', async () => {

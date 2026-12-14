@@ -41,6 +41,13 @@ export interface IChatContentPart extends IDisposable {
 	 */
 	onDidRemount?(): void;
 
+	/**
+	 * Reveals `node` without taking focus where this part hides it, including outside its own element, such as
+	 * the output under a closed Copilot Fusion pass row, so Find can show a match there. Returns whether its
+	 * layout changed.
+	 */
+	revealHiddenNode?(node: Node): boolean;
+
 	addDisposable?(disposable: IDisposable): void;
 }
 

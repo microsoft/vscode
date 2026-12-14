@@ -5,23 +5,28 @@
 
 import * as dom from '../../../../../../base/browser/dom.js';
 import { $ } from '../../../../../../base/browser/dom.js';
+import { renderAsPlaintext } from '../../../../../../base/browser/markdownRenderer.js';
 import { ButtonWithIcon } from '../../../../../../base/browser/ui/button/button.js';
 import { toAction, type IAction } from '../../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
+import { onUnexpectedError } from '../../../../../../base/common/errors.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
-import { DisposableStore, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, type IObservable } from '../../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
+import { WorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
+import { isCreateChatTool, isCreateSessionTool, isSendMessageTool } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { IClipboardService } from '../../../../../../platform/clipboard/common/clipboardService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
+import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IMarkdownRenderer } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
-import { formatFusionPassDuration, getFusionPassLabel, getFusionPassOutcome, getFusionPassSentence, isFusionPassMovedPast, getFusionPassAnswerIndex, type FusionPassStatus, type IFusionPassCostInput, type IFusionPassState } from '../../../common/chatFusionPasses.js';
+import { formatFusionPassDuration, getFusionPassLabel, getFusionPassOutcome, getFusionPassSentence, isFusionPassMovedPast, getFusionPassAnswerIndex, type FusionPassStatus, type IFusionPassCostInput, type IFusionPassOutcome, type IFusionPassState } from '../../../common/chatFusionPasses.js';
 import { IChatFusionPassData, IChatSubagentToolInvocationData, IChatToolInvocation, IChatToolInvocationSerialized } from '../../../common/chatService/chatService.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID } from '../../../common/constants.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
@@ -93,18 +98,22 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 	private _outcomeElement: HTMLElement | undefined;
 	private _durationElement: HTMLElement | undefined;
 	private _failureElement: HTMLElement | undefined;
-	private _copyButton: HTMLElement | undefined;
-	private _openChatButton: HTMLElement | undefined;
+	private _actionsToolbar: WorkbenchToolBar | undefined;
+	private _actionsKey: string | undefined;
 	private _outputContainer: HTMLElement | undefined;
 	private readonly _outputDisposables = this._register(new DisposableStore());
 	private readonly _durationTimer = this._register(new MutableDisposable());
 	private readonly _siblingObserver = this._register(new MutableDisposable());
+	/** Listens for the reader leaving output that an automatic close or hide is waiting on. */
+	private readonly _readerLeaveWatch = this._register(new MutableDisposable());
 	private readonly _ownedNodes = new Set<HTMLElement>();
 	private _renderedOutput: string | undefined;
 	private _icon: ThemeIcon | undefined;
 	private _expandable = false;
 	private _isAnswer = false;
 	private _runEnded = false;
+	/** Whether the renderer placed the ended run's answer, before which the answer pass owns nothing. */
+	private _answerPlaced = false;
 	private _outputHidden: boolean | undefined;
 	private _ownsOutput = false;
 	/** Whether the row first showed while its run was going; saved output from an earlier run starts closed. */
@@ -129,6 +138,7 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 		@IClipboardService private readonly clipboardService: IClipboardService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
 	) {
 		super('', renderContext, undefined, hoverService, configurationService, telemetryService);
 		const response = isResponseVM(renderContext.element) ? renderContext.element : undefined;
@@ -183,11 +193,21 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 		this._durationElement = dom.append(label, $('span.chat-fusion-pass-duration'));
 
 		const actions = dom.append(container, $('.chat-fusion-pass-actions'));
-		this._openChatButton = this._createActionButton(actions, Codicon.commentDiscussion, localize('fusionPass.openReadOnlyChat', "Open in Read-Only Chat"), () => this._openReadOnlyChat());
-		this._copyButton = this._createActionButton(actions, Codicon.copy, localize('fusionPass.copy', "Copy Output"), () => this._copyOutput());
+		this._actionsToolbar = this._register(this.instantiationService.createInstance(WorkbenchToolBar, actions, {
+			ariaLabel: localize('fusionPass.actions', "Fusion Pass Actions"),
+		}));
+		// The toolbar's runner reports a failed action instead of throwing it.
+		this._register(this._actionsToolbar.actionRunner.onDidRun(e => {
+			if (e.error) {
+				onUnexpectedError(e.error);
+			}
+		}));
 		this._register(dom.addDisposableListener(container, dom.EventType.CONTEXT_MENU, e => {
 			const menuActions = this._getContextMenuActions();
 			if (!menuActions.length) {
+				if (actions.contains(e.target as Node)) {
+					dom.EventHelper.stop(e, true);
+				}
 				return;
 			}
 			dom.EventHelper.stop(e, true);
@@ -195,26 +215,39 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 				getAnchor: () => ({ x: e.clientX, y: e.clientY }),
 				getActions: () => menuActions,
 			});
-		}));
+		}, true));
 		return button;
 	}
 
-	private _createActionButton(container: HTMLElement, icon: ThemeIcon, label: string, run: () => Promise<void>): HTMLElement {
-		const button = dom.append(container, $('a.chat-fusion-pass-action', { role: 'button', tabindex: '0' }));
-		button.classList.add(...ThemeIcon.asClassNameArray(icon));
-		button.setAttribute('aria-label', label);
-		this._register(this.hoverService.setupDelayedHover(button, { content: label }));
-		this._register(dom.addDisposableListener(button, dom.EventType.CLICK, e => {
-			dom.EventHelper.stop(e, true);
-			void run();
-		}));
-		this._register(dom.addDisposableListener(button, dom.EventType.KEY_DOWN, e => {
-			if (e.key === 'Enter' || e.key === ' ') {
-				dom.EventHelper.stop(e, true);
-				void run();
+	private _updateActions(hasOutput: boolean, hasChat: boolean): void {
+		const toolbar = this._actionsToolbar;
+		const key = `${hasOutput}:${hasChat}`;
+		if (!toolbar || key === this._actionsKey) {
+			return;
+		}
+		this._actionsKey = key;
+		const activeElement = dom.getWindow(toolbar.getElement()).document.activeElement;
+		const focusedAction = dom.isHTMLElement(activeElement) ? toolbar.getItemAction(activeElement)?.id : undefined;
+		const actions: IAction[] = [];
+		if (hasChat) {
+			actions.push(toAction({ id: 'chat.fusionPass.openReadOnlyChat', label: localize('fusionPass.openReadOnlyChat', "Open in Read-Only Chat"), class: ThemeIcon.asClassName(Codicon.commentDiscussion), run: () => this._openReadOnlyChat() }));
+		}
+		if (hasOutput) {
+			actions.push(toAction({ id: 'chat.fusionPass.copyOutput', label: localize('fusionPass.copy', "Copy Output"), class: ThemeIcon.asClassName(Codicon.copy), run: () => this._copyOutput() }));
+		}
+		toolbar.setActions(actions);
+		const focusedIndex = actions.findIndex(action => action.id === focusedAction);
+		if (focusedIndex >= 0) {
+			toolbar.focus(focusedIndex);
+		} else if (focusedAction) {
+			if (actions.length) {
+				toolbar.focus(0);
+			} else if (this._expandable && this._collapseButton) {
+				this._collapseButton.element.focus();
+			} else {
+				this.domNode.closest<HTMLElement>('.monaco-list')?.focus();
 			}
-		}));
-		return button;
+		}
 	}
 
 	private _getContextMenuActions(): IAction[] {
@@ -310,7 +343,7 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 		const passes: IFusionPassState[] = [];
 		let index = -1;
 		let hasTranscript = false;
-		let current: { state: Omit<IFusionPassState, 'hasOutput'> & { hasOutput: boolean } } | undefined;
+		let current: { state: Omit<IFusionPassState, 'hasOutput' | 'handedOff'> & { hasOutput: boolean; handedOff?: boolean } } | undefined;
 		for (const part of parts) {
 			if (isFusionPassToolInvocation(part as IChatRendererContent)) {
 				const view = readPass(part as IChatToolInvocation | IChatToolInvocationSerialized);
@@ -331,10 +364,16 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 				if (id === this.toolInvocation.toolCallId) {
 					index = passes.length - 1;
 				}
-			} else if (current && current.state.scope !== 'review' && hasVisibleContent(part as IChatRendererContent)) {
-				current.state.hasOutput = true;
-				if (index === passes.length - 1) {
-					hasTranscript = true;
+			} else if (current && current.state.scope !== 'review') {
+				// A created session is not output under the row, but the pass still handed work to it.
+				if (isFusionPassHandoff(part as IChatRendererContent)) {
+					current.state.handedOff = true;
+				}
+				if (hasVisibleContent(part as IChatRendererContent)) {
+					current.state.hasOutput = true;
+					if (index === passes.length - 1) {
+						hasTranscript = true;
+					}
 				}
 			}
 		}
@@ -372,11 +411,23 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 		// The answer's text is the response's answer, so its row only opens to show the work before it: what it read,
 		// ran and thought. A pass without output has nothing to open.
 		const answerHasWork = isAnswer && this._getOwnedOutputNodes().length > 0;
-		const expandable = hasOutput && (!isAnswer || answerHasWork);
+		let expandable = hasOutput && (!isAnswer || answerHasWork);
 		const choice = this._choices().get(this.toolInvocation.toolCallId);
 		const movedPast = index >= 0 && isFusionPassMovedPast(passes, index, runEnded) && !(savedOnly && answerIndex === index);
-		// Once the run has ended, the answer's work closes like the passes the run moved past.
-		const open = expandable && (choice ?? (isAnswer && runEnded ? false : (status === 'running' || (!movedPast && (this._isLive || runEnded)))));
+		const handedOff = index >= 0 && !!passes[index].handedOff;
+		// Once the run has ended, the answer's work closes like the passes the run moved past, unless it handed work off.
+		let open = expandable && (choice ?? (isAnswer && runEnded && !handedOff ? false : (status === 'running' || (!movedPast && (this._isLive || runEnded)))));
+		// Output the reader is focused in or has selected stays showing until they leave it, unless they closed the row.
+		const keepForReader = !open && choice !== false && isReaderInContent(this._getOutputHiddenBy(expandable));
+		if (keepForReader) {
+			expandable = true;
+			open = true;
+			if (!this._readerLeaveWatch.value) {
+				this._readerLeaveWatch.value = this._watchReaderLeaving();
+			}
+		} else {
+			this._readerLeaveWatch.clear();
+		}
 		const chatResource = this._getChatResource();
 
 		// Streaming output changes the response on every token; the row only changes when its own state does.
@@ -411,12 +462,9 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 		this._updateDuration(data, status);
 		this.domNode.classList.toggle('chat-fusion-pass-answer', isAnswer);
 
-		const label = getFusionPassLabel(pass.phaseKind);
 		// A running pass's elapsed time keeps changing, so only a finished pass's duration is part of its name.
 		const duration = status === 'running' ? undefined : this._durationElement?.textContent;
-		this.setAriaLabel([label, sentence, outcome.beside, outcome.line, duration].filter(Boolean).join(', '));
-		this._copyButton?.classList.toggle('hidden', !hasOutput);
-		this._openChatButton?.classList.toggle('hidden', !chatResource);
+		this.setAriaLabel(getAccessibleName(pass.phaseKind, sentence, outcome, duration));
 
 		this._renderOwnOutput();
 
@@ -429,7 +477,33 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 				this._applyingAutoExpansion = false;
 			}
 		}
+		// After the row's expandable state, which says whether focus can fall back to its button.
+		this._updateActions(hasOutput, !!chatResource);
 		this._applyOwnedOutputVisibility();
+	}
+
+	/** The output showing now that closing the row, or making it a plain line when it cannot expand, would hide. */
+	private _getOutputHiddenBy(expandable: boolean): HTMLElement[] {
+		const nodes = expandable ? this._getOwnedOutputNodes().filter(node => !node.classList.contains(hiddenOutputClass)) : [];
+		if (this.isExpanded() && this._outputContainer) {
+			nodes.push(this._outputContainer);
+		}
+		return nodes;
+	}
+
+	/** Updates the row once the reader moves focus elsewhere or changes the selection, so a waiting close can apply. */
+	private _watchReaderLeaving(): IDisposable {
+		const store = new DisposableStore();
+		const targetDocument = dom.getWindow(this.domNode).document;
+		store.add(dom.addDisposableListener(targetDocument, dom.EventType.FOCUS_IN, () => this._update(), true));
+		store.add(dom.addDisposableListener(targetDocument, dom.EventType.FOCUS_OUT, (e: FocusEvent) => {
+			// Focus moving to another element updates the row on its focusin.
+			if (!e.relatedTarget) {
+				this._update();
+			}
+		}, true));
+		store.add(dom.addDisposableListener(targetDocument, 'selectionchange', () => this._update()));
+		return store;
 	}
 
 	private _updateDuration(data: IChatSubagentToolInvocationData, status: FusionPassStatus): void {
@@ -484,7 +558,7 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 		rendered.element.classList.add('chat-fusion-pass-own-output-markdown');
 		container.appendChild(rendered.element);
 		if (pass.outputSaved) {
-			dom.append(container, $('.chat-fusion-pass-saved-note', undefined, localize('fusionPass.savedNote', "Final output of this pass. Some in-progress activity may not be kept after a reload.")));
+			dom.append(container, $('.chat-fusion-pass-saved-note', undefined, getSavedOutputNote()));
 		}
 	}
 
@@ -514,7 +588,8 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 	}
 
 	private _getOwnedOutputNodes(): HTMLElement[] {
-		if (!this._ownsOutput) {
+		// Until the renderer places the ended run's answer, any of the answer pass's output may be that answer.
+		if (!this._ownsOutput || (this._isAnswer && this._runEnded && !this._answerPlaced)) {
 			return [];
 		}
 		const nodes: HTMLElement[] = [];
@@ -522,17 +597,21 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 			if (sibling.classList.contains(passRowClass) || sibling.firstElementChild?.classList.contains(passRowClass)) {
 				break;
 			}
+			// The answer and everything after it are the response's own.
+			if (dom.isHTMLElement(sibling) && getResponseNodeRole(sibling) === 'answerStart') {
+				break;
+			}
 			if (dom.isHTMLElement(sibling) && isPassOutputNode(sibling)) {
 				nodes.push(sibling);
 			}
 		}
-		// Once the run has ended, the answer's closing text is the response's answer rather than output under its row.
-		if (this._isAnswer && this._runEnded) {
-			while (nodes.length && nodes[nodes.length - 1].dataset.chatPartKind === 'markdownContent') {
-				nodes.pop();
-			}
-		}
 		return nodes;
+	}
+
+	/** Follows the renderer marking which nodes after the row are the response's own, and whether it placed the ended run's answer. */
+	updateOwnedOutput(answerPlaced: boolean): void {
+		this._answerPlaced = answerPlaced;
+		this._update();
 	}
 
 	/** Content keeps arriving and re-rendering after the row, so the hidden state follows the row's siblings. */
@@ -599,6 +678,21 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 		}
 	}
 
+	/** Opens the pass for Find when `node` is output that its closed row hides, and keeps it open as the reader's choice. */
+	revealHiddenNode(node: Node): boolean {
+		if (!this._expandable || this.isExpanded()) {
+			return false;
+		}
+		if (!this._outputContainer?.contains(node) && !this._getOwnedOutputNodes().some(owned => owned.contains(node))) {
+			return false;
+		}
+		this._choices().set(this.toolInvocation.toolCallId, true);
+		// Find scrolls to its match itself, which the list would undo if it kept the reader's place as for a toggle.
+		this._outputHidden = undefined;
+		this.setExpanded(true);
+		return true;
+	}
+
 	hasSameContent(other: IChatRendererContent, _followingContent: IChatRendererContent[], _element: ChatTreeItem): boolean {
 		return isFusionPassToolInvocation(other) && other.toolCallId === this.toolInvocation.toolCallId;
 	}
@@ -614,6 +708,10 @@ export class ChatFusionPassContentPart extends ChatThinkingStyleContentPart impl
 
 /** Whether a rendered node is part of a pass's output, as the renderer marks each response part with its kind. */
 function isPassOutputNode(node: HTMLElement): boolean {
+	// A response-level outcome, such as a created session, is never a pass's output.
+	if (getResponseNodeRole(node) === 'outcome') {
+		return false;
+	}
 	const kind = node.dataset.chatPartKind;
 	// An edit's code block shows as a pill beside the text that made it.
 	return (kind !== undefined && passOutputKinds.has(kind)) || node.classList.contains('chat-codeblock-pill-container');
@@ -626,6 +724,16 @@ function getResponseMap<T>(maps: WeakMap<object, Map<string, T>>, key: object): 
 		maps.set(key, map);
 	}
 	return map;
+}
+
+/** The accessible name of a pass's row, which the Chat Accessible View reads too. */
+function getAccessibleName(phaseKind: string | undefined, sentence: string, outcome: IFusionPassOutcome, duration: string | null | undefined): string {
+	return [getFusionPassLabel(phaseKind), sentence, outcome.beside, outcome.line, duration].filter(Boolean).join(', ');
+}
+
+/** The note shown under a pass's saved output. */
+function getSavedOutputNote(): string {
+	return localize('fusionPass.savedNote', "Final output of this pass. Some in-progress activity may not be kept after a reload.");
 }
 
 /**
@@ -646,6 +754,63 @@ export function fusionPassRowOwnsOutput(node: HTMLElement): boolean {
 	return !!row && !row.classList.contains(reviewPassClass);
 }
 
+/** How a rendered node is the response's own: where its answer starts, or an outcome such as a created session. */
+export type FusionPassResponseNodeRole = 'answerStart' | 'outcome';
+
+/** Marks a rendered node as the response's own, for the pass rows before it. */
+export function setFusionPassResponseNodeRole(node: HTMLElement, role: FusionPassResponseNodeRole | undefined): void {
+	if (role) {
+		node.dataset.chatFusionResponseRole = role;
+	} else {
+		delete node.dataset.chatFusionResponseRole;
+	}
+}
+
+function getResponseNodeRole(node: HTMLElement): FusionPassResponseNodeRole | undefined {
+	const role = node.dataset.chatFusionResponseRole;
+	return role === 'answerStart' || role === 'outcome' ? role : undefined;
+}
+
+/** Whether a response part following a pass row is that pass's output rather than the response's own. */
+export function isFusionPassOutputContent(part: IChatRendererContent): boolean {
+	return passOutputKinds.has(part.kind)
+		&& !((part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized') && part.toolSpecificData?.kind === 'sessionCreated');
+}
+
+/** Whether a part of a pass's transcript hands work off, shown or not: a subagent it starts, or a session or chat it creates or messages. */
+function isFusionPassHandoff(part: IChatRendererContent): boolean {
+	if (part.kind !== 'toolInvocation' && part.kind !== 'toolInvocationSerialized') {
+		return false;
+	}
+	const data = part.toolSpecificData;
+	if (data?.kind === 'subagent') {
+		return !data.fusionPass && data.presentation !== 'phase';
+	}
+	return data?.kind === 'sessionCreated' || isCreateSessionTool(part.toolId) || isCreateChatTool(part.toolId) || isSendMessageTool(part.toolId);
+}
+
+/** Whether the reader is focused in or has selected some of the given content. */
+function isReaderInContent(nodes: readonly HTMLElement[]): boolean {
+	if (!nodes.length) {
+		return false;
+	}
+	const activeElement = dom.getActiveElement(nodes[0].ownerDocument);
+	if (activeElement && nodes.some(node => node.contains(activeElement))) {
+		return true;
+	}
+	const selection = dom.getWindow(nodes[0]).getSelection();
+	if (!selection || selection.isCollapsed) {
+		return false;
+	}
+	for (let i = 0; i < selection.rangeCount; i++) {
+		const range = selection.getRangeAt(i);
+		if (nodes.some(node => range.intersectsNode(node))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 function hasVisibleContent(part: IChatRendererContent): boolean {
 	switch (part.kind) {
 		case 'markdownContent':
@@ -654,7 +819,8 @@ function hasVisibleContent(part: IChatRendererContent): boolean {
 			return true;
 		case 'toolInvocation':
 		case 'toolInvocationSerialized':
-			return !IChatToolInvocation.isEffectivelyHidden(part);
+			// A created session is the response's outcome, not a pass's output.
+			return !IChatToolInvocation.isEffectivelyHidden(part) && part.toolSpecificData?.kind !== 'sessionCreated';
 		default:
 			return false;
 	}
@@ -702,4 +868,25 @@ export function getFusionPassCreditInputs(parts: readonly IChatRendererContent[]
 		});
 	}
 	return inputs;
+}
+
+/** A pass as the Chat Accessible View reads it: its row's accessible name, then the output its row shows when opened. */
+export function getFusionPassAccessibleText(toolInvocation: IChatToolInvocation | IChatToolInvocationSerialized, languageModelsService: ILanguageModelsService | undefined, sessionResource: URI): string | undefined {
+	const view = readPass(toolInvocation);
+	if (!view) {
+		return undefined;
+	}
+	const { status, data, pass } = view;
+	const rawModel = data.modelId ?? data.modelName ?? '';
+	const model = languageModelsService ? resolveFusionPassModel(languageModelsService, sessionResource, rawModel).name : formatModelId(rawModel);
+	// Matches the row: no time without a start, and none in a running pass's name.
+	const duration = status === 'running' || data.startedAt === undefined || data.duration === undefined ? undefined : formatFusionPassDuration(Math.max(0, data.duration));
+	const lines = [getAccessibleName(pass.phaseKind, getFusionPassSentence(pass.phaseKind, status, model), getFusionPassOutcome(status, pass.verdict, pass.failureReason), duration)];
+	if (pass.output) {
+		lines.push(renderAsPlaintext(new MarkdownString(pass.output), { includeCodeBlocksFences: true, useLinkFormatter: true }));
+		if (pass.outputSaved) {
+			lines.push(getSavedOutputNote());
+		}
+	}
+	return lines.join('\n');
 }
