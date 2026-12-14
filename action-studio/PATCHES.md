@@ -23,6 +23,7 @@ Every commit on the `action-studio` branch that changes VS Code files must be li
 | `platform: App page releases tab` | Read-only Releases tab: tags with latest, prerelease and draft badges, notes, readiness checklist with fixes and the release timeline, Open in Platform | None | None |
 | `platform: App page context tab` | Context tab with search, reader, new, edit and delete (confirm panel, gated by write scope and the list's `can_write`/`can_delete`), and the agent briefing (copy with token estimate or read-only document) | None | None |
 | `platform: Action Studio README with screenshots` | Root README replaced with the Action Studio overview, feature tour, install, build, maintenance and settings; screenshots in `docs/images/` taken from the installed app against a local fake server with fictional data. LICENSE.txt unchanged | `README.md` | Low |
+| `platform: Source Control defaults for worktrees` | Default `git.detectWorktrees: true` and `scm.alwaysShowRepositories: true` in `browser/actionPlatformLook.ts`. A worktree added as a workspace folder is already opened as its own repository (`git.autoRepositoryDetection` defaults to `true`) and its Source Control row takes the workspace folder name; `scm.countBadge` (`all`) and `scm.repositories.visible` (10) already match the issue | None | None |
 
 ## Git for workspaces
 
