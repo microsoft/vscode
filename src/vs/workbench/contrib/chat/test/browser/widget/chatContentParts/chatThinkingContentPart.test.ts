@@ -898,15 +898,21 @@ suite('ChatThinkingContentPart', () => {
 	});
 
 	suite('Fixed scrolling panel', () => {
-		test('only overflowing live reasoning is a keyboard scroll stop', async () => {
-			const part = createThinkingContentPart(createThinkingPart('Short'), createMockRenderContext());
+		function mountFixedPanel(text: string) {
+			const part = createThinkingContentPart(createThinkingPart(text), createMockRenderContext());
 			const container = $('.interactive-session', undefined, $('.interactive-response', undefined, $('.value', undefined, part.domNode)));
 			container.style.width = '400px';
 			mainWindow.document.body.appendChild(container);
 			disposables.add(toDisposable(() => container.remove()));
 			const viewport = part.domNode.querySelector<HTMLElement>('.monaco-scrollable-element')!;
 			const body = part.domNode.querySelector<HTMLElement>('.chat-thinking-collapsible')!;
-			const frame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			return { part, viewport, body };
+		}
+
+		const frame = () => new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+
+		test('overflowing reasoning remains keyboard scrollable through completion without consuming shortcuts', async () => {
+			const { part, viewport, body } = mountFixedPanel('Short');
 			await frame();
 			const short = viewport.tabIndex;
 			part.updateThinking(createThinkingPart('Text without links. '.repeat(300)));
@@ -922,15 +928,72 @@ suite('ChatThinkingContentPart', () => {
 			const top = scroll('Home', 36);
 			const down = scroll('ArrowDown', 40);
 			const end = scroll('End', 35);
+			const shortcut = new KeyboardEvent('keydown', { key: 'PageUp', keyCode: 33, ctrlKey: true, bubbles: true, cancelable: true });
+			viewport.dispatchEvent(shortcut);
+			const shortcutIgnored = !shortcut.defaultPrevented && body.scrollTop === end;
 			part.finalizeTitleIfDefault();
+			part.markAsInactive();
+			await frame();
+			const completed = { focused: mainWindow.document.activeElement === viewport, inert: viewport.inert, scrolled: scroll('PageUp', 33) < end && body.scrollTop > 0 };
+			viewport.blur();
+			viewport.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+			await timeout(0);
+			assert.deepStrictEqual({
+				short, live, pagedUp: up > 0 && up < bottom, top, movedDown: down > 0 && down < up, atEnd: end === bottom, shortcutIgnored,
+				completed, afterBlur: { tabIndex: viewport.tabIndex, inert: viewport.inert },
+			}, {
+				short: -1, live: { tabIndex: 0, focused: true, named: true }, pagedUp: true, top: 0, movedDown: true, atEnd: true, shortcutIgnored: true,
+				completed: { focused: true, inert: false, scrolled: true }, afterBlur: { tabIndex: -1, inert: true },
+			});
+		});
+
+		test('native scroll clamping on shrink does not unpin subsequent output', async () => {
+			const { part, body } = mountFixedPanel('Reading files');
+			const item = $('div', undefined, 'Tool output');
+			item.style.height = '700px';
+			part.appendItem(() => ({ domNode: item }), 'read');
+			await frame();
+			await frame();
+			const initial = body.scrollTop;
+			item.style.height = '350px';
+			const clamped = body.scrollTop;
+			body.dispatchEvent(new UIEvent('scroll'));
+			await frame();
+			await frame();
+			item.style.height = '900px';
+			await frame();
 			await frame();
 			assert.deepStrictEqual({
-				short, live, pagedUp: up > 0 && up < bottom, top, movedDown: down > 0 && down < up, atEnd: end === bottom,
-				completed: { tabIndex: viewport.tabIndex, focused: mainWindow.document.activeElement === viewport, inert: viewport.inert },
-			}, {
-				short: -1, live: { tabIndex: 0, focused: true, named: true }, pagedUp: true, top: 0, movedDown: true, atEnd: true,
-				completed: { tabIndex: -1, focused: true, inert: false },
-			});
+				shrank: clamped > 0 && clamped < initial,
+				followed: body.scrollTop > initial && Math.abs(body.scrollHeight - body.clientHeight - body.scrollTop) < 2,
+			}, { shrank: true, followed: true });
+		});
+
+		test('defers single tool promotion while the scroll viewport owns focus', async () => {
+			const { part, viewport } = mountFixedPanel('');
+			const parent = part.domNode.parentElement!;
+			const tool = new ChatToolInvocation(
+				{ invocationMessage: 'Read file' },
+				{ id: 'read_file', displayName: 'Read file', modelDescription: 'Read file', source: ToolDataSource.Internal },
+				'read', undefined, {},
+			);
+			const output = $('div', undefined, 'Tool output');
+			output.style.height = '500px';
+			part.appendItem(() => ({ domNode: output }), tool.toolId, tool, parent);
+			await frame();
+			await frame();
+			viewport.focus();
+			part.finalizeTitleIfDefault();
+			part.markAsInactive();
+			const disclosure = parent.appendChild($('details', { open: true }));
+			disclosure.appendChild(part.domNode);
+			viewport.focus();
+			await frame();
+			const retained = mainWindow.document.activeElement === viewport && viewport.contains(output) && !viewport.inert;
+			viewport.blur();
+			viewport.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+			await timeout(0);
+			assert.deepStrictEqual({ retained, promotedInPlace: output.parentElement === disclosure }, { retained: true, promotedInPlace: true });
 		});
 
 		test('keeps focused tool controls operable until focus leaves the completed panel', async () => {

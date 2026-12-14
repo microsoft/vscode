@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { addDisposableListener, EventHelper, EventType } from '../../../../../../base/browser/dom.js';
-import { StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEvent.js';
+import { hasModifierKeys, StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEvent.js';
 import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { KeyCode } from '../../../../../../base/common/keyCodes.js';
 import { combinedDisposable, Disposable, IDisposable, ReferenceCollection } from '../../../../../../base/common/lifecycle.js';
@@ -92,7 +92,7 @@ export function registerChatContentKeyboardScrolling(scrollable: DomScrollableEl
 		// Focusing an offscreen descendant can scroll the content without updating the scrollbar.
 		addDisposableListener(content, EventType.SCROLL, () => scrollable.setScrollPosition({ scrollTop: content.scrollTop })),
 		addDisposableListener(viewport, EventType.KEY_DOWN, (event: KeyboardEvent) => {
-			if (event.target !== viewport || viewport.tabIndex !== 0) {
+			if (event.target !== viewport || viewport.tabIndex !== 0 || hasModifierKeys(event)) {
 				return;
 			}
 			const { height, scrollHeight } = scrollable.getScrollDimensions();

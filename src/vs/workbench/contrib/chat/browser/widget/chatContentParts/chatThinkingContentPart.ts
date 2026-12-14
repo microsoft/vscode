@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, clearNode, DisposableResizeObserver, EventHelper, EventType, getActiveElement, getWindow, hide, isAncestorOfActiveElement, isHTMLElement, scheduleAtNextAnimationFrame, setVisibility } from '../../../../../../base/browser/dom.js';
+import { $, addDisposableListener, clearNode, DisposableResizeObserver, EventHelper, EventType, getActiveElement, getWindow, hide, isAncestorOfActiveElement, isHTMLElement, scheduleAtNextAnimationFrame, setVisibility, trackFocus } from '../../../../../../base/browser/dom.js';
 import { alert } from '../../../../../../base/browser/ui/aria/aria.js';
 import { HoverStyle } from '../../../../../../base/browser/ui/hover/hover.js';
 import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
@@ -1083,6 +1083,10 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			return;
 		}
 
+		// A shrinking row can clamp the native scroll position before its resize observer runs.
+		if (this.autoScrollEnabled && scrollTop < this.lastKnownScrollTop) {
+			this.refreshContentHeight();
+		}
 		this.lastKnownScrollTop = scrollTop;
 		const contentHeight = this.lastKnownContentHeight;
 		const viewportHeight = Math.min(contentHeight, THINKING_SCROLL_MAX_HEIGHT);
@@ -1970,6 +1974,19 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		const newlyCompleted = this.renderedWhileStreaming && !this.streamingCompleted;
 		this.processPendingRemovals();
 
+		// Keep the viewport scrollable and defer single-tool promotion until the reader leaves it.
+		const viewport = this.scrollableElement?.getDomNode();
+		if (newlyCompleted && viewport && getActiveElement() === viewport) {
+			const pending = this.pendingFocusCollapse.value = new DisposableStore();
+			const focus = pending.add(trackFocus(viewport));
+			pending.add(focus.onDidBlur(() => {
+				this.pendingFocusCollapse.clear();
+				this.finalizeTitleIfDefault();
+				this._onDidChangeHeight.fire();
+			}));
+			return;
+		}
+
 		// With lazy rendering, wrapper may not be created yet if content hasn't been expanded
 		if (this.wrapper) {
 			this.wrapper.classList.remove('chat-thinking-streaming');
@@ -1980,7 +1997,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		this.setContentAnimationEnabled(!this.isVerboseToolChain && !this.fixedScrollingMode);
 
 		// A live fixed panel shows its contents even though its disclosure starts collapsed.
-		if (newlyCompleted && this.scrollableElement && !this.isExpanded() && isAncestorOfActiveElement(this.scrollableElement.getDomNode())) {
+		if (newlyCompleted && viewport && !this.isExpanded() && isAncestorOfActiveElement(viewport)) {
 			this.setExpanded(true);
 			this.collapseContentWhenUnfocused();
 		}
@@ -2158,7 +2175,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			? originalNextSibling.previousElementSibling
 			: originalParent.lastElementChild;
 		if (restoreToOriginalParent) {
-			if (originalNextSibling?.parentNode && (this.isToolChain || originalNextSibling.parentNode === originalParent)) {
+			if (originalNextSibling?.parentNode && (this.isToolChain || originalParent.contains(originalNextSibling))) {
 				originalNextSibling.parentNode.insertBefore(element, originalNextSibling);
 			} else {
 				originalParent.appendChild(element);
