@@ -16,7 +16,7 @@ import { ITextModel } from '../../../../../editor/common/model.js';
 import { IEditorWorkerService } from '../../../../../editor/common/services/editorWorker.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { FormatOnType } from '../../../../../editor/contrib/format/browser/formatActions.js';
-import { createTestCodeEditor, ITestCodeEditor, withAsyncTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
+import { createCodeEditorServices, createTestCodeEditor, ITestCodeEditor, withAsyncTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { TestEditorWorkerService } from '../../../../../editor/test/common/services/testEditorWorkerService.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
@@ -26,6 +26,10 @@ import { ExtensionIdentifier } from '../../../../../platform/extensions/common/e
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { IModelService } from '../../../../../editor/common/services/model.js';
+import { FormattingConflicts } from '../../../../../editor/contrib/format/browser/format.js';
+import { EditorInput } from '../../../../common/editor/editorInput.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import '../../browser/formatActionsMultiple.js';
 
 const IEditorCancellationTokens = createDecorator<{ add(): () => void }>('IEditorCancelService');
@@ -65,6 +69,59 @@ suite('Format Actions Multiple', () => {
 		});
 
 		assert.deepStrictEqual(invokedFormatters, ['publisher.requested']);
+	});
+});
+
+suite('Format active document', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function setupDocument(readonly = false) {
+		const resource = URI.file('/example.md');
+		const activeEditor = new class extends mock<EditorInput>() {
+			override get typeId() { return 'test'; }
+			override get resource() { return resource; }
+			override isReadonly() { return readonly; }
+		};
+		const services = createCodeEditorServices(store, new ServiceCollection(
+			[IEditorService, new class extends mock<IEditorService>() { override readonly activeEditor = activeEditor; }],
+			[IEditorWorkerService, new class extends TestEditorWorkerService {
+				override async computeMoreMinimalEdits(_resource: URI, edits: TextEdit[] | null | undefined) {
+					return edits ?? undefined;
+				}
+			}],
+			[IAccessibilitySignalService, new class extends mock<IAccessibilitySignalService>() {
+				override async playSignal(): Promise<void> { }
+			}],
+		));
+		const model = store.add(services.get(IModelService).createModel('#   title', null, resource));
+		const registry = services.get(ILanguageFeaturesService).documentFormattingEditProvider;
+		const command = CommandsRegistry.getCommand('_workbench.formatActiveDocument')!;
+		const format = (uri = resource) => services.invokeFunction(command.handler, uri);
+		return { model, registry, format };
+	}
+
+	test('formats the model with the selected provider and preserves undo boundaries', async () => {
+		const { model, registry, format } = setupDocument();
+		model.pushEditOperations(null, [{ range: new Range(1, 10, 1, 10), text: '!' }], () => null);
+		store.add(registry.register('*', {
+			displayName: 'selected',
+			provideDocumentFormattingEdits: () => [{ range: model.getFullModelRange(), text: '# title!' }]
+		}));
+		store.add(registry.register('*', { provideDocumentFormattingEdits: () => assert.fail('Unexpected formatter') }));
+		store.add(FormattingConflicts.setFormatterSelector(async providers => providers.find(p => p.displayName === 'selected')));
+		await format();
+		assert.strictEqual(model.getValue(), '# title!');
+		await model.undo();
+		assert.strictEqual(model.getValue(), '#   title!');
+		await model.redo();
+		assert.strictEqual(model.getValue(), '# title!');
+	});
+
+	test('skips read-only documents', async () => {
+		const { registry, format } = setupDocument(true);
+		store.add(registry.register('*', { provideDocumentFormattingEdits: () => assert.fail('Unexpected formatter') }));
+		store.add(FormattingConflicts.setFormatterSelector(async providers => providers[0]));
+		await format();
 	});
 });
 
