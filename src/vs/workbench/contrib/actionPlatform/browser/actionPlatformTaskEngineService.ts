@@ -35,6 +35,7 @@ import {
 	IEnginePorts,
 	IEngineIssuePullRequest,
 	IEnginePullRequest,
+	IEnginePullRequestState,
 	ILaneChange,
 	parseLog,
 	TaskEngine,
@@ -148,6 +149,22 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 					return { bundle: result.bundle, size: result.bundleSize ?? 0 };
 				},
 				addExclude: (repo, entry) => this.addExclude(repo, entry),
+				headMessage: async path => {
+					const result = await this.platform.runCommand({ cwd: path, argv: ['git', 'log', '-1', '--format=%B'], timeoutMs: 30_000 });
+
+					if (result.code !== 0) {
+						throw new Error(`git log failed: ${result.output.trim()}`);
+					}
+
+					return result.output;
+				},
+				amendHead: async (path, message) => {
+					const result = await this.platform.runCommand({ cwd: path, argv: ['git', 'commit', '--amend', '--no-verify', '-m', message], timeoutMs: 60_000 });
+
+					if (result.code !== 0) {
+						throw new Error(`git commit --amend failed: ${result.output.trim()}`);
+					}
+				},
 			},
 			platform: {
 				canWrite: async () => this.backend.mode === 'local' || !!(await this.platform.session())?.scopes.includes('write'),
@@ -173,6 +190,12 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 					const result = await this.platform.request<IEnginePullRequest | { pull_request?: IEnginePullRequest } | null>(`${this.appPath(task, this.registryId(task, appId))}/pull-request?branch=${encodeURIComponent(branch)}`, { organization: task.organizationId }, CancellationToken.None).catch(() => null);
 
 					return asPullRequest(result) ?? await this.findPullRequestWithGh(task, appId, branch);
+				},
+				pullRequestState: (task, appId, number) => this.pullRequestStateWithGh(task, appId, number),
+				remoteBranchExists: async (task, appId, branch) => {
+					const result = await this.ghInApp(task, appId, ['git', 'ls-remote', '--exit-code', '--heads', 'origin', branch]);
+
+					return result.code === 0 ? true : result.code === 2 ? false : undefined;
 				},
 				push: async (task, appId, body) => this.backend.mode === 'local' ? this.pushWithGh(task, appId, body) : asPullRequest(await this.platform.request<unknown>(`${this.appPath(task, this.registryId(task, appId))}/push`, { method: 'POST', body, organization: task.organizationId }, CancellationToken.None)),
 				ciRuns: async (task, appId, branch) => this.backend.mode === 'local' ? parseGhRuns((await this.ghInApp(task, appId, ghRunsArgv(branch))).output) : (await this.platform.request<IActionPlatformPipelines>(`${this.appPath(task, appId)}/ci/runs?branch=${encodeURIComponent(branch)}`, { organization: task.organizationId }, CancellationToken.None)).runs ?? [],
@@ -331,6 +354,29 @@ class ActionPlatformTaskEngineService extends Disposable implements IActionPlatf
 			const parsed = JSON.parse(run.output) as { number?: number; url?: string; isDraft?: boolean };
 
 			return typeof parsed.number === 'number' && typeof parsed.url === 'string' ? { number: parsed.number, url: parsed.url, draft: parsed.isDraft !== false } : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	private async pullRequestStateWithGh(task: ITask, appId: string, number: number): Promise<IEnginePullRequestState | undefined> {
+		const entry = this.appEntry(task, appId);
+
+		if (!entry || !this.workspaces.isCloned(entry)) {
+			return undefined;
+		}
+
+		try {
+			const run = await this.platform.runCommand({ cwd: entry.folder.fsPath, argv: ['gh', 'pr', 'view', String(number), '--json', 'state,headRefName,headRefOid'], timeoutMs: 30_000 });
+
+			if (run.code !== 0) {
+				return undefined;
+			}
+
+			const parsed = JSON.parse(run.output) as { state?: string; headRefName?: string; headRefOid?: string };
+			const state = parsed.state === 'MERGED' ? 'merged' : parsed.state === 'CLOSED' ? 'closed' : parsed.state === 'OPEN' ? 'open' : undefined;
+
+			return state ? { state, headBranch: parsed.headRefName, headSha: parsed.headRefOid } : undefined;
 		} catch {
 			return undefined;
 		}

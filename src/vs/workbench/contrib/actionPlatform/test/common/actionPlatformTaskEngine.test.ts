@@ -12,7 +12,7 @@ import { IActionPlatformPipelineRun } from '../../common/actionPlatformPipelines
 import { ICheckpoint, ICheckpointPort } from '../../common/contextEngine/checkpoints.js';
 import { guardEvent, IGuardStep } from '../../common/contextEngine/executionGuard.js';
 import { IMemoryPort, IMemoryState } from '../../common/contextEngine/memory.js';
-import { branchName, CHECKPOINT_SKIPPED, detectInstallCommand, detectTestCommand, IEngineAgentRun, IEnginePorts, isConventionalCommit, slugify, TaskEngine } from '../../common/actionPlatformTaskEngine.js';
+import { branchName, CHECKPOINT_SKIPPED, detectInstallCommand, detectTestCommand, stripAiAttribution, IEngineAgentRun, IEnginePorts, IEnginePullRequestState, isConventionalCommit, slugify, TaskEngine } from '../../common/actionPlatformTaskEngine.js';
 import { deriveTaskState, draftLane, ITask, LaneStage, lanesReadyToStart, TASK_SCHEMA_VERSION, TaskState } from '../../common/actionPlatformTasks.js';
 
 interface IScenario {
@@ -39,6 +39,9 @@ interface IScenario {
 	readonly memory?: IMemoryPort;
 	readonly autoRoute?: boolean;
 	readonly initiative?: IEnginePorts['initiative'];
+	readonly pullRequestStates?: IEnginePullRequestState[];
+	readonly maxRetries?: number;
+	readonly headMessage?: { readonly text: string; readonly amended: string[] };
 }
 
 function makeTask(apps = ['api']): ITask {
@@ -73,6 +76,8 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 			currentBranch: async () => task.apps.find(app => app.branch)?.branch ?? '',
 			bundle: async () => ({ bundle: 'QUJD', size: 3 }),
 			addExclude: async (_repo, entry) => { calls.push(`exclude ${entry}`); },
+			headMessage: scenario.headMessage ? async () => scenario.headMessage!.text : undefined,
+			amendHead: scenario.headMessage ? async (_path, text) => { scenario.headMessage!.amended.push(text); } : undefined,
 		},
 		platform: {
 			canWrite: async () => scenario.write !== false,
@@ -82,6 +87,13 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 				return { number: 12, url: 'https://git/12' };
 			},
 			findIssuePullRequests: async () => scenario.issuePullRequests ?? [],
+			pullRequestState: scenario.pullRequestStates ? async () => {
+				const states = scenario.pullRequestStates!;
+
+				calls.push(`prState ${states[0].state}`);
+
+				return states.length > 1 ? states.shift() : states[0];
+			} : undefined,
 			findPullRequest: async () => scenario.existingPullRequest ? { number: 7, url: 'https://git/pr/7', draft: true } : undefined,
 			push: async (_task, appId, body) => {
 				calls.push(`push ${appId} ${body.branch} pr=${body.pull_request}`);
@@ -179,7 +191,7 @@ function harness(initial: ITask, scenario: IScenario = {}) {
 			},
 		},
 		app: (_task, lane) => ({ repo: `/root/o/p/${lane.appName}`, defaultBranch: 'develop' }),
-		defaults: () => resolveDefaults(key => key === ActionPlatformTaskSettings.AutoRoute ? scenario.autoRoute === true : key === ActionPlatformTaskSettings.AutoReview ? scenario.autoReview === true : key === ActionPlatformTaskSettings.AutoDeploy ? !!scenario.deploy : key === ActionPlatformTaskSettings.DeployScope ? scenario.deploy?.scope : key === ActionPlatformTaskSettings.TokenBudget ? scenario.tokenBudget ?? 0 : RECOMMENDED_SETTINGS[key as ActionPlatformTaskSettings], [{ id: 'claude', installed: true }]),
+		defaults: () => resolveDefaults(key => key === ActionPlatformTaskSettings.AutoRoute ? scenario.autoRoute === true : key === ActionPlatformTaskSettings.AutoReview ? scenario.autoReview === true : key === ActionPlatformTaskSettings.AutoDeploy ? !!scenario.deploy : key === ActionPlatformTaskSettings.DeployScope ? scenario.deploy?.scope : key === ActionPlatformTaskSettings.TokenBudget ? scenario.tokenBudget ?? 0 : key === ActionPlatformTaskSettings.MaxRetries && scenario.maxRetries !== undefined ? scenario.maxRetries : RECOMMENDED_SETTINGS[key as ActionPlatformTaskSettings], [{ id: 'claude', installed: true }]),
 		sleep: async () => undefined,
 		initiative: scenario.initiative,
 		warn: (_taskId, _appId, message) => { warnings.push(message); },
@@ -457,6 +469,69 @@ suite('ActionPlatform task engine', () => {
 		h.engine.dispose();
 
 		assert.deepStrictEqual([laneSummary(h.task)[0].status, laneSummary(h.task)[0].attempt, h.calls.filter(call => call.startsWith('push')).length, h.calls.filter(call => call.startsWith('agent')), h.task.apps[0].ci], ['done', 1, 2, ['agent api', 'agent api resume'], { runNumber: 2, status: 'success' }]);
+	});
+
+	test('a pull request merged while CI waits moves the lane to merged without CI or review', async () => {
+		const h = harness(makeTask(), { ci: ['running'], autoReview: true, pullRequestStates: [{ state: 'open' }, { state: 'open' }, { state: 'merged' }] });
+
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		h.engine.dispose();
+
+		const lane = laneSummary(h.task)[0];
+
+		assert.deepStrictEqual({ stage: lane.stage, status: lane.status, tail: lane.stages.slice(-2), agents: h.calls.filter(call => call.startsWith('agent')), events: h.events.filter(event => event.includes('reconcile')) }, {
+			stage: LaneStage.Merged,
+			status: 'done',
+			tail: ['pullRequest:done', 'ci:done'],
+			agents: ['agent api'],
+			events: ['api reconcile Pull request #7 is already merged: ci is skipped and the lane moves to merged.'],
+		});
+	});
+
+	test('a pull request closed without merging is handed to the agent instead of waiting', async () => {
+		const h = harness(makeTask(), { pullRequestStates: [{ state: 'closed' }, { state: 'open' }] });
+
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		h.engine.dispose();
+
+		assert.deepStrictEqual([laneSummary(h.task)[0].status, laneSummary(h.task)[0].attempt, h.prompts.filter(prompt => prompt.includes('was closed without being merged')).length], ['done', 1, 1]);
+	});
+
+	test('a stalled CI wait is analyzed by the agent once, then blocks at the retry cap or when the agent needs the developer', async () => {
+		const capped = harness(makeTask(), { ci: ['running'], maxRetries: 1, pullRequestStates: [{ state: 'open' }] });
+		const needsUser = harness(makeTask(), { ci: ['running'], agentText: 'Done\nNEEDS_USER: approve the workflow run', pullRequestStates: [{ state: 'open' }] });
+
+		await capped.engine.runLane('T-1', 'api', CancellationToken.None);
+		await needsUser.engine.runLane('T-1', 'api', CancellationToken.None);
+		[capped, needsUser].forEach(h => h.engine.dispose());
+
+		assert.deepStrictEqual([capped, needsUser].map(h => ({
+			status: h.task.apps[0].status,
+			attempt: h.task.apps[0].attempt,
+			reason: h.task.apps[0].blockedReason?.split('\n')[0],
+			analyses: h.prompts.filter(prompt => prompt.includes('# Stuck stage analysis')).length,
+			events: h.events.filter(event => event.includes(' analysis ')).length,
+		})), [
+			{ status: 'blocked', attempt: 1, reason: '# Stuck stage analysis', analyses: 1, events: 2 },
+			{ status: 'blocked', attempt: 1, reason: 'The agent needs you at ci: approve the workflow run', analyses: 1, events: 2 },
+		]);
+	});
+
+	test('AI attribution is stripped from messages and the head commit is amended', async () => {
+		const message = 'feat: add health\n\nBody\n\n\u{1F916} Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n';
+		const amended: string[] = [];
+		const h = harness(makeTask(), { headMessage: { text: message, amended } });
+
+		await h.engine.runLane('T-1', 'api', CancellationToken.None);
+		h.engine.dispose();
+
+		assert.deepStrictEqual({
+			amended,
+			plain: stripAiAttribution('fix: x\n\nGenerated with Claude Code\nCo-Authored-By: Bob <b@x.io>\n\n'),
+		}, {
+			amended: ['feat: add health\n\nBody'],
+			plain: 'fix: x\n\nCo-Authored-By: Bob <b@x.io>',
+		});
 	});
 
 	test('retry feedback is optimized and keeps the error line', async () => {

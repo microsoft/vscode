@@ -17,7 +17,7 @@ import { EMPTY_MEMORY, IMemoryPort, pruneMemory, rememberFact, renderMemory } fr
 import { optimizeOutput } from './contextEngine/outputOptimizer.js';
 import { IRouteCandidate, routeTask } from './contextEngine/router.js';
 import { IInitiative, initiativeBriefingSection } from './actionPlatformInitiatives.js';
-import { IStageRecord, ITask, ITaskApp, LaneStage, LaneStatus, TaskErrorKind, initiativeSiblingLanes, laneDependencyState, pipelineStopsBefore } from './actionPlatformTasks.js';
+import { IStageRecord, ITask, ITaskApp, LANE_STAGES, LaneStage, LaneStatus, TaskErrorKind, initiativeSiblingLanes, laneDependencyState, pipelineStopsBefore } from './actionPlatformTasks.js';
 
 export const PROTECTED_BRANCHES = ['main', 'master', 'develop'];
 
@@ -38,6 +38,7 @@ function agentFailureMessage(resultText: string, lastLines: readonly string[], d
 }
 
 const NO_CHANGES_MARKER = /NO_CHANGES_NEEDED:.*/;
+const NEEDS_USER_MARKER = /^\s*`?NEEDS_USER:[ \t]*(?<reason>[^`\n]*)/gm;
 
 function preflightSection(issueNumber: number): string {
 	return [
@@ -121,6 +122,21 @@ export function isConventionalCommit(subject: string): boolean {
 	return CONVENTIONAL.test(subject.trim());
 }
 
+const AI_ATTRIBUTION = [/Generated with \[?Claude Code/i, /Co-Authored-By:.*(Claude|Anthropic|noreply@anthropic)/i, /\u{1F916}.*Generated/u];
+
+/**
+ * Removes AI attribution lines and trailing blank lines from a commit message or pull request text.
+ */
+export function stripAiAttribution(text: string): string {
+	const lines = text.split('\n').filter(line => !AI_ATTRIBUTION.some(pattern => pattern.test(line)));
+
+	while (lines.length && !lines[lines.length - 1].trim()) {
+		lines.pop();
+	}
+
+	return lines.join('\n');
+}
+
 export interface ICommit {
 	readonly sha: string;
 	readonly subject: string;
@@ -144,6 +160,8 @@ export interface IEngineGit {
 	currentBranch(repo: string, path: string): Promise<string>;
 	bundle(repo: string, path: string, branch: string, base: string): Promise<{ readonly bundle?: string; readonly size: number }>;
 	addExclude(repo: string, entry: string): Promise<void>;
+	headMessage?(path: string): Promise<string>;
+	amendHead?(path: string, message: string): Promise<void>;
 }
 
 export interface IEnginePullRequest {
@@ -154,6 +172,15 @@ export interface IEnginePullRequest {
 
 export interface IEngineIssuePullRequest extends IEnginePullRequest {
 	readonly branch: string;
+}
+
+/**
+ * What the code host says about a pull request right now.
+ */
+export interface IEnginePullRequestState {
+	readonly state: 'open' | 'merged' | 'closed';
+	readonly headBranch?: string;
+	readonly headSha?: string;
 }
 
 export interface IEngineCli {
@@ -169,6 +196,8 @@ export interface IEnginePlatform {
 	createIssue(task: ITask, appId: string, request: { title: string; body: string; labels: string[] }): Promise<{ number: number; url: string }>;
 	findIssuePullRequests?(task: ITask, appId: string, issueNumber: number): Promise<readonly IEngineIssuePullRequest[]>;
 	findPullRequest(task: ITask, appId: string, branch: string): Promise<IEnginePullRequest | undefined>;
+	pullRequestState?(task: ITask, appId: string, number: number): Promise<IEnginePullRequestState | undefined>;
+	remoteBranchExists?(task: ITask, appId: string, branch: string): Promise<boolean | undefined>;
 	push(task: ITask, appId: string, request: { branch: string; bundle: string; pull_request: boolean; title?: string; body?: string; draft?: boolean }): Promise<IEnginePullRequest | undefined>;
 	ciRuns(task: ITask, appId: string, branch: string): Promise<readonly IActionPlatformPipelineRun[]>;
 	ciConfigured?(task: ITask, appId: string): Promise<boolean | undefined>;
@@ -260,8 +289,55 @@ const DELIVERY_NEXT = new Map<LaneStage, LaneStage>([
 
 const MAX_AGENT_LAUNCHES = 6;
 const MAX_REVIEW_ROUNDS = 3;
-const CI_MAX_WAIT = 2 * 60 * 60_000;
 const CI_NO_RUN_GRACE = 5 * 60_000;
+
+/**
+ * How long a waiting stage may run, and how long it may poll the same state, before an agent analyzes it.
+ */
+export interface IStageLimit {
+	readonly maxMinutes: number;
+	readonly stallMinutes: number;
+}
+
+/**
+ * Default limits of the stages that poll the outside world.
+ */
+export const STAGE_LIMITS: ReadonlyMap<LaneStage, IStageLimit> = new Map([
+	[LaneStage.Ci, { maxMinutes: 120, stallMinutes: 30 }],
+]);
+
+const RECONCILED_STAGES: ReadonlySet<LaneStage> = new Set([LaneStage.Agent, LaneStage.Tests, LaneStage.Quality, LaneStage.Commit, LaneStage.Push, LaneStage.PullRequest, LaneStage.Ci, LaneStage.AutoReview, LaneStage.ReleaseDev, LaneStage.DeployDev, LaneStage.Merge]);
+
+class StageWatchdog {
+
+	private polls = 0;
+	private stillPolls = 0;
+	private fingerprint: string | undefined;
+
+	constructor(private readonly limit: IStageLimit, private readonly intervalMs: number, private readonly started: number) { }
+
+	elapsedMs(now: number): number {
+		return Math.max(now - this.started, this.polls * this.intervalMs);
+	}
+
+	tick(fingerprint: string, now: number): string | undefined {
+		this.polls++;
+		this.stillPolls = fingerprint === this.fingerprint ? this.stillPolls + 1 : 0;
+		this.fingerprint = fingerprint;
+
+		const elapsed = Math.round(this.elapsedMs(now) / 60_000);
+
+		if (elapsed > this.limit.maxMinutes) {
+			return `it has run for ${elapsed} minutes, above its limit of ${this.limit.maxMinutes} minutes`;
+		}
+
+		if (this.stillPolls * this.intervalMs >= this.limit.stallMinutes * 60_000) {
+			return `it made no progress for ${this.stillPolls} polls (${Math.round(this.stillPolls * this.intervalMs / 60_000)} minutes with the same state)`;
+		}
+
+		return undefined;
+	}
+}
 
 /**
  * Why the CI stage can be skipped: the repository has no workflows, or none started within the grace period. Undefined keeps waiting; so does a backend that cannot tell.
@@ -342,7 +418,7 @@ export class TaskEngine {
 				let next: LaneStage;
 
 				try {
-					next = await this.runStage(taskId, appId, lane.stage, token);
+					next = await this.reconciledStage(taskId, appId, lane.stage) ?? await this.runStage(taskId, appId, lane.stage, token);
 				} catch (err) {
 					if (!await this.selfHeal(taskId, appId, err, token)) {
 						throw err;
@@ -378,6 +454,83 @@ export class TaskEngine {
 		await this.setLane(taskId, appId, current => ({ ...current, approvedGates: [...current.approvedGates ?? [], stage], status: 'running', blockedReason: undefined }));
 	}
 
+	private async reconciledStage(taskId: string, appId: string, stage: LaneStage): Promise<LaneStage | undefined> {
+		const { next } = await this.reconcile(taskId, appId, stage);
+
+		if (next) {
+			await this.record(taskId, appId, stage, { status: 'done' });
+		}
+
+		return next;
+	}
+
+	private async reconcile(taskId: string, appId: string, stage: LaneStage): Promise<{ readonly next?: LaneStage; readonly facts?: IEnginePullRequestState }> {
+		const lane = this.lane(taskId, appId);
+		const pullRequest = lane.pullRequest;
+
+		if (!RECONCILED_STAGES.has(stage) || !pullRequest || !this.ports.platform.pullRequestState) {
+			return {};
+		}
+
+		const task = this.task(taskId);
+		const facts = await this.ports.platform.pullRequestState(task, appId, pullRequest.number).catch(() => undefined);
+
+		if (!facts) {
+			return {};
+		}
+
+		if (facts.state === 'merged') {
+			const stopsBefore = task.pipeline ? pipelineStopsBefore(task.pipeline.preset) : undefined;
+			const releases = task.pipeline ? !stopsBefore || LANE_STAGES.indexOf(stopsBefore) >= LANE_STAGES.indexOf(LaneStage.ReleaseProd) : this.deploys();
+			const next = releases ? LaneStage.ReleaseProd : LaneStage.Merged;
+			const reason = `Pull request #${pullRequest.number} is already merged: ${stage} is skipped and the lane moves to ${next}.`;
+
+			await this.record(taskId, appId, stage, { status: 'running' });
+			await this.record(taskId, appId, stage, { output: reason });
+			await this.setLane(taskId, appId, current => current.pullRequest ? { ...current, pullRequest: { ...current.pullRequest, draft: false } } : current);
+			this.ports.event?.(taskId, appId, 'reconcile', reason);
+
+			return { next, facts };
+		}
+
+		if (facts.headBranch && lane.branch && facts.headBranch !== lane.branch) {
+			throw new TaskEngineError('platform', `Pull request #${pullRequest.number} belongs to branch ${facts.headBranch}, not to this lane's branch ${lane.branch}. Find the pull request of ${lane.branch} or open one, or end with NEEDS_USER: <reason>.`);
+		}
+
+		if (facts.state === 'closed') {
+			throw new TaskEngineError('platform', `Pull request #${pullRequest.number} was closed without being merged, so waiting on it would never end. Find out why it was closed, then reopen it or open a new one from ${lane.branch}, or end with NEEDS_USER: <reason> when only the developer can decide.`);
+		}
+
+		if (stage === LaneStage.Ci && lane.branch && await this.ports.platform.remoteBranchExists?.(task, appId, lane.branch).catch(() => undefined) === false) {
+			throw new TaskEngineError('platform', `The branch ${lane.branch} of pull request #${pullRequest.number} no longer exists on the remote. Push it again from this worktree, or end with NEEDS_USER: <reason>.`);
+		}
+
+		return { facts };
+	}
+
+	private stallAnalysis(taskId: string, appId: string, stage: LaneStage, why: string, elapsedMs: number, facts: readonly string[]): TaskEngineError {
+		const lane = this.lane(taskId, appId);
+		const recent = (lane.stages ?? []).slice(-8).map(record => `- ${record.stage}: ${record.status}${record.error ? ` (${record.error.message.split('\n')[0].slice(0, 200)})` : ''}`);
+		const prompt = [
+			`# Stuck stage analysis`,
+			'',
+			`The ${stage} stage stopped waiting because ${why}.`,
+			'',
+			`- Elapsed: ${Math.round(elapsedMs / 60_000)} minutes`,
+			`- Branch: ${lane.branch ?? 'none'}`,
+			...facts.map(fact => `- ${fact}`),
+			'',
+			'Last stages:',
+			...recent,
+			'',
+			'Diagnose why it is stuck (pull request state, branch, CI runs and their logs). Fix the cause yourself if you can, or end with one line `NEEDS_USER: <reason>` when only the developer can act.',
+		].join('\n');
+
+		this.ports.event?.(taskId, appId, 'analysis', `${stage} handed to the agent: ${why}`);
+
+		return new TaskEngineError(stage === LaneStage.Ci ? 'ci' : 'platform', prompt);
+	}
+
 	private async selfHeal(taskId: string, appId: string, err: unknown, token: CancellationToken): Promise<boolean> {
 		if (!(err instanceof TaskEngineError) || err.kind === 'user' || (err.blocked && err.kind !== 'git' && err.kind !== 'platform' && err.kind !== 'conflict') || token.isCancellationRequested) {
 			return false;
@@ -400,8 +553,16 @@ export class TaskEngine {
 		await this.record(taskId, appId, LaneStage.Agent, { status: 'running' });
 		await this.agentStage(taskId, appId, delivery
 			? `The ${failedStage} stage of the delivery failed with this error:\n\n${err.message}\n\nComplete this step yourself now. This delivery lifts the rule against pushing, releasing, deploying and merging: you are authorized to run the action-platform CLI or the platform MCP tools with dry_run=false. Read \`action-platform <command> --help\` when an option is rejected (for releases the option --app goes right after the word releases).${profileHint} Do not ask for confirmation and do not stop at the first error: fix the cause, run the step, and verify it worked. Finish with exactly one line: \`STAGE_DONE <the release version such as v1.2.3-rc.1, or a short result>\` when the step is complete, or \`STAGE_FAILED <reason>\`.`
-			: `The ${failedStage} stage failed with this error:\n\n${err.message}\n\nFind the cause and fix it yourself in this worktree (repository state, branches, configuration, files). Do not ask for confirmation. When done, say what you changed.`, token);
+			: `The ${failedStage} stage failed with this error:\n\n${err.message}\n\nFind the cause and fix it yourself in this worktree (repository state, branches, configuration, files). Do not ask for confirmation. When done, say what you changed. When only the developer can act, end with one line \`NEEDS_USER: <reason>\`.`, token);
 		await this.record(taskId, appId, LaneStage.Agent, { status: 'done' });
+
+		const needsUser = [...this.lastAgentOutput(taskId, appId).matchAll(NEEDS_USER_MARKER)].pop()?.groups?.reason.trim();
+
+		if (needsUser !== undefined) {
+			this.ports.event?.(taskId, appId, 'analysis', `${failedStage}: needs the developer: ${needsUser}`);
+
+			throw new TaskEngineError('agent', `The agent needs you at ${failedStage}: ${needsUser || 'see its output'}`, true);
+		}
 
 		if (delivery) {
 			const matches = [...this.lastAgentOutput(taskId, appId).matchAll(/^\s*`?STAGE_DONE\b[ \t]*(?<detail>[^`\n]*)/gm)];
@@ -1092,8 +1253,18 @@ export class TaskEngine {
 			throw new TaskEngineError('platform', 'There is no pull request to merge.');
 		}
 
-		if (!await this.ports.cli.pullRequestMerged(this.task(taskId), appId, pullRequest.number).catch(() => false)) {
-			await this.cli(taskId, appId, LaneStage.Merge, lane.worktreePath!, ['merge', String(pullRequest.number), '--yes'], token);
+		const merged = () => this.ports.cli.pullRequestMerged(this.task(taskId), appId, pullRequest.number).catch(() => false);
+
+		if (!await merged()) {
+			try {
+				await this.cli(taskId, appId, LaneStage.Merge, lane.worktreePath!, ['merge', String(pullRequest.number), '--yes'], token);
+			} catch (error) {
+				if (!await merged()) {
+					throw error;
+				}
+
+				this.ports.event?.(taskId, appId, 'reconcile', `The merge command failed after pull request #${pullRequest.number} was merged; the lane keeps the merge.`);
+			}
 		}
 
 		await this.setLane(taskId, appId, current => current.pullRequest ? { ...current, pullRequest: { ...current.pullRequest, draft: false } } : current);
@@ -1148,7 +1319,24 @@ export class TaskEngine {
 			return this.retryOrBlockCommit(taskId, appId, problems, token);
 		}
 
+		await this.cleanHeadMessage(lane.worktreePath!);
+
 		return LaneStage.Push;
+	}
+
+	private async cleanHeadMessage(path: string): Promise<void> {
+		const { headMessage, amendHead } = this.ports.git;
+
+		if (!headMessage || !amendHead) {
+			return;
+		}
+
+		const message = (await this.gitCall(() => headMessage(path))).replace(/\s+$/, '');
+		const clean = stripAiAttribution(message);
+
+		if (clean !== message) {
+			await this.gitCall(() => amendHead(path, clean));
+		}
 	}
 
 	private async retryOrBlockCommit(taskId: string, appId: string, problems: string[], token: CancellationToken): Promise<LaneStage> {
@@ -1221,8 +1409,8 @@ export class TaskEngine {
 			throw new TaskEngineError('git', 'The branch bundle is too large to open the pull request. Push it with your git credentials.', true);
 		}
 
-		const body = `${task.description}\n\n${task.issue ? `Closes #${task.issue.number}\n\n` : ''}Prepared by Action Studio (${task.id}).`;
-		const opened = await this.platformCall(() => this.ports.platform.push(task, appId, { branch: lane.branch!, bundle, pull_request: true, title: task.title, body, draft: true }));
+		const body = stripAiAttribution(`${task.description}\n\n${task.issue ? `Closes #${task.issue.number}\n\n` : ''}Prepared by Action Studio (${task.id}).`);
+		const opened = await this.platformCall(() => this.ports.platform.push(task, appId, { branch: lane.branch!, bundle, pull_request: true, title: stripAiAttribution(task.title), body, draft: true }));
 		const pullRequest = opened ?? await this.ensurePullRequest(taskId, appId);
 
 		if (!pullRequest) {
@@ -1235,7 +1423,7 @@ export class TaskEngine {
 
 	private async ciStage(taskId: string, appId: string, token: CancellationToken): Promise<LaneStage> {
 		const interval = this.ports.defaults().ciPollInterval * 1000;
-		const started = Date.now();
+		const watchdog = new StageWatchdog(STAGE_LIMITS.get(LaneStage.Ci)!, interval, Date.now());
 
 		if (!this.lane(taskId, appId).pullRequest) {
 			const found = await this.platformCall(() => this.ports.platform.findPullRequest(this.task(taskId), appId, this.lane(taskId, appId).branch!)).catch(() => undefined);
@@ -1246,16 +1434,27 @@ export class TaskEngine {
 		}
 
 		const lane = this.lane(taskId, appId);
-		const head = lane.stages?.filter(record => record.stage === LaneStage.Push && record.status === 'done').pop()?.output;
+		let head = lane.stages?.filter(record => record.stage === LaneStage.Push && record.status === 'done').pop()?.output;
 		const configured = await this.ports.platform.ciConfigured?.(this.task(taskId), appId).catch(() => undefined);
 
 		while (!token.isCancellationRequested) {
+			const { next, facts } = await this.reconcile(taskId, appId, LaneStage.Ci);
+
+			if (next) {
+				return next;
+			}
+
+			if (facts?.headSha && head && facts.headSha !== head) {
+				this.ports.event?.(taskId, appId, 'reconcile', `The head of ${lane.branch} moved from ${head.slice(0, 8)} to ${facts.headSha.slice(0, 8)}: CI follows the new head.`);
+				head = facts.headSha;
+			}
+
 			const task = this.task(taskId);
 			const runs = await this.platformCall(() => this.ports.platform.ciRuns(task, appId, lane.branch!));
 			const candidates = head ? runs.filter(run => !run.sha || run.sha === head) : runs;
 			const run = latestRunFor(candidates, lane.branch);
 			const state = ciStateOf(run);
-			const skip = ciSkipReason(configured, !!run, Date.now() - started);
+			const skip = ciSkipReason(configured, !!run, watchdog.elapsedMs(Date.now()));
 
 			if (skip) {
 				await this.record(taskId, appId, LaneStage.Ci, { output: skip });
@@ -1281,8 +1480,16 @@ export class TaskEngine {
 				return LaneStage.Tests;
 			}
 
-			if (Date.now() - started > CI_MAX_WAIT) {
-				throw new TaskEngineError('ci', 'CI did not finish within 2 hours', true);
+			const stalled = watchdog.tick(`${run?.number ?? 'none'}:${state}:${head ?? ''}`, Date.now());
+
+			if (stalled) {
+				const pullRequest = this.lane(taskId, appId).pullRequest;
+
+				throw this.stallAnalysis(taskId, appId, LaneStage.Ci, stalled, watchdog.elapsedMs(Date.now()), [
+					`Pull request: ${pullRequest ? `#${pullRequest.number} ${pullRequest.url}, ${facts?.state ?? 'state unknown'}` : 'none found'}`,
+					`Expected head: ${head ?? 'unknown'}${facts?.headSha ? `, pull request head ${facts.headSha}` : ''}`,
+					`CI: ${run ? `run #${run.number} ${state}` : `no run for this head among ${runs.length} runs of the branch`}`,
+				]);
 			}
 
 			await this.ports.sleep(interval, token);
