@@ -653,3 +653,18 @@
 	border-right: 0;
 	padding: 8px;
 }
+
+.action-platform-workspaces {
+	container: ap-view / inline-size;
+}
+
+@container ap-view (max-width: 560px) {
+	.action-platform-workspaces :is(.ap-app-header, .ap-ws-header) {
+		gap: 8px;
+	}
+
+	.action-platform-workspaces :is(.ap-app-tabs, .ap-ws-tabs) {
+		overflow-x: auto;
+		flex-wrap: nowrap;
+	}
+}

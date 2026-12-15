@@ -472,3 +472,32 @@
 .action-platform-tasks .ap-t-chip[aria-pressed="true"]::before {
 	content: "\2713  ";
 }
+
+.action-platform-tasks:not(.ap-td) {
+	container: ap-view / inline-size;
+}
+
+@container ap-view (max-width: 720px) {
+	.action-platform-tasks .ap-t-split {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.action-platform-tasks .ap-mc-io {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+@container ap-view (max-width: 560px) {
+	.action-platform-tasks .ap-t-page {
+		padding: 12px;
+	}
+
+	.action-platform-tasks .ap-t-grid {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 4px 0;
+	}
+
+	.action-platform-tasks .ap-t-check .ap-t-check-name {
+		min-width: 0;
+	}
+}

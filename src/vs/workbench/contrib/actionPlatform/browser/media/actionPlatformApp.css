@@ -690,3 +690,18 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+
+.action-platform-app {
+	container: ap-view / inline-size;
+}
+
+@container ap-view (max-width: 560px) {
+	.action-platform-app :is(.ap-app-header, .ap-ws-header) {
+		gap: 8px;
+	}
+
+	.action-platform-app :is(.ap-app-tabs, .ap-ws-tabs) {
+		overflow-x: auto;
+		flex-wrap: nowrap;
+	}
+}
