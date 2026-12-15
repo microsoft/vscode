@@ -19935,6 +19935,7 @@ suite('CopilotAgentSession', () => {
 			// the attachment keeps its plain display name.
 			assert.deepStrictEqual(mockSession.sendRequests, [{
 				prompt: `use this\n\n<reminder>\n${expectedSnapshotReadonlyNote([snapshotUri.fsPath])}\n</reminder>`,
+				displayPrompt: 'use this',
 				attachments: [{
 					type: 'file',
 					path: snapshotUri.fsPath,

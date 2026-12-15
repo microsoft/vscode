@@ -9,7 +9,7 @@ import type { ICodexAccountTelemetryContext } from '../../../common/agentHostTel
 import type { ICodexAccountRateLimitInfo } from '../../../common/codexAccount.js';
 import type { ICodexAccountState } from '../../../node/codex/codexAccountState.js';
 import { getCodexAccountTelemetryContext, normalizeChatGPTPlanTier } from '../../../node/codex/codexAccountTelemetry.js';
-import type { PlanType } from '../../../node/codex/protocol/generated/PlanType.js';
+import type { PlanType } from '../../../node/codex/protocol/generated/codexProtocol.js';
 
 suite('CodexAccountTelemetry', () => {
 

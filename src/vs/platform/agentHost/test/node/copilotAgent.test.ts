@@ -329,9 +329,7 @@ async function materializeLegacyDefaultChat(agent: CopilotAgent, session: URI): 
 
 /** Observes completion without making the SDK callback wait for routing. */
 function observeGitHubTelemetryRouting(agent: CopilotAgent) {
-	const route = spy(agent['_routeGitHubTelemetry']);
-	agent['_routeGitHubTelemetry'] = route;
-	return route;
+	return spy(agent['_sdkTelemetry'], 'route');
 }
 
 function chatEntriesBySdkId(agent: CopilotAgent): Map<string, { chatSession: CopilotAgentSession; dispose(): void }> {
@@ -9243,9 +9241,9 @@ suite('CopilotAgent', () => {
 		}(NullTelemetryService));
 		const agent = createTestAgent(disposables, { copilotClient: client, copilotApiService, telemetryService }) as TestableCopilotAgent;
 		afterTest(() => disposeAgent(agent));
-		const genericForward = spy(agent['_gitHubTelemetryForwarder'], 'forward');
+		const genericForward = spy(agent['_sdkTelemetry']['_forwarder'], 'forward');
 		disposables.add(toDisposable(() => genericForward.restore()));
-		const compactionForward = spy(agent['_gitHubTelemetryForwarder'], 'forwardCompaction');
+		const compactionForward = spy(agent['_sdkTelemetry']['_forwarder'], 'forwardCompaction');
 		disposables.add(toDisposable(() => compactionForward.restore()));
 		await agent.authenticate('https://api.github.com', 'restricted-token');
 		await telemetryService.restrictedEnabled.p;

@@ -10003,6 +10003,17 @@ suite('AgentHostProtocolClient', () => {
 				transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot } });
 				assert.deepStrictEqual({ params: retry.params, snapshot: await pending }, { params: offer, snapshot });
 			});
+
+			test('does not send a subscribe released while waiting for a reconnect', async () => {
+				const { client, transports } = await fixture();
+				const { transport, request } = await beginRecovery(client, transports);
+				const chat = URI.parse('ahp-chat://tenant/released');
+				client.getSubscription(StateComponents.Chat, chat, 'test').dispose();
+				transport.fireWireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+				await waitForConnectedWithin(client);
+				await flushMicrotasks();
+				assert.deepStrictEqual({ subscribed: findRequest(transport, 'subscribe') !== undefined, unsubscribed: findNotification(transport, 'unsubscribe')?.params }, { subscribed: false, unsubscribed: { channel: chat.toString() } });
+			});
 		});
 
 		test('includes the required root channel in reconnect requests', () => runWithFakedTimers({}, async () => {
