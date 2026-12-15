@@ -19259,7 +19259,7 @@ suite('CopilotAgentSession', () => {
 					namesBlockedPath: additionalContext.includes(`- ${nativePath}`),
 					discouragesPolicyChange: additionalContext.includes('Do not ask the user to change the sandbox policy'),
 				}, {
-					readonlyPaths: [platform === 'win32' ? '\\managed' : '/managed'],
+					readonlyPaths: ['/managed'],
 					namesBlockedPath: true,
 					discouragesPolicyChange: true,
 				});
