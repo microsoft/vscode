@@ -186,6 +186,10 @@ function getSessionRowIsRead(session: ISession, reader: IReader | undefined, der
 		: session.isRead.read(reader);
 }
 
+function isChatRowArchived(element: ISessionChatItem, reader: IReader): boolean {
+	return element.session.isArchived.read(reader) || element.chat.isArchived.read(reader);
+}
+
 function getConfiguredSessionRowStatus(session: ISession, reader: IReader | undefined, config: ISessionRowConfig, collapsed: boolean): SessionStatus {
 	return config.nestedStatus?.enabled.read(reader)
 		? session.mainChat.read(reader).status.read(reader)
@@ -212,6 +216,9 @@ function getCollapsedNestedStatus(session: ISession, reader: IReader | undefined
 	if (!nested?.enabled.read(reader) || session.isArchived.read(reader) || !nested.isCollapsed(session, reader)) {
 		return undefined;
 	}
+	if (getSessionOwnStatusCategory(session, reader, nested.mainChatFailingCI.read(reader)) !== NestedStatusCategory.Idle) {
+		return undefined;
+	}
 	const summary = getNestedStatusSummary(nested.eligibleChats(session, reader), reader, nested.isAcknowledged, nested.failingCIChatResources.read(reader));
 	const top = summary.ranked[0];
 	return top && top.category !== NestedStatusCategory.Idle
@@ -225,13 +232,13 @@ function getSessionRowRankedStatus(session: ISession, reader: IReader, config: I
 		return undefined;
 	}
 	const ownCategory = getSessionOwnStatusCategory(session, reader, nested.mainChatFailingCI.read(reader));
-	const includeNested = nested.isCollapsed(session, reader) && !isTitleOnlyComparisonAttempt(session, reader, config);
+	const includeNested = ownCategory === NestedStatusCategory.Idle && nested.isCollapsed(session, reader) && !isTitleOnlyComparisonAttempt(session, reader, config);
 	const summary = includeNested
 		? getNestedStatusSummary(nested.eligibleChats(session, reader), reader, nested.isAcknowledged, nested.failingCIChatResources.read(reader))
 		: undefined;
 	const top = summary?.ranked[0];
-	if (top && top.category !== NestedStatusCategory.Idle && top.category <= ownCategory) {
-		return { category: top.category, count: (summary?.counts.get(top.category) ?? 0) + (ownCategory === top.category ? 1 : 0), includesNested: true };
+	if (top && top.category !== NestedStatusCategory.Idle) {
+		return { category: top.category, count: summary?.counts.get(top.category) ?? 0, includesNested: true };
 	}
 	return {
 		category: ownCategory,
@@ -827,11 +834,12 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		let agentMergeConfiguration: IObservable<ISessionAgentMergeConfiguration | undefined> | undefined;
 		const getCompletedStateIcon = (reader: IReader) => getChatCompletedStateIcon(element.session, element.chat, reader, () => agentMergeConfiguration ??= this.options.getAgentMergeConfiguration?.(element) ?? constObservable(undefined));
 		const nestedStatus = this.rowConfig.nestedStatus;
-		const inlineStatusVisible = derived(reader => {
+		const isArchived = derived(reader => isChatRowArchived(element, reader));
+		const statusVisible = derived(reader => {
 			const status = element.chat.status.read(reader);
 			return status === SessionStatus.InProgress || status === SessionStatus.NeedsInput || status === SessionStatus.Error
 				|| !element.chat.isRead.read(reader)
-				|| element.chat.isArchived.read(reader)
+				|| isArchived.read(reader)
 				|| (status === SessionStatus.Completed && !!getCompletedStateIcon(reader))
 				|| (nestedStatus !== undefined
 					&& nestedStatus.enabled.read(reader)
@@ -840,14 +848,14 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		template.elementDisposables.add(autorun(reader => {
 			template.title.set(this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat) ?? getChatTitle(element.chat, reader), createMatches(node.filterData));
 			const status = element.chat.status.read(reader);
-			const isArchived = element.chat.isArchived.read(reader);
+			const archived = isArchived.read(reader);
 			const isRead = element.chat.isRead.read(reader);
 			const completedStateIcon = getCompletedStateIcon(reader);
 			const capabilities = getChatCapabilities(element.chat, element.session, reader);
 			template.canArchiveContext.set(capabilities.canArchive && !element.movingFrom);
 			template.canDeleteContext.set(capabilities.canDelete && !element.movingFrom);
 			template.isUntitledContext.set(status === SessionStatus.Untitled);
-			template.isArchivedContext.set(isArchived);
+			template.isArchivedContext.set(element.chat.isArchived.read(reader));
 			const nestedEnabled = !!this.rowConfig.nestedStatus?.enabled.read(reader);
 			// With nested status, Compact View shows status at the trailing edge; Default View keeps it in the leading slot.
 			const inline = nestedEnabled && this.rowConfig.compact();
@@ -855,11 +863,10 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 			if (nestedEnabled && getChatStatusCategory(element.chat, reader, nestedStatus?.failingCIChatResources.read(reader)) === NestedStatusCategory.PullRequestAttention) {
 				renderNestedCategoryIcon(statusIcon, NestedStatusCategory.PullRequestAttention, element.chat.resource);
 			} else {
-				statusIcon.setStatus(status, isRead, isArchived, completedStateIcon, element.chat.resource);
+				statusIcon.setStatus(status, isRead, archived, completedStateIcon, element.chat.resource);
 			}
 			template.container.classList.toggle('nested-status-inline', inline);
-			template.container.classList.toggle('nested-status-quiet', !inline && nestedEnabled && !inlineStatusVisible.read(reader));
-			template.inlineStatusContainer.classList.toggle('visible', inline && inlineStatusVisible.read(reader));
+			template.inlineStatusContainer.classList.toggle('visible', inline && statusVisible.read(reader));
 			// `toggle` and the check leave the row as it is when nothing changed, as this can run again when nothing it shows changed
 			template.inlineStatusContainer.classList.toggle('session-status-edge', inline);
 			const titleRow = template.titleContainer.parentElement;
@@ -868,8 +875,8 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 			} else if (!inline) {
 				template.inlineStatusContainer.remove();
 			}
-			template.container.classList.toggle('archived', isArchived);
-			template.container.classList.toggle('unread', !isRead && !isArchived);
+			template.container.classList.toggle('archived', archived);
+			template.container.classList.toggle('unread', !isRead && !archived);
 			template.container.classList.toggle('needs-input', status === SessionStatus.NeedsInput);
 		}));
 		const descriptionDisposable = template.elementDisposables.add(new MutableDisposable());
@@ -939,7 +946,8 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 				// Like session rows, the chat's own status and its time lead; the folder and remaining details follow.
 				const row = template.folderRow;
 				const category = getChatStatusCategory(element.chat, reader, this.rowConfig.nestedStatus?.failingCIChatResources.read(reader));
-				const ownLabel = statusMessage ?? (category !== NestedStatusCategory.Idle ? getNestedStatusCategoryName(category) : undefined);
+				const showCategory = category !== NestedStatusCategory.Idle && (category !== NestedStatusCategory.Unread || !isArchived.read(reader));
+				const ownLabel = statusMessage ?? (showCategory ? getNestedStatusCategoryName(category) : undefined);
 				// The status icon stays in the leading slot, so the details row only names the status.
 				if (ownLabel !== undefined) {
 					const ownStatus = appendSessionMetaItem(row, $('span.session-own-status'));
@@ -2036,7 +2044,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				statusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
 			}
 			template.container.classList.toggle('nested-status-inline', inline);
-			template.container.classList.toggle('nested-status-quiet', !inline && nestedEnabled && !statusNeedsAttention.read(reader));
 			template.inlineStatusContainer.classList.toggle('visible', inlineStatusVisible.read(reader));
 			// `toggle` and the check leave the row as it is when nothing changed, as this can run again when nothing it shows changed
 			template.inlineStatusContainer.classList.toggle('session-status-edge', inline);
@@ -3936,7 +3943,8 @@ export class SessionsAccessibilityProvider {
 					this.minute.read(reader);
 				}
 				const nestedEnabled = !!this.rowConfig.nestedStatus?.enabled.read(reader);
-				const status = nestedEnabled && chatStatus !== SessionStatus.Untitled && !element.chat.isArchived.read(reader)
+				const isArchived = isChatRowArchived(element, reader);
+				const status = nestedEnabled && chatStatus !== SessionStatus.Untitled && !isArchived
 					? getNestedStatusCategoryName(getChatStatusCategory(element.chat, reader, this.rowConfig.nestedStatus?.failingCIChatResources.read(reader)))
 					: getSessionConversationStatusAriaLabel(chatStatus);
 				const chatDescription = element.chat.description.read(reader);
@@ -3970,7 +3978,6 @@ export class SessionsAccessibilityProvider {
 				if (attention) {
 					label = localize('sessionChatAttentionAria', "{0}, suggested action: {1}", label, attention.tooltip);
 				}
-				const isArchived = element.chat.isArchived.read(reader);
 				const readLabel = !nestedEnabled && !isArchived && !element.chat.isRead.read(reader)
 					? localize('sessionChatItemUnreadAria', "{0}, unread", label)
 					: label;
