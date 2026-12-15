@@ -6,12 +6,14 @@
 //! Rust CLI writer/reader for the shared local agent-host endpoint registry
 //! under `<userDataPath>/agent-host/local-endpoint/`.
 //!
-//! Each live agent host owns one immutable `entries/<sha256hex>.json` file
-//! named from its `(type, pid, instanceId)` identity, written atomically via a
-//! temp-file + rename, so publishers never need a lock. Readers enumerate
+//! Each live agent host owns one `entries/<sha256hex>.json` file named from its
+//! `(type, pid, instanceId)` identity, written atomically via a temp-file +
+//! rename (and re-published every [`ENTRY_REFRESH_INTERVAL`] through a
+//! [`RegistryEntryLease`]), so publishers never need a lock. Readers enumerate
 //! `entries/`, merge a read-only legacy `metadata.json` array from older builds,
-//! prune dead PIDs (but never entries of another machine sharing the registry,
-//! e.g. over NFS: see `classify_entry_origin`), and dedupe by identity. The protocol is documented in
+//! prune dead PIDs (but never live entries of another machine sharing the
+//! registry, e.g. over NFS: see `classify_entry_origin` and
+//! [`FOREIGN_ENTRY_EXPIRY`]), and dedupe by identity. The protocol is documented in
 //! `src/vs/platform/agentHost/LOCAL_ENDPOINT.md` and MUST stay in lock-step with
 //! the TypeScript implementation under `src/vs/platform/agentHost/`.
 //!
@@ -54,6 +56,16 @@ const ENTRIES_DIRECTORY_NAME: &str = "entries";
 /// out naturally as their owning processes exit.
 const LEGACY_METADATA_FILE_NAME: &str = "metadata.json";
 const ENDPOINT_REACHABILITY_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often a live owner re-publishes its own entry, so that readers which
+/// cannot check its PID (see `classify_entry_origin`) can tell it still has an
+/// owner. Must match `AGENT_HOST_ENDPOINT_REFRESH_INTERVAL_MS` in TypeScript.
+pub const ENTRY_REFRESH_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// A foreign entry whose file has not been re-published for this long has lost
+/// its owner (an earlier boot, a restarted container, a machine that is gone)
+/// and is deleted. It spans many refresh intervals, so a briefly stalled owner
+/// keeps its entry, and an entry deleted in error returns at the owner's next
+/// refresh. Must match `AGENT_HOST_FOREIGN_ENTRY_EXPIRY_MS` in TypeScript.
+const FOREIGN_ENTRY_EXPIRY: Duration = Duration::from_secs(24 * 60 * 60);
 
 // ---- Schema -----------------------------------------------------------------
 
@@ -96,10 +108,11 @@ pub struct AgentHostEndpointMetadata {
 	pub quality: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub tunnel_name: Option<String>,
-	/// Opaque value naming the PID namespace `pid` belongs to (the machine and
-	/// boot that issued it), when the OS provides one. Lets readers sharing this
-	/// registry over a network file system tell whose PIDs they are looking at;
-	/// they only compare it for equality. See [`classify_entry_origin`].
+	/// Opaque value naming the PID namespace `pid` belongs to (the machine,
+	/// boot and container that issued it), when the OS provides one. Lets readers
+	/// sharing this registry over a network file system tell whose PIDs they are
+	/// looking at; they only compare it for equality. See [`classify_entry_origin`].
+	/// A writer that sets it must refresh its entry; see [`RegistryEntryLease`].
 	/// Not part of entry identity.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub machine_nonce: Option<String>,
@@ -295,10 +308,10 @@ enum EntryOrigin {
 	/// The PID was issued on this machine in this boot (or the entry carries no
 	/// origin information, as written by older builds): a PID check is valid.
 	Local,
-	/// Written under a different machine nonce: either another machine sharing
-	/// this registry (e.g. `$HOME` on a network file system) or an earlier boot
-	/// of this one. Its PID means nothing here, so the entry must be neither
-	/// trusted nor deleted.
+	/// Written under a different machine nonce: another machine sharing this
+	/// registry (e.g. `$HOME` on a network file system), another container on
+	/// this one, or an earlier boot. Its PID means nothing here, so the entry
+	/// is never trusted, and is deleted only once it expires.
 	Foreign,
 }
 
@@ -318,23 +331,46 @@ fn classify_entry_origin(entry_nonce: Option<&str>, local_nonce: Option<&str>) -
 enum EntryDisposition {
 	Live,
 	Dead,
+	/// Foreign and recently re-published by its owner: skip it, keep it.
 	Foreign,
+	/// Foreign and not re-published for [`FOREIGN_ENTRY_EXPIRY`]: delete it.
+	Expired,
 }
 
+/// `age` is the time since the entry's file was last written, or `None` when
+/// unknown (which never expires an entry).
 fn entry_disposition(
 	entry: &AgentHostEndpointMetadata,
+	age: Option<Duration>,
 	local_nonce: Option<&str>,
 	pid_exists: impl FnOnce(u32) -> bool,
 ) -> EntryDisposition {
 	match classify_entry_origin(entry.machine_nonce.as_deref(), local_nonce) {
+		EntryOrigin::Foreign if age.is_some_and(|age| age >= FOREIGN_ENTRY_EXPIRY) => {
+			EntryDisposition::Expired
+		}
 		EntryOrigin::Foreign => EntryDisposition::Foreign,
 		EntryOrigin::Local if pid_exists(entry.pid) => EntryDisposition::Live,
 		EntryOrigin::Local => EntryDisposition::Dead,
 	}
 }
 
-fn local_entry_disposition(entry: &AgentHostEndpointMetadata) -> EntryDisposition {
-	entry_disposition(entry, local_machine_nonce(), process_exists)
+fn local_entry_disposition(
+	entry: &AgentHostEndpointMetadata,
+	age: Option<Duration>,
+) -> EntryDisposition {
+	entry_disposition(entry, age, local_machine_nonce(), process_exists)
+}
+
+fn log_expired_entry(log: &log::Logger, e: &AgentHostEndpointMetadata) {
+	info!(
+		log,
+		"Pruning stale local endpoint registry entry: {:?} PID {} (instance {}) of another machine was not refreshed for {} hours",
+		e.server_type,
+		e.pid,
+		e.instance_id,
+		FOREIGN_ENTRY_EXPIRY.as_secs() / 3600
+	);
 }
 
 fn log_pruned_entry(log: &log::Logger, e: &AgentHostEndpointMetadata) {
@@ -347,19 +383,19 @@ fn log_pruned_entry(log: &log::Logger, e: &AgentHostEndpointMetadata) {
 	);
 }
 
-/// Drops entries whose PID is confirmed dead, and entries owned by another
-/// machine (which this host cannot judge). Entries are only ever pruned here
-/// when death is certain via a PID liveness check on the machine that issued
-/// the PID; a live PID is always kept.
+/// Drops legacy entries whose PID is confirmed dead, and entries owned by
+/// another machine (which this host cannot judge). Entries are only ever pruned
+/// here when death is certain via a PID liveness check on the machine that
+/// issued the PID; a live PID is always kept. Legacy entries have no age.
 fn prune_dead_entries(
 	log: &log::Logger,
 	entries: Vec<AgentHostEndpointMetadata>,
 ) -> Vec<AgentHostEndpointMetadata> {
 	entries
 		.into_iter()
-		.filter(|e| match local_entry_disposition(e) {
+		.filter(|e| match local_entry_disposition(e, None) {
 			EntryDisposition::Live => true,
-			EntryDisposition::Foreign => false,
+			EntryDisposition::Foreign | EntryDisposition::Expired => false,
 			EntryDisposition::Dead => {
 				log_pruned_entry(log, e);
 				false
@@ -423,7 +459,7 @@ fn prepare_owner_only_directory(dir: &Path) -> io::Result<()> {
 /// lock, merging a read-only legacy `metadata.json` array left by older builds.
 /// Confirmed-dead entries are pruned (and their own files best-effort removed);
 /// entries published by another machine sharing the registry are skipped and
-/// left on disk;
+/// left on disk until they expire (see [`FOREIGN_ENTRY_EXPIRY`]);
 /// the rest are deduped by identity — a live entry file winning over a colliding
 /// legacy entry — and returned in a deterministic order (standalone before
 /// editor, then by `instanceId`). [`list_live_endpoints`] additionally verifies
@@ -436,13 +472,17 @@ pub fn read_registry(
 	let legacy = read_legacy_registry(log, &legacy_metadata_path(user_data_path))?;
 	let mut live = prune_dead_entries(log, legacy);
 
-	for (entry, path) in read_entry_files(log, &entries_directory(user_data_path))? {
-		match local_entry_disposition(&entry) {
+	for (entry, path, age) in read_entry_files(log, &entries_directory(user_data_path))? {
+		match local_entry_disposition(&entry, age) {
 			EntryDisposition::Live => live.push(entry),
 			// Owned by another machine sharing this registry: leave the file.
 			EntryDisposition::Foreign => {}
 			EntryDisposition::Dead => {
 				log_pruned_entry(log, &entry);
+				let _ = fs::remove_file(&path);
+			}
+			EntryDisposition::Expired => {
+				log_expired_entry(log, &entry);
 				let _ = fs::remove_file(&path);
 			}
 		}
@@ -464,7 +504,7 @@ pub fn read_registry(
 fn read_entry_files(
 	log: &log::Logger,
 	entries_dir: &Path,
-) -> io::Result<Vec<(AgentHostEndpointMetadata, PathBuf)>> {
+) -> io::Result<Vec<(AgentHostEndpointMetadata, PathBuf, Option<Duration>)>> {
 	let read_dir = match fs::read_dir(entries_dir) {
 		Ok(rd) => rd,
 		Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -492,7 +532,7 @@ fn read_entry_files(
 			continue;
 		}
 		let path = dir_entry.path();
-		let entry = match read_entry_file(log, &path) {
+		let (entry, age) = match read_entry_file(log, &path) {
 			Ok(Some(entry)) => entry,
 			Ok(None) => continue,
 			// An entry we cannot read is an entry we cannot use, but it must
@@ -520,15 +560,18 @@ fn read_entry_files(
 			);
 			continue;
 		}
-		out.push((entry, path));
+		out.push((entry, path, age));
 	}
 	Ok(out)
 }
 
+/// Reads one entry file, with the time since it was last written (`None` when
+/// the file system cannot say; a modification time in the future counts as
+/// zero, so clock skew between machines never expires an entry early).
 fn read_entry_file(
 	log: &log::Logger,
 	path: &Path,
-) -> io::Result<Option<AgentHostEndpointMetadata>> {
+) -> io::Result<Option<(AgentHostEndpointMetadata, Option<Duration>)>> {
 	let metadata = match fs::symlink_metadata(path) {
 		Ok(m) => m,
 		Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -562,7 +605,14 @@ fn read_entry_file(
 	match parse_registry_entry(&value) {
 		// `Ok(None)` here is an entry with an unsupported schema version:
 		// skip this file only, never the whole directory.
-		Ok(entry) => Ok(entry),
+		Ok(entry) => {
+			let age = metadata.modified().ok().map(|modified| {
+				SystemTime::now()
+					.duration_since(modified)
+					.unwrap_or_default()
+			});
+			Ok(entry.map(|entry| (entry, age)))
+		}
 		Err(error) => {
 			warning!(
 				log,
@@ -715,6 +765,61 @@ pub fn remove_agent_host_endpoint(
 				e
 			);
 		}
+	}
+}
+
+/// Keeps a published entry alive: `refresh` re-publishes it (see
+/// [`ENTRY_REFRESH_INTERVAL`]) until `remove` deletes it. Both run under one
+/// lock, so a refresh racing a removal can never recreate the entry afterwards.
+/// Cloning shares the lease.
+#[derive(Clone)]
+pub struct RegistryEntryLease {
+	inner: std::sync::Arc<std::sync::Mutex<LeaseState>>,
+}
+
+struct LeaseState {
+	user_data_path: PathBuf,
+	metadata: AgentHostEndpointMetadata,
+	removed: bool,
+}
+
+impl RegistryEntryLease {
+	/// Holds the lease for an entry that has already been published.
+	pub fn new(user_data_path: PathBuf, metadata: AgentHostEndpointMetadata) -> Self {
+		Self {
+			inner: std::sync::Arc::new(std::sync::Mutex::new(LeaseState {
+				user_data_path,
+				metadata,
+				removed: false,
+			})),
+		}
+	}
+
+	fn state(&self) -> std::sync::MutexGuard<'_, LeaseState> {
+		// A panic while holding the lock leaves the state consistent.
+		self.inner.lock().unwrap_or_else(|e| e.into_inner())
+	}
+
+	/// Re-publishes the entry, unless it has been removed. Blocking.
+	pub fn refresh(&self, log: &log::Logger) {
+		let state = self.state();
+		if state.removed {
+			return;
+		}
+		if let Err(e) = publish_agent_host_endpoint(log, &state.user_data_path, &state.metadata) {
+			warning!(
+				log,
+				"Failed to refresh our entry in the local agent host endpoint registry: {}",
+				e
+			);
+		}
+	}
+
+	/// Removes the entry and stops further refreshes. Best-effort and blocking.
+	pub fn remove(&self, log: &log::Logger) {
+		let mut state = self.state();
+		state.removed = true;
+		remove_agent_host_endpoint(log, &state.user_data_path, &state.metadata.identity());
 	}
 }
 
@@ -1201,7 +1306,7 @@ mod tests {
 			(Some("n1"), None, Local),
 			// Same machine and boot.
 			(Some("n1"), Some("n1"), Local),
-			// Another machine, or an earlier boot of this one: never ours to delete.
+			// Another machine, container or boot: never trusted (deleted only once expired).
 			(Some("n1"), Some("n2"), Foreign),
 		];
 		for (entry_nonce, local_nonce, expected) in cases {
@@ -1217,15 +1322,89 @@ mod tests {
 	fn entry_disposition_applies_pid_rule_only_to_local_entries() {
 		let mut entry = standalone(4242, "x", 1);
 		entry.machine_nonce = Some("nonce-a".to_string());
+		let old = Some(FOREIGN_ENTRY_EXPIRY);
+		let fresh = Some(FOREIGN_ENTRY_EXPIRY - Duration::from_secs(1));
 
-		let disp = |nonce: &str, alive: bool| entry_disposition(&entry, Some(nonce), |_| alive);
-		assert_eq!(disp("nonce-a", true), EntryDisposition::Live);
-		assert_eq!(disp("nonce-a", false), EntryDisposition::Dead);
+		let disp = |nonce: &str, age: Option<Duration>, alive: bool| {
+			entry_disposition(&entry, age, Some(nonce), |_| alive)
+		};
+		assert_eq!(disp("nonce-a", fresh, true), EntryDisposition::Live);
+		assert_eq!(disp("nonce-a", fresh, false), EntryDisposition::Dead);
+		// Age never matters to a local entry: its PID is authoritative.
+		assert_eq!(disp("nonce-a", old, true), EntryDisposition::Live);
 		// Another machine nonce: its PID must not even be consulted.
-		let foreign = entry_disposition(&entry, Some("nonce-b"), |_| {
-			panic!("PID of a foreign entry must not be checked")
-		});
-		assert_eq!(foreign, EntryDisposition::Foreign);
+		let foreign = |age: Option<Duration>| {
+			entry_disposition(&entry, age, Some("nonce-b"), |_| {
+				panic!("PID of a foreign entry must not be checked")
+			})
+		};
+		assert_eq!(foreign(fresh), EntryDisposition::Foreign);
+		assert_eq!(foreign(None), EntryDisposition::Foreign);
+		assert_eq!(foreign(old), EntryDisposition::Expired);
+	}
+
+	/// Backdates an entry file as if its owner last published it `age` ago.
+	fn backdate(path: &Path, age: Duration) {
+		let file = fs::File::options().write(true).open(path).unwrap();
+		file.set_modified(SystemTime::now() - age).unwrap();
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn read_registry_deletes_only_expired_entries_of_another_machine() {
+		let dir = tempfile::tempdir().unwrap();
+		let log = log::Logger::test();
+		let publish_foreign = |id: &str, age: Duration| {
+			// A live PID here, but the entry claims another machine.
+			let mut e = standalone(std::process::id(), id, 100);
+			e.machine_nonce = Some("not-this-machine".to_string());
+			publish_agent_host_endpoint(&log, dir.path(), &e).unwrap();
+			let path = entry_path(dir.path(), &e.identity());
+			backdate(&path, age);
+			path
+		};
+		let fresh = publish_foreign("fresh", FOREIGN_ENTRY_EXPIRY - Duration::from_secs(60));
+		let expired = publish_foreign("expired", FOREIGN_ENTRY_EXPIRY + Duration::from_secs(60));
+
+		assert!(read_registry(&log, dir.path()).unwrap().is_empty());
+		assert!(fresh.exists(), "a refreshed foreign entry must be kept");
+		assert!(
+			!expired.exists(),
+			"an expired foreign entry must be deleted"
+		);
+	}
+
+	#[test]
+	fn lease_refresh_republishes_until_removed() {
+		let dir = tempfile::tempdir().unwrap();
+		let log = log::Logger::test();
+		let metadata = standalone(std::process::id(), "leased", 100);
+		publish_agent_host_endpoint(&log, dir.path(), &metadata).unwrap();
+		let path = entry_path(dir.path(), &metadata.identity());
+		let lease = RegistryEntryLease::new(dir.path().to_path_buf(), metadata);
+
+		backdate(&path, FOREIGN_ENTRY_EXPIRY);
+		lease.refresh(&log);
+		let age = SystemTime::now()
+			.duration_since(fs::metadata(&path).unwrap().modified().unwrap())
+			.unwrap_or_default();
+		assert!(
+			age < ENTRY_REFRESH_INTERVAL,
+			"refresh must renew the file: {age:?}"
+		);
+
+		// Also recreates an entry that a reader deleted in error.
+		fs::remove_file(&path).unwrap();
+		lease.refresh(&log);
+		assert!(path.exists());
+
+		lease.remove(&log);
+		assert!(!path.exists());
+		lease.refresh(&log);
+		assert!(
+			!path.exists(),
+			"a refresh after removal must not recreate the entry"
+		);
 	}
 
 	#[cfg(target_os = "linux")]

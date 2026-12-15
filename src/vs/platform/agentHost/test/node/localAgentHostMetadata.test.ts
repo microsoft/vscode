@@ -10,8 +10,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import { dirname, join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { IAgentHostEndpointIdentity, IAgentHostEndpointMetadata, getAgentHostEndpointIdentityHashInput } from '../../common/agentHostEndpointRegistry.js';
-import { ILocalAgentHostEndpointMetadata, cleanupLocalAgentHostEndpointMetadataSync, createLocalAgentHostEndpointMetadata, isPidAlive, prepareLocalAgentHostEndpointMetadataDirectory, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, readLocalAgentHostEndpointRegistry, readLocalAgentHostEndpoint } from '../../node/localAgentHostMetadata.js';
+import { AGENT_HOST_FOREIGN_ENTRY_EXPIRY_MS, IAgentHostEndpointIdentity, IAgentHostEndpointMetadata, getAgentHostEndpointIdentityHashInput } from '../../common/agentHostEndpointRegistry.js';
+import { ILocalAgentHostEndpointMetadata, cleanupLocalAgentHostEndpointMetadataSync, createLocalAgentHostEndpointMetadata, isPidAlive, prepareLocalAgentHostEndpointMetadataDirectory, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, readLocalAgentHostEndpointRegistry, readLocalAgentHostEndpoint, startLocalAgentHostEndpointRefresh } from '../../node/localAgentHostMetadata.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
 
 suite('Local Agent Host Endpoint Metadata', () => {
@@ -271,24 +271,57 @@ suite('Local Agent Host Endpoint Metadata', () => {
 		// A machine nonce exists only on Linux; elsewhere the legacy PID rule applies.
 		const linuxOnly = process.platform === 'linux' ? test : test.skip;
 
-		linuxOnly('keeps, and does not return, a live-looking entry published by another machine', async () => {
-			const foreignIdentity: IAgentHostEndpointIdentity = { type: 'standalone', pid: process.pid, instanceId: 'foreign-instance' };
-			const foreignPath = join(entriesDirectory, entryFileName(foreignIdentity));
-			await fs.promises.writeFile(foreignPath, JSON.stringify({ ...makeEntry(foreignIdentity, 'foreign-token'), machineNonce: 'another-machine-nonce' }), 'utf8');
+		linuxOnly('keeps a refreshed entry of another machine, and deletes an expired one', async () => {
+			const writeForeign = async (instanceId: string, ageMs: number) => {
+				const foreignIdentity: IAgentHostEndpointIdentity = { type: 'standalone', pid: process.pid, instanceId };
+				const foreignPath = join(entriesDirectory, entryFileName(foreignIdentity));
+				await fs.promises.writeFile(foreignPath, JSON.stringify({ ...makeEntry(foreignIdentity, 'foreign-token'), machineNonce: 'another-machine-nonce' }), 'utf8');
+				const modified = new Date(Date.now() - ageMs);
+				await fs.promises.utimes(foreignPath, modified, modified);
+				return foreignPath;
+			};
+			const fresh = await writeForeign('fresh', AGENT_HOST_FOREIGN_ENTRY_EXPIRY_MS - 60_000);
+			const expired = await writeForeign('expired', AGENT_HOST_FOREIGN_ENTRY_EXPIRY_MS + 60_000);
 
-			assert.deepStrictEqual(await readLocalAgentHostEndpointRegistry(userDataPath), []);
-			assert.ok(fs.existsSync(foreignPath), 'an entry owned by another machine must not be deleted');
+			assert.deepStrictEqual({
+				registry: await readLocalAgentHostEndpointRegistry(userDataPath),
+				freshKept: fs.existsSync(fresh),
+				expiredKept: fs.existsSync(expired),
+			}, { registry: [], freshKept: true, expiredKept: false });
 		});
 
 		linuxOnly('publishes the machine nonce of this machine', async () => {
 			const bootId = (await fs.promises.readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
+			const pidNamespace = await fs.promises.readlink('/proc/self/ns/pid');
 			const metadata = createLocalAgentHostEndpointMetadata(userDataPath);
 			await publishLocalAgentHostEndpointMetadata(userDataPath, metadata);
 
 			const written = JSON.parse(await fs.promises.readFile(join(entriesDirectory, entryFileName(metadata)), 'utf8'));
-			assert.strictEqual(written.machineNonce, bootId);
+			// The same format as the Rust CLI's `machine_nonce_from_parts`.
+			assert.strictEqual(written.machineNonce, `${bootId}:${pidNamespace}`);
 			assert.deepStrictEqual((await readLocalAgentHostEndpointRegistry(userDataPath)).map(entry => entry.instanceId), [metadata.instanceId]);
 		});
+	});
+
+	test('refresh re-publishes our entry, and never after disposal', async () => {
+		const metadata = createLocalAgentHostEndpointMetadata(userDataPath);
+		const entryPath = join(entriesDirectory, entryFileName(metadata));
+		const refresh = startLocalAgentHostEndpointRefresh(userDataPath, metadata);
+
+		await refresh.refresh();
+		const recreated = fs.existsSync(entryPath);
+		// Shutdown while a refresh is in flight: the entry must not be left behind.
+		const inFlight = refresh.refresh();
+		refresh.dispose();
+		cleanupLocalAgentHostEndpointMetadataSync(userDataPath, metadata);
+		await inFlight;
+		const removedAfterInFlight = !fs.existsSync(entryPath);
+		await refresh.refresh();
+
+		assert.deepStrictEqual(
+			{ recreated, removedAfterInFlight, removedAfterLaterRefresh: !fs.existsSync(entryPath) },
+			{ recreated: true, removedAfterInFlight: true, removedAfterLaterRefresh: true },
+		);
 	});
 
 	suite('isPidAlive', () => {

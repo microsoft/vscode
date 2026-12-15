@@ -45,7 +45,7 @@ import { MissionControlClientRegistration } from './missionControl/missionContro
 import { AgentHostDevTunnelSharing } from './agentHostDevTunnelSharing.js';
 import { WebSocketProtocolServer } from './webSocketTransport.js';
 import { MessagePortProtocolServer } from './messagePortProtocolServer.js';
-import { cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
+import { cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, startLocalAgentHostEndpointRefresh, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
 import { AgentHostManagementService } from './agentHostManagementService.js';
 import { NativeEnvironmentService } from '../../environment/node/environmentService.js';
 import { parseArgs, OPTIONS } from '../../environment/node/argv.js';
@@ -583,7 +583,10 @@ async function startAgentHost(): Promise<void> {
 				protocolHandlers.push(localEndpointProtocolHandler);
 				try {
 					await publishLocalAgentHostEndpointMetadata(environmentService.userDataPath, endpointMetadata, logService);
+					const refresh = startLocalAgentHostEndpointRefresh(environmentService.userDataPath, endpointMetadata, logService);
 					localDataPlaneDisposables.add(toDisposable(() => {
+						// Stop refreshing before removing the entry, so it is not recreated.
+						refresh.dispose();
 						cleanupLocalAgentHostEndpoint(environmentService.userDataPath, endpointMetadata, logService);
 					}));
 				} catch (error) {
@@ -803,7 +806,12 @@ async function startWebSocketServer(
 		};
 		try {
 			await publishLocalAgentHostEndpointMetadata(registryUserDataPath, metadata, logService);
-			disposables.add(toDisposable(() => cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService)));
+			const refresh = startLocalAgentHostEndpointRefresh(registryUserDataPath, metadata, logService);
+			disposables.add(toDisposable(() => {
+				// Stop refreshing before removing the entry, so it is not recreated.
+				refresh.dispose();
+				cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService);
+			}));
 		} catch (error) {
 			cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService);
 			logService.error('[AgentHost] Failed to publish standalone protocol endpoint; continuing without discovery', error);

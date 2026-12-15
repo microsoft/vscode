@@ -8,9 +8,12 @@ import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import { join } from '../../../base/common/path.js';
+import { IDisposable } from '../../../base/common/lifecycle.js';
 import { ILogService } from '../../log/common/log.js';
 import {
+	AGENT_HOST_ENDPOINT_REFRESH_INTERVAL_MS,
 	AGENT_HOST_ENDPOINT_REGISTRY_SCHEMA_VERSION,
+	AGENT_HOST_FOREIGN_ENTRY_EXPIRY_MS,
 	AgentHostServerType,
 	IAgentHostEndpointIdentity,
 	IAgentHostEndpointMetadata,
@@ -138,7 +141,8 @@ export function cleanupLocalAgentHostEndpointSocketSync(endpointPath: string): v
  * merging a read-only legacy `metadata.json` array left by older builds.
  * Confirmed-dead entries are pruned (and their own files best-effort removed);
  * entries published by another machine sharing the registry (see
- * {@link classifyAgentHostEndpointOrigin}) are skipped and left on disk;
+ * {@link classifyAgentHostEndpointOrigin}) are skipped and left on disk until
+ * they expire (see {@link AGENT_HOST_FOREIGN_ENTRY_EXPIRY_MS});
  * the rest are deduped by identity — a live entry file winning over a colliding
  * legacy entry — and returned newest-published first, then by server type and instance ID.
  */
@@ -146,26 +150,42 @@ export async function readLocalAgentHostEndpointRegistry(userDataPath: string, l
 	const entryFiles = await readEntryFilesAsync(getEntriesDirectory(userDataPath), logService);
 	const legacy = await readLegacyRegistryAsync(getLegacyMetadataPath(userDataPath), logService);
 	const localMachineNonce = await getLocalMachineNonce();
-	const isLive = (entry: IAgentHostEndpointMetadata): boolean | undefined =>
-		classifyAgentHostEndpointOrigin(entry, localMachineNonce) === 'foreign' ? undefined : isPidAlive(entry.pid);
+	const now = Date.now();
+	// `mtimeMs` is undefined for legacy entries, which never expire.
+	const disposition = (entry: IAgentHostEndpointMetadata, mtimeMs: number | undefined): 'live' | 'dead' | 'foreign' | 'expired' => {
+		if (classifyAgentHostEndpointOrigin(entry, localMachineNonce) === 'foreign') {
+			// A modification time in the future counts as age zero.
+			return mtimeMs !== undefined && now - mtimeMs >= AGENT_HOST_FOREIGN_ENTRY_EXPIRY_MS ? 'expired' : 'foreign';
+		}
+		return isPidAlive(entry.pid) ? 'live' : 'dead';
+	};
 
 	const live: IAgentHostEndpointMetadata[] = [];
 	const publishTimes = new Map<IAgentHostEndpointMetadata, number>();
 	// Legacy entries first so a live entry file wins the dedupe on collision.
 	for (const { entry, mtimeMs } of legacy) {
-		if (isLive(entry)) {
+		if (disposition(entry, undefined) === 'live') {
 			live.push(entry);
 			publishTimes.set(entry, mtimeMs);
 		}
 	}
 	for (const { entry, path, mtimeMs } of entryFiles) {
-		const alive = isLive(entry);
-		if (alive) {
-			live.push(entry);
-			publishTimes.set(entry, mtimeMs);
-		} else if (alive === false) {
-			logService?.info(`[AgentHost] Pruning stale local endpoint registry entry: ${entry.type} PID ${entry.pid} (instance ${entry.instanceId}) is no longer running`);
-			await fs.promises.rm(path, { force: true }).catch(() => { /* best effort */ });
+		switch (disposition(entry, mtimeMs)) {
+			case 'live':
+				live.push(entry);
+				publishTimes.set(entry, mtimeMs);
+				break;
+			case 'foreign':
+				// Owned by another machine sharing this registry: leave the file.
+				break;
+			case 'dead':
+				logService?.info(`[AgentHost] Pruning stale local endpoint registry entry: ${entry.type} PID ${entry.pid} (instance ${entry.instanceId}) is no longer running`);
+				await fs.promises.rm(path, { force: true }).catch(() => { /* best effort */ });
+				break;
+			case 'expired':
+				logService?.info(`[AgentHost] Pruning stale local endpoint registry entry: ${entry.type} PID ${entry.pid} (instance ${entry.instanceId}) of another machine was not refreshed for ${AGENT_HOST_FOREIGN_ENTRY_EXPIRY_MS / 3_600_000} hours`);
+				await fs.promises.rm(path, { force: true }).catch(() => { /* best effort */ });
+				break;
 		}
 	}
 
@@ -177,13 +197,62 @@ let cachedLocalMachineNonce: Promise<string | undefined> | undefined;
 /**
  * An opaque value that is the same for every process whose PIDs this process
  * can check, or `undefined` where none is available. Only Linux provides one
- * today (the boot id). Matches the Rust CLI's `local_machine_nonce`, which
- * reads the same file; callers must only compare it for equality.
+ * today: the boot id, joined with the PID namespace so containers on one host
+ * differ. Matches the Rust CLI's `local_machine_nonce`, which reads the same
+ * files and joins them the same way; callers must only compare it for equality.
  */
 function getLocalMachineNonce(): Promise<string | undefined> {
-	return cachedLocalMachineNonce ??= process.platform === 'linux'
-		? fs.promises.readFile('/proc/sys/kernel/random/boot_id', 'utf8').then(id => id.trim() || undefined, () => undefined)
-		: Promise.resolve(undefined);
+	return cachedLocalMachineNonce ??= process.platform === 'linux' ? readLinuxMachineNonce() : Promise.resolve(undefined);
+}
+
+async function readLinuxMachineNonce(): Promise<string | undefined> {
+	const bootId = (await fs.promises.readFile('/proc/sys/kernel/random/boot_id', 'utf8').catch(() => '')).trim();
+	if (!bootId) {
+		return undefined;
+	}
+	// e.g. `pid:[4026531836]`. The init namespace has the same inode on every
+	// machine, so it only distinguishes processes together with the boot id.
+	const pidNamespace = await fs.promises.readlink('/proc/self/ns/pid').catch(() => undefined);
+	return pidNamespace ? `${bootId}:${pidNamespace}` : bootId;
+}
+
+/** Keeps our registry entry's lease alive; see {@link startLocalAgentHostEndpointRefresh}. */
+export interface ILocalAgentHostEndpointRefresh extends IDisposable {
+	/** Re-publishes the entry now, unless disposed. */
+	refresh(): Promise<void>;
+}
+
+/**
+ * Re-publishes `metadata` every {@link AGENT_HOST_ENDPOINT_REFRESH_INTERVAL_MS}
+ * until disposed, so readers on other machines do not expire it. Dispose it
+ * before removing the entry: a refresh still in flight then removes the entry
+ * again once it lands, so it is never left behind.
+ */
+export function startLocalAgentHostEndpointRefresh(userDataPath: string, metadata: IAgentHostEndpointMetadata, logService?: ILogService): ILocalAgentHostEndpointRefresh {
+	let disposed = false;
+	const refresh = async () => {
+		if (disposed) {
+			return;
+		}
+		try {
+			await publishLocalAgentHostEndpointMetadata(userDataPath, metadata, logService);
+		} catch (error) {
+			logService?.warn(`[AgentHost] Failed to refresh our local agent host endpoint entry: ${error}`);
+		}
+		if (disposed) {
+			cleanupLocalAgentHostEndpointMetadataSync(userDataPath, metadata, logService);
+		}
+	};
+	const timer = setInterval(refresh, AGENT_HOST_ENDPOINT_REFRESH_INTERVAL_MS);
+	// Must not keep the process alive; the cast avoids the DOM/Node timer typing collision.
+	(timer as unknown as { unref?(): void }).unref?.();
+	return {
+		refresh,
+		dispose: () => {
+			disposed = true;
+			clearInterval(timer);
+		},
+	};
 }
 
 /** Returns a live endpoint using the same location preference as remote clients. */

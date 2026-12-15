@@ -45,8 +45,8 @@ use crate::util::io::SilentCopyProgress;
 use crate::util::sync::{new_barrier, Barrier, BarrierOpener};
 
 use super::agent_host_registry::{
-	self, AgentHostEndpointAddress, AgentHostEndpointIdentity, AgentHostEndpointMetadata,
-	AgentHostServerType, AGENT_HOST_PROTOCOL_VERSION,
+	self, AgentHostEndpointAddress, AgentHostEndpointMetadata, AgentHostServerType,
+	RegistryEntryLease, AGENT_HOST_PROTOCOL_VERSION,
 };
 use super::idle_timeout;
 use super::paths::{get_server_folder_name, SERVER_FOLDER_NAME};
@@ -1329,9 +1329,8 @@ pub struct AgentHostSidecar {
 	listener: TcpListener,
 	bound_addr: SocketAddr,
 	public_token: Option<String>,
-	user_data_path: PathBuf,
-	instance_id: String,
-	pid: u32,
+	/// Keeps this instance's registry entry published until removal.
+	registry_lease: RegistryEntryLease,
 	/// Set once registry cleanup for this instance's identity has been
 	/// performed (successfully or not — a best-effort attempt counts), so
 	/// `Drop` never redundantly repeats it after an explicit [`Self::shutdown`].
@@ -1394,7 +1393,7 @@ impl AgentHostSidecar {
 		let host = host_label.unwrap_or_else(|| bound_addr.ip().to_string());
 		let entry = AgentHostEndpointMetadata::new_standalone(
 			pid,
-			instance_id.clone(),
+			instance_id,
 			host,
 			bound_addr.port(),
 			public_token.clone().unwrap_or_default(),
@@ -1402,6 +1401,7 @@ impl AgentHostSidecar {
 			VSCODE_CLI_QUALITY.map(str::to_string),
 			None,
 		);
+		let registry_lease = RegistryEntryLease::new(user_data_path.clone(), entry.clone());
 
 		// Registry publish does blocking filesystem I/O (write a temp file and
 		// atomically rename it into place); run it on a blocking-safe thread so
@@ -1438,9 +1438,7 @@ impl AgentHostSidecar {
 			listener,
 			bound_addr,
 			public_token,
-			user_data_path,
-			instance_id,
-			pid,
+			registry_lease,
 			registry_cleaned_up: AtomicBool::new(false),
 			activity,
 		}))
@@ -1452,11 +1450,26 @@ impl AgentHostSidecar {
 	}
 
 	/// Runs the local accept loop, enforcing the public connection token on
-	/// every request, until `shutdown` fires.
+	/// every request, until `shutdown` fires. Also re-publishes this
+	/// instance's registry entry every
+	/// [`agent_host_registry::ENTRY_REFRESH_INTERVAL`], so readers on other
+	/// machines sharing the registry can tell it still has an owner.
 	pub async fn serve(&self, mut shutdown: Barrier<ShutdownSignal>) -> Result<(), AnyError> {
+		let refresh_interval = agent_host_registry::ENTRY_REFRESH_INTERVAL;
+		let mut refresh = tokio::time::interval_at(
+			tokio::time::Instant::now() + refresh_interval,
+			refresh_interval,
+		);
 		loop {
 			tokio::select! {
 				_ = shutdown.wait() => return Ok(()),
+				_ = refresh.tick() => {
+					// Not awaited, so a slow file system never stalls accepts.
+					// The lease orders this against removal on shutdown.
+					let lease = self.registry_lease.clone();
+					let log = self.log.clone();
+					tokio::task::spawn_blocking(move || lease.refresh(&log));
+				}
 				accepted = self.listener.accept() => {
 					let (stream, _) = match accepted {
 						Ok(v) => v,
@@ -1506,18 +1519,9 @@ impl AgentHostSidecar {
 		if self.registry_cleaned_up.swap(true, Ordering::SeqCst) {
 			return;
 		}
-		let identity = AgentHostEndpointIdentity {
-			server_type: AgentHostServerType::Standalone,
-			pid: self.pid,
-			instance_id: self.instance_id.clone(),
-		};
 		let log = self.log.clone();
-		let user_data_path = self.user_data_path.clone();
-		if let Err(e) = tokio::task::spawn_blocking(move || {
-			agent_host_registry::remove_agent_host_endpoint(&log, &user_data_path, &identity);
-		})
-		.await
-		{
+		let lease = self.registry_lease.clone();
+		if let Err(e) = tokio::task::spawn_blocking(move || lease.remove(&log)).await {
 			warning!(
 				self.log,
 				"Agent host endpoint registry cleanup task failed: {}",
@@ -1536,15 +1540,10 @@ impl Drop for AgentHostSidecar {
 		}
 
 		// Best-effort cleanup for the case where the caller forgot to call
-		// `shutdown`. `remove_agent_host_endpoint` only removes the entry
-		// that exactly matches our own `(type, pid, instanceId)` identity.
-		let identity = AgentHostEndpointIdentity {
-			server_type: AgentHostServerType::Standalone,
-			pid: self.pid,
-			instance_id: self.instance_id.clone(),
-		};
+		// `shutdown`. The lease only removes the entry that exactly matches
+		// our own `(type, pid, instanceId)` identity, and stops refreshes.
 		let log = self.log.clone();
-		let user_data_path = self.user_data_path.clone();
+		let lease = self.registry_lease.clone();
 
 		// `drop` is synchronous and must not block a Tokio worker thread
 		// with this call's blocking filesystem I/O (removing our own entry
@@ -1556,17 +1555,9 @@ impl Drop for AgentHostSidecar {
 		// safe to just do the blocking removal inline.
 		match tokio::runtime::Handle::try_current() {
 			Ok(handle) => {
-				handle.spawn_blocking(move || {
-					agent_host_registry::remove_agent_host_endpoint(
-						&log,
-						&user_data_path,
-						&identity,
-					);
-				});
+				handle.spawn_blocking(move || lease.remove(&log));
 			}
-			Err(_) => {
-				agent_host_registry::remove_agent_host_endpoint(&log, &user_data_path, &identity);
-			}
+			Err(_) => lease.remove(&log),
 		}
 	}
 }
