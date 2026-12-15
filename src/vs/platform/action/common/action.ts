@@ -37,7 +37,12 @@ export interface ICommandActionTitle extends ILocalizedString {
 	mnemonicTitle?: string;
 }
 
-export type Icon = { dark?: URI; light?: URI } | ThemeIcon;
+export type Icon = {
+	dark?: URI;
+	light?: URI;
+	/** Use the theme's icon foreground for SVGs rendered in toolbars. */
+	tint?: boolean;
+} | ThemeIcon;
 
 export interface ICommandActionToggleInfo {
 

@@ -916,6 +916,11 @@ export class AgentHostGitService implements IAgentHostGitService {
 		await this._runGit(workingDirectory, ['fetch', branch.remote, refspec], { timeout: options?.timeout, throwOnError: true });
 	}
 
+	async fastForwardBranch(repositoryRoot: URI, branchName: string, target: string): Promise<boolean> {
+		// Fetching from the repository itself moves a branch only to a descendant, and never one a worktree has checked out
+		return await this._runGit(repositoryRoot, ['fetch', '--no-recurse-submodules', '.', `${target}:refs/heads/${branchName}`]) !== undefined;
+	}
+
 	async pull(workingDirectory: URI, options?: IPullOptions): Promise<void> {
 		const args = ['pull'];
 
