@@ -1274,6 +1274,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 				readOnlyBannerAtTop: true,
 				renderFollowups: true,
 				renderArtifactsWidget: false,
+				inlineInputToolbars: true,
 				customizationMigrationNotice: {
 					workspace: this.aiCustomizationWorkspaceService.activeProjectRoot,
 					onDidChangeAvailability: available => this.customizationMigrationsAvailable.set(available, undefined),
