@@ -100,11 +100,13 @@ export class StartDebugQuickAccessProvider extends PickerQuickAccessProvider<IPi
 			});
 		}
 
+		const extensionName = (type: string) => this.debugService.getAdapterManager().getDebugger(type)?.extensionDisplayName;
 		configManager.getRecentDynamicConfigurations().forEach(({ name, type }) => {
 			const highlights = matchesFuzzy(filter, name, true);
 			if (highlights) {
 				picks.push({
 					label: name,
+					description: extensionName(type),
 					highlights: { label: highlights },
 					buttons: [{
 						iconClass: ThemeIcon.asClassName(debugRemoveConfig),
@@ -131,6 +133,7 @@ export class StartDebugQuickAccessProvider extends PickerQuickAccessProvider<IPi
 		dynamicProviders.forEach(provider => {
 			picks.push({
 				label: `$(folder) ${provider.label}...`,
+				description: extensionName(provider.type),
 				ariaLabel: localize({ key: 'providerAriaLabel', comment: ['Placeholder stands for the provider label. For example "NodeJS".'] }, "{0} contributed configurations", provider.label),
 				accept: async () => {
 					const pick = await provider.pick();

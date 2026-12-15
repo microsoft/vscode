@@ -212,6 +212,8 @@ export interface IDebugger {
 export interface IDebuggerMetadata {
 	label: string;
 	type: string;
+	/** Display name of the extension contributing this debugger. */
+	readonly extensionDisplayName: string;
 	strings?: { [key in DebuggerString]: string };
 	interestedInLanguage(languageId: string): boolean;
 }

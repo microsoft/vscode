@@ -46,7 +46,7 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 	private dropdownLabel: HTMLElement | undefined;
 	private dropdown!: ActionWidgetDropdown;
 	private currentStartAction: IAction | undefined;
-	private debugOptions: { label: string; handler: (() => Promise<boolean>) }[] = [];
+	private debugOptions: { label: string; description?: string; handler: (() => Promise<boolean>) }[] = [];
 	private toDispose: IDisposable[];
 	private selected = 0;
 	private providers: { label: string; type: string; pick: () => Promise<{ launch: ILaunch; config: IConfig } | undefined> }[] = [];
@@ -283,6 +283,7 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 			actions.push({
 				id: `debug.config.${i}`,
 				label: option.label,
+				description: option.description,
 				tooltip: option.label,
 				class: undefined,
 				enabled: true,
@@ -312,7 +313,8 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 		let lastGroup: string | undefined;
 		let groupOrder = 0;
 
-		const pushOption = (option: { label: string; handler: (() => Promise<boolean>) }, category: { label: string; order: number } | undefined) => {
+		const extensionName = (type: string) => this.debugService.getAdapterManager().getDebugger(type)?.extensionDisplayName;
+		const pushOption = (option: { label: string; description?: string; handler: (() => Promise<boolean>) }, category: { label: string; order: number } | undefined) => {
 			this.debugOptions.push(option);
 			this.optionCategories.push(category);
 		};
@@ -344,6 +346,7 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 			}
 			pushOption({
 				label: name,
+				description: extensionName(type),
 				handler: async () => {
 					await manager.selectConfiguration(undefined, name, undefined, { type });
 					return true;
@@ -358,6 +361,7 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 		this.providers.forEach(p => {
 			pushOption({
 				label: `${p.label}...`,
+				description: extensionName(p.type),
 				handler: async () => {
 					const picked = await p.pick();
 					if (picked) {
