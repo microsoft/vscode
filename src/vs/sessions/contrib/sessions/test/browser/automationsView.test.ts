@@ -2516,7 +2516,7 @@ suite('AutomationsCardsWidget', () => {
 		});
 	});
 
-	test('event trigger labels remain visible throughout history row hover and focus states', async () => {
+	test('event trigger labels stay visible next to the row actions throughout history row hover and focus states', async () => {
 		const { widget, automationService, configurationService, sessionsManagementService } = setup();
 		configurationService.setUserConfiguration(SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, ExternalSessionApplicationBadgeMode.Title);
 		sessionsManagementService.setApplication('github/issue_labeled', 'Issue labeled');
@@ -2525,10 +2525,15 @@ suite('AutomationsCardsWidget', () => {
 		await waitForSessionActions();
 		const row = widget.element.querySelector<HTMLElement>('.automations-run-session-list .monaco-list-row')!;
 		const badge = row.querySelector<HTMLElement>('.session-external-application-badge-title')!;
+		const toolbar = row.querySelector<HTMLElement>('.session-title-toolbar')!;
 		const display = () => getWindow(badge).getComputedStyle(badge).display;
 		const atRest = display();
 		row.classList.add('hovered');
 		const hovered = display();
+		// Pointing at the label must not swap out the row's actions, such as Open on GitHub, next to it.
+		badge.dispatchEvent(new MouseEvent('mouseenter'));
+		const labelHovered = { label: display(), actions: getWindow(toolbar).getComputedStyle(toolbar).display };
+		badge.dispatchEvent(new MouseEvent('mouseleave'));
 		row.classList.remove('hovered');
 		row.classList.add('focused');
 		const focused = display();
@@ -2536,12 +2541,14 @@ suite('AutomationsCardsWidget', () => {
 			text: badge.textContent,
 			atRest,
 			hovered,
+			labelHovered,
 			focused,
 			accessible: row.getAttribute('aria-label')?.includes('created in Issue labeled'),
 		}, {
 			text: 'Issue labeled',
 			atRest: 'flex',
 			hovered: 'flex',
+			labelHovered: { label: 'flex', actions: 'block' },
 			focused: 'flex',
 			accessible: true,
 		});

@@ -12,6 +12,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { getInlineToolInput, parsePartialToolInput, parsePartialToolInputForDisplay } from '../../partialToolInput.js';
 import { ToolCallStatus, ToolResultContentType, type StringOrMarkdown, type ToolCallState } from '../../state/protocol/state.js';
+import { formatToolMessageWithDescription } from '../../streamingToolCallDisplay.js';
 import { AgentPermissionRequestKind, readPermissionRequestMeta } from './agentPermissionRequestMeta.js';
 
 export interface IToolPresentation {
@@ -26,6 +27,7 @@ interface IToolLabels {
 	readonly failed: string;
 	readonly kind?: IToolPresentation['toolKind'];
 	readonly subjectKeys?: readonly string[];
+	readonly descriptionKey?: string;
 }
 
 const aliases: Readonly<Record<string, string>> = {
@@ -38,7 +40,6 @@ const aliases: Readonly<Record<string, string>> = {
 	todowrite: 'update_todo', reply_to_comment: 'annotate_diff_line',
 	send_workspace_message: 'send_session_message', send_chat_message: 'send_session_message',
 	run_factory: 'run_dynamic_workflow', factories_manage: 'dynamic_workflows_manage',
-	session_store_sql: 'sql',
 	create_workspace: 'create_session', get_workspace: 'get_session',
 	list_workspaces_and_chats: 'list_sessions_and_chats',
 	open_pr_workspace: 'open_pr_session', open_issue_workspace: 'open_issue_session',
@@ -72,10 +73,12 @@ const labels: Readonly<Record<string, IToolLabels>> = {
 	web_search: { subjectKeys: ['query'], running: localize('copilotd.webSearch.running', "Searching the web"), completed: localize('copilotd.webSearch.completed', "Searched the web"), failed: localize('copilotd.webSearch.failed', "Web search failed") },
 	web_fetch: { subjectKeys: ['url'], running: localize('copilotd.webFetch.running', "Fetching webpage"), completed: localize('copilotd.webFetch.completed', "Fetched webpage"), failed: localize('copilotd.webFetch.failed', "Fetch webpage failed") },
 	sql: { subjectKeys: ['description'], running: localize('copilotd.sql.running', "Running SQL"), completed: localize('copilotd.sql.completed', "Ran SQL"), failed: localize('copilotd.sql.failed', "SQL failed") },
+	session_store_sql: { descriptionKey: 'description', running: localize('copilotd.sessionHistory.running', "Searching session history"), completed: localize('copilotd.sessionHistory.completed', "Searched session history"), failed: localize('copilotd.sessionHistory.failed', "Session history search failed") },
 	tool_search_tool_regex: { subjectKeys: ['regex', 'pattern'], running: localize('copilotd.toolSearch.running', "Searching tools"), completed: localize('copilotd.toolSearch.completed', "Searched tools"), failed: localize('copilotd.toolSearch.failed', "Tool search failed") },
 	update_todo: { running: localize('copilotd.todo.running', "Updating todo list"), completed: localize('copilotd.todo.completed', "Updated todo list"), failed: localize('copilotd.todo.failed', "Update todo list failed") },
 	update_profile: { running: localize('copilotd.profile.running', "Updating profile"), completed: localize('copilotd.profile.completed', "Updated profile"), failed: localize('copilotd.profile.failed', "Update profile failed") },
-	store_memory: { subjectKeys: ['fact'], running: localize('copilotd.memory.running', "Saving memory"), completed: localize('copilotd.memory.completed', "Saved memory"), failed: localize('copilotd.memory.failed', "Save memory failed") },
+	store_memory: { descriptionKey: 'subject', running: localize('copilotd.memory.running', "Saving to Copilot Memory"), completed: localize('copilotd.memory.completed', "Saved to Copilot Memory"), failed: localize('copilotd.memory.failed', "Failed to save to Copilot Memory") },
+	vote_memory: { running: localize('copilotd.voteMemory.running', "Rating an existing memory"), completed: localize('copilotd.voteMemory.completed', "Rated an existing memory"), failed: localize('copilotd.voteMemory.failed', "Failed to rate an existing memory") },
 	create_pull_request: { subjectKeys: ['title'], running: localize('copilotd.createPr.running', "Creating pull request"), completed: localize('copilotd.createPr.completed', "Created pull request"), failed: localize('copilotd.createPr.failed', "Create pull request failed") },
 	create_issue: { subjectKeys: ['title'], running: localize('copilotd.createIssue.running', "Creating issue"), completed: localize('copilotd.createIssue.completed', "Created issue"), failed: localize('copilotd.createIssue.failed', "Create issue failed") },
 	create_session: { subjectKeys: ['name'], running: localize('copilotd.createSession.running', "Creating session"), completed: localize('copilotd.createSession.completed', "Created session"), failed: localize('copilotd.createSession.failed', "Create session failed") },
@@ -224,6 +227,9 @@ export function readCopilotToolPresentation(call: ToolCallState): IToolPresentat
 	}
 	const subject = (codeSearch ? ['query'] : description.subjectKeys)?.map(key => args?.[key]).find(value => isString(value) && value.trim().length > 0);
 	const format = (label: string): StringOrMarkdown => {
+		if (description.descriptionKey) {
+			return formatToolMessageWithDescription(label, args?.[description.descriptionKey]);
+		}
 		if (!isString(subject)) {
 			return label;
 		}

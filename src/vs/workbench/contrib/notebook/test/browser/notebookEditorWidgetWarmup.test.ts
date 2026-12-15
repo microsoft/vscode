@@ -184,7 +184,7 @@ class TestNotebookEditorWidget extends NotebookEditorWidget {
 	}
 }
 
-suite('NotebookEditorWidget markdown renderer warmup', () => {
+suite.skip('NotebookEditorWidget markdown renderer warmup', () => { // TODO: re-enable after fixing fake rAF teardown (#353530)
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let clock: sinon.SinonFakeTimers;
 	let services: TestInstantiationService;
