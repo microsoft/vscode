@@ -2613,7 +2613,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			const tool = input.toolCall;
 			const stage = tool.status === ToolCallStatus.PendingResultConfirmation ? IChatToolInvocation.StateKind.WaitingForPostApproval
 				: tool.status === ToolCallStatus.AuthRequired ? IChatToolInvocation.StateKind.WaitingForAuthentication
-				: IChatToolInvocation.StateKind.WaitingForConfirmation;
+					: IChatToolInvocation.StateKind.WaitingForConfirmation;
 			const generation = readToolCallMeta(tool)['vscode.confirmationGeneration'];
 			// Older hosts reuse the same queue entry for re-asks. Use timestamp-only attention there.
 			const eventId = stage === IChatToolInvocation.StateKind.WaitingForPostApproval ? getToolInputEventId(tool.toolCallId, stage)
