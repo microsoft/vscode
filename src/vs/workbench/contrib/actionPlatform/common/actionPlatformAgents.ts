@@ -384,7 +384,7 @@ export function evaluatePolicy(call: IToolCall, worktree: string, policy: Permis
 }
 
 export function claudeAllowedTools(policy: PermissionPolicy, testCommand: readonly string[] | undefined): string[] {
-	const tools = ['Read', 'Glob', 'Grep', 'LS', 'TodoWrite', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)'];
+	const tools = ['Read', 'Glob', 'Grep', 'LS', 'TodoWrite', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git ls-remote:*)', 'Bash(git rev-parse:*)', 'Bash(git remote:*)'];
 
 	if (testCommand?.length) {
 		tools.push(`Bash(${testCommand.join(' ')}:*)`);

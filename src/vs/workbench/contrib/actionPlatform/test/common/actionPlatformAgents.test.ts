@@ -132,7 +132,7 @@ suite('ActionPlatform agents', () => {
 		});
 
 		assert.deepStrictEqual(summary, [
-			{ id: 'claude', command: 'claude', cwd: WT, args: ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose', '--permission-mode', 'default', '--mcp-config', '.action-studio/claude-mcp.json', '--allowedTools', '--disallowedTools', '--add-dir', '/repo', '--model', 'm'], mcp: ['.action-studio/claude-mcp.json'], stdin: true },
+			{ id: 'claude', command: 'claude', cwd: WT, args: ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose', '--permission-mode', 'default', '--mcp-config', '.action-studio/claude-mcp.json', '--allowedTools', '--settings', '--disallowedTools', '--add-dir', '/repo', '--model', 'm'], mcp: ['.action-studio/claude-mcp.json'], stdin: true },
 			{ id: 'codex', command: 'codex', cwd: WT, args: ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', '-c', 'mcp_servers.action-platform.command="action-platform"', '-c', '--cd', WT, '--model', 'm', '-'], mcp: [], stdin: true },
 			{ id: 'gemini', command: 'gemini', cwd: WT, args: ['--output-format', 'stream-json', '--approval-mode', 'auto_edit', '--model', 'm', '--prompt'], mcp: ['.gemini/settings.json'], stdin: false },
 			{ id: 'copilot', command: 'copilot', cwd: WT, args: ['--prompt', '--allow-tool', 'write', '--allow-tool', 'shell(git add)', '--allow-tool', 'shell(git commit)', '--deny-tool', 'shell(git push)', '--additional-mcp-config', '@.action-studio/copilot-mcp.json', '--allow-tool', 'shell(pnpm test)', '--model', 'm'], mcp: ['.action-studio/copilot-mcp.json'], stdin: false },

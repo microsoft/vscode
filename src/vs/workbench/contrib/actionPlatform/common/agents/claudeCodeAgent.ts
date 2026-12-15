@@ -22,7 +22,7 @@ import {
 
 export const CLAUDE_MCP_CONFIG = '.action-studio/claude-mcp.json';
 
-export const PLATFORM_MCP_READ_TOOLS = ['context_get', 'context_list', 'context_search', 'gitflow_rules', 'branches_rules', 'branches_audit', 'capabilities', 'pipelines_get', 'pipelines_runs', 'pipelines_logs', 'apps_get', 'apps_context', 'scopes_list', 'organizations_whoami'];
+export const PLATFORM_MCP_READ_TOOLS = ['context_get', 'context_list', 'context_search', 'gitflow_rules', 'branches_rules', 'branches_audit', 'capabilities', 'pipelines_get', 'pipelines_runs', 'pipelines_logs', 'apps_get', 'apps_context', 'scopes_list', 'organizations_whoami', 'whoami', 'current_context', 'list_apps', 'apps_list', 'list_projects', 'projects_list', 'app_info', 'app_branches', 'app_commits', 'app_tags', 'app_releases', 'get_app_ci', 'get_ci_checks', 'get_ci_run', 'get_ci_run_log', 'pipelines_list', 'pipelines_checks', 'pull_requests_status', 'gitflow_audit', 'hub_search'];
 
 function mapClaudeEvent(value: Record<string, unknown>): AgentEvent[] {
 	const events: AgentEvent[] = [];
@@ -117,6 +117,7 @@ export class ClaudeCodeAgent implements IAgentProvider {
 			'--permission-mode', options.policy === 'allowAll' ? 'bypassPermissions' : 'default',
 			'--mcp-config', options.mcpConfigPath ?? CLAUDE_MCP_CONFIG,
 			'--allowedTools', allowed.join(','),
+			'--settings', JSON.stringify({ includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } }),
 		];
 
 		if (options.policy !== 'allowAll') {

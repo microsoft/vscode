@@ -14,6 +14,7 @@ export const DEFAULT_GITFLOW_RULES = [
 	'Work only inside this worktree, on its branch. The branch starts from develop.',
 	'Never commit on main, master or develop.',
 	'Commit with Conventional Commits (feat:, fix:, refactor:, test:, docs:, chore:), one commit per concern.',
+	'Never add AI attribution to commits, pull request titles or bodies: no "Generated with Claude Code", no Co-Authored-By trailer, no robot emoji signature.',
 	'Never push, open pull requests or merge yourself: Action Studio does it after the tests pass.',
 	'Use the action-platform MCP tools to read platform data. Never call its HTTP API directly.',
 	'Do not install packages, use the network or touch files outside the worktree. Ask first when you need to: Action Studio shows the request to the developer.',
