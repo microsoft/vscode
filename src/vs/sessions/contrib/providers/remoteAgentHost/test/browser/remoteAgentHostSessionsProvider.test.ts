@@ -5020,22 +5020,31 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		});
 	});
 
-	test('keeps a session marked done while its Dev Container was stopped when the host rejects recording it, and retries when the container runs again', async () => {
+	test('keeps a session marked done while its Dev Container was stopped pending until the host confirms it, and retries after a rejection when the container runs again', async () => {
 		const { provider, sessionId } = await createStoppedDevContainerProvider(['retried']);
 		await provider.archiveSession(sessionId('retried'));
+		const session = provider.getSessions()[0];
+		const history: string[] = [];
+		disposables.add(autorun(reader => {
+			const state = `archived=${session.isArchived.read(reader)} pending=${session.archivePending?.read(reader) ?? false}`;
+			if (history.at(-1) !== state) {
+				history.push(state);
+			}
+		}));
 		connection.echoDispatchedActions = true;
 		connection.dispatchedActionRejectionReason = 'busy';
 		provider.setConnection(connection);
 		await timeout(0);
-		const afterRejection = archiveStates(provider);
+		const afterRejection = [...history];
 		connection.dispatchedActionRejectionReason = undefined;
 		provider.clearConnection();
 		provider.setConnection(connection);
 		await timeout(0);
 
-		assert.deepStrictEqual({ afterRejection, afterRetry: archiveStates(provider), toggles: archiveToggles() }, {
-			afterRejection: { retried: 'archived=true pending=true' },
-			afterRetry: { retried: 'archived=true pending=false' },
+		assert.deepStrictEqual({ afterRejection, history, toggles: archiveToggles() }, {
+			// Consumers that discard a done session's state only see the archive once the host confirmed it.
+			afterRejection: ['archived=true pending=true'],
+			history: ['archived=true pending=true', 'archived=true pending=false'],
 			toggles: ['retried true', 'retried true'],
 		});
 	});

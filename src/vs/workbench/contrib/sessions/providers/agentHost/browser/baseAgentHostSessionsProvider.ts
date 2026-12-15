@@ -9260,8 +9260,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	 *
 	 * Skips the local flip when disconnected: showing a session as archived when
 	 * the change can never be recorded is worse than appearing not to archive.
+	 * `archivePending` keeps an archive pending until the caller sees the host confirm it.
 	 */
-	protected _setSessionArchived(sessionId: string, isArchived: boolean): boolean {
+	protected _setSessionArchived(sessionId: string, isArchived: boolean, archivePending = false): boolean {
 		this._assertSessionAvailable(sessionId);
 		const rawId = this._sessionKeyFromChatId(sessionId);
 		const cached = rawId ? this._sessionCache.get(rawId) : undefined;
@@ -9269,7 +9270,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (!cached || !rawId || !connection) {
 			return false;
 		}
-		this._setSessionArchivedLocally(sessionId, isArchived);
+		this._setSessionArchivedLocally(sessionId, isArchived, archivePending);
 		connection.dispatch(cached.backendUri.toString(), { type: ActionType.SessionIsArchivedChanged as const, isArchived });
 		return true;
 	}

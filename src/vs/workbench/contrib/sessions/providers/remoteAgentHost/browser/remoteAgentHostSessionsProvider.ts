@@ -823,15 +823,8 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		if (!this._deferredDevContainerArchives.has(rawId) || !this.connection) {
 			return;
 		}
-		try {
-			await this._setDevContainerSessionArchived(sessionId, true);
-		} catch (error) {
-			// Shown as done again until the next attempt.
-			if (this._deferredDevContainerArchives.has(rawId)) {
-				this._setSessionArchivedLocally(sessionId, true, true);
-			}
-			throw error;
-		}
+		// A failed attempt leaves it pending for the next listing.
+		await this._setDevContainerSessionArchived(sessionId, true);
 	}
 
 	private _loadDeferredDevContainerArchives(): void {
@@ -862,6 +855,10 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	private async _setDevContainerSessionArchived(sessionId: string, archived: boolean): Promise<void> {
 		const connection = this.connection;
 		const backendUri = this._getBackendSessionUri(sessionId);
+		const rawId = this._sessionKeyFromChatId(sessionId);
+		// An archive deferred while the container was stopped stays pending until the host confirms it, so consumers
+		// keep the session's state if the host rejects it.
+		const deferred = archived && !!rawId && this._deferredDevContainerArchives.has(rawId);
 		if (!connection || !backendUri) {
 			throw new Error(archived
 				? localize('devContainerAgentHost.archiveDisconnected', "Unable to archive Dev Container session '{0}' while disconnected.", sessionId)
@@ -902,24 +899,27 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				DEV_CONTAINER_ARCHIVE_CONFIRMATION_TIMEOUT_MS,
 				() => timedOut = true,
 			);
-			if (!this._setSessionArchived(sessionId, archived)) {
+			if (!this._setSessionArchived(sessionId, archived, deferred)) {
 				throw new Error(archived
 					? localize('devContainerAgentHost.archiveDisconnected', "Unable to archive Dev Container session '{0}' while disconnected.", sessionId)
 					: localize('devContainerAgentHost.unarchiveDisconnected', "Unable to unarchive Dev Container session '{0}' while disconnected.", sessionId));
 			}
 			const confirmationEnvelope = await confirmation;
 			if (confirmationEnvelope?.rejectionReason) {
-				this._setSessionArchivedLocally(sessionId, !archived);
+				if (!deferred) {
+					this._setSessionArchivedLocally(sessionId, !archived);
+				}
 				throw rejectedError(confirmationEnvelope.rejectionReason);
 			}
 			if (timedOut) {
-				this._setSessionArchivedLocally(sessionId, !archived);
+				if (!deferred) {
+					this._setSessionArchivedLocally(sessionId, !archived);
+				}
 				throw timeoutError();
 			}
-			// The host now has the archive state, also one deferred while the container was stopped.
-			const rawId = this._sessionKeyFromChatId(sessionId);
-			if (rawId && this._deferredDevContainerArchives.delete(rawId)) {
+			if (deferred && this._deferredDevContainerArchives.delete(rawId)) {
 				this._storeDeferredDevContainerArchives();
+				this._setSessionArchivedLocally(sessionId, true);
 			}
 		} finally {
 			snapshot.cancel();

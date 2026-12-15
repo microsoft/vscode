@@ -761,6 +761,25 @@ suite('SessionGroupsService', () => {
 		});
 	});
 
+	test('a pending archive keeps the session in its group until the archive is confirmed', () => {
+		const a = service.createGroup('A', ['s1']);
+		const isArchived = observableValue('isArchived', true);
+		const archivePending = observableValue('archivePending', true);
+		const session = upcastPartial<ISession>({ ...createSession('s1'), isArchived, archivePending });
+
+		// Mark as Done can complete while the archive is pending, e.g. one deferred while a Dev Container is stopped.
+		sessionArchivedEmitter.fire(session);
+		const whilePending = service.getGroupOfSession('s1');
+		archivePending.set(false, undefined);
+		sessionsChangedEmitter.fire({ added: [], removed: [], changed: [session] });
+
+		assert.deepStrictEqual({ whilePending, afterConfirmation: service.getGroupOfSession('s1'), remainingMembers: service.getSessionIdsInGroup(a.id) }, {
+			whilePending: a.id,
+			afterConfirmation: undefined,
+			remainingMembers: [],
+		});
+	});
+
 	test('membership is cleaned up when a provider reports an archived session', () => {
 		const a = service.createGroup('A', ['s1', 's2']);
 		const session = createSession('s1', true);
