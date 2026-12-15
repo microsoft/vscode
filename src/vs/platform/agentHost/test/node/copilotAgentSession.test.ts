@@ -38704,7 +38704,8 @@ Use the attached image as context.
 				type: 'session.mcp_server_status_changed', id: `status-${status}`, timestamp: new Date().toISOString(), parentId: null, ephemeral: true,
 				data: { serverName: 'private-server', status },
 			});
-			const { session } = await createAgentSession(disposables, {
+			const reported = Event.toPromise(Event.filter(telemetryService.onDidLog, () => runtimeRestartEvents(telemetryService).length > 0), disposables);
+			const { mockSession } = await createAgentSession(disposables, {
 				telemetryService,
 				resume: true,
 				configureMockSession: mock => {
@@ -38720,23 +38721,30 @@ Use the attached image as context.
 					}
 				},
 			});
-			assert.strictEqual(await session.completedTurnHistory, true);
-			await timeout(0);
+			await reported;
 
-			assert.deepStrictEqual(runtimeRestartEvents(telemetryService), [{ kind: 'mcpServer', cause: 'runtime', firstTurn: false, phase: 'idle' }]);
+			assert.deepStrictEqual({
+				historyReads: mockSession.eventLogReadRequests.length,
+				restarts: runtimeRestartEvents(telemetryService),
+			}, { historyReads: 1, restarts: [{ kind: 'mcpServer', cause: 'runtime', firstTurn: false, phase: 'idle' }] });
 		});
 
-		test('reports MCP restarts after a completed turn as later-turn restarts', async () => {
+		test('reports MCP restarts after a live turn completes without rereading persisted history', async () => {
 			const telemetryService = new CapturingTelemetryService();
-			const { session, mockSession } = await createAgentSession(disposables, { telemetryService });
+			const { session, mockSession } = await createAgentSession(disposables, { telemetryService, resume: true });
+			await session.getMessages();
 			session.resetTurnState('completed-turn');
 			mockSession.fire('assistant.turn_start', { turnId: 'sdk-completed-turn' });
 			mockSession.fire('session.idle', {});
+			const historyReadsBeforeRestart = mockSession.eventLogReadRequests.length;
 			mockSession.fire('session.mcp_server_status_changed', { serverName: 'private-server', status: 'connected' });
 			mockSession.fire('session.mcp_server_status_changed', { serverName: 'private-server', status: 'not_configured' });
 			mockSession.fire('session.mcp_server_status_changed', { serverName: 'private-server', status: 'pending' });
 
-			assert.deepStrictEqual(runtimeRestartEvents(telemetryService), [{ kind: 'mcpServer', cause: 'runtime', firstTurn: false, phase: 'idle' }]);
+			assert.deepStrictEqual({
+				additionalHistoryReads: mockSession.eventLogReadRequests.length - historyReadsBeforeRestart,
+				restarts: runtimeRestartEvents(telemetryService),
+			}, { additionalHistoryReads: 0, restarts: [{ kind: 'mcpServer', cause: 'runtime', firstTurn: false, phase: 'idle' }] });
 		});
 
 		for (const pending of [false, true]) {

@@ -1863,7 +1863,7 @@ export class CopilotAgentSession extends Disposable {
 	/** Whether the SDK session was launched with Copilot Connectors; `undefined` until it has launched. */
 	get connectorsEnabled(): boolean | undefined { return this._wrapper?.launchConnectorsEnabled; }
 	/** Reuses persisted history to distinguish restored chats from a chat's first turn. */
-	get completedTurnHistory(): Promise<boolean> | undefined {
+	getCompletedTurnHistory(): Promise<boolean> | undefined {
 		return this._launchPlan.kind === 'resume'
 			? this._completedTurnHistory ??= this._getMappedEvents().then(result => result.turns.some(turn => turn.state === TurnState.Complete))
 			: undefined;
@@ -5800,7 +5800,7 @@ export class CopilotAgentSession extends Disposable {
 			});
 			this._launchMcpRestartObserver = undefined;
 			for (const event of this._unattachedMcpRestarts.splice(0)) {
-				void reportCopilotRuntimeRestart(this._telemetryService, event, this.completedTurnHistory);
+				void reportCopilotRuntimeRestart(this._telemetryService, event, () => this.getCompletedTurnHistory());
 			}
 			this._subscribeToEvents(this._wrapperDisposables);
 			this._subscribeToSdkEvents(this._wrapperDisposables);
@@ -5844,7 +5844,7 @@ export class CopilotAgentSession extends Disposable {
 		void reportCopilotRuntimeRestart(this._telemetryService, {
 			...createCopilotFailureCorrelation(this.resourceUri, this._chatChannelUri, this._turnId, this.sessionId, this.currentTurnClientContext),
 			kind: 'sdkSession', cause: 'telemetryRevoked', firstTurn: !this.hasCompletedTurn, phase: 'idle',
-		}, this.completedTurnHistory);
+		}, () => this.getCompletedTurnHistory());
 		await this._disconnectAndClearWrapper();
 		if (this._store.isDisposed) {
 			throw new CancellationError();
@@ -10054,7 +10054,7 @@ export class CopilotAgentSession extends Disposable {
 				phase: !turn ? 'idle' : turn.activeSdkTurnId ? 'inTurn' : 'turnPrepare',
 			};
 			if (this._wrapper) {
-				void reportCopilotRuntimeRestart(this._telemetryService, event, this.completedTurnHistory);
+				void reportCopilotRuntimeRestart(this._telemetryService, event, () => this.getCompletedTurnHistory());
 			} else {
 				this._unattachedMcpRestarts.push(event);
 			}
