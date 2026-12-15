@@ -63,8 +63,7 @@ function answeredByAssistant(answer: string): ResponsePart {
 export class AutomaticAnswers {
 	private readonly _answers = new Map<string, string>();
 
-	/** The SDK types `predicted` from its release after 2.0.15-preview.0. */
-	recorded(e: SessionEventPayload<'human_response.recorded'> & { readonly data: { readonly predicted?: boolean } }, hasToolCall: (toolCallId: string) => boolean): ResponsePart | undefined {
+	recorded(e: SessionEventPayload<'human_response.recorded'>, hasToolCall: (toolCallId: string) => boolean): ResponsePart | undefined {
 		const r = e.data.response;
 		if (e.agentId || !e.data.toolCallId) {
 			return undefined;
