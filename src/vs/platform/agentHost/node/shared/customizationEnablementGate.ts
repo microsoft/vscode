@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../base/common/uri.js';
-import { isCustomizationEnabled } from '../../common/customizationEnablement.js';
+import { isCustomizationEnabled, withCustomizationEnablement } from '../../common/customizationEnablement.js';
 import { readCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
 import { readRuntimePluginEnablement } from '../../common/meta/pluginEnablementMeta.js';
 import { CustomizationEnablementKind, CustomizationType, type ChildCustomization, type ClientPluginCustomization, type Customization, type CustomizationEnablement, type McpServerCustomization, type PluginCustomization, type SkillCustomization } from '../../common/state/protocol/channels-session/state.js';
@@ -53,25 +53,27 @@ function isClientBundledMcpServer(childEnablement: Readonly<Record<string, reado
 	return childEnablement !== undefined && Object.hasOwn(childEnablement, serverName);
 }
 
+export function publishedCustomizationEnablement(resolution: CustomizationEnablementResolution, current: readonly CustomizationEnablement[] | undefined): readonly CustomizationEnablement[] | undefined {
+	if (resolution.kind === 'resolved') {
+		return resolution.enablement;
+	}
+	return resolution.sessionEnabled === undefined ? current : withCustomizationEnablement(current, CustomizationEnablementKind.Session, { kind: CustomizationEnablementKind.Session, enabled: resolution.sessionEnabled });
+}
+
 function applyResolution(customization: PluginCustomization, resolution: CustomizationEnablementResolution): { readonly customization: PluginCustomization; readonly pending: boolean };
 function applyResolution(customization: McpServerCustomization, resolution: CustomizationEnablementResolution): { readonly customization: McpServerCustomization; readonly pending: boolean };
 function applyResolution(customization: PluginCustomization | McpServerCustomization, resolution: CustomizationEnablementResolution): { readonly customization: PluginCustomization | McpServerCustomization; readonly pending: boolean } {
-	if (resolution.kind === 'pending') {
-		return {
-			// Publication must not fabricate a scope while the host's durable
-			// decision is loading. SDK-boundary consumers use `pending` to fail
-			// closed; step 5 republishes when the enablement service settles.
-			customization,
-			pending: true,
-		};
+	const enablement = publishedCustomizationEnablement(resolution, customization.enablement);
+	if (resolution.kind === 'pending' && enablement === customization.enablement) {
+		return { customization, pending: true };
 	}
 	const { enablement: _enablement, ...withoutEnablement } = customization;
 	return {
 		customization: {
 			...withoutEnablement,
-			...(resolution.enablement.length > 0 ? { enablement: [...resolution.enablement] } : {}),
+			...(enablement?.length ? { enablement: [...enablement] } : {}),
 		},
-		pending: false,
+		pending: resolution.kind === 'pending',
 	};
 }
 

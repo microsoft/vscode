@@ -926,7 +926,14 @@ export const enum EditorInputCapabilities {
 	 * hands editors opened in it without a group of their own to that
 	 * main part, also while another editor is active in the group.
 	 */
-	ProvidesTitle = 1 << 14
+	ProvidesTitle = 1 << 14,
+
+	/**
+	 * Signals that the editor is backed by the text model for its resource
+	 * (e.g. a text-based custom editor) rather than owning a separate
+	 * document model.
+	 */
+	UsesTextModel = 1 << 15
 }
 
 export type IUntypedEditorInput = IResourceEditorInput | ITextResourceEditorInput | IUntitledTextResourceEditorInput | IResourceDiffEditorInput | IResourceMultiDiffEditorInput | IResourceSideBySideEditorInput | IResourceMergeEditorInput;

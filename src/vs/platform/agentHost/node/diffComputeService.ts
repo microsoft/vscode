@@ -11,9 +11,7 @@ import { DEFAULT_DIFF_TIMEOUT_MS, IDiffComputeService, type IDetailedDiffResult,
 import type { IDiffWorkerData } from './diffWorkerMain.js';
 
 /**
- * Node.js implementation of {@link IDiffComputeService} that runs
- * `@vscode/diff` in a worker thread to avoid blocking
- * the main thread.
+ * Runs diffs in a worker thread to avoid blocking the agent host.
  */
 export class NodeWorkerDiffComputeService extends Disposable implements IDiffComputeService {
 
@@ -62,6 +60,7 @@ export class NodeWorkerDiffComputeService extends Disposable implements IDiffCom
 		}
 		if (!this._worker) {
 			const workerPath = FileAccess.asFileUri('vs/platform/agentHost/node/diffWorkerMain.js').fsPath;
+			// Workers don't inherit the host's module resolution hooks for node_modules.asar.
 			const workerData: IDiffWorkerData = { diffModuleUrl: import.meta.resolve('@vscode/diff') };
 			const w = new Worker(workerPath, { name: 'Diff compute worker', workerData });
 			w.on('message', (msg: { id: number; res?: IDiffCountResult | IDetailedDiffResult | IDiffHunksResult; err?: { message: string; stack?: string } }) => {

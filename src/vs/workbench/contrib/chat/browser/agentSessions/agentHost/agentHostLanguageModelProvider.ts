@@ -15,6 +15,7 @@ import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHos
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
 import { CLOUD_SANDBOX_AGENT_PROVIDER } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { LOCAL_MODEL_SENTINEL_PROVIDER_NAME } from '../../../../../../platform/agentHost/common/localModel.js';
+import { isModelHidden } from '../../../../../../platform/agentHost/common/meta/agentModelResponsesMeta.js';
 import { readLocalModelRowMeta } from '../../../../../../platform/agentHost/common/meta/localModelStatus.js';
 import { ConfigPropertySchema, ConfigSchema, SessionModelInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { readAgentModelRouterRoutesMeta, readAgentModelRouterSwitchingMeta, readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, isAgentModelFusion, readAgentModelFusionInlineChatTier, readAgentModelPricingMeta, type IAgentModelAutoTierPromotion, type IAgentModelAutoTiersMeta } from '../../../../../../platform/agentHost/common/meta/agentModelMeta.js';
@@ -26,6 +27,7 @@ import { getReasoningEffortDescription, getReasoningEffortLabel } from '../../..
 import { URI } from '../../../../../../base/common/uri.js';
 import { isModelRouterRow, readModelRouterDescription, readModelRouterUri } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
+import type { IAgentHostModelRouterStatusService } from './agentHostModelRouterStatusService.js';
 import { AUTO_RAW_MODEL_ID, COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelChatProvider, ILanguageModelConfigurationSchema, ILanguageModelsService } from '../../../common/languageModels.js';
 
 /**
@@ -78,8 +80,19 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 		private readonly _catalogue?: IAgentHostModelCatalogue,
 		/** Maps the agent host's files to URIs this window can open. */
 		private readonly _fromAgentHost: (uri: URI) => URI = uri => uri,
+		/** The files on this machine of the model routers that this window registers with the host. */
+		private readonly _registeredModelRouters?: Pick<IAgentHostModelRouterStatusService, 'onDidChange' | 'getFile'>,
 	) {
 		super();
+
+		// A registered router's row links to its file, which the user may add, move or remove.
+		if (this._registeredModelRouters) {
+			this._register(this._registeredModelRouters.onDidChange(() => {
+				if (this._models.some(model => model.modelSourceId !== undefined && isModelRouterRow(model))) {
+					this._onDidChange.fire();
+				}
+			}));
+		}
 
 		// The catalogue is populated independently of the host — a sandbox can advertise its models
 		// before the Copilot vendor has resolved, and CAPI can refresh prices later — so re-publish
@@ -149,7 +162,8 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 		const hostModelIds = new Set(this._models.map(model => model.id));
 		const additionalModels = new Map(this._additionalModels.map(model => [model.id, model]));
 		return [...this._models, ...this._additionalModels.filter(model => !hostModelIds.has(model.id))]
-			.filter(m => m.policyState !== 'disabled')
+			// Models marked hidden (`_meta['x-isHidden']`), such as utility models, aren't offered in pickers.
+			.filter(m => m.policyState !== 'disabled' && !isModelHidden(m))
 			.map(m => {
 				const modelGroup = this._modelGroupFor(m);
 				const additional = additionalModels.get(m.id);
@@ -254,8 +268,9 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 	}
 
 	/**
-	 * A model router's routes, whether it switches between them, and its file when it has one on the
-	 * agent host, which its details in the model picker show. Other models have none of these.
+	 * A model router's routes, whether it switches between them, and its file, which its details in the model
+	 * picker show: the one it has on the agent host, or the one on this machine of a router that this window
+	 * registers with the host. Other models have none of these.
 	 */
 	private _modelRouterDetailsFor(model: SessionModelInfo): Pick<ILanguageModelChatMetadata, 'detailsResource' | 'modelRouterRoutes' | 'modelRouterSwitching'> {
 		if (!isModelRouterRow(model)) {
@@ -263,9 +278,11 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 		}
 		// A router a client registered with the host has no file there.
 		const routerUri = readModelRouterUri(model);
+		const file = routerUri ? this._fromAgentHost(URI.parse(routerUri))
+			: model.modelSourceId !== undefined ? this._registeredModelRouters?.getFile(model.modelSourceId) : undefined;
 		const modelRouterSwitching = readAgentModelRouterSwitchingMeta(model);
 		return {
-			...(routerUri ? { detailsResource: this._fromAgentHost(URI.parse(routerUri)) } : {}),
+			...(file ? { detailsResource: file } : {}),
 			modelRouterRoutes: readAgentModelRouterRoutesMeta(model),
 			...(modelRouterSwitching ? { modelRouterSwitching } : {}),
 		};

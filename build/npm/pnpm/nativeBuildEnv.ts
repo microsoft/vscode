@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
@@ -149,6 +150,39 @@ export function getNativeBuildEnv(rootDir: string, options: NativeBuildOptions =
 }
 
 /**
+ * Headers that the root `preinstall` copies over the downloaded Electron headers, to work around
+ * upstream issues (see `installHeaders` in `build/npm/preinstall.ts`).
+ */
+export const headerOverlayDir = path.join(import.meta.dirname, '..', 'headers');
+
+/**
+ * The variable that holds a hash of the native build inputs that have no variable of their own.
+ * The `sideEffectsCache.key.env` of the root `pnpm-workspace.yaml` lists it, so that pnpm keeps
+ * builds made with other inputs apart.
+ */
+export const nativeBuildInputsVariable = 'VSCODE_NATIVE_BUILD_INPUTS';
+
+/**
+ * Returns a hash of the names and contents of the files in `dir`, in a stable order.
+ */
+export function hashDirectory(dir: string): string {
+	const hash = crypto.createHash('sha256');
+	const visit = (relative: string) => {
+		const entries = fs.readdirSync(path.join(dir, relative), { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+		for (const entry of entries) {
+			const entryPath = path.posix.join(relative, entry.name);
+			if (entry.isDirectory()) {
+				visit(entryPath);
+			} else if (entry.isFile()) {
+				hash.update(entryPath).update('\0').update(fs.readFileSync(path.join(dir, entryPath))).update('\0');
+			}
+		}
+	};
+	visit('');
+	return hash.digest('hex');
+}
+
+/**
  * Options of the pnpmfile hooks of an install root that builds native modules.
  */
 export interface NativeBuildHookOptions extends NativeBuildOptions {
@@ -157,6 +191,12 @@ export interface NativeBuildHookOptions extends NativeBuildOptions {
 	 * postinstall installs (see {@link getNativeBuildExtraEnv}).
 	 */
 	readonly exportFrozenLockfileOfCi?: boolean;
+	/**
+	 * Set {@link nativeBuildInputsVariable} to a hash of {@link headerOverlayDir}. Only the root
+	 * sets it: its native modules build against the Electron headers that the root `preinstall`
+	 * overlays.
+	 */
+	readonly hashHeaderOverlay?: boolean;
 }
 
 /**
@@ -176,14 +216,34 @@ export interface NativeBuildHooks {
 }
 
 /**
+ * Whether `env` is a CI job: GitHub Actions and Azure Pipelines set `CI`, `GITHUB_ACTIONS` or
+ * `TF_BUILD`.
+ */
+export function isCI(env: NodeJS.ProcessEnv): boolean {
+	return ['CI', 'GITHUB_ACTIONS', 'TF_BUILD'].some(name => {
+		const value = env[name];
+		return value !== undefined && value !== '' && value.toLowerCase() !== 'false';
+	});
+}
+
+/**
  * Returns the hooks of the `.pnpmfile.mjs` of the install root `rootDir`. pnpm runs pnpmfiles in
  * a separate Node.js process, so a pnpmfile can't change the environment of pnpm or of the scripts
  * it runs. Instead, `updateConfig` returns the native module build variables as `extraEnv`, which
  * pnpm passes to every dependency install script and every lifecycle script of the root.
+ *
+ * In CI, `updateConfig` also turns off the side-effects cache, keeping its `key`. The Linux product
+ * builds compile native modules with sysroot toolchains (`CC`, `CXX`, `CXXFLAGS`, `LDFLAGS`) that
+ * the key doesn't cover, and the CI pnpm store cache is restored across builds, so a build made
+ * with another toolchain could be restored and shipped.
  */
-export function createNativeBuildHooks(rootDir: string, options: NativeBuildHookOptions = {}): NativeBuildHooks {
+export function createNativeBuildHooks(rootDir: string, options: NativeBuildHookOptions = {}, env: NodeJS.ProcessEnv = process.env): NativeBuildHooks {
 	return {
-		updateConfig: config => ({ ...config, extraEnv: getNativeBuildExtraEnv(rootDir, options, config.extraEnv) }),
+		updateConfig: config => ({
+			...config,
+			extraEnv: getNativeBuildExtraEnv(rootDir, options, config.extraEnv),
+			...(isCI(env) ? { sideEffectsCache: { ...(typeof config.sideEffectsCache === 'object' ? config.sideEffectsCache : {}), read: false, write: false } } : {}),
+		}),
 	};
 }
 
@@ -200,6 +260,8 @@ export function createNativeBuildHooks(rootDir: string, options: NativeBuildHook
  *   nor `--frozen-lockfile` to pnpmfiles or scripts, so a local `pnpm install --frozen-lockfile`
  *   can't be passed on: use `pnpm ci` or `PNPM_CONFIG_FROZEN_LOCKFILE=true` (inherited by the nested
  *   installs). In CI, pnpm's default freezes every install.
+ * - With {@link NativeBuildHookOptions.hashHeaderOverlay}, {@link nativeBuildInputsVariable} is set
+ *   to a hash of the headers that the root `preinstall` overlays on the Electron headers.
  */
 export function getNativeBuildExtraEnv(rootDir: string, options: NativeBuildHookOptions = {}, extraEnv: Readonly<Record<string, string>> = {}, platform: string = process.platform, arch: string = process.arch, nodeVersion: string = process.versions.node): Record<string, string> {
 	const result: Record<string, string> = { ...extraEnv };
@@ -208,6 +270,9 @@ export function getNativeBuildExtraEnv(rootDir: string, options: NativeBuildHook
 	}
 	if (options.exportFrozenLockfileOfCi && result.npm_command === 'ci') {
 		result.pnpm_config_frozen_lockfile = 'true';
+	}
+	if (options.hashHeaderOverlay) {
+		result[nativeBuildInputsVariable] = hashDirectory(headerOverlayDir);
 	}
 	return result;
 }

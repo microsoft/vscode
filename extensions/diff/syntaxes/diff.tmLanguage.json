@@ -137,7 +137,7 @@
 			"name": "comment.line.number-sign.diff"
 		},
 		{
-			"match": "^index [0-9a-f]{7,40}\\.\\.[0-9a-f]{7,40}.*$\\n?",
+			"match": "^index [0-9a-f]{7,64}\\.\\.[0-9a-f]{7,64}.*$\\n?",
 			"name": "meta.diff.index.git"
 		},
 		{

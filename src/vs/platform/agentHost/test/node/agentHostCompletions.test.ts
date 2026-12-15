@@ -26,11 +26,11 @@ suite('AgentHostCompletions', () => {
 		stateManager.addChat(session, peer, peer);
 
 		const completions = disposables.add(new AgentHostCompletions(logService, stateManager));
-		const seen: (string | undefined)[] = [];
+		const seen: { session: string | undefined; chat: string | undefined }[] = [];
 		disposables.add(completions.registerProvider({
 			kinds: new Set([CompletionItemKind.UserMessage]),
 			provideCompletionItems: async (_params: CompletionsParams, context: IAgentHostCompletionContext) => {
-				seen.push(context.chat);
+				seen.push({ session: context.session, chat: context.chat });
 				return [];
 			},
 		}));
@@ -38,6 +38,11 @@ suite('AgentHostCompletions', () => {
 			await completions.completions({ kind: CompletionItemKind.UserMessage, channel, text: '/', offset: 1 }, CancellationToken.None);
 		}
 
-		assert.deepStrictEqual(seen, [defaultChat, peer, undefined, undefined]);
+		assert.deepStrictEqual(seen, [
+			{ session, chat: defaultChat },
+			{ session, chat: peer },
+			{ session: undefined, chat: undefined },
+			{ session: 'copilotcli:/unknown-session', chat: undefined },
+		]);
 	});
 });

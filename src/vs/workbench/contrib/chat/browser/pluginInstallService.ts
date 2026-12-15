@@ -27,7 +27,7 @@ import { IAgentPluginRepositoryService } from '../common/plugins/agentPluginRepo
 import { IAgentPluginEnablementService } from '../common/plugins/agentPluginEnablement.js';
 import { ChatConfiguration } from '../common/constants.js';
 import { IPluginInstallService, IInstallPluginFromSourceOptions, IInstallPluginFromSourceResult, IUpdateAllPluginsOptions, IUpdateAllPluginsResult } from '../common/plugins/pluginInstallService.js';
-import { IMarketplacePlugin, IMarketplaceReference, IPluginMarketplaceService, MarketplaceReferenceKind, MarketplaceType, hasSourceChanged, parseMarketplaceReference, parseMarketplaceReferences, PluginSourceKind, readConfiguredMarketplaces } from '../common/plugins/pluginMarketplaceService.js';
+import { IMarketplacePlugin, IMarketplaceReference, IPluginMarketplaceService, MarketplaceReferenceKind, MarketplaceType, checkPluginSourceSupported, hasSourceChanged, isPluginSourceSupported, parseMarketplaceReference, parseMarketplaceReferences, PluginSourceKind, readConfiguredMarketplaces } from '../common/plugins/pluginMarketplaceService.js';
 
 const maxPluginSubdirectoryLength = 8192;
 
@@ -52,6 +52,7 @@ export class PluginInstallService implements IPluginInstallService {
 
 	async installPlugin(plugin: IMarketplacePlugin, token: CancellationToken = CancellationToken.None): Promise<void> {
 		this.throwIfCancelled(token);
+		checkPluginSourceSupported(plugin.sourceDescriptor.kind);
 		if (!await this.ensureMarketplaceTrusted(plugin.marketplaceReference, token)) {
 			throw new CancellationError();
 		}
@@ -439,6 +440,8 @@ export class PluginInstallService implements IPluginInstallService {
 	}
 
 	private async _updatePlugin(plugin: IMarketplacePlugin, silent: boolean | undefined, token: CancellationToken): Promise<boolean> {
+		this.throwIfCancelled(token);
+		checkPluginSourceSupported(plugin.sourceDescriptor.kind);
 		if (this._pluginMarketplaceService.isStrictMarketplacePolicyActive() && !this._pluginMarketplaceService.isMarketplaceTrusted(plugin.marketplaceReference)) {
 			this._notificationService.notify({
 				severity: Severity.Warning,
@@ -563,7 +566,7 @@ export class PluginInstallService implements IPluginInstallService {
 				}
 
 				const livePlugin = marketplaceByKey.get(`${entry.plugin.marketplaceReference.canonicalId}::${entry.plugin.name}`);
-				if (!livePlugin || (this._pluginMarketplaceService.isStrictMarketplacePolicyActive() && !this._pluginMarketplaceService.isMarketplaceTrusted(livePlugin.marketplaceReference))) {
+				if (!livePlugin || !isPluginSourceSupported(livePlugin.sourceDescriptor.kind) || (this._pluginMarketplaceService.isStrictMarketplacePolicyActive() && !this._pluginMarketplaceService.isMarketplaceTrusted(livePlugin.marketplaceReference))) {
 					continue;
 				}
 

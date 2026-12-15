@@ -29,8 +29,8 @@ import { computeDiffCounts, loadDiffPackage } from '../../node/diffWorkerMain.js
 import { TestDiffComputeService } from '../common/sessionTestHelpers.js';
 
 suite('Agent Edit Attribution Service', () => {
-	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	suiteSetup(() => loadDiffPackage());
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	for (const flush of ['git', 'client'] as const) {
 		test(`preserves each edit account in delayed ${flush} commit telemetry without exposing it in protocol data`, async () => {

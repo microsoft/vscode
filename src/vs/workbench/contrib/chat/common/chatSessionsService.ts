@@ -12,11 +12,11 @@ import { IObservable, IReader } from '../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IPosition } from '../../../../editor/common/core/position.js';
-import { CLOUD_SANDBOX_TASK_SCHEME, isCopilotAgentHostSessionType, isRemoteAgentHostSessionType } from '../../../../platform/agentHost/common/agentHostSessionType.js';
+import { CLOUD_SANDBOX_TASK_SCHEME, isCopilotAgentHostSessionType, isRemoteAgentHostSessionType, parseAgentHostHarness, parseRemoteAgentHostSessionTypeAuthority } from '../../../../platform/agentHost/common/agentHostSessionType.js';
 import type { IAgentModelConfigurationReport } from '../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { createDecorator, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { LOCAL_AGENT_HOST_SCHEME_PREFIX } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { AMBIENT_AGENT_HOST_AUTHORITY, LOCAL_AGENT_HOST_SCHEME_PREFIX } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IChatAgentAttachmentCapabilities, IChatAgentRequest } from './participants/chatAgents.js';
 import { IChatRequestVariableEntry } from './attachments/chatVariableEntries.js';
 import { IChatSideChatOrigin, IChatSideChatSelection } from './chatSideChatService.js';
@@ -40,6 +40,8 @@ export interface INewSessionInAgentsWindowOptions {
 	noWorkspace?: boolean;
 	/** Local Agent Host provider to use for a workspace-less session instead of inheriting the active target. */
 	agentHostProvider?: string;
+	/** The language model a workspace-less session starts on, when its agent offers it. The session keeps its own default otherwise. */
+	modelId?: string;
 }
 
 export const enum ChatSessionsExtensions {
@@ -462,15 +464,35 @@ export function isAgentHostSessionResource(resource: URI): boolean {
 }
 
 /**
- * Returns why models cannot be added for the given chat session type (harness), or `undefined` when they can.
- * Added models are extension-provided BYOK models, which a remotely running Copilot agent host cannot reach:
- * either a remote agent host session type, or the Copilot harness of a remote editor window.
+ * The connection authority of the agent host that runs a Copilot agent-host session on another machine: a remote
+ * agent host, or the window's own agent host in a remote editor window. `undefined` for a session that runs on this
+ * machine or isn't a Copilot agent-host session, and for a cloud sandbox task, which connects through a relay.
  */
-export function getAddModelsUnavailableReason(sessionType: string | undefined, remoteAuthority: string | undefined): string | undefined {
-	if (sessionType && isCopilotAgentHostSessionType(sessionType) && (sessionType === CLOUD_SANDBOX_TASK_SCHEME || isRemoteAgentHostSessionType(sessionType) || !!remoteAuthority)) {
-		return localize('chat.addModels.remoteCopilotUnsupported', "BYOK models aren't supported in remote Copilot sessions");
+export function getRemoteCopilotAgentHostAuthority(sessionType: string | undefined, remoteAuthority: string | undefined): string | undefined {
+	if (!sessionType || sessionType === CLOUD_SANDBOX_TASK_SCHEME || !isCopilotAgentHostSessionType(sessionType)) {
+		return undefined;
 	}
-	return undefined;
+	if (isRemoteAgentHostSessionType(sessionType)) {
+		const provider = parseAgentHostHarness(sessionType);
+		return provider && parseRemoteAgentHostSessionTypeAuthority(sessionType, provider);
+	}
+	return remoteAuthority ? AMBIENT_AGENT_HOST_AUTHORITY : undefined;
+}
+
+/**
+ * Returns why models cannot be added for the given chat session type (harness), or `undefined` when they can.
+ * Added models are extension-provided BYOK models, which a remotely running Copilot agent host reaches only when it
+ * calls their endpoints directly. `canServe` says whether the agent host with a connection authority would do so.
+ */
+export function getAddModelsUnavailableReason(sessionType: string | undefined, remoteAuthority: string | undefined, canServe: (authority: string) => boolean): string | undefined {
+	// A cloud sandbox task connects through a relay, which is never given keys.
+	if (sessionType !== CLOUD_SANDBOX_TASK_SCHEME) {
+		const authority = getRemoteCopilotAgentHostAuthority(sessionType, remoteAuthority);
+		if (authority === undefined || canServe(authority)) {
+			return undefined;
+		}
+	}
+	return localize('chat.addModels.remoteCopilotUnsupported', "BYOK models aren't supported in remote Copilot sessions");
 }
 
 /** Returns the registered agent implementation handling the session. */
@@ -627,12 +649,8 @@ export interface IChatSession extends IDisposable {
 	 */
 	readonly onDidStartServerRequest?: Event<IChatSessionServerRequest>;
 
-	/**
-	 * Editing session transferred from a previously-untitled chat session in `onDidCommitChatSessionItem`.
-	 */
-	transferredState?: {
-		readonly editingSession: IChatEditingSession | undefined;
-		readonly inputState: ISerializableChatModelInputState | undefined;
+	/** Draft state supplied by the provider when the workbench opens this session. */
+	readonly transferredState?: IChatSessionDraftState & {
 		/**
 		 * The language model the transferred draft selects. Set even when
 		 * {@link inputState} has no `selectedModel` because the model's metadata
@@ -674,6 +692,11 @@ export interface IChatSession extends IDisposable {
 	renameSession?: (title: string, token: CancellationToken) => Promise<void>;
 }
 
+export interface IChatSessionDraftState {
+	readonly editingSession: IChatEditingSession | undefined;
+	readonly inputState: ISerializableChatModelInputState | undefined;
+}
+
 export interface IChatSessionContentProvider {
 	/** Each returned session is independently disposable and must be released by its caller. */
 	provideChatSessionContent(sessionResource: URI, token: CancellationToken): Promise<IChatSession>;
@@ -690,6 +713,9 @@ export interface IChatSessionContentProvider {
 	 * default in-process completion providers.
 	 */
 	provideChatInputCompletions?(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined>;
+
+	/** Optional. Asks for a suggestion for the session's input now: whether one is on offer once the request settled. */
+	requestInputSuggestion?(sessionResource: URI): Promise<boolean | undefined>;
 
 	/**
 	 * Optional. Trigger characters that, when typed in the chat input,
@@ -1134,6 +1160,9 @@ export interface IChatSessionsService {
 	 * workbench's default in-process providers should be used.
 	 */
 	provideChatInputCompletions(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined>;
+
+	/** Asks the session's content provider for a suggestion for its input now. `undefined` when it offers none on request. */
+	requestInputSuggestion(sessionResource: URI): Promise<boolean | undefined>;
 
 	/**
 	 * Trigger characters announced by the content provider for the given

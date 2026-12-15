@@ -27,6 +27,8 @@ export interface IStringEditFromDiff {
 
 export interface IStringDiffOptions {
 	readonly maxComputationTimeMs: number;
+	/** Preserve matching characters instead of coalescing display changes. Only supported for `advanced`. */
+	readonly computeRawChanges?: boolean;
 }
 
 export interface IEditorWorkerService {

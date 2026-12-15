@@ -483,7 +483,7 @@ suite('MultiDiffEditorWithFileListWidget', () => {
 				hidden: ['a.ts M leaf', 'notes.md M leaf'],
 				shown: ['a.ts M collapsed keeps twistie space', 'notes.md M leaf keeps twistie space'],
 				expanded: ['a.ts M expanded keeps twistie space', 'run M impl leaf keeps twistie space', 'notes.md M leaf keeps twistie space'],
-				opened: { file: '/repo/a.ts', selection: '[1,10 -> 1,13]', focused: true },
+				opened: { file: '/repo/a.ts', selection: '[2,9 -> 2,9]', focused: true },
 				collapsed: ['a.ts M collapsed keeps twistie space', 'notes.md M leaf keeps twistie space'],
 				hiddenAgain: ['a.ts M leaf', 'notes.md M leaf'],
 			});

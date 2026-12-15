@@ -3,8 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { localize } from '../../../../nls.js';
 import type { ErrorInfo } from '../../common/state/sessionState.js';
 import { httpStatusToChatFetchType, type IForwardedChatError, stripProxyErrorMarker, toChatErrorMeta, tryBuildChatErrorMeta } from '../shared/proxyChatError.js';
+import { getCopilotRuntimeOpenSslErrorMessage } from './copilotRuntimeOpenSsl.js';
 
 /** Structured fields exposed by the Copilot CLI SDK's `session.error` event. */
 export interface ICopilotSdkChatErrorFields {
@@ -60,8 +62,30 @@ export function buildForwardedChatErrorFromCopilotSdkFields(data: ICopilotSdkCha
 	};
 }
 
+/**
+ * Type of the `session.warning` the runtime sends when a model call is blocked because the
+ * model's context budget cannot hold the static system prompt and tool definitions.
+ */
+export const STATIC_CONTEXT_BLOCKED_WARNING_TYPE = 'compaction_static_context_blocked';
+
+/**
+ * The error for a root turn that ends without an answer after a static-context block.
+ * Fusion can commit a blocked phase's empty result without a `session.error`, which
+ * would otherwise look like a completed turn live and an interrupted one on restore.
+ */
+export function createStaticContextBlockedError(): ErrorInfo {
+	return {
+		errorType: 'query',
+		message: localize('copilotStaticContextBlocked', "No response was returned because this model's context window cannot fit the system prompt and tool definitions. Turn off some MCP servers or tools, or choose a model with a larger context window."),
+	};
+}
+
 /** Converts a Copilot SDK error into the provider-neutral protocol shape. */
 export function buildChatErrorInfoFromCopilotSdkFields(data: ICopilotSdkChatErrorFields): ErrorInfo {
+	const openSslMessage = getCopilotRuntimeOpenSslErrorMessage(data.message);
+	if (openSslMessage) {
+		return { errorType: data.errorType, message: openSslMessage, stack: data.stack };
+	}
 	const forwarded = buildForwardedChatErrorFromCopilotSdkFields(data);
 	const meta = forwarded ? toChatErrorMeta(forwarded) : tryBuildChatErrorMeta(data.message);
 	return {

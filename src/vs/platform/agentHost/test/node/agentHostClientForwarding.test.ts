@@ -24,6 +24,7 @@ import { categorizeGitHost, categorizeProtocol, getClientForwardingSetup, parseG
 import { AgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { buildDefaultChatUri, SessionStatus } from '../../common/state/sessionState.js';
+import { ProtocolError } from '../../common/state/sessionProtocol.js';
 import { IClientForwardingHost, IClientForwardingHostCommandResult, IClientForwardingHostConnection, parseWindowsSocketFile } from '../../node/clientForwardingHost.js';
 import { applyClientGitConfig, canCopyGitConfig, getCommandName } from '../../node/clientGitConfig.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -148,7 +149,7 @@ suite('AgentHostClientForwarding', () => {
 			'output: password=secret\n',
 			'output: ',
 			'error: git credential fill failed with exit code 128',
-			'error: Git is not installed',
+			'error: ENOENT: Git is not installed',
 		]);
 	});
 
@@ -201,8 +202,8 @@ suite('AgentHostClientForwarding', () => {
 		assert.deepStrictEqual({ outcomes, logs }, {
 			outcomes: [
 				{ sshAgent: false, gpgAgent: false, keyboxd: false },
-				'error: No ssh-agent on this machine',
-				'error: No ssh-agent on this machine',
+				'error: ENOENT: no ssh-agent on this machine',
+				'error: ENOENT: no ssh-agent on this machine',
 				{ sshAgent: true, gpgAgent: false, keyboxd: false },
 				'error: connect ENOENT /tmp/agent.sock',
 				'error: connect ENOENT /tmp/agent.sock',
@@ -222,6 +223,69 @@ suite('AgentHostClientForwarding', () => {
 				'info: [AgentHostClientForwarding] Git found no credential to forward: fatal: could not read Username for \'https://example.com\': terminal prompts disabled',
 				'warn: [AgentHostClientForwarding] git credential fill failed with exit code 128: fatal: bad config line 1 in file C:/Users/user/.gitconfig',
 			],
+		});
+	});
+
+	test('starts the client\'s keyboxd before describing it, only when GnuPG uses it, as forwarded connections cannot start it', async () => {
+		const logs: string[] = [];
+		const logService = new class extends NullLogService {
+			override warn(message: string): void {
+				logs.push(`warn: ${message}`);
+			}
+		}();
+		let commonConf = '';
+		const noKeyboxd = { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('gpg-connect-agent: error sending standard options: No Keybox daemon running\n') };
+		const keyboxdResults: IClientForwardingHostCommandResult[] = [{ code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }, noKeyboxd, noKeyboxd];
+		const events: unknown[] = [];
+		const host = new class extends mock<IClientForwardingHost>() {
+			override readonly platform = 'linux';
+			override readonly environment = {};
+			override async readFile() {
+				return Buffer.from(commonConf);
+			}
+			override async run(command: string, args: readonly string[]): Promise<IClientForwardingHostCommandResult | undefined> {
+				if (command === 'gpgconf') {
+					return { code: 0, stdout: Buffer.from('homedir:/home/user/.gnupg\nagent-extra-socket:/run/user/1000/gnupg/S.gpg-agent.extra\nkeyboxd-socket:/run/user/1000/gnupg/S.keyboxd\n'), stderr: Buffer.alloc(0) };
+				}
+				events.push([command, ...args].join(' '));
+				if (args[0] !== '--keyboxd') {
+					return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+				}
+				await timeout(0);
+				const result = keyboxdResults.shift();
+				events.push(`keyboxd started with exit code ${result?.code}`);
+				return result;
+			}
+		}();
+		const service = store.add(new class extends AgentHostClientForwardingMainService {
+			protected override _getHost() {
+				return Promise.resolve(host);
+			}
+		}(new TestConfigurationService(), new class extends mock<INativeEnvironmentService>() { }(), logService));
+		events.push(await service.describe());
+		commonConf = 'use-keyboxd\n';
+		for (let i = 0; i < 3; i++) {
+			events.push(await service.describe());
+		}
+		assert.deepStrictEqual({ events, logs }, {
+			events: [
+				'gpg-connect-agent updatestartuptty /bye',
+				{ sshAgent: false, gpgAgent: true, keyboxd: false },
+				'gpg-connect-agent updatestartuptty /bye',
+				'gpg-connect-agent --keyboxd /bye',
+				'keyboxd started with exit code 0',
+				{ sshAgent: false, gpgAgent: true, keyboxd: true },
+				'gpg-connect-agent updatestartuptty /bye',
+				'gpg-connect-agent --keyboxd /bye',
+				'keyboxd started with exit code 1',
+				{ sshAgent: false, gpgAgent: true, keyboxd: true },
+				'gpg-connect-agent updatestartuptty /bye',
+				'gpg-connect-agent --keyboxd /bye',
+				'keyboxd started with exit code 1',
+				{ sshAgent: false, gpgAgent: true, keyboxd: true },
+			],
+			// Once until the reason changes or connecting to it succeeds, as each client that connects describes it.
+			logs: ['warn: [AgentHostClientForwarding] Failed to start the keyboxd to forward: gpg-connect-agent --keyboxd failed with exit code 1: gpg-connect-agent: error sending standard options: No Keybox daemon running'],
 		});
 	});
 
@@ -354,7 +418,7 @@ suite('AgentHostClientForwarding', () => {
 			registration.dispose();
 			await service.settled();
 			const afterClient = { sshAuthSock: environment.SSH_AUTH_SOCK === sshAuthSock, reply: [...await request(requestIdentities)] };
-			const use = (clientId: string | undefined, forwarded: string, operation: string, outcome: string, protocol?: string, hostCategory?: string) => ({ eventName: 'agentHost.forwardingUse', data: { clientId, service: forwarded, operation, outcome, protocol, hostCategory } });
+			const use = (clientId: string | undefined, forwarded: string, operation: string, outcome: string, protocol?: string, hostCategory?: string) => ({ eventName: 'agentHost.forwardingUse', data: { clientId, service: forwarded, operation, outcome, protocol, hostCategory, errorCategory: undefined } });
 			assert.deepStrictEqual({
 				launcherVariable: environment[AgentHostClientForwardingEnvVar],
 				gitConfig: [environment.GIT_CONFIG_KEY_0, environment.GIT_CONFIG_VALUE_0, environment.GIT_CONFIG_KEY_1],
@@ -456,7 +520,77 @@ suite('AgentHostClientForwarding', () => {
 			await closed;
 			opened.complete();
 			await timeout(0);
-			assert.deepStrictEqual(uses, [{ clientId: 'client', service: 'ssh-agent', operation: 'connect', outcome: 'sandboxed', protocol: undefined, hostCategory: undefined }]);
+			assert.deepStrictEqual(uses, [{ clientId: 'client', service: 'ssh-agent', operation: 'connect', outcome: 'sandboxed', protocol: undefined, hostCategory: undefined, errorCategory: undefined }]);
+		} finally {
+			registration.dispose();
+			service.dispose();
+			await rm(folder, { recursive: true, force: true });
+		}
+	});
+
+	test('reports why the client could not connect to its agent or answer a Git credential request, with fixed values only', async () => {
+		const folder = await mkdtemp(join(tmpdir(), 'vscode-ah-fwd-test-'));
+		const environment: NodeJS.ProcessEnv = { ...process.env, [AgentHostClientForwardingEnvVar]: '1', HOME: folder, XDG_CONFIG_HOME: join(folder, '.config'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+		delete environment.SSH_AUTH_SOCK;
+		delete environment.GIT_CONFIG_GLOBAL;
+		const stateManager = store.add(new AgentHostStateManager(new NullLogService()));
+		const configuration = store.add(new AgentConfigurationService(stateManager, new NullLogService()));
+		const uses: (ITelemetryData | undefined)[] = [];
+		const telemetryService = new class extends mock<ITelemetryService>() {
+			override readonly telemetryLevel = TelemetryLevel.USAGE;
+			override publicLog2(eventName: string, data?: ITelemetryData): void {
+				if (eventName === 'agentHost.forwardingUse') {
+					uses.push(data);
+				}
+			}
+		}();
+		const service = store.add(new AgentHostClientForwardingService(environment, process.execPath, new NullLogService(), stateManager, configuration, telemetryService));
+		// The client's errors reach the agent host as messages only.
+		const openErrors = [
+			'ENOENT: no ssh-agent on this machine',
+			'connect ENOENT /tmp/agent.sock',
+			'connect ECONNREFUSED 127.0.0.1:50123',
+			'connect ECONNREFUSED 127.0.0.1:50124',
+			'connect EHOSTUNREACH 10.0.0.1:50123',
+			'Client client did not respond to \'vscode/forwarding/open\' within 30000ms',
+		].map(message => new ProtocolError(-32000, message));
+		const gitErrors = ['ENOENT: Git is not installed', 'git credential fill failed with exit code 128'].map(message => new ProtocolError(-32000, message));
+		const registration = service.registerClient({
+			clientId: 'client',
+			onDidReceiveData: Event.None,
+			onDidReceiveClose: Event.None,
+			describe: async () => ({ gitConfig: false, gitCredentials: true, sshAgent: true, gpgAgent: false, keyboxd: false }),
+			open: () => Promise.reject(openErrors.shift()),
+			sendData: () => { },
+			sendClose: () => { },
+			gitCredential: () => Promise.reject(gitErrors.shift()),
+			gpgKeys: async () => ({}),
+			gitConfig: async () => ({ user: {} }),
+		});
+		try {
+			await service.settled();
+			while (openErrors.length) {
+				const socket = connect(environment.SSH_AUTH_SOCK!);
+				socket.on('error', () => { });
+				await new Promise(resolve => socket.once('close', resolve));
+			}
+			while (gitErrors.length) {
+				await new Promise((resolve, reject) => {
+					const git = spawn('git', ['credential', 'fill'], { env: environment, cwd: folder });
+					git.once('error', reject);
+					git.once('close', resolve);
+					git.stdin.end('protocol=https\nhost=example.com\n\n');
+				});
+			}
+			const use = (forwarded: string, operation: string, outcome: string, errorCategory?: string, protocol?: string, hostCategory?: string) => ({ clientId: 'client', service: forwarded, operation, outcome, protocol, hostCategory, errorCategory });
+			// Once per category, so a category alone makes a new use.
+			assert.deepStrictEqual(uses, [
+				use('ssh-agent', 'connect', 'notFound'),
+				use('ssh-agent', 'connect', 'error', 'ECONNREFUSED'),
+				use('ssh-agent', 'connect', 'error', 'other'),
+				use('git-credential-helper', 'get', 'gitNotFound', undefined, 'https', 'other'),
+				use('git-credential-helper', 'get', 'error', undefined, 'https', 'other'),
+			]);
 		} finally {
 			registration.dispose();
 			service.dispose();

@@ -9,6 +9,8 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { Location } from '../../../../../../editor/common/languages.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
+import { IMcpServerIdentity } from '../../../../../../platform/mcp/common/allowedMcpServers.js';
+import { IAllowedMcpServersService } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import { IMcpSandboxConfiguration, IMcpServerConfiguration, McpServerType } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { IWorkspaceFolderData } from '../../../../../../platform/workspace/common/workspace.js';
 import { AICustomizationSource, AICustomizationSources } from '../../../common/aiCustomizationWorkspaceService.js';
@@ -80,6 +82,7 @@ export const enum AgentHostMcpSupportReason {
 	OAuthClientConfigurationIgnored = 'oauthClientConfigurationIgnored',
 	DefinitionNotLoaded = 'definitionNotLoaded',
 	SourceUnknown = 'sourceUnknown',
+	BlockedByPolicy = 'blockedByPolicy',
 }
 
 export type AgentHostMcpServerCompatibility =
@@ -167,6 +170,7 @@ export function agentHostProviderHasBuiltInGitHubMcpServer(provider: string): bo
 export async function assessMcpServersForCopilotAgentHost(
 	servers: readonly IMcpServer[],
 	configurationResolverService: IConfigurationResolverService,
+	allowedMcpServersService: IAllowedMcpServersService,
 	sessionType: string,
 	workingDirectories: readonly URI[] | undefined,
 	lazyCollectionState: LazyCollectionState,
@@ -176,7 +180,7 @@ export async function assessMcpServersForCopilotAgentHost(
 		return undefined;
 	}
 
-	const resolved = await resolveMcpServersForAgentHostDelivery(servers, configurationResolverService, sessionType, workingDirectories, windowRemoteAuthority);
+	const resolved = await resolveMcpServersForAgentHostDelivery(servers, configurationResolverService, allowedMcpServersService, sessionType, workingDirectories, windowRemoteAuthority);
 	return {
 		servers: resolved.map(({ server, source, applicability, delivery, compatibility, projectedConfiguration }) => ({
 			id: server.definition.id,
@@ -226,16 +230,18 @@ export async function mergeInstalledMcpServersIntoAgentHostSupportAssessment(
 export function resolveMcpServersForAgentHostDelivery(
 	servers: readonly IMcpServer[],
 	configurationResolverService: IConfigurationResolverService,
+	allowedMcpServersService: IAllowedMcpServersService,
 	sessionType: string,
 	workingDirectories: readonly URI[] | undefined,
 	windowRemoteAuthority: string | null,
 ): Promise<readonly IAgentHostMcpServerDeliveryResolution[]> {
-	return Promise.all(servers.map(server => resolveMcpServerForAgentHostDelivery(server, configurationResolverService, sessionType, workingDirectories, windowRemoteAuthority)));
+	return Promise.all(servers.map(server => resolveMcpServerForAgentHostDelivery(server, configurationResolverService, allowedMcpServersService, sessionType, workingDirectories, windowRemoteAuthority)));
 }
 
 async function resolveMcpServerForAgentHostDelivery(
 	server: IMcpServer,
 	configurationResolverService: IConfigurationResolverService,
+	allowedMcpServersService: IAllowedMcpServersService,
 	sessionType: string,
 	workingDirectories: readonly URI[] | undefined,
 	windowRemoteAuthority: string | null,
@@ -316,6 +322,10 @@ async function resolveMcpServerForAgentHostDelivery(
 		}
 	}
 
+	if (unsupportedReasons.length === 0 && allowedMcpServersService.isServerAllowed(getMcpServerIdentity(server.definition.label, projectedConfiguration)) !== true) {
+		unsupportedReasons.push(AgentHostMcpSupportReason.BlockedByPolicy);
+	}
+
 	const partialReasons = getPartialSupportReasons(definition.launch, definition.sandboxEnabled, definition.devMode);
 	const unknownReasons = source.kind === AgentHostMcpServerSourceKind.Unknown ? [AgentHostMcpSupportReason.SourceUnknown] : [];
 	const delivery = applicability === AgentHostMcpServerApplicability.Applicable
@@ -333,6 +343,13 @@ async function resolveMcpServerForAgentHostDelivery(
 		compatibility: getCompatibility(unsupportedReasons, partialReasons, unknownReasons),
 		projectedConfiguration,
 	};
+}
+
+function getMcpServerIdentity(name: string, configuration: IMcpServerConfiguration): IMcpServerIdentity {
+	if (configuration.type === McpServerType.REMOTE) {
+		return { name, url: configuration.url };
+	}
+	return { name, command: [configuration.command, ...(configuration.args ?? [])] };
 }
 
 function createResolution(

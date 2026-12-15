@@ -502,6 +502,35 @@ suite('SessionsLifecycleTracker', () => {
 		});
 	});
 
+	test('summary says what the session worked in as last observed, and unknown for a session tracked before that was recorded', () => {
+		const quickChat = createSession('quickChat');
+		tracker.recordNewChatRequestSent(quickChat);
+		// The session's workspace and its file resolve after tracking started
+		const workspace = observableValue<ISessionWorkspace | undefined>('workspace', undefined);
+		const inWorkspace = { ...createSession('inWorkspace'), workspace };
+		tracker.recordNewChatRequestSent(inWorkspace);
+		const app = URI.parse('file:///repo/app');
+		const docs = URI.parse('file:///repo/docs');
+		workspace.set({ ...createWorkspace(app, [createFolder(app), createFolder(docs)]), workspaceConfig: { uri: URI.parse('file:///repo/app.code-workspace'), name: 'app', folders: [app, docs] } }, undefined);
+		const earlier = createSession('earlier');
+		tracker.bumpCounter(earlier, 'commit');
+		// Rewrite the stored row the way an earlier build wrote it.
+		const stored = JSON.parse(storage.get(SESSIONS_KEY, StorageScope.APPLICATION)!);
+		delete stored[earlier.sessionId].workspaceKind;
+		storage.store(SESSIONS_KEY, JSON.stringify(stored), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const reloaded = createTracker();
+
+		assert.deepStrictEqual({
+			quickChat: reloaded.finalize(quickChat.sessionId, 'archived', quickChat)?.workspaceKind,
+			inWorkspace: reloaded.finalize(inWorkspace.sessionId, 'archived', inWorkspace)?.workspaceKind,
+			earlier: reloaded.finalize(earlier.sessionId, 'archived', earlier)?.workspaceKind,
+		}, {
+			quickChat: 'none',
+			inWorkspace: 'workspaceFile',
+			earlier: 'unknown',
+		});
+	});
+
 	test('summary reports whether the session is external, refreshed on later interactions', () => {
 		const isExternal = observableValue('isExternal', false);
 		const session = createSession('s1', { isExternal });

@@ -9,8 +9,8 @@ import { IArcTextReplacement } from '../../../../base/common/editArcTracker.js';
 import { computeDetailedDiff, computeDiffCounts, computeDiffHunks, loadDiffPackage } from '../../node/diffWorkerMain.js';
 
 suite('Agent Host Diff Worker', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
 	suiteSetup(() => loadDiffPackage());
+	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('returns line counts and character edits', () => {
 		const result = computeDiffCounts('alpha\nbeta\ngamma', 'alpha\nBETA\ngamma\nomega', 5_000);
@@ -97,6 +97,13 @@ suite('Agent Host Diff Worker', () => {
 				return [original, modified, modifiedLines.length - common, originalLines.length - common];
 			}),
 		);
+	});
+
+	test('preserves line-ending edits even when git line counts ignore them', () => {
+		assert.deepStrictEqual(computeDiffCounts('one\r\ntwo', 'one\ntwo', 5000), {
+			added: 0, removed: 0, hitTimeout: false,
+			changes: [{ startOffset: 3, endOffsetExclusive: 5, newText: '\n' }],
+		});
 	});
 
 	test('preserves short character matches without changing line counts', () => {

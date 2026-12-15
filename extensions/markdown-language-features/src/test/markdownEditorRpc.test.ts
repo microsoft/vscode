@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { ErrorCode, type InterfaceHandlers, type JsonRpcMessage } from '@vscode/hubrpc';
 import { markdownEditorHost, markdownEditorRenderer, type MarkdownEditorRenderer } from '../preview/markdownEditorProtocol';
 import { createMarkdownEditorRpcConnection, MarkdownEditorRpcTransport } from '../preview/markdownEditorRpc';
@@ -32,6 +31,7 @@ suite('Markdown editor RPC', () => {
 			ready: () => { },
 			history: () => { },
 			undoEditHint: () => { },
+			insertActionTelemetry: () => { },
 			openLink: () => { },
 			setReadonly: () => { },
 			editorFocusChanged: () => { },
@@ -157,15 +157,31 @@ suite('Markdown editor RPC', () => {
 			configurationChanged: configuration => { seen.push(configuration); },
 		});
 		const renderer = host.get(markdownEditorRenderer);
-		renderer.configurationChanged({ highlightActiveBlock: false, renderWhitespace: true, lineBreak: '\n', zoomPercent: 120, documentReadonly: false });
-		renderer.configurationChanged({ highlightActiveBlock: true, renderWhitespace: false, lineBreak: '\r\n', zoomPercent: 100, documentReadonly: true });
-		await host.channel.sendNotification('markdown.editor.renderer::configurationChanged', { highlightActiveBlock: true, renderWhitespace: false, lineBreak: '\r', zoomPercent: 100, documentReadonly: false });
+		renderer.configurationChanged({ highlightActiveBlock: false, insertActionsEnabled: true, renderWhitespace: true, lineBreak: '\n', zoomPercent: 120, documentReadonly: false });
+		renderer.configurationChanged({ highlightActiveBlock: true, insertActionsEnabled: false, renderWhitespace: false, lineBreak: '\r\n', zoomPercent: 100, documentReadonly: true });
+		await host.channel.sendNotification('markdown.editor.renderer::configurationChanged', { highlightActiveBlock: true, insertActionsEnabled: false, renderWhitespace: false, lineBreak: '\r', zoomPercent: 100, documentReadonly: false });
 		assert.deepStrictEqual(seen, [
-			{ highlightActiveBlock: false, renderWhitespace: true, lineBreak: '\n', zoomPercent: 120, documentReadonly: false },
-			{ highlightActiveBlock: true, renderWhitespace: false, lineBreak: '\r\n', zoomPercent: 100, documentReadonly: true },
+			{ highlightActiveBlock: false, insertActionsEnabled: true, renderWhitespace: true, lineBreak: '\n', zoomPercent: 120, documentReadonly: false },
+			{ highlightActiveBlock: true, insertActionsEnabled: false, renderWhitespace: false, lineBreak: '\r\n', zoomPercent: 100, documentReadonly: true },
 		]);
 		assert.strictEqual(rendererInbox.messages.length, 3);
 		assert.deepStrictEqual(hostInbox.messages, []);
+		assert.deepStrictEqual(errors, []);
+	});
+
+	test('forwards validated insertActionTelemetry notifications to the host', async () => {
+		const seen: unknown[] = [];
+		const { renderer, errors } = pair({
+			insertActionTelemetry: event => { seen.push(event); },
+		}, {});
+		const host = renderer.get(markdownEditorHost);
+		host.insertActionTelemetry({ kind: 'opened', trigger: 'button' });
+		host.insertActionTelemetry({ kind: 'executed', trigger: 'shortcut', actionId: 'link' });
+		await renderer.channel.sendNotification('markdown.editor.host::insertActionTelemetry', { kind: 'executed', trigger: 'invalid', actionId: 'link' });
+		assert.deepStrictEqual(seen, [
+			{ kind: 'opened', trigger: 'button' },
+			{ kind: 'executed', trigger: 'shortcut', actionId: 'link' },
+		]);
 		assert.deepStrictEqual(errors, []);
 	});
 
@@ -245,7 +261,7 @@ suite('Markdown editor RPC', () => {
 
 	test('rejects malformed parameters, unknown members, and failed handlers', async () => {
 		let comments = 0;
-		const openedLinks: { href: string; openToSide?: boolean }[] = [];
+		const openedLinks: { href: string; openToSide?: boolean; middleClick?: boolean }[] = [];
 		const { renderer } = pair({
 			addComment: () => { comments++; },
 			openLink: (message) => {
@@ -259,7 +275,11 @@ suite('Markdown editor RPC', () => {
 		await assert.rejects(renderer.channel.sendRequest('markdown.editor.host::missing', {}), { code: ErrorCode.methodNotFound });
 		await assert.rejects(renderer.get(markdownEditorHost).openLink({ href: 'fail' }), /Link resolution failed/);
 		await renderer.get(markdownEditorHost).openLink({ href: 'target', openToSide: true });
-		assert.deepStrictEqual(openedLinks, [{ href: 'target', openToSide: true }]);
+		await renderer.get(markdownEditorHost).openLink({ href: 'modal-target', middleClick: true });
+		assert.deepStrictEqual(openedLinks, [
+			{ href: 'target', openToSide: true },
+			{ href: 'modal-target', middleClick: true },
+		]);
 		assert.strictEqual(comments, 0);
 	});
 

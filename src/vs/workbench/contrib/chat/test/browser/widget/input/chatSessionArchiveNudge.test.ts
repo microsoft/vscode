@@ -284,6 +284,12 @@ suite('ChatSessionArchiveNudge', () => {
 		});
 	});
 
+	test('hides the cleanup settings button where settings cannot be opened', () => {
+		const { cleanupSettings } = createWidget({ onOpenCleanupSettings: undefined });
+
+		assert.strictEqual(cleanupSettings.style.display, 'none');
+	});
+
 	for (const hasWorktree of [false, true]) {
 		test(`expands and collapses the explanation without hiding the overview (worktree: ${hasWorktree})`, () => {
 			const { widget } = createWidget({ hasWorktree });

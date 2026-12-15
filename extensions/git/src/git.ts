@@ -21,8 +21,23 @@ import { StringDecoder } from 'string_decoder';
 // https://github.com/microsoft/vscode/issues/65693
 const MAX_CLI_LENGTH = 30000;
 
+/**
+ * A full Git object ID has 40 hexadecimal characters in a SHA-1 repository and 64 in a
+ * SHA-256 repository. The 64 character alternative comes first so that a pattern in which
+ * nothing follows the object ID does not match only the first 40 characters of a SHA-256 ID.
+ */
+const OBJECT_ID = '(?:[0-9a-f]{64}|[0-9a-f]{40})';
+const objectIdRegex = new RegExp(`^${OBJECT_ID}$`, 'i');
+
+/**
+ * Returns whether the value is a full SHA-1 or SHA-256 Git object ID.
+ */
+export function isObjectId(value: string): boolean {
+	return objectIdRegex.test(value);
+}
+
 function assertValidObjectId(sha: string, allowZero = false): void {
-	if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha) || (!allowZero && /^0+$/.test(sha))) {
+	if (!isObjectId(sha) || (!allowZero && /^0+$/.test(sha))) {
 		throw new Error(allowZero ? 'Expected a full Git object ID' : 'Expected a full, non-zero Git object ID');
 	}
 }
@@ -442,7 +457,8 @@ export class Git {
 	}
 
 	async clone(url: string, options: ICloneOptions, cancellationToken?: CancellationToken): Promise<string> {
-		const baseFolderName = options.targetName || decodeURI(url).replace(/[\/]+$/, '').replace(/^.*[\/\\]/, '').replace(/\.git$/, '') || 'repository';
+		const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(url);
+		const baseFolderName = options.targetName || (isUrl ? decodeURI(url) : url).replace(/[\/]+$/, '').replace(/^.*[\/\\]/, '').replace(/\.git$/, '') || 'repository';
 		let folderName = baseFolderName;
 		let folderPath = path.join(options.parentPath, folderName);
 		let count = 1;
@@ -485,13 +501,15 @@ export class Git {
 		};
 
 		try {
-			const command = ['clone', url.includes(' ') ? encodeURI(url) : url, folderPath, '--progress'];
+			const command = ['clone', '--progress'];
 			if (options.recursive) {
 				command.push('--recursive');
 			}
 			if (options.ref) {
 				command.push('--branch', options.ref);
 			}
+			const source = isUrl && url.includes(' ') ? encodeURI(url) : url;
+			command.push('--', source, folderPath);
 			await this.exec(options.parentPath, command, {
 				cancellationToken,
 				env: { 'GIT_HTTP_USER_AGENT': this.userAgent },
@@ -951,7 +969,7 @@ export function parseGitRemotes(raw: string): MutableRemote[] {
 	return remotes;
 }
 
-const commitRegex = /([0-9a-f]{40})\n(.*)\n(.*)\n(.*)\n(.*)\n(.*)\n(.*)(?:\n([^]*?))?(?:\x00)(?:\n((?:.*)files? changed(?:.*))$)?/gm;
+const commitRegex = new RegExp(String.raw`(${OBJECT_ID})\n(.*)\n(.*)\n(.*)\n(.*)\n(.*)\n(.*)(?:\n([^]*?))?(?:\x00)(?:\n((?:.*)files? changed(?:.*))$)?`, 'gm');
 
 export function parseGitCommits(data: string): Commit[] {
 	const commits: Commit[] = [];
@@ -998,7 +1016,7 @@ export function parseGitCommits(data: string): Commit[] {
 }
 
 // `--numstat` adds `<added>\t<deleted>\t<path>\0`, or `<added>\t<deleted>\t\0<old path>\0<new path>\0` for renames, after each commit
-const fileLogNumStatRegex = /(([0-9a-f]{40})\n[^\x00]*\x00\n)(?:-|\d+)\t(?:-|\d+)\t(?:\x00[^\x00]*\x00([^\x00]*)|([^\x00]*))\x00/g;
+const fileLogNumStatRegex = new RegExp(String.raw`((${OBJECT_ID})\n[^\x00]*\x00\n)(?:-|\d+)\t(?:-|\d+)\t(?:\x00[^\x00]*\x00([^\x00]*)|([^\x00]*))\x00`, 'g');
 
 /**
  * Parses the output of `git log --numstat` for a single file, setting the path of the file at each commit.
@@ -1112,7 +1130,7 @@ export function getWorktreePathFromGitdir(worktreeGitDirPath: string, gitdirCont
 	return path.isAbsolute(worktreePath) ? worktreePath : path.resolve(worktreeGitDirPath, worktreePath);
 }
 
-const stashRegex = /([0-9a-f]{40})\n(.*)\nstash@{(\d+)}\n(WIP\s)?on\s([^:]+):\s(.*)\n(\d+)\n(\d+)(?:\x00)/gmi;
+const stashRegex = new RegExp(String.raw`(${OBJECT_ID})\n(.*)\nstash@{(\d+)}\n(?:(WIP\s)?on\s([^:\n]+):\s)?(.*)\n(\d+)\n(\d+)(?:\x00)`, 'gmi');
 
 function parseGitStashes(raw: string): Stash[] {
 	const result: Stash[] = [];
@@ -1130,7 +1148,7 @@ function parseGitStashes(raw: string): Stash[] {
 			hash,
 			parents: parents.split(' '),
 			index: parseInt(index),
-			branchName: branchName.trim(),
+			branchName: branchName?.trim(),
 			description: wip ? `WIP (${description.trim()})` : description.trim(),
 			authorDate: authorDate ? new Date(Number(authorDate) * 1000) : undefined,
 			commitDate: commitDate ? new Date(Number(commitDate) * 1000) : undefined,
@@ -1299,7 +1317,7 @@ export interface BlameInformation {
 
 function parseGitBlame(data: string): BlameInformation[] {
 	const lineSeparator = /\r?\n/;
-	const commitRegex = /^([0-9a-f]{40})/gm;
+	const commitRegex = new RegExp(`^${OBJECT_ID}`, 'gm');
 
 	const blameInformation = new Map<string, BlameInformation>();
 
@@ -1359,7 +1377,7 @@ const REFS_FORMAT = '%(refname)%00%(objectname)%00%(*objectname)';
 const REFS_WITH_DETAILS_FORMAT = `${REFS_FORMAT}%00%(parent)%00%(*parent)%00%(authorname)%00%(*authorname)%00%(committerdate:unix)%00%(*committerdate:unix)%00%(subject)%00%(*subject)`;
 
 function parseRefs(data: string): (Ref | Branch)[] {
-	const refRegex = /^(refs\/[^\0]+)\0([0-9a-f]{40})\0([0-9a-f]{40})?(?:\0(.*))?$/gm;
+	const refRegex = new RegExp(String.raw`^(refs\/[^\0]+)\0(${OBJECT_ID})\0(${OBJECT_ID})?(?:\0(.*))?$`, 'gm');
 
 	const headRegex = /^refs\/heads\/([^ ]+)$/;
 	const remoteHeadRegex = /^refs\/remotes\/([^/]+)\/([^ ]+)$/;
@@ -2443,7 +2461,7 @@ export class Repository {
 
 		const limiter = new Limiter<IExecutionResult<string>>(5);
 		const promises: Promise<IExecutionResult<string>>[] = [];
-		const args = ['clean', '-f', '-q'];
+		const args = ['--literal-pathspecs', 'clean', '-f', '-q'];
 
 		for (const paths of groups) {
 			for (const chunk of splitInChunks(paths.map(p => this.sanitizeRelativePath(p)), MAX_CLI_LENGTH)) {
@@ -3104,7 +3122,7 @@ export class Repository {
 		}
 
 		// Detached
-		const commitMatch = raw.match(/^(?<commit>[0-9a-f]{40})$/m);
+		const commitMatch = raw.match(new RegExp(`^(?<commit>${OBJECT_ID})$`, 'm'));
 		if (commitMatch?.groups?.commit) {
 			return { name: undefined, commit: commitMatch.groups.commit, type: RefType.Head };
 		}
@@ -3178,12 +3196,15 @@ export class Repository {
 
 		const result = await this.exec(args, { cancellationToken: opts?.cancellationToken });
 
+		const headRegex = new RegExp(String.raw`^(${OBJECT_ID})\trefs\/heads\/([^ ]+)$`);
+		const tagRegex = new RegExp(String.raw`^(${OBJECT_ID})\trefs\/tags\/([^ ]+)$`);
+
 		const fn = (line: string): Ref | null => {
 			let match: RegExpExecArray | null;
 
-			if (match = /^((?:[0-9a-f]{40}|[0-9a-f]{64}))\trefs\/heads\/([^ ]+)$/.exec(line)) {
+			if (match = headRegex.exec(line)) {
 				return { name: match[2], commit: match[1], type: RefType.Head };
-			} else if (match = /^((?:[0-9a-f]{40}|[0-9a-f]{64}))\trefs\/tags\/([^ ]+)$/.exec(line)) {
+			} else if (match = tagRegex.exec(line)) {
 				return { name: match[2], commit: match[1], type: RefType.Tag };
 			}
 

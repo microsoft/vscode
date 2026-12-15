@@ -227,6 +227,7 @@ function mapPullRequest(data: PullRequest): IGitHubPullRequest {
 		headRef: data.head.ref,
 		headSha: data.head.sha,
 		baseRef: data.base.ref,
+		baseSha: data.base.sha,
 		isDraft: data.draft ?? false,
 		createdAt: data.created_at,
 		updatedAt: data.updated_at,

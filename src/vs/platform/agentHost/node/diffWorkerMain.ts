@@ -7,7 +7,7 @@ import { parentPort, workerData } from 'worker_threads';
 import { IArcTextReplacement } from '../../../base/common/editArcTracker.js';
 import { BugIndicatingError, setUnexpectedErrorHandler } from '../../../base/common/errors.js';
 import { FileAccess, nodeModulesPath } from '../../../base/common/network.js';
-import { createExternalLinesDiffComputer } from '../../../editor/common/diff/externalLinesDiffComputer.js';
+import { createExternalLinesDiffComputer, createPackageDiffComputer, IPackageDiffComputer } from '../../../editor/common/diff/externalLinesDiffComputer.js';
 import type { ILinesDiffComputerOptions, LinesDiff } from '../../../editor/common/diff/linesDiffComputer.js';
 import { LinesDiffWithFallbackComputer, resolveLinesDiffComputerWithFallback } from '../../../editor/common/diff/linesDiffWithFallback.js';
 import type { RangeMapping } from '../../../editor/common/diff/rangeMapping.js';
@@ -22,55 +22,54 @@ export interface IDiffWorkerData {
 	readonly diffModuleUrl: string;
 }
 
-let diffPackage: Promise<LinesDiffWithFallbackComputer> | undefined;
-let loadedDiffPackage: LinesDiffWithFallbackComputer | undefined;
+let loading: Promise<void> | undefined;
+/** Readable line diffs, for hunks. */
+let linesDiff: LinesDiffWithFallbackComputer | undefined;
+/** Raw character changes, for attribution. */
+let rawDiff: IPackageDiffComputer | undefined;
 
 /**
  * Loads `@vscode/diff` (wasm, with its TypeScript backend as fallback). The compute functions below need it to be loaded.
  * Defaults to the `node_modules` folder next to the sources, as in tests.
  */
-export function loadDiffPackage(diffModuleUrl = FileAccess.asFileUri(`${nodeModulesPath}/@vscode/diff/dist/index.js`).toString(true)): Promise<LinesDiffWithFallbackComputer> {
-	if (!diffPackage) {
-		diffPackage = (async () => {
-			const diffModule: typeof import('@vscode/diff') = await import(diffModuleUrl);
-			return loadedDiffPackage = await resolveLinesDiffComputerWithFallback('advanced', backend => createExternalLinesDiffComputer(diffModule, backend === 'wasm'));
-		})();
-	}
-	return diffPackage;
+export function loadDiffPackage(diffModuleUrl = FileAccess.asFileUri(`${nodeModulesPath}/@vscode/diff/dist/index.js`).toString(true)): Promise<void> {
+	return loading ??= (async () => {
+		const module: typeof import('@vscode/diff') = await import(diffModuleUrl);
+		[linesDiff, rawDiff] = await Promise.all([
+			resolveLinesDiffComputerWithFallback('advanced', backend => createExternalLinesDiffComputer(module, backend === 'wasm')),
+			createPackageDiffComputer(useWasm => module.createDiffComputer({ useWasm })),
+		]);
+	})();
 }
 
 function computeDiff(originalLines: string[], modifiedLines: string[], options: ILinesDiffComputerOptions): LinesDiff {
-	if (!loadedDiffPackage) {
+	if (!linesDiff) {
 		throw new BugIndicatingError('@vscode/diff is not loaded yet, see loadDiffPackage');
 	}
-	return loadedDiffPackage(originalLines, modifiedLines, options, false).result;
+	return linesDiff(originalLines, modifiedLines, options, false).result;
 }
 
 export function computeDiffCounts(originalText: string, modifiedText: string, timeoutMs: number): IDiffCountResult {
+	if (!rawDiff) {
+		throw new BugIndicatingError('@vscode/diff is not loaded yet, see loadDiffPackage');
+	}
 	const startTime = Date.now();
 	const { added, removed, hitTimeout } = countLineChanges(originalText, modifiedText, timeoutMs === 0 ? Number.POSITIVE_INFINITY : startTime + timeoutMs);
-	const originalLines = originalText.split(/\r\n|\r|\n/);
-	const modifiedLines = modifiedText.split(/\r\n|\r|\n/);
-	// Without ignoring whitespace, the changes reproduce the modified text.
-	const result = computeDiff(originalLines, modifiedLines, {
-		ignoreTrimWhitespace: false,
+	const result = rawDiff.computer.computeDiff(originalText, modifiedText, {
+		mode: 'raw',
 		// The line counts and the character edits share the time budget.
 		maxComputationTimeMs: timeoutMs === 0 ? 0 : Math.max(1, timeoutMs - (Date.now() - startTime)),
 		computeMoves: false,
 	});
 
-	const originalLineStarts = getLineStarts(originalText);
-	const modifiedLineStarts = getLineStarts(modifiedText);
-	const changes = result.changes.flatMap(change => change.innerChanges ?? []).map(mapping => ({
-		startOffset: getOffset(mapping.originalRange, originalLineStarts, false),
-		endOffsetExclusive: getOffset(mapping.originalRange, originalLineStarts, true),
-		newText: modifiedText.substring(
-			getOffset(mapping.modifiedRange, modifiedLineStarts, false),
-			getOffset(mapping.modifiedRange, modifiedLineStarts, true),
-		),
+	const changes = result.edits.replacements.map(r => ({
+		startOffset: r.range.start,
+		endOffsetExclusive: r.range.endExclusive,
+		newText: r.newText,
 	}));
 	return { added, removed, changes, hitTimeout: hitTimeout || result.hitTimeout };
 }
+
 /**
  * Counts the lines added and removed between two texts as `git diff --numstat` counts them. A line ends after
  * its line feed, so a line that gains or loses its final line break changes, and an empty text has no lines.
@@ -131,29 +130,6 @@ function countLineChanges(originalText: string, modifiedText: string, deadline: 
 			}
 		}
 	}
-}
-
-function getLineStarts(content: string): number[] {
-	const result = [0];
-	for (let index = 0; index < content.length; index++) {
-		const charCode = content.charCodeAt(index);
-		if (charCode === 13) {
-			if (content.charCodeAt(index + 1) === 10) {
-				index++;
-			}
-			result.push(index + 1);
-		} else if (charCode === 10) {
-			result.push(index + 1);
-		}
-	}
-	return result;
-}
-
-function getOffset(range: { readonly startLineNumber: number; readonly startColumn: number; readonly endLineNumber: number; readonly endColumn: number }, lineStarts: readonly number[], end: boolean): number {
-	const lineNumber = end ? range.endLineNumber : range.startLineNumber;
-	const column = end ? range.endColumn : range.startColumn;
-	const lineStart = lineStarts[Math.min(lineNumber - 1, lineStarts.length - 1)];
-	return lineStart + column - 1;
 }
 
 export function computeDetailedDiff(originalText: string, modifiedText: string, timeoutMs: number): IDetailedDiffResult {

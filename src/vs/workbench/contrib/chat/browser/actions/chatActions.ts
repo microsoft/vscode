@@ -7,7 +7,7 @@ import { isAncestorOfActiveElement } from '../../../../../base/browser/dom.js';
 import { alert } from '../../../../../base/browser/ui/aria/aria.js';
 import { WorkbenchActionExecutedClassification, WorkbenchActionExecutedEvent } from '../../../../../base/common/actions.js';
 import { coalesce } from '../../../../../base/common/arrays.js';
-import { disposableTimeout, timeout } from '../../../../../base/common/async.js';
+import { disposableTimeout, raceTimeout, timeout } from '../../../../../base/common/async.js';
 import { autorun } from '../../../../../base/common/observable.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { safeIntl } from '../../../../../base/common/date.js';
@@ -515,6 +515,12 @@ abstract class OpenChatGlobalAction extends Action2 {
 		if (opts?.query) {
 
 			if (opts.isPartialQuery) {
+				// Wait until the model is restored before setting the input, or it will be cleared when the model is restored.
+				// The view model may never change, such as when the chat cannot load, so don't wait for it forever.
+				if (!chatWidget.viewModel) {
+					const viewModelChanged = Event.toPromise(chatWidget.onDidChangeViewModel);
+					await raceTimeout(viewModelChanged, 5000, () => viewModelChanged.cancel());
+				}
 				chatWidget.input.showScrollbarUntilAccept();
 				chatWidget.setInput(opts.query);
 			} else {

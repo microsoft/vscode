@@ -344,6 +344,12 @@ export function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider('*', {
 		resolveDebugConfigurationWithSubstitutedVariables(_folder: vscode.WorkspaceFolder | undefined, debugConfiguration: vscode.DebugConfiguration) {
 			if (debugConfiguration.type && debugConfiguration.serverReadyAction) {
+				try {
+					new RegExp(debugConfiguration.serverReadyAction.pattern || PATTERN, 'i');
+				} catch (e) {
+					vscode.window.showErrorMessage(vscode.l10n.t("Invalid serverReadyAction pattern: {0}", (e as Error).message));
+					return null;
+				}
 				if (!trackers.has(debugConfiguration.type)) {
 					trackers.add(debugConfiguration.type);
 					startTrackerForType(context, debugConfiguration.type);

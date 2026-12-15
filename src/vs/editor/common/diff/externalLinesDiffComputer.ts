@@ -9,7 +9,7 @@ import type { IDiffComputer as IExternalDiffComputer, createDiffComputer as crea
 // #endif
 import { resolveAmdNodeModulePath } from '../../../amdX.js';
 import { FileAccess, nodeModulesPath } from '../../../base/common/network.js';
-import { isNative } from '../../../base/common/platform.js';
+import { isElectron, isNative } from '../../../base/common/platform.js';
 import { LineRange } from '../core/ranges/lineRange.js';
 import { OffsetRange } from '../core/ranges/offsetRange.js';
 import { StringText } from '../core/text/abstractText.js';
@@ -28,8 +28,7 @@ function loadExternalModule(): Promise<ExternalDiffModule> {
 		// // The standalone editor's users bundle `@vscode/diff` like any other dependency; it has no wasm there.
 		// externalModulePromise = Promise.resolve({ createDiffComputer: async () => createTsDiffComputer() });
 		// #else
-		// Node.js (e.g. in tests) only loads `file:` URLs, while renderers and workers need browser URLs.
-		const url = isNative && typeof document !== 'object'
+		const url = isNative && !isElectron
 			? FileAccess.asFileUri(`${nodeModulesPath}/@vscode/diff/dist/index.js`).toString(true)
 			: resolveAmdNodeModulePath('@vscode/diff', 'dist/index.js');
 		// Use a runtime-computed URL to keep bundlers from rewriting the import.
@@ -67,12 +66,16 @@ let packageDiffComputer: Promise<IPackageDiffComputer> | undefined;
  */
 export function getPackageDiffComputer(): Promise<IPackageDiffComputer> {
 	if (!packageDiffComputer) {
-		packageDiffComputer = getExternalDiffComputer(true).then(
-			computer => ({ computer, wasm: true }),
-			async () => ({ computer: await getExternalDiffComputer(false), wasm: false }),
-		);
+		packageDiffComputer = createPackageDiffComputer(getExternalDiffComputer);
 	}
 	return packageDiffComputer;
+}
+
+export function createPackageDiffComputer(create: (useWasm: boolean) => Promise<IExternalDiffComputer>): Promise<IPackageDiffComputer> {
+	return create(true).then(
+		computer => ({ computer, wasm: true }),
+		async () => ({ computer: await create(false), wasm: false }),
+	);
 }
 
 export async function createExternalLinesDiffComputer(externalModule: ExternalDiffModule, useWasm: boolean): Promise<ILinesDiffComputer> {

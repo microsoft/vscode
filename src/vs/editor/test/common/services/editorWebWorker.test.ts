@@ -19,7 +19,7 @@ import { resolveLinesDiffComputerWithFallback } from '../../../common/diff/lines
 import { EditorWorker } from '../../../common/services/editorWebWorker.js';
 import { DiffAlgorithmName } from '../../../common/services/editorWorker.js';
 import { IDiffTiming } from '../../../common/services/diffTiming.js';
-import { IPackageDiffComputer } from '../../../common/diff/externalLinesDiffComputer.js';
+import { getPackageDiffComputer, IPackageDiffComputer } from '../../../common/diff/externalLinesDiffComputer.js';
 import { ICommonModel } from '../../../common/services/textModelSync/textModelSync.impl.js';
 import { createTextModel } from '../testTextModel.js';
 
@@ -67,6 +67,27 @@ suite('EditorWebWorker', () => {
 				isCoarse: result.isCoarse,
 				after: StringEdit.fromJson(result.edit).apply('aaa\nzzz'),
 			}, { isCoarse: hitTimeout, after: 'AAA\nzzz' });
+		});
+	}
+
+	for (const hitTimeout of [false, true]) {
+		test(`raw string diffs preserve unchanged inline text and timeout status (${hitTimeout})`, async () => {
+			const original = 'beforezafter';
+			const modified = 'BEFOREzAFTER';
+			const { computer } = await getPackageDiffComputer();
+			if (hitTimeout) {
+				const raw = computer.computeDiff(original, modified, { mode: 'raw' });
+				const stub = sinon.stub(computer, 'computeDiff').returns({ ...raw, hitTimeout });
+				store.add(toDisposable(() => stub.restore()));
+			}
+
+			const result = await worker.$computeStringDiff(original, modified, { maxComputationTimeMs: 500, computeRawChanges: true }, 'advanced');
+
+			assert.deepStrictEqual({ ...result, after: StringEdit.fromJson(result.edit).apply(original) }, {
+				edit: [{ pos: 0, len: 6, txt: 'BEFORE' }, { pos: 7, len: 5, txt: 'AFTER' }],
+				isCoarse: hitTimeout,
+				after: modified,
+			});
 		});
 	}
 
@@ -273,6 +294,24 @@ suite('EditorWebWorker', () => {
 			const changes = await worker.$computeDirtyDiff(original, modified, false, { usePackage: true, measureId: 1 });
 			const timing = worker.$takeDiffTiming(1);
 			assert.deepStrictEqual({ changes: changes?.length, algorithm: timing?.algorithm, packageFailed: timing?.packageFailed }, { changes: 1, algorithm: 'legacy', packageFailed: true });
+		});
+
+		test('minimal edits: only non-pretty package diffs preserve short matches', async () => {
+			const worker = new RolloutWorker();
+			worker.package = getPackageDiffComputer();
+			const uri = worker.addModel(['a a a a']).uri.toString();
+			const edit = () => [{ text: 'b b b b', range: new Range(1, 1, 1, 8) }];
+			await worker.$computeMoreMinimalEdits(uri, edit(), false, { usePackage: true });
+			await worker.package;
+			const results = [];
+			for (const pretty of [false, true]) {
+				const edits = await worker.$computeMoreMinimalEdits(uri, edit(), pretty, { usePackage: true, measureId: 1 });
+				results.push([worker.$takeDiffTiming(1)?.algorithm, edits.map(e => [e.range.startColumn, e.range.endColumn, e.text])]);
+			}
+			assert.deepStrictEqual(results, [
+				['package', [[1, 2, 'b'], [3, 4, 'b'], [5, 6, 'b'], [7, 8, 'b']]],
+				['package', [[1, 8, 'b b b b']]],
+			]);
 		});
 
 		test('minimal edits: uses the legacy algorithm until the package has loaded, then the package', async () => {
