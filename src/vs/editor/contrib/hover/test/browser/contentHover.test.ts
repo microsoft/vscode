@@ -194,6 +194,58 @@ suite('Content Hover', () => {
 		});
 	});
 
+	test('remeasures the hover when a details element is toggled', async () => {
+		await withAsyncTestCodeEditor('some text', {}, async (editor, _viewModel, instantiationService) => {
+			const disposables = new DisposableStore();
+			try {
+				instantiationService.set(IMarkdownRendererService, new MarkdownRendererService(NullOpenerService, new TestConfigurationService()));
+				const range = new Range(1, 1, 1, 5);
+				const contents = new MarkdownString('<details><summary>Exceptions</summary>\n\nArgumentNullException\n\n</details>');
+				contents.supportHtml = true;
+				disposables.add(instantiationService.get(ILanguageFeaturesService).hoverProvider.register('*', {
+					provideHover: () => ({ range, contents: [contents] })
+				}));
+				const participant = instantiationService.createInstance(MarkdownHoverParticipant, editor);
+				const parts = [];
+				for await (const part of participant.computeAsync(new HoverRangeAnchor(0, range, undefined, undefined), [], HoverStartSource.Mouse, CancellationToken.None)) {
+					parts.push(part);
+				}
+
+				let contentsChangedCount = 0;
+				const context: IEditorHoverRenderContext = {
+					fragment: mainWindow.document.createDocumentFragment(),
+					statusBar: disposables.add(instantiationService.createInstance(EditorHoverStatusBar)),
+					onContentsChanged: () => contentsChangedCount++,
+					setMinimumDimensions: () => { },
+					hide: () => { },
+					focus: () => { }
+				};
+				disposables.add(participant.renderHoverParts(context, parts));
+				const container = mainWindow.document.createElement('div');
+				container.appendChild(context.fragment);
+				mainWindow.document.body.appendChild(container);
+				disposables.add(toDisposable(() => container.remove()));
+
+				const details = container.querySelector('details');
+				assert.ok(details);
+				const toggle = async (open: boolean) => {
+					const before = contentsChangedCount;
+					const toggled = Event.toPromise(Event.fromDOMEventEmitter(details, 'toggle'));
+					details.open = open;
+					await toggled;
+					return contentsChangedCount - before;
+				};
+
+				assert.deepStrictEqual(
+					{ opened: await toggle(true), closed: await toggle(false) },
+					{ opened: 1, closed: 1 }
+				);
+			} finally {
+				disposables.dispose();
+			}
+		});
+	});
+
 	test('copies the link destination instead of the follow-link label', async () => {
 		await withAsyncTestCodeEditor('link text', {}, async (editor, _viewModel, instantiationService) => {
 			const disposables = new DisposableStore();
