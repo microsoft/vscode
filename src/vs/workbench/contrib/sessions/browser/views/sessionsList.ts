@@ -3479,6 +3479,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this.listContainer.style.height = `${height}px`;
 		this.layoutInboxTabs();
 		this.tree.layout(Math.max(0, height - this.inboxTabsContainer.offsetHeight), width);
+		// The find widget lives outside the tree, which has its own find widget disabled.
+		this.findController.layout();
 		this.updateStickyShowMore();
 	}
 
