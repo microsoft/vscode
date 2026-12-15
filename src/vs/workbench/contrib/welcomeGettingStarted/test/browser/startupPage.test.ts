@@ -69,13 +69,15 @@ suite('StartupPageRunnerContribution in Agents mode', () => {
 suite('isReadmeStartupEditor', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('honors readme only from user or default settings', () => {
+	test('honors readme only as the effective global setting', () => {
 		assert.deepStrictEqual([
 			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', defaultValue: 'welcomePage' }),
 			isReadmeStartupEditor({ value: 'readme', defaultValue: 'readme' }),
+			isReadmeStartupEditor({ value: 'readme', applicationValue: 'readme', defaultValue: 'welcomePage' }),
 			isReadmeStartupEditor({ value: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }),
 			isReadmeStartupEditor({ value: 'readme', workspaceFolderValue: 'readme', defaultValue: 'welcomePage' }),
+			isReadmeStartupEditor({ value: 'readme', userValue: 'none', workspaceValue: 'readme', defaultValue: 'readme' }),
 			isReadmeStartupEditor({ value: 'welcomePage', userValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }),
-		], [true, true, false, false, false]);
+		], [true, true, true, false, false, false, false]);
 	});
 });
