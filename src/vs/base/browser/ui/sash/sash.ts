@@ -508,10 +508,14 @@ export class Sash extends Disposable {
 		this.layout();
 	}
 
-	private onPointerStart(event: PointerEvent, pointerEventFactory: IPointerEventFactory): void {
+	private onPointerStart(event: PointerEvent, pointerEventFactory: IPointerEventFactory, dragParticipants?: Sash[]): void {
 		EventHelper.stop(event);
 
 		let isMultisashResize = false;
+
+		// Orthogonal and linked sashes join this drag through its pointer events, so the sash that owns them ends their drags
+		const ownsPointerEvents = !dragParticipants;
+		const participants = dragParticipants ?? [];
 
 		// eslint-disable-next-line local/code-no-any-casts
 		if (!(event as any).__orthogonalSashEvent) {
@@ -521,7 +525,7 @@ export class Sash extends Disposable {
 				isMultisashResize = true;
 				// eslint-disable-next-line local/code-no-any-casts
 				(event as any).__orthogonalSashEvent = true;
-				orthogonalSash.onPointerStart(event, new OrthogonalPointerEventFactory(pointerEventFactory));
+				orthogonalSash.onPointerStart(event, new OrthogonalPointerEventFactory(pointerEventFactory), participants);
 			}
 		}
 
@@ -529,11 +533,15 @@ export class Sash extends Disposable {
 		if (this.linkedSash && !(event as any).__linkedSashEvent) {
 			// eslint-disable-next-line local/code-no-any-casts
 			(event as any).__linkedSashEvent = true;
-			this.linkedSash.onPointerStart(event, new OrthogonalPointerEventFactory(pointerEventFactory));
+			this.linkedSash.onPointerStart(event, new OrthogonalPointerEventFactory(pointerEventFactory), participants);
 		}
 
 		if (!this.state) {
 			return;
+		}
+
+		if (!ownsPointerEvents) {
+			participants.push(this);
 		}
 
 		// eslint-disable-next-line eslint-js/no-restricted-syntax
@@ -595,16 +603,11 @@ export class Sash extends Disposable {
 
 		const onPointerUp = (e: PointerEvent) => {
 			EventHelper.stop(e, false);
-
-			this.el.classList.remove('active');
-			this._onDidEnd.fire();
-
-			this.dragDisposable.clear();
+			this.endDrag();
 		};
 
 		pointerEventFactory.onPointerMove(onPointerMove, null, disposables);
 		pointerEventFactory.onPointerUp(onPointerUp, null, disposables);
-		disposables.add(pointerEventFactory);
 		disposables.add(toDisposable(() => {
 			style.remove();
 
@@ -613,8 +616,30 @@ export class Sash extends Disposable {
 			}
 		}));
 
+		if (ownsPointerEvents) {
+			// When this sash is disposed mid-drag, the participants would otherwise never receive the pointer up
+			disposables.add(toDisposable(() => {
+				for (const participant of participants) {
+					participant.endDrag();
+				}
+			}));
+		}
+
+		disposables.add(pointerEventFactory);
+
 		// Owned by the sash so that disposing it mid-drag releases the global listeners, cursor style and iframe shield
 		this.dragDisposable.value = disposables;
+	}
+
+	private endDrag(): void {
+		if (!this.dragDisposable.value) {
+			return;
+		}
+
+		this.el.classList.remove('active');
+		this._onDidEnd.fire();
+
+		this.dragDisposable.clear();
 	}
 
 	private onPointerDoublePress(e: MouseEvent): void {

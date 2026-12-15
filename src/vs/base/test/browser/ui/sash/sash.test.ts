@@ -54,4 +54,26 @@ suite('Sash', () => {
 			container.remove();
 		}
 	});
+
+	test('disposing the dragged sash ends the drag of its linked sash (#231311)', () => {
+		const container = mainWindow.document.body.appendChild(document.createElement('div'));
+		const draggedSash = store.add(new Sash(container, { getVerticalSashLeft: () => 0 }, { orientation: Orientation.VERTICAL }));
+		const linkedSash = store.add(new Sash(container, { getVerticalSashLeft: () => 0 }, { orientation: Orientation.VERTICAL }));
+		draggedSash.linkedSash = linkedSash;
+		linkedSash.linkedSash = draggedSash;
+
+		const linkedSashEvents: string[] = [];
+		store.add(linkedSash.onDidStart(() => linkedSashEvents.push('start')));
+		store.add(linkedSash.onDidEnd(() => linkedSashEvents.push('end')));
+
+		try {
+			container.querySelector('.monaco-sash')!.dispatchEvent(new MouseEvent('mousedown', { clientX: 10, bubbles: true }));
+			draggedSash.dispose();
+			mainWindow.dispatchEvent(new MouseEvent('mouseup', { clientX: 20 }));
+
+			assert.deepStrictEqual(linkedSashEvents, ['start', 'end']);
+		} finally {
+			container.remove();
+		}
+	});
 });
