@@ -562,6 +562,8 @@ export interface IChatWidget {
 	readonly onDidChangeParsedInput: Event<void>;
 	readonly onDidChangeActiveInputEditor: Event<void>;
 	readonly onDidFocus: Event<void>;
+	/** Fires when the user types or pastes into the main input or attaches context, but not when the input is restored or set programmatically. */
+	readonly onDidChangeDraft: Event<void>;
 	readonly onDidScroll: Event<void>;
 	readonly location: ChatAgentLocation;
 	readonly viewContext: IChatWidgetViewContext;

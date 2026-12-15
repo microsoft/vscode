@@ -243,4 +243,21 @@ suite('ListWidget', function () {
 			'.monaco-list.test-list .monaco-list-row:is(:hover, .hovered) { outline: 1px dashed blue; outline-offset: -1px; }',
 		]);
 	});
+
+	test('styles a drop-target row with the hover outline', function () {
+		const styleElement = document.createElement('style');
+		new DefaultStyleController(styleElement, 'test-list').style({
+			...unthemedListStyles,
+			listDropOverBackground: 'black',
+			listHoverOutline: 'blue',
+		});
+
+		const dropTargetRules = (styleElement.textContent ?? '').split('\n').filter(rule => rule.includes('.drop-target,') || rule.includes('.drop-target {')).map(rule => rule.trim());
+		assert.deepStrictEqual(dropTargetRules, [
+			'.monaco-list.test-list.drop-target,',
+			'.monaco-list.test-list .monaco-list-rows.drop-target,',
+			'.monaco-list.test-list .monaco-list-row.drop-target { background-color: black !important; color: inherit !important; }',
+			'.monaco-list.test-list .monaco-list-row.drop-target { outline: 1px dashed blue; outline-offset: -1px; }',
+		]);
+	});
 });

@@ -277,6 +277,10 @@ export class OverlayLayoutElement implements IDisposable {
 		if (this._currentAnchor?.element !== anchorElement) {
 			const name = getOrCreateAnchorName(anchorElement);
 			this.content.style.setProperty('position-anchor', name);
+			// What has the focus in the content counts as inside the anchor, which it flows to by the ID of the anchor
+			if (!anchorElement.id) {
+				anchorElement.id = `overlay-anchor-${generateUuid()}`;
+			}
 			setParentFlowTo(this.content, anchorElement);
 			// Registered with the new element first, the overlay stays hidden as long as what hid it does
 			const registration = registerOverlayAnchor(anchorElement, this._anchorHost);
