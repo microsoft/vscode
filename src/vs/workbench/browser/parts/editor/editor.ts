@@ -65,6 +65,7 @@ export const DEFAULT_EDITOR_PART_OPTIONS: IEditorPartOptions = {
 	dragToOpenWindow: true,
 	centeredLayoutFixedWidth: false,
 	doubleClickTabToToggleEditorGroupSizes: 'expand',
+	autoExpandMinimizedGroups: true,
 	editorActionsLocation: 'default',
 	wrapTabs: false,
 	enablePreviewFromQuickOpen: false,
@@ -153,6 +154,7 @@ function validateEditorPartOptions(options: IEditorPartOptions): IEditorPartOpti
 		'allowDropIntoGroup': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.allowDropIntoGroup),
 		'dragToOpenWindow': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.dragToOpenWindow),
 		'centeredLayoutFixedWidth': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.centeredLayoutFixedWidth),
+		'autoExpandMinimizedGroups': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.autoExpandMinimizedGroups),
 		'hasIcons': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.hasIcons),
 
 		'tabSizingFixedMinWidth': new NumberVerifier(DEFAULT_EDITOR_PART_OPTIONS.tabSizingFixedMinWidth),
@@ -411,6 +413,18 @@ export interface IEditorGroupView extends IDisposable, ISerializableView, IEdito
 	notifyLabelChanged(newLabel: string): void;
 
 	openEditor(editor: EditorInput, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): Promise<IEditorPane | undefined>;
+
+	/**
+	 * Moves an editor to another group, as {@link IEditorGroup.moveEditor} does, with the options for opening it there, such as
+	 * whether to bring its window to the front.
+	 */
+	moveEditor(editor: EditorInput, target: IEditorGroup, options?: IEditorOptions, internalOptions?: IInternalMoveCopyOptions): boolean;
+
+	/**
+	 * Copies an editor to another group, as {@link IEditorGroup.copyEditor} does, with the options for opening it there, such as
+	 * whether to bring its window to the front.
+	 */
+	copyEditor(editor: EditorInput, target: IEditorGroup, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): void;
 
 	closeEditor(editor?: EditorInput, options?: ICloseEditorOptions, internalOptions?: IInternalEditorCloseOptions): Promise<boolean>;
 

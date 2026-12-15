@@ -23,11 +23,6 @@ static UNICODE_WHITESPACE: LazyLock<ClassUnicode> = LazyLock::new(|| unicode_cla
 static MIN_LDD_VERSION: LazyLock<SimpleSemver> = LazyLock::new(|| SimpleSemver::new(2, 28, 0));
 
 #[cfg(target_os = "linux")]
-#[cfg(target_arch = "arm")]
-static MIN_CXX_VERSION: LazyLock<SimpleSemver> = LazyLock::new(|| SimpleSemver::new(3, 4, 26));
-
-#[cfg(target_os = "linux")]
-#[cfg(not(target_arch = "arm"))]
 static MIN_CXX_VERSION: LazyLock<SimpleSemver> = LazyLock::new(|| SimpleSemver::new(3, 4, 25));
 
 const NIXOS_TEST_PATH: &str = "/etc/NIXOS";
@@ -74,23 +69,33 @@ impl PreReqChecker {
 
 		match (&gnu_a, &gnu_b, is_nixos) {
 			(Ok(true), Ok(true), _) | (_, _, true) => {
-				return Ok(if cfg!(target_arch = "x86_64") {
-					Platform::LinuxX64
-				} else if cfg!(target_arch = "arm") {
-					Platform::LinuxARM32
+				return if cfg!(target_arch = "x86_64") {
+					Ok(Platform::LinuxX64)
+				} else if cfg!(target_arch = "aarch64") {
+					Ok(Platform::LinuxARM64)
 				} else {
-					Platform::LinuxARM64
-				});
+					Err(CodeError::UnsupportedPlatform(format!(
+						"{} {}",
+						std::env::consts::OS,
+						std::env::consts::ARCH
+					)))
+				};
 			}
 			_ => {}
 		};
 
 		if or_musl.is_ok() {
-			return Ok(if cfg!(target_arch = "x86_64") {
-				Platform::LinuxAlpineX64
+			return if cfg!(target_arch = "x86_64") {
+				Ok(Platform::LinuxAlpineX64)
+			} else if cfg!(target_arch = "aarch64") {
+				Ok(Platform::LinuxAlpineARM64)
 			} else {
-				Platform::LinuxAlpineARM64
-			});
+				Err(CodeError::UnsupportedPlatform(format!(
+					"{} {}",
+					std::env::consts::OS,
+					std::env::consts::ARCH
+				)))
+			};
 		}
 
 		let mut errors: Vec<String> = vec![];
@@ -203,7 +208,7 @@ async fn check_glibcxx_version() -> Result<bool, String> {
 
 	#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 	const DEFAULT_LIB_PATH: &str = "/usr/lib64/libstdc++.so.6";
-	#[cfg(any(target_arch = "x86", target_arch = "arm"))]
+	#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 	const DEFAULT_LIB_PATH: &str = "/usr/lib/libstdc++.so.6";
 	const LDCONFIG_PATH: &str = "/sbin/ldconfig";
 

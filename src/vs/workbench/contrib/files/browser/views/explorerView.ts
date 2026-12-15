@@ -33,7 +33,7 @@ import { IWorkbenchThemeService } from '../../../../services/themes/common/workb
 import { ITreeContextMenuEvent, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
 import { MenuId, Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { ExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
+import { ExplorerItem, LargeFolderExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
 import { ResourceLabels } from '../../../../browser/labels.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IAsyncDataTreeViewState } from '../../../../../base/browser/ui/tree/asyncDataTree.js';
@@ -602,11 +602,15 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		}));
 
 		// Bind context keys
-		FilesExplorerFocusedContext.bindTo(this.tree.contextKeyService);
+		const filesExplorerFocused = FilesExplorerFocusedContext.bindTo(this.tree.contextKeyService);
 		ExplorerFocusedContext.bindTo(this.tree.contextKeyService);
 
 		// Update resource context based on focused element
-		this._register(this.tree.onDidChangeFocus(e => this.onFocusChanged(e.elements)));
+		this._register(this.tree.onDidChangeFocus(e => {
+			// Let the tree handle Enter instead of the file open/rename keybindings.
+			filesExplorerFocused.set(!(e.elements[0] instanceof LargeFolderExplorerItem));
+			this.onFocusChanged(e.elements);
+		}));
 		this.onFocusChanged([]);
 		// Open when selecting via keyboard
 		this._register(this.tree.onDidOpen(async e => {
@@ -623,6 +627,28 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 					// Do not react if clicking on directories
 					return;
 				}
+				if (element instanceof LargeFolderExplorerItem) {
+					// Keyboard selection changes can also request a preview while navigating.
+					if (DOM.isKeyboardEvent(e.browserEvent) && e.editorOptions.preserveFocus) {
+						return;
+					}
+					if (DOM.isMouseEvent(e.browserEvent) && (e.browserEvent.button !== 0 || e.browserEvent.shiftKey || e.sideBySide)) {
+						return;
+					}
+					const folder = element.folder;
+					if (!folder.allowLargeFolder()) {
+						return;
+					}
+					if (folder !== this.tree.getInput()) {
+						this.tree.setFocus([folder]);
+					}
+					await this.tree.updateChildren(folder, false);
+					if (folder === this.tree.getInput() && !this.tree.getFocus().length) {
+						this.tree.focusFirst();
+					}
+					return;
+				}
+
 				this.telemetryService.publicLog2<WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification>('workbenchActionExecuted', { id: 'workbench.files.openFile', from: 'explorer' });
 				try {
 					this.delegate?.willOpenElement(e.browserEvent);
@@ -691,13 +717,13 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		const folders = this.contextService.getWorkspace().folders;
 		const resource = stat ? stat.resource : folders[folders.length - 1].uri;
 		stat = stat || this.explorerService.findClosest(resource);
-		this.resourceContext.set(resource);
+		this.resourceContext.set(stat instanceof LargeFolderExplorerItem ? undefined : resource);
 		this.folderContext.set(!!stat && stat.isDirectory);
 		this.readonlyContext.set(!!stat && !!stat.isReadonly);
 		this.parentReadonlyContext.set(Boolean(stat?.parent?.isReadonly));
 		this.rootContext.set(!!stat && stat.isRoot);
 
-		if (resource) {
+		if (resource && !(stat instanceof LargeFolderExplorerItem)) {
 			const overrides = resource ? this.editorResolverService.getEditors(resource).map(editor => editor.id) : [];
 			this.availableEditorIdsContext.set(overrides.join(','));
 		} else {
@@ -706,7 +732,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 	}
 
 	private async onContextMenu(e: ITreeContextMenuEvent<ExplorerItem>): Promise<void> {
-		if (DOM.isEditableElement(e.browserEvent.target as HTMLElement)) {
+		if (e.element instanceof LargeFolderExplorerItem || DOM.isEditableElement(e.browserEvent.target as HTMLElement)) {
 			return;
 		}
 
@@ -737,7 +763,7 @@ export class ExplorerView extends ViewPane implements IExplorerView {
 		this.fileCopiedContextKey.set(await this.clipboardService.hasResources());
 		this.setContextKeys(stat);
 
-		const selection = this.tree.getSelection();
+		const selection = this.tree.getSelection().filter(item => !(item instanceof LargeFolderExplorerItem));
 
 		const roots = this.explorerService.roots; // If the click is outside of the elements pass the root resource if there is only one root. If there are multiple roots pass empty object.
 		let arg: URI | {};

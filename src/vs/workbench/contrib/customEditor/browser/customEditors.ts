@@ -315,11 +315,11 @@ export class CustomEditorResolverContribution extends Disposable implements IWor
 						singlePerResource: () => !(this.customEditorService.getCustomEditorCapabilities(contributedEditor.id)?.supportsMultipleEditorsPerDocument ?? false)
 					},
 					{
-						createEditorInput: ({ resource, label }, group) => {
-							return { editor: CustomEditorInput.create(this.instantiationService, { resource, viewType: contributedEditor.id, webviewTitle: undefined, preferredName: label, iconPath: undefined }, group.id) };
+						createEditorInput: ({ resource, label, options }, group) => {
+							return { editor: CustomEditorInput.create(this.instantiationService, { resource, viewType: contributedEditor.id, webviewTitle: undefined, preferredName: label, iconPath: undefined }, group.id, { initialMode: options?.initialMode }) };
 						},
-						createUntitledEditorInput: ({ resource }, group) => {
-							return { editor: CustomEditorInput.create(this.instantiationService, { resource: resource ?? URI.from({ scheme: Schemas.untitled, authority: `Untitled-${this._untitledCounter++}` }), viewType: contributedEditor.id, webviewTitle: undefined, preferredName: undefined, iconPath: undefined }, group.id) };
+						createUntitledEditorInput: ({ resource, options }, group) => {
+							return { editor: CustomEditorInput.create(this.instantiationService, { resource: resource ?? URI.from({ scheme: Schemas.untitled, authority: `Untitled-${this._untitledCounter++}` }), viewType: contributedEditor.id, webviewTitle: undefined, preferredName: undefined, iconPath: undefined }, group.id, { initialMode: options?.initialMode }) };
 						},
 						createDiffEditorInput: async (diffEditorInput, group) => {
 							await this.extensionService.activateByEvent(`onCustomEditor:${contributedEditor.id}`);

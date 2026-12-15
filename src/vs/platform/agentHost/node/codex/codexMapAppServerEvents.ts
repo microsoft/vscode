@@ -19,28 +19,30 @@ import { parseCodexDelegation } from './codexDelegation.js';
 import { unwrapShellInvocation } from './codexShellCommand.js';
 import { codexInlineCommandOutput, codexRetainedCommandOutputContent } from './codexTerminalOutput.js';
 import { CodexItemToolName, codexCollabAgentToolName } from './codexToolNames.js';
-import type { AgentMessageDeltaNotification } from './protocol/generated/v2/AgentMessageDeltaNotification.js';
-import type { CommandExecutionOutputDeltaNotification } from './protocol/generated/v2/CommandExecutionOutputDeltaNotification.js';
-import type { FileChangeOutputDeltaNotification } from './protocol/generated/v2/FileChangeOutputDeltaNotification.js';
-import type { FileChangePatchUpdatedNotification } from './protocol/generated/v2/FileChangePatchUpdatedNotification.js';
-import type { FileUpdateChange } from './protocol/generated/v2/FileUpdateChange.js';
-import type { ItemCompletedNotification } from './protocol/generated/v2/ItemCompletedNotification.js';
-import type { ItemStartedNotification } from './protocol/generated/v2/ItemStartedNotification.js';
-import type { McpToolCallProgressNotification } from './protocol/generated/v2/McpToolCallProgressNotification.js';
-import type { McpToolCallResult } from './protocol/generated/v2/McpToolCallResult.js';
-import type { ReasoningSummaryPartAddedNotification } from './protocol/generated/v2/ReasoningSummaryPartAddedNotification.js';
-import type { ReasoningSummaryTextDeltaNotification } from './protocol/generated/v2/ReasoningSummaryTextDeltaNotification.js';
-import type { ReasoningTextDeltaNotification } from './protocol/generated/v2/ReasoningTextDeltaNotification.js';
-import type { ThreadTokenUsageUpdatedNotification } from './protocol/generated/v2/ThreadTokenUsageUpdatedNotification.js';
-import type { TurnCompletedNotification } from './protocol/generated/v2/TurnCompletedNotification.js';
-import type { TurnError } from './protocol/generated/v2/TurnError.js';
-import type { TurnStartedNotification } from './protocol/generated/v2/TurnStartedNotification.js';
-import type { UserInput } from './protocol/generated/v2/UserInput.js';
-import type { WebSearchAction } from './protocol/generated/v2/WebSearchAction.js';
-import type { DynamicToolCallOutputContentItem } from './protocol/generated/v2/DynamicToolCallOutputContentItem.js';
-import type { JsonValue } from './protocol/generated/serde_json/JsonValue.js';
-import type { CollabAgentTool } from './protocol/generated/v2/CollabAgentTool.js';
-import type { CollabAgentState } from './protocol/generated/v2/CollabAgentState.js';
+import type {
+	AgentMessageDeltaNotification,
+	CollabAgentState,
+	CollabAgentTool,
+	CommandExecutionOutputDeltaNotification,
+	DynamicToolCallOutputContentItem,
+	FileChangeOutputDeltaNotification,
+	FileChangePatchUpdatedNotification,
+	FileUpdateChange,
+	ItemCompletedNotification,
+	ItemStartedNotification,
+	JsonValue,
+	McpToolCallProgressNotification,
+	McpToolCallResult,
+	ReasoningSummaryPartAddedNotification,
+	ReasoningSummaryTextDeltaNotification,
+	ReasoningTextDeltaNotification,
+	ThreadTokenUsageUpdatedNotification,
+	TurnCompletedNotification,
+	TurnError,
+	TurnStartedNotification,
+	UserInput,
+	V2WebSearchAction as WebSearchAction,
+} from './protocol/generated/codexProtocol.js';
 
 /**
  * Per-session mutable state held by the mapper. Carries the bookkeeping
