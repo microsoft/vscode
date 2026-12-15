@@ -68,18 +68,17 @@ suite('Open Markdown document link', () => {
 	});
 
 	test('resolves absolute local paths instead of joining them to the document folder', () => {
-		const doc = vscode.Uri.file('/workspace/docs/readme.md');
-		const resolve = (link: string, from = doc) => getAbsoluteLocalFileUri(link, from)?.toString();
+		const resolve = (link: string) => getAbsoluteLocalFileUri(link)?.toString();
 		assert.deepStrictEqual({
 			forwardSlash: resolve('c:/notes/todo.md'),
 			upperCase: resolve('C:/notes/todo.md'),
 			backslash: resolve('C:\\notes\\todo.md'),
+			encodedBackslash: resolve('C:%5Cnotes%5Ctodo.md'),
 			leadingSlash: resolve('/c:/notes/todo.md'),
 			encodedSpace: resolve('c:/my%20notes/todo.md'),
 			lineFragment: resolve('c:/notes/todo.md#L10'),
+			query: resolve('c:/notes/todo.md?plain=1#L10'),
 			fileUri: resolve('file:///c:/notes/todo.md'),
-			remote: resolve('c:/notes/todo.md', vscode.Uri.parse('vscode-remote://wsl+ubuntu/home/me/readme.md')),
-			untitled: resolve('c:/notes/todo.md', vscode.Uri.parse('untitled:Untitled-1')),
 			relative: resolve('./todo.md'),
 			workspaceRoot: resolve('/notes/todo.md'),
 			https: resolve('https://example.com/c:/x'),
@@ -87,12 +86,12 @@ suite('Open Markdown document link', () => {
 			forwardSlash: 'file:///c%3A/notes/todo.md',
 			upperCase: 'file:///c%3A/notes/todo.md',
 			backslash: 'file:///c%3A/notes/todo.md',
+			encodedBackslash: 'file:///c%3A/notes/todo.md',
 			leadingSlash: 'file:///c%3A/notes/todo.md',
 			encodedSpace: 'file:///c%3A/my%20notes/todo.md',
 			lineFragment: 'file:///c%3A/notes/todo.md#L10',
+			query: 'file:///c%3A/notes/todo.md#L10',
 			fileUri: 'file:///c%3A/notes/todo.md',
-			remote: 'vscode-remote://wsl%2Bubuntu/c%3A/notes/todo.md',
-			untitled: 'file:///c%3A/notes/todo.md',
 			relative: undefined,
 			workspaceRoot: undefined,
 			https: undefined,
@@ -107,15 +106,24 @@ suite('Open Markdown document link', () => {
 				return undefined;
 			},
 		});
+		const resolve = async (link: string) => {
+			const target = await opener.resolveDocumentLink(link, vscode.Uri.file('/workspace/readme.md'));
+			return target && { kind: target.kind, uri: vscode.Uri.from(target.uri).toString(), fragment: target.kind === 'file' ? target.fragment : undefined };
+		};
 
-		const target = await opener.resolveDocumentLink('c:/notes/todo.md#intro', vscode.Uri.file('/workspace/readme.md'));
+		const targets = {
+			drivePath: await resolve('c:/notes/todo.md#intro'),
+			encodedBackslash: await resolve('C:%5Cnotes%5Ctodo.md'),
+			fileUri: await resolve('file:///c:/notes/todo.md'),
+		};
 
-		assert.deepStrictEqual({
-			resolveCalls,
-			target: target && { kind: target.kind, uri: vscode.Uri.from(target.uri).toString(), fragment: target.kind === 'file' ? target.fragment : undefined },
-		}, {
+		assert.deepStrictEqual({ resolveCalls, targets }, {
 			resolveCalls: 0,
-			target: { kind: 'file', uri: 'file:///c%3A/notes/todo.md', fragment: 'intro' },
+			targets: {
+				drivePath: { kind: 'file', uri: 'file:///c%3A/notes/todo.md', fragment: 'intro' },
+				encodedBackslash: { kind: 'file', uri: 'file:///c%3A/notes/todo.md', fragment: undefined },
+				fileUri: { kind: 'file', uri: 'file:///c%3A/notes/todo.md', fragment: undefined },
+			},
 		});
 	});
 });

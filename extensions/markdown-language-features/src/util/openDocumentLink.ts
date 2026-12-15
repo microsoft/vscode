@@ -39,7 +39,7 @@ export class MdLinkOpener {
 		}
 
 		// The language service joins drive paths to the document folder and does not resolve `file:` links
-		const localFileUri = getAbsoluteLocalFileUri(linkText, fromResource);
+		const localFileUri = getAbsoluteLocalFileUri(linkText);
 		if (localFileUri) {
 			return resolveLocalFileTarget(localFileUri);
 		}
@@ -198,7 +198,7 @@ async function openExternal(uri: vscode.Uri, viewColumn?: vscode.ViewColumn, ope
 /**
  * Parses a Windows drive path (`c:/a.md`, `C:\a.md`, `/c:/a.md`) or `file:` link into a URI.
  */
-export function getAbsoluteLocalFileUri(linkText: string, fromResource: vscode.Uri): vscode.Uri | undefined {
+export function getAbsoluteLocalFileUri(linkText: string): vscode.Uri | undefined {
 	if (/^file:/i.test(linkText)) {
 		try {
 			return vscode.Uri.parse(linkText, true);
@@ -207,7 +207,7 @@ export function getAbsoluteLocalFileUri(linkText: string, fromResource: vscode.U
 		}
 	}
 
-	const match = /^\/?(?<path>[a-z]:[\\/][^#]*)(?:#(?<fragment>.*))?$/is.exec(linkText);
+	const match = /^\/?(?<path>[a-z]:(?:[\\/]|%5c)[^?#]*)(?:\?[^#]*)?(?:#(?<fragment>.*))?$/is.exec(linkText);
 	if (!match?.groups) {
 		return undefined;
 	}
@@ -219,10 +219,7 @@ export function getAbsoluteLocalFileUri(linkText: string, fromResource: vscode.U
 		// Keep a literal `%` that is not percent-encoding
 	}
 	path = '/' + path.replace(/\\/g, '/');
-
-	// In a remote window the path belongs to the remote machine, like the document itself
-	const base = fromResource.scheme === 'vscode-remote' ? fromResource : vscode.Uri.file('/');
-	return base.with({ path, query: '', fragment: match.groups.fragment ?? '' });
+	return vscode.Uri.file('/').with({ path, fragment: match.groups.fragment ?? '' });
 }
 
 /**
@@ -245,7 +242,7 @@ async function resolveLocalFileTarget(uri: vscode.Uri): Promise<proto.ResolvedDo
  * Parses URI-like absolute links while leaving Windows drive paths unresolved.
  */
 export function getAbsoluteUri(linkText: string): vscode.Uri | undefined {
-	return !/^[a-z]:[\\/]/i.test(linkText) && /^[a-z][a-z0-9+.-]*:/i.test(linkText)
+	return !/^[a-z]:(?:[\\/]|%5c)/i.test(linkText) && /^[a-z][a-z0-9+.-]*:/i.test(linkText)
 		? vscode.Uri.parse(linkText, true)
 		: undefined;
 }
