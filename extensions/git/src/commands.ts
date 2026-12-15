@@ -4072,15 +4072,12 @@ export class CommandCenter {
 		const remotes = repository.remotes;
 
 		if (remotes.length === 0) {
-			if (pushOptions.silent) {
-				return;
-			}
+			if (!pushOptions.silent) {
+				const message = l10n.t('Your repository has no remotes configured to push to.');
+				const choices = new Map([[l10n.t('Add Remote'), () => this.addRemote(repository)]]);
 
-			const addRemote = l10n.t('Add Remote');
-			const result = await window.showWarningMessage(l10n.t('Your repository has no remotes configured to push to.'), addRemote);
-
-			if (result === addRemote) {
-				await this.addRemote(repository);
+				// Don't keep Commit & Push busy while the notification is pending.
+				void this.showErrorNotification('warning', message, {}, choices);
 			}
 
 			return;
