@@ -12,6 +12,7 @@ import { autorunDelta, autorunIterableDelta, IObservable } from '../../../../bas
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ConfirmationOption, ConfirmationOptionKind } from '../../../../platform/agentHost/common/state/protocol/state.js';
 import { FocusMode } from '../../../../platform/native/common/native.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IHostService } from '../../../services/host/browser/host.js';
@@ -63,8 +64,13 @@ export async function showChatSessionToast(hostService: IHostService, targetWind
 interface IPendingApproval {
 	readonly invocation: IChatToolInvocation;
 	readonly state: IChatToolInvocation.State;
-	/** The terminal command line as the notification found it, which the user may still edit in the session. */
-	readonly terminalCommandLine: string | undefined;
+	/** What an approval sends as the notification found it, which the user may still edit in the session. */
+	readonly editableInput: string;
+	/**
+	 * The option that approves a confirmation offering its own: the one its primary button in the
+	 * session gives, which the notification names as that button does.
+	 */
+	readonly approveOption: ConfirmationOption | undefined;
 }
 
 /** Backticks read badly in OS toasts. */
@@ -211,7 +217,8 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				body: hasSeveralPending
 					? localize('severalPendingDetail', "{0} requests need your review.", pending.count)
 					: this._getNotificationBody(info, isQuestionCarousel, approval),
-				actions: [approval ? localize('allowAction', "Allow") : localize('openChatAction', "Open Session")],
+				// An option is named to the letter, as it may be the very answer it gives
+				actions: [approval ? approval.approveOption?.label ?? localize('allowAction', "Allow") : localize('openChatAction', "Open Session")],
 				dedupeKey: getChatNotificationDedupeKey(getChatNotificationResource(model), ChatNotificationKind.NeedsInput),
 			}, cts.token);
 			if (cts.token.isCancellationRequested) {
@@ -288,10 +295,13 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		if (state !== approval.state || (state.type !== IChatToolInvocation.StateKind.WaitingForConfirmation && state.type !== IChatToolInvocation.StateKind.WaitingForPostApproval)) {
 			return false;
 		}
-		if (!this._getLastResponseParts(sessionResource).includes(approval.invocation) || this._getTerminalCommandLine(approval.invocation) !== approval.terminalCommandLine) {
+		if (!this._getLastResponseParts(sessionResource).includes(approval.invocation) || this._getEditableInput(approval.invocation) !== approval.editableInput) {
 			return false;
 		}
-		state.confirm({ type: ToolConfirmKind.UserAction });
+		const option = approval.approveOption;
+		state.confirm(option
+			? { type: ToolConfirmKind.UserAction, selectedButton: option.id, selectedButtonKind: option.kind }
+			: { type: ToolConfirmKind.UserAction });
 		return true;
 	}
 
@@ -311,7 +321,10 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 				const state = part.state.get();
 				if (state.type === IChatToolInvocation.StateKind.WaitingForConfirmation || state.type === IChatToolInvocation.StateKind.WaitingForPostApproval) {
 					count++;
-					approval ??= { invocation: part, state, terminalCommandLine: this._getTerminalCommandLine(part) };
+					const approveOption = this._getApproveOption(state);
+					if (count === 1 && approveOption !== false && !this._asksForChoice(part)) {
+						approval = { invocation: part, state, editableInput: this._getEditableInput(part), approveOption };
+					}
 				} else if (state.type === IChatToolInvocation.StateKind.WaitingForAuthentication) {
 					count++;
 				}
@@ -349,11 +362,57 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 		return terminalData.commandLine.userEdited ?? terminalData.commandLine.forDisplay ?? terminalData.commandLine.toolEdited ?? terminalData.commandLine.original;
 	}
 
-	/** Every form of the invocation's terminal command, to tell whether any of them changed. */
-	private _getTerminalCommandLine(invocation: IChatToolInvocation): string | undefined {
-		return invocation.toolSpecificData?.kind === 'terminal'
-			? JSON.stringify(migrateLegacyTerminalToolSpecificData(invocation.toolSpecificData).commandLine)
-			: undefined;
+	/**
+	 * The option that a confirmation offering its own is approved with: the first that approves, which
+	 * is its primary button in the session. `undefined` for a confirmation without options, which is
+	 * simply allowed, and `false` where nothing approves it or every approval is one of several
+	 * grants to choose from, such as for how long to allow a path.
+	 */
+	private _getApproveOption(state: IChatToolInvocation.State): ConfirmationOption | undefined | false {
+		const options = state.type === IChatToolInvocation.StateKind.WaitingForConfirmation ? state.confirmationMessages?.customOptions : undefined;
+		if (!options?.length) {
+			return undefined;
+		}
+		const approveOptions = options.filter(option => option.kind === ConfirmationOptionKind.Approve);
+		const primary = approveOptions.at(0);
+		return primary && (approveOptions.length === 1 || primary.group === undefined) ? primary : false;
+	}
+
+	/**
+	 * Whether the invocation's confirmation asks for more than to allow it, such as which comments
+	 * to reveal or extensions to install first: something that only the session offers. So
+	 * does input that the user edited, which the confirmation's text no longer describes.
+	 */
+	private _asksForChoice(invocation: IChatToolInvocation): boolean {
+		const data = invocation.toolSpecificData;
+		switch (data?.kind) {
+			case 'modifiedFilesConfirmation':
+			case 'agentFeedbackReviewConfirmation':
+			case 'connectorSuggestion':
+			case 'extensions':
+				return true;
+			case 'input':
+				return data.userEdited === true;
+			case 'terminal': {
+				const terminalData = migrateLegacyTerminalToolSpecificData(data);
+				return !!terminalData.missingSandboxDependencies?.length || !!terminalData.sandboxRemediations?.length;
+			}
+			default:
+				return false;
+		}
+	}
+
+	/**
+	 * What the user can edit in the invocation's confirmation, which changes in place: every form of
+	 * a terminal command or the input of another tool, and the feedback that goes with the decision.
+	 * Serialized, to tell whether any of it changed.
+	 */
+	private _getEditableInput(invocation: IChatToolInvocation): string {
+		const data = invocation.toolSpecificData;
+		const input = data?.kind === 'terminal' ? migrateLegacyTerminalToolSpecificData(data).commandLine
+			: data?.kind === 'input' ? data.rawInput
+				: undefined;
+		return JSON.stringify({ input, feedback: invocation.confirmationFeedback });
 	}
 
 	private _isQuestionCarouselPending(sessionResource: URI): boolean {

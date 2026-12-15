@@ -13,10 +13,11 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ConfirmationOption, ConfirmationOptionKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { FocusMode } from '../../../../../platform/native/common/native.js';
 import { IChatWidget, IChatWidgetService } from '../../browser/chat.js';
 import { ChatWindowNotifier } from '../../browser/chatWindowNotifier.js';
-import { IChatConfirmation, IChatResponseErrorDetails, IChatService, IChatTerminalToolInvocationData, IChatToolInvocation, ToolConfirmKind } from '../../common/chatService/chatService.js';
+import { ConfirmedReason, IChatConfirmation, IChatResponseErrorDetails, IChatService, IChatTerminalToolInvocationData, IChatToolInputInvocationData, IChatToolInvocation, ToolConfirmKind } from '../../common/chatService/chatService.js';
 import { ChatConfiguration, ChatNotificationMode } from '../../common/constants.js';
 import { setChatNotificationResource } from '../../common/chatNotification.js';
 import { IChatSessionAttentionService } from '../../common/sessionObserver/chatSessionObserver.js';
@@ -147,14 +148,15 @@ function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: {
 }
 
 /** A tool invocation waiting for approval that records whether it was approved. */
-function createPendingTool(options: { toolSpecificData?: IChatTerminalToolInvocationData; onDidConfirm?: () => void } = {}): { tool: IChatToolInvocation; isConfirmed: () => boolean; skip: () => void } {
-	let confirmed = false;
+function createPendingTool(options: { toolSpecificData?: IChatToolInvocation['toolSpecificData']; customOptions?: ConfirmationOption[]; onDidConfirm?: () => void } = {}): { tool: IChatToolInvocation; isConfirmed: () => boolean; confirmedWith: () => ConfirmedReason | undefined; skip: () => void } {
+	let confirmedWith: ConfirmedReason | undefined;
 	const skip = () => state.set({ type: IChatToolInvocation.StateKind.Cancelled, reason: ToolConfirmKind.Skipped, parameters: undefined }, undefined);
 	const state = observableValue<IChatToolInvocation.State>('tool-state', {
 		type: IChatToolInvocation.StateKind.WaitingForConfirmation,
 		parameters: undefined,
-		confirm: () => {
-			confirmed = true;
+		confirmationMessages: options.customOptions && { title: 'Confirm?', customOptions: options.customOptions },
+		confirm: reason => {
+			confirmedWith = reason;
 			skip();
 			options.onDidConfirm?.();
 		},
@@ -163,8 +165,9 @@ function createPendingTool(options: { toolSpecificData?: IChatTerminalToolInvoca
 		override readonly kind = 'toolInvocation';
 		override readonly state = state;
 		override readonly toolSpecificData = options.toolSpecificData;
+		override confirmationFeedback: string | undefined = undefined;
 	};
-	return { tool, isConfirmed: () => confirmed, skip };
+	return { tool, isConfirmed: () => !!confirmedWith, confirmedWith: () => confirmedWith, skip };
 }
 
 suite('ChatWindowNotifier', () => {
@@ -403,6 +406,75 @@ suite('ChatWindowNotifier', () => {
 		});
 	});
 
+	test('opens the session for an approval that asks for a choice', async () => {
+		const { model, requestNeedsInput, parts } = createModel(store, 'choice');
+		const host = createNotifier(model);
+		host.keepToastsOpen = true;
+		const review = createPendingTool({ toolSpecificData: { kind: 'agentFeedbackReviewConfirmation', options: ['Reveal Selected'] } });
+		// Input that the user edited already, which the text of its confirmation no longer describes.
+		const edited = createModel(store, 'edited-input');
+		const editedHost = createNotifier(edited.model);
+		editedHost.keepToastsOpen = true;
+		const input = createPendingTool({ toolSpecificData: { kind: 'input', rawInput: { path: 'secrets.txt' }, userEdited: true } });
+
+		parts.push(review.tool);
+		requestNeedsInput.set({ title: 'Fix choice', detail: 'Reveal comments?' }, undefined);
+		edited.parts.push(input.tool);
+		edited.requestNeedsInput.set({ title: 'Fix edited-input', detail: 'Read notes.txt?' }, undefined);
+		await flushNotifications();
+		host.answerToast();
+		editedHost.answerToast();
+		await flushNotifications();
+
+		assert.deepStrictEqual({
+			toasts: [...host.toasts, ...editedHost.toasts].map(toast => ({ body: toast.body, actions: toast.actions })),
+			confirmed: [review.isConfirmed(), input.isConfirmed()],
+			opened: openedSessions,
+		}, {
+			toasts: [{ body: 'Reveal comments?', actions: ['Open Session'] }, { body: 'Read notes.txt?', actions: ['Open Session'] }],
+			confirmed: [false, false],
+			opened: ['test:/choice', 'test:/edited-input'],
+		});
+	});
+
+	test('names and allows with the option that approves a confirmation offering its own', async () => {
+		const single = createModel(store, 'single-option');
+		const singleHost = createNotifier(single.model);
+		const several = createModel(store, 'several-options');
+		const severalHost = createNotifier(several.model);
+		const deploy: ConfirmationOption = { id: 'Deploy', label: 'Deploy `main`', kind: ConfirmationOptionKind.Approve };
+		const cancel: ConfirmationOption = { id: 'Cancel', label: 'Cancel', kind: ConfirmationOptionKind.Deny };
+		const always: ConfirmationOption = { id: 'Always Deploy', label: 'Always Deploy', kind: ConfirmationOptionKind.Approve, group: 1 };
+		const one = createPendingTool({ customOptions: [deploy, cancel] });
+		const many = createPendingTool({ customOptions: [deploy, always, cancel] });
+		// Only grants to choose from, none of which is chosen for the user.
+		const grants = createModel(store, 'grants');
+		const grantsHost = createNotifier(grants.model);
+		const scoped = createPendingTool({ customOptions: [{ ...always, id: 'For This Session', label: 'For This Session' }, always, cancel] });
+
+		for (const [{ requestNeedsInput, parts }, host, tool] of [[single, singleHost, one], [several, severalHost, many], [grants, grantsHost, scoped]] as const) {
+			host.keepToastsOpen = true;
+			parts.push(tool.tool);
+			requestNeedsInput.set({ title: 'Fix', detail: 'Deploy?' }, undefined);
+		}
+		await flushNotifications();
+		singleHost.answerToast();
+		severalHost.answerToast();
+		grantsHost.answerToast();
+		await flushNotifications();
+
+		const withDeploy = { type: ToolConfirmKind.UserAction, selectedButton: 'Deploy', selectedButtonKind: ConfirmationOptionKind.Approve };
+		assert.deepStrictEqual({
+			actions: [singleHost.toasts[0].actions, severalHost.toasts[0].actions, grantsHost.toasts[0].actions],
+			confirmedWith: [one.confirmedWith(), many.confirmedWith(), scoped.confirmedWith()],
+			opened: openedSessions,
+		}, {
+			actions: [['Deploy `main`'], ['Deploy `main`'], ['Open Session']],
+			confirmedWith: [withDeploy, withDeploy, undefined],
+			opened: ['test:/grants'],
+		});
+	});
+
 	test('notifies once when input is needed again before the notification shows', async () => {
 		const { model, requestNeedsInput } = createModel(store, 'again');
 		const host = createNotifier(model);
@@ -427,8 +499,15 @@ suite('ChatWindowNotifier', () => {
 		const terminalData: IChatTerminalToolInvocationData = { kind: 'terminal', commandLine: { original: 'ls' }, language: 'sh' };
 		const terminal = createPendingTool({ toolSpecificData: terminalData });
 		const detached = createPendingTool();
+		const changed = createModel(store, 'changed-input');
+		const changedHost = createNotifier(changed.model);
+		const inputData: IChatToolInputInvocationData = { kind: 'input', rawInput: { path: 'notes.txt' } };
+		const input = createPendingTool({ toolSpecificData: inputData });
+		const commented = createModel(store, 'commented');
+		const commentedHost = createNotifier(commented.model);
+		const feedback = createPendingTool();
 
-		for (const [{ requestNeedsInput, parts }, host, tool] of [[answered, answeredHost, described], [edited, editedHost, terminal], [removed, removedHost, detached]] as const) {
+		for (const [{ requestNeedsInput, parts }, host, tool] of [[answered, answeredHost, described], [edited, editedHost, terminal], [removed, removedHost, detached], [changed, changedHost, input], [commented, commentedHost, feedback]] as const) {
 			host.keepToastsOpen = true;
 			parts.push(tool.tool);
 			requestNeedsInput.set({ title: 'Fix', detail: 'Read file?' }, undefined);
@@ -441,19 +520,23 @@ suite('ChatWindowNotifier', () => {
 		terminalData.commandLine.userEdited = 'rm -rf .';
 		// Removed from the response.
 		removed.parts.length = 0;
-		for (const host of [answeredHost, editedHost, removedHost]) {
+		// Edited in the session to be called with another input.
+		inputData.rawInput = { path: 'secrets.txt' };
+		// Given feedback in the session, which an approval would send along.
+		feedback.tool.confirmationFeedback = 'Only this once';
+		for (const host of [answeredHost, editedHost, removedHost, changedHost, commentedHost]) {
 			host.answerToast();
 		}
 		await flushNotifications();
 
 		assert.deepStrictEqual({
-			bodies: [answeredHost, editedHost, removedHost].map(host => host.toasts.map(toast => toast.body)),
-			confirmed: [described.isConfirmed(), later.isConfirmed(), terminal.isConfirmed(), detached.isConfirmed()],
+			bodies: [answeredHost, editedHost, removedHost, changedHost, commentedHost].map(host => host.toasts.map(toast => toast.body)),
+			confirmed: [described.isConfirmed(), later.isConfirmed(), terminal.isConfirmed(), detached.isConfirmed(), input.isConfirmed(), feedback.isConfirmed()],
 			opened: openedSessions,
 		}, {
-			bodies: [['Read file?'], ['ls'], ['Read file?']],
-			confirmed: [false, false, false, false],
-			opened: ['test:/answered', 'test:/edited', 'test:/removed'],
+			bodies: [['Read file?'], ['ls'], ['Read file?'], ['Read file?'], ['Read file?']],
+			confirmed: [false, false, false, false, false, false],
+			opened: ['test:/answered', 'test:/edited', 'test:/removed', 'test:/changed-input', 'test:/commented'],
 		});
 	});
 
