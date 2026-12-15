@@ -690,10 +690,19 @@ export class PaneView extends Disposable {
 			// clamps the scroll position to the content's animated size
 			const pane = this.paneToReveal;
 			this.paneToReveal = undefined;
-			if (pane) {
+			if (pane && !this.isFocusInOtherPane(pane)) {
 				this.revealPane(pane);
 			}
 		}, 200);
+	}
+
+	/**
+	 * Whether focus is in a pane of this view other than the given one, e.g.
+	 * because the user moved to the next pane header while a pane expanded.
+	 */
+	private isFocusInOtherPane(pane: Pane): boolean {
+		const activeElement = this.element.ownerDocument.activeElement;
+		return !!activeElement && this.element.contains(activeElement) && !pane.element.contains(activeElement);
 	}
 
 	private getPaneHeaderElements(): HTMLElement[] {
