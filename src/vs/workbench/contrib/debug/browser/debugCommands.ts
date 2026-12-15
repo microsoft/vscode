@@ -36,7 +36,7 @@ import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { IExtensionsWorkbenchService } from '../../extensions/common/extensions.js';
 import { TEXT_FILE_EDITOR_ID } from '../../files/common/files.js';
-import { CONTEXT_BREAKPOINTS_FOCUSED, CONTEXT_DEBUG_STATE, CONTEXT_DEBUG_UX, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_DISASSEMBLY_VIEW_FOCUS, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS, CONTEXT_EXPRESSION_SELECTED, CONTEXT_FOCUSED_SESSION_IS_ATTACH, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, CONTEXT_IN_DEBUG_MODE, CONTEXT_IN_DEBUG_REPL, CONTEXT_JUMP_TO_CURSOR_SUPPORTED, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, CONTEXT_WATCH_EXPRESSIONS_FOCUSED, DataBreakpointSetType, EDITOR_CONTRIBUTION_ID, getStateLabel, IConfig, IDataBreakpointInfoResponse, IDebugConfiguration, IDebugEditorContribution, IDebugService, IDebugSession, IEnablement, IExceptionBreakpoint, isFrameDeemphasized, IStackFrame, IThread, REPL_VIEW_ID, State, VIEWLET_ID } from '../common/debug.js';
+import { CONTEXT_BREAKPOINTS_FOCUSED, CONTEXT_DEBUG_STATE, CONTEXT_DEBUG_UX, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_DISASSEMBLY_VIEW_FOCUS, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS, CONTEXT_EXPRESSION_SELECTED, CONTEXT_FOCUSED_SESSION_IS_ATTACH, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, CONTEXT_IN_DEBUG_MODE, CONTEXT_IN_DEBUG_REPL, CONTEXT_JUMP_TO_CURSOR_SUPPORTED, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, CONTEXT_VARIABLES_FOCUSED, CONTEXT_WATCH_EXPRESSIONS_FOCUSED, DataBreakpointSetType, EDITOR_CONTRIBUTION_ID, getStateLabel, IConfig, IDataBreakpointInfoResponse, IDebugConfiguration, IDebugEditorContribution, IDebugService, IDebugSession, IEnablement, IExceptionBreakpoint, IStackFrame, IThread, REPL_VIEW_ID, State, VIEWLET_ID } from '../common/debug.js';
 import { canSetVariableValue } from '../common/debugContext.js';
 import { Breakpoint, Expression, Thread, Variable } from '../common/debugModel.js';
 import { saveAllBeforeDebugStart, resolveChildSession } from '../common/debugUtils.js';
@@ -280,9 +280,10 @@ function goToTopOfCallStack(debugService: IDebugService) {
 }
 
 /**
- * Finds next frame that is not skipped by SkipFiles. Skips frame at index and starts searching at next.
+ * Finds the next frame that can be focused, skipping label frames. Deemphasized frames are
+ * not skipped, since they can be focused from the Call Stack view as well. Skips frame at index and starts searching at next.
  * Must satisfy `0 <= startIndex <= callStack - 1`
- * @param down specifies whether to search downwards if the current file is skipped.
+ * @param down specifies whether to search downwards if the current frame is skipped.
  * @param callStack the call stack to search
  * @param startIndex the index to start the search at
  */
@@ -313,7 +314,7 @@ function findNextVisibleFrame(down: boolean, callStack: readonly IStackFrame[], 
 		}
 
 		currFrame = callStack[index];
-		if (!isFrameDeemphasized(currFrame)) {
+		if (currFrame.presentationHint !== 'label') {
 			return currFrame;
 		}
 	} while (index !== startIndex); // end loop when we've just checked the start index, since that should be the last one checked
