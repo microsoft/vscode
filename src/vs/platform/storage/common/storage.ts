@@ -229,19 +229,25 @@ export interface IStorageService {
 	flush(reason?: WillSaveStateReason): Promise<void>;
 
 	/**
-	 * Works like `store`, but sends the value to the other windows
-	 * without the usual delay.
+	 * Works like `store`, with two differences:
+	 * - The value is written to the underlying storage immediately, and
+	 *   not after a delay.
+	 * - Other windows that share the storage are notified immediately,
+	 *   and not after a delay.
 	 *
 	 * Use this only when other windows need the value immediately. Each
-	 * call sends a separate message to every window, so do not use it
-	 * for values that change often.
+	 * call causes a separate write and a separate change event in every
+	 * window, so do not use it for values that change often.
 	 *
-	 * @returns a `Promise` that resolves when the value is saved and
-	 * sent to the other windows. They receive it shortly after. The
-	 * promise rejects if the value could not be saved. In that case,
-	 * the value is not saved later.
+	 * Unlike `store`, this is not ignored while the window is shutting
+	 * down: the value is written, or the promise rejects.
+	 *
+	 * @returns a `Promise` that resolves when the value is written. The
+	 * other windows receive the change event shortly after. The promise
+	 * rejects if the value could not be written. In that case, this
+	 * window keeps the value, but it is not written later.
 	 */
-	storeImmediately(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void>;
+	storeImmediately(key: string, value: StorageValue, scope: StorageScope, target: StorageTarget): Promise<void>;
 }
 
 export const enum StorageScope {
@@ -340,6 +346,35 @@ export function loadKeyTargets(storage: IStorage): IKeyTargets {
 	}
 
 	return Object.create(null);
+}
+
+/**
+ * Sets the target of a key in the given key targets, or removes it if
+ * the target is `undefined`.
+ *
+ * @returns whether the key targets changed.
+ */
+function setKeyTarget(keyTargets: IKeyTargets, key: string, target: StorageTarget | undefined): boolean {
+
+	// Add
+	if (typeof target === 'number') {
+		if (keyTargets[key] === target) {
+			return false;
+		}
+
+		keyTargets[key] = target;
+
+		return true;
+	}
+
+	// Remove
+	if (typeof keyTargets[key] !== 'number') {
+		return false;
+	}
+
+	delete keyTargets[key];
+
+	return true;
 }
 
 export abstract class AbstractStorageService extends Disposable implements IStorageService {
@@ -566,22 +601,9 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 	}
 
 	protected updateKeyTarget(key: string, scope: StorageScope, target: StorageTarget | undefined, external = false): void {
-
-		// Add
 		const keyTargets = this.getKeyTargets(scope);
-		if (typeof target === 'number') {
-			if (keyTargets[key] !== target) {
-				keyTargets[key] = target;
-				this.getStorage(scope)?.set(TARGET_KEY, JSON.stringify(keyTargets), external);
-			}
-		}
-
-		// Remove
-		else {
-			if (typeof keyTargets[key] === 'number') {
-				delete keyTargets[key];
-				this.getStorage(scope)?.set(TARGET_KEY, JSON.stringify(keyTargets), external);
-			}
+		if (setKeyTarget(keyTargets, key, target)) {
+			this.getStorage(scope)?.set(TARGET_KEY, JSON.stringify(keyTargets), external);
 		}
 	}
 
@@ -679,8 +701,29 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 		}
 	}
 
-	async storeImmediately(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
-		this.store(key, value, scope, target);
+	async storeImmediately(key: string, value: StorageValue, scope: StorageScope, target: StorageTarget): Promise<void> {
+		const storage = this.getStorage(scope);
+		if (!storage) {
+			throw new Error(`Cannot store '${key}' because there is no storage for its scope`);
+		}
+
+		// The key and its target are written in one update. The key targets
+		// are read from the storage, and not from `getKeyTargets`: after the
+		// storage was closed, `store` still adds targets there for keys that
+		// it does not store.
+		const items = new Map<string, StorageValue>([[key, value]]);
+		const keyTargets = loadKeyTargets(storage);
+		if (setKeyTarget(keyTargets, key, isUndefinedOrNull(value) ? undefined : target)) {
+			items.set(TARGET_KEY, JSON.stringify(keyTargets));
+		}
+
+		// Update our datastructures but send events only after
+		let written: Promise<void> = Promise.resolve();
+		this.withPausedEmitters(() => {
+			written = storage.setImmediately(items);
+		});
+
+		return written;
 	}
 
 	async log(): Promise<void> {

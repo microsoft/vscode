@@ -10,8 +10,8 @@ import { joinPath } from '../../../base/common/resources.js';
 import { IStorage, Storage } from '../../../base/parts/storage/common/storage.js';
 import { IEnvironmentService } from '../../environment/common/environment.js';
 import { IRemoteService } from '../../ipc/common/services.js';
-import { AbstractStorageService, isProfileUsingDefaultStorage, StorageScope, StorageTarget, WillSaveStateReason } from './storage.js';
-import { ApplicationStorageDatabaseClient, ApplicationSharedStorageDatabaseClient, IBaseSerializableStorageRequest, ISerializableUpdateRequest, ProfileStorageDatabaseClient, WorkspaceStorageDatabaseClient } from './storageIpc.js';
+import { AbstractStorageService, isProfileUsingDefaultStorage, StorageScope, WillSaveStateReason } from './storage.js';
+import { ApplicationStorageDatabaseClient, ApplicationSharedStorageDatabaseClient, ProfileStorageDatabaseClient, WorkspaceStorageDatabaseClient } from './storageIpc.js';
 import { isUserDataProfile, IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
 import { IAnyWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 
@@ -136,46 +136,6 @@ export class RemoteStorageService extends AbstractStorageService {
 				return this.profileStorage;
 			default:
 				return this.workspaceStorage;
-		}
-	}
-
-	override async storeImmediately(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
-
-		// Update this window first, like `store` does
-		this.store(key, value, scope, target);
-
-		const request = this.getStorageRequest(scope);
-		if (!request) {
-			return; // workspace storage is not shared with other windows
-		}
-
-		// `store` also added the value to the pending changes of this window.
-		// Remove it, because the value is sent directly below. Otherwise the
-		// next flush would send the value a second time, and that could
-		// overwrite a newer value from another window.
-		this.getStorage(scope)?.discardPending(key);
-
-		// Send the value now, and ask for the change event to be sent to all
-		// windows immediately.
-		const update: ISerializableUpdateRequest = { ...request, announce: true };
-		if (value === undefined) {
-			update.delete = [key];
-		} else {
-			update.insert = [[key, value]];
-		}
-		await this.remoteService.getChannel('storage').call('updateItems', update);
-	}
-
-	private getStorageRequest(scope: StorageScope): IBaseSerializableStorageRequest | undefined {
-		switch (scope) {
-			case StorageScope.APPLICATION_SHARED:
-				return { profile: undefined, workspace: undefined, applicationShared: true };
-			case StorageScope.APPLICATION:
-				return { profile: undefined, workspace: undefined };
-			case StorageScope.PROFILE:
-				return { profile: isProfileUsingDefaultStorage(this.profileStorageProfile) ? undefined : this.profileStorageProfile, workspace: undefined };
-			default:
-				return undefined;
 		}
 	}
 

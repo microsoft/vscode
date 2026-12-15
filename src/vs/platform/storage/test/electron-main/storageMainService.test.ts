@@ -27,7 +27,7 @@ import product from '../../../product/common/product.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { BaseSecretStorageService, CROSS_APP_SHARED_SECRET_KEYS, secretStorageKey } from '../../../secrets/common/secrets.js';
 import { SaveStrategy, StateService } from '../../../state/node/stateService.js';
-import { IS_NEW_KEY, StorageScope, StorageTarget } from '../../common/storage.js';
+import { IS_NEW_KEY, StorageScope, StorageTarget, TARGET_KEY } from '../../common/storage.js';
 import { IBaseSerializableStorageRequest, ISerializableCompareAndSwapRequest, ISerializableCompareAndSwapResult, ISerializableItemsChangeEvent, ISerializableUpdateRequest } from '../../common/storageIpc.js';
 import { RemoteStorageService } from '../../common/storageService.js';
 import { IStorageChangeEvent, IStorageMain, IStorageMainOptions } from '../../electron-main/storageMain.js';
@@ -39,6 +39,7 @@ import { IUserDataProfile } from '../../../userDataProfile/common/userDataProfil
 import { UserDataProfilesMainService } from '../../../userDataProfile/electron-main/userDataProfile.js';
 import { TestLifecycleMainService } from '../../../test/electron-main/workbenchTestServices.js';
 import { IWindowsMainService } from '../../../windows/electron-main/windows.js';
+import { IAnyWorkspaceIdentifier } from '../../../workspace/common/workspace.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 
@@ -329,9 +330,9 @@ suite('StorageMainService', function () {
 
 			let updated = Date.now();
 			const listener = onDidChangeStorage(e => announced.push({ name, after: Date.now() - updated, changed: e.changed }));
-			const update = async (key: string, announce: boolean) => {
+			const update = async (key: string, notifyImmediately: boolean) => {
 				updated = Date.now();
-				const updateRequest: ISerializableUpdateRequest = { ...request, insert: [[key, 'value']], announce };
+				const updateRequest: ISerializableUpdateRequest = { ...request, insert: [[key, 'value']], notifyImmediately };
 				await channel.call(undefined, 'updateItems', updateRequest);
 				await timeout(1000);
 			};
@@ -342,19 +343,33 @@ suite('StorageMainService', function () {
 
 			listener.dispose();
 		}
-		// Workspace storage has no change events
-		const workspaceUpdate: ISerializableUpdateRequest = { profile: undefined, workspace, insert: [['key', 'value']], announce: true };
+		// Workspace storage has no change events. An update of it must not
+		// send the change events of another storage immediately.
+		const applicationRequest: IBaseSerializableStorageRequest = { profile: undefined, workspace: undefined };
+		const onDidChangeApplicationStorage: Event<ISerializableItemsChangeEvent> = channel.listen(undefined, 'onDidChangeStorage', applicationRequest);
+		const workspaceRequest: IBaseSerializableStorageRequest = { profile: undefined, workspace };
+		await channel.call(undefined, 'getItems', workspaceRequest); // the workspace storage is initialized after this
+		const updated = Date.now();
+		const listener = onDidChangeApplicationStorage(e => announced.push({ name: 'application, during a workspace update', after: Date.now() - updated, changed: e.changed }));
+		const applicationUpdate: ISerializableUpdateRequest = { ...applicationRequest, insert: [['duringWorkspaceUpdate', 'value']] };
+		await channel.call(undefined, 'updateItems', applicationUpdate);
+		const workspaceUpdate: ISerializableUpdateRequest = { ...workspaceRequest, insert: [['key', 'value']], notifyImmediately: true };
 		await channel.call(undefined, 'updateItems', workspaceUpdate);
+		await timeout(1000);
+		listener.dispose();
 		await Promise.all([applicationSharedStorage.close(), profileStorage.close(), storageMainService.workspaceStorage(workspace).close()]);
 
-		deepStrictEqual(announced, sharedStorageRequests.flatMap(({ name }) => [
-			{ name, after: 100, changed: [['afterTheDelay', 'value']] },
-			{ name, after: 0, changed: [['atOnce', 'value']] },
-		]));
+		deepStrictEqual(announced, [
+			...sharedStorageRequests.flatMap(({ name }) => [
+				{ name, after: 100, changed: [['afterTheDelay', 'value']] },
+				{ name, after: 0, changed: [['atOnce', 'value']] },
+			]),
+			{ name: 'application, during a workspace update', after: 100, changed: [['duringWorkspaceUpdate', 'value']] },
+		]);
 	}));
 
-	for (const announce of [false, true]) {
-		test(`storage channel reports a deleted key as deleted when the application storage still has the key (${announce ? 'sent immediately' : 'sent after the delay'})`, () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
+	for (const notifyImmediately of [false, true]) {
+		test(`storage channel reports a deleted key as deleted when the application storage still has the key (${notifyImmediately ? 'sent immediately' : 'sent after the delay'})`, () => runWithFakedTimers({ maxTaskCount: 1000 }, async () => {
 			const storageMainService = createStorageService();
 			const channel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
 			const applicationSharedStorage = disposables.add(storageMainService.applicationSharedStorage);
@@ -371,10 +386,10 @@ suite('StorageMainService', function () {
 
 			// A window moves the key to the shared storage and then deletes it there.
 			// The delete from the application storage is not written yet.
-			const moved: ISerializableUpdateRequest = { ...request, insert: [['key', 'value']], announce };
+			const moved: ISerializableUpdateRequest = { ...request, insert: [['key', 'value']], notifyImmediately };
 			await channel.call(undefined, 'updateItems', moved);
 			await timeout(1000);
-			const removed: ISerializableUpdateRequest = { ...request, delete: ['key'], announce };
+			const removed: ISerializableUpdateRequest = { ...request, delete: ['key'], notifyImmediately };
 			await channel.call(undefined, 'updateItems', removed);
 			await timeout(1000);
 			listener.dispose();
@@ -595,22 +610,23 @@ suite('StorageMainService', function () {
 			const extensionLockChannel = ProxyChannel.fromService<string>(extensionLockMainService, disposables);
 			const environmentService = new NativeEnvironmentService(parseArgs(process.argv, OPTIONS), productService);
 			const defaultProfile: IUserDataProfile = { ...inMemoryProfile, isDefault: true };
-			const failingChannel: IChannel = { call: async () => { throw new Error('failed'); }, listen: () => Event.None };
 			const windows = disposables.add(new DisposableStore());
+			const workspaces: IAnyWorkspaceIdentifier[] = [];
 			let lastWindowId = 0;
 
 			const application = {
 				storageMainService,
 
 				/**
-				 * If `true`, the calls that a window makes fail from now on. The regular flush of pending changes is not affected.
+				 * If `true`, every request that a window sends fails from now on.
 				 */
 				failCalls: false,
 
 				/**
 				 * @param latency The time in milliseconds that a message takes between the window and the main process.
+				 * @param workspace The workspace of the window. Without it, the window has no workspace storage.
 				 */
-				async openWindow(latency: number) {
+				async openWindow(latency: number, workspace?: IAnyWorkspaceIdentifier) {
 					const windowId = ++lastWindowId;
 					const mainEnd = windows.add(new DelayedProtocol(latency));
 					const windowEnd = windows.add(new DelayedProtocol(latency));
@@ -620,9 +636,16 @@ suite('StorageMainService', function () {
 					server.registerChannel('storage', storageChannel);
 					server.registerChannel(ipcExtensionLockChannelName, extensionLockChannel);
 					const client = windows.add(new ChannelClient(windowEnd));
-					const remoteService: IRemoteService = { _serviceBrand: undefined, getChannel: name => application.failCalls ? failingChannel : client.getChannel(name), registerChannel: () => { } };
+					const failable = (channel: IChannel): IChannel => ({
+						call: <T>(command: string, arg?: unknown) => application.failCalls ? Promise.reject<T>(new Error('failed')) : channel.call<T>(command, arg),
+						listen: <T>(event: string, arg?: unknown) => channel.listen<T>(event, arg),
+					});
+					const remoteService: IRemoteService = { _serviceBrand: undefined, getChannel: name => failable(client.getChannel(name)), registerChannel: () => { } };
+					if (workspace) {
+						workspaces.push(workspace);
+					}
 
-					const storageService = windows.add(new RemoteStorageService(undefined, { defaultProfile, currentProfile: defaultProfile }, remoteService, environmentService));
+					const storageService = windows.add(new RemoteStorageService(workspace, { defaultProfile, currentProfile: defaultProfile }, remoteService, environmentService));
 					await storageService.initialize();
 
 					return {
@@ -634,7 +657,7 @@ suite('StorageMainService', function () {
 
 				async close(): Promise<void> {
 					windows.dispose(); // an open window flushes its storage periodically. With faked timers, that would never end.
-					await applicationSharedStorage.close();
+					await Promise.all([applicationSharedStorage.close(), ...workspaces.map(workspace => storageMainService.workspaceStorage(workspace).close())]);
 				}
 			};
 
@@ -652,23 +675,64 @@ suite('StorageMainService', function () {
 			// No time may pass. A change event that is sent after the normal delay would arrive too late.
 			const keys = ['secret', CROSS_APP_SHARED_SECRET_KEYS[0]];
 			const start = Date.now();
-			const steps: Array<{ readonly changed: string[]; readonly value: string | undefined; readonly ownValue: string | undefined }> = [];
+			const steps: Array<{ readonly changed: string[]; readonly value: string | undefined; readonly listed: string[]; readonly ownValue: string | undefined }> = [];
 			for (const key of keys) {
 				await windowA.secrets.set(key, 'value');
-				steps.push({ changed: changedInWindowB.splice(0), value: await windowB.secrets.get(key), ownValue: await windowA.secrets.get(key) });
+				steps.push({ changed: changedInWindowB.splice(0), value: await windowB.secrets.get(key), listed: await windowB.secrets.keys(), ownValue: await windowA.secrets.get(key) });
 
 				await windowA.secrets.delete(key);
-				steps.push({ changed: changedInWindowB.splice(0), value: await windowB.secrets.get(key), ownValue: await windowA.secrets.get(key) });
+				steps.push({ changed: changedInWindowB.splice(0), value: await windowB.secrets.get(key), listed: await windowB.secrets.keys(), ownValue: await windowA.secrets.get(key) });
 			}
 			const elapsed = Date.now() - start;
 			listener.dispose();
 			await application.close();
 
+			// `keys()` of the secrets service only lists the secrets of the application storage
 			deepStrictEqual({ steps, elapsed }, {
 				steps: keys.flatMap(key => [
-					{ changed: [key], value: 'value', ownValue: 'value' },
-					{ changed: [key], value: undefined, ownValue: undefined },
+					{ changed: [key], value: 'value', listed: key === 'secret' ? [key] : [], ownValue: 'value' },
+					{ changed: [key], value: undefined, listed: [], ownValue: undefined },
 				]),
+				elapsed: 0
+			});
+		}));
+
+		test('storeImmediately writes the value and its key target immediately, in every scope', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+			const application = createApplication();
+			const workspace: IAnyWorkspaceIdentifier = { id: generateUuid() };
+			const window = await application.openWindow(0, workspace);
+			const other = await application.openWindow(0);
+
+			// The other window shares every storage with the window, except the workspace storage.
+			// What the main process has is read from the other window, or from the main process itself.
+			const workspaceStorage = application.storageMainService.workspaceStorage(workspace);
+			const scopes: { readonly scope: StorageScope; readonly key: string; readonly read: () => { readonly value: string | undefined; readonly keys: string[] } }[] = [
+				...[StorageScope.APPLICATION, StorageScope.APPLICATION_SHARED, StorageScope.PROFILE].map(scope => ({
+					scope, key: `key${scope}`, read: () => ({ value: other.storageService.get(`key${scope}`, scope), keys: other.storageService.keys(scope, StorageTarget.MACHINE) })
+				})),
+				{ scope: StorageScope.WORKSPACE, key: 'key', read: () => ({ value: workspaceStorage.get('key'), keys: Object.keys(JSON.parse(workspaceStorage.get(TARGET_KEY, '{}'))) }) },
+			];
+
+			const start = Date.now();
+			const written: ReturnType<typeof scopes[number]['read']>[] = [];
+			for (const { scope, key, read } of scopes) {
+				await window.storageService.storeImmediately(key, 'value', scope, StorageTarget.MACHINE);
+				written.push(read());
+			}
+			// A window without a workspace has no workspace storage
+			const withoutStorage = await other.storageService.storeImmediately('key', 'value', StorageScope.WORKSPACE, StorageTarget.MACHINE).then(() => 'resolved', () => 'rejected');
+			const elapsed = Date.now() - start;
+			await application.close();
+
+			deepStrictEqual({ written, withoutStorage, elapsed }, {
+				written: [
+					{ value: 'value', keys: [`key${StorageScope.APPLICATION}`] },
+					{ value: 'value', keys: [`key${StorageScope.APPLICATION_SHARED}`] },
+					// The profile is the default profile, which uses the application storage
+					{ value: 'value', keys: [`key${StorageScope.APPLICATION}`, `key${StorageScope.PROFILE}`] },
+					{ value: 'value', keys: ['key'] },
+				],
+				withoutStorage: 'rejected',
 				elapsed: 0
 			});
 		}));
@@ -726,15 +790,17 @@ suite('StorageMainService', function () {
 			const result = {
 				mainProcess: keys.map(key => application.storageMainService.applicationStorage.get(key)),
 				otherWindow: keys.map(key => otherWindow.get(key, scope)),
-				// The storage of the closed window no longer changes
+				otherWindowKeys: otherWindow.keys(scope, StorageTarget.MACHINE),
 				closingWindow: keys.map(key => closingWindow.get(key, scope)),
 			};
 			await application.close();
 
+			// `store` is ignored after close. `storeImmediately` is not.
 			deepStrictEqual(result, {
 				mainProcess: [undefined, 'value'],
 				otherWindow: [undefined, 'value'],
-				closingWindow: [undefined, undefined],
+				otherWindowKeys: ['storedImmediately'],
+				closingWindow: [undefined, 'value'],
 			});
 		}));
 

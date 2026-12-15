@@ -7,51 +7,110 @@ import assert from 'assert';
 import { timeout } from '../../../../common/async.js';
 import { runWithFakedTimers } from '../../../../test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../test/common/utils.js';
-import { InMemoryStorageDatabase, Storage } from '../../common/storage.js';
+import { InMemoryStorageDatabase, IUpdateRequest, Storage, StorageValue } from '../../common/storage.js';
 
 suite('Storage', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	/**
-	 * A database that returns a copy of its items. The test can then
-	 * check what was really written to the database.
+	 * A database that records every update, and that can be told to fail.
 	 */
 	class TestStorageDatabase extends InMemoryStorageDatabase {
+
+		readonly updates: { readonly at: number; readonly insert: Record<string, string>; readonly delete: string[]; readonly notifyImmediately: boolean }[] = [];
+
+		fails = false;
+
+		private readonly created = Date.now();
+
+		// Returns a copy, so that the storage does not share its cache with this database
 		override async getItems(): Promise<Map<string, string>> {
 			return new Map(await super.getItems());
 		}
+
+		override async updateItems(request: IUpdateRequest): Promise<void> {
+			if (this.fails) {
+				throw new Error('failed');
+			}
+			this.updates.push({
+				at: Date.now() - this.created,
+				insert: Object.fromEntries(request.insert ?? []),
+				delete: [...request.delete ?? []],
+				notifyImmediately: request.notifyImmediately === true
+			});
+			return super.updateItems(request);
+		}
 	}
 
-	test('discardPending removes a pending change before it is written', () => runWithFakedTimers({}, async () => {
+	async function createStorage(): Promise<{ readonly storage: Storage; readonly database: TestStorageDatabase }> {
 		const database = new TestStorageDatabase();
 		const storage = disposables.add(new Storage(database));
 		await storage.init();
-		const written = async () => Object.fromEntries(await database.getItems());
+		return { storage, database };
+	}
 
-		// Create pending inserts and a pending delete
-		await storage.set('removed', 'value');
-		void storage.set('discarded', 'value');
-		void storage.set('kept', 'value');
-		void storage.delete('removed');
+	test('setImmediately writes the values in one update immediately, and the next flush does not write them again', () => runWithFakedTimers({}, async () => {
+		const { storage, database } = await createStorage();
 
-		storage.discardPending('discarded');
-		storage.discardPending('removed');
-		storage.discardPending('unknown');
-		const read = [storage.get('discarded'), storage.get('removed')]; // the cached values do not change
+		// Pending changes. The next flush writes them, 100ms from now.
+		void storage.set('a', 'pending');
+		void storage.set('b', 'pending');
+		void storage.set('other', 'pending');
+		const changed: string[] = [];
+		disposables.add(storage.onDidChangeStorage(e => changed.push(e.key)));
+
+		await storage.setImmediately(new Map<string, StorageValue>([['a', 'new'], ['b', undefined], ['c', 3]]));
+		const read = ['a', 'b', 'c'].map(key => storage.get(key));
 		await timeout(1000);
-		const afterDiscarding = await written();
 
-		// No pending change is left. `whenFlushed` must still resolve.
-		void storage.set('discarded', 'another value');
-		const flushed = storage.whenFlushed();
-		storage.discardPending('discarded');
-		await flushed;
-
-		assert.deepStrictEqual({ read, afterDiscarding, inTheEnd: await written() }, {
-			read: ['value', undefined],
-			afterDiscarding: { removed: 'value', kept: 'value' },
-			inTheEnd: { removed: 'value', kept: 'value' }
+		assert.deepStrictEqual({ changed, read, updates: database.updates }, {
+			changed: ['a', 'b', 'c'],
+			read: ['new', undefined, '3'],
+			updates: [
+				{ at: 0, insert: { a: 'new', c: '3' }, delete: ['b'], notifyImmediately: true },
+				{ at: 100, insert: { other: 'pending' }, delete: [], notifyImmediately: false },
+			]
 		});
 	}));
+
+	test('whenFlushed resolves when setImmediately wrote the last pending change', () => runWithFakedTimers({}, async () => {
+		const { storage, database } = await createStorage();
+
+		void storage.set('a', 'pending');
+		const flushed = storage.whenFlushed();
+		await storage.setImmediately(new Map([['a', 'new']]));
+		await flushed;
+
+		assert.deepStrictEqual(database.updates.map(update => update.insert), [{ a: 'new' }]);
+	}));
+
+	test('setImmediately rejects when the database cannot write, and the value is not written later', () => runWithFakedTimers({}, async () => {
+		const { storage, database } = await createStorage();
+
+		void storage.set('a', 'pending');
+		database.fails = true;
+		const error = await storage.setImmediately(new Map([['a', 'new']])).then(() => undefined, error => error.message);
+		database.fails = false;
+		await timeout(1000);
+
+		assert.deepStrictEqual({ error, read: storage.get('a'), written: Object.fromEntries(await database.getItems()) }, {
+			error: 'failed',
+			read: 'new',
+			written: {}
+		});
+	}));
+
+	test('setImmediately is not ignored after close', async () => {
+		const { storage, database } = await createStorage();
+
+		await storage.close();
+		void storage.set('ignored', 'value');
+		await storage.setImmediately(new Map([['key', 'value']]));
+
+		assert.deepStrictEqual({ read: [storage.get('ignored'), storage.get('key')], written: Object.fromEntries(await database.getItems()) }, {
+			read: [undefined, 'value'],
+			written: { key: 'value' }
+		});
+	});
 });

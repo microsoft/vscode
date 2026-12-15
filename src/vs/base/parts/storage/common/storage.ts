@@ -29,6 +29,14 @@ export interface IStorageOptions {
 export interface IUpdateRequest {
 	readonly insert?: Map<string, string>;
 	readonly delete?: Set<string>;
+
+	/**
+	 * A database can have other users. They learn about an update from
+	 * their `onDidChangeItemsExternal` event, and a database may delay
+	 * that event. If this is `true`, the database must not delay the
+	 * event for this update.
+	 */
+	readonly notifyImmediately?: boolean;
 }
 
 export interface IStorageItemsChangeEvent {
@@ -102,11 +110,20 @@ export interface IStorage extends IDisposable {
 	whenFlushed(): Promise<void>;
 
 	/**
-	 * Removes the pending change for the given key, so that the next
-	 * flush does not write it to the database. The cached value stays.
-	 * Use this when you write the value to the database yourself.
+	 * Sets the given values like `set`: a value of `undefined` or `null`
+	 * deletes its key. The difference is that the values are written to
+	 * the database immediately, in one update, and not with the next
+	 * flush. Other users of the database are notified immediately.
+	 *
+	 * Unlike `set`, this is not ignored after `close()`: it works as long
+	 * as the database can still write.
+	 *
+	 * @returns a `Promise` that resolves when the database has written
+	 * the values. It rejects if the database could not write them. In
+	 * that case, this storage keeps the values, but they are not written
+	 * later.
 	 */
-	discardPending(key: string): void;
+	setImmediately(items: ReadonlyMap<string, StorageValue>): Promise<void>;
 
 	optimize(): Promise<void>;
 
@@ -279,7 +296,7 @@ export class Storage extends Disposable implements IStorage {
 		}
 
 		// Otherwise, convert to String and store
-		const valueStr = isObject(value) || Array.isArray(value) ? stringify(value) : String(value);
+		const valueStr = toStorageString(value);
 
 		// Return early if value already set
 		const currentValue = this.cache.get(key);
@@ -367,14 +384,46 @@ export class Storage extends Disposable implements IStorage {
 		return this.pendingInserts.size > 0 || this.pendingDeletes.size > 0;
 	}
 
-	discardPending(key: string): void {
-		this.pendingInserts.delete(key);
-		this.pendingDeletes.delete(key);
+	async setImmediately(items: ReadonlyMap<string, StorageValue>): Promise<void> {
+		const insert = new Map<string, string>();
+		const toDelete = new Set<string>();
+		const changedKeys: string[] = [];
+		for (const [key, value] of items) {
+			if (isUndefinedOrNull(value)) {
+				if (this.cache.delete(key)) {
+					changedKeys.push(key);
+				}
+				toDelete.add(key);
+			} else {
+				const valueStr = toStorageString(value);
+				if (this.cache.get(key) !== valueStr) {
+					this.cache.set(key, valueStr);
+					changedKeys.push(key);
+				}
+				insert.set(key, valueStr);
+			}
+
+			// The key is written below. An older pending change for the key
+			// must not be written after that with the next flush.
+			this.pendingInserts.delete(key);
+			this.pendingDeletes.delete(key);
+		}
+
+		// Events, after all values are set
+		for (const key of changedKeys) {
+			this._onDidChangeStorage.fire({ key, external: false });
+		}
+
+		return this.database.updateItems({
+			insert: insert.size > 0 ? insert : undefined,
+			delete: toDelete.size > 0 ? toDelete : undefined,
+			notifyImmediately: true
+		});
 	}
 
 	private async flushPending(): Promise<void> {
 		if (!this.hasPending) {
-			this.releaseWhenFlushed(); // `discardPending` removed all pending changes
+			this.releaseWhenFlushed(); // `setImmediately` already wrote what was pending
 			return; // return early if nothing to do
 		}
 
@@ -428,6 +477,10 @@ export class Storage extends Disposable implements IStorage {
 	isInMemory(): boolean {
 		return this.options.hint === StorageHint.STORAGE_IN_MEMORY;
 	}
+}
+
+function toStorageString(value: string | boolean | number | object): string {
+	return isObject(value) || Array.isArray(value) ? stringify(value) : String(value);
 }
 
 export class InMemoryStorageDatabase implements IStorageDatabase {

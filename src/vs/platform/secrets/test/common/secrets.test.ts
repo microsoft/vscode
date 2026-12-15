@@ -10,6 +10,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { IEncryptionService, KnownStorageProvider } from '../../../encryption/common/encryptionService.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { BaseSecretStorageService, CROSS_APP_SHARED_SECRET_KEYS, secretStorageKey } from '../../common/secrets.js';
+import { StorageValue } from '../../../../base/parts/storage/common/storage.js';
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../storage/common/storage.js';
 
 class TestEncryptionService implements IEncryptionService {
@@ -318,7 +319,7 @@ suite('secrets', () => {
 
 			readonly pendingWrites: { readonly scope: StorageScope; readonly written: DeferredPromise<void> }[] = [];
 
-			override async storeImmediately(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
+			override async storeImmediately(key: string, value: StorageValue, scope: StorageScope, target: StorageTarget): Promise<void> {
 				const written = new DeferredPromise<void>();
 				this.pendingWrites.push({ scope, written });
 				await written.p;

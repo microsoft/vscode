@@ -87,8 +87,28 @@ export class StorageDatabaseChannel extends Disposable implements IServerChannel
 
 	//#region Storage Change Events
 
-	private getApplicationStorageChangeEmitter(applicationShared: boolean | undefined): StorageChangeEmitter {
-		return applicationShared ? this.applicationSharedStorageChangeEmitter : this.applicationStorageChangeEmitter;
+	/**
+	 * @returns the emitter for the change events of a storage. Workspace
+	 * storage has none, because only one window uses it.
+	 */
+	private getStorageChangeEmitter(profile: IUserDataProfile | undefined, workspace: IAnyWorkspaceIdentifier | undefined, applicationShared: boolean | undefined): StorageChangeEmitter | undefined {
+		if (workspace) {
+			return undefined;
+		}
+
+		// Without profile: application or application-shared scope
+		if (!profile) {
+			return applicationShared ? this.applicationSharedStorageChangeEmitter : this.applicationStorageChangeEmitter;
+		}
+
+		// With profile: profile scope for the profile
+		let profileStorageChangeEmitter = this.mapProfileToStorageChangeEmitter.get(profile.id);
+		if (!profileStorageChangeEmitter) {
+			profileStorageChangeEmitter = this._register(new StorageChangeEmitter(this.storageMainService.profileStorage(profile)));
+			this.mapProfileToStorageChangeEmitter.set(profile.id, profileStorageChangeEmitter);
+		}
+
+		return profileStorageChangeEmitter;
 	}
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -97,19 +117,7 @@ export class StorageDatabaseChannel extends Disposable implements IServerChannel
 			case 'onDidChangeStorage': {
 				const profile = arg.profile ? revive<IUserDataProfile>(arg.profile) : undefined;
 
-				// Without profile: application or application-shared scope
-				if (!profile) {
-					return this.getApplicationStorageChangeEmitter(arg.applicationShared).onDidChangeStorage;
-				}
-
-				// With profile: profile scope for the profile
-				let profileStorageChangeEmitter = this.mapProfileToStorageChangeEmitter.get(profile.id);
-				if (!profileStorageChangeEmitter) {
-					profileStorageChangeEmitter = this._register(new StorageChangeEmitter(this.storageMainService.profileStorage(profile)));
-					this.mapProfileToStorageChangeEmitter.set(profile.id, profileStorageChangeEmitter);
-				}
-
-				return profileStorageChangeEmitter.onDidChangeStorage;
+				return this.getStorageChangeEmitter(profile, reviveIdentifier(arg.workspace), arg.applicationShared)?.onDidChangeStorage ?? Event.None;
 			}
 		}
 
@@ -157,12 +165,8 @@ export class StorageDatabaseChannel extends Disposable implements IServerChannel
 
 				items.delete?.forEach(key => storage.delete(key));
 
-				// Workspace storage has no change events, because only one window uses
-				// it. A workspace request also has no profile. Without this check, the
-				// code below would send the change events of the application storage.
-				if (items.announce && !workspace) {
-					const storageChangeEmitter = profile ? this.mapProfileToStorageChangeEmitter.get(profile.id) : this.getApplicationStorageChangeEmitter(applicationShared);
-					storageChangeEmitter?.flush();
+				if (items.notifyImmediately) {
+					this.getStorageChangeEmitter(profile, workspace, applicationShared)?.flush();
 				}
 
 				break;
