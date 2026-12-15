@@ -10,25 +10,6 @@ import { AttachmentCleaner } from './notebookAttachmentCleaner';
 import { serializeNotebookToString } from './serializers';
 import { defaultNotebookFormat } from './constants';
 
-// From {nbformat.INotebookMetadata} in @jupyterlab/coreutils
-type NotebookMetadata = {
-	kernelspec?: {
-		name: string;
-		display_name: string;
-		[propName: string]: unknown;
-	};
-	language_info?: {
-		name: string;
-		codemirror_mode?: string | {};
-		file_extension?: string;
-		mimetype?: string;
-		pygments_lexer?: string;
-		[propName: string]: unknown;
-	};
-	orig_nbformat?: number;
-	[propName: string]: unknown;
-};
-
 type OptionsWithCellContentMetadata = vscode.NotebookDocumentContentOptions & { cellContentMetadata: { attachments: boolean } };
 
 
@@ -116,22 +97,6 @@ export function activate(context: vscode.ExtensionContext, serializer: vscode.No
 		},
 		exportNotebook: (notebook: vscode.NotebookData): Promise<string> => {
 			return Promise.resolve(serializeNotebookToString(notebook));
-		},
-		setNotebookMetadata: async (resource: vscode.Uri, metadata: Partial<NotebookMetadata>): Promise<boolean> => {
-			const document = vscode.workspace.notebookDocuments.find(doc => doc.uri.toString() === resource.toString());
-			if (!document) {
-				return false;
-			}
-
-			const edit = new vscode.WorkspaceEdit();
-			edit.set(resource, [vscode.NotebookEdit.updateNotebookMetadata({
-				...document.metadata,
-				metadata: {
-					...(document.metadata.metadata ?? {}),
-					...metadata
-				} satisfies NotebookMetadata,
-			})]);
-			return vscode.workspace.applyEdit(edit);
 		},
 	};
 }
