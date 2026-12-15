@@ -644,15 +644,29 @@ suite('Splitview', () => {
 			layouts[size] = sizes();
 		}
 
-		// A size set while squeezed is the new size to keep
-		splitview.layout(520);
-		splitview.resizeView(0, 280);
-		splitview.layout(1100);
-		const resizedWhileSqueezed = sizes();
+		// A size set while squeezed is the new size to keep, even when it is the size the view was squeezed to
+		const changeWhileSqueezed = (change: () => void) => {
+			splitview.resizeView(0, 400);
+			splitview.layout(520);
+			change();
+			splitview.layout(1100);
+			return sizes();
+		};
+		const changedWhileSqueezed = {
+			resized: changeWhileSqueezed(() => splitview.resizeView(0, 280)),
+			resizedBack: changeWhileSqueezed(() => {
+				splitview.resizeView(0, 280);
+				splitview.resizeView(0, 300);
+			}),
+			hiddenAndShown: changeWhileSqueezed(() => {
+				splitview.setViewVisible(0, false);
+				splitview.setViewVisible(0, true);
+			})
+		};
 
-		assert.deepStrictEqual({ layouts, resizedWhileSqueezed }, {
+		assert.deepStrictEqual({ layouts, changedWhileSqueezed }, {
 			layouts: { 800: [400, 400], 520: [300, 220], 300: [170, 220], 700: [400, 300], 1100: [400, 700] },
-			resizedWhileSqueezed: [280, 820]
+			changedWhileSqueezed: { resized: [280, 820], resizedBack: [300, 800], hiddenAndShown: [300, 800] }
 		});
 	});
 
