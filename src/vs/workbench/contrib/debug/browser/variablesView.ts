@@ -61,6 +61,10 @@ interface IVariablesContext {
 	variable: DebugProtocol.Variable;
 }
 
+export function getScopesToAutoExpand(scopes: readonly IScope[]): IScope[] {
+	return scopes.slice(0, 3).filter(scope => !scope.expensive);
+}
+
 export class VariablesView extends ViewPane implements IDebugViewWithVariables {
 
 	private updateTreeScheduler: RunOnceScheduler;
@@ -106,15 +110,15 @@ export class VariablesView extends ViewPane implements IDebugViewWithVariables {
 			const viewState = this.savedViewState.get(stackFrame.getId());
 			await this.tree.setInput(stackFrame, viewState);
 
-			// Automatically expand the first non-expensive scope
-			const scopes = await stackFrame.getScopes();
-			const toExpand = scopes.find(s => !s.expensive);
-
-			// A race condition could be present causing the scopes here to be different from the scopes that the tree just retrieved.
-			// If that happened, don't try to reveal anything, it will be straightened out on the next update
-			if (toExpand && this.tree.hasNode(toExpand)) {
-				this.autoExpandedScopes.add(toExpand.getId());
-				await this.tree.expand(toExpand);
+			// Automatically expand up to the first three scopes, unless they're expensive
+			const scopes = getScopesToAutoExpand(await stackFrame.getScopes());
+			for (const scope of scopes) {
+				// A race condition could be present causing the scopes here to be different from the scopes that the tree just retrieved.
+				// If that happened, don't try to reveal anything, it will be straightened out on the next update
+				if (!scope.expensive && this.tree.hasNode(scope)) {
+					this.autoExpandedScopes.add(scope.getId());
+					await this.tree.expand(scope);
+				}
 			}
 		}, 400));
 	}

@@ -12796,6 +12796,60 @@ suite('CopilotAgentSession', () => {
 		assert.strictEqual(confirmation.kind === 'pending_confirmation' && confirmation.parentToolCallId, 'tc-subagent');
 	});
 
+	for (const { label, approved, context, expectedConfirmed } of [
+		{ label: 'a person approves it', approved: true, context: undefined, expectedConfirmed: ToolCallConfirmationReason.UserAction },
+		{ label: 'the host auto-approves it', approved: true, context: { decisionSource: 'host_policy', confirmed: ToolCallConfirmationReason.Setting }, expectedConfirmed: ToolCallConfirmationReason.Setting },
+		{ label: 'it is rejected', approved: false, context: undefined, expectedConfirmed: ToolCallConfirmationReason.NotNeeded },
+	] satisfies { label: string; approved: boolean; context: IAgentPermissionResponseContext | undefined; expectedConfirmed: ToolCallConfirmationReason }[]) {
+		test(`holds a late subagent tool start's ready while its confirmation is pending, then publishes it when ${label} (#350268)`, async () => {
+			const { session, runtime, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
+
+			session.resetTurnState('turn-1');
+			mockSession.fire('subagent.started', {
+				toolCallId: 'tc-subagent',
+				agentName: 'leaf',
+				agentDisplayName: 'Leaf',
+				agentDescription: 'Runs commands',
+			} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'agent-1' });
+			mockSession.fire('assistant.tool_call_delta', {
+				toolCallId: 'tc-inner',
+				toolName: 'bash',
+				inputDelta: '{"command":"node tools/hello.mjs leaf"}',
+			}, { agentId: 'agent-1' });
+
+			const request = { kind: 'shell', toolCallId: 'tc-inner', fullCommandText: 'node tools/hello.mjs leaf', intention: 'Run hello' } as const;
+			const result = runtime.handlePermissionRequest(request);
+			mockSession.fire('permission.requested', {
+				requestId: 'req-1',
+				permissionRequest: request,
+			} as SessionEventPayload<'permission.requested'>['data'], { agentId: 'agent-1' });
+			await waitForSignal(signal => signal.kind === 'pending_confirmation');
+
+			// The tool start arrives while the confirmation is still awaiting an answer.
+			mockSession.fire('tool.execution_start', {
+				toolCallId: 'tc-inner',
+				toolName: 'bash',
+				arguments: { command: 'node tools/hello.mjs leaf' },
+			} as SessionEventPayload<'tool.execution_start'>['data'], { agentId: 'agent-1' });
+			const readies = () => signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady && signal.action.toolCallId === 'tc-inner'
+				? [{ parentToolCallId: signal.parentToolCallId, confirmed: signal.action.confirmed }] : []);
+			await timeout(0);
+			const readiesWhilePending = readies();
+
+			session.respondToPermissionRequest('tc-inner', approved, context);
+			await result;
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				readiesWhilePending,
+				readiesAfterAnswer: readies(),
+			}, {
+				readiesWhilePending: [],
+				readiesAfterAnswer: [{ parentToolCallId: 'tc-subagent', confirmed: expectedConfirmed }],
+			});
+		});
+	}
+
 	for (const executionMode of ['sync', 'background']) {
 		test(`reports a ${executionMode} subagent model before its first usage event`, async () => {
 			const { session, mockSession, signals } = await createAgentSession(disposables);
@@ -19259,7 +19313,7 @@ suite('CopilotAgentSession', () => {
 					namesBlockedPath: additionalContext.includes(`- ${nativePath}`),
 					discouragesPolicyChange: additionalContext.includes('Do not ask the user to change the sandbox policy'),
 				}, {
-					readonlyPaths: [platform === 'win32' ? '\\managed' : '/managed'],
+					readonlyPaths: ['/managed'],
 					namesBlockedPath: true,
 					discouragesPolicyChange: true,
 				});

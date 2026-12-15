@@ -725,6 +725,57 @@ suite('Splitview', () => {
 		assert.deepStrictEqual([editor.size, sideBar.size, activityBar.size], [120, 70, 10]);
 	});
 
+	test('removing views during a sash drag re-enables pointer events on the remaining views (#231311)', () => {
+		const view1 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const view2 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const view3 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const splitview = store.add(new SplitView(container, { orientation: Orientation.HORIZONTAL }));
+		splitview.layout(300);
+
+		splitview.addView(view1, Sizing.Distribute);
+		splitview.addView(view2, Sizing.Distribute);
+		splitview.addView(view3, Sizing.Distribute);
+
+		const targetWindow = getWindow(container);
+		const pointerEvents = () => [...container.querySelectorAll<HTMLElement>('.split-view-view')].map(e => e.style.pointerEvents);
+
+		// Drag the first sash, then remove the last view, whose sash is not the dragged one
+		container.querySelector('.monaco-sash')!.dispatchEvent(new MouseEvent('mousedown', { clientX: 100, bubbles: true }));
+		assert.deepStrictEqual(pointerEvents(), ['none', 'none', 'none']);
+		splitview.removeView(2);
+		targetWindow.dispatchEvent(new MouseEvent('mousemove', { clientX: 110 }));
+		targetWindow.dispatchEvent(new MouseEvent('mouseup', { clientX: 110 }));
+
+		// Drag the remaining sash, then remove the view it belongs to
+		container.querySelector('.monaco-sash')!.dispatchEvent(new MouseEvent('mousedown', { clientX: 150, bubbles: true }));
+		splitview.removeView(1);
+		targetWindow.dispatchEvent(new MouseEvent('mouseup', { clientX: 160 }));
+
+		assert.deepStrictEqual({ pointerEvents: pointerEvents(), size: view1.size }, { pointerEvents: [''], size: 300 });
+	});
+
+	test('adding a view during a sash drag ends the drag (#231311)', () => {
+		const view1 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const view2 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const view3 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
+		const splitview = store.add(new SplitView(container, { orientation: Orientation.HORIZONTAL }));
+		splitview.layout(300);
+
+		splitview.addView(view1, Sizing.Distribute);
+		splitview.addView(view2, Sizing.Distribute);
+
+		const targetWindow = getWindow(container);
+		container.querySelector('.monaco-sash')!.dispatchEvent(new MouseEvent('mousedown', { clientX: 150, bubbles: true }));
+		splitview.addView(view3, 100, 0);
+		targetWindow.dispatchEvent(new MouseEvent('mousemove', { clientX: 200 }));
+		targetWindow.dispatchEvent(new MouseEvent('mouseup', { clientX: 200 }));
+
+		assert.deepStrictEqual({
+			pointerEvents: [...container.querySelectorAll<HTMLElement>('.split-view-view')].map(e => e.style.pointerEvents),
+			sizes: [view3.size, view1.size, view2.size]
+		}, { pointerEvents: ['', '', ''], sizes: [100, 150, 50] });
+	});
+
 	test('context propagates to views', () => {
 		const view1 = store.add(new TestView(20, Number.POSITIVE_INFINITY));
 		const view2 = store.add(new TestView(20, Number.POSITIVE_INFINITY));

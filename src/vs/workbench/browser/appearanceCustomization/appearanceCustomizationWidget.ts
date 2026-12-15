@@ -405,11 +405,12 @@ class AppearanceColorEditor extends Disposable {
 				let { h, s, v, a } = this.pickerModel.color.hsva;
 				const step = e.shiftKey ? 10 : 1;
 				if (element === hue) {
+					// Hue increases from the top of the strip to the bottom.
 					switch (e.key) {
 						case 'ArrowRight':
-						case 'ArrowUp': h = Math.min(360, h + step); break;
+						case 'ArrowDown': h = Math.min(360, h + step); break;
 						case 'ArrowLeft':
-						case 'ArrowDown': h = Math.max(0, h - step); break;
+						case 'ArrowUp': h = Math.max(0, h - step); break;
 						case 'Home': h = 0; break;
 						case 'End': h = 360; break;
 						default: return;
@@ -880,7 +881,7 @@ export function getAppearanceAccessibleContent(model: AppearanceCustomizationMod
 		return [
 			localize('appearanceHelp', "Change the color and icon of this item."),
 			localize('appearanceFormHelp', "Use Tab to move through the form, and the arrow keys within a preset row or icon grid to select a choice in the draft. Save or Create applies it. More Icons expands the icon search. Reset to Default clears both color and icon."),
-			...customColor ? [localize('appearanceFormColorHelp', "More Colors expands the color picker. Press Enter or F2 on the hex color to edit it, then Enter to apply or Escape to cancel. Tab reaches the color field: Left and Right change saturation, Up and Down change brightness. The next Tab stop adjusts hue with the arrow keys.")] : [],
+			...customColor ? [localize('appearanceFormColorHelp', "More Colors expands the color picker. Press Enter or F2 on the hex color to edit it, then Enter to apply or Escape to cancel. Tab reaches the color field: Left and Right change saturation, Up and Down change brightness. At the next Tab stop, Up and Down move the hue dial up and down.")] : [],
 			...emoji ? [localize('appearanceFormIconHelp', "Enter one emoji in the icon search to use it immediately. With an emoji, the color applies to the label.")] : [],
 		].join('\n');
 	}
