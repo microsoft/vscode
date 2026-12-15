@@ -33,6 +33,8 @@ import { ChangesetOperationScope, ChangesetOperationStatus, type ChangesetFile }
 import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { buildChatUri, buildDefaultChatUri, createChatState, ChangesetStatus, MessageKind, SessionLifecycle, SessionStatus, StateComponents, TurnState, type Changeset, type ChangesetState, type ChatState, type ChatSummary, type ComponentToState, type SessionState, type Turn } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { INotificationService, NotificationMessage } from '../../../../../../platform/notification/common/notification.js';
+import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IsSessionsWindowContext } from '../../../../../../workbench/common/contextkeys.js';
@@ -1841,6 +1843,13 @@ suite('AgentHostSessionChangesets', () => {
 			}();
 			const instantiationService = disposables.add(new TestInstantiationService());
 			instantiationService.stub(IDialogService, { confirm: async () => ({ confirmed: true }) });
+			const reportedErrors: NotificationMessage[] = [];
+			instantiationService.stub(INotificationService, new class extends TestNotificationService {
+				override error(error: NotificationMessage) {
+					reportedErrors.push(error);
+					return super.error(error);
+				}
+			}());
 			const changesets = createChangesets(sessionUri, {
 				environment: 'local',
 				icon: Codicon.copilot,
@@ -1936,12 +1945,14 @@ suite('AgentHostSessionChangesets', () => {
 				whileRunning,
 				afterCompletion: presentation(),
 				error: result.error,
+				reportedErrors,
 			}, {
 				invocations: [{ operationId: AGENT_HOST_SYNC_CHANGESET_OPERATION_ID, channel, target: undefined, _meta: undefined }],
 				invocationCountWhileRunning: 1,
 				whileRunning: { spinning: true, enabled: false, busy: 'true' },
 				afterCompletion: { spinning: false, enabled: true, busy: 'false' },
 				error: outcome === 'error' ? failure : undefined,
+				reportedErrors: outcome === 'error' ? [failure] : [],
 			});
 		});
 	}
