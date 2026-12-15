@@ -230,7 +230,7 @@ export class AppContextTab extends AppTab {
 			});
 		}
 
-		append(container, $('.ap-app-text')).textContent = entry.body;
+		ui.markdown(append(container, $('.ap-app-text')), entry.body);
 	}
 
 	private renderForm(container: HTMLElement, form: INoteForm, ui: AppUi): void {

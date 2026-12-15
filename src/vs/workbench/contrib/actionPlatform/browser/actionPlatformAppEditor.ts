@@ -42,9 +42,6 @@ import { IActionPlatformAppView } from '../common/actionPlatformWorkspaces.js';
 import { IMarkdownRendererService } from '../../../../platform/markdown/browser/markdownRenderer.js';
 import { AppTab, AppUi, IAppPageHost, IAppRequestOptions } from './actionPlatformAppParts.js';
 import { AppContextTab } from './actionPlatformAppContext.js';
-import { AppDeploymentsTab } from './actionPlatformAppDeployments.js';
-import { AppPipelinesTab } from './actionPlatformAppPipelines.js';
-import { AppReleasesTab } from './actionPlatformAppReleases.js';
 import { IActionPlatformSession } from './actionPlatformAuthenticationProvider.js';
 import { webPath } from './actionPlatformDelivery.js';
 import { IActionPlatformDocuments } from './actionPlatformDocuments.js';
@@ -60,9 +57,6 @@ const POLL_BACKOFF = { min: 15_000, max: 5 * 60_000 };
 const appEditorIcon = registerIcon('action-platform-app-editor-icon', Codicon.package, localize('actionPlatform.appEditorIcon', "Icon of the Action Platform App editor."));
 
 const TAB_FACTORIES: readonly ((host: IAppPageHost) => AppTab)[] = [
-	host => new AppPipelinesTab(host),
-	host => new AppDeploymentsTab(host),
-	host => new AppReleasesTab(host),
 	host => new AppContextTab(host),
 ];
 

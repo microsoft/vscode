@@ -192,8 +192,8 @@ export class ActionPlatformNewTaskEditor extends EditorPane {
 
 		if (!input.form) {
 			input.form = this.freshForm(options);
-		} else if (replaces && input.form.editing !== options.editTaskId) {
-			if (this.isDirty(input.form) && !await this.confirmDiscard()) {
+		} else if (replaces && !(options.editTaskId && input.form.editing === options.editTaskId)) {
+			if (this.isDirty(input.form) && !input.form.issue && !await this.confirmDiscard()) {
 				this.focus();
 
 				return;
