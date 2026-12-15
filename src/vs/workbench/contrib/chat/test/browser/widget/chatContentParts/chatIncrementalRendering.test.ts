@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { stub } from 'sinon';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { Event } from '../../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../../base/common/lifecycle.js';
@@ -520,5 +521,26 @@ suite('WordBuffer', () => {
 		// With a very high rate and single word, all content is revealed
 		buffer.filterFlush('hello');
 		assert.strictEqual(buffer.needsNextFrame, false, 'Should not need another frame when all words shown');
+	});
+
+	test('keeps inline and multiline backslash math spans whole when backslash delimiters are enabled', () => {
+		const now = stub(Date, 'now').returns(1000);
+		try {
+			const buffer = new WordBuffer(true);
+			buffer.setRate(40, false);
+
+			assert.strictEqual(buffer.filterFlush('See (\\(x + y\\)) next'), 'See');
+			now.returns(1025);
+			assert.strictEqual(buffer.filterFlush('See (\\(x + y\\)) next'), 'See (\\(x + y\\))');
+
+			now.returns(2000);
+			const blockBuffer = new WordBuffer(true);
+			blockBuffer.setRate(40, false);
+			assert.strictEqual(blockBuffer.filterFlush('a\n\\[\nx + y\n\\]\nb'), 'a');
+			now.returns(2025);
+			assert.strictEqual(blockBuffer.filterFlush('a\n\\[\nx + y\n\\]\nb'), 'a\n\\[\nx + y\n\\]');
+		} finally {
+			now.restore();
+		}
 	});
 });

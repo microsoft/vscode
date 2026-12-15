@@ -47,6 +47,7 @@ import { IEditorService, SIDE_GROUP } from '../../../../../services/editor/commo
 import { AccessibilityWorkbenchSettingId } from '../../../../accessibility/browser/accessibilityConfiguration.js';
 import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import { MarkedKatexSupport } from '../../../../markdown/browser/markedKatexSupport.js';
+import { containsMathSyntax } from '../../../../markdown/common/markedKatexExtension.js';
 import type { MarkedExtension, Tokens } from '../../../../../../base/common/marked/marked.js';
 import { extractCodeblockUrisFromText, extractVulnerabilitiesFromText } from '../../../common/widget/annotations.js';
 import { IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
@@ -110,6 +111,8 @@ export interface IChatMarkdownContentPartOptions {
 	readonly resizeObserverCtor?: typeof ResizeObserver;
 	/** Renders the attachments of a request that are shown as pills inline with its text. */
 	readonly renderInlineAttachment?: ChatInlineAttachmentRenderer;
+	/** Allows `\(...\)` and `\[...\]` LaTeX delimiters when `chat.math.enabled` and `chat.math.backslashDelimiters` are enabled. */
+	readonly allowBackslashDelimiters?: boolean;
 }
 
 interface IMarkdownPartCodeBlockInfo extends IChatCodeBlockInfo {
@@ -196,6 +199,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 		}
 
 		const enableMath = configurationService.getValue<boolean>(ChatConfiguration.EnableMath);
+		const enableBackslashDelimiters = Boolean(enableMath && this.rendererOptions.allowBackslashDelimiters && configurationService.getValue<boolean>(ChatConfiguration.MathBackslashDelimiters));
 
 		// Initialize incremental rendering morpher when the experiment is enabled.
 		// Only create for actively streaming responses (!element.isComplete),
@@ -204,6 +208,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 		const incrementalRenderingEnabled = configurationService.getValue<boolean>(ChatConfiguration.IncrementalRendering);
 		if (incrementalRenderingEnabled && isResponseVM(element) && fillInIncompleteTokens && !element.isComplete) {
 			this._incrementalMorpher = this._register(instantiationService.createInstance(IncrementalDOMMorpher, this.domNode));
+			this._incrementalMorpher.setBackslashDelimiters(enableBackslashDelimiters);
 			this._register(this._incrementalMorpher.onDidDrain(() => this._onDidFinishRendering.fire()));
 			this._incrementalMorpher.setRenderCallback((newMd) => {
 				// Temporarily swap this.markdown to the buffered content
@@ -270,10 +275,12 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 			// comes from the renderer: not for Markdown with raw HTML, nor trusted Markdown with raw spans.
 			const content = this.markdown.content;
 			const renderMath = enableMath && !content.supportHtml && !(content.isTrusted && /<span/i.test(content.value));
-			const hasMath = renderMath && content.value.includes('$');
+			const hasMath = renderMath && containsMathSyntax(content.value, { backslashDelimiters: enableBackslashDelimiters });
 			const markedExtensions: MarkedExtension[] = hasMath
 				? coalesce([MarkedKatexSupport.getExtension(dom.getWindow(context.container), {
-					throwOnError: false
+					throwOnError: false,
+					backslashDelimiters: enableBackslashDelimiters,
+					enableDollarHint: content.value.includes('$'),
 				})])
 				: [];
 			if (hasMath && markedExtensions.length === 0) {

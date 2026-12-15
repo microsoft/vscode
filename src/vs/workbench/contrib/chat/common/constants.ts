@@ -121,6 +121,7 @@ export enum ChatConfiguration {
 	AutoApprovedUrls = 'chat.tools.urls.autoApprove',
 	EligibleForAutoApproval = 'chat.tools.eligibleForAutoApproval',
 	EnableMath = 'chat.math.enabled',
+	MathBackslashDelimiters = 'chat.math.backslashDelimiters',
 	HtmlPreviewEnabled = 'chat.htmlPreview.enabled',
 	NativeComponentsEnabled = 'chat.nativeComponents.enabled',
 	CheckpointsEnabled = 'chat.checkpoints.enabled',
