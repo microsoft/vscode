@@ -357,10 +357,10 @@ export class CreateDevContainerTool implements IToolImpl {
 		if (!hosts.length) {
 			// The tool is not offered without hosts, but a call can race with the last host disappearing.
 			throw new DevContainerHandoffError(appleContainerEnabled
-				? localize('createDevContainer.noHostsWithAppleContainer', "No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to start Docker or install Apple container on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.")
+				? localize('createDevContainer.noHostsWithAppleContainer', "No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker or Apple container on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.")
 				: wslcEnabled
-					? localize('createDevContainer.noHosts', "No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to start Docker or install WSL containers on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.")
-					: localize('createDevContainer.noHostsWithoutWslc', "No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to start Docker on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker."), 'noHost');
+					? localize('createDevContainer.noHosts', "No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker or WSL containers on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.")
+					: localize('createDevContainer.noHostsWithoutWslc', "No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker."), 'noHost');
 		}
 		const sessionHostAddress = requested === undefined ? this.getSessionHostAddress(chatResource) : undefined;
 		const host = requested !== undefined ? hosts.find(host => host.id === requested)
@@ -371,10 +371,10 @@ export class CreateDevContainerTool implements IToolImpl {
 			throw requested !== undefined
 				? new DevContainerHandoffError(localize('createDevContainer.unknownHost', "Dev Containers cannot be created on {0} now. Available hosts: {1}", requested, available), 'hostUnavailable')
 				: new DevContainerHandoffError(appleContainerEnabled
-					? localize('createDevContainer.hostRequiredWithAppleContainer', "Neither Docker nor Apple container is available on this computer. Hosts that can run Dev Containers: {0}. Call this tool again only with `host` set to one of their IDs, or tell the user to start Docker or install Apple container on this computer.", available)
+					? localize('createDevContainer.hostRequiredWithAppleContainer', "Neither Docker nor Apple container is available on this computer. Hosts that can run Dev Containers: {0}. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker or Apple container on this computer.", available)
 					: wslcEnabled
-						? localize('createDevContainer.hostRequired', "Neither Docker nor WSL containers are available on this computer. Hosts that can run Dev Containers: {0}. Call this tool again only with `host` set to one of their IDs, or tell the user to start Docker or install WSL containers on this computer.", available)
-						: localize('createDevContainer.hostRequiredWithoutWslc', "Docker is not available on this computer. Hosts that can run Dev Containers: {0}. Call this tool again only with `host` set to one of their IDs, or tell the user to start Docker on this computer.", available), 'hostRequired');
+						? localize('createDevContainer.hostRequired', "Neither Docker nor WSL containers are available on this computer. Hosts that can run Dev Containers: {0}. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker or WSL containers on this computer.", available)
+						: localize('createDevContainer.hostRequiredWithoutWslc', "Docker is not available on this computer. Hosts that can run Dev Containers: {0}. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker on this computer.", available), 'hostRequired');
 		}
 		return host;
 	}

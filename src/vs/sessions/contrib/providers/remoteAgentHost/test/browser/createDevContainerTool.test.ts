@@ -177,11 +177,11 @@ suite('CreateDevContainerTool', () => {
 			local: 'Creating Dev Container on This Computer',
 			remote: 'Creating Dev Container on Build',
 			unavailable: { error: 'Dev Containers cannot be created on agenthost-other now. Available hosts: [{"id":"local","label":"This Computer"},{"id":"agenthost-build","label":"Build"}]' },
-			ambiguous: { error: 'Neither Docker nor WSL containers are available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"},{"id":"agenthost-other","label":"Other"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to start Docker or install WSL containers on this computer.' },
+			ambiguous: { error: 'Neither Docker nor WSL containers are available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"},{"id":"agenthost-other","label":"Other"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker or WSL containers on this computer.' },
 			// A remote host is only used when requested or when the session runs there.
-			onlyRemote: { error: 'Neither Docker nor WSL containers are available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to start Docker or install WSL containers on this computer.' },
+			onlyRemote: { error: 'Neither Docker nor WSL containers are available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker or WSL containers on this computer.' },
 			// The tool is not offered without hosts, but a call can race with the last host disappearing.
-			noHosts: { error: 'No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to start Docker or install WSL containers on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.' },
+			noHosts: { error: 'No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker or WSL containers on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.' },
 			disabled: { error: 'Creating Dev Containers is disabled in the settings. Do not call this tool again unless the user enables it.' },
 			invalid: { error: 'The input must be an object with optional host and engine strings.' },
 		});
@@ -333,8 +333,8 @@ suite('CreateDevContainerTool', () => {
 			confirmed: disabled,
 			requested: disabled,
 			docker: 'Creating Dev Container on This Computer',
-			onlyRemote: { error: 'Docker is not available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to start Docker on this computer.' },
-			noHosts: { error: 'No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to start Docker on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.' },
+			onlyRemote: { error: 'Docker is not available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker on this computer.' },
+			noHosts: { error: 'No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.' },
 			created: [],
 		});
 	});
@@ -401,8 +401,8 @@ suite('CreateDevContainerTool', () => {
 			on: 'Creating Dev Container on This Computer',
 			createdEngines: [{ origin: 'agentTool', engine: 'appleContainer', promptForEngine: false }],
 			// Apple container only runs on macOS.
-			onlyRemote: { error: isMacintosh ? 'Neither Docker nor Apple container is available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to start Docker or install Apple container on this computer.' : 'Neither Docker nor WSL containers are available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to start Docker or install WSL containers on this computer.' },
-			noHosts: { error: isMacintosh ? 'No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to start Docker or install Apple container on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.' : 'No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to start Docker or install WSL containers on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.' },
+			onlyRemote: { error: isMacintosh ? 'Neither Docker nor Apple container is available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker or Apple container on this computer.' : 'Neither Docker nor WSL containers are available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker or WSL containers on this computer.' },
+			noHosts: { error: isMacintosh ? 'No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker or Apple container on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.' : 'No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker or WSL containers on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.' },
 		});
 	});
 
