@@ -106,8 +106,8 @@ export class VariablesView extends ViewPane implements IDebugViewWithVariables {
 			const viewState = this.savedViewState.get(stackFrame.getId());
 			await this.tree.setInput(stackFrame, viewState);
 
-			// Automatically expand all non-expensive scopes; by definition they are cheap to resolve
-			const scopes = await stackFrame.getScopes();
+			// Automatically expand up to the first three scopes, unless they're expensive
+			const scopes = (await stackFrame.getScopes()).slice(0, 3);
 			for (const scope of scopes) {
 				// A race condition could be present causing the scopes here to be different from the scopes that the tree just retrieved.
 				// If that happened, don't try to reveal anything, it will be straightened out on the next update
