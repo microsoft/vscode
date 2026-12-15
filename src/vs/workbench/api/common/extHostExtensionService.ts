@@ -362,13 +362,16 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 
 	/**
 	 * Applies realpath to file-uris and returns all others uris unmodified.
-	 * The real path is cached for the lifetime of the extension host.
+	 * Successfully resolved real paths are cached for the lifetime of the extension host.
 	 */
 	private async _realPathExtensionUri(uri: URI): Promise<URI> {
 		if (uri.scheme === Schemas.file && this._hostUtils.fsRealpath) {
 			const fsPath = uri.fsPath;
 			if (!this._realPathCache.has(fsPath)) {
-				this._realPathCache.set(fsPath, this._hostUtils.fsRealpath(fsPath));
+				this._realPathCache.set(fsPath, this._hostUtils.fsRealpath(fsPath).catch(err => {
+					this._realPathCache.delete(fsPath);
+					throw err;
+				}));
 			}
 			const realpathValue = await this._realPathCache.get(fsPath)!;
 			return URI.file(realpathValue);
@@ -399,7 +402,16 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 		// const tst = TernarySearchTree.forUris<IExtensionDescription>(key => true);
 		await Promise.all(extensions.map(async (ext) => {
 			if (this._getEntryPoint(ext)) {
-				const uri = await this._realPathExtensionUri(ext.extensionLocation);
+				let uri: URI;
+				try {
+					uri = await this._realPathExtensionUri(ext.extensionLocation);
+				} catch (err) {
+					if (errors.getErrorCode(err) !== 'ENOENT') {
+						throw err;
+					}
+					this._logService.warn(`Skipping extension '${ext.identifier.value}' in the extension path index because its directory does not exist: ${ext.extensionLocation}`, err);
+					return;
+				}
 				tst.set(uri, ext);
 			}
 		}));
@@ -1048,11 +1060,11 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 		// eslint-disable-next-line local/code-no-any-casts
 		extensionsDelta.toAdd.forEach((extension) => (<any>extension).extensionLocation = URI.revive(extension.extensionLocation));
 
-		const { globalRegistry, myExtensions } = applyExtensionsDelta(this._activationEventsReader, this._globalRegistry, this._myRegistry, extensionsDelta);
+		const { allExtensions, myExtensions } = applyExtensionsDelta(this._activationEventsReader, this._globalRegistry, this._myRegistry, extensionsDelta);
 		const newSearchTree = await this._createExtensionPathIndex(myExtensions);
 		const extensionsPaths = await this.getExtensionPathIndex();
 		extensionsPaths.setSearchTree(newSearchTree);
-		this._globalRegistry.set(globalRegistry.getAllExtensionDescriptions());
+		this._globalRegistry.set(allExtensions);
 		this._myRegistry.set(myExtensions);
 
 		if (isCI) {
@@ -1090,11 +1102,11 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 		extensionsDelta.toAdd.forEach((extension) => (<any>extension).extensionLocation = URI.revive(extension.extensionLocation));
 
 		// First build up and update the trie and only afterwards apply the delta
-		const { globalRegistry, myExtensions } = applyExtensionsDelta(this._activationEventsReader, this._globalRegistry, this._myRegistry, extensionsDelta);
+		const { allExtensions, myExtensions } = applyExtensionsDelta(this._activationEventsReader, this._globalRegistry, this._myRegistry, extensionsDelta);
 		const newSearchTree = await this._createExtensionPathIndex(myExtensions);
 		const extensionsPaths = await this.getExtensionPathIndex();
 		extensionsPaths.setSearchTree(newSearchTree);
-		this._globalRegistry.set(globalRegistry.getAllExtensionDescriptions());
+		this._globalRegistry.set(allExtensions);
 		this._myRegistry.set(myExtensions);
 
 		if (isCI) {
@@ -1142,18 +1154,22 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 function applyExtensionsDelta(activationEventsReader: SyncedActivationEventsReader, oldGlobalRegistry: ExtensionDescriptionRegistry, oldMyRegistry: ExtensionDescriptionRegistry, extensionsDelta: IExtensionDescriptionDelta) {
 	activationEventsReader.addActivationEvents(extensionsDelta.addActivationEvents);
 	const globalRegistry = new ExtensionDescriptionRegistry(activationEventsReader, oldGlobalRegistry.getAllExtensionDescriptions());
-	globalRegistry.deltaExtensions(extensionsDelta.toAdd, extensionsDelta.toRemove);
+	try {
+		globalRegistry.deltaExtensions(extensionsDelta.toAdd, extensionsDelta.toRemove);
 
-	const myExtensionsSet = new ExtensionIdentifierSet(oldMyRegistry.getAllExtensionDescriptions().map(extension => extension.identifier));
-	for (const extensionId of extensionsDelta.myToRemove) {
-		myExtensionsSet.delete(extensionId);
-	}
-	for (const extensionId of extensionsDelta.myToAdd) {
-		myExtensionsSet.add(extensionId);
-	}
-	const myExtensions = filterExtensions(globalRegistry, myExtensionsSet);
+		const myExtensionsSet = new ExtensionIdentifierSet(oldMyRegistry.getAllExtensionDescriptions().map(extension => extension.identifier));
+		for (const extensionId of extensionsDelta.myToRemove) {
+			myExtensionsSet.delete(extensionId);
+		}
+		for (const extensionId of extensionsDelta.myToAdd) {
+			myExtensionsSet.add(extensionId);
+		}
+		const myExtensions = filterExtensions(globalRegistry, myExtensionsSet);
 
-	return { globalRegistry, myExtensions };
+		return { allExtensions: globalRegistry.getAllExtensionDescriptions(), myExtensions };
+	} finally {
+		globalRegistry.dispose();
+	}
 }
 
 type TelemetryActivationEvent = {

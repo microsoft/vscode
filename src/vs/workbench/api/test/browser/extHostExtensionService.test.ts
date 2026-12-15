@@ -67,6 +67,8 @@ class TestExtHostExtensionService extends AbstractExtHostExtensionService {
 suite('ExtHostExtensionService - extension path index', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const unexpectedErrorHandler = errorHandler.getUnexpectedErrorHandler();
+	teardown(() => setUnexpectedErrorHandler(unexpectedErrorHandler)); // `terminate` replaces it
 	const healthy = extension('healthy');
 	const missing = extension('missing');
 	const delta = (toAdd: IExtensionDescription[] = [], toRemove: ExtensionIdentifier[] = []) => ({
@@ -78,8 +80,9 @@ suite('ExtHostExtensionService - extension path index', () => {
 	}
 
 	function createService(extensions: IExtensionDescription[], fsRealpath?: IHostUtils['fsRealpath']) {
-		const rpcProtocol = AnyCallRPCProtocol();
-		const hostUtils: IHostUtils = { _serviceBrand: undefined, pid: undefined, exit: () => { }, fsRealpath };
+		const exited = new DeferredPromise<void>();
+		const rpcProtocol = { ...AnyCallRPCProtocol(), dispose: () => { } };
+		const hostUtils: IHostUtils = { _serviceBrand: undefined, pid: undefined, exit: () => { void exited.complete(); }, fsRealpath };
 		const warnings: string[] = [];
 		const service = store.add(new class extends TestExtHostExtensionService {
 			protected override async _beforeAlmostReadyToRunExtensions(): Promise<void> {
@@ -109,7 +112,9 @@ suite('ExtHostExtensionService - extension path index', () => {
 				globalValue: () => URI.file('/globalStorage'), onWillDeactivateAll: () => { },
 			},
 			new class extends mock<IExtHostTunnelService>() { },
-			new class extends mock<IExtHostTerminalService>() { },
+			new class extends mock<IExtHostTerminalService>() {
+				override dispose() { }
+			},
 			new class extends mock<IExtHostLocalizationService>() { },
 			new class extends mock<IExtHostManagedSockets>() { },
 			new class extends mock<IExtHostLanguageModels>() {
@@ -119,11 +124,11 @@ suite('ExtHostExtensionService - extension path index', () => {
 			},
 			new ExtHostExtensionLocks(rpcProtocol, hostUtils),
 		));
-		return { service, warnings };
+		return { service, warnings, exited: exited.p };
 	}
 
-	test('missing directory does not block startup or healthy extension activation', async () => {
-		const { service, warnings } = createService([missing, healthy], async path => {
+	test('missing directory does not block startup or healthy extension activation', () => runWithFakedTimers({}, async () => {
+		const { service, warnings, exited } = createService([missing, healthy], async path => {
 			if (path === missing.extensionLocation.fsPath) {
 				throw Object.assign(new Error('missing directory'), { code: 'ENOENT' });
 			}
@@ -141,7 +146,9 @@ suite('ExtHostExtensionService - extension path index', () => {
 			activated: activated && service.isActivated(healthy.identifier),
 			warned: warnings.some(message => message.includes(missing.identifier.value)),
 		}, { healthy: healthy.identifier.value, missing: undefined, activated: true, warned: true });
-	});
+		service.terminate('test');
+		await exited;
+	}));
 
 	test('delta skips missing directories and retries rejected realpaths', async () => {
 		let exists = false;
