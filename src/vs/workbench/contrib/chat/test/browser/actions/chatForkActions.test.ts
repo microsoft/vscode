@@ -132,6 +132,45 @@ suite('ForkConversationAction', () => {
 		]);
 	});
 
+	test('a fork prompt with an unknown outcome settles without returning the prompt', async () => {
+		let forkCommand: IChatSlashCallback | undefined;
+		let failure: Error | undefined;
+		const slashCommandService = new class extends mock<IChatSlashCommandService>() {
+			override registerSlashCommand(data: IChatSlashData, callback: IChatSlashCallback) {
+				if (data.command === 'fork') {
+					forkCommand = callback;
+				}
+				return Disposable.None;
+			}
+		}();
+		const commandService = upcastPartial<ICommandService>({
+			executeCommand: async () => { throw failure; },
+		});
+		disposables.add(new ChatSlashCommandsContribution(
+			slashCommandService, commandService, new class extends mock<IChatAgentService>() { }(),
+			disposables.add(new TestInstantiationService()), new class extends mock<IAgentSessionsService>() { }(),
+			new class extends mock<IChatService>() { }(), new TestConfigurationService(), new class extends mock<IChatWidgetService>() { }(),
+			new class extends mock<IAgentHostService>() { }(), new class extends mock<IAgentHostUntitledProvisionalSessionService>() { }(),
+			new class extends mock<IAgentHostSessionWorkingDirectoryResolver>() { }(), new class extends mock<IWorkspaceContextService>() { }(),
+			new class extends mock<IChatPetService>() { }(), new class extends mock<IWorkbenchEnvironmentService>() { override readonly isSessionsWindow = false; }(),
+			new class extends mock<IAgentHostConnectionsService>() { }(),
+		));
+		const resource = URI.parse('agent-host-copilot:/source');
+		const run = async (error: Error) => {
+			failure = error;
+			return forkCommand!('prompt', { report: () => { } }, [], ChatAgentLocation.Chat, resource, CancellationToken.None, undefined, { input: '/fork prompt' })
+				.then(result => result, (rejected: Error) => rejected.message);
+		};
+
+		assert.deepStrictEqual({
+			unknownOutcome: await run(new ChatSessionForkError(URI.parse('agent-host-copilot:/source#fork'), new Error('connection lost'))),
+			notCreated: await run(new Error('The fork could not be created')),
+		}, {
+			unknownOutcome: { followUp: [], preserveInput: true },
+			notCreated: 'The fork could not be created',
+		});
+	});
+
 	test('fork prompt source input retains the source chat until the fork outcome is known', () => {
 		// Opening the fork releases the source chat, which persists its draft
 		// when no reference remains. The captured input must outlive that release.
@@ -189,6 +228,63 @@ suite('ForkConversationAction', () => {
 			succeededState: { inputText: '', attachments: [] },
 			failedState: { inputText, attachments: [] },
 		});
+	});
+
+	test('an acknowledged fork prompt clears at once and returns only to an empty composer when the fork fails', () => {
+		const inputText = '/fork acknowledge me';
+		const state = observableValue('sourceInput', { inputText, attachments: [] as unknown[] });
+		const composer = { attachmentModel: { get attachments() { return state.get().attachments; } } };
+		const widget = {
+			viewModel: {
+				sessionResource: URI.parse('agent-host-copilot:/source'),
+				model: { inputModel: { state, setState: (change: Partial<ReturnType<typeof state.get>>) => state.set({ ...state.get(), ...change }, undefined) } },
+			},
+			getInput: () => state.get().inputText,
+			input: composer,
+			inputPart: composer,
+			parsedInput: upcastPartial<IParsedChatRequest>({
+				parts: [new ChatRequestSlashCommandPart(new OffsetRange(0, 5), new Range(1, 1, 1, 6), { command: 'fork', detail: 'Fork', locations: [ChatAgentLocation.Chat] })],
+			}),
+		} as unknown as IChatWidget;
+		const chatService = upcastPartial<IChatService>({ acquireExistingSession: () => upcastPartial<IChatModelReference>({ dispose: () => { } }) });
+		const observed: { readonly case: string; readonly whilePending: string; readonly settled: string }[] = [];
+		const settle = (name: string, outcome: (input: NonNullable<ReturnType<typeof captureForkPromptSourceInput>>) => void) => {
+			state.set({ inputText, attachments: [] }, undefined);
+			const input = captureForkPromptSourceInput(widget, chatService)!;
+			input.acknowledge();
+			const whilePending = state.get().inputText;
+			outcome(input);
+			input.dispose();
+			observed.push({ case: name, whilePending, settled: state.get().inputText });
+		};
+
+		settle('succeeded', input => input.clear());
+		settle('failed', () => { });
+		settle('failed after a new draft', () => state.set({ inputText: 'next prompt', attachments: [] }, undefined));
+		settle('failed after a later fork was acknowledged', () => {
+			state.set({ inputText: '/fork later', attachments: [] }, undefined);
+			const later = captureForkPromptSourceInput(widget, chatService)!;
+			later.acknowledge();
+			later.clear();
+		});
+		settle('succeeded after the same prompt was typed again', input => {
+			state.set({ inputText, attachments: [] }, undefined);
+			input.clear();
+		});
+		settle('failed after its widget closed', () => { (widget as { input: unknown }).input = undefined; });
+		// Submitted from an inline request edit: the composer's own draft is not the fork's.
+		(widget as { input: unknown }).input = { attachmentModel: { attachments: [] } };
+		settle('from an inline edit', input => input.clear());
+
+		assert.deepStrictEqual(observed, [
+			{ case: 'succeeded', whilePending: '', settled: '' },
+			{ case: 'failed', whilePending: '', settled: inputText },
+			{ case: 'failed after a new draft', whilePending: '', settled: 'next prompt' },
+			{ case: 'failed after a later fork was acknowledged', whilePending: '', settled: '' },
+			{ case: 'succeeded after the same prompt was typed again', whilePending: '', settled: inputText },
+			{ case: 'failed after its widget closed', whilePending: '', settled: inputText },
+			{ case: 'from an inline edit', whilePending: inputText, settled: '' },
+		]);
 	});
 
 	test('retains the created target when opening an initial-message fork fails', async () => {

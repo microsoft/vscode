@@ -21,7 +21,7 @@ import { IChatAgentService } from '../common/participants/chatAgents.js';
 import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
 import { IChatSlashCommandService } from '../common/participants/chatSlashCommands.js';
 import { IChatService } from '../common/chatService/chatService.js';
-import { IChatSessionsService, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, isAgentHostTarget, SessionType } from '../common/chatSessionsService.js';
+import { ChatSessionForkError, IChatSessionsService, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, isAgentHostTarget, SessionType } from '../common/chatSessionsService.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel } from '../common/constants.js';
 import { getChatSessionType, isUntitledChatSession } from '../common/model/chatUri.js';
 import { ACTION_ID_NEW_CHAT } from './actions/chatActions.js';
@@ -240,18 +240,26 @@ export class ChatSlashCommandsContribution extends Disposable {
 			// Only agent-host chats can send a prompt in the fork; other chats fork without it.
 			const forkPrompt = isAgentHostTarget(getChatSessionType(sessionResource)) ? parseForkPromptArgument(input.slice(commandEnd)) : undefined;
 			if (forkPrompt) {
-				await commandService.executeCommand('workbench.action.chat.forkConversation', sessionResource, {
-					initialMessage: {
-						text: forkPrompt.text,
-						textOffset: commandEnd + forkPrompt.offset,
-						requestOptions: options ? {
-							attachedContext: options.attachedContext,
-							resolvedVariables: options.resolvedVariables,
-						} : undefined,
-					},
-				});
-				// The submitting widget clears this draft once the fork
-				// succeeds; see `captureForkPromptSourceInput`.
+				try {
+					await commandService.executeCommand('workbench.action.chat.forkConversation', sessionResource, {
+						initialMessage: {
+							text: forkPrompt.text,
+							textOffset: commandEnd + forkPrompt.offset,
+							requestOptions: options ? {
+								attachedContext: options.attachedContext,
+								resolvedVariables: options.resolvedVariables,
+							} : undefined,
+						},
+					});
+				} catch (error) {
+					// The fork may already have the prompt. Its outcome is reported with a way to
+					// inspect the fork, so the prompt does not return to the composer to resend.
+					if (!(error instanceof ChatSessionForkError)) {
+						throw error;
+					}
+				}
+				// The submitting widget releases this draft once the fork is
+				// created; see `captureForkPromptSourceInput`.
 				return { followUp: [], preserveInput: true };
 			}
 

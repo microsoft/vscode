@@ -6,7 +6,9 @@
 import assert from 'assert';
 import { mockObject, upcastDeepPartial, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { observableValue } from '../../../../../base/common/observable.js';
+import { Emitter } from '../../../../../base/common/event.js';
+import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { derived, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
 import { Range } from '../../../../../editor/common/core/range.js';
@@ -160,6 +162,79 @@ suite('ChatWidget Slash Commands', () => {
 		state.set({ inputText, attachments: [updated] }, undefined);
 		cleanup.clear();
 		assert.deepStrictEqual(state.get(), { inputText, attachments: [updated] });
+	});
+
+	test('fork prompt progress lasts until every fork settles or the widget shows another chat', () => {
+		const onDidChangeViewModel = disposables.add(new Emitter<void>());
+		const pendingForkPrompts = observableValue('pendingForkPrompts', 0);
+		const forkPromptProgress = derived(reader => pendingForkPrompts.read(reader) > 0 ? 'Forking' : undefined);
+		const placeholders: (string | undefined)[] = [];
+		const source = URI.parse('agent-host-copilot:/source');
+		const widget = {
+			_store: disposables.add(new DisposableStore()),
+			viewModel: { sessionResource: source },
+			_pendingForkPrompts: pendingForkPrompts,
+			forkPromptProgress,
+			onDidChangeViewModel: onDidChangeViewModel.event,
+			_applyInputPlaceholder: () => placeholders.push(forkPromptProgress.get()),
+		} as unknown as ChatWidget;
+		const privateMethods = ChatWidget.prototype as unknown as {
+			_trackForkPrompt(forkPromptSourceInput: { sessionResource: URI; acknowledge(): void; clear(): void; dispose(): void }): IDisposable;
+		};
+		const acknowledged: string[] = [];
+		const track = (name: string, sessionResource = source) => privateMethods._trackForkPrompt.call(widget, { sessionResource, acknowledge: () => acknowledged.push(name), clear: () => { }, dispose: () => { } });
+
+		const first = track('first');
+		const second = track('second');
+		first.dispose();
+		const afterFirst = forkPromptProgress.get();
+		second.dispose();
+		second.dispose();
+		const afterBoth = forkPromptProgress.get();
+		const third = track('third');
+		onDidChangeViewModel.fire();
+		const afterSwitch = forkPromptProgress.get();
+		third.dispose();
+		// Queued in another chat, it starts while this widget shows this one.
+		track('queued elsewhere', URI.parse('agent-host-copilot:/other')).dispose();
+
+		assert.deepStrictEqual({ acknowledged, afterFirst, afterBoth, afterSwitch, pending: pendingForkPrompts.get(), placeholders }, {
+			acknowledged: ['first', 'second', 'third', 'queued elsewhere'],
+			afterFirst: 'Forking',
+			afterBoth: undefined,
+			afterSwitch: undefined,
+			pending: 0,
+			placeholders: ['Forking', 'Forking', 'Forking', undefined, 'Forking', undefined],
+		});
+	});
+
+	test('an immediate fork acknowledges its prompt only once it executes', async () => {
+		const events: string[] = [];
+		const widget = {
+			viewModel: { sessionResource: URI.parse('agent-host-copilot:/source'), model: { getRequests: () => [] } },
+			location: ChatAgentLocation.Chat,
+			chatSlashCommandService: { executeCommand: async () => { events.push('execute'); return { preserveInput: true }; } },
+			chatTipService: { recordSlashCommandUsage: () => { } },
+		} as unknown as ChatWidget;
+		const privateMethods = ChatWidget.prototype as unknown as {
+			_tryExecuteImmediateSlashCommand(input: string, parsedInput: IParsedChatRequest, requestOptions: IChatSendRequestOptions, onWillExecute?: () => IDisposable): Promise<{ readonly executed: boolean }>;
+		};
+		const fork = { command: 'fork', detail: 'Fork', locations: [ChatAgentLocation.Chat], executeImmediately: true, silent: true };
+		const run = async (input: string) => {
+			const start = input.indexOf('/fork');
+			const parsedInput: IParsedChatRequest = { text: input, parts: [new ChatRequestSlashCommandPart(new OffsetRange(start, start + 5), new Range(1, start + 1, 1, start + 6), fork)] };
+			const result = await privateMethods._tryExecuteImmediateSlashCommand.call(widget, input, parsedInput, {}, () => {
+				events.push('acknowledge');
+				return toDisposable(() => events.push('settle'));
+			});
+			events.push(`executed: ${result.executed}`);
+		};
+
+		await run('/fork prompt');
+		// Not executed here, so it keeps its draft for the ordinary send.
+		await run(' /fork prompt');
+
+		assert.deepStrictEqual(events, ['acknowledge', 'execute', 'settle', 'executed: true', 'executed: false']);
 	});
 
 	test('during-request execution retains attachments for a non-preserved slash command', async () => {

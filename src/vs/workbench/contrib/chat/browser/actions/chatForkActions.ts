@@ -56,9 +56,20 @@ export function parseForkPromptArgument(argument: string): { readonly text: stri
  * the draft, so a fork that was not created leaves the prompt to retry.
  */
 export interface IForkPromptSourceInput extends IDisposable {
-	/** Clears the source draft if it is unchanged since submission, then releases the source chat. */
+	/** The chat the prompt was submitted in. */
+	readonly sessionResource: URI;
+	/** Settles the fork as created: clears the source draft if it is unchanged since submission, then releases the source chat. */
 	readonly clear: () => void;
+	/**
+	 * Clears the unchanged source draft before the fork's outcome is known. {@link clear} then only
+	 * releases the source chat, while disposing without it gives the draft back to an empty composer,
+	 * unless a later fork of the same chat was acknowledged since, so a failed fork keeps its prompt.
+	 */
+	readonly acknowledge: () => void;
 }
+
+/** The most recently acknowledged fork prompt of each source input model, the only one that may restore its draft. */
+const latestAcknowledgedForkPrompts = new WeakMap<object, object>();
 
 /**
  * Captures the draft of a widget submitting `/fork <prompt>` in an
@@ -80,21 +91,74 @@ export function captureForkPromptSourceInput(widget: IChatWidget, chatService: I
 		return undefined;
 	}
 	const sourceInputModel = widget.viewModel?.model.inputModel;
-	const ownedAttachments = [...widget.input.attachmentModel.attachments];
+	const sourceInput = widget.input;
+	const ownedAttachments = [...sourceInput.attachmentModel.attachments];
 	let sourceModelRef = chatService.acquireExistingSession(sourceSessionResource, 'ChatForkActions#forkPromptSourceInput');
 	const release = () => {
 		sourceModelRef?.dispose();
 		sourceModelRef = undefined;
 	};
+	// Only the main composer holds the source input model's draft: an inline request edit has its own.
+	const fromComposer = sourceInput === widget.inputPart;
+	// The composer of a closed widget, or one now showing another chat, no longer holds the source draft.
+	const showsSource = () => fromComposer && !!sourceInputModel && widget.input === sourceInput && widget.viewModel?.model.inputModel === sourceInputModel;
+	/** The source draft as its input model holds it, then as the editor shows it, which runs ahead while the widget shows the source. */
+	const readDrafts = () => {
+		const state = sourceInputModel?.state.get();
+		const drafts: { readonly text: string; readonly attachments: readonly unknown[] }[] = [{ text: state?.inputText ?? '', attachments: state?.attachments ?? [] }];
+		if (showsSource()) {
+			drafts.push({ text: widget.getInput(), attachments: sourceInput.attachmentModel.attachments });
+		}
+		return drafts;
+	};
+	const isOwned = (draft: { readonly text: string; readonly attachments: readonly unknown[] }) => draft.text === ownedInput && structuralEquals(draft.attachments, ownedAttachments);
+	// Settling changes the draft only where every view of it agrees.
+	const isOwnedDraft = () => readDrafts().every(isOwned);
+	const acknowledgment = {};
+	let acknowledged = false;
+	let cleared = false;
 	return {
-		clear: () => {
-			const state = sourceInputModel?.state.get();
-			if (state?.inputText === ownedInput && structuralEquals(state.attachments ?? [], ownedAttachments)) {
-				sourceInputModel?.setState({ inputText: '', attachments: [] });
+		sessionResource: sourceSessionResource,
+		acknowledge: () => {
+			// Right after submission, the most current view decides.
+			if (acknowledged || !fromComposer || !sourceInputModel || !isOwned(readDrafts().at(-1)!)) {
+				return;
 			}
-			release();
+			acknowledged = true;
+			latestAcknowledgedForkPrompts.set(sourceInputModel, acknowledgment);
+			sourceInputModel.setState({ inputText: '', attachments: [] });
+			// The input model can already be empty while the editor still shows the draft.
+			if (showsSource()) {
+				if (widget.getInput()) {
+					widget.setInput('');
+				}
+				if (sourceInput.attachmentModel.attachments.length) {
+					sourceInput.attachmentModel.clear();
+				}
+			}
 		},
-		dispose: release,
+		clear: () => {
+			cleared = true;
+			try {
+				// An acknowledged draft is already gone: what the composer holds now is newer, even when it reads the same.
+				if (!acknowledged && isOwnedDraft()) {
+					sourceInputModel?.setState({ inputText: '', attachments: [] });
+				}
+			} finally {
+				release();
+			}
+		},
+		dispose: () => {
+			try {
+				// Only into an empty composer, so a draft typed after the acknowledgment is kept.
+				if (acknowledged && !cleared && sourceInputModel && latestAcknowledgedForkPrompts.get(sourceInputModel) === acknowledgment
+					&& readDrafts().every(draft => !draft.text && !draft.attachments.length)) {
+					sourceInputModel.setState({ inputText: ownedInput, attachments: ownedAttachments });
+				}
+			} finally {
+				release();
+			}
+		},
 	};
 }
 

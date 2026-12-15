@@ -7,7 +7,7 @@ import { isLocalAgentHostProviderDisabledByPolicy } from '../../../../../platfor
 import './media/chatView.css';
 import { $, isHTMLElement, size } from '../../../../../base/browser/dom.js';
 import { renderAsPlaintext } from '../../../../../base/browser/markdownRenderer.js';
-import { disposableTimeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, disposableTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
@@ -699,6 +699,19 @@ export class ChatView extends AbstractChatView {
 		this._register(this._widget.onDidChangeDraft(() => this._handleDraftInput()));
 		this._setupTranscriptPreparationProgress(chatModel);
 		this._setupInitialTranscriptContext(chatModel);
+		// A `/fork <prompt>` submitted here shows this leaf's progress bar while its fork is created.
+		let pendingFork: DeferredPromise<void> | undefined;
+		this._register(autorun(reader => {
+			const forking = this._widget.forkPromptProgress.read(reader) !== undefined;
+			if (forking && !pendingFork) {
+				pendingFork = new DeferredPromise<void>();
+				this.showProgressWhile(pendingFork.p);
+			} else if (!forking && pendingFork) {
+				pendingFork.complete();
+				pendingFork = undefined;
+			}
+		}));
+		this._register(toDisposable(() => pendingFork?.complete()));
 
 		this._selectionSideChatController = this._register(scopedInstantiationService.createInstance(ResponseSelectionSideChatController, this._widget, isResponseSelectionSupported(), {
 			useActionMenu: () => true,
