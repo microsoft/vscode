@@ -17,6 +17,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestExperimentConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
@@ -70,12 +71,19 @@ suite('Level Up editor', () => {
 			await fileService.writeFile(URI.joinPath(workspaceFolder, file), VSBuffer.fromString(content));
 		}
 
+		const userSettings: Record<string, unknown> = options.userGrouping ? { 'chat.levelUp.grouping': options.userGrouping } : {};
 		const configuration = new TestExperimentConfigurationService({
 			chat: { checkpoints: { enabled: true }, agent: { enabled: false }, customizations: { copilotConnectors: { enabled: !!options.connectors } } },
 			workbench: { browser: { enableChatTools: true } },
 			...(options.grouping ? { 'chat.levelUp.grouping': options.grouping } : {}),
 			...(options.computerUse?.enabled ? { 'chat.agentHost.computerUse.enabled': true } : {}),
-		}, options.userGrouping ? { 'chat.levelUp.grouping': options.userGrouping } : {});
+		}, userSettings);
+		/** Removes the grouping that the user set, so the one that the experiment assigns applies. */
+		const removeUserGrouping = async () => {
+			delete userSettings['chat.levelUp.grouping'];
+			await configuration.setUserConfiguration('chat.levelUp.grouping', options.grouping);
+			configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: key => key === 'chat.levelUp.grouping', affectedKeys: new Set(['chat.levelUp.grouping']), change: { keys: ['chat.levelUp.grouping'], overrides: [] }, source: ConfigurationTarget.USER });
+		};
 		const commands: unknown[][] = [];
 		const illustrations: string[] = [];
 		const telemetryService = new LevelUpTelemetryService();
@@ -179,7 +187,7 @@ suite('Level Up editor', () => {
 		});
 		/** Posts a message from the webview of the animation, as its script does. */
 		const postFromWebview = (message: unknown) => onDidReceiveMessage.fire({ message });
-		return { parent, commands, illustrations, telemetry: telemetryService.events, triggers: telemetryService.triggers, click, snapshot, connectConnector, whenRendered, postFromWebview, computerUseAvailability };
+		return { parent, commands, illustrations, telemetry: telemetryService.events, triggers: telemetryService.triggers, click, snapshot, connectConnector, whenRendered, postFromWebview, computerUseAvailability, removeUserGrouping };
 	}
 
 	test('lists the topics that apply by level, and runs the actions of the selected topic', async () => {
@@ -290,7 +298,7 @@ suite('Level Up editor', () => {
 	});
 
 	// Computer Use needs a local Agent Host, which the web doesn't have
-	(isWeb ? test.skip : test)('offers to enable Computer Use while its setting is off, then to turn it on, and keeps the animation when the buttons change', async () => {
+	(isWeb ? test.skip : test)('offers to enable Computer Use only when the organization allows it, then to turn it on, and keeps the animation when the buttons change', async () => {
 		/** The buttons of the Computer Use topic, or `hidden` when it doesn't show. */
 		const buttons = async (computerUse?: { enabled?: boolean; availability?: string }) => {
 			const { click, snapshot } = await createEditor(1000, { computerUse });
@@ -300,7 +308,7 @@ suite('Level Up editor', () => {
 			click('.level-up-topic-button', 'Computer Use');
 			return snapshot().actions;
 		};
-		const disabled = await createEditor(1000, { computerUse: {} });
+		const disabled = await createEditor(1000, { computerUse: { availability: 'disabled' } });
 		disabled.click('.level-up-topic-button', 'Computer Use');
 		disabled.click('.level-up-actions .monaco-button');
 		const turningOn = await createEditor(1000, { computerUse: { enabled: true, availability: 'off' } });
@@ -311,7 +319,10 @@ suite('Level Up editor', () => {
 
 		assert.deepStrictEqual({
 			noLocalAgentHost: await buttons(),
-			disabled: await buttons({}),
+			disabled: await buttons({ availability: 'disabled' }),
+			// Without the host's word that the organization allows it, the topic doesn't offer to enable it
+			disabledPolicyUnknown: await buttons({}),
+			disabledAndBlocked: await buttons({ availability: 'blocked' }),
 			downloading: await buttons({ enabled: true, availability: 'notInstalled' }),
 			off: await buttons({ enabled: true, availability: 'off' }),
 			on: await buttons({ enabled: true, availability: 'on' }),
@@ -321,12 +332,25 @@ suite('Level Up editor', () => {
 		}, {
 			noLocalAgentHost: 'hidden',
 			disabled: ['Enable Computer Use'],
+			disabledPolicyUnknown: [],
+			disabledAndBlocked: 'hidden',
 			downloading: [],
 			off: ['Turn On Computer Use'],
 			on: [],
 			blocked: 'hidden',
 			enable: [['workbench.action.chat.enableComputerUse']],
 			turnOn: { commands: [['workbench.action.chat.turnOnComputerUse']], then: [], animationRestarted: false },
+		});
+	});
+
+	test('logs the experiment trigger when removing the user\'s grouping shows the assigned one', async () => {
+		const { triggers, snapshot, removeUserGrouping } = await createEditor(1000, { grouping: 'stage', userGrouping: 'goal' });
+		const before = { triggers: [...triggers], firstGroup: snapshot().groups[0]?.group };
+		await removeUserGrouping();
+
+		assert.deepStrictEqual({ before, after: { triggers, firstGroup: snapshot().groups[0]?.group } }, {
+			before: { triggers: [], firstGroup: 'Stay in Control' },
+			after: { triggers: ['config.chat.levelUp.grouping'], firstGroup: 'Quick Wins' },
 		});
 	});
 

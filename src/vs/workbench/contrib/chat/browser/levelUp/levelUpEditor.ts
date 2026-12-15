@@ -163,6 +163,8 @@ export class LevelUpEditor extends EditorPane {
 		}));
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
 			if (this.input && e.affectsConfiguration(LEVEL_UP_GROUPING_SETTING_ID)) {
+				// Removing the user's grouping shows the one the experiment assigns, so the trigger comes first here too
+				logUnconfiguredSettingExperimentTrigger(this.telemetry, this.configurationService, LEVEL_UP_GROUPING_SETTING_ID);
 				this.render();
 			}
 		}));

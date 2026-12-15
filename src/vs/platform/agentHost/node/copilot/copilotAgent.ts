@@ -1857,6 +1857,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		this._updateComputerUsePermissionSetup();
 		this._computerUseAvailability = this._register(this._instantiationService.createInstance(CopilotComputerUseAvailability, {
 			isOffered: () => this._lastStartupConfig.computerUse && this._localModelSetupService.isLocalAgentHost,
+			canOffer: () => this._localModelSetupService.isLocalAgentHost,
 			// Publishing never starts the shared client; it refreshes once the client starts.
 			listPlugins: async () => this._client ? (await this._client.rpc.plugins.list()).plugins : undefined,
 			resolveManagedSettings: async () => {

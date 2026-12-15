@@ -19772,7 +19772,7 @@ suite('CopilotAgent', () => {
 			]);
 		});
 
-		test('publishes Computer Use availability and turns it on for a client only from the local agent host while Computer Use is on', async () => {
+		test('publishes Computer Use availability and turns it on for a client only from the local agent host while Computer Use is on, and that it can be enabled while it is off', async () => {
 			const results = [];
 			for (const [enabled, isLocalAgentHost] of [[true, true], [false, true], [true, false]]) {
 				const client = new TestCopilotClient([]);
@@ -19802,7 +19802,7 @@ suite('CopilotAgent', () => {
 
 			assert.deepStrictEqual(results, [
 				{ enabled: true, isLocalAgentHost: true, beforeToken: undefined, started: 'off', requested: 'on', enabledPlugins: [['computer-use']] },
-				{ enabled: false, isLocalAgentHost: true, beforeToken: undefined, started: undefined, requested: undefined, enabledPlugins: [] },
+				{ enabled: false, isLocalAgentHost: true, beforeToken: undefined, started: 'disabled', requested: 'disabled', enabledPlugins: [] },
 				{ enabled: true, isLocalAgentHost: false, beforeToken: undefined, started: undefined, requested: undefined, enabledPlugins: [] },
 			]);
 		});

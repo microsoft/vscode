@@ -309,13 +309,13 @@ export function getLevelUpTopics(options?: ILevelUpTopicsOptions): readonly ILev
 			],
 			tip: localize('levelUp.computerUse.tip', "On macOS, Computer Use needs the Accessibility and Screen Recording permissions to control apps and capture their windows. The first time, it shows you how to grant them."),
 			actions: [
-				// The setting offers Computer Use to Copilot chats once VS Code restarts; then it can be turned on
-				{ id: 'enableComputerUse', label: localize('levelUp.computerUse.enable', "Enable Computer Use"), commandId: ENABLE_COMPUTER_USE_COMMAND_ID, when: ContextKeyExpr.not(`config.${AgentHostComputerUseEnabledSettingId}`) },
+				// Offered only once the host says that the organization allows it. The setting hides the button as soon as it changes.
+				{ id: 'enableComputerUse', label: localize('levelUp.computerUse.enable', "Enable Computer Use"), commandId: ENABLE_COMPUTER_USE_COMMAND_ID, when: ContextKeyExpr.and(ChatContextKeys.computerUseAvailability.isEqualTo('disabled'), ContextKeyExpr.not(`config.${AgentHostComputerUseEnabledSettingId}`)) },
 				{ id: 'turnOnComputerUse', label: localize('levelUp.computerUse.open', "Turn On Computer Use"), commandId: TURN_ON_COMPUTER_USE_COMMAND_ID, when: ChatContextKeys.computerUseAvailability.isEqualTo('off') },
 			],
 			illustration: computerUseIllustration,
 			illustrationLabel: localize('levelUp.computerUse.illustration', "The user asks the agent to run the app in the simulator and check that signing in works, and turns on Computer Use when the agent asks. The agent takes a screenshot of the simulator, fills in the sign-in form, signs in, and reports that signing in works."),
-			// While the setting is off, the topic offers to enable it. An organization that turned Computer Use off hides it.
+			// An organization that turned Computer Use off hides it. While the host can't tell, as while it switches Computer Use on, the topic stays without its buttons.
 			when: ContextKeyExpr.and(localAgentHost, ChatContextKeys.computerUseAvailability.notEqualsTo('blocked')),
 		},
 		{
