@@ -77,10 +77,12 @@ suite('isReadmeStartupEditor', () => {
 			// shared profile value wins over an ignored profile-local value
 			isReadmeStartupEditor({ value: 'readme', applicationValue: 'readme', userValue: 'none', defaultValue: 'welcomePage' }),
 			isReadmeStartupEditor({ value: 'readme', policyValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }),
+			// ignored workspace value of a restricted setting in an untrusted workspace
+			isReadmeStartupEditor({ value: 'readme', userValue: 'readme', workspaceValue: 'none', defaultValue: 'welcomePage' }),
 			isReadmeStartupEditor({ value: 'readme', workspaceValue: 'readme', defaultValue: 'welcomePage' }),
 			isReadmeStartupEditor({ value: 'readme', workspaceFolderValue: 'readme', defaultValue: 'welcomePage' }),
 			isReadmeStartupEditor({ value: 'readme', userValue: 'none', workspaceValue: 'readme', defaultValue: 'readme' }),
 			isReadmeStartupEditor({ value: 'welcomePage', userValue: 'readme', workspaceValue: 'welcomePage', defaultValue: 'welcomePage' }),
-		], [true, true, true, true, true, false, false, false, false]);
+		], [true, true, true, true, true, true, false, false, false, false]);
 	});
 });

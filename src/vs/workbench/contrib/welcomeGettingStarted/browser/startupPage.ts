@@ -299,8 +299,10 @@ function isStartupPageEnabled(configurationService: IConfigurationService, conte
  * to auto-open its README preview, which could load remote content to track the user.
  */
 export function isReadmeStartupEditor(startupEditor: IConfigurationValue<string>): boolean {
-	// Policy and memory values take precedence over workspace and folder values
+	// Policy and memory values take precedence over workspace and folder values. Workspace and folder values
+	// are still reported by inspect when ignored (for example restricted settings in an untrusted workspace),
+	// so they only count when they match the effective value.
 	const isFromWorkspace = startupEditor.policyValue === undefined && startupEditor.memoryValue === undefined
-		&& (startupEditor.workspaceValue !== undefined || startupEditor.workspaceFolderValue !== undefined);
+		&& (startupEditor.workspaceFolderValue ?? startupEditor.workspaceValue) === startupEditor.value;
 	return startupEditor.value === 'readme' && !isFromWorkspace;
 }
