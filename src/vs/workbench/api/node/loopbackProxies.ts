@@ -12,9 +12,21 @@ const probeTimeout = 1000;
 /**
  * Wraps the proxy resolution of the local machine for a remote extension host and drops the loopback proxies in its
  * results that are not reachable from the remote. A loopback address names the remote machine there, not the local
- * one, e.g., in WSL without mirrored networking or in a container. When no entry is left, the result is `DIRECT`.
+ * one, e.g., in WSL without mirrored networking or in a container. When that leaves a direct connection, there is no
+ * result: `@vscode/proxy-agent` then connects directly without caching that, so a proxy that becomes reachable is
+ * used again once its probe, cached for `probeCacheDuration` milliseconds, expires.
  */
-export function dropUnreachableLoopbackProxies(resolveProxy: (url: string) => Promise<string | undefined>, log: ILogService): (url: string) => Promise<string | undefined> {
+export function dropUnreachableLoopbackProxies(resolveProxy: (url: string) => Promise<string | undefined>, log: ILogService, probeCacheDuration = 30 * 1000): (url: string) => Promise<string | undefined> {
+	const probes = new Map<string, { reachable: Promise<boolean>; time: number }>();
+	const isReachable = (proxy: { authority: string; host: string; port: number }) => {
+		const now = Date.now();
+		let probe = probes.get(proxy.authority);
+		if (!probe || now - probe.time >= probeCacheDuration) {
+			probe = { reachable: canConnect(proxy.host, proxy.port), time: now };
+			probes.set(proxy.authority, probe);
+		}
+		return probe.reachable;
+	};
 	const warned = new Set<string>();
 	return async url => {
 		const result = await resolveProxy(url);
@@ -24,7 +36,7 @@ export function dropUnreachableLoopbackProxies(resolveProxy: (url: string) => Pr
 		const entries = result.trim().split(/\s*;\s*/).filter(Boolean);
 		const reachable = await Promise.all(entries.map(async entry => {
 			const proxy = parseLoopbackProxy(entry);
-			if (!proxy || await canConnect(proxy.host, proxy.port)) {
+			if (!proxy || await isReachable(proxy)) {
 				return true;
 			}
 			if (!warned.has(proxy.authority)) {
@@ -33,11 +45,11 @@ export function dropUnreachableLoopbackProxies(resolveProxy: (url: string) => Pr
 			}
 			return false;
 		}));
-		if (reachable.every(isReachable => isReachable)) {
+		if (reachable.every(entryReachable => entryReachable)) {
 			return result;
 		}
 		const kept = entries.filter((_, i) => reachable[i]);
-		return kept.length ? kept.join('; ') : 'DIRECT';
+		return kept.length && kept[0] !== 'DIRECT' ? kept.join('; ') : undefined;
 	};
 }
 

@@ -16,11 +16,11 @@ class RecordingLogService extends NullLogService {
 	}
 }
 
-function listen(): Promise<net.Server> {
+function listen(port = 0): Promise<net.Server> {
 	return new Promise((resolve, reject) => {
 		const server = net.createServer(socket => socket.destroy());
 		server.once('error', reject);
-		server.listen(0, '127.0.0.1', () => resolve(server));
+		server.listen(port, '127.0.0.1', () => resolve(server));
 	});
 }
 
@@ -52,15 +52,29 @@ suite('dropUnreachableLoopbackProxies', () => {
 	test('drops loopback proxies the remote cannot reach', async () => {
 		const port = await getClosedPort();
 
+		// No result connects directly.
 		assert.deepStrictEqual(await resolveAll({
 			'https://a.example/': `PROXY 127.0.0.1:${port}`,
 			'https://b.example/': `PROXY localhost:${port}; PROXY proxy.corp:8080`,
 			'https://c.example/': `SOCKS5 [::1]:${port}; DIRECT`,
 		}), {
-			'https://a.example/': 'DIRECT',
+			'https://a.example/': undefined,
 			'https://b.example/': 'PROXY proxy.corp:8080',
-			'https://c.example/': 'DIRECT',
+			'https://c.example/': undefined,
 		});
+	});
+
+	test('uses a dropped loopback proxy again once it is reachable', async () => {
+		const port = await getClosedPort();
+		const resolveProxy = dropUnreachableLoopbackProxies(async () => `PROXY 127.0.0.1:${port}`, new RecordingLogService(), 0);
+
+		const unreachable = await resolveProxy('https://a.example/');
+		const server = await listen(port);
+		try {
+			assert.deepStrictEqual({ unreachable, reachable: await resolveProxy('https://a.example/') }, { unreachable: undefined, reachable: `PROXY 127.0.0.1:${port}` });
+		} finally {
+			await close(server);
+		}
 	});
 
 	test('keeps loopback proxies the remote can reach', async () => {
