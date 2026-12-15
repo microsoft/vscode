@@ -531,7 +531,7 @@ export class AgentHostResourceService extends Disposable implements IAgentHostRe
 	 */
 	private async _canonicalize(uri: URI): Promise<URI | undefined> {
 		const normalized = extUri.normalizePath(uri);
-		if (!this._fileService.hasProvider(normalized)) {
+		if (!await this._fileService.canHandleResource(normalized)) {
 			// Virtual resources such as untitled documents have no symlinks to resolve.
 			return normalized;
 		}

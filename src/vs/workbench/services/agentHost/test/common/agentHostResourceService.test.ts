@@ -52,7 +52,7 @@ function createStubFileService(opts?: {
 	realpathReturns?: (uri: URI) => URI | undefined;
 }): IFileService {
 	return {
-		hasProvider: () => true,
+		canHandleResource: async () => true,
 		realpath: async (resource: URI) => opts?.realpathReturns ? opts.realpathReturns(resource) : resource,
 	} as unknown as IFileService;
 }
@@ -65,7 +65,7 @@ suite('AgentHostResourceService', () => {
 		if (initial) {
 			void config.setUserConfiguration(AgentHostLocalFilePermissionsSettingId, initial);
 		}
-		const service = disposables.add(new AgentHostResourceService(config, Object.assign({ hasProvider: () => true }, fileService), stubTextModelService, new NullLogService()));
+		const service = disposables.add(new AgentHostResourceService(config, Object.assign({ canHandleResource: async () => true }, fileService), stubTextModelService, new NullLogService()));
 		return { service, config };
 	}
 
@@ -563,7 +563,7 @@ suite('AgentHostResourceService', () => {
 	test('implicit grants cover virtual resources without a file system provider', async () => {
 		const untitled = URI.from({ scheme: 'untitled', path: 'Untitled-1' });
 		const fileService = {
-			hasProvider: (resource: URI) => resource.scheme === 'file',
+			canHandleResource: async (resource: URI) => resource.scheme === 'file',
 			realpath: async () => { throw new Error('No file system provider'); },
 			stat: async () => { throw new Error('No file system provider'); },
 		} as unknown as IFileService;
@@ -571,6 +571,25 @@ suite('AgentHostResourceService', () => {
 		disposables.add(service.grantImplicitRead('host', untitled));
 
 		assert.strictEqual(await service.check('host', untitled, AgentHostPermissionMode.Read), true);
+	});
+
+	test('check waits for a lazily activated provider before resolving symlinks', async () => {
+		// The provider is not registered until activation; `/safe/sym` links to `/sensitive`.
+		let activated = false;
+		const fileService = {
+			hasProvider: () => activated,
+			canHandleResource: async () => { activated = true; return true; },
+			realpath: async (resource: URI) => resource.path.startsWith('/safe/sym')
+				? URI.file('/sensitive' + resource.path.slice('/safe/sym'.length))
+				: resource,
+		} as unknown as IFileService;
+		const { service } = createService({
+			'host': {
+				[URI.file('/safe').toString()]: AgentHostAccessMode.ReadWrite,
+			},
+		}, fileService);
+
+		assert.strictEqual(await service.check('host', URI.file('/safe/sym/secret'), AgentHostPermissionMode.Read), false);
 	});
 
 	test('remote moves wait for earlier operations of the same host and block its later ones', async () => {
