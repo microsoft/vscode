@@ -60,6 +60,7 @@ suite('ChatFindWidget', () => {
 		const regularWorkbench = document.body.appendChild(document.createElement('div'));
 		regularWorkbench.classList.add('monaco-workbench');
 		regularWorkbench.style.setProperty('--vscode-cornerRadius-large', '8px');
+		regular.container.classList.add('interactive-session');
 		regularWorkbench.appendChild(regular.container);
 		store.add(toDisposable(() => {
 			agentsWorkbench.remove();
@@ -72,12 +73,6 @@ suite('ChatFindWidget', () => {
 		const regularFind = regular.widget.getDomNode().querySelector<HTMLElement>('.simple-find-part');
 		assert.ok(agentsFind);
 		assert.ok(regularFind);
-		const regularCornersBefore = [
-			mainWindow.getComputedStyle(regularFind).borderTopLeftRadius,
-			mainWindow.getComputedStyle(regularFind).borderTopRightRadius,
-			mainWindow.getComputedStyle(regularFind).borderBottomRightRadius,
-			mainWindow.getComputedStyle(regularFind).borderBottomLeftRadius,
-		];
 		const stylesheet = document.head.appendChild(document.createElement('link'));
 		stylesheet.rel = 'stylesheet';
 		stylesheet.href = new URL('../../../browser/widget/chatFind/chatFindWidget.css', import.meta.url).href;
@@ -101,10 +96,12 @@ suite('ChatFindWidget', () => {
 				mainWindow.getComputedStyle(regularFind).borderBottomRightRadius,
 				mainWindow.getComputedStyle(regularFind).borderBottomLeftRadius,
 			],
+			regularOverflow: mainWindow.getComputedStyle(regularFind).overflow,
 		}, {
 			agentsCorners: ['8px', '8px', '8px', '8px'],
 			agentsOverflow: 'clip',
-			regularCorners: regularCornersBefore,
+			regularCorners: ['0px', '0px', '4px', '4px'],
+			regularOverflow: 'visible',
 		});
 		agents.disposables.dispose();
 		regular.disposables.dispose();
