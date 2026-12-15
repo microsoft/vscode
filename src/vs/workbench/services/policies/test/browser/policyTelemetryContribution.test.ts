@@ -6,6 +6,7 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { PolicyName } from '../../../../../base/common/policy.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AbstractPolicyService, PolicyValue, PolicyValueSource } from '../../../../../platform/policy/common/policy.js';
 import { PolicyTelemetryContribution } from '../../browser/policyTelemetry.contribution.js';
@@ -81,25 +82,41 @@ suite('PolicyTelemetryContribution', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	teardown(() => sinon.restore());
 
-	function createContribution(policyService: TestPolicyService): { events: { name: string; data: unknown }[]; clock: sinon.SinonFakeTimers } {
-		const clock = sinon.useFakeTimers();
-		const events: { name: string; data: unknown }[] = [];
-		const telemetryService = {
-			publicLog2: (name: string, data: unknown) => { events.push({ name, data }); },
-		};
-		store.add(policyService);
-		store.add(new PolicyTelemetryContribution(
-			policyService,
-			telemetryService as never,
-		));
-		return { events, clock };
+	/**
+	 * Runs `body` synchronously against a contribution on a fake clock, then disposes the
+	 * contribution and restores the real clock before the test returns. Keeping the fake
+	 * clock installed until `teardown` would let a native timer that fires in between call
+	 * the fake `clearTimeout`, which warns on the console and fails the run.
+	 */
+	function withContribution(policyService: TestPolicyService, body: (context: { events: { name: string; data: unknown }[]; clock: sinon.SinonFakeTimers }) => void): void {
+		const contributionStore = store.add(new DisposableStore());
+		contributionStore.add(policyService);
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			const events: { name: string; data: unknown }[] = [];
+			const telemetryService = {
+				publicLog2: (name: string, data: unknown) => { events.push({ name, data }); },
+			};
+			contributionStore.add(new PolicyTelemetryContribution(
+				policyService,
+				telemetryService as never,
+			));
+			body({ events, clock });
+		} finally {
+			try {
+				contributionStore.dispose();
+			} finally {
+				clock.restore();
+			}
+		}
 	}
 
 	test('emits an empty applied event at startup when no policies are set', () => {
-		const { events, clock } = createContribution(new TestPolicyService());
-		clock.tick(500);
+		withContribution(new TestPolicyService(), ({ events, clock }) => {
+			clock.tick(500);
 
-		assert.deepStrictEqual(events, [{ name: 'policy.applied', data: EMPTY_EVENT }]);
+			assert.deepStrictEqual(events, [{ name: 'policy.applied', data: EMPTY_EVENT }]);
+		});
 	});
 
 	test('reports every applied policy and value bucket', () => {
@@ -113,27 +130,28 @@ suite('PolicyTelemetryContribution', () => {
 		policyService.setPolicy('TelemetryLevel', 'all');
 		policyService.setPolicy('EnableFeedback', false);
 
-		const { events, clock } = createContribution(policyService);
-		clock.tick(500);
+		withContribution(policyService, ({ events, clock }) => {
+			clock.tick(500);
 
-		assert.deepStrictEqual(events[0].data, {
-			...EMPTY_EVENT,
-			devicePolicyCount: 8,
-			defaultModelSet: true,
-			toolsAutoApproveSet: true,
-			enabledPluginsSet: true,
-			extraMarketplacesSet: true,
-			approvedOrgsSet: true,
-			otelSet: true,
-			telemetryLevelSet: true,
-			enableFeedbackSet: true,
-			defaultModelForcedToAuto: true,
-			toolsAutoApproveForcedOff: true,
-			otelForcedEnabled: true,
-			telemetryLevel: 'all',
-			enabledPluginsSource: PolicyValueSource.Device,
-			extraMarketplacesSource: PolicyValueSource.Device,
-			otelEnabledSource: PolicyValueSource.Device,
+			assert.deepStrictEqual(events[0].data, {
+				...EMPTY_EVENT,
+				devicePolicyCount: 8,
+				defaultModelSet: true,
+				toolsAutoApproveSet: true,
+				enabledPluginsSet: true,
+				extraMarketplacesSet: true,
+				approvedOrgsSet: true,
+				otelSet: true,
+				telemetryLevelSet: true,
+				enableFeedbackSet: true,
+				defaultModelForcedToAuto: true,
+				toolsAutoApproveForcedOff: true,
+				otelForcedEnabled: true,
+				telemetryLevel: 'all',
+				enabledPluginsSource: PolicyValueSource.Device,
+				extraMarketplacesSource: PolicyValueSource.Device,
+				otelEnabledSource: PolicyValueSource.Device,
+			});
 		});
 	});
 
@@ -141,14 +159,15 @@ suite('PolicyTelemetryContribution', () => {
 		const policyService = new TestPolicyService();
 		policyService.setPolicy('TelemetryLevel', 1);
 
-		const { events, clock } = createContribution(policyService);
-		clock.tick(500);
+		withContribution(policyService, ({ events, clock }) => {
+			clock.tick(500);
 
-		assert.deepStrictEqual(events[0].data, {
-			...EMPTY_EVENT,
-			devicePolicyCount: 1,
-			telemetryLevelSet: true,
-			telemetryLevel: 'unknown',
+			assert.deepStrictEqual(events[0].data, {
+				...EMPTY_EVENT,
+				devicePolicyCount: 1,
+				telemetryLevelSet: true,
+				telemetryLevel: 'unknown',
+			});
 		});
 	});
 
@@ -156,12 +175,13 @@ suite('PolicyTelemetryContribution', () => {
 		const policyService = new TestPolicyService();
 		policyService.setPolicy('OtherPolicy', true);
 
-		const { events, clock } = createContribution(policyService);
-		clock.tick(500);
+		withContribution(policyService, ({ events, clock }) => {
+			clock.tick(500);
 
-		assert.deepStrictEqual(events[0].data, {
-			...EMPTY_EVENT,
-			devicePolicyCount: 1,
+			assert.deepStrictEqual(events[0].data, {
+				...EMPTY_EVENT,
+				devicePolicyCount: 1,
+			});
 		});
 	});
 
@@ -176,45 +196,47 @@ suite('PolicyTelemetryContribution', () => {
 		policyService.setPolicy('AccountGatePolicy', false, PolicyValueSource.AccountGate);
 		policyService.setPolicy('UnknownSourcePolicy', true, undefined);
 
-		const { events, clock } = createContribution(policyService);
-		clock.tick(500);
+		withContribution(policyService, ({ events, clock }) => {
+			clock.tick(500);
 
-		assert.deepStrictEqual(events[0].data, {
-			...EMPTY_EVENT,
-			devicePolicyCount: 2,
-			nativeMdmPolicyCount: 1,
-			serverManagedSettingsPolicyCount: 1,
-			fileManagedSettingsPolicyCount: 1,
-			mixedManagedSettingsPolicyCount: 1,
-			accountPolicyCount: 1,
-			accountGatePolicyCount: 1,
+			assert.deepStrictEqual(events[0].data, {
+				...EMPTY_EVENT,
+				devicePolicyCount: 2,
+				nativeMdmPolicyCount: 1,
+				serverManagedSettingsPolicyCount: 1,
+				fileManagedSettingsPolicyCount: 1,
+				mixedManagedSettingsPolicyCount: 1,
+				accountPolicyCount: 1,
+				accountGatePolicyCount: 1,
+			});
 		});
 	});
 
 	test('maps each tracked policy to its own source field', () => {
 		const policyService = new TestPolicyService();
-		const { events, clock } = createContribution(policyService);
-		const expected: typeof events = [];
+		withContribution(policyService, ({ events, clock }) => {
+			const expected: typeof events = [];
 
-		for (const [field, name] of Object.entries(POLICY_SOURCE_FIELDS)) {
-			policyService.setPolicy(name, false, PolicyValueSource.Device);
-			policyService.fireChange();
-			clock.tick(500);
-			expected.push({
-				name: 'policy.applied',
-				data: {
-					...EMPTY_EVENT,
-					devicePolicyCount: 1,
-					enabledPluginsSet: name === 'ChatEnabledPlugins',
-					extraMarketplacesSet: name === 'ChatExtraMarketplaces',
-					otelSet: name === 'CopilotOtelEnabled',
-					[field]: PolicyValueSource.Device,
-				},
-			});
-			policyService.removePolicy(name);
-		}
+			for (const [field, name] of Object.entries(POLICY_SOURCE_FIELDS)) {
+				policyService.setPolicy(name, false, PolicyValueSource.Device);
+				policyService.fireChange();
+				clock.tick(500);
+				expected.push({
+					name: 'policy.applied',
+					data: {
+						...EMPTY_EVENT,
+						devicePolicyCount: 1,
+						enabledPluginsSet: name === 'ChatEnabledPlugins',
+						extraMarketplacesSet: name === 'ChatExtraMarketplaces',
+						otelSet: name === 'CopilotOtelEnabled',
+						[field]: PolicyValueSource.Device,
+					},
+				});
+				policyService.removePolicy(name);
+			}
 
-		assert.deepStrictEqual(events, expected);
+			assert.deepStrictEqual(events, expected);
+		});
 	});
 
 	for (const [source, countField] of [
@@ -236,20 +258,21 @@ suite('PolicyTelemetryContribution', () => {
 				sinon.stub(policyService, 'getPolicyValueSource').returns(undefined);
 			}
 
-			const { events, clock } = createContribution(policyService);
-			clock.tick(500);
+			withContribution(policyService, ({ events, clock }) => {
+				clock.tick(500);
 
-			assert.deepStrictEqual(events, [{
-				name: 'policy.applied',
-				data: {
-					...EMPTY_EVENT,
-					[countField]: Object.keys(POLICY_SOURCE_FIELDS).length,
-					enabledPluginsSet: true,
-					extraMarketplacesSet: true,
-					otelSet: true,
-					...Object.fromEntries(Object.keys(POLICY_SOURCE_FIELDS).map(field => [field, source ?? PolicyValueSource.Device])),
-				},
-			}]);
+				assert.deepStrictEqual(events, [{
+					name: 'policy.applied',
+					data: {
+						...EMPTY_EVENT,
+						[countField]: Object.keys(POLICY_SOURCE_FIELDS).length,
+						enabledPluginsSet: true,
+						extraMarketplacesSet: true,
+						otelSet: true,
+						...Object.fromEntries(Object.keys(POLICY_SOURCE_FIELDS).map(field => [field, source ?? PolicyValueSource.Device])),
+					},
+				}]);
+			});
 		});
 	}
 
@@ -260,101 +283,103 @@ suite('PolicyTelemetryContribution', () => {
 		policyService.setPolicy('ChatAgentAllowedNetworkDomains', '["sensitive.example"]', PolicyValueSource.NativeMdm);
 		policyService.setPolicy('ChatMCP', 'all', PolicyValueSource.Device);
 
-		const { events, clock } = createContribution(policyService);
-		clock.tick(500);
+		withContribution(policyService, ({ events, clock }) => {
+			clock.tick(500);
 
-		assert.deepStrictEqual(events, [{
-			name: 'policy.applied',
-			data: {
-				...EMPTY_EVENT,
-				devicePolicyCount: 2,
-				serverManagedSettingsPolicyCount: 1,
-				nativeMdmPolicyCount: 1,
-				allowedMcpServersSource: PolicyValueSource.Device,
-				otelHeadersSource: PolicyValueSource.ServerManagedSettings,
-				agentAllowedNetworkDomainsSource: PolicyValueSource.NativeMdm,
-				mcpAccessSource: PolicyValueSource.Device,
-			},
-		}]);
+			assert.deepStrictEqual(events, [{
+				name: 'policy.applied',
+				data: {
+					...EMPTY_EVENT,
+					devicePolicyCount: 2,
+					serverManagedSettingsPolicyCount: 1,
+					nativeMdmPolicyCount: 1,
+					allowedMcpServersSource: PolicyValueSource.Device,
+					otelHeadersSource: PolicyValueSource.ServerManagedSettings,
+					agentAllowedNetworkDomainsSource: PolicyValueSource.NativeMdm,
+					mcpAccessSource: PolicyValueSource.Device,
+				},
+			}]);
+		});
 	});
 
 	test('reports source swaps with unchanged counts and values, then policy removal', () => {
 		const policyService = new TestPolicyService();
 		policyService.setPolicy('ChatHooks', false, PolicyValueSource.Device);
 		policyService.setPolicy('ChatMCP', 'none', PolicyValueSource.ServerManagedSettings);
-		const { events, clock } = createContribution(policyService);
-		clock.tick(500);
+		withContribution(policyService, ({ events, clock }) => {
+			clock.tick(500);
 
-		policyService.setPolicy('ChatHooks', false, PolicyValueSource.ServerManagedSettings);
-		policyService.setPolicy('ChatMCP', 'none', PolicyValueSource.Device);
-		policyService.fireChange();
-		clock.tick(500);
-		policyService.fireChange();
-		clock.tick(500);
+			policyService.setPolicy('ChatHooks', false, PolicyValueSource.ServerManagedSettings);
+			policyService.setPolicy('ChatMCP', 'none', PolicyValueSource.Device);
+			policyService.fireChange();
+			clock.tick(500);
+			policyService.fireChange();
+			clock.tick(500);
 
-		policyService.removePolicy('ChatHooks');
-		policyService.removePolicy('ChatMCP');
-		policyService.fireChange();
-		clock.tick(500);
+			policyService.removePolicy('ChatHooks');
+			policyService.removePolicy('ChatMCP');
+			policyService.fireChange();
+			clock.tick(500);
 
-		assert.deepStrictEqual(events, [
-			{
-				name: 'policy.applied',
-				data: {
-					...EMPTY_EVENT,
-					devicePolicyCount: 1,
-					serverManagedSettingsPolicyCount: 1,
-					hooksSource: PolicyValueSource.Device,
-					mcpAccessSource: PolicyValueSource.ServerManagedSettings,
+			assert.deepStrictEqual(events, [
+				{
+					name: 'policy.applied',
+					data: {
+						...EMPTY_EVENT,
+						devicePolicyCount: 1,
+						serverManagedSettingsPolicyCount: 1,
+						hooksSource: PolicyValueSource.Device,
+						mcpAccessSource: PolicyValueSource.ServerManagedSettings,
+					},
 				},
-			},
-			{
-				name: 'policy.applied',
-				data: {
-					...EMPTY_EVENT,
-					devicePolicyCount: 1,
-					serverManagedSettingsPolicyCount: 1,
-					hooksSource: PolicyValueSource.ServerManagedSettings,
-					mcpAccessSource: PolicyValueSource.Device,
+				{
+					name: 'policy.applied',
+					data: {
+						...EMPTY_EVENT,
+						devicePolicyCount: 1,
+						serverManagedSettingsPolicyCount: 1,
+						hooksSource: PolicyValueSource.ServerManagedSettings,
+						mcpAccessSource: PolicyValueSource.Device,
+					},
 				},
-			},
-			{ name: 'policy.applied', data: EMPTY_EVENT },
-		]);
+				{ name: 'policy.applied', data: EMPTY_EVENT },
+			]);
+		});
 	});
 
 	test('coalesces startup changes and re-emits only when the resolved policy state changes', () => {
 		const policyService = new TestPolicyService();
-		const { events, clock } = createContribution(policyService);
+		withContribution(policyService, ({ events, clock }) => {
+			policyService.setPolicy('TelemetryLevel', 'off');
+			policyService.fireChange();
+			clock.tick(500);
 
-		policyService.setPolicy('TelemetryLevel', 'off');
-		policyService.fireChange();
-		clock.tick(500);
+			policyService.setPolicy('TelemetryLevel', 'all');
+			policyService.fireChange();
+			clock.tick(500);
+			policyService.fireChange();
+			clock.tick(500);
 
-		policyService.setPolicy('TelemetryLevel', 'all');
-		policyService.fireChange();
-		clock.tick(500);
-		policyService.fireChange();
-		clock.tick(500);
-
-		assert.deepStrictEqual(events, [
-			{
-				name: 'policy.applied',
-				data: {
-					...EMPTY_EVENT,
-					devicePolicyCount: 1,
-					telemetryLevelSet: true,
-					telemetryLevel: 'off',
+			assert.deepStrictEqual(events, [
+				{
+					name: 'policy.applied',
+					data: {
+						...EMPTY_EVENT,
+						devicePolicyCount: 1,
+						telemetryLevelSet: true,
+						telemetryLevel: 'off',
+					},
 				},
-			},
-			{
-				name: 'policy.applied',
-				data: {
-					...EMPTY_EVENT,
-					devicePolicyCount: 1,
-					telemetryLevelSet: true,
-					telemetryLevel: 'all',
+				{
+					name: 'policy.applied',
+					data: {
+						...EMPTY_EVENT,
+						devicePolicyCount: 1,
+						telemetryLevelSet: true,
+						telemetryLevel: 'all',
+					},
 				},
-			},
-		]);
+			]);
+		});
 	});
 });
