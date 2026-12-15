@@ -118,6 +118,8 @@ export class ToolBar extends Disposable {
 	private hiddenActions: IAction[] = [];
 	private minItemsWidth = 0;
 	private readonly dropdownMenuDisposables = this._register(new DisposableMap<IActionViewItem>());
+	/** The actions view items were created for, which differ from their `action` when they render another action, such as a picker. */
+	private readonly viewItemSourceActions = new WeakMap<IActionViewItem, IAction>();
 
 	constructor(private readonly container: HTMLElement, contextMenuProvider: IContextMenuProvider, options: IToolBarOptions = { orientation: ActionsOrientation.HORIZONTAL }) {
 		super();
@@ -169,6 +171,7 @@ export class ToolBar extends Disposable {
 					const result = options.actionViewItemProvider(action, viewItemOptions);
 
 					if (result) {
+						this.viewItemSourceActions.set(result, action);
 						return result;
 					}
 				}
@@ -415,8 +418,27 @@ export class ToolBar extends Disposable {
 			&& this.originalPrimaryActions.some(action => !(action instanceof Separator) && overflowsLast(action));
 	}
 
+	/** The action that the item at `index` was created for, even when its view item renders another action. */
+	private getRenderedAction(index: number): IAction | undefined {
+		const viewItem = this.actionBar.viewItems[index];
+		return viewItem && (this.viewItemSourceActions.get(viewItem) ?? viewItem.action);
+	}
+
+	private getRenderedActionIndex(action: IAction): number {
+		return this.actionBar.viewItems.findIndex((_, index) => this.getRenderedAction(index) === action);
+	}
+
+	private getRenderedActionOfElement(element: HTMLElement): IAction | undefined {
+		for (let index = 0; index < this.actionBar.length(); index++) {
+			if (DOM.isAncestor(element, this.getItemElement(index) ?? null)) {
+				return this.getRenderedAction(index);
+			}
+		}
+		return undefined;
+	}
+
 	private isHiddenByStyle(action: IAction): boolean {
-		const index = this.actionBar.viewItems.findIndex(item => item.action === action);
+		const index = this.getRenderedActionIndex(action);
 		const element = index === -1 ? undefined : this.getItemElement(index);
 		return !!element && DOM.getWindow(element).getComputedStyle(element).display === 'none';
 	}
@@ -455,7 +477,7 @@ export class ToolBar extends Disposable {
 	private getPrimarySeparatorIndexes(): number[] {
 		const indexes: number[] = [];
 		for (let index = 0; index < this.actionBar.length(); index++) {
-			const action = this.actionBar.getAction(index);
+			const action = this.getRenderedAction(index);
 			if (action instanceof Separator && this.originalPrimaryActions.includes(action)) {
 				indexes.push(index);
 			}
@@ -472,7 +494,7 @@ export class ToolBar extends Disposable {
 		for (const index of separatorIndexes) {
 			const element = this.getItemElement(index);
 			if (element) {
-				element.style.display = shown.has(this.actionBar.getAction(index)!) ? '' : 'none';
+				element.style.display = shown.has(this.getRenderedAction(index)!) ? '' : 'none';
 			}
 		}
 	}
@@ -501,7 +523,7 @@ export class ToolBar extends Disposable {
 	}
 
 	private getRenderedPrimaryActionCountBefore(position: number): number {
-		const renderedActions = new Set(this.actionBar.viewItems.map(item => item.action));
+		const renderedActions = new Set(Array.from({ length: this.actionBar.length() }, (_, index) => this.getRenderedAction(index)));
 		return this.originalPrimaryActions
 			.slice(0, position)
 			.reduce((count, action) => count + (renderedActions.has(action) ? 1 : 0), 0);
@@ -569,7 +591,7 @@ export class ToolBar extends Disposable {
 		if (this.options.responsiveBehavior.kind === 'last') {
 			let shrinkableIndex = -1;
 			for (let index = this.actionBar.length() - 1; index >= 0; index--) {
-				const action = this.actionBar.getAction(index);
+				const action = this.getRenderedAction(index);
 				if (action && !(action instanceof Separator) && this.originalPrimaryActions.includes(action)) {
 					shrinkableIndex = index;
 					break;
@@ -578,7 +600,7 @@ export class ToolBar extends Disposable {
 			for (let index = 0; index < actionsContainer.children.length; index++) {
 				actionsContainer.children.item(index)?.classList.toggle('toolbar-shrinkable-item', index === shrinkableIndex);
 			}
-			const shrinkableAction = shrinkableIndex >= 0 ? this.actionBar.getAction(shrinkableIndex) : undefined;
+			const shrinkableAction = shrinkableIndex >= 0 ? this.getRenderedAction(shrinkableIndex) : undefined;
 			const minWidth = `${this.getConfiguredActionMinWidth(shrinkableAction)}px`;
 			if (this.element.style.getPropertyValue(ACTION_MIN_WIDTH_VAR) !== minWidth) {
 				this.element.style.setProperty(ACTION_MIN_WIDTH_VAR, minWidth);
@@ -592,7 +614,7 @@ export class ToolBar extends Disposable {
 				continue;
 			}
 
-			const action = this.actionBar.getAction(i);
+			const action = this.getRenderedAction(i);
 			const minWidth = action instanceof Separator ? '0px' : `${this.getConfiguredActionMinWidth(action)}px`;
 			if (action instanceof Separator) {
 				actionItem.style.flexShrink = '0';
@@ -610,7 +632,7 @@ export class ToolBar extends Disposable {
 	private getMinimumWidthWithoutLayout(): number | undefined {
 		let width = 0;
 		for (let i = 0; i < this.actionBar.length(); i++) {
-			const action = this.actionBar.getAction(i);
+			const action = this.getRenderedAction(i);
 			if (action instanceof Separator) {
 				return undefined;
 			}
@@ -658,7 +680,7 @@ export class ToolBar extends Disposable {
 		const getVisiblePrimaryActionIndexes = (): number[] => {
 			const indexes: number[] = [];
 			for (let index = 0; index < this.actionBar.length(); index++) {
-				const action = this.actionBar.getAction(index);
+				const action = this.getRenderedAction(index);
 				if (action && this.originalPrimaryActions.includes(action) && isActionItemVisible(index)) {
 					indexes.push(index);
 				}
@@ -666,17 +688,17 @@ export class ToolBar extends Disposable {
 			return indexes;
 		};
 		const getVisiblePrimaryActionCount = () => getVisiblePrimaryActionIndexes()
-			.reduce((count, index) => count + (this.actionBar.getAction(index) instanceof Separator ? 0 : 1), 0);
+			.reduce((count, index) => count + (this.getRenderedAction(index) instanceof Separator ? 0 : 1), 0);
 		const getActionsToHide = (): IAction[] => {
 			const indexes = getVisiblePrimaryActionIndexes();
 			if (this.prioritizesOverflow) {
 				const candidates = (this.overflowFromStart ? indexes : indexes.slice().reverse())
-					.filter(index => !(this.actionBar.getAction(index) instanceof Separator));
-				const priorityIndex = candidates.find(index => !this.overflowsLast(this.actionBar.getAction(index))) ?? candidates[0];
-				return priorityIndex === undefined ? [] : [this.actionBar.getAction(priorityIndex)!];
+					.filter(index => !(this.getRenderedAction(index) instanceof Separator));
+				const priorityIndex = candidates.find(index => !this.overflowsLast(this.getRenderedAction(index))) ?? candidates[0];
+				return priorityIndex === undefined ? [] : [this.getRenderedAction(priorityIndex)!];
 			}
 			const actionIndex = (this.overflowFromStart ? indexes : indexes.slice().reverse())
-				.find(index => !(this.actionBar.getAction(index) instanceof Separator));
+				.find(index => !(this.getRenderedAction(index) instanceof Separator));
 			if (actionIndex === undefined) {
 				return [];
 			}
@@ -685,7 +707,7 @@ export class ToolBar extends Disposable {
 			let endIndex = actionIndex;
 			const step = this.overflowFromStart ? 1 : -1;
 			for (let index = actionIndex + step; index >= 0 && index < this.actionBar.length(); index += step) {
-				const action = this.actionBar.getAction(index);
+				const action = this.getRenderedAction(index);
 				if (!(action instanceof Separator) || !this.originalPrimaryActions.includes(action) || !isActionItemVisible(index)) {
 					break;
 				}
@@ -695,7 +717,7 @@ export class ToolBar extends Disposable {
 
 			const actions: IAction[] = [];
 			for (let index = startIndex; index <= endIndex; index++) {
-				const action = this.actionBar.getAction(index);
+				const action = this.getRenderedAction(index);
 				if (action) {
 					actions.push(action);
 				}
@@ -740,7 +762,7 @@ export class ToolBar extends Disposable {
 					itemsWidth += this.actionBar.getWidth(index) + ACTION_PADDING;
 				}
 
-				const action = this.actionBar.getAction(primaryActionIndexes.at(-1)!);
+				const action = this.getRenderedAction(primaryActionIndexes.at(-1)!);
 				itemsWidth += this.getActionMinWidth(action); // item to shrink
 				itemsWidth += hasToggleMenuAction ? ACTION_MIN_WIDTH + ACTION_PADDING : 0; // toggle menu action
 
@@ -749,7 +771,7 @@ export class ToolBar extends Disposable {
 				let itemsWidth = 0;
 				for (let i = 0; i < this.actionBar.length(); i++) {
 					if (isActionItemVisible(i)) {
-						const action = this.actionBar.getAction(i);
+						const action = this.getRenderedAction(i);
 						itemsWidth += action instanceof Separator ? this.actionBar.getWidth(i) + ACTION_PADDING : this.getActionMinWidth(action);
 					}
 				}
@@ -763,7 +785,7 @@ export class ToolBar extends Disposable {
 				const hiddenActions = this.hiddenActions.filter(action => !actionsToAdd.includes(action));
 				const shownSeparators = this.getShownSeparators(hiddenActions, keepToggleMenuAction);
 				for (let i = 0; i < this.actionBar.length(); i++) {
-					const action = this.actionBar.getAction(i);
+					const action = this.getRenderedAction(i);
 					if (!action || action === this.toggleMenuAction) {
 						continue;
 					}
@@ -785,7 +807,7 @@ export class ToolBar extends Disposable {
 				}
 			} else {
 				for (let i = 0; i < this.actionBar.length(); i++) {
-					const action = this.actionBar.getAction(i);
+					const action = this.getRenderedAction(i);
 					if (action && action !== this.toggleMenuAction && isActionItemVisible(i)) {
 						itemsWidth += action instanceof Separator ? this.actionBar.getWidth(i) + ACTION_PADDING : this.getActionMinWidth(action);
 					}
@@ -805,7 +827,7 @@ export class ToolBar extends Disposable {
 		}
 
 		const focusedElement = DOM.getActiveElement();
-		const focusedAction = DOM.isHTMLElement(focusedElement) ? this.actionBar.getAction(focusedElement) : undefined;
+		const focusedAction = DOM.isHTMLElement(focusedElement) ? this.getRenderedActionOfElement(focusedElement) : undefined;
 		const previousHiddenActionsCount = this.hiddenActions.length;
 
 		if (minimumWidth > containerWidth) {
@@ -838,7 +860,7 @@ export class ToolBar extends Disposable {
 				}
 				for (const action of actionsToHide) {
 					this.hiddenActions.push(action);
-					const index = this.actionBar.viewItems.findIndex(item => item.action === action);
+					const index = this.getRenderedActionIndex(action);
 					if (index !== -1) {
 						this.pullAction(index);
 					}
@@ -889,7 +911,7 @@ export class ToolBar extends Disposable {
 				// remove the overflow menu making space for the last hidden action to be shown.
 				if (this.originalSecondaryActions.length === 0 && this.hiddenActions.length === 0) {
 					this.toggleMenuAction.menuActions = [];
-					this.pullAction(this.actionBar.viewItems.findIndex(item => item.action === this.toggleMenuAction));
+					this.pullAction(this.getRenderedActionIndex(this.toggleMenuAction));
 					this.updateOverflowClassName();
 				}
 
@@ -929,9 +951,9 @@ export class ToolBar extends Disposable {
 		}
 		if (focusedAction) {
 			const index = Array.from({ length: this.actionBar.length() }, (_, index) => index)
-				.find(index => this.actionBar.getAction(index) === focusedAction);
+				.find(index => this.getRenderedAction(index) === focusedAction);
 			const overflowIndex = Array.from({ length: this.actionBar.length() }, (_, index) => index)
-				.find(index => this.actionBar.getAction(index) === this.toggleMenuAction);
+				.find(index => this.getRenderedAction(index) === this.toggleMenuAction);
 			this.actionBar.focus(index ?? overflowIndex);
 			if (index !== undefined && DOM.isHTMLElement(focusedElement) && DOM.isAncestor(focusedElement, this.getItemElement(index) ?? null) && DOM.getActiveElement() !== focusedElement) {
 				// Keep compound controls on their previously focused child.
