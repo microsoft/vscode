@@ -80,3 +80,12 @@ body .monaco-workbench.linux {
 	font-family: "Geist Mono", "SF Mono", Menlo, Consolas, monospace;
 	font-size: 11px;
 }
+
+.monaco-workbench * {
+	scrollbar-width: thin;
+	scrollbar-color: color-mix(in srgb, var(--vscode-foreground) 22%, transparent) transparent;
+}
+
+.monaco-workbench *:hover {
+	scrollbar-color: color-mix(in srgb, var(--vscode-foreground) 38%, transparent) transparent;
+}
