@@ -745,7 +745,8 @@
 }
 
 .interactive-item-container .value .rendered-markdown:not(:has(.chat-extensions-content-part)) {
-	.codicon {
+	/* Rich-link pills size their own icons. */
+	.codicon:where(:not(.chat-rich-link *)) {
 		font-size: inherit;
 	}
 
