@@ -9,7 +9,7 @@ import { HoverStyle, IDelayedHoverOptions, IHoverLifecycleOptions } from '../../
 import { IconLabel } from '../../../../base/browser/ui/iconLabel/iconLabel.js';
 import { IIdentityProvider, IListVirtualDelegate } from '../../../../base/browser/ui/list/list.js';
 import { LabelFuzzyScore } from '../../../../base/browser/ui/tree/abstractTree.js';
-import { IAsyncDataSource, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeElementRenderDetails, ITreeNode, ITreeSorter } from '../../../../base/browser/ui/tree/tree.js';
+import { IAsyncDataSource, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeElementRenderDetails, ITreeNode, ITreeSorter, TreeVisibility } from '../../../../base/browser/ui/tree/tree.js';
 import { createMatches, FuzzyScore, IMatch } from '../../../../base/common/filters.js';
 import { combinedDisposable, Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, observableValue, waitForState, constObservable, latestChangedValue, observableFromEvent, runOnChange, observableSignal, ISettableObservable } from '../../../../base/common/observable.js';
@@ -2276,6 +2276,9 @@ export class SCMHistoryViewPane extends ViewPane {
 				dnd: new SCMHistoryTreeDragAndDrop(),
 				keyboardNavigationLabelProvider: new SCMHistoryTreeKeyboardNavigationLabelProvider(),
 				sorter: new SCMHistoryTreeSorter(() => this._treeViewModel.viewMode.get()),
+				// The files of a commit load on demand. Without this the find widget keeps every commit
+				// visible, because a commit has children that are not loaded yet
+				defaultFindVisibility: TreeVisibility.Recurse,
 				horizontalScrolling: false,
 				multipleSelectionSupport: false,
 				// Files and their structural changes open when clicked, so they only expand through their twistie

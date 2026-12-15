@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { IContextViewProvider } from '../../../../browser/ui/contextview/contextview.js';
+import { TreeFindMode } from '../../../../browser/ui/tree/abstractTree.js';
 import { IIdentityProvider, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
 import { AsyncDataTree, CompressibleAsyncDataTree, ITreeCompressionDelegate } from '../../../../browser/ui/tree/asyncDataTree.js';
 import { ICompressedTreeNode } from '../../../../browser/ui/tree/compressedObjectTreeModel.js';
 import { ICompressibleTreeRenderer } from '../../../../browser/ui/tree/objectTree.js';
-import { IAsyncDataSource, ITreeNode } from '../../../../browser/ui/tree/tree.js';
+import { IAsyncDataSource, ITreeNode, TreeVisibility } from '../../../../browser/ui/tree/tree.js';
 import { timeout } from '../../../../common/async.js';
 import { Iterable } from '../../../../common/iterator.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
@@ -1289,5 +1291,30 @@ suite('AsyncDataTree', function () {
 			ancestorAfterDescendant: { whileFirstRefreshes: ['aaa'], all: ['aaa', 'a', 'aa', 'aaa'] },
 			rows: ['a', 'aa', 'aaa', 'aaaa'],
 		});
+	});
+
+	test('hides an element with unloaded children when the find visibility says so', async () => {
+		const container = document.createElement('div');
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], new DataSource(), {
+			identityProvider: new IdentityProvider(),
+			keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: element => element.id },
+			contextViewProvider: {} as IContextViewProvider,
+			defaultFindVisibility: TreeVisibility.Recurse
+		}));
+		tree.layout(200);
+		await tree.setInput({ id: 'root', children: [{ id: 'match' }, { id: 'collapsed', children: [{ id: 'below' }] }] });
+
+		tree.openFind();
+		tree.findMode = TreeFindMode.Filter;
+		const input = container.querySelector<HTMLInputElement>('.monaco-tree-type-filter-input input')!;
+		input.value = 'match';
+		input.dispatchEvent(new InputEvent('input'));
+		await timeout(0);
+
+		const rows = Array.from(container.querySelectorAll('.monaco-list-row')).map(row => row.textContent);
+		tree.closeFind();
+		tree.dispose();
+		assert.deepStrictEqual(rows, ['match']);
+		await timeout(300);
 	});
 });
