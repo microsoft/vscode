@@ -295,10 +295,20 @@ CommandsRegistry.registerCommand('_workbench.formatActiveDocument', async (acces
 		return;
 	}
 
-	model.pushStackElement();
+	const store = new DisposableStore();
+	const cts = store.add(new CancellationTokenSource());
+	store.add(model.onWillDispose(() => cts.cancel()));
+	store.add(editor.onDidChangeCapabilities(() => {
+		if (editor.isReadonly()) {
+			cts.cancel();
+		}
+	}));
+
 	try {
-		await instantiationService.invokeFunction(formatDocumentWithProvider, provider, model, FormattingMode.Explicit, CancellationToken.None, true);
+		model.pushStackElement();
+		await instantiationService.invokeFunction(formatDocumentWithProvider, provider, model, FormattingMode.Explicit, cts.token, true);
 	} finally {
+		store.dispose();
 		if (!model.isDisposed()) {
 			model.pushStackElement();
 		}

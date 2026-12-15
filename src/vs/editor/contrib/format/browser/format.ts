@@ -360,6 +360,10 @@ export async function formatDocumentWithProvider(
 
 	} else {
 		// use model to apply edits
+		const eol = edits.findLast(edit => typeof edit.eol === 'number')?.eol;
+		if (eol !== undefined) {
+			model.pushEOL(eol);
+		}
 		const [{ range }] = edits;
 		const initialSelection = new Selection(range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn);
 		model.pushEditOperations([initialSelection], edits.map(edit => {

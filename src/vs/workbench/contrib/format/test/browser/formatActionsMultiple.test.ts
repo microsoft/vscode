@@ -6,13 +6,14 @@
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { Emitter } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { Handler } from '../../../../../editor/common/editorCommon.js';
 import { DocumentFormattingEditProvider, TextEdit } from '../../../../../editor/common/languages.js';
-import { ITextModel } from '../../../../../editor/common/model.js';
+import { EndOfLineSequence, ITextModel } from '../../../../../editor/common/model.js';
 import { IEditorWorkerService } from '../../../../../editor/common/services/editorWorker.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { FormatOnType } from '../../../../../editor/contrib/format/browser/formatActions.js';
@@ -77,9 +78,11 @@ suite('Format active document', () => {
 
 	function setupDocument(readonly = false) {
 		const resource = URI.file('/example.md');
+		const capabilities = store.add(new Emitter<void>());
 		const activeEditor = new class extends mock<EditorInput>() {
 			override get typeId() { return 'test'; }
 			override get resource() { return resource; }
+			override readonly onDidChangeCapabilities = capabilities.event;
 			override isReadonly() { return readonly; }
 		};
 		const services = createCodeEditorServices(store, new ServiceCollection(
@@ -97,7 +100,11 @@ suite('Format active document', () => {
 		const registry = services.get(ILanguageFeaturesService).documentFormattingEditProvider;
 		const command = CommandsRegistry.getCommand('_workbench.formatActiveDocument')!;
 		const format = (uri = resource) => services.invokeFunction(command.handler, uri);
-		return { model, registry, format };
+		function makeReadonly() {
+			readonly = true;
+			capabilities.fire();
+		}
+		return { model, registry, format, makeReadonly };
 	}
 
 	test('formats the model with the selected provider and preserves undo boundaries', async () => {
@@ -116,6 +123,50 @@ suite('Format active document', () => {
 		await model.redo();
 		assert.strictEqual(model.getValue(), '# title!');
 	});
+
+	test('undoes line ending and text edits together', async () => {
+		const { model, registry, format } = setupDocument();
+		model.setValue('#   title\r\n');
+		store.add(registry.register('*', {
+			provideDocumentFormattingEdits: () => [
+				{ range: new Range(1, 2, 1, 5), text: ' ' },
+				{ range: new Range(0, 0, 0, 0), text: '', eol: EndOfLineSequence.LF }
+			]
+		}));
+		store.add(FormattingConflicts.setFormatterSelector(async providers => providers[0]));
+		await format();
+		assert.strictEqual(model.getValue(), '# title\n');
+		await model.undo();
+		assert.strictEqual(model.getValue(), '#   title\r\n');
+	});
+
+	for (const change of ['disposal', 'read-only change']) {
+		test(`cancels pending formatting on ${change}`, async () => {
+			const { model, registry, format, makeReadonly } = setupDocument();
+			const started = new DeferredPromise<CancellationToken>();
+			const edits = new DeferredPromise<TextEdit[]>();
+			store.add(registry.register('*', {
+				provideDocumentFormattingEdits: (_model, _options, token) => {
+					started.complete(token);
+					return edits.p;
+				}
+			}));
+			store.add(FormattingConflicts.setFormatterSelector(async providers => providers[0]));
+			const pending = format();
+			const token = await started.p;
+			if (change === 'disposal') {
+				model.dispose();
+			} else {
+				makeReadonly();
+			}
+			await edits.complete([{ range: new Range(1, 2, 1, 5), text: ' ' }]);
+			await pending;
+			assert.ok(token.isCancellationRequested);
+			if (!model.isDisposed()) {
+				assert.strictEqual(model.getValue(), '#   title');
+			}
+		});
+	}
 
 	test('skips read-only documents', async () => {
 		const { registry, format } = setupDocument(true);
