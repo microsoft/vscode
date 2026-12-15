@@ -37,6 +37,13 @@ export class MdLinkOpener {
 		if (absoluteUri && absoluteUri.scheme !== 'file') {
 			return { kind: 'external', uri: absoluteUri };
 		}
+
+		// The language service joins drive paths to the document folder and does not resolve `file:` links
+		const localFileUri = getAbsoluteLocalFileUri(linkText, fromResource);
+		if (localFileUri) {
+			return resolveLocalFileTarget(localFileUri);
+		}
+
 		return this.#client.resolveLinkTarget(linkText, fromResource);
 	}
 
@@ -186,6 +193,52 @@ async function openExternal(uri: vscode.Uri, viewColumn?: vscode.ViewColumn, ope
 	} else {
 		await vscode.commands.executeCommand('vscode.open', uri, openInModal ? undefined : viewColumn);
 	}
+}
+
+/**
+ * Parses a Windows drive path (`c:/a.md`, `C:\a.md`, `/c:/a.md`) or `file:` link into a URI.
+ */
+export function getAbsoluteLocalFileUri(linkText: string, fromResource: vscode.Uri): vscode.Uri | undefined {
+	if (/^file:/i.test(linkText)) {
+		try {
+			return vscode.Uri.parse(linkText, true);
+		} catch {
+			return undefined;
+		}
+	}
+
+	const match = /^\/?(?<path>[a-z]:[\\/][^#]*)(?:#(?<fragment>.*))?$/is.exec(linkText);
+	if (!match?.groups) {
+		return undefined;
+	}
+
+	let path = match.groups.path;
+	try {
+		path = decodeURIComponent(path);
+	} catch {
+		// Keep a literal `%` that is not percent-encoding
+	}
+	path = '/' + path.replace(/\\/g, '/');
+
+	// In a remote window the path belongs to the remote machine, like the document itself
+	const base = fromResource.scheme === 'vscode-remote' ? fromResource : vscode.Uri.file('/');
+	return base.with({ path, query: '', fragment: match.groups.fragment ?? '' });
+}
+
+/**
+ * Resolves a local file URI to a folder or file target, moving its fragment to the target's `fragment`.
+ */
+async function resolveLocalFileTarget(uri: vscode.Uri): Promise<proto.ResolvedDocumentLinkTarget> {
+	const target = uri.with({ fragment: '' });
+	try {
+		const stat = await vscode.workspace.fs.stat(target);
+		if (stat.type & vscode.FileType.Directory) {
+			return { kind: 'folder', uri: target };
+		}
+	} catch {
+		// Open missing files too, as relative links do
+	}
+	return { kind: 'file', uri: target, fragment: uri.fragment || undefined };
 }
 
 /**
