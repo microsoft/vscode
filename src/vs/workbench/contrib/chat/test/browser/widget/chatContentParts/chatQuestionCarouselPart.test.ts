@@ -16,6 +16,7 @@ import { URI } from '../../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { ICodeEditor } from '../../../../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../../../../editor/browser/services/codeEditorService.js';
+import { EditorOption } from '../../../../../../../editor/common/config/editorOptions.js';
 import { ContentHoverController } from '../../../../../../../editor/contrib/hover/browser/contentHoverController.js';
 import '../../../../../../../editor/contrib/hover/browser/hoverContribution.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
@@ -500,6 +501,12 @@ suite('ChatQuestionCarouselPart', () => {
 				}, { headings: 1, detail: expectedDetail, inputs: 1 });
 			});
 		}
+
+		test('uses a question-specific placeholder for its text answer', () => {
+			createWidget(createMockCarousel([{ id: 'q1', type: 'text', title: 'Question', placeholder: 'Optional' }]));
+
+			assert.strictEqual(getAnswerEditor().getOption(EditorOption.placeholder), 'Optional');
+		});
 
 		test('pins only the short title and scrolls the full message in the body', () => {
 			createWidget(createMockCarousel([{ id: 'q1', type: 'text', title: 'Region', message: 'Which region should this deploy to?' }]));
@@ -1679,6 +1686,24 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.ok(nextButton.classList.contains('disabled') || nextButton.disabled, 'Next button should be disabled on last question');
 		});
 
+		test('moves focus into the next answer after a choice advances without initial auto-focus', () => {
+			const carousel = createMockCarousel([
+				{ id: 'q1', type: 'singleSelect', title: 'Question 1', options: [{ id: 'a', label: 'A', value: 'a' }] },
+				{ id: 'q2', type: 'text', title: 'Question 2' },
+			]);
+			createWidget(carousel, undefined, mainWindow.document.body, undefined, { shouldAutoFocus: false });
+
+			const list = widget.domNode.querySelector<HTMLElement>('.chat-question-list')!;
+			list.focus();
+			for (const [key, keyCode] of [['ArrowDown', 40], ['Enter', 13]] as const) {
+				const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+				Object.defineProperty(event, 'keyCode', { get: () => keyCode });
+				list.dispatchEvent(event);
+			}
+
+			assert.strictEqual(getAnswerEditor().hasTextFocus(), true);
+		});
+
 		test('primary button reads Next until the last question, then Submit', () => {
 			const carousel = createMockCarousel([
 				{ id: 'q1', type: 'text', title: 'Question 1' },
@@ -2324,7 +2349,29 @@ suite('ChatQuestionCarouselPart', () => {
 			});
 		});
 
-		test('shows the acknowledgement when a submitted carousel renders again', () => {
+		test('restores an acknowledgement for a submission without answers when requested', () => {
+			const carousel = new ChatQuestionCarouselData([
+				{ id: 'q1', type: 'text', title: 'Any feedback?' }
+			], true, undefined, {}, true);
+			createWidget(carousel, undefined, mainWindow.document.body, undefined, {
+				submissionAcknowledgement: {
+					message: 'Thanks, your feedback has been recorded.',
+					dismissLabel: 'Dismiss Feedback Acknowledgement',
+					onDidDismiss: () => { },
+					showOnRestore: true,
+				},
+			});
+
+			assert.deepStrictEqual({
+				text: widget.domNode.textContent,
+				hasSummary: !!widget.domNode.querySelector('.chat-question-carousel-summary'),
+			}, {
+				text: 'Thanks, your feedback has been recorded.',
+				hasSummary: false,
+			});
+		});
+
+		test('keeps the answer summary when restoring a submitted carousel by default', () => {
 			const carousel = new ChatQuestionCarouselData([
 				{ id: 'q1', type: 'text', title: 'Any feedback?' }
 			], true, undefined, { q1: 'Great' }, true);
@@ -2336,13 +2383,7 @@ suite('ChatQuestionCarouselPart', () => {
 				},
 			});
 
-			assert.deepStrictEqual({
-				text: widget.domNode.textContent,
-				hasSummary: !!widget.domNode.querySelector('.chat-question-carousel-summary'),
-			}, {
-				text: 'Thanks, your feedback has been recorded.',
-				hasSummary: false,
-			});
+			assert.strictEqual(widget.domNode.querySelector('.chat-question-summary-answer-title')?.textContent, 'A: Great');
 		});
 
 		test('reports draft answers as the user moves between questions', () => {

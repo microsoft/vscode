@@ -9,6 +9,8 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { ICodeEditorService } from '../../../../../../editor/browser/services/codeEditorService.js';
+import { EditorOption } from '../../../../../../editor/common/config/editorOptions.js';
 import { IUserInteractionService, MockUserInteractionService } from '../../../../../../platform/userInteraction/browser/userInteractionService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { ChatModelFeedbackSurveyWidget } from '../../../browser/feedbackSurvey/chatModelFeedbackSurveyWidget.js';
@@ -50,6 +52,9 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 		readonly calls: string[];
 		readonly focusRestores: number;
 		readonly state: { current: IChatModelFeedbackSurveyState };
+		getTextPlaceholder(): string | undefined;
+		setTextAnswer(value: string): void;
+		isTextAnswerFocused(): boolean;
 		rerender(): void;
 	}
 
@@ -90,7 +95,6 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 			updateDraft: (_response, answers, stepIndex) => { calls.push(`draft ${format(answers)} @${stepIndex}`); },
 			submit: (_response, answers) => {
 				calls.push(`submit ${format(answers)}`);
-				// The service keeps a submitted survey open to acknowledge it.
 				state.current = { ...state.current, isSubmitted: true };
 				changeEmitter.fire({ sessionResource: response.sessionResource, requestId: response.requestId });
 			},
@@ -100,10 +104,16 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(IUserInteractionService, new MockUserInteractionService());
 		instantiationService.stub(IChatModelFeedbackSurveyService, surveyService);
+		const codeEditorService = instantiationService.get(ICodeEditorService);
 
 		const container = dom.$('.chat-feedback-survey-widget');
 		mainWindow.document.body.appendChild(container);
 		store.add({ dispose: () => container.remove() });
+		const getTextEditor = () => codeEditorService.listCodeEditors()
+			.find(editor => {
+				const node = editor.getDomNode();
+				return !!node && container.contains(node);
+			});
 
 		const widget = store.add(instantiationService.createInstance(ChatModelFeedbackSurveyWidget, container, () => { counts.focusRestores++; }));
 		widget.render(response);
@@ -112,6 +122,17 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 			calls,
 			state,
 			get focusRestores() { return counts.focusRestores; },
+			getTextPlaceholder: () => getTextEditor()?.getOption(EditorOption.placeholder),
+			setTextAnswer: value => {
+				const editor = getTextEditor();
+				assert.ok(editor);
+				editor.setValue(value);
+			},
+			isTextAnswerFocused: () => {
+				const editor = getTextEditor();
+				const activeElement = mainWindow.document.activeElement;
+				return !!editor?.getDomNode()?.contains(activeElement);
+			},
 			rerender: () => widget.render(response),
 		};
 	}
@@ -153,13 +174,66 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 
 		click(harness.container, '.chat-question-list-item');
 
-		// The carousel saves its draft whenever it changes, and the service ignores repeats.
-		assert.deepStrictEqual({ lastCall: harness.calls.at(-1), ...snapshot(harness.container) }, {
+		assert.deepStrictEqual({
+			lastCall: harness.calls.at(-1),
+			textPlaceholder: harness.getTextPlaceholder(),
+			...snapshot(harness.container),
+		}, {
 			lastCall: 'draft [["routing","yes"]] @1',
+			textPlaceholder: 'Optional',
 			carousels: 1,
 			title: 'Tell us more',
 			options: [],
 			footerButton: 'Submit',
+		});
+	});
+
+	test('submits when the survey ends with a choice step', () => {
+		const harness = createWidget({ state: { config: { ...config, steps: config.steps.slice(0, 1) } } });
+
+		click(harness.container, '.chat-question-list-item');
+
+		assert.deepStrictEqual({
+			lastCall: harness.calls.at(-1),
+			acknowledgement: harness.container.textContent,
+		}, {
+			lastCall: 'submit [["routing","yes"]]',
+			acknowledgement: 'Thanks, your feedback has been recorded.',
+		});
+	});
+
+	test('keeps keyboard focus on the next answer when an automatically opened survey advances', () => {
+		const activeElement = mainWindow.document.activeElement;
+		const harness = createWidget({ openTrigger: 'chance' });
+		const preservedInitialFocus = mainWindow.document.activeElement === activeElement;
+		const list = harness.container.querySelector<HTMLElement>('.chat-question-list')!;
+		list.focus();
+		for (const [key, keyCode] of [['ArrowDown', 40], ['Enter', 13]] as const) {
+			const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+			Object.defineProperty(event, 'keyCode', { get: () => keyCode });
+			list.dispatchEvent(event);
+		}
+
+		assert.deepStrictEqual({
+			preservedInitialFocus,
+			nextAnswerFocused: harness.isTextAnswerFocused(),
+		}, {
+			preservedInitialFocus: true,
+			nextAnswerFocused: true,
+		});
+	});
+
+	test('blocks submission when the comment exceeds its configured length', () => {
+		const harness = createWidget({ state: { stepIndex: 1 } });
+
+		harness.setTextAnswer('x'.repeat(501));
+
+		assert.deepStrictEqual({
+			validation: harness.container.querySelector('.chat-question-validation-message')?.textContent,
+			submitted: harness.calls.some(call => call.startsWith('submit ')),
+		}, {
+			validation: 'Maximum length is 500',
+			submitted: false,
 		});
 	});
 
@@ -210,6 +284,17 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 		const harness = createWidget();
 
 		click(harness.container, '.chat-question-close');
+
+		assert.deepStrictEqual(harness.calls.at(-1), 'dismiss');
+	});
+
+	test('Escape dismisses the survey', () => {
+		const harness = createWidget();
+		const option = harness.container.querySelector<HTMLElement>('.chat-question-list-item')!;
+		const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+		Object.defineProperty(event, 'keyCode', { get: () => 27 });
+
+		option.dispatchEvent(event);
 
 		assert.deepStrictEqual(harness.calls.at(-1), 'dismiss');
 	});

@@ -97,13 +97,8 @@ export interface IChatModelFeedbackSurveyService {
 	 * model for an unsurveyed one is the strongest signal that the model was wrong.
 	 */
 	notifyModelSwitchedAway(sessionResource: URI, fromModelId: string, toModelId: string): void;
-	/**
-	 * Records in-progress answers, keyed by step id, and the step being shown. Each newly chosen
-	 * option is reported as it is picked, so partial answers count even if the survey is never
-	 * finished. Fires no change event, so the UI showing the draft is not rebuilt under the user.
-	 */
+	/** Saves the current draft and step without firing a change event. */
 	updateDraft(response: IChatResponseViewModel, answers: ReadonlyMap<string, string>, stepIndex: number): void;
-	/** Records the final answers, keyed by step id, and completes the survey. */
 	submit(response: IChatResponseViewModel, answers: ReadonlyMap<string, string>): void;
 	dismiss(response: IChatResponseViewModel): void;
 }
@@ -394,7 +389,6 @@ export class ChatModelFeedbackSurveyService extends Disposable implements IChatM
 				return;
 			}
 			if (step.kind === ChatModelFeedbackSurveyStepKind.Text) {
-				// Free text is reported once, when the survey is submitted or dismissed.
 				state.commentDraft = answer;
 				return;
 			}

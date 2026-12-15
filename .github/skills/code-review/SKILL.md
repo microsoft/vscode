@@ -31,7 +31,7 @@ Trace the changed behavior through its callers, dependencies, and tests. Check f
 
 Keep fixes tied to the underlying cause. Do not accept unrelated changes to behavior, state management, or architecture merely because they make the reported symptom disappear.
 
-For UI consistency fixes, check both construction sites against the [shared UI boundaries](../../instructions/best-practices.instructions.md#shared-ui-boundaries). If the fix only makes separately assembled interactions look alike, check whether the existing interaction API could replace the duplicate. Treat a demonstrated hosting or behavior gap differently from a visual mismatch.
+For UI changes, require the explicit pre-edit checkpoint from the [shared UI boundary check](../design-system/references/shared-ui-boundaries.md) and verify it against the diff. If equivalent UI remains duplicated, verify the stated blocker against the API and check whether a neutral, caller-independent extension could close it. If the shared API changed, identify which capability was missing and check that feature policy and existing defaults stay where they belong. Check behavior deltas against the task's actual requirements; don't treat an existing production host as a constraint on where a reusable component can be mounted.
 
 Treat prerequisite or tightly coupled changes as in scope only when their necessity is clear from the implementation or pull request description. A changed file should be necessary for the stated goal or be a directly related test, documentation update, generated artifact, or required refactor. Independent cleanup and speculative improvements belong in a separate change.
 
