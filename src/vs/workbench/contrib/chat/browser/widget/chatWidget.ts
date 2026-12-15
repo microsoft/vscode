@@ -238,6 +238,8 @@ export async function acceptAndAwaitSentRequest(result: ChatSendResult, onReques
 const REVEAL_REQUEST_TIMEOUT = 10_000;
 /** How many pages of older history {@link ChatWidget.revealRequest} reads for the request. */
 const REVEAL_REQUEST_MAX_HISTORY_PAGES = 10;
+/** How long the next actions status waits, so that the completed response, spoken through the same live region, is picked up first. */
+const SUGGEST_NEXT_ANNOUNCEMENT_DELAY = 500;
 
 /** A request that {@link ChatWidget.revealRequest} shows once the chat has it. */
 interface IPendingRequestReveal extends IDisposable {
@@ -516,6 +518,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	private readonly _gettingStartedTip = this._register(new MutableDisposable<ChatInputTipPresenter>());
 
 	private readonly chatSuggestNextWidget: ChatSuggestNextWidget;
+	private readonly suggestNextAnnouncement = this._register(new MutableDisposable());
 
 	private bodyDimension: dom.Dimension | undefined;
 	/** The size last passed to {@link layout}, before the maximum width is applied. */
@@ -2089,7 +2092,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 	}
 
-	private renderChatSuggestNextWidget(): void {
+	/**
+	 * @param announce Whether to tell screen reader users when the actions appear. Only a response
+	 * that just completed does; restored history and re-renders show them silently.
+	 */
+	private renderChatSuggestNextWidget(announce = false): void {
 		if (this.lifecycleService.willShutdown) {
 			return;
 		}
@@ -2146,10 +2153,13 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 
 			// Log telemetry only when widget transitions from hidden to visible
-			const wasHidden = this.chatSuggestNextWidget.domNode.style.display === 'none';
+			const wasHidden = !this.chatSuggestNextWidget.isVisible;
 			this.chatSuggestNextWidget.render(responseMode);
 
 			if (wasHidden) {
+				if (announce) {
+					this.announceSuggestNextWidget();
+				}
 				this.telemetryService.publicLog2<ChatHandoffWidgetShownEvent, ChatHandoffWidgetShownClassification>('chat.handoffWidgetShown', {
 					agent: getModeNameForTelemetry(responseMode),
 					handoffCount: handoffs.length
@@ -2163,6 +2173,45 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		if (this.bodyDimension) {
 			this.doLayout(this.bodyDimension.height, this.bodyDimension.width);
 		}
+	}
+
+	/** Shows the next steps widget when a response completes (not when its request starts). */
+	private onDidCompleteRequest(): void {
+		const lastRequest = this.viewModel?.model.getRequests().at(-1);
+		const wasCancelled = lastRequest?.response?.isCanceled ?? false;
+		if (wasCancelled) {
+			// Clear todo list when request is cancelled
+			this.inputPart?.clearTodoListWidget(this.viewModel?.sessionResource, true);
+		}
+		// Only show if response wasn't canceled
+		this.renderChatSuggestNextWidget(true);
+
+		// Mark the session as read when the request completes and the widget is visible
+		if (this.visible && this.viewModel?.sessionResource) {
+			this.agentSessionsService.getSession(this.viewModel.sessionResource)?.setRead(true);
+		}
+	}
+
+	/** Tells screen reader users which actions appeared, unless the chat or the actions are not shown, or stop being shown first. */
+	private announceSuggestNextWidget(): void {
+		const viewModel = this.viewModel;
+		const isShown = () => this.visible && this.viewModel === viewModel && this.chatSuggestNextWidget.height > 0;
+		if (!isShown()) {
+			return;
+		}
+		const pending = new DisposableStore();
+		pending.add(disposableTimeout(() => {
+			if (isShown()) {
+				status(localize('chat.suggestNext.available', "Next actions available: {0}", this.chatSuggestNextWidget.actionLabels.join(', ')));
+			}
+		}, SUGGEST_NEXT_ANNOUNCEMENT_DELAY));
+		pending.add(this.chatSuggestNextWidget.onDidChangeHeight(() => {
+			if (!this.chatSuggestNextWidget.isVisible) {
+				pending.dispose();
+			}
+		}));
+		pending.add(this.onDidHide(() => pending.dispose()));
+		this.suggestNextAnnouncement.value = pending;
 	}
 
 	private handleNextPromptSelection(handoff: IHandOff, agentId?: string, withAutopilot?: boolean): void {
@@ -3717,21 +3766,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				this.chatSuggestNextWidget.hide();
 				this._sessionIsEmptyContextKey.set((this.viewModel?.model.getRequests().length ?? 0) === 0);
 			}
-			// Show next steps widget when response completes (not when request starts)
 			if (e.kind === 'completedRequest') {
-				const lastRequest = this.viewModel?.model.getRequests().at(-1);
-				const wasCancelled = lastRequest?.response?.isCanceled ?? false;
-				if (wasCancelled) {
-					// Clear todo list when request is cancelled
-					this.inputPart?.clearTodoListWidget(this.viewModel?.sessionResource, true);
-				}
-				// Only show if response wasn't canceled
-				this.renderChatSuggestNextWidget();
-
-				// Mark the session as read when the request completes and the widget is visible
-				if (this.visible && this.viewModel?.sessionResource) {
-					this.agentSessionsService.getSession(this.viewModel.sessionResource)?.setRead(true);
-				}
+				this.onDidCompleteRequest();
 			}
 		}));
 

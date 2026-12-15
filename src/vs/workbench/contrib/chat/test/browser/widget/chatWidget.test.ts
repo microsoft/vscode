@@ -18,6 +18,8 @@ import { autorun, constObservable, derived, IObservable, IReader, observableValu
 import { URI } from '../../../../../../base/common/uri.js';
 import { mockObject, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
+import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
 import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetRange.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { CopyPasteController } from '../../../../../../editor/contrib/dropOrPasteInto/browser/copyPasteController.js';
@@ -28,7 +30,9 @@ import { IActionWidgetService } from '../../../../../../platform/actionWidget/br
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { withNextActionPredictionSteer } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostClaudeAgentEnabledSettingId, AgentHostCodexAgentEnabledSettingId } from '../../../../../../platform/agentHost/common/agentService.js';
-import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -88,6 +92,7 @@ import { ChatRequestParser } from '../../../common/requestParser/chatRequestPars
 import { ToolAndToolSetEnablementMap } from '../../../common/tools/languageModelToolsService.js';
 import { observePromptTimelineHostWidth } from '../../../browser/promptTimeline/promptTimelineWidgetContrib.js';
 import { ChatContentMarkdownRenderer } from '../../../browser/widget/chatContentMarkdownRenderer.js';
+import { ChatSuggestNextWidget } from '../../../browser/widget/chatContentParts/chatSuggestNextWidget.js';
 import { CHAT_READ_ONLY_BANNER_HEIGHT, ChatReadOnlyBanner, IChatReadOnlyBannerContent } from '../../../browser/widget/chatReadOnlyBanner.js';
 import { getSubagentEditorResource } from '../../../browser/widget/chatContentParts/chatSubagentOpenChat.js';
 import { IChatViewWelcomeContent } from '../../../browser/viewsWelcome/chatViewWelcomeController.js';
@@ -224,6 +229,118 @@ suite('ChatWidget', () => {
 			restored: 'This chat is read-only', activeHovers: 0, role: 'status',
 		});
 	});
+
+	test('announces next actions once when a completed response shows them, without moving focus', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const host = dom.append(mainWindow.document.body, dom.$('div'));
+		setARIAContainer(host);
+		store.add(toDisposable(() => host.remove()));
+		const instantiation = store.add(new TestInstantiationService());
+		instantiation.stub(IConfigurationService, new TestConfigurationService());
+		instantiation.stub(IContextMenuService, upcastPartial<IContextMenuService>({}));
+		instantiation.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ getAllChatSessionContributions: () => [] }));
+		instantiation.stub(IContextKeyService, new MockContextKeyService());
+		instantiation.stub(IHoverService, NullHoverService);
+		const suggestNext = store.add(instantiation.createInstance(ChatSuggestNextWidget));
+		const plan = upcastPartial<IChatMode>({
+			id: 'plan', name: constObservable('Plan'), label: constObservable('Plan'),
+			handOffs: constObservable([{ agent: 'agent', label: 'Start Implementation', prompt: 'Implement', send: true }, { agent: 'agent', label: 'Open in Editor', prompt: 'Open' }]),
+		});
+		const response = { setVote: () => { }, isComplete: true, isCanceled: false, model: { request: { modeInfo: { modeInstructions: { name: 'Plan' } } } } };
+		const state = { permissionLevel: ChatPermissionLevel.Default, autoHandoffs: 0 };
+		const viewModel = { getItems: () => [response], model: { getRequests: () => [{ response }] } };
+		const inputPart = {
+			currentChatModesObs: constObservable({ findModeByName: (name: string) => name === 'Plan' ? plan : undefined }),
+			get currentModeInfo() { return { permissionLevel: state.permissionLevel }; },
+			clearTodoListWidget: () => { }, setVisible: () => { },
+		};
+		const onDidHide = store.add(new Emitter<void>());
+		const widget: {
+			onDidCompleteRequest(): void;
+			renderChatSuggestNextWidget(): void;
+			setVisible(visible: boolean): void;
+			_viewModel: object;
+		} = Object.assign(Object.create(ChatWidget.prototype), {
+			lifecycleService: { willShutdown: false }, _readOnly: false, _visible: observableValue('visible', true), visibleChangeCount: 0, _viewModel: viewModel,
+			chatSuggestNextWidget: suggestNext, suggestNextAnnouncement: store.add(new MutableDisposable()),
+			inputPartDisposable: { value: inputPart }, configurationService: new TestConfigurationService(), listWidget: { setVisible: () => { } },
+			telemetryService: NullTelemetryService, handleNextPromptSelection: () => state.autoHandoffs++, _onDidHide: onDidHide, onDidHide: onDidHide.event,
+			visibilityTimeoutDisposable: store.add(new MutableDisposable()), visibilityAnimationFrameDisposable: store.add(new MutableDisposable()),
+			listContainer: host, _onDidShow: { fire: () => { } }, onDidChangeItems: () => { }, revealPendingRequest: () => { },
+		});
+		host.appendChild(suggestNext.domNode);
+		const focused = dom.append(host, dom.$('textarea'));
+		focused.focus();
+
+		const announced = async (act: () => void) => {
+			suggestNext.hide();
+			for (const region of host.querySelectorAll('.monaco-status')) {
+				region.textContent = '';
+			}
+			act();
+			await timeout(1000);
+			return Array.from(host.querySelectorAll('.monaco-status'), region => region.textContent).filter(Boolean);
+		};
+		const completed = await announced(() => widget.onDidCompleteRequest());
+		const focusKept = mainWindow.document.activeElement === focused;
+		const visibilityReasserted = await announced(() => {
+			widget.onDidCompleteRequest();
+			widget.setVisible(true);
+		});
+		for (const region of host.querySelectorAll('.monaco-status')) {
+			region.textContent = '';
+		}
+		widget.onDidCompleteRequest();
+		await timeout(1000);
+		const alreadyShown = Array.from(host.querySelectorAll('.monaco-status'), region => region.textContent).filter(Boolean);
+		const silent = {
+			alreadyShown,
+			restoredOrRerendered: await announced(() => widget.renderChatSuggestNextWidget()),
+			cancelled: await announced(() => {
+				response.isCanceled = true;
+				widget.onDidCompleteRequest();
+				response.isCanceled = false;
+			}),
+			automaticHandoff: await announced(() => {
+				state.permissionLevel = ChatPermissionLevel.Autopilot;
+				widget.onDidCompleteRequest();
+				state.permissionLevel = ChatPermissionLevel.Default;
+			}),
+			chatHiddenThenShown: await announced(() => {
+				widget.onDidCompleteRequest();
+				widget.setVisible(false);
+				widget.setVisible(true);
+			}),
+			completedWhileChatHidden: await announced(() => {
+				widget.setVisible(false);
+				widget.onDidCompleteRequest();
+				widget.setVisible(true);
+			}),
+			actionsHiddenThenShown: await announced(() => {
+				widget.onDidCompleteRequest();
+				suggestNext.hide();
+				widget.renderChatSuggestNextWidget();
+			}),
+			otherChat: await announced(() => {
+				widget.onDidCompleteRequest();
+				widget._viewModel = { ...viewModel };
+			}),
+			actionsNotPresented: await announced(() => {
+				widget._viewModel = viewModel;
+				suggestNext.domNode.remove();
+				widget.onDidCompleteRequest();
+			}),
+		};
+
+		assert.deepStrictEqual({ completed, focusKept, visibilityReasserted, silent, autoHandoffs: state.autoHandoffs }, {
+			completed: ['Next actions available: Start Implementation, Start with Autopilot, Open in Editor'], focusKept: true,
+			visibilityReasserted: ['Next actions available: Start Implementation, Start with Autopilot, Open in Editor'],
+			silent: {
+				alreadyShown: [], restoredOrRerendered: [], cancelled: [], automaticHandoff: [], chatHiddenThenShown: [],
+				completedWhileChatHidden: [], actionsHiddenThenShown: [], otherChat: [], actionsNotPresented: [],
+			},
+			autoHandoffs: 1,
+		});
+	}));
 
 	test('records the first visible transcript refresh once on the correlated local trace', () => {
 		const messages: string[] = [];

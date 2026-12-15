@@ -52,8 +52,17 @@ export class ChatSuggestNextWidget extends Disposable {
 		this.domNode = this.createSuggestNextWidget();
 	}
 
+	public get isVisible(): boolean {
+		return this.domNode.style.display !== 'none';
+	}
+
+	/** The labels of the actions it shows, in tab order. */
+	public get actionLabels(): string[] {
+		return Array.from(this.buttonDisposables.keys(), button => button.getAttribute('aria-label') ?? '');
+	}
+
 	public get height(): number {
-		return this.domNode.style.display === 'none' ? 0 : this.domNode.offsetHeight;
+		return this.isVisible ? this.domNode.offsetHeight : 0;
 	}
 
 	private createSuggestNextWidget(): HTMLElement {
