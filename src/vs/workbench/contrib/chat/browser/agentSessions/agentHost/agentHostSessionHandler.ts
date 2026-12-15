@@ -584,8 +584,7 @@ function lastTurnMessage(state: ISessionWithDefaultChat | undefined): Message | 
 	return state?.activeTurn?.message ?? (state && state.turns.length ? state.turns[state.turns.length - 1].message : undefined);
 }
 
-function emptyDraftFromLastTurn(state: ISessionWithDefaultChat): Message | undefined {
-	const message = lastTurnMessage(state);
+function emptyDraftFromMessage(message: Pick<Message, 'model' | 'agent'> | undefined): Message | undefined {
 	if (!message?.model && !message?.agent) {
 		return undefined;
 	}
@@ -2045,7 +2044,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					if (sessionState) {
 						historyTurns = sessionState.turns;
 						chatTitle = this._getHostChatTitle(sessionResource, sessionState, chatURI);
-						const draft = sessionState.draft ?? emptyDraftFromLastTurn(sessionState);
+						const draft = sessionState.draft ?? emptyDraftFromMessage(lastTurnMessage(sessionState));
 						draftInputState = this._draftToInputState(sessionResource, draft);
 						draftModelId = this._toLanguageModelId(sessionResource, draft?.model?.id);
 						draftModelConfiguration = draft?.model?.config;
@@ -7389,10 +7388,24 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (sourceState?.activeTurn?.id !== turnId && !sourceState?.turns.some(turn => turn.id === turnId)) {
 			throw new Error(`Cannot create side chat: turn ${turnId} not found`);
 		}
-		const draft = !includeSourceContext && sourceState ? emptyDraftFromLastTurn(sourceState) : undefined;
+
+		// A picker change can precede the debounced draft sync. Only a choice made
+		// in the source chat can override its host model, never a temporary fallback.
+		const input = this._chatService.getSession(sessionResource)?.inputModel.state.get();
+		const selectedModel = isInConversationModelChoice(input?.selectedModelReason)
+			? this._createModelSelection(input?.selectedModel?.identifier, input?.modelConfiguration)
+			: undefined;
+		const model = selectedModel ?? sourceState?.draft?.model ?? currentTurnModelSelection(sourceState);
+
+		// Without an initial message, createChat sends no model over the wire.
+		// Seed the new editor's picker before it supplies the first request's model.
+		const draft = emptyDraftFromMessage({
+			model,
+			agent: includeSourceContext ? undefined : lastTurnMessage(sourceState)?.agent,
+		});
 		const chat = URI.parse(newAgentHostChatUri(sessionUri, rawState.defaultChat, this._config.connection.initializeResult.get()));
 		await this._config.connection.createChat(backendSession, chat, {
-			model: lastTurnModelSelection(sourceState),
+			model,
 			sideChat: {
 				source: URI.parse(sourceChat),
 				turnId,

@@ -2117,8 +2117,13 @@ suite('AgentHostChatContribution', () => {
 			return { startRequest, fire, echo, peer, client, handler, chatSession, sessionResource, backendSession, chatUri, modelService, quotaUpdates, implicitReadGrants, instantiationService, chatService, chatAgentService };
 		}
 
-		for (const active of [false, true]) {
-			test(`isolated side chats preserve the ${active ? 'active' : 'last completed'} source model through the protocol and target draft`, async () => {
+		for (const { active, includeSourceContext } of [
+			{ active: false, includeSourceContext: false },
+			{ active: true, includeSourceContext: false },
+			{ active: false, includeSourceContext: true },
+			{ active: true, includeSourceContext: true },
+		]) {
+			test(`${includeSourceContext ? 'contextual' : 'isolated'} side chats preserve the ${active ? 'active' : 'last completed'} source model through the protocol and target draft`, async () => {
 				const modelConfiguration = { thinking: 'high', contextSize: 200000 };
 				const sourceMessage: Message = {
 					text: 'Unrelated parent request',
@@ -2128,10 +2133,10 @@ suite('AgentHostChatContribution', () => {
 				};
 				const harness = await openWireSession({
 					agents: [{ provider: 'copilot', displayName: 'Copilot', description: 'test', models: [], capabilities: { multipleChats: { sideChat: true } } }],
-					initializeMeta: { 'vscode.sideChatWithoutContext': true },
+					initializeMeta: includeSourceContext ? undefined : { 'vscode.sideChatWithoutContext': true },
 					languageModels: new Map([['agent-host-copilot:source-model', upcastPartial<ILanguageModelChatMetadata>({ id: 'source-model', vendor: 'agent-host-copilot', name: 'Source Model' })]]),
 					chat: {
-						draft: sourceMessage,
+						draft: includeSourceContext ? undefined : sourceMessage,
 						...(active
 							? { activeTurn: { id: 'source-turn', startedAt: '2026-09-30T12:00:00.000Z', message: sourceMessage, responseParts: [], usage: undefined } }
 							: { turns: [{ id: 'source-turn', state: TurnState.Complete, message: sourceMessage, responseParts: [], usage: undefined }] }),
@@ -2145,7 +2150,7 @@ suite('AgentHostChatContribution', () => {
 				}));
 				assert.ok(harness.chatSession.createSideChat);
 				const createRequest = harness.peer.nextRequest('createChat');
-				const creating = harness.chatSession.createSideChat('source-turn', CancellationToken.None, undefined, false);
+				const creating = harness.chatSession.createSideChat('source-turn', CancellationToken.None, undefined, includeSourceContext);
 				const request = await createRequest;
 				const params = request.params as CreateChatParams;
 				assert.ok(typeof params.chat === 'string');
@@ -2184,9 +2189,9 @@ suite('AgentHostChatContribution', () => {
 					createParams: {
 						channel: harness.backendSession.toString(), chat: chatUri,
 						source: { kind: 'sideChat', chat: harness.chatUri, turnId: 'source-turn' },
-						_meta: { 'vscode.sideChatWithoutContext': true },
+						...(includeSourceContext ? {} : { _meta: { 'vscode.sideChatWithoutContext': true } }),
 					},
-					draft: { text: '', origin: { kind: MessageKind.User }, model: sourceMessage.model, agent: sourceMessage.agent },
+					draft: { text: '', origin: { kind: MessageKind.User }, model: sourceMessage.model, ...(includeSourceContext ? {} : { agent: sourceMessage.agent }) },
 					inputText: '',
 					attachments: [],
 					model: 'agent-host-copilot:source-model',
@@ -9591,7 +9596,7 @@ suite('AgentHostChatContribution', () => {
 
 	suite('side chats', () => {
 		async function setupSideChat(options?: { peer?: boolean; opaque?: boolean; active?: boolean; noTurn?: boolean; readOnly?: boolean; restored?: boolean; missingSourceSummary?: boolean; sourceProvider?: string }) {
-			const { sessionHandler, agentHostService } = createContribution(disposables);
+			const { sessionHandler, agentHostService, chatService, instantiationService } = createContribution(disposables);
 			const backend = AgentSession.uri('copilot', 'side-source');
 			const defaultChat = options?.opaque ? 'ahp-chat:/host-selected/default' : buildDefaultChatUri(backend);
 			const sourceChat = options?.peer
@@ -9640,7 +9645,7 @@ suite('AgentHostChatContribution', () => {
 			}
 			const sessionResource = options?.restored ? resource.with({ fragment: getAgentHostChatId(restoredChat) }) : resource;
 			const session = disposables.add(await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None));
-			return { session, agentHostService, resource: sessionResource, sourceResource: resource, backend, sourceChat, sourceSummary, setSupport };
+			return { session, agentHostService, chatService, instantiationService, resource: sessionResource, sourceResource: resource, backend, sourceChat, restoredChat, sourceSummary, setSupport };
 		}
 
 		for (const options of [{}, { peer: true }, { opaque: true }, { opaque: true, peer: true }]) {
@@ -9692,6 +9697,67 @@ suite('AgentHostChatContribution', () => {
 		test('does not report a side-chat origin for an ordinary source chat', async () => {
 			const fixture = await setupSideChat();
 			assert.strictEqual(fixture.session.sideChatOrigin?.get(), undefined);
+		});
+
+		function createdSideChats(agentHostService: MockAgentHostService) {
+			return agentHostService.createChatCalls.map(({ chat, options }) => {
+				const sent = agentHostService.dispatchedActions.find(({ channel, action }) => channel === chat.toString() && action.type === ActionType.ChatDraftChanged);
+				return {
+					source: options?.sideChat?.source.toString(),
+					model: options?.model,
+					draft: sent?.action.type === ActionType.ChatDraftChanged ? sent.action.draft : undefined,
+				};
+			});
+		}
+
+		test('each side chat snapshots the source picker before its draft has synced', async () => {
+			const { session, agentHostService, chatService, instantiationService, resource, sourceChat } = await setupSideChat();
+			const model = disposables.add(instantiationService.createInstance(ChatModel, undefined, {
+				initialLocation: ChatAgentLocation.Chat, canUseTools: false, resource, disableBackgroundKeepAlive: true,
+			}));
+			chatService.setSession(resource, model);
+			assert.ok(session.createSideChat);
+			const pick = (id: string, thinking: string, reason = ModelSelectionReason.UserSelection) => model.inputModel.setState({
+				selectedModel: { identifier: `agent-host-copilot:${id}`, metadata: upcastPartial<ILanguageModelChatMetadata>({ id }) },
+				selectedModelReason: reason,
+				modelConfiguration: { thinking },
+			});
+
+			pick('stand-in', 'low', ModelSelectionReason.FirstAvailable);
+			await session.createSideChat('source-turn', CancellationToken.None);
+			pick('customendpoint/group/one', 'high');
+			const first = session.createSideChat('source-turn', CancellationToken.None);
+			pick('customendpoint/group/two', 'low');
+			await first;
+			await session.createSideChat('source-turn', CancellationToken.None);
+
+			const expected = [
+				{ id: 'source-model', config: { thinking: 'high' } },
+				{ id: 'customendpoint/group/one', config: { thinking: 'high' } },
+				{ id: 'customendpoint/group/two', config: { thinking: 'low' } },
+			];
+			assert.deepStrictEqual(createdSideChats(agentHostService), expected.map(model => ({
+				source: sourceChat,
+				model,
+				draft: { text: '', origin: { kind: MessageKind.User }, model },
+			})));
+		});
+
+		test('a nested side chat inherits the draft model of its immediate parent', async () => {
+			const { session, agentHostService, restoredChat } = await setupSideChat({ restored: true, opaque: true });
+			const model = { id: 'side-model', config: { thinking: 'low', contextSize: 200000 } };
+			agentHostService.fireAction({ channel: restoredChat, action: chatTurnStarted('side-turn', 'Question'), serverSeq: 1, origin: undefined });
+			agentHostService.fireAction({
+				channel: restoredChat, serverSeq: 2, origin: undefined,
+				action: { type: ActionType.ChatDraftChanged, draft: { text: 'Unsent text', origin: { kind: MessageKind.User }, model } },
+			});
+			assert.ok(session.createSideChat);
+			await session.createSideChat('side-turn', CancellationToken.None);
+			assert.deepStrictEqual(createdSideChats(agentHostService), [{
+				source: restoredChat,
+				model,
+				draft: { text: '', origin: { kind: MessageKind.User }, model },
+			}]);
 		});
 
 		for (const options of [{}, { peer: true }, { opaque: true }, { opaque: true, peer: true }, { active: true }]) {
