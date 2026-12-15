@@ -965,6 +965,30 @@ suite('ViewDescriptorService', () => {
 		assert.deepStrictEqual(registered, { sideBarContainer: [], extensionContainer: ['view1'], moves: [] });
 	});
 
+	test('the window\'s own state of the views has that of the registered view containers and keeps that of view containers that are not registered, applies as the window gets it, and the window shares the state of the profile and of its workspace again as it gives it up', function () {
+		ViewsRegistry.registerViews([{ id: 'view1', ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canToggleVisibility: true }], sidebarContainer);
+		const testObject = aViewDescriptorService();
+		const missing = `${viewContainerIdPrefix}-missing-${generateUuid()}`;
+		const missingViewStates = { global: [{ id: 'view2', isHidden: true }], workspace: {} };
+		const ownViewStates = { global: [{ id: 'view1', isHidden: true }], workspace: { view1: { collapsed: true, isHidden: false } } };
+		const state = () => {
+			const viewStates = testObject.getViewStates();
+			return { sideBar: viewStates[sidebarContainer.id], missing: viewStates[missing], shown: testObject.getViewContainerModel(sidebarContainer).visibleViewDescriptors.map(({ id }) => id) };
+		};
+		const shared = state();
+
+		testObject.setWindowViewStates({ [missing]: missingViewStates, [sidebarContainer.id]: ownViewStates });
+		const own = state();
+		testObject.setWindowViewStates(undefined);
+
+		const sharedViewStates = { global: [{ id: 'view1', isHidden: false }], workspace: { view1: { collapsed: false, isHidden: false } } };
+		assert.deepStrictEqual({ shared, own, sharedAgain: state() }, {
+			shared: { sideBar: sharedViewStates, missing: undefined, shown: ['view1'] },
+			own: { sideBar: ownViewStates, missing: missingViewStates, shown: [] },
+			sharedAgain: { sideBar: sharedViewStates, missing: undefined, shown: ['view1'] },
+		});
+	});
+
 	test('a window that starts with its own view locations keeps the locations of views whose view container it does not have, which are in their default view container, also of a view that is registered later, as the view container of a named layout can be of an extension that is disabled', function () {
 		const storageService = instantiationService.get(IStorageService);
 		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2'].map(id => ({ id, ctorDescriptor: null!, name: nls.localize2('Test View', 'Test View'), canMoveView: true }));

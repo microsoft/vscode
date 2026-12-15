@@ -519,6 +519,7 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 		this._register(this.onDidSashChange(() => this.saveViewSizes()));
 		this._register(this.viewContainerModel.onDidAddVisibleViewDescriptors(added => this.onDidAddViewDescriptors(added)));
 		this._register(this.viewContainerModel.onDidRemoveVisibleViewDescriptors(removed => this.onDidRemoveViewDescriptors(removed)));
+		this._register(this.viewContainerModel.onDidChangeVisibleViewDescriptorStates(() => this.onDidChangeViewDescriptorStates()));
 		const addedViews: IAddedViewDescriptorRef[] = this.viewContainerModel.visibleViewDescriptors.map((viewDescriptor, index) => {
 			const size = this.viewContainerModel.getSize(viewDescriptor.id);
 			const collapsed = this.viewContainerModel.isCollapsed(viewDescriptor.id);
@@ -1122,6 +1123,30 @@ export class ViewPaneContainer<MementoType extends object = object> extends Comp
 
 	resizePane(pane: ViewPane, size: number): void {
 		assertReturnsDefined(this.paneview).resizePane(pane, size);
+	}
+
+	/**
+	 * Shows the panes in the order of their views, collapsed and with the sizes that their views have, as the stored state of the views
+	 * changed, such as when the window switches named layouts.
+	 */
+	private onDidChangeViewDescriptorStates(): void {
+		const paneview = assertReturnsDefined(this.paneview);
+		// A view that is visible can have no pane, as its pane failed to render
+		const ids = this.viewContainerModel.visibleViewDescriptors.map(({ id }) => id).filter(id => this.paneItems.some(({ pane }) => pane.id === id));
+		ids.forEach((id, index) => {
+			const fromIndex = this.paneItems.findIndex(({ pane }) => pane.id === id);
+			if (fromIndex !== index) {
+				const to = this.paneItems[index].pane;
+				const [paneItem] = this.paneItems.splice(fromIndex, 1);
+				this.paneItems.splice(index, 0, paneItem);
+				paneview.movePane(paneItem.pane, to);
+			}
+		});
+		for (const { pane } of this.paneItems) {
+			pane.setExpanded(!this.viewContainerModel.isCollapsed(pane.id));
+		}
+		this.restoreViewSizes();
+		this.updateTitleArea();
 	}
 
 	getPaneSize(pane: ViewPane): number {

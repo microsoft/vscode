@@ -8,14 +8,14 @@ import { spy } from 'sinon';
 import { $, append, Dimension } from '../../../../../base/browser/dom.js';
 import { PaneView } from '../../../../../base/browser/ui/splitview/paneview.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
 import { IViewPaneOptions, ViewPane } from '../../../../browser/parts/views/viewPane.js';
-import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
+import { IViewContainerModel, IViewDescriptor, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { IConstructorSignature } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IActivityService } from '../../../../services/activity/common/activity.js';
@@ -49,6 +49,7 @@ suite('ViewPaneContainer', () => {
 			override readonly visibleViewDescriptors = [];
 			override readonly onDidAddVisibleViewDescriptors = Event.None;
 			override readonly onDidRemoveVisibleViewDescriptors = Event.None;
+			override readonly onDidChangeVisibleViewDescriptorStates = Event.None;
 			override readonly onDidChangeActiveViewDescriptors = Event.None;
 			override setSizes() { }
 		}();
@@ -163,6 +164,64 @@ suite('ViewPaneContainer', () => {
 				{ badge: 'fix', icon: true, ariaHeaderLabel: 'vscode - description Section, Folder Location, fix', headerAria: 'vscode - description Section, Folder Location, fix' },
 				{ badge: null, icon: false, ariaHeaderLabel: 'renamed - description Section', headerAria: 'renamed - description Section' },
 			]
+		});
+	});
+
+	test('the panes follow the order, the collapsed state and the sizes that the views get from their stored state, such as when the window switches named layouts', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const viewContainer: ViewContainer = {
+			id: 'test.viewPaneContainer',
+			title: { value: 'Test', original: 'Test' },
+			ctorDescriptor: new SyncDescriptor(ViewPaneContainer),
+		};
+		class TestViewPane extends ViewPane { }
+		const viewDescriptors: IViewDescriptor[] = ['view1', 'view2', 'view3'].map(id => ({ id, name: { value: id, original: id }, ctorDescriptor: new SyncDescriptor(TestViewPane), canToggleVisibility: true }));
+		let visibleViewDescriptors = viewDescriptors;
+		const collapsed = new Set<string>();
+		const sizes = new Map<string, number>();
+		const onDidChangeVisibleViewDescriptorStates = store.add(new Emitter<void>());
+		const model = new class extends mock<IViewContainerModel>() {
+			override readonly title = 'Test';
+			override get visibleViewDescriptors() { return visibleViewDescriptors; }
+			override readonly onDidAddVisibleViewDescriptors = Event.None;
+			override readonly onDidRemoveVisibleViewDescriptors = Event.None;
+			override readonly onDidChangeVisibleViewDescriptorStates = onDidChangeVisibleViewDescriptorStates.event;
+			override readonly onDidChangeActiveViewDescriptors = Event.None;
+			override readonly onDidChangeContainerInfo = Event.None;
+			override isCollapsed(id: string) { return collapsed.has(id); }
+			override getSize(id: string) { return sizes.get(id); }
+			override setCollapsed() { }
+			override setSizes() { }
+		}();
+		instantiationService.stub(IViewDescriptorService, new class extends mock<IViewDescriptorService>() {
+			override getViewContainerById() { return viewContainer; }
+			override getViewContainerByViewId() { return viewContainer; }
+			override getDefaultContainerById() { return viewContainer; }
+			override getViewDescriptorById(id: string) { return viewDescriptors.find(viewDescriptor => viewDescriptor.id === id) ?? null; }
+			override getViewContainerModel() { return model; }
+			override getViewContainerLocation() { return ViewContainerLocation.Sidebar; }
+			override getViewLocationById() { return ViewContainerLocation.Sidebar; }
+			override canMoveViews() { return false; }
+			override readonly onDidChangeContainerLocation = Event.None;
+			override readonly onDidChangeLocation = Event.None;
+		}());
+		const element = append(mainWindow.document.body, $('.view-pane-container-test'));
+		store.add(toDisposable(() => element.remove()));
+		const container = store.add(instantiationService.createInstance(ViewPaneContainer, viewContainer.id, { mergeViewWithContainerWhenSingleView: false }));
+		container.create(element);
+		container.layout(new Dimension(300, 600));
+		const state = () => container.panes.map(pane => ({ id: pane.id, expanded: pane.isExpanded(), size: container.getPaneSize(pane) }));
+		const before = state();
+
+		visibleViewDescriptors = [viewDescriptors[2], viewDescriptors[0], viewDescriptors[1]];
+		collapsed.add('view1');
+		// With the header of the collapsed view, the sizes fill the container
+		sizes.set('view3', 300).set('view2', 278);
+		onDidChangeVisibleViewDescriptorStates.fire();
+
+		assert.deepStrictEqual({ before: before.map(({ id, expanded }) => ({ id, expanded })), after: state() }, {
+			before: [{ id: 'view1', expanded: true }, { id: 'view2', expanded: true }, { id: 'view3', expanded: true }],
+			after: [{ id: 'view3', expanded: true, size: 300 }, { id: 'view1', expanded: false, size: 22 }, { id: 'view2', expanded: true, size: 278 }],
 		});
 	});
 });

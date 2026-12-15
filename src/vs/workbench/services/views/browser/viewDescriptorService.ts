@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ViewContainerLocation, IViewDescriptorService, ViewContainer, IViewsRegistry, IViewContainersRegistry, IViewDescriptor, Extensions as ViewExtensions, ViewVisibilityState, defaultViewIcon, ViewContainerLocationToString, VIEWS_LOG_ID, VIEWS_LOG_NAME, WindowEnablement, IViewLocationCustomizations } from '../../../common/views.js';
+import { ViewContainerLocation, IViewDescriptorService, ViewContainer, IViewsRegistry, IViewContainersRegistry, IViewDescriptor, Extensions as ViewExtensions, ViewVisibilityState, defaultViewIcon, ViewContainerLocationToString, VIEWS_LOG_ID, VIEWS_LOG_NAME, WindowEnablement, IViewLocationCustomizations, IViewStates, IViewContainerViewStates } from '../../../common/views.js';
 import { IContextKey, RawContextKey, IContextKeyService, ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IExtensionService } from '../../extensions/common/extensions.js';
@@ -16,7 +16,7 @@ import { Event, Emitter } from '../../../../base/common/event.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
-import { getViewsStateStorageId, ViewContainerModel } from '../common/viewContainerModel.js';
+import { getViewsStateStorageId, parseViewStates, ViewContainerModel, WINDOW_VIEW_STATES_STORAGE_KEY } from '../common/viewContainerModel.js';
 import { registerAction2, Action2, MenuId } from '../../../../platform/actions/common/actions.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { IStringDictionary } from '../../../../base/common/collections.js';
@@ -474,6 +474,27 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 
 	isGeneratedViewContainer(viewContainerId: string): boolean {
 		return this.isGeneratedContainerId(viewContainerId);
+	}
+
+	getViewStates(): IViewStates {
+		const windowViewStates = this.storageService.get(WINDOW_VIEW_STATES_STORAGE_KEY, StorageScope.WORKSPACE);
+		const viewStates: Record<string, IViewContainerViewStates> = windowViewStates ? { ...parseViewStates(windowViewStates) } : {};
+		for (const [viewContainer, { viewContainerModel }] of this.viewContainerModels) {
+			viewStates[viewContainer.id] = viewContainerModel.getStoredViewStates();
+		}
+		return viewStates;
+	}
+
+	setWindowViewStates(viewStates: IViewStates | undefined): void {
+		if (this.isSessionsWindow) {
+			return;
+		}
+		// The view containers follow the change of the stored value
+		if (viewStates) {
+			this.storageService.store(WINDOW_VIEW_STATES_STORAGE_KEY, JSON.stringify(viewStates), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		} else {
+			this.storageService.remove(WINDOW_VIEW_STATES_STORAGE_KEY, StorageScope.WORKSPACE);
+		}
 	}
 
 	private onDidChangeDefaultContainer(views: IViewDescriptor[], from: ViewContainer, to: ViewContainer): void {
