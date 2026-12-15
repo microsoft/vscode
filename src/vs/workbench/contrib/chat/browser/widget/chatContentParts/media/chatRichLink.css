@@ -49,7 +49,7 @@
 }
 
 /* Outrank the workbench codicon defaults, which set a 16px size and the icon foreground. */
-.monaco-workbench .chat-rich-link .codicon[class*='codicon-'] {
+.monaco-workbench .chat-rich-link .codicon:is(.chat-rich-link-icon, .chat-rich-link-status-icon) {
 	font-size: var(--vscode-codiconFontSize-compact);
 }
 
