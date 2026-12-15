@@ -20,7 +20,7 @@ import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../platform/accessibility
 import { TogglePanelAction } from '../../workbench/browser/parts/panel/panelActions.js';
 import { LayoutDensityMenu } from '../../workbench/browser/actions/layoutDensityActions.js';
 import { IsAuxiliaryWindowContext, IsWindowAlwaysOnTopContext, LayoutModeContext, PanelVisibleContext, SideBarVisibleContext } from '../../workbench/common/contextkeys.js';
-import { IWorkbenchLayoutService, Parts } from '../../workbench/services/layout/browser/layoutService.js';
+import { IAgentWorkbenchLayoutService } from './workbench.js';
 import { SessionsWelcomeVisibleContext, DesktopLayoutContext, IsPhoneLayoutContext, SessionActivityBarSizeContext } from '../../workbench/contrib/sessions/common/contextkeys.js';
 import { MenuActivityBarSize } from '../../workbench/browser/parts/activitybar/menuActivityBar.js';
 import { setSessionActivityBarSize } from '../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
@@ -326,15 +326,13 @@ class ToggleSidebarVisibilityAction extends Action2 {
 	}
 
 	run(accessor: ServicesAccessor): void {
-		const layoutService = accessor.get(IWorkbenchLayoutService);
-		const isCurrentlyVisible = layoutService.isVisible(Parts.SIDEBAR_PART);
-
-		layoutService.setPartHidden(isCurrentlyVisible, Parts.SIDEBAR_PART);
+		const layoutService = accessor.get(IAgentWorkbenchLayoutService);
+		const isVisible = layoutService.toggleSessionsList();
 
 		// Announce visibility change to screen readers
-		const alertMessage = isCurrentlyVisible
-			? localize('sidebarHidden', "Primary Side Bar hidden")
-			: localize('sidebarVisible', "Primary Side Bar shown");
+		const alertMessage = isVisible
+			? localize('sidebarVisible', "Primary Side Bar shown")
+			: localize('sidebarHidden', "Primary Side Bar hidden");
 		alert(alertMessage);
 	}
 }
