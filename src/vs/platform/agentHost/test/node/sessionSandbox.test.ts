@@ -622,11 +622,10 @@ suite('Session sandbox configuration', () => {
 			parse({ error: { ...error, id: 1 } }),
 			parse({ error: { ...error, message: 1 } }),
 			parse({ error: { ...error, clientId: 'client', clientSeq: 1 } }),
-			parse({ error: { clientId: 'client', clientSeq: 1, message: 'Rejected' } }),
 		], [
 			{ enabled: undefined, error },
 			{ enabled: false, error },
-			undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+			undefined, undefined, undefined, undefined, undefined, undefined,
 		]);
 	});
 
@@ -674,6 +673,21 @@ suite('Session sandbox configuration', () => {
 			],
 			values: { sandboxEnabled: 'on', mode: 'interactive' },
 			state: { enabled: true, rejectedSelection: true, error: { clientId: 'client', clientSeq: 1, message: 'SDK rejected update' } },
+		});
+	});
+
+	test('reports a rejected picker change to its client without inventing a rollback after a resume conflict', () => {
+		const { manager, configuration, create } = setupSession();
+		const session = create('unconfirmed-picker', { sandboxEnabled: 'off' });
+		const target = { session, chat: buildDefaultChatUri(session) };
+		configuration.setChatSandboxEnabled(target, false);
+		configuration.reportChatSandboxConflict(target, 'Resume conflict', true);
+		const origin = { clientId: 'picker', clientSeq: 2 };
+		manager.dispatchClientAction(session, { type: ActionType.SessionConfigChanged, config: { sandboxEnabled: 'on' } }, origin);
+		configuration.rejectChatSandboxChange(target, configuration.getChatConfigValues(target), origin, 'Change rejected');
+
+		assert.deepStrictEqual(readChatSandboxState(manager.getSessionState(session), target.chat), {
+			enabled: undefined, rejectedSelection: true, error: { ...origin, message: 'Change rejected' },
 		});
 	});
 

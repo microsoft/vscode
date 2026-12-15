@@ -12,14 +12,14 @@ import type { IAgentChatConfigurationTarget, IAgentConfigurationService } from '
 import { getSessionSandboxConfig, type ISessionSandboxPolicy } from '../sessionSandbox.js';
 
 /** Resolves session network restrictions only for Copilot's integrated-browser client tools. */
-export function getCopilotBrowserSandboxNetworkRestrictions(configuration: IAgentConfigurationService, target: IAgentChatConfigurationTarget, clientToolName: string): ISandboxNetworkRestrictions | undefined {
+export function getCopilotBrowserSandboxNetworkRestrictions(configuration: IAgentConfigurationService, target: IAgentChatConfigurationTarget, clientToolName: string, requiresRuntimeContainment = false): ISandboxNetworkRestrictions | undefined {
 	if (clientToolName !== 'list_browser_pages' && !browserChatToolReferenceNames.some(name => name === clientToolName)) {
 		return undefined;
 	}
 	const sandbox = getSessionSandboxConfig(configuration, target);
 	const network = SandboxSettingsResolutionHelper.getNetworkRestrictions(sandbox.enabled, sandbox.allowNetwork);
 	return {
-		sandboxEnabled: network.sandboxEnabled,
+		sandboxEnabled: requiresRuntimeContainment || network.sandboxEnabled,
 		allowNetwork: network.allowNetwork,
 		allowedDomains: sandbox.allowedNetworkDomains ?? [],
 		deniedDomains: sandbox.deniedNetworkDomains ?? [],

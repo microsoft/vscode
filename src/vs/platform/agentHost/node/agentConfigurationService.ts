@@ -1224,15 +1224,18 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 
 	rejectChatSandboxChange(target: IAgentChatConfigurationTarget, values: Record<string, unknown> | undefined, origin: ActionOrigin, message: string): void {
 		const previous = this._readChatSandboxState(target);
-		if (previous?.enabled === undefined || this._chatSandboxChanges.get(target.chat) !== values) {
+		if (!this._chatSandboxChanges.has(target.chat) || this._chatSandboxChanges.get(target.chat) !== values) {
 			return;
 		}
 		// Publish the failure before rollback so clients can notify before reconciling the toggle.
 		this._writeChatSandboxState(target, {
-			enabled: previous.enabled,
+			enabled: previous?.enabled,
 			rejectedSelection: true,
 			error: { clientId: origin.clientId, clientSeq: origin.clientSeq, message },
 		});
+		if (previous?.enabled === undefined) {
+			return;
+		}
 		const rollback = { [SessionConfigKey.SandboxEnabled]: previous.enabled ? 'on' : 'off' };
 		if (Object.hasOwn(this.getChatOwnConfigValues(target), SessionConfigKey.SandboxEnabled)) {
 			this._updateChatConfig(target, rollback, true);

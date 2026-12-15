@@ -34,6 +34,7 @@ import { getVSCodeSandboxReadRoots } from '../../common/vscodeSandboxPaths.js';
 import { IAgentConfigurationService, type IAgentChatConfigurationTarget } from '../agentConfigurationService.js';
 import { getApplicationSandboxReadRoots } from '../applicationSandboxPaths.js';
 import { getChatSandboxBaseConfig, getSessionSandboxConfig, getSessionSandboxOverrides } from '../sessionSandbox.js';
+import { getCopilotBrowserSandboxNetworkRestrictions } from './copilotSandboxPolicy.js';
 import { ISessionSandboxPathService } from '../sessionSandboxPathService.js';
 import { getWorkspaceSandboxScopeId, IWorkspaceSandboxPathService } from '../workspaceSandboxPathService.js';
 import type { ActionOrigin } from '../../common/state/sessionActions.js';
@@ -517,8 +518,16 @@ export class CopilotSessionSandbox extends Disposable {
 	/** Host tools outside the SDK sandbox must honor both pending enablement and the last confirmed state. */
 	requiresContainment(): boolean {
 		const target = this._target();
-		return this._resumedSandboxStateUnknown || this._configurationService.getChatSandboxEnabled(target) === true
+		return this._requiresRuntimeContainment(target)
 			|| getSessionSandboxConfig(this._configurationService, target, this._options.platform).enabled === AgentSandboxEnabledValue.On;
+	}
+
+	getBrowserNetworkRestrictions(target: IAgentChatConfigurationTarget, clientToolName: string) {
+		return getCopilotBrowserSandboxNetworkRestrictions(this._configurationService, target, clientToolName, this._requiresRuntimeContainment(target));
+	}
+
+	private _requiresRuntimeContainment(target: IAgentChatConfigurationTarget): boolean {
+		return this._resumedSandboxStateUnknown || this._configurationService.getChatSandboxEnabled(target) === true;
 	}
 
 	private _target(): IAgentChatConfigurationTarget {

@@ -71,7 +71,7 @@ function parseSandboxState(value: unknown): ISessionSandboxState | undefined {
 	if (typeof id === 'string' && id.length > 0 && typeof message === 'string' && clientId === undefined && clientSeq === undefined) {
 		return { enabled, ...(rejectedSelection ? { rejectedSelection } : {}), error: { id, message } };
 	}
-	if (id !== undefined || enabled === undefined || typeof clientId !== 'string' || typeof clientSeq !== 'number' || !Number.isSafeInteger(clientSeq) || typeof message !== 'string') {
+	if (id !== undefined || typeof clientId !== 'string' || typeof clientSeq !== 'number' || !Number.isSafeInteger(clientSeq) || typeof message !== 'string') {
 		return undefined;
 	}
 	return { enabled, ...(rejectedSelection ? { rejectedSelection } : {}), error: { clientId, clientSeq, message } };

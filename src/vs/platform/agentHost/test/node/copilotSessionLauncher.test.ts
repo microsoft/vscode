@@ -1117,12 +1117,29 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			requiresContainment: fixture.sandbox.requiresContainment(),
 			shellSandboxed: await fixture.sandbox.isShellSandboxedByDefault(),
 		});
+
 		const conflict = await snapshot();
 		fixture.sandboxUpdateError = undefined;
 		await fixture.sandbox.applyConfig();
 		assert.deepStrictEqual([conflict, await snapshot()], [
 			{ confirmed: undefined, selection: 'on', message: error.message, requiresContainment: true, shellSandboxed: false },
 			{ confirmed: true, selection: 'on', message: undefined, requiresContainment: true, shellSandboxed: true },
+		]);
+	});
+
+	test('isolates browser pages after a resume conflict until the runtime confirms Off', async () => {
+		const error = Object.assign(new Error('Managed sandbox conflict'), { data: { code: 'managed_sandbox_policy_conflict' } });
+		const fixture = setup('resume', false, false, false, undefined, error);
+		fixture.configuration.setSessionSandboxPolicy(fixture.owner, { enabled: false, allowedHosts: ['example.test'] });
+		store.add(await fixture.launcher.launch(fixture.plan, fixture.runtime));
+		const target = { session: fixture.owner, chat: buildDefaultChatUri(fixture.owner) };
+		const restrictions = () => fixture.sandbox.getBrowserNetworkRestrictions(target, 'list_browser_pages');
+		const afterConflict = restrictions();
+		fixture.sandboxUpdateError = undefined;
+		await fixture.sandbox.applyConfig();
+
+		assert.deepStrictEqual([afterConflict, restrictions()].map(value => [value?.sandboxEnabled, value?.allowedDomains]), [
+			[true, ['example.test']], [false, ['example.test']],
 		]);
 	});
 
