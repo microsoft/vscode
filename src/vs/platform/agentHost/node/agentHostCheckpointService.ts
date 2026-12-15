@@ -555,11 +555,6 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 		}
 	}
 
-	waitForTurnCheckpointPair(sessionUri: URI, chat: URI, turnId: string, workingDirectory?: URI): Promise<{ parent: string; current: string } | undefined> {
-		const queueSession = this._turnQueueSession(sessionUri, chat, turnId);
-		return this._sequencer.queue(queueSession.toString(), () => this.getTurnCheckpointPair(sessionUri, chat, turnId, workingDirectory));
-	}
-
 	async getBaselineCheckpoint(sessionUri: URI, workingDirectory?: URI): Promise<string | undefined> {
 		if (!workingDirectory) {
 			const workingDirectories = this._agentConfigService.getEffectiveWorkingDirectories(sessionUri.toString());

@@ -27,7 +27,6 @@ import { ModelRouterDecisionsContribution } from './modelRouterDecisions/modelRo
 import { NextActionPredictionContribution } from './nextActionPrediction/nextActionPredictionContribution.js';
 import { PersistedTurnUsageContribution } from './persistedTurnUsage/persistedTurnUsageContribution.js';
 import { PersistedFailedTurnsContribution } from './persistedFailedTurns/persistedFailedTurnsContribution.js';
-import { ProcessPerformanceContribution } from './processPerformance/processPerformanceContribution.js';
 import { PickedPullRequestContribution } from './pickedPullRequest/pickedPullRequestContribution.js';
 import { PullRequestChatContribution } from './pullRequest/pullRequestChatContribution.js';
 import { PullRequestCheckoutHintContribution } from './pullRequestCheckoutHint/pullRequestCheckoutHintContribution.js';
@@ -55,7 +54,6 @@ export function registerBuiltInChatContributions(
 	contributions: IAgentHostChatContributions,
 ): IDisposable {
 	const registrations = new DisposableStore();
-	registrations.add(contributions.registerContribution(ProcessPerformanceContribution));
 	registrations.add(contributions.registerContribution(WorktreeFailureContribution));
 	registrations.add(contributions.registerContribution(LocalCommandContribution));
 	registrations.add(contributions.registerContribution(ExternalSessionAdoptionContribution));

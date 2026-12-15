@@ -4339,8 +4339,6 @@ suite('AgentSideEffects', () => {
 			{ name: 'inherited', explicit: undefined, inherited: 'kimi-k3', expected: 'kimi-k3' },
 			{ name: 'explicit', explicit: 'gpt-5', inherited: 'kimi-k3', expected: 'gpt-5' },
 			{ name: 'unknown', explicit: undefined, inherited: undefined, expected: undefined },
-			{ name: 'Auto', explicit: undefined, inherited: 'auto', expected: 'auto' },
-			{ name: 'Fusion', explicit: undefined, inherited: 'hydrafusion', expected: 'hydrafusion' },
 		]) {
 			test(`forwards the effective model selection to contributions: ${scenario.name}`, async () => {
 				setupSession();

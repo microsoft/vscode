@@ -124,11 +124,6 @@ export interface IAgentHostCheckpointService {
 	getTurnCheckpointPair(sessionUri: URI, chat: URI | undefined, turnId: string, workingDirectory?: URI): Promise<{ parent: string; current: string } | undefined>;
 
 	/**
-	 * Waits for pending checkpoint capture before returning the turn's pair.
-	 */
-	waitForTurnCheckpointPair(sessionUri: URI, chat: URI, turnId: string, workingDirectory?: URI): Promise<{ parent: string; current: string } | undefined>;
-
-	/**
 	 * Returns the session's baseline checkpoint ref, or `undefined` when
 	 * the baseline was never captured (non-git-backed session, or capture
 	 * failed). Used by the changeset service to resolve compare-turns
@@ -180,7 +175,6 @@ export const NULL_CHECKPOINT_SERVICE: IAgentHostCheckpointService = {
 	discardTurnStartCheckpoint: async () => { },
 	discardChatTurnStartCheckpoints: async () => { },
 	getTurnCheckpointPair: async () => undefined,
-	waitForTurnCheckpointPair: async () => undefined,
 	getBaselineCheckpoint: async () => undefined,
 	deleteCheckpoints: async () => { },
 };

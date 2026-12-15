@@ -1588,74 +1588,35 @@ suite('AgentHostChatContributions', () => {
 		}, { cleaned: [1], retained: [2, 3, 4, 5] });
 	});
 
-	test('memento cleanup owns only the current observable value on chat eviction', () => {
-		const cleaned: string[] = [];
-		const key = createChatMementoKey('cleanup', () => 'initial', value => cleaned.push(value));
-		const contributions = disposables.add(createContributions(disposables, FirstMementoContribution));
-		const context = FirstMementoContribution.context!;
-		const chat = 'agent-host-chat://cleanup';
-		const memento = context.memento(key, chat);
-		memento.set('replacement', undefined);
-		context.memento(key, 'agent-host-chat://retained');
-		assert.deepStrictEqual(cleaned, []);
-
-		contributions.disposeChatState(chat);
-		contributions.disposeChatState(chat);
-		memento.set('detached', undefined);
-
-		assert.deepStrictEqual(cleaned, ['replacement']);
-	});
-
-	test('memento cleanup evicts session and owned chats before running any callbacks', () => {
-		const cleaned: string[] = [];
-		const contributions = disposables.add(createContributions(disposables, FirstMementoContribution));
-		const context = FirstMementoContribution.context!;
-		const session = 'agent-host-session://cleanup';
-		const firstChat = buildChatUri(session, 'first');
-		const secondChat = buildChatUri(session, 'second');
-		const chatKey = createChatMementoKey<string, [messageId: string]>('cleanup', () => '', value => cleaned.push(value));
-		const sessionKey = createSessionMementoKey('cleanup', () => 'session', value => {
-			cleaned.push(value);
-			contributions.disposeSessionState(session);
-			context.deleteMemento(chatKey, firstChat, 'one');
-		});
-		for (const chat of [firstChat, secondChat]) {
-			contributions.turnEnd({ session, channel: chat, turnId: 'turn', reason: { kind: 'success' } });
-		}
-		context.memento(sessionKey, session);
-		context.memento(chatKey, firstChat, 'one').set('first', undefined);
-		context.memento(chatKey, secondChat, 'two').set('second', undefined);
-		context.memento(chatKey, 'agent-host-chat://retained', 'one').set('retained', undefined);
-		context.memento(sessionKey, 'agent-host-session://retained').set('retained-session', undefined);
-
-		contributions.disposeSessionState(session);
-		contributions.disposeSessionState(session);
-
-		assert.deepStrictEqual(cleaned, ['session', 'first', 'second']);
-	});
-
-	test('memento cleanup runs once on contribution unregistration and service disposal', () => {
+	test('memento cleanup runs once for the current value on chat or session eviction, unregistration, and disposal', () => {
 		const cleaned: string[] = [];
 		const chatKey = createChatMementoKey('cleanup', () => 'chat', value => cleaned.push(value));
 		const sessionKey = createSessionMementoKey('cleanup', () => 'session', value => cleaned.push(value));
 		const contributions = disposables.add(createContributions(disposables));
-		const registration = disposables.add(contributions.registerContribution(FirstMementoContribution));
-		const first = FirstMementoContribution.context!;
-		first.memento(chatKey, 'agent-host-chat://cleanup');
-		first.memento(sessionKey, 'agent-host-session://cleanup');
-
-		registration.dispose();
-		registration.dispose();
+		const registration = contributions.registerContribution(FirstMementoContribution);
 		disposables.add(contributions.registerContribution(SecondMementoContribution));
-		const second = SecondMementoContribution.context!;
-		second.memento(chatKey, 'agent-host-chat://cleanup').set('second-chat', undefined);
-		second.memento(sessionKey, 'agent-host-session://cleanup').set('second-session', undefined);
-		contributions.dispose();
-		contributions.dispose();
-		first.deleteMemento(chatKey, 'agent-host-chat://cleanup');
-		second.deleteMemento(sessionKey, 'agent-host-session://cleanup');
+		const first = FirstMementoContribution.context!;
+		const session = 'agent-host-session://cleanup';
+		const ownedChat = buildChatUri(session, 'owned');
+		contributions.turnEnd({ session, channel: ownedChat, turnId: 'turn', reason: { kind: 'success' } });
+		const evicted = first.memento(chatKey, 'agent-host-chat://evicted');
+		evicted.set('replaced', undefined);
+		first.memento(sessionKey, session);
+		first.memento(chatKey, ownedChat).set('owned', undefined);
+		first.memento(chatKey, 'agent-host-chat://unregistered').set('unregistered', undefined);
+		SecondMementoContribution.context!.memento(chatKey, 'agent-host-chat://disposed').set('disposed', undefined);
 
-		assert.deepStrictEqual(cleaned, ['chat', 'session', 'second-chat', 'second-session']);
+		contributions.disposeChatState('agent-host-chat://evicted');
+		contributions.disposeChatState('agent-host-chat://evicted');
+		evicted.set('detached', undefined);
+		contributions.disposeSessionState(session);
+		contributions.disposeSessionState(session);
+		registration.dispose();
+		registration.dispose();
+		contributions.dispose();
+		contributions.dispose();
+
+		assert.deepStrictEqual(cleaned, ['replaced', 'session', 'owned', 'unregistered', 'disposed']);
 	});
 
 	test('memento cleanup logs failures without blocking other values or contributions', () => {

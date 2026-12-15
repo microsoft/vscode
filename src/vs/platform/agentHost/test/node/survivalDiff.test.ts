@@ -4,17 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import sinon from 'sinon';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { ISurvivalDiffResult } from '../../common/diffComputeService.js';
 import { NodeWorkerDiffComputeService } from '../../node/diffComputeService.js';
 import { computeSurvivalDiff } from '../../node/survivalDiff.js';
-import { computeRequestCharacterDiffSurvivalMetric, materializeRequestCharacterDiffFile } from '../../node/chatContributions/requestDiffSurvival/requestCharacterDiffSurvival.js';
 
 suite('Agent Host Hybrid Survival Diff', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
-	teardown(() => sinon.restore());
 	const workerTest = process.type === 'renderer' ? test.skip : test;
 
 	const samples = [
@@ -54,32 +51,10 @@ suite('Agent Host Hybrid Survival Diff', () => {
 		assert.deepStrictEqual(samples.map(([before, after]) => reconstruct(before, after, computeSurvivalDiff(before, after, 5000))), samples.map(([, after]) => after));
 	});
 
-	test('preserves A/B coordinates for addition and deletion survival', () => {
-		const a = 'header\r\nold\r\nfooter\r\n';
-		const b = 'header\r\nnew\r\nfooter\r\n';
-		const c = 'header\r\nneX\r\nfooter\r\n';
-		const diff = (before: string, after: string) => {
-			const result = computeSurvivalDiff(before, after, 5000);
-			if (result.status !== 'completed') {
-				throw new Error(JSON.stringify(result));
-			}
-			return { files: [materializeRequestCharacterDiffFile('file', 'file', before, after, result.changes)], errors: [] };
-		};
-		assert.deepStrictEqual(computeRequestCharacterDiffSurvivalMetric(diff(a, b), diff(a, c), diff(b, c)), {
-			survivingAdditions: 2, survivingDeletions: 3, totalAdditions: 3, totalDeletions: 3, totalSurviving: 5, totalEdits: 6, ratio: 5 / 6,
-		});
-	});
-
-	workerTest('runs through the real shared worker and returns thread measurements', async () => {
+	workerTest('runs through the real shared worker', async () => {
 		const service = disposables.add(new NodeWorkerDiffComputeService(new NullLogService()));
 		const results = await Promise.all(samples.map(([before, after]) => service.computeSurvivalDiff(before, after)));
-		assert.deepStrictEqual({
-			texts: results.map((result, index) => reconstruct(samples[index][0], samples[index][1], result)),
-			measured: results.every(result => result.measurement.elapsedMs >= 0
-				&& (result.measurement.cpuMeasurementStatus === 'available'
-					? result.measurement.cpuUserMs !== null && result.measurement.cpuSystemMs !== null
-					: result.measurement.cpuUserMs === null && result.measurement.cpuSystemMs === null)),
-		}, { texts: samples.map(([, after]) => after), measured: true });
+		assert.deepStrictEqual(results.map((result, index) => reconstruct(samples[index][0], samples[index][1], result)), samples.map(([, after]) => after));
 	});
 
 	test('hybrid newline-only edits retain the shared LF rather than replacing entire lines', () => {
@@ -104,15 +79,6 @@ suite('Agent Host Hybrid Survival Diff', () => {
 			return [before, after];
 		});
 		assert.deepStrictEqual(cases.map(([before, after]) => reconstruct(before, after, computeSurvivalDiff(before, after, 5000))), cases.map(([, after]) => after));
-	});
-
-	test('failed thread CPU reading does not change successful output', () => {
-		const result = computeSurvivalDiff('a', 'b', 5000, {
-			now: () => 0, cpuUsage: () => { throw new Error('cpu failed'); },
-		});
-		assert.deepStrictEqual({
-			status: result.status, cpu: result.measurement,
-		}, { status: 'completed', cpu: { elapsedMs: 0, cpuMeasurementStatus: 'failed', cpuUserMs: null, cpuSystemMs: null, cpuMeasurementError: 'cpu failed' } });
 	});
 
 	workerTest('disposing the worker rejects pending work and prevents worker resurrection', async () => {

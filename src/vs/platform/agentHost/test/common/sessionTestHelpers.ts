@@ -1011,7 +1011,6 @@ export class RecordingCheckpointService implements IAgentHostCheckpointService {
 	async discardTurnStartCheckpoint(): Promise<void> { }
 	async discardChatTurnStartCheckpoints(): Promise<void> { }
 	async getTurnCheckpointPair(): Promise<{ parent: string; current: string } | undefined> { return undefined; }
-	async waitForTurnCheckpointPair(): Promise<{ parent: string; current: string } | undefined> { return undefined; }
 	async getBaselineCheckpoint(): Promise<string | undefined> { return undefined; }
 	async deleteCheckpoints(): Promise<void> { }
 }
