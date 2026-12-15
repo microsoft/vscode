@@ -15,7 +15,7 @@ import { type IAgentSubscription } from '../../../../../../platform/agentHost/co
 import { createSessionState, SessionStatus, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { getSingletonServiceDescriptors } from '../../../../../../platform/instantiation/common/extensions.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
@@ -38,9 +38,9 @@ suite('AgentHostPolicyHelperNotification', () => {
 		return store.add(service as IChatInputNotificationService & IDisposable);
 	}
 
-	function setup(enabled: boolean | undefined, revision?: string, agentHostService = new TestAgentHostService()) {
+	function setup(enabled: boolean | undefined, revision?: string, agentHostService = new TestAgentHostService(), userSettings?: Record<string, unknown>) {
 		const notificationService = createNotificationService();
-		const configurationService = new TestConfigurationService(enabled === undefined ? {} : { [PolicyHelperNoticeEnabledSettingId]: enabled });
+		const configurationService = new TestExperimentConfigurationService(enabled === undefined ? {} : { [PolicyHelperNoticeEnabledSettingId]: enabled }, userSettings);
 		const telemetryService = new TestExperimentTriggerTelemetryService();
 		const contribution = store.add(new AgentHostPolicyHelperNotification(notificationService, configurationService, agentHostService as unknown as IAgentHostService, telemetryService));
 		const subscription = store.add(new TestSessionSubscription(createState(revision)));
@@ -143,7 +143,7 @@ suite('AgentHostPolicyHelperNotification', () => {
 		});
 	});
 
-	test('defers IPC while disabled, logs experiment trigger in both arms, and clears on disable', async () => {
+	test('defers IPC while disabled, logs experiment trigger only for unconfigured users in both arms, and clears on disable', async () => {
 		const agentHostService = new TestAgentHostService();
 		agentHostService.result = { failure: { level: 'warning' }, diagnostics: [], canRecheck: false };
 		const { notificationService, configurationService, telemetryService } = setup(false, 'rev-1', agentHostService);
@@ -162,10 +162,26 @@ suite('AgentHostPolicyHelperNotification', () => {
 		};
 
 		setEnabled(configurationService, false);
-		assert.deepStrictEqual({ whileDisabled, afterEnable, afterDisable: snapshot(notificationService) }, {
+
+		const enabledArm = setup(true, 'rev-1', new TestAgentHostService());
+		const userOverrideEnabled = setup(false, 'rev-1', new TestAgentHostService(), { [PolicyHelperNoticeEnabledSettingId]: true });
+		const userOverrideDisabled = setup(true, 'rev-1', new TestAgentHostService(), { [PolicyHelperNoticeEnabledSettingId]: false });
+		await Promise.all([enabledArm.agentHostService.settled(), userOverrideEnabled.agentHostService.settled(), userOverrideDisabled.agentHostService.settled()]);
+
+		assert.deepStrictEqual({
+			whileDisabled,
+			afterEnable,
+			afterDisable: snapshot(notificationService),
+			enabledArmTriggers: enabledArm.telemetryService.triggers,
+			userOverrideEnabledTriggers: userOverrideEnabled.telemetryService.triggers,
+			userOverrideDisabledTriggers: userOverrideDisabled.telemetryService.triggers,
+		}, {
 			whileDisabled: { calls: 0, notice: undefined, triggers: [`config.${PolicyHelperNoticeEnabledSettingId}`] },
 			afterEnable: { calls: 1, severity: ChatInputNotificationSeverity.Warning },
 			afterDisable: undefined,
+			enabledArmTriggers: [`config.${PolicyHelperNoticeEnabledSettingId}`],
+			userOverrideEnabledTriggers: [],
+			userOverrideDisabledTriggers: [],
 		});
 	});
 

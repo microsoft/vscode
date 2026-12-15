@@ -1524,6 +1524,56 @@ suite('ChatInputNotificationWidget', () => {
 		});
 	});
 
+	test('action-only updates on a non-progress notification preserve button identity and focus', () => {
+		const commandService = new TestCommandService();
+		const { notificationService, widget } = createWidget({ commandService });
+		const container = dom.append(document.body, dom.$('.monaco-workbench'));
+		store.add(toDisposable(() => container.remove()));
+		container.appendChild(widget.domNode);
+		const update = (message: string, disabled: boolean, arg: string) => showNotification(notificationService, {
+			id: 'policy-helper',
+			message,
+			description: 'Managed policy could not be refreshed.',
+			actions: [{ kind: ChatInputNotificationActionKind.Command, label: 'Recheck Policy', commandId: 'test.recheck', commandArgs: [arg], keepOpen: true, disabled }],
+		});
+		const button = () => widget.domNode.querySelector<HTMLElement>('.chat-input-notification-action-button');
+
+		update('Warning', false, 'attempt-1');
+		const first = button();
+		first?.focus();
+
+		update('Warning', true, 'attempt-2');
+		const whileDisabled = {
+			sameButton: button() === first,
+			focused: document.activeElement === first,
+			ariaDisabled: first?.getAttribute('aria-disabled'),
+		};
+		first?.click();
+
+		update('Warning', false, 'attempt-3');
+		const afterReenable = {
+			sameButton: button() === first,
+			focused: document.activeElement === first,
+			ariaDisabled: first?.getAttribute('aria-disabled'),
+		};
+		first?.click();
+
+		// A new message on a non-progress notification rebuilds the controls.
+		update('Updated warning', false, 'attempt-4');
+
+		assert.deepStrictEqual({
+			whileDisabled,
+			afterReenable,
+			executed: commandService.executed,
+			rebuiltForNewMessage: button() !== first,
+		}, {
+			whileDisabled: { sameButton: true, focused: true, ariaDisabled: 'true' },
+			afterReenable: { sameButton: true, focused: true, ariaDisabled: 'false' },
+			executed: [{ id: 'test.recheck', args: ['attempt-3'] }],
+			rebuiltForNewMessage: true,
+		});
+	});
+
 	test('a message that changes every second, such as a countdown, shows on screen while the accessible name keeps its ariaMessage', () => {
 		const { notificationService, widget } = createWidget();
 		const container = dom.append(document.body, dom.$('.monaco-workbench'));

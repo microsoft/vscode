@@ -276,6 +276,17 @@ export class ChatInputNotificationWidget extends Disposable implements IChatInpu
 			this._updateButtons(rendered, getAriaTitle(notification));
 			return true;
 		}
+		if (!notification.progress && !rendered.notification.progress) {
+			if (typeof notification.message !== 'string' || notification.message !== rendered.notification.message) {
+				return false;
+			}
+			rendered.notification = notification;
+			rendered.actions = actions;
+			const ariaTitle = getAriaTitle(notification);
+			this._notice.setAriaLabel(ariaTitle);
+			this._updateButtons(rendered, ariaTitle);
+			return true;
+		}
 		if (!notification.progress || !rendered.notification.progress || typeof notification.message !== 'string') {
 			return false;
 		}

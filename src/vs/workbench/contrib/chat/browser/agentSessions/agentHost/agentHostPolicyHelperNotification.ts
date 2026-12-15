@@ -14,7 +14,7 @@ import { type IAgentSubscription } from '../../../../../../platform/agentHost/co
 import { type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
-import { logSettingExperimentTrigger } from '../../../../../../platform/telemetry/common/experimentTrigger.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { PolicyHelperNoticeEnabledSettingId } from '../../copilotPolicyHelperConfiguration.js';
 import { ChatInputNotificationActionKind, ChatInputNotificationSeverity, IChatInputNotificationService, type IChatInputNotificationAction } from '../../widget/input/chatInputNotificationService.js';
@@ -134,7 +134,7 @@ export class AgentHostPolicyHelperNotification extends Disposable {
 			tracker.fetchedRevision = undefined;
 			tracker.state = { diagnostics: [], canRecheck: false };
 			if (revision) {
-				logSettingExperimentTrigger(this._telemetryService, PolicyHelperNoticeEnabledSettingId);
+				logUnconfiguredSettingExperimentTrigger(this._telemetryService, this._configurationService, PolicyHelperNoticeEnabledSettingId);
 			}
 			if (this._isActiveTracker(sessionKey, tracker)) {
 				this._syncTracker(tracker);
