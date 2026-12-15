@@ -1005,7 +1005,11 @@ export class DisassemblyViewContribution extends Disposable implements IWorkbenc
 
 		const viewModel = debugService.getViewModel();
 		let disassemblySession = viewModel.focusedSession;
-		this._register(viewModel.onDidFocusSession(session => disassemblySession = session));
+		this._register(viewModel.onDidFocusSession(session => {
+			if (session) {
+				disassemblySession = session;
+			}
+		}));
 		this._register(debugService.onDidEndSession(({ session, restart }) => {
 			if (!restart &&
 				configurationService.getValue<IDebugConfiguration>('debug').disassemblyView.closeOnEnd &&

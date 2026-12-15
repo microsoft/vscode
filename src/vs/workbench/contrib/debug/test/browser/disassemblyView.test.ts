@@ -78,10 +78,35 @@ suite('Debug - Disassembly View', () => {
 		assert.deepStrictEqual([closeCalls(), closedEditors()], [1, [{ groupId: 1, editor: input }]]);
 	});
 
-	test('keeps the Disassembly View open when closing on session end is disabled', () => {
-		const { closeCalls, closedEditors, sessionA, onDidEndSession } = createContribution(false);
+	test('closes the Disassembly View after a failed restart clears session focus', () => {
+		const { closeCalls, closedEditors, input, sessionA, onDidEndSession, onDidFocusSession } = createContribution(true);
 
+		onDidFocusSession.fire(sessionA);
+		onDidEndSession.fire({ session: sessionA, restart: true });
+		onDidFocusSession.fire(undefined);
 		onDidEndSession.fire({ session: sessionA, restart: false });
+
+		assert.deepStrictEqual([closeCalls(), closedEditors()], [1, [{ groupId: 1, editor: input }]]);
+	});
+
+	test('tracks a new session focused during a failed restart', () => {
+		const { closeCalls, closedEditors, input, sessionA, sessionB, onDidEndSession, onDidFocusSession } = createContribution(true);
+
+		onDidFocusSession.fire(sessionA);
+		onDidEndSession.fire({ session: sessionA, restart: true });
+		onDidFocusSession.fire(undefined);
+		onDidFocusSession.fire(sessionB);
+		onDidEndSession.fire({ session: sessionA, restart: false });
+		assert.deepStrictEqual([closeCalls(), closedEditors()], [0, []]);
+
+		onDidEndSession.fire({ session: sessionB, restart: false });
+		assert.deepStrictEqual([closeCalls(), closedEditors()], [1, [{ groupId: 1, editor: input }]]);
+	});
+
+	test('keeps the Disassembly View open when closing on session end is disabled', () => {
+		const { closeCalls, closedEditors, sessionB, onDidEndSession } = createContribution(false);
+
+		onDidEndSession.fire({ session: sessionB, restart: false });
 		assert.deepStrictEqual([closeCalls(), closedEditors()], [0, []]);
 	});
 
