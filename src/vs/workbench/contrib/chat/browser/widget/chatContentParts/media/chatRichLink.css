@@ -375,7 +375,7 @@
 	[data-chat-rich-link-kind='chat']
 ) {
 	color: var(--vscode-button-secondaryForeground);
-	text-decoration: none !important;
+	text-decoration: none;
 }
 
 .chat-rich-link:is(

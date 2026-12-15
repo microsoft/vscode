@@ -148,8 +148,8 @@ body {
 	--text-link-decoration: underline;
 }
 
-.monaco-workbench.hc-black p > a,
-.monaco-workbench.hc-light p > a {
+/* Session and chat rich links render as bordered pills, so they don't need the underline. */
+.monaco-workbench:is(.hc-black, .hc-light) p > a:not(.chat-rich-link:is([data-chat-rich-link-kind='session'], [data-chat-rich-link-kind='chat'])) {
 	text-decoration: underline !important;
 }
 
