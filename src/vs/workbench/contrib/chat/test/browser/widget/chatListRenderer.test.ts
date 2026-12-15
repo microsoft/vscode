@@ -16418,6 +16418,8 @@ suite('ChatListRenderer', () => {
 				assert.ok(thinking);
 				const button = template.value.querySelector<HTMLElement>('.chat-thinking-box > .chat-used-context-label .monaco-button');
 				button?.click();
+				// The fixed panel schedules its expanded height on the next frame, before the transition can be observed.
+				await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 				await Promise.all(thinking.getAnimations({ subtree: true }).map(animation => animation.finished));
 				const text = thinking.innerText;
 				assert.deepStrictEqual({
