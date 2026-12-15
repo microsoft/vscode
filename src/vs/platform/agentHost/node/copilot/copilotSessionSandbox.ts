@@ -721,7 +721,7 @@ export class CopilotSessionSandbox extends Disposable {
 			}
 			if (!unchanged) {
 				const sandboxSource = readChatSandboxSource(this._configurationService.getChatConfigValues(target));
-				const result = await measureAgentProviderOperation(recorder, 'sandboxRpc', () => applySandboxConfig(session, sandboxConfig, this._options.sessionId, this._logService, isResume || requestedSelection !== undefined, () => !!this._options.isSessionClosed?.(session), sandboxSource));
+				const result = await measureAgentProviderOperation(recorder, 'sandboxRpc', () => applySandboxConfig(session, sandboxConfig, this._options.sessionId, this._logService, requestedSelection !== undefined, () => !!this._options.isSessionClosed?.(session), sandboxSource));
 				if (this._store.isDisposed || this._options.isSessionClosed?.(session)) {
 					return;
 				}

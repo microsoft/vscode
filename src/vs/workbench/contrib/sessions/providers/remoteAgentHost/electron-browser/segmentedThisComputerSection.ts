@@ -53,10 +53,10 @@ export class SegmentedThisComputerSection extends Disposable {
 	private readonly policy: HTMLElement;
 	private readonly policyMessage: HTMLElement;
 	private readonly allowLabel = localize('segmentedThisComputer.allowConnectionsHere', "Allow Connections Here");
-	private readonly shareLabel = localize('segmentedThisComputer.shareWithOtherDevices', "Share with other devices");
+	private readonly shareLabel = localize('segmentedThisComputer.accessFromOtherDevices', "Access from your other devices");
 	private readonly policyText = localize('segmentedThisComputer.policyDisabled', "GitHub Environments is disabled by your organization. Contact your administrator.");
 	private readonly requireSSOPolicyText = localize('segmentedThisComputer.requireSSOUnsatisfied', "GitHub Environments requires an account in an organization approved by your administrator.");
-	private readonly descriptionText = localize('segmentedThisComputer.description', "Local sessions run directly here. Sharing lets other devices use agents and folders on this computer. Files and tools stay here.");
+	private readonly descriptionText = localize('segmentedThisComputer.description', "Local sessions run directly here. Sharing lets you use this computer's agents and folders from your other devices. Files and tools stay here.");
 	private methods: readonly RemoteConnectionsMethod[] = [];
 	private itemsKey: string | undefined;
 	/** Whether a switch turns sharing on and off in place of the options. */

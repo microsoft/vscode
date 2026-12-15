@@ -74,8 +74,6 @@ chmod 700 "$SNAP_USER_DATA/.config"
 
 if [ "$SNAP_ARCH" == "amd64" ]; then
   ARCH="x86_64-linux-gnu"
-elif [ "$SNAP_ARCH" == "armhf" ]; then
-  ARCH="arm-linux-gnueabihf"
 elif [ "$SNAP_ARCH" == "arm64" ]; then
   ARCH="aarch64-linux-gnu"
 else
@@ -96,6 +94,9 @@ copy_env_variable GDK_BACKEND
 copy_env_variable XDG_SESSION_TYPE
 copy_env_variable MOZ_ENABLE_WAYLAND
 copy_env_variable LIBGL_DRIVERS_PATH
+copy_env_variable GBM_BACKENDS_PATH
+copy_env_variable VK_ADD_DRIVER_FILES
+copy_env_variable __EGL_VENDOR_LIBRARY_FILENAMES
 copy_env_variable SPA_PLUGIN_DIR
 copy_env_variable PIPEWIRE_CONFIG_NAME
 copy_env_variable PIPEWIRE_MODULE_DIR
@@ -320,8 +321,107 @@ fi
 
 binary="$1"
 shift
+
+# Prefer the Snap's bundled Mesa DRI and GBM backends so core24's glibc 2.39
+# does not load host Mesa drivers built against a newer host glibc, while
+# keeping host GBM directories available for out-of-tree backends such as
+# nvidia-drm_gbm.so.
 snap_libgl="$SNAP/usr/lib/dri:$SNAP/usr/lib/$ARCH/dri"
 if [[ -n "${LIBGL_DRIVERS_PATH:-}" ]]; then
     snap_libgl="$snap_libgl:$LIBGL_DRIVERS_PATH"
 fi
+
+snap_gbm=""
+[[ -d "$SNAP/usr/lib/$ARCH/gbm" ]] && snap_gbm="$SNAP/usr/lib/$ARCH/gbm"
+[[ -n "${GBM_BACKENDS_PATH:-}" ]] && snap_gbm="${snap_gbm:+$snap_gbm:}$GBM_BACKENDS_PATH"
+for host_gbm_dir in "/usr/lib/$ARCH/gbm" "/usr/lib64/gbm" "/usr/lib/gbm"; do
+    if [[ -d "$host_gbm_dir" && ":$snap_gbm:" != *":$host_gbm_dir:"* ]]; then
+        snap_gbm="${snap_gbm:+$snap_gbm:}$host_gbm_dir"
+    fi
+done
+[[ -n "$snap_gbm" ]] && export GBM_BACKENDS_PATH="$snap_gbm"
+
+# core24 classic snaps set DF_1_NODEFLIB on staged ELFs, blocking bare host
+# sonames in NVIDIA's Vulkan/EGL JSON manifests. On NVIDIA hosts, cache
+# absolute-path copies of those manifests (rebuilding only when the source
+# manifest or /etc/ld.so.cache changes) instead of adding host dirs to RPATH.
+if [[ -e /dev/nvidiactl ]]; then
+    _ldconfig_cache=""
+    function rewrite_nvidia_manifest() {
+        local src="$1" dest="$2"
+        if [[ -f "$dest" && ! "$src" -nt "$dest" && ! /etc/ld.so.cache -nt "$dest" ]]; then
+            return 0
+        fi
+        local content=""
+        content="$(<"$src")" || return 1
+        [[ "$content" =~ \"library_path\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] || return 1
+        local lib="${BASH_REMATCH[1]}"
+        [[ "$lib" != */* ]] || return 1
+
+        if [[ -z "$_ldconfig_cache" ]]; then
+            local ldconfig_bin=""
+            for ldconfig_bin in /sbin/ldconfig /usr/sbin/ldconfig "$(command -v ldconfig 2>/dev/null || true)"; do
+                [[ -x "$ldconfig_bin" ]] && break
+                ldconfig_bin=""
+            done
+            [[ -n "$ldconfig_bin" ]] && _ldconfig_cache="$("$ldconfig_bin" -p 2>/dev/null || true)"
+        fi
+        [[ -n "$_ldconfig_cache" ]] || return 1
+
+        local ld_arch=""
+        case "$SNAP_ARCH" in
+            amd64) ld_arch="x86-64" ;;
+            arm64) ld_arch="AArch64" ;;
+        esac
+
+        local resolved=""
+        resolved="$(awk -v name="$lib" -v ld_arch="$ld_arch" -v triplet="$ARCH" '
+            $1 == name && (arrow = index($0, " => ")) > 0 {
+                path = substr($0, arrow + 4)
+                if (ld_arch != "" && index(substr($0, 1, arrow - 1), ld_arch) > 0) { print path; exit }
+                if (fallback == "" && index(path, "/" triplet "/") > 0) fallback = path
+            }
+            END { if (fallback != "") print fallback }
+        ' <<< "$_ldconfig_cache")"
+        [[ -n "$resolved" && -f "$resolved" ]] || return 1
+
+        ensure_dir_exists "${dest%/*}"
+        printf '%s\n' "${content/\"$lib\"/\"$resolved\"}" > "$dest.$$" && mv -f "$dest.$$" "$dest"
+    }
+
+    # Use VK_ADD_DRIVER_FILES so ANGLE's VK_ICD_FILENAMES SwiftShader override still works.
+    if [[ -z "${VK_DRIVER_FILES:-}" && -z "${VK_ICD_FILENAMES:-}" ]]; then
+        for manifest in /etc/vulkan/icd.d/nvidia_icd*.json /usr/share/vulkan/icd.d/nvidia_icd*.json; do
+            [[ -f "$manifest" ]] || continue
+            dest="$SNAP_USER_COMMON/.cache/vulkan/icd.d/${manifest##*/}"
+            if rewrite_nvidia_manifest "$manifest" "$dest"; then
+                export VK_ADD_DRIVER_FILES="${dest}${VK_ADD_DRIVER_FILES:+:$VK_ADD_DRIVER_FILES}"
+            fi
+            break
+        done
+    fi
+
+    # Rewrite NVIDIA's EGL manifest for Wayland EGL and NVIDIA Vulkan's internal EGL lookup.
+    if [[ -z "${__EGL_VENDOR_LIBRARY_FILENAMES:-}" && -z "${__EGL_VENDOR_LIBRARY_DIRS:-}" ]]; then
+        for manifest in /etc/glvnd/egl_vendor.d/*nvidia*.json /usr/share/glvnd/egl_vendor.d/*nvidia*.json; do
+            [[ -f "$manifest" ]] || continue
+            dest="$SNAP_USER_COMMON/.cache/glvnd/egl_vendor.d/${manifest##*/}"
+            if rewrite_nvidia_manifest "$manifest" "$dest"; then
+                egl_files="$dest"
+                for snap_egl in "$SNAP"/usr/share/glvnd/egl_vendor.d/*.json; do
+                    [[ -f "$snap_egl" ]] && egl_files="$egl_files:$snap_egl"
+                done
+                export __EGL_VENDOR_LIBRARY_FILENAMES="$egl_files"
+            fi
+            break
+        done
+    fi
+
+    # libglvnd's libGLX.so.0 resolves vendor libraries by bare soname without a
+    # JSON manifest, so DF_1_NODEFLIB blocks host libGLX_nvidia.so.0 on X11.
+    if [[ "$wayland_available" != true && -n "${DISPLAY:-}" ]]; then
+        echo "Warning: Proprietary NVIDIA graphics detected on an X11 session. Because the core24 Snap isolates bundled libraries from host system paths, hardware-accelerated GLX rendering via the host NVIDIA driver is unavailable on X11 and VS Code may fall back to software rendering or an integrated GPU. For hardware acceleration with NVIDIA, use a Wayland session or install the native .deb/.rpm package." >&2
+    fi
+fi
+
 LIBGL_DRIVERS_PATH="$snap_libgl" exec "$binary" "${launch_args[@]}" "$@"

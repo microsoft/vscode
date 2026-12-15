@@ -363,7 +363,7 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 		const electronConfig = {
 			...config,
 			platform,
-			arch: arch === 'armhf' ? 'arm' : arch,
+			arch,
 			ffmpegChromium: false
 		};
 
@@ -573,7 +573,6 @@ const BUILD_TARGETS = [
 	{ platform: 'darwin', arch: 'x64', opts: { stats: true } },
 	{ platform: 'darwin', arch: 'arm64', opts: { stats: true } },
 	{ platform: 'linux', arch: 'x64' },
-	{ platform: 'linux', arch: 'armhf' },
 	{ platform: 'linux', arch: 'arm64' },
 ];
 BUILD_TARGETS.forEach(buildTarget => {

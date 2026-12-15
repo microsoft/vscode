@@ -51,6 +51,10 @@ export class CloneManager {
 
 		url = url.trim().replace(/^git\s+clone\s+/, '');
 
+		if (!url || url.startsWith('-')) {
+			throw new Error(l10n.t('Invalid repository URL.'));
+		}
+
 		const cachedRepository = this.repositoryCache.get(url);
 		if (cachedRepository && (cachedRepository.length > 0)) {
 			return this.tryOpenExistingRepository(cachedRepository, url, options);
