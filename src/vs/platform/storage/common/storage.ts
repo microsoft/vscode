@@ -232,16 +232,15 @@ export interface IStorageService {
 	 * Like `store`, except that other windows that share the storage
 	 * get the value right away instead of some time later.
 	 *
-	 * Only use this in the rare case that another window has to read the
-	 * value as soon as this window is done, such as for a secret. Every
-	 * call sends a request of its own to the process that owns the
-	 * storage, and that process a message of its own to every window.
+	 * Only use this in the rare case that other windows cannot wait for
+	 * the value. Every call sends a request of its own to the process
+	 * that owns the storage, and that process a message of its own to
+	 * every window.
 	 *
 	 * @returns a `Promise` that resolves once the value is written and
-	 * sent to the other windows: they have it before anything that is
-	 * sent to them afterwards, such as the grant of an extension lock.
-	 * It rejects if the value could not be written. The value is then
-	 * not written later either.
+	 * sent to the other windows, which have it shortly after. It rejects
+	 * if the value could not be written. The value is then not written
+	 * later either.
 	 */
 	storeImmediately(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void>;
 }
