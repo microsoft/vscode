@@ -1830,11 +1830,15 @@ suite('ChatPetWidget', () => {
 
 	test('continues falling under gravity at the throw time limit instead of teleporting to a platform', async () => {
 		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
-		const clock = sinon.useFakeTimers();
+		// eslint-disable-next-line local/code-no-unrestricted-fake-timers -- Physics needs deterministic frames; teardown disposes the widget and drains shared RAF before restore.
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
 		const { root, firstParent, button, layout, setReducedMotion } = createHostTransitionHarness(true);
 		disposables.add(toDisposable(() => {
-			clock.runToFrame();
-			clock.restore();
+			try {
+				clock.runToFrame();
+			} finally {
+				clock.restore();
+			}
 		}));
 		root.style.height = '31000px';
 		firstParent.style.top = '30000px';
@@ -1871,11 +1875,15 @@ suite('ChatPetWidget', () => {
 
 	test('falls and respawns when its host moves during a drop', async () => {
 		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
-		const clock = sinon.useFakeTimers();
+		// eslint-disable-next-line local/code-no-unrestricted-fake-timers -- Physics needs deterministic frames; teardown disposes the widget and drains shared RAF before restore.
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
 		const { root, firstParent, button, layout } = createHostTransitionHarness(false);
 		disposables.add(toDisposable(() => {
-			clock.runToFrame();
-			clock.restore();
+			try {
+				clock.runToFrame();
+			} finally {
+				clock.restore();
+			}
 		}));
 		firstParent.style.left = '20px';
 		firstParent.style.width = '760px';
@@ -2000,7 +2008,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('runs one timed hop for a single key press', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const { controller, events } = createHopHarness();
 		disposables.add(toDisposable(() => controller.dispose()));
 		controller.request(1, false);
@@ -2813,7 +2821,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('repeats hops while key requests remain within the hold grace period', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const { controller, events } = createHopHarness();
 		disposables.add(toDisposable(() => controller.dispose()));
 		controller.request(1, false);
@@ -2837,7 +2845,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('uses the latest direction when a hop changes direction before its step', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const { controller, events, getLeft } = createHopHarness();
 		disposables.add(toDisposable(() => controller.dispose()));
 		controller.request(-1, false);
@@ -2862,7 +2870,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('moves immediately without repetition when motion is reduced', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const { controller, events } = createHopHarness();
 		disposables.add(toDisposable(() => controller.dispose()));
 		controller.request(-1, true);
@@ -2878,7 +2886,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('clamps repeated hop steps to the movement bounds', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const { controller, events, getLeft } = createHopHarness(0, 0, 24);
 		disposables.add(toDisposable(() => controller.dispose()));
 		controller.request(-1, false);
@@ -2904,7 +2912,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('cancels pending steps and rests when disabled', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const { controller, events } = createHopHarness();
 		disposables.add(toDisposable(() => controller.dispose()));
 		controller.request(1, false);
@@ -4025,7 +4033,7 @@ suite('ChatPetWidget', () => {
 	});
 
 	test('varies blink timing independently between breaths', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const changes: { readonly time: number; readonly blinking: boolean }[] = [];
 		const randomValues = [0, 0.5, 1];
 		const controller = disposables.add(new ChatPetBlinkController(blinking => changes.push({ time: Date.now(), blinking }), () => randomValues.shift() ?? 1));
@@ -4694,7 +4702,8 @@ suite('ChatPetWidget', () => {
 
 	test('squishes once per pointer contact and keeps the result until the next interaction', async () => {
 		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
-		const clock = sinon.useFakeTimers();
+		// eslint-disable-next-line local/code-no-unrestricted-fake-timers -- Physics needs deterministic frames; teardown disposes the widget and drains shared RAF before restore.
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
 		const parent = mainWindow.document.createElement('div');
 		parent.style.cssText = 'position:relative;width:400px;height:240px';
 		const input = mainWindow.document.createElement('div');
@@ -4726,8 +4735,11 @@ suite('ChatPetWidget', () => {
 		));
 		disposables.add(toDisposable(() => {
 			// Drain the shared animation-frame queue after widget disposal, before restoring the clock.
-			clock.runToFrame();
-			clock.restore();
+			try {
+				clock.runToFrame();
+			} finally {
+				clock.restore();
+			}
 		}));
 		const button = parent.querySelector<HTMLElement>('.chat-pet-button');
 		const counter = parent.querySelector<HTMLElement>('.chat-pet-bounce-counter');
@@ -4918,6 +4930,7 @@ suite('ChatPetWidget', () => {
 			await waitForPetAnimation(() => button.dataset.state === 'idle');
 			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 			sinon.stub(button, 'setPointerCapture').throws(new Error('Synthetic pointer events do not establish pointer capture'));
+			// eslint-disable-next-line local/code-no-unrestricted-fake-timers -- Frame-by-frame spin assertions; finally disposes the widget and drains shared RAF before restore.
 			const clock = sinon.useFakeTimers({ toFake: ['performance', 'requestAnimationFrame', 'cancelAnimationFrame'] });
 			try {
 				const bounds = button.getBoundingClientRect();
@@ -4968,8 +4981,11 @@ suite('ChatPetWidget', () => {
 				});
 			} finally {
 				widget.dispose();
-				clock.runToFrame();
-				clock.restore();
+				try {
+					clock.runToFrame();
+				} finally {
+					clock.restore();
+				}
 			}
 		});
 	}
