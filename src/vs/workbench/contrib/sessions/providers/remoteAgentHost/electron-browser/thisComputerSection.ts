@@ -28,7 +28,7 @@ import { defaultButtonStyles } from '../../../../../../platform/theme/browser/de
 import { CLOSE_MODAL_EDITOR_COMMAND_ID } from '../../../../../browser/parts/editor/editorCommands.js';
 import { showWindowLogActionId } from '../../../../../services/log/common/logConstants.js';
 import { IPreferencesService } from '../../../../../services/preferences/common/preferences.js';
-import { getSharingSwitchDetail, GitHubEnvironmentsAvailability, IRemoteConnectionsFailure, RemoteConnectionsMethod, RemoteConnectionsSharing, RemoteConnectionsState } from '../../../../chat/electron-browser/remoteConnectionsSharing.js';
+import { getSharingSwitchDetail, GitHubEnvironmentsAvailability, IRemoteConnectionsFailure, RemoteConnectionsMethod, RemoteConnectionsSharing, RemoteConnectionsState, setUpCopilot } from '../../../../chat/electron-browser/remoteConnectionsSharing.js';
 import { RemoteTunnelCommandIds } from '../../../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import { TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID } from '../../../common/sessionCommands.js';
 
@@ -45,9 +45,7 @@ const methodDescriptions: Record<RemoteConnectionsMethod, string> = {
 };
 
 function getOptionLabel(method: RemoteConnectionsMethod): string {
-	return method === 'githubEnvironment'
-		? localize('thisComputer.previewOptionLabel', "{0}, Preview: {1}", methodLabels[method], methodDescriptions[method])
-		: localize('thisComputer.optionLabel', "{0}: {1}", methodLabels[method], methodDescriptions[method]);
+	return localize('thisComputer.optionLabel', "{0}: {1}", methodLabels[method], methodDescriptions[method]);
 }
 
 /**
@@ -67,11 +65,14 @@ export class ThisComputerSection extends Disposable {
 	private readonly radioLabel: HTMLElement;
 	private readonly radio: Radio;
 	private readonly switchRow: HTMLElement;
-	private readonly switchPreview: HTMLElement;
 	private readonly sharingSwitch: Switch;
 	private readonly switchDescription: HTMLElement;
 	private readonly policy: HTMLElement;
+	private policyIcon: HTMLElement;
 	private readonly policyMessage: HTMLElement;
+	private readonly policyLink: Link;
+	/** The availability the notice below the options explains, so its icon and link are only replaced when it changes. */
+	private policyAvailability: GitHubEnvironmentsAvailability | undefined;
 	private readonly status: HTMLElement;
 	private readonly statusIcon: HTMLElement;
 	private readonly statusText: HTMLElement;
@@ -79,9 +80,10 @@ export class ThisComputerSection extends Disposable {
 	private readonly failureTitle: HTMLElement;
 	private readonly failureDetail: HTMLElement;
 	private readonly devTunnelAvailable: boolean;
-	private readonly shareLabel = localize('thisComputer.shareWithOtherDevices', "Share with other devices");
+	private readonly shareLabel = localize('thisComputer.accessFromOtherDevices', "Access from your other devices");
 	private readonly policyText = localize('thisComputer.policyDisabled', "GitHub Environments is disabled by your organization. Contact your administrator.");
 	private readonly requireSSOPolicyText = localize('thisComputer.requireSSOUnsatisfied', "GitHub Environments requires an account in an organization approved by your administrator.");
+	private readonly copilotRequiredText: string;
 	private methods: readonly RemoteConnectionsMethod[] = [];
 	private shownMethod: RemoteConnectionsMethod = 'off';
 	private itemsKey: string | undefined;
@@ -103,6 +105,9 @@ export class ThisComputerSection extends Disposable {
 		super();
 		// Remote Tunnel Access only registers its commands when the product configures it, which builds from source don't.
 		this.devTunnelAvailable = !!productService.tunnelApplicationConfig && !!productService.tunnelApplicationName;
+		this.copilotRequiredText = this.devTunnelAvailable
+			? localize('thisComputer.copilotRequired', "GitHub Environments requires GitHub Copilot. Share through a Dev Tunnel instead, or set up Copilot.")
+			: localize('thisComputer.copilotRequiredWithoutDevTunnel', "GitHub Environments requires GitHub Copilot.");
 		const state = this._register(instantiationService.createInstance(RemoteConnectionsState));
 		this.sharing = this._register(instantiationService.createInstance(RemoteConnectionsSharing, state, () => commandService.executeCommand(TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID), 'remotesEditor'));
 
@@ -139,10 +144,7 @@ export class ThisComputerSection extends Disposable {
 		// Takes the place of the options when only GitHub environments are offered.
 		this.switchRow = dom.append(this.domNode, dom.$('.remotes-this-computer-switch'));
 		const switchHeading = dom.append(this.switchRow, dom.$('.remotes-this-computer-switch-heading'));
-		// Names the switch, including the Preview tag while it shows.
-		const switchLabel = dom.append(switchHeading, dom.$('.remotes-this-computer-switch-label', { id: generateUuid() }));
-		dom.append(switchLabel, dom.$('span', undefined, this.shareLabel));
-		this.switchPreview = dom.append(switchLabel, dom.$('span.remotes-this-computer-preview', undefined, localize('thisComputer.preview', "Preview")));
+		const switchLabel = dom.append(switchHeading, dom.$('.remotes-this-computer-switch-label', { id: generateUuid() }, this.shareLabel));
 		// The description below explains the switch, so it has no hover.
 		this.sharingSwitch = this._register(new Switch({ ariaLabel: this.shareLabel, title: false }));
 		this.sharingSwitch.domNode.setAttribute('aria-labelledby', switchLabel.id);
@@ -150,15 +152,20 @@ export class ThisComputerSection extends Disposable {
 		this._register(this.sharingSwitch.onChange(checked => { void this.sharing.selectMethod(checked ? 'githubEnvironment' : 'off'); }));
 		this.switchDescription = dom.append(this.switchRow, dom.$('p.remotes-this-computer-switch-description', { id: generateUuid() }));
 
-		// A disabled option cannot be focused, so the policy reason and its next step stay outside the options.
+		// A disabled option cannot be focused, so the reason GitHub Environments cannot be chosen and its next step stay outside the options.
 		this.policy = dom.append(this.domNode, dom.$('p.remotes-this-computer-policy', { id: generateUuid() }));
-		dom.append(this.policy, renderIcon(Codicon.briefcase)).setAttribute('aria-hidden', 'true');
-		this.policyMessage = dom.append(this.policy, dom.$('span', undefined, `${this.policyText} `));
-		this._register(instantiationService.createInstance(Link, this.policy, {
-			label: localize('thisComputer.viewSetting', "View Setting"),
-			href: '#',
-			title: localize('thisComputer.viewManagedSetting', "View the Organization-Managed GitHub Environments Setting"),
-		}, { opener: () => { void preferencesService.openSettings({ query: `@id:${GitHubEnvironmentsEnabledSettingId}` }); } }));
+		this.policyIcon = dom.append(this.policy, renderIcon(Codicon.briefcase));
+		this.policyIcon.setAttribute('aria-hidden', 'true');
+		this.policyMessage = dom.append(this.policy, dom.$('span'));
+		this.policyLink = this._register(instantiationService.createInstance(Link, this.policy, { label: '', href: '#' }, {
+			opener: () => {
+				if (this.policyAvailability === 'copilotRequired') {
+					void setUpCopilot(commandService);
+				} else {
+					void preferencesService.openSettings({ query: `@id:${GitHubEnvironmentsEnabledSettingId}` });
+				}
+			}
+		}));
 
 		// Stays rendered while empty, so screen readers announce later changes, and keeps its line so the content below doesn't move.
 		this.status = dom.append(this.domNode, dom.$('p.remotes-this-computer-status', { role: 'status' }));
@@ -221,8 +228,8 @@ export class ThisComputerSection extends Disposable {
 			...(this.usesSwitch
 				? [
 					this.sharingSwitch.checked
-						? localize('thisComputer.shareOn', "{0}: On", this.getSwitchLabel())
-						: localize('thisComputer.shareOff', "{0}: Off", this.getSwitchLabel()),
+						? localize('thisComputer.shareOn', "{0}: On", this.shareLabel)
+						: localize('thisComputer.shareOff', "{0}: Off", this.shareLabel),
 					this.switchDescription.textContent ?? '',
 				]
 				: [
@@ -284,17 +291,12 @@ export class ThisComputerSection extends Disposable {
 				for (const [index, element] of this.radio.optionElements.entries()) {
 					const method = methods[index];
 					element.dataset.sharingMethod = method;
-					if (method === 'githubEnvironment') {
-						dom.append(element, dom.$('span.remotes-this-computer-preview', undefined, localize('thisComputer.preview', "Preview")));
-					}
 					dom.append(element, dom.$('span.remotes-this-computer-option-description', undefined, methodDescriptions[method]));
 				}
 			}
 		}
 		if (usesSwitch) {
 			this.sharingSwitch.checked = shown !== 'off';
-			// A Dev Tunnel shared before only GitHub environments were offered keeps sharing until it is turned off.
-			this.switchPreview.hidden = shown === 'devTunnel';
 			this.switchDescription.textContent = getSharingSwitchDetail(shown);
 			if (focused) {
 				this.sharingSwitch.domNode.focus();
@@ -339,7 +341,9 @@ export class ThisComputerSection extends Disposable {
 			}
 		} else if (!failure && (usesSwitch || methods.length > 1)) {
 			invitation = true;
-			text = localize('thisComputer.invitation', "Share this computer to use its agents and folders from your other devices.");
+			text = usesSwitch
+				? localize('thisComputer.switchInvitation', "Turn on to use this computer's agents and folders from your other devices.")
+				: localize('thisComputer.invitation', "Share this computer to use its agents and folders from your other devices.");
 		}
 		dom.clearNode(this.statusIcon);
 		if (icon) {
@@ -364,7 +368,26 @@ export class ThisComputerSection extends Disposable {
 
 		const currentPolicyText = this.getPolicyText();
 		this.policyMessage.textContent = `${currentPolicyText} `;
-		this.policy.hidden = availability !== 'policyDisabled';
+		const notice = availability === 'policyDisabled' || availability === 'copilotRequired' ? availability : undefined;
+		this.policy.hidden = !notice;
+		if (notice && notice !== this.policyAvailability) {
+			const icon = renderIcon(notice === 'copilotRequired' ? Codicon.copilot : Codicon.briefcase);
+			icon.setAttribute('aria-hidden', 'true');
+			this.policyIcon.replaceWith(icon);
+			this.policyIcon = icon;
+			this.policyLink.link = notice === 'copilotRequired'
+				? {
+					label: localize('thisComputer.setUpCopilot', "Set Up Copilot"),
+					href: '#',
+					title: localize('thisComputer.setUpCopilotTitle', "Set Up GitHub Copilot to Use GitHub Environments"),
+				}
+				: {
+					label: localize('thisComputer.viewSetting', "View Setting"),
+					href: '#',
+					title: localize('thisComputer.viewManagedSetting', "View the Organization-Managed GitHub Environments Setting"),
+				};
+		}
+		this.policyAvailability = notice;
 		const descriptions = [this.policy, this.failure].filter(element => !element.hidden).map(element => element.id);
 		const control = usesSwitch ? this.sharingSwitch.domNode : this.radio.domNode;
 		if (usesSwitch) {
@@ -375,11 +398,6 @@ export class ThisComputerSection extends Disposable {
 		} else {
 			control.removeAttribute('aria-describedby');
 		}
-	}
-
-	/** The name of the switch, as its label reads with the Preview tag. */
-	private getSwitchLabel(): string {
-		return this.switchPreview.hidden ? this.shareLabel : localize('thisComputer.previewSwitchLabel', "{0}, Preview", this.shareLabel);
 	}
 
 	/** Focuses the option of a method, or the selected option if that method is no longer offered or is disabled. */
@@ -393,6 +411,9 @@ export class ThisComputerSection extends Disposable {
 	}
 
 	private getPolicyText(): string {
+		if (this.sharing.gitHubEnvironmentsAvailability === 'copilotRequired') {
+			return this.copilotRequiredText;
+		}
 		return this.sharing.gitHubEnvironmentsHostPolicy === 'requireSSOUnsatisfied' ? this.requireSSOPolicyText : this.policyText;
 	}
 

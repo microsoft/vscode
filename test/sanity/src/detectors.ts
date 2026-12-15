@@ -13,7 +13,7 @@ import { webkit } from 'playwright';
  */
 export type Capability =
 	| 'linux' | 'darwin' | 'windows' | 'alpine'
-	| 'x64' | 'arm64' | 'arm32'
+	| 'x64' | 'arm64'
 	| 'deb' | 'rpm' | 'snap'
 	| 'desktop'
 	| 'browser'
@@ -79,9 +79,6 @@ function detectArch(capabilities: Set<Capability>) {
 			break;
 		case 'arm64':
 			capabilities.add('arm64');
-			break;
-		case 'arm':
-			capabilities.add('arm32');
 			break;
 		default:
 			throw new Error(`Unsupported architecture: ${arch}`);

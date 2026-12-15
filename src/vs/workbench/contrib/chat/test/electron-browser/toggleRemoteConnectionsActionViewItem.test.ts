@@ -31,6 +31,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { type GitHubEnvironmentsHostPolicyState } from '../../../../../platform/agentHost/common/missionControlRemoteControlPolicy.js';
 import { getConnectionDiagnosticError } from '../../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { FileSystemProviderErrorCode } from '../../../../../platform/files/common/files.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -53,6 +54,7 @@ import { NullOpenerService } from '../../../../../platform/opener/test/common/nu
 import { COPILOT_COMMUNICATION_SUPPORT_URL_KEY, IManagedSettingsService, NullManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { ManagedSettingValue } from '../../../../../base/common/policy.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 
 class TestRemoteTunnelService extends mock<IRemoteTunnelService>() {
 	stops = 0;
@@ -209,8 +211,13 @@ suite('RemoteConnectionsActionViewItem', () => {
 
 	function fixture(backend: AgentHostRemoteConnectionsBackend = 'devTunnel', options: { quality?: IProductService['quality']; isChatInput?: boolean; precedingAction?: boolean; managementAction?: Action; compactMenu?: boolean; showConnectedDevices?: boolean; offerDevTunnel?: boolean; userSettings?: Record<string, unknown>; deferTunnelState?: boolean } = { quality: 'insider' }) {
 		const instantiation = store.add(new TestInstantiationService());
-		const availability = observableValue('availability', true);
-		instantiation.stub(IMissionControlAvailabilityService, { available: availability });
+		const hostPolicy = observableValue<GitHubEnvironmentsHostPolicyState | undefined>('hostPolicy', undefined);
+		instantiation.stub(IMissionControlAvailabilityService, { hostPolicy });
+		const entitlement = observableValue('entitlement', ChatEntitlement.Unknown);
+		instantiation.stub(IChatEntitlementService, new class extends mock<IChatEntitlementService>() {
+			override readonly entitlementObs = entitlement;
+			override get entitlement() { return entitlement.get(); }
+		}());
 		const openSettings = stub().resolves(undefined);
 		instantiation.stub(IPreferencesService, { openSettings });
 		const configuration = new TestRemoteConnectionsConfigurationService({ [AgentHostRemoteConnectionsSettingId]: backend, [GitHubEnvironmentsEnabledSettingId]: true, [RemoteConnectionsCompactMenuSettingId]: options.compactMenu ?? false, [RemoteConnectionsShowConnectedDevicesSettingId]: options.showConnectedDevices ?? false, [RemoteConnectionsOfferDevTunnelSettingId]: options.offerDevTunnel ?? true }, options.userSettings);
@@ -335,7 +342,7 @@ suite('RemoteConnectionsActionViewItem', () => {
 		const selectMethodEvents = () => telemetry.events.filter(event => event.name === 'remoteConnections.selectMethod').map(event => event.data);
 		const experimentTriggers = () => telemetry.events.filter(event => event.name === 'experimentTrigger').map(event => event.data);
 
-		return { configuration, update, remoteTunnel, sharing, quickInput, notifications, executeCommand, run, action, viewItem, container, primary, dropdown, availability, remoteDeviceCount, openMenu, closeMenu: () => actionWidget.hide(), menuActions: () => menuActions, menuItems: () => menuItems, menuToggles: () => menuToggles, menuUpdates: () => menuUpdates, listOptions: () => listOptions, instantiation, openSettings, managedSettings, opened, fireManagedSettingsChange: () => managedSettingsChange.fire(), isMenuOpen: () => !!hideMenu, selectMethodEvents, experimentTriggers };
+		return { configuration, update, remoteTunnel, sharing, hostPolicy, entitlement, quickInput, notifications, executeCommand, run, action, viewItem, container, primary, dropdown, remoteDeviceCount, openMenu, closeMenu: () => actionWidget.hide(), menuActions: () => menuActions, menuItems: () => menuItems, menuToggles: () => menuToggles, menuUpdates: () => menuUpdates, listOptions: () => listOptions, instantiation, openSettings, managedSettings, opened, fireManagedSettingsChange: () => managedSettingsChange.fire(), isMenuOpen: () => !!hideMenu, selectMethodEvents, experimentTriggers };
 	}
 
 	test('shows the number of connected devices only while sharing', async () => {
@@ -390,12 +397,12 @@ suite('RemoteConnectionsActionViewItem', () => {
 		});
 	}
 
-	test('shows explanatory second lines and marks GitHub Environments as preview', () => {
+	test('shows explanatory second lines for each sharing method', () => {
 		const { openMenu, menuItems } = fixture();
 		openMenu();
 		assert.deepStrictEqual(menuItems(), [
 			{ label: 'Off', detail: 'Sharing through this app is off. Agent tasks keep running on this computer.', badge: undefined, role: 'menuitemcheckbox' },
-			{ label: 'GitHub Environments', detail: 'Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.', badge: 'Preview', role: 'menuitemcheckbox' },
+			{ label: 'GitHub Environments', detail: 'Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.', badge: undefined, role: 'menuitemcheckbox' },
 			{ label: 'Dev Tunnels', detail: 'Connect from VS Code or the browser-based Agents window.', badge: undefined, role: 'menuitemcheckbox' },
 		]);
 	});
@@ -438,6 +445,52 @@ suite('RemoteConnectionsActionViewItem', () => {
 			enabled: false,
 			detail: 'Disabled by your organization. Contact your administrator to enable GitHub Environments.',
 			icon: Codicon.briefcase,
+		});
+	});
+
+	test('an unmet SSO requirement explains the disabled choice and rejects a stale action', async () => {
+		const { hostPolicy, openMenu, sharing, update } = fixture();
+		const stale = openMenu().find(action => action.id === 'remoteConnections.githubEnvironment')!;
+		hostPolicy.set('requireSSOUnsatisfied', undefined);
+		const action = openMenu().find(action => action.id === 'remoteConnections.githubEnvironment')!;
+		await stale.run();
+		assert.deepStrictEqual({ enabled: action.enabled, detail: action.detail, updates: update.callCount, sharing: sharing.calls }, {
+			enabled: false,
+			detail: 'Requires an account in an organization approved by your administrator to enable GitHub Environments.',
+			updates: 0,
+			sharing: [],
+		});
+	});
+
+	test('an account without GitHub Copilot sees GitHub Environments disabled with a setup action, unless already sharing', async () => {
+		const { entitlement, openMenu, closeMenu, listOptions, executeCommand, sharing, notifications, selectMethodEvents } = fixture('githubEnvironment');
+		const notify = stub(notifications, 'error');
+		const stale = openMenu().find(action => action.id === 'remoteConnections.githubEnvironment')!;
+		closeMenu();
+		entitlement.set(ChatEntitlement.Available, undefined);
+		const action = openMenu().find(action => action.id === 'remoteConnections.githubEnvironment')!;
+		const options = listOptions();
+		await options?.footerAction?.run();
+		await stale.run();
+		closeMenu();
+		sharing.state.set('enabled', undefined);
+		const sharingAction = openMenu().find(action => action.id === 'remoteConnections.githubEnvironment')!;
+		assert.deepStrictEqual({
+			action: { enabled: action.enabled, detail: action.detail, icon: action.labelIcon },
+			footer: { text: options?.footerText, id: options?.footerAction?.id },
+			commands: executeCommand.args.filter(([id]) => id === 'workbench.action.chat.triggerSetup'),
+			errors: notify.args,
+			sharing: sharing.calls,
+			events: selectMethodEvents(),
+			whileSharing: { enabled: sharingAction.enabled, footer: listOptions()?.footerText },
+		}, {
+			action: { enabled: false, detail: 'Requires GitHub Copilot. Set up Copilot to enable GitHub Environments, or use Dev Tunnels.', icon: Codicon.copilot },
+			footer: { text: 'GitHub Environments requires GitHub Copilot. Set Up Copilot', id: 'remoteConnections.setUpCopilot' },
+			commands: [['workbench.action.chat.triggerSetup', undefined, { disableChatViewReveal: true }]],
+			errors: [[new Error('Sharing through GitHub Environments requires GitHub Copilot. Set up Copilot or use a Dev Tunnel.')]],
+			sharing: [],
+			events: [{ source: 'titleBar', method: 'githubEnvironment', previousMethod: 'off', activeMethod: 'off', result: 'disabled', gitHubEnvironments: 'copilotRequired' }],
+			whileSharing: { enabled: true, footer: undefined },
 		});
 	});
 
@@ -521,15 +574,6 @@ suite('RemoteConnectionsActionViewItem', () => {
 		assert.deepStrictEqual({ afterUnrelatedChange, afterUrlChange: isMenuOpen() }, { afterUnrelatedChange: true, afterUrlChange: false });
 	});
 
-	test('hard experiment disablement hides GitHub Environments despite user enablement', () => {
-		const { availability, configuration, openMenu } = fixture();
-		availability.set(false, undefined);
-		assert.deepStrictEqual({
-			enabledSetting: configuration.getValue(GitHubEnvironmentsEnabledSettingId),
-			actions: openMenu().map(action => action.id),
-		}, { enabledSetting: true, actions: ['remoteConnections.off', 'remoteConnections.devTunnel'] });
-	});
-
 	test('shows distinct method icons, including for Off', () => {
 		const { openMenu } = fixture();
 		assert.deepStrictEqual(openMenu().map(action => ({ id: action.id, icon: action.labelIcon?.id })), [
@@ -578,7 +622,7 @@ suite('RemoteConnectionsActionViewItem', () => {
 	for (const arm of [{ offerDevTunnel: true }, { offerDevTunnel: false }, { offerDevTunnel: true, userValue: false }, { offerDevTunnel: false, isChatInput: true }]) {
 		test(`offers a choice of methods including Dev Tunnels, or a switch where GitHub Environments can be chosen (${JSON.stringify(arm)})`, async () => {
 			const open = async (scenario: 'off' | 'sharingDevTunnel' | 'switchedFromDevTunnel' | 'policyDisabled' | 'unavailable') => {
-				const { openMenu, closeMenu, menuToggles, listOptions, remoteTunnel, configuration, availability, experimentTriggers } = fixture('devTunnel', {
+				const { openMenu, closeMenu, menuToggles, listOptions, remoteTunnel, configuration, experimentTriggers } = fixture('devTunnel', {
 					quality: 'insider',
 					isChatInput: arm.isChatInput,
 					offerDevTunnel: arm.offerDevTunnel,
@@ -605,7 +649,7 @@ suite('RemoteConnectionsActionViewItem', () => {
 					await configuration.updateValue(GitHubEnvironmentsEnabledSettingId, false);
 					stub(configuration, 'inspect').callThrough().withArgs(GitHubEnvironmentsEnabledSettingId).returns({ value: false, policyValue: false });
 				} else if (scenario === 'unavailable') {
-					availability.set(false, undefined);
+					await configuration.updateValue(GitHubEnvironmentsEnabledSettingId, false);
 				}
 				const methods = openMenu().map(action => action.id.replace('remoteConnections.', '')).join(', ');
 				const toggles = menuToggles().map(toggle => toggle.checked ? ' [on]' : ' [off]').join('');
@@ -658,20 +702,20 @@ suite('RemoteConnectionsActionViewItem', () => {
 		const offAgain = { checked: row().checked, open: isMenuOpen(), updates: menuUpdates(), sharing: sharing.enabled.get() };
 		assert.deepStrictEqual({ devTunnel, devTunnelStopped, off, on, offAgain, events: selectMethodEvents() }, {
 			devTunnel: {
-				item: { label: 'Share This Computer', detail: undefined, badge: undefined, role: 'menuitem' },
+				item: { label: 'Access from Your Devices', detail: undefined, badge: undefined, role: 'menuitem' },
 				checked: true,
 				description: 'Shared through a Dev Tunnel. Turning this off stops it. Turning it on again shares as a GitHub environment.',
 				hoverMatches: true,
 			},
 			devTunnelStopped: { open: false, tunnel: 'disconnected' },
 			off: {
-				item: { label: 'Share This Computer', detail: undefined, badge: 'Preview', role: 'menuitem' },
+				item: { label: 'Access from Your Devices', detail: undefined, badge: undefined, role: 'menuitem' },
 				checked: false,
 				description: 'Share as a GitHub environment. Connect from VS Code, the browser-based Agents window, or supported Copilot clients.',
 				hoverMatches: true,
 			},
 			on: {
-				item: { label: 'Share This Computer', detail: undefined, badge: 'Preview', role: 'menuitem' },
+				item: { label: 'Access from Your Devices', detail: undefined, badge: undefined, role: 'menuitem' },
 				checked: true,
 				description: 'Share as a GitHub environment. Connect from VS Code, the browser-based Agents window, or supported Copilot clients.',
 				hoverMatches: true,
@@ -720,13 +764,13 @@ suite('RemoteConnectionsActionViewItem', () => {
 		});
 	});
 
-	test('closes the menu without logging the experiment trigger when GitHub Environments availability changes while it is open', async () => {
-		const { openMenu, isMenuOpen, availability, experimentTriggers } = fixture('devTunnel', { quality: 'insider', offerDevTunnel: false });
-		availability.set(false, undefined);
+	test('closes the menu without logging the experiment trigger when GitHub Environments is enabled while it is open', async () => {
+		const { openMenu, isMenuOpen, configuration, experimentTriggers } = fixture('devTunnel', { quality: 'insider', offerDevTunnel: false });
+		await configuration.updateValue(GitHubEnvironmentsEnabledSettingId, false);
 		await timeout(0);
 		openMenu();
 		const opened = isMenuOpen();
-		availability.set(true, undefined);
+		await configuration.updateValue(GitHubEnvironmentsEnabledSettingId, true);
 		const triggers = experimentTriggers().filter(trigger => equals(trigger, { treatmentName: `config.${RemoteConnectionsOfferDevTunnelSettingId}` })).length;
 		assert.deepStrictEqual({ opened, open: isMenuOpen(), triggers }, { opened: true, open: false, triggers: 0 });
 	});
@@ -747,7 +791,7 @@ suite('RemoteConnectionsActionViewItem', () => {
 			control: { labels: ['Off', 'GitHub Environments', 'Dev Tunnels'], wrap: true },
 			items: [
 				{ label: 'Off', detail: undefined, badge: undefined, role: 'menuitemcheckbox' },
-				{ label: 'GitHub Environment', detail: undefined, badge: 'Preview', role: 'menuitemcheckbox' },
+				{ label: 'GitHub Environment', detail: undefined, badge: undefined, role: 'menuitemcheckbox' },
 				{ label: 'Dev Tunnel', detail: undefined, badge: undefined, role: 'menuitemcheckbox' },
 			],
 			methods: [
@@ -1180,7 +1224,9 @@ suite('RemoteConnectionsActionViewItem', () => {
 		setEnabled.onCall(0).rejects(new CancellationError());
 		setEnabled.onCall(1).rejects(new GitHubEnvironmentSharingError('Service unavailable', 'connection', { diagnostic: getConnectionDiagnosticError(Object.assign(new Error('Service unavailable'), { status: 503 })) }));
 		setEnabled.onCall(2).rejects(new GitHubEnvironmentSharingError('Access denied', 'fileSystemRoot', { fileErrorCode: FileSystemProviderErrorCode.NoPermissions }));
-		for (let i = 0; i < 3; i++) {
+		setEnabled.onCall(3).rejects(new GitHubEnvironmentSharingError('Copilot required', 'copilotRequired', { diagnostic: getConnectionDiagnosticError(Object.assign(new Error('Registration failed'), { cause: Object.assign(new Error('Forbidden'), { status: 403, code: 'forbidden' }) })) }));
+		setEnabled.onCall(4).rejects(new GitHubEnvironmentSharingError('Unavailable', 'connection', { diagnostic: getConnectionDiagnosticError(Object.assign(new Error('Unavailable'), { status: 503, code: 'some_new_code' })) }));
+		for (let i = 0; i < 5; i++) {
 			await openMenu().find(action => action.id === 'remoteConnections.githubEnvironment')!.run();
 			closeMenu();
 		}
@@ -1189,22 +1235,24 @@ suite('RemoteConnectionsActionViewItem', () => {
 			{ ...event, result: 'applied', failureReason: 'canceled' },
 			{ ...event, result: 'failed', failureReason: 'connection', errorCategory: 'httpServer', statusCode: 503 },
 			{ ...event, result: 'failed', failureReason: 'fileSystemRoot', fileErrorCode: 'NoPermissions' },
+			{ ...event, result: 'failed', failureReason: 'copilotRequired', errorCategory: 'authorization', statusCode: 403, missionControlErrorCode: 'forbidden' },
+			{ ...event, result: 'failed', failureReason: 'connection', errorCategory: 'httpServer', statusCode: 503, missionControlErrorCode: 'other' },
 		]);
 	});
 
 	test('logs only allowlisted values from a failed toggle result', async () => {
 		const { instantiation, selectMethodEvents } = fixture('githubEnvironment');
 		const toggle = stub();
-		toggle.onCall(0).resolves({ failureReason: 'connection', errorCategory: 'httpServer', statusCode: 503, fileErrorCode: 'NoPermissions', message: 'C:\\Users\\someone\\project' });
-		toggle.onCall(1).resolves({ failureReason: 'C:\\Users\\someone', errorCategory: 'someone@example.com', errorCode: 12345, statusCode: 99999, fileErrorCode: 'Secret' });
+		toggle.onCall(0).resolves({ failureReason: 'connection', errorCategory: 'httpServer', statusCode: 503, fileErrorCode: 'NoPermissions', missionControlErrorCode: 'service_unavailable', message: 'C:\\Users\\someone\\project' });
+		toggle.onCall(1).resolves({ failureReason: 'C:\\Users\\someone', errorCategory: 'someone@example.com', errorCode: 12345, statusCode: 99999, fileErrorCode: 'Secret', missionControlErrorCode: 'someone@example.com' });
 		const state = store.add(instantiation.createInstance(RemoteConnectionsState));
 		const editor = store.add(instantiation.createInstance(RemoteConnectionsSharing, state, () => toggle(), 'remotesEditor'));
 		await editor.selectMethod('githubEnvironment');
 		await editor.selectMethod('githubEnvironment');
 		const event = { source: 'remotesEditor', method: 'githubEnvironment', previousMethod: 'off', activeMethod: 'off', result: 'failed', gitHubEnvironments: 'enabled' };
 		assert.deepStrictEqual(selectMethodEvents(), [
-			{ ...event, failureReason: 'connection', errorCategory: 'httpServer', statusCode: 503, fileErrorCode: 'NoPermissions' },
-			{ ...event, failureReason: 'unknown' },
+			{ ...event, failureReason: 'connection', errorCategory: 'httpServer', statusCode: 503, fileErrorCode: 'NoPermissions', missionControlErrorCode: 'service_unavailable' },
+			{ ...event, failureReason: 'unknown', missionControlErrorCode: 'other' },
 		]);
 	});
 
@@ -1234,23 +1282,23 @@ suite('RemoteConnectionsActionViewItem', () => {
 		]);
 	});
 
-	test('logs unsuccessful and unavailable connection method choices from the chat input', async () => {
-		const { openMenu, closeMenu, executeCommand, update, notifications, availability, selectMethodEvents } = fixture('githubEnvironment', { isChatInput: true });
+	test('logs unsuccessful and disabled connection method choices from the chat input', async () => {
+		const { openMenu, closeMenu, configuration, executeCommand, update, notifications, selectMethodEvents } = fixture('githubEnvironment', { isChatInput: true });
 		stub(notifications, 'error');
 		executeCommand.resolves(undefined);
 		await openMenu().find(action => action.id === 'remoteConnections.devTunnel')!.run();
 		closeMenu();
-		update.rejects(new Error('Unable to save connection method'));
+		update.withArgs(AgentHostRemoteConnectionsSettingId, 'githubEnvironment').rejects(new Error('Unable to save connection method'));
 		const staleAction = openMenu().find(action => action.id === 'remoteConnections.githubEnvironment')!;
 		await staleAction.run();
 		closeMenu();
-		availability.set(false, undefined);
+		await configuration.updateValue(GitHubEnvironmentsEnabledSettingId, false);
 		await staleAction.run();
 		assert.deepStrictEqual(selectMethodEvents(), [
 			// The start completes without sharing.
 			{ source: 'chatInput', method: 'devTunnel', previousMethod: 'off', activeMethod: 'off', result: 'failed', gitHubEnvironments: 'enabled', failureReason: 'devTunnel' },
 			{ source: 'chatInput', method: 'githubEnvironment', previousMethod: 'off', activeMethod: 'off', result: 'failed', gitHubEnvironments: 'enabled', failureReason: 'settingsUpdate', errorCategory: 'unknown' },
-			{ source: 'chatInput', method: 'githubEnvironment', previousMethod: 'off', activeMethod: 'off', result: 'unavailable', gitHubEnvironments: 'unavailable' },
+			{ source: 'chatInput', method: 'githubEnvironment', previousMethod: 'off', activeMethod: 'off', result: 'disabled', gitHubEnvironments: 'unavailable' },
 		]);
 	});
 

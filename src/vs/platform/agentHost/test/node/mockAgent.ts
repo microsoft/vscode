@@ -174,6 +174,13 @@ export class MockAgent implements IAgent {
 		this._models.set(models, undefined);
 	}
 
+	private readonly _utilityModel = observableValue<ModelSelection | undefined>(this, undefined);
+	readonly utilityModel = this._utilityModel;
+
+	setUtilityModel(model: ModelSelection | undefined): void {
+		this._utilityModel.set(model, undefined);
+	}
+
 	async listExternalChats(): Promise<IAgentListedChat[]> {
 		return [...this._sessions.values()].map(session => ({ session, chat: URI.parse(buildDefaultChatUri(session)), startTime: Date.now(), modifiedTime: Date.now(), project: mockProject(this.id), ...this.sessionMetadataOverrides }));
 	}

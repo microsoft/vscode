@@ -43,7 +43,7 @@ suite('Menu', () => {
 	});
 
 	test('custom content keeps text editing, Tab and pointer activity inside the menu boundary', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const runs: string[] = [];
@@ -160,7 +160,7 @@ suite('Menu', () => {
 	}
 
 	test('content items are plain submenu rows whose content stays open while it is used, and the other item opens on hover', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const { menu, runs, chosen, state, rows, content, open } = createContentMenu(host);
@@ -250,7 +250,7 @@ suite('Menu', () => {
 	});
 
 	test('content closes shortly after the pointer leaves it for its menu, but not when opened from the keyboard', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const { menu, state, rows, content } = createContentMenu(host);
@@ -285,7 +285,7 @@ suite('Menu', () => {
 	});
 
 	test('content stays open with its field focused while the pointer is outside the window, as over an emoji picker', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const { menu, state, rows, content } = createContentMenu(host);
@@ -442,7 +442,7 @@ suite('Menu', () => {
 	});
 
 	test('a pointer heading for open content across sibling rows keeps it open, and resting on a sibling hands it the hover', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const frame = append(document.body, $('div'));
 		disposables.add(toDisposable(() => frame.remove()));
 		frame.style.cssText = `position: fixed; top: ${mainWindow.innerHeight - 180}px; left: 60px; width: 240px;`;
@@ -508,7 +508,7 @@ suite('Menu', () => {
 	for (const submenu of [false, true]) {
 		for (const keyboard of [false, true]) {
 			test(`selects alternatives at ${keyboard ? 'keyboard' : 'mouse'} activation time in a ${submenu ? 'submenu' : 'menu'}`, async () => {
-				const clock = sinon.useFakeTimers();
+				const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 				const host = append(document.body, $('div'));
 				disposables.add(toDisposable(() => host.remove()));
 				const context = { source: 'test' };
@@ -600,7 +600,7 @@ suite('Menu', () => {
 	}
 
 	test('disabled alternatives fall back to the primary action', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const runs: string[] = [];
@@ -616,7 +616,7 @@ suite('Menu', () => {
 	});
 
 	test('renders group headers as labels that navigation, mnemonics and clicks skip', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const runs: string[] = [];
@@ -751,7 +751,7 @@ suite('Menu', () => {
 	});
 
 	test('stationary mouse does not open submenu (#110594, #148158)', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('.hc-black'));
 		host.style.setProperty('--vscode-menu-selectionBorder', '#f38518');
 		host.style.setProperty('--vscode-contrastActiveBorder', '#f38518');
@@ -790,7 +790,7 @@ suite('Menu', () => {
 
 	suite('touch drag in a submenu (#331838)', () => {
 		async function setup() {
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 			disposables.add(toDisposable(() => clock.restore()));
 			const host = append(document.body, $('div'));
 			host.style.position = 'absolute';

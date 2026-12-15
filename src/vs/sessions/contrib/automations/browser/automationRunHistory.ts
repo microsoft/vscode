@@ -120,6 +120,17 @@ export function getListedAutomationRuns(runs: readonly IAutomationRun[], session
 	return withoutContinuedSessionRuns(runs, sessions).filter(run => isListedAutomationRun(run, sessions));
 }
 
+/**
+ * The name an {@link AutomationHistorySection} shows for a run: the automation that started it, even after the run's
+ * chat is renamed.
+ */
+export function getAutomationRunName(automationService: IAutomationService, run: IAutomationRun, reader?: IReader): string {
+	const automations = reader ? automationService.automations.read(reader) : automationService.automations.get();
+	return automations.find(automation => automation.id === run.automationId)?.name
+		?? automationService.getAutomationHistoryName?.(run.automationId)
+		?? localize('unknownAutomation', "Unknown");
+}
+
 export class AutomationHistoryActionsContribution extends Disposable {
 	static readonly ID = 'sessions.contrib.automationHistoryActions';
 	private readonly actions = this._register(new MutableDisposable<IDisposable>());
@@ -652,6 +663,12 @@ export class AutomationHistorySection extends Disposable {
 			onContextMenuAction: (action, session) => this.handleSessionAction(action, session, runsBySession),
 			showMetadataWhileActive: session => runsBySession.get(session.resource.toString())?.externalResource !== undefined,
 			getCompletedStatusMessage: (session, reader) => session instanceof AutomationRunSession ? session.completedStatusMessage.read(reader) : undefined,
+			// Agents and users rename a run's session, so the row names the automation that started it instead.
+			getTitle: (session, reader) => {
+				const sessions = this.currentSessions.read(reader);
+				const run = this.currentRuns.read(reader).find(run => isEqual(sessions.get(run.id)?.resource, session.resource));
+				return run && this.getAutomationName(run, reader);
+			},
 			getAdditionalContextKeys: (session, reader) => {
 				const run = this.currentRuns.read(reader).find(run => isEqual(run.sessionResource, session.resource));
 				return [
@@ -1062,10 +1079,8 @@ export class AutomationHistorySection extends Disposable {
 		}
 	}
 
-	private getAutomationName(run: IAutomationRun): string {
-		return this.automationService.automations.get().find(automation => automation.id === run.automationId)?.name
-			?? this.automationService.getAutomationHistoryName?.(run.automationId)
-			?? localize('unknownAutomation', "Unknown");
+	private getAutomationName(run: IAutomationRun, reader?: IReader): string {
+		return getAutomationRunName(this.automationService, run, reader);
 	}
 
 	private async openRunSession(resource: URI): Promise<void> {
