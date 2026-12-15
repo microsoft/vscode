@@ -182,12 +182,6 @@ export class BrowserView extends Disposable {
 			...(options?.webContents ? { webContents: options.webContents } : {})
 		});
 		this._favicon = new BrowserViewFavicon(this._view.webContents.getURL(), favicon => this._onDidChangeFavicon.fire({ favicon }));
-		this._updateBackgroundThrottling();
-		this._register(this.onDidChangeAudiences(() => this._updateBackgroundThrottling()));
-		this._register(this.onDidChangeOwner(() => this._updateBackgroundThrottling()));
-		// Electron only keeps a never-shown view rendering if the setting is applied once its frame exists,
-		// so re-apply it whenever a new document is ready (this also covers renderer swaps on navigation).
-		this._view.webContents.on('dom-ready', () => this._updateBackgroundThrottling());
 		if (this.session.network) {
 			this._view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
 		}
@@ -277,7 +271,7 @@ export class BrowserView extends Disposable {
 		});
 
 		this.debugger = new BrowserViewDebugger(this);
-		this._register(this.debugger.onDidChangeAutomationActive(() => this._updateFrameCapture()));
+		this._registerRenderThrottling();
 		this._registerDialogs();
 		this.emulator = this._register(new BrowserViewEmulator(this, this.logService));
 		this.inspector = this._register(new BrowserViewInspector(this));
@@ -805,6 +799,16 @@ export class BrowserView extends Disposable {
 				this._onDidChangeAudiences.fire([...this._audiences]);
 			}
 		}
+	}
+
+	private _registerRenderThrottling(): void {
+		this._updateBackgroundThrottling();
+		this._register(this.onDidChangeAudiences(() => this._updateBackgroundThrottling()));
+		this._register(this.onDidChangeOwner(() => this._updateBackgroundThrottling()));
+		// Electron only keeps a never-shown view rendering if the setting is applied once its frame exists,
+		// so re-apply it whenever a new document is ready (this also covers renderer swaps on navigation).
+		this._view.webContents.on('dom-ready', () => this._updateBackgroundThrottling());
+		this._register(this.debugger.onDidChangeAutomationActive(() => this._updateFrameCapture()));
 	}
 
 	/**
