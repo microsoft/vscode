@@ -178,13 +178,13 @@ export function createSuite<T extends IStorageService>(params: { setup: () => Pr
 		strictEqual(storageValueChangeEvent?.key, 'test.remove');
 	}
 
-	test('writeThrough stores and removes a value', async () => {
+	test('storeImmediately stores and removes a value', async () => {
 		const read: Array<string | undefined> = [];
 		for (const scope of [StorageScope.WORKSPACE, StorageScope.PROFILE, StorageScope.APPLICATION]) {
-			await storageService.writeThrough('test.writeThrough', 'value', scope, StorageTarget.MACHINE);
-			read.push(storageService.get('test.writeThrough', scope));
-			await storageService.writeThrough('test.writeThrough', undefined, scope, StorageTarget.MACHINE);
-			read.push(storageService.get('test.writeThrough', scope));
+			await storageService.storeImmediately('test.storeImmediately', 'value', scope, StorageTarget.MACHINE);
+			read.push(storageService.get('test.storeImmediately', scope));
+			await storageService.storeImmediately('test.storeImmediately', undefined, scope, StorageTarget.MACHINE);
+			read.push(storageService.get('test.storeImmediately', scope));
 		}
 
 		deepStrictEqual(read, ['value', undefined, 'value', undefined, 'value', undefined]);

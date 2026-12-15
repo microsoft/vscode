@@ -312,17 +312,17 @@ suite('secrets', () => {
 	suite('BaseSecretStorageService waits for the write', () => {
 
 		/**
-		 * A storage service where a `writeThrough` call takes until the test says so.
+		 * A storage service where a `storeImmediately` call takes until the test says so.
 		 */
-		class TestWriteThroughStorageService extends InMemoryStorageService {
+		class TestStoreImmediatelyStorageService extends InMemoryStorageService {
 
 			readonly pendingWrites: { readonly scope: StorageScope; readonly written: DeferredPromise<void> }[] = [];
 
-			override async writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
+			override async storeImmediately(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
 				const written = new DeferredPromise<void>();
 				this.pendingWrites.push({ scope, written });
 				await written.p;
-				return super.writeThrough(key, value, scope, target);
+				return super.storeImmediately(key, value, scope, target);
 			}
 		}
 
@@ -333,7 +333,7 @@ suite('secrets', () => {
 
 		for (const { name, key, scope } of cases) {
 			test(`set and delete write the secret through, and resolve once it is written (${name})`, async () => {
-				const storageService = store.add(new TestWriteThroughStorageService());
+				const storageService = store.add(new TestStoreImmediatelyStorageService());
 				const service = store.add(new TestSharedSecretStorageService(false, storageService, new TestEncryptionService(), store.add(new NullLogService())));
 
 				const resolved: string[] = [];
@@ -351,7 +351,7 @@ suite('secrets', () => {
 					delete: await whileWriting('delete', service.delete(key)),
 					resolved
 				}, {
-					// The secret only gets into the storage with `writeThrough`
+					// The secret only gets into the storage with `storeImmediately`
 					set: { resolved: [], writingTo: [scope], stored: undefined },
 					delete: { resolved: ['set'], writingTo: [scope], stored: 'encrypted+value' },
 					resolved: ['set', 'delete']

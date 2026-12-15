@@ -139,7 +139,7 @@ export class RemoteStorageService extends AbstractStorageService {
 		}
 	}
 
-	override async writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
+	override async storeImmediately(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
 
 		// This window reads the value right away, as with any value it stores
 		this.store(key, value, scope, target);

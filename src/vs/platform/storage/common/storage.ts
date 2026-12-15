@@ -229,27 +229,21 @@ export interface IStorageService {
 	flush(reason?: WillSaveStateReason): Promise<void>;
 
 	/**
-	 * Store a value under the given key like `store`, or remove the key
-	 * when the value is `undefined`, for callers that need other windows
-	 * to read the value as soon as it is stored.
+	 * Like `store`, except that other windows that share the storage
+	 * get the value right away instead of some time later.
 	 *
-	 * Where other windows share the storage, the value is written on its
-	 * own, ahead of the other changes of this window that wait to be
-	 * written, and the change is sent to the other windows right away.
-	 * For a storage that only this window uses, this is the same as
-	 * `store`.
+	 * Only use this in the rare case that another window has to read the
+	 * value as soon as this window is done, such as for a secret. Every
+	 * call sends a request of its own to the process that owns the
+	 * storage, and that process a message of its own to every window.
 	 *
-	 * @returns a `Promise` that can be awaited on when the value has
-	 * reached the underlying storage and the change has been sent to the
-	 * other windows that share the storage. A window has the value before
-	 * anything that the process that owns the storage sends to it later,
-	 * such as the grant of an extension lock. A window that reads without
-	 * waiting for something like that can still read the previous value
-	 * for as long as the change takes to arrive. If the value cannot be
-	 * written, the promise rejects: this window then reads the value, but
-	 * the underlying storage and the other windows do not have it.
+	 * @returns a `Promise` that resolves once the value is written and
+	 * sent to the other windows: they have it before anything that is
+	 * sent to them afterwards, such as the grant of an extension lock.
+	 * It rejects if the value could not be written. The value is then
+	 * not written later either.
 	 */
-	writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void>;
+	storeImmediately(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void>;
 }
 
 export const enum StorageScope {
@@ -687,7 +681,7 @@ export abstract class AbstractStorageService extends Disposable implements IStor
 		}
 	}
 
-	async writeThrough(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
+	async storeImmediately(key: string, value: string | undefined, scope: StorageScope, target: StorageTarget): Promise<void> {
 		this.store(key, value, scope, target);
 	}
 

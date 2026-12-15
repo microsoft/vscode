@@ -673,28 +673,28 @@ suite('StorageMainService', function () {
 			});
 		}));
 
-		test('a value that is written through is not replaced by a change of the key that waited to be written', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+		test('a value that is stored immediately is not replaced by a change of the key that waited to be written', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 			const application = createApplication();
 			const { storageService } = await application.openWindow(0);
 			const scope = StorageScope.APPLICATION;
 
 			// A value that waits to be written
 			storageService.store('stored', 'old', scope, StorageTarget.MACHINE);
-			await storageService.writeThrough('stored', 'new', scope, StorageTarget.MACHINE);
+			await storageService.storeImmediately('stored', 'new', scope, StorageTarget.MACHINE);
 
 			// A removal that waits to be written
-			await storageService.writeThrough('removed', 'old', scope, StorageTarget.MACHINE);
+			await storageService.storeImmediately('removed', 'old', scope, StorageTarget.MACHINE);
 			storageService.remove('removed', scope);
-			await storageService.writeThrough('removed', 'new', scope, StorageTarget.MACHINE);
+			await storageService.storeImmediately('removed', 'new', scope, StorageTarget.MACHINE);
 
 			// A value that waits to be written, and that the main process never had
 			storageService.store('neverWritten', 'old', scope, StorageTarget.MACHINE);
-			await storageService.writeThrough('neverWritten', undefined, scope, StorageTarget.MACHINE);
+			await storageService.storeImmediately('neverWritten', undefined, scope, StorageTarget.MACHINE);
 
-			// The value cannot be written through: it is not written later with the other changes of the window either
+			// The value cannot be sent: it is not written later with the other changes of the window either
 			storageService.store('failed', 'old', scope, StorageTarget.MACHINE);
 			application.failCalls = true;
-			const error = await storageService.writeThrough('failed', 'new', scope, StorageTarget.MACHINE).then(() => undefined, error => error.message);
+			const error = await storageService.storeImmediately('failed', 'new', scope, StorageTarget.MACHINE).then(() => undefined, error => error.message);
 			application.failCalls = false;
 
 			await timeout(1000); // everything that waited is written by now
@@ -709,7 +709,7 @@ suite('StorageMainService', function () {
 			deepStrictEqual(result, { mainProcess: ['new', 'new', undefined, undefined], window: ['new', 'new', undefined, 'new'], error: 'failed' });
 		}));
 
-		test('a window that has closed its storage still writes a value through', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
+		test('a window that has closed its storage still stores a value immediately', () => runWithFakedTimers({ maxTaskCount: 10000 }, async () => {
 			const application = createApplication();
 			const closingWindow = (await application.openWindow(0)).storageService;
 			const otherWindow = (await application.openWindow(0)).storageService;
@@ -719,10 +719,10 @@ suite('StorageMainService', function () {
 			// an extension lock gets time to finish after that, and what it stores last must not be lost.
 			await closingWindow.close();
 			closingWindow.store('stored', 'value', scope, StorageTarget.MACHINE);
-			await closingWindow.writeThrough('writtenThrough', 'value', scope, StorageTarget.MACHINE);
+			await closingWindow.storeImmediately('storedImmediately', 'value', scope, StorageTarget.MACHINE);
 			await timeout(1000);
 
-			const keys = ['stored', 'writtenThrough'];
+			const keys = ['stored', 'storedImmediately'];
 			const result = {
 				mainProcess: keys.map(key => application.storageMainService.applicationStorage.get(key)),
 				otherWindow: keys.map(key => otherWindow.get(key, scope)),
@@ -802,9 +802,9 @@ suite('StorageMainService', function () {
 
 			// The slow window gets its answer 120ms after it sent the value: its changes that wait are written before that
 			const sawFirst = Event.toPromise(fast.storageService.onDidChangeValue(scope, 'key', disposables));
-			const stored = slow.storageService.writeThrough('key', 'first', scope, StorageTarget.MACHINE);
+			const stored = slow.storageService.storeImmediately('key', 'first', scope, StorageTarget.MACHINE);
 			await sawFirst;
-			await fast.storageService.writeThrough('key', 'second', scope, StorageTarget.MACHINE);
+			await fast.storageService.storeImmediately('key', 'second', scope, StorageTarget.MACHINE);
 			await stored;
 			await timeout(1000);
 			const values = {

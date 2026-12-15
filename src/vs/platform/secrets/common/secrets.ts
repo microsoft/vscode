@@ -212,18 +212,18 @@ export class BaseSecretStorageService extends Disposable implements ISecretStora
 		return storageService.get(fullKey, StorageScope.APPLICATION);
 	}
 
-	// Secrets are always written with `writeThrough`: another window, for example the
+	// Secrets are always written with `storeImmediately`: another window, for example the
 	// next holder of an extension lock, has to read a secret as soon as it is stored
 
 	private removeValueFromStorage(key: string, fullKey: string, storageService: IStorageService): Promise<void> {
-		return storageService.writeThrough(fullKey, undefined, this.getStorageScope(key), StorageTarget.MACHINE);
+		return storageService.storeImmediately(fullKey, undefined, this.getStorageScope(key), StorageTarget.MACHINE);
 	}
 
 	private setValueInStorage(key: string, fullKey: string, value: string, storageService: IStorageService): Promise<void> {
 		if (this.useSharedStorage(key)) {
 			this._logService.trace(`[SecretStorageService] Setting value for cross-app shared secret: ${fullKey}`);
 		}
-		return storageService.writeThrough(fullKey, value, this.getStorageScope(key), StorageTarget.MACHINE);
+		return storageService.storeImmediately(fullKey, value, this.getStorageScope(key), StorageTarget.MACHINE);
 	}
 
 	private async initialize(): Promise<IStorageService> {
