@@ -25941,8 +25941,14 @@ Use the attached image as context.
 
 			encodings.acquire = async () => encodings.lease;
 			await runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-edit' });
-			// A pre-tool hook that runs again for a tool call doesn't convert its files again.
-			await runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-edit' });
+			// A pre-tool hook that runs again for a tool call, here denied as the turn's checkpoint failed, leaves its files to the first run.
+			const failedCheckpoint = new DeferredPromise<void>();
+			await session.send('Edit the file', undefined, 'turn-failed-checkpoint', undefined, undefined, AgentHostClientType.Unknown, undefined, undefined, false, undefined, undefined, undefined, failedCheckpoint.p);
+			const repeating = runtime.handlePreToolUse({ ...hook, toolCallId: 'tc-edit' });
+			failedCheckpoint.error(new Error('checkpoint failed'));
+			const repeated = await repeating;
+			await timeout(0);
+			const callsWhileEditing = encodings.calls.splice(0);
 			await runtime.handlePostToolUse({ ...hook, toolCallId: 'tc-edit', toolResult: { resultType: 'success', textResultForLlm: 'File updated.' } });
 			const callsAfterEdit = encodings.calls.splice(0);
 
@@ -25991,6 +25997,8 @@ Use the attached image as context.
 				denied: denied?.permissionDecisionReason,
 				editingWhileConverted,
 				editingAfterDenial,
+				repeated: repeated?.permissionDecision,
+				callsWhileEditing,
 				callsAfterEdit,
 				cancelledBeforeCheckpoint,
 				cancelledBeforeConversion,
@@ -26004,7 +26012,9 @@ Use the attached image as context.
 				denied: 'The edit did not run: config.txt can not be converted.',
 				editingWhileConverted: true,
 				editingAfterDenial: false,
-				callsAfterEdit: ['acquire /repo/config.txt', 'acquire /repo/config.txt', 'release'],
+				repeated: 'deny',
+				callsWhileEditing: ['acquire /repo/config.txt', 'acquire /repo/config.txt'],
+				callsAfterEdit: ['release'],
 				cancelledBeforeCheckpoint: true,
 				cancelledBeforeConversion: true,
 				cancelledAfterCompletion: true,

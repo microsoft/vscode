@@ -12337,12 +12337,15 @@ export class CopilotAgentSession extends Disposable {
 		const fileEncodings = this._registerToolFileEncodings(fileEncodingsKey);
 		try {
 			const output = await this._runPreToolUse(input, fileEncodingsKey, fileEncodings);
-			if (output?.permissionDecision === 'deny') {
+			// Only the run that registered the tool call releases it: a pre-tool hook can run again for it.
+			if (fileEncodings && output?.permissionDecision === 'deny') {
 				void this._releaseToolFileEncodings(fileEncodingsKey, fileEncodings);
 			}
 			return output;
 		} catch (error) {
-			void this._releaseToolFileEncodings(fileEncodingsKey, fileEncodings);
+			if (fileEncodings) {
+				void this._releaseToolFileEncodings(fileEncodingsKey, fileEncodings);
+			}
 			throw error;
 		}
 	}
