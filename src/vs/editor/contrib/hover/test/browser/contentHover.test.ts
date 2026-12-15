@@ -203,7 +203,7 @@ suite('Content Hover', () => {
 				const contents = new MarkdownString('<details><summary>Exceptions</summary>\n\nArgumentNullException\n\n</details>');
 				contents.supportHtml = true;
 				disposables.add(instantiationService.get(ILanguageFeaturesService).hoverProvider.register('*', {
-					provideHover: () => ({ range, contents: [contents] })
+					provideHover: () => ({ range, contents: [contents], canIncreaseVerbosity: true })
 				}));
 				const participant = instantiationService.createInstance(MarkdownHoverParticipant, editor);
 				const parts = [];
@@ -226,20 +226,26 @@ suite('Content Hover', () => {
 				mainWindow.document.body.appendChild(container);
 				disposables.add(toDisposable(() => container.remove()));
 
-				const details = container.querySelector('details');
-				assert.ok(details);
-				const toggle = async (open: boolean) => {
+				const toggle = async (details: HTMLDetailsElement, open: boolean) => {
 					const before = contentsChangedCount;
 					const toggled = Event.toPromise(Event.fromDOMEventEmitter(details, 'toggle'));
 					details.open = open;
 					await toggled;
 					return contentsChangedCount - before;
 				};
+				const details = container.querySelector('details');
+				assert.ok(details);
 
 				assert.deepStrictEqual(
-					{ opened: await toggle(true), closed: await toggle(false) },
+					{ opened: await toggle(details, true), closed: await toggle(details, false) },
 					{ opened: 1, closed: 1 }
 				);
+
+				assert.ok(await participant.updateMarkdownHoverVerbosityLevel(HoverVerbosityAction.Increase, 0));
+				const updatedDetails = container.querySelector('details');
+				assert.ok(updatedDetails);
+				assert.notStrictEqual(updatedDetails, details);
+				assert.strictEqual(await toggle(updatedDetails, true), 1, 'Toggling details after a verbosity change should remeasure the hover');
 			} finally {
 				disposables.dispose();
 			}

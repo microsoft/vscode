@@ -495,10 +495,8 @@ function renderMarkdown(
 	const renderedMarkdownContents = $('div.hover-row-contents');
 	renderedMarkdown.appendChild(renderedMarkdownContents);
 
-	// Opening or closing <details> changes the content height after the hover
-	// has been measured. Remeasure so the hover grows instead of clipping.
-	// The toggle event does not bubble, so listen during the capture phase.
-	disposables.add(dom.addDisposableListener(renderedMarkdown, 'toggle', e => {
+	// Capture non-bubbling toggle events on the contents that move when verbosity changes.
+	disposables.add(dom.addDisposableListener(renderedMarkdownContents, 'toggle', e => {
 		if (dom.isHTMLElement(e.target) && e.target.tagName === 'DETAILS') {
 			onFinishedRendering();
 		}
