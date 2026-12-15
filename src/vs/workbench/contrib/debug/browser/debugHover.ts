@@ -93,6 +93,7 @@ export class DebugHoverWidget implements IContentWidget {
 	private domNode!: HTMLElement;
 	private tree!: AsyncDataTree<IExpression, IExpression, any>;
 	private showAtPosition: Position | null;
+	private showAtSecondaryPosition: Position | null = null;
 	private positionPreference: ContentWidgetPositionPreference[];
 	private readonly highlightDecorations: IEditorDecorationsCollection;
 	private complexValueContainer!: HTMLElement;
@@ -284,7 +285,9 @@ export class DebugHoverWidget implements IContentWidget {
 			options: DebugHoverWidget._HOVER_HIGHLIGHT_DECORATION_OPTIONS
 		}]);
 
-		return this.doShow(session, result.range.getStartPosition(), expression, focus, mouseEvent);
+		// Anchor at the hovered position, extending towards the expression start like the editor hover does
+		this.showAtSecondaryPosition = result.range.getStartPosition();
+		return this.doShow(session, position, expression, focus, mouseEvent);
 	}
 
 	private static readonly _HOVER_HIGHLIGHT_DECORATION_OPTIONS = ModelDecorationOptions.register({
@@ -411,6 +414,7 @@ export class DebugHoverWidget implements IContentWidget {
 	getPosition(): IContentWidgetPosition | null {
 		return this._isVisible ? {
 			position: this.showAtPosition,
+			secondaryPosition: this.showAtSecondaryPosition,
 			preference: this.positionPreference
 		} : null;
 	}
