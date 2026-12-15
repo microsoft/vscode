@@ -281,6 +281,9 @@ export class LocalGitService extends Disposable implements ILocalGitService {
 
 			// Git helpers such as git-lfs are often only on the user's shell PATH.
 			const shellEnv = await raceCancellationError(this._shellEnv ??= this._resolveShellEnv(), operation.cts.token);
+			if (operation.cts.token.isCancellationRequested) {
+				throw new CancellationError();
+			}
 
 			return new Promise((resolvePromise, rejectPromise) => {
 				this._logService.trace(`[LocalGitService] ${executable} ${args.join(' ')}${cwd ? ` (cwd: ${cwd})` : ''}`);
