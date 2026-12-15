@@ -2654,6 +2654,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		const stateBeforeToggle = this._getSidePaneState();
 		const editorWasMaximized = this.isEditorMaximized();
 		this._onWillToggleSidePane.fire();
+		let revealedWithoutEditor = false;
 		try {
 			// Exit maximize before toggling so any restored parts are included in the
 			// visibility transition rather than reappearing after the side pane hides.
@@ -2684,6 +2685,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 				// Reveal calls above explicitly skip notification; notify once after the
 				// complete editor/aux composition has settled.
 				this._onSidePaneRevealed();
+				revealedWithoutEditor = !this.partVisibility.editor;
 			}
 			if (visible) {
 				const restoreEditorMaximized = this._restoreSidePaneEditorMaximizedOnShow;
@@ -2694,6 +2696,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			}
 		} finally {
 			this._onDidToggleSidePane.fire({ before: stateBeforeToggle, after: this._getSidePaneState() });
+		}
+		if (revealedWithoutEditor && this.partVisibility.editor && !this.partVisibility.sidebar && this._isSessionsListLinkedToSidePane()) {
+			// Listeners can reopen the focused chat's own composition, revealing editor content after the Details-only reveal.
+			this._sizeRevealedSidePane();
 		}
 
 		const visible = this.isSidePaneVisible();

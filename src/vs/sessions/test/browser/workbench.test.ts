@@ -1518,6 +1518,33 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
+	test('sizes the side pane for editor content that toggle listeners reveal after a Details-only reopen', () => {
+		const host = createAutoHideSessionsListHost({ editor: false, auxiliaryBar: true });
+		toggleSidePane.call(host);
+		// The focused chat's own last-open composition shows editor content too.
+		Object.assign(host, {
+			_onDidToggleSidePane: {
+				fire: (event: ISidePaneToggleEvent) => {
+					if (event.after.auxiliaryBar && !event.after.editor) {
+						restoreSidePaneComposition.call(host, { editor: true, auxiliaryBar: true });
+					}
+				}
+			}
+		});
+		toggleSidePane.call(host);
+
+		assert.deepStrictEqual({
+			sessionsListVisible: host.partVisibility.sidebar,
+			editor: host.partVisibility.editor,
+			// The chat keeps 30% of the 1913px that it shares with the side pane, instead of the editor reappearing at 633px.
+			editorWidth: host.workbenchGrid.getViewSize(host.editorPartView).width,
+		}, {
+			sessionsListVisible: false,
+			editor: true,
+			editorWidth: 1339,
+		});
+	});
+
 	test('reuses the chat share that the user sets while the Sessions list is auto-hidden', () => {
 		const host = createAutoHideSessionsListHost({ editor: true, auxiliaryBar: false });
 		toggleSidePane.call(host);
